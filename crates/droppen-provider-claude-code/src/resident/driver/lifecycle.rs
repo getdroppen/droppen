@@ -328,7 +328,10 @@ impl Driver {
     /// without exit transitions to [`RetireStage::TimedOut`]: releases the boot
     /// semaphore permit, fails parked deliveries and archive waiters with a
     /// bounded error naming the wedged PID, and emits an alert — never sends
-    /// `SIGKILL`.
+    /// `SIGKILL`, with one exception. A retirement that applies settings
+    /// ([`RetireReason::ApplySettings`]) is a restart somebody asked for and
+    /// confirmed, so it ends the way a settings respawn does: `SIGKILL` once
+    /// `SIGTERM` has had its grace, and only then the time-out.
     pub(in super::super) fn on_retire_escalate(&mut self) {
         let pid = self.link.claude_pid();
         match self.retire_stage {
@@ -338,12 +341,24 @@ impl Driver {
                 self.retire_stage = RetireStage::SigtermSent;
                 self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
             }
-            RetireStage::SigtermSent => {
-                let msg = format!("Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits");
+            RetireStage::SigtermSent if self.retire_reason == Some(RetireReason::ApplySettings) => {
+                tracing::warn!(session = %self.id, pid, "claude did not exit after SIGTERM while new settings were being applied; killing it");
+                self.link.kill_claude(libc::SIGKILL);
+                self.retire_stage = RetireStage::Killed;
+                self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
+            }
+            RetireStage::SigtermSent | RetireStage::Killed => {
+                let signal = if self.retire_stage == RetireStage::Killed {
+                    "SIGKILL"
+                } else {
+                    "SIGTERM"
+                };
+                let msg = format!("Claude session (pid {pid}) did not stop after {signal}; end pid {pid} manually or retry once it exits");
                 tracing::error!(
                     session = %self.id,
                     pid,
-                    "claude has not exited after SIGTERM during graceful retirement; releasing boot permit and failing parked sends without SIGKILL"
+                    signal,
+                    "claude has not exited after its last signal during graceful retirement; releasing boot permit and failing parked sends"
                 );
                 self.retire_stage = RetireStage::TimedOut;
                 self.retire_deadline = None;

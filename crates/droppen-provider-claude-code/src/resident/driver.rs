@@ -124,8 +124,10 @@ impl Driver {
                 Wake::Deadline(DeadlineKind::ScheduledExpiry) => {
                     // Prune expired crons/wakeups; the next loop iteration's
                     // `refresh_idle_clock()` starts the full grace period once
-                    // nothing scheduled remains active.
+                    // nothing scheduled remains active. And say so: the row's
+                    // count would otherwise go on naming work that has ended.
                     self.scheduled.prune_expired(Instant::now());
+                    self.publish();
                 }
             }
         }
@@ -152,7 +154,12 @@ impl Driver {
             self.draft.observe(value);
         }
         match value.as_ref().map_or(Event::Unparseable, classify_value) {
-            Event::Init { session, model } => {
+            Event::Init {
+                session,
+                model,
+                permission_mode,
+            } => {
+                self.note_cli_permission(permission_mode);
                 self.canonicalize_model(model);
                 self.on_init(session.as_deref()).await
             }
@@ -233,7 +240,14 @@ impl Driver {
                 }
                 self.on_speech();
                 if let Some(value) = &value {
+                    let now = Instant::now();
+                    let before = self.scheduled.active_count(now);
                     self.scheduled.observe(value);
+                    // On the row as soon as it changes: it is what an
+                    // "apply now" would end, and the button asks about it.
+                    if self.scheduled.active_count(now) != before {
+                        self.publish();
+                    }
                 }
             }
             Event::Permission(request) => {

@@ -488,8 +488,10 @@ impl Driver {
             self.runs.host.journal.mark_hold(&self.record, self.hold.clone());
         }
         // Known again, whatever it was before: this driver started the process
-        // itself, and the record it just wrote says the same thing.
+        // itself, and the record it just wrote says the same thing. What mode
+        // it runs in is its own word again, once its `init` says.
         self.live = Some(recipe.fingerprint.clone());
+        self.cli_permission = None;
         if recipe.workdir.is_some() {
             self.cwd = recipe.workdir.clone();
         }

@@ -151,12 +151,70 @@ pub(super) enum UserInput<'a> {
 }
 
 /// The sandbox a turn runs in. A turn that names none runs in the thread's.
-#[derive(Serialize)]
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(super) enum SandboxPolicy {
     WorkspaceWrite,
     ReadOnly,
     DangerFullAccess,
+}
+
+impl SandboxPolicy {
+    /// The policy a Droppen permission id runs its turns under: the mapping
+    /// [`build_message`] makes. `None` for an id Codex has no mode for.
+    fn of_permission(permission: &str) -> Option<Self> {
+        match permission {
+            "auto" | "workspace-write" => Some(Self::WorkspaceWrite),
+            "read-only" => Some(Self::ReadOnly),
+            "full-access" | "danger-full-access" | "bypass-all" => Some(Self::DangerFullAccess),
+            _ => None,
+        }
+    }
+
+    /// The policy a turn or a thread is under, in either shape Codex writes
+    /// it: a `sandboxPolicy` object's `type`, or a thread's `sandbox` string.
+    fn of_value(value: &Value) -> Option<Self> {
+        match value.get("type").and_then(Value::as_str).or_else(|| value.as_str())? {
+            "workspaceWrite" | "workspace-write" => Some(Self::WorkspaceWrite),
+            "readOnly" | "read-only" => Some(Self::ReadOnly),
+            "dangerFullAccess" | "danger-full-access" => Some(Self::DangerFullAccess),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `permission` runs turns under the policy `sandbox_policy` names.
+pub(super) fn names_policy(sandbox_policy: &Value, permission: &str) -> bool {
+    SandboxPolicy::of_value(sandbox_policy).is_some_and(|running| SandboxPolicy::of_permission(permission) == Some(running))
+}
+
+/// The permission mode an app server runs a session's turns in, as the
+/// composer's picker names it ([`droppen_sessions::ResidentInfo::permission_mode`]).
+///
+/// The inverse of [`build_message`]'s mapping, which is not one-to-one:
+/// `full-access` and `bypass-all` both run turns under `dangerFullAccess`
+/// with no approval ever asked, so the two are the same process and nothing
+/// on the wire tells them apart. `named` — the id the session last asked for
+/// ([`super::State::permission`]) — names the policy whenever it is one of
+/// the ids that map to it. Otherwise the policy's own id; and for
+/// `dangerFullAccess` nothing, because either guess would tell a client that
+/// picked the other one that its pick is still waiting to apply.
+pub(crate) fn permission_mode(sandbox_policy: &Value, named: Option<&str>) -> Option<String> {
+    let running = SandboxPolicy::of_value(sandbox_policy)?;
+    if let Some(named) = named.filter(|named| SandboxPolicy::of_permission(named) == Some(running)) {
+        // The picker's ids for the two raw sandbox names older picks stored.
+        let id = match named {
+            "workspace-write" => "auto",
+            "danger-full-access" => "full-access",
+            other => other,
+        };
+        return Some(id.to_owned());
+    }
+    match running {
+        SandboxPolicy::WorkspaceWrite => Some("auto".to_owned()),
+        SandboxPolicy::ReadOnly => Some("read-only".to_owned()),
+        SandboxPolicy::DangerFullAccess => None,
+    }
 }
 
 /// `turn/start`'s params as sent: a queued message's params as the journal
@@ -391,6 +449,7 @@ fn build_message(
         // The send path's choice when a client named the message, so its
         // receipt can follow it; see [`droppen_provider::receipts`].
         id: options.message_id.clone().unwrap_or_else(new_uuid),
+        permission: permission.map(str::to_owned),
         text: display_text.into(),
         // A stored value, because the journal reads back rows other builds
         // wrote.

@@ -51,6 +51,8 @@ impl ClaudeCodeRuns {
             permission: None,
             model: live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned),
             turbo: None,
+            permission_mode: live.as_ref().and_then(|live| live.running_permission(None)),
+            scheduled: Some(0),
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         self.residents.lock().expect("residents poisoned").insert(
@@ -91,6 +93,9 @@ impl ClaudeCodeRuns {
             link,
             record: record.run_id.clone(),
             live,
+            // Learnt again from the replayed `init`, which is the process'
+            // own word; the journal does not keep it.
+            cli_permission: None,
             recipe: None,
             tx,
             rx,

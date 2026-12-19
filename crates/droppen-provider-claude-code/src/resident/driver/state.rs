@@ -188,12 +188,37 @@ impl Driver {
             shared.question = self.asked.first().map(|question| question.request_id.clone());
             shared.permission = self.pending_permissions.first().map(|perm| perm.request_id.clone());
             shared.model = self.live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned);
+            shared.permission_mode = self.running_permission();
+            shared.scheduled = Some(self.scheduled.active_count(Instant::now()));
         }
         // Only after a phase change: see `set_phase`. Everything else published
         // here waits for the feed's own poll, as it always has.
         if self.phase_moved.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.runs.host.poke_feed(Source::Claude, &self.id);
         }
+    }
+
+    /// The permission mode the live process runs in, as the picker names it.
+    ///
+    /// The process' own word first ([`Driver::cli_permission`]), then the
+    /// command line's; `None` only for a process nothing has described yet.
+    /// See [`Fingerprint::running_permission`].
+    pub(in super::super) fn running_permission(&self) -> Option<String> {
+        match &self.live {
+            Some(live) => live.running_permission(self.cli_permission.as_deref()),
+            None => self.cli_permission.clone(),
+        }
+    }
+
+    /// Take the permission mode a `system:init` reported. An `init` that
+    /// names none — an older CLI — leaves the last word standing.
+    pub(in super::super) fn note_cli_permission(&mut self, reported: Option<String>) {
+        let Some(reported) = reported else { return };
+        if self.cli_permission.as_deref() == Some(reported.as_str()) {
+            return;
+        }
+        self.cli_permission = Some(reported);
+        self.publish();
     }
 
     /// Everything outstanding, in the order it will run.

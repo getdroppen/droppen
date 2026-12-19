@@ -63,6 +63,12 @@ pub(super) struct Driver {
     /// a recipe and heals the record on disk at the same time, so an unknown
     /// survives at most one message rather than every restart from here on.
     pub(super) live: Option<Fingerprint>,
+    /// The permission mode the live process last reported in a
+    /// `system:init`, which is the CLI's own word and so outranks
+    /// `live.permission`: approving a plan moves a process out of plan mode
+    /// without anything on its command line changing. `None` until the
+    /// process' first `init`, and again from every replacement until its own.
+    pub(super) cli_permission: Option<String>,
     /// The whole recipe, for a process this server started.
     ///
     /// `None` after an attach. The journal records the settings but not the argv

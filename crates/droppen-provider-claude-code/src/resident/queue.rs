@@ -240,6 +240,7 @@ impl Driver {
                 self.on_boot_retire_permit(permit).await;
             }
             Cmd::RefreshMcp => self.on_refresh_mcp().await,
+            Cmd::ApplySettings { reply } => self.apply_settings(reply).await,
         }
     }
 
@@ -386,7 +387,7 @@ impl Driver {
     ///
     /// Both carry what differs, because a refusal that does not name the
     /// setting in the way is a mystery rather than a message.
-    async fn restart_for_steer(&mut self, at: usize) -> QueueOutcome {
+    pub(super) async fn restart_for_steer(&mut self, at: usize) -> QueueOutcome {
         // `live` is `Some` by construction: an unknown fingerprint accepts every
         // message, so nothing reaches here without two of them to compare.
         let differences = self

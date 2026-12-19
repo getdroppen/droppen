@@ -205,6 +205,34 @@ pub struct ResidentInfo {
     /// the transcript, whose last `config` record may be far behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turbo: Option<TurboLive>,
+    /// The permission mode the process runs in now, as the id the composer's
+    /// permission picker offers for it — not the session's pick, which can be
+    /// ahead of it: a Claude Code process takes a new mode only when it is
+    /// replaced (`POST /api/sessions/{source}/{id}/settings/apply`), the
+    /// others with the next turn.
+    ///
+    /// Claude Code: the mode the CLI itself reported in `system:init`, else
+    /// the `--permission-mode` it was started with, else the CLI's own
+    /// `default`. Codex: read off the sandbox policy the app server runs
+    /// turns in; `full-access` and `bypass-all` run the same policy, so it
+    /// names whichever of the two the session asked for, and is absent when
+    /// it cannot tell them apart. An ACP agent: its current mode, or `turbo`
+    /// while an Antigravity session runs with its skip-all flag.
+    ///
+    /// Absent when the process does not say (an instant chat has no
+    /// permission mode) and from an older server: a client then knows only
+    /// the pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// How many session-only scheduled tasks the process holds: live cron
+    /// jobs, plus one for a pending scheduled wakeup. They live in the
+    /// process' memory, so replacing or retiring it ends them, like the
+    /// background tasks in `background`.
+    ///
+    /// Claude Code only; absent for the other CLIs, which this server does
+    /// not see schedule anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<u32>,
 }
 
 /// An ACP session's Turbo, live ([`ResidentInfo::turbo`]).

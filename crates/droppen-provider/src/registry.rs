@@ -14,7 +14,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use tokio::sync::watch;
 
-use super::{drafts, AnswerOutcome, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, ProviderRuns, QueueOutcome, Reply, ResidentState, SendOptions, Sent, SpawnGate, StopTaskOutcome};
+use super::{drafts, AnswerOutcome, ApplyOutcome, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, ProviderRuns, QueueOutcome, Reply, ResidentState, SendOptions, Sent, SpawnGate, StopTaskOutcome};
 use crate::models::Models;
 use droppen_sessions::{DriverStates, Injection, InjectionRunState, ResidentInfo, SessionSummary, Source};
 use droppen_http::error::ApiError;
@@ -239,6 +239,18 @@ pub trait Run: Send + Sync {
     /// process with or without the agent's skip-all flag — going into Turbo or
     /// out of it — once no turn is in flight.
     fn permission_picked(&self, _id: &str, _permission: &str) {}
+
+    /// Have the session's live process take the session's settings now,
+    /// rather than with its next message.
+    ///
+    /// Only a CLI that takes a setting by replacing its process has anything
+    /// to do here, and that is Claude Code alone: Codex and an ACP agent take
+    /// every setting with the next turn, and an ACP agent's Turbo restart is
+    /// [`Run::permission_picked`]'s. So the default is
+    /// [`ApplyOutcome::NotNeeded`].
+    fn apply_settings<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, ApplyOutcome> {
+        Box::pin(std::future::ready(ApplyOutcome::NotNeeded))
+    }
 
     /// Whether [`Run::archive`] / [`Run::archive_checked`] performs its own
     /// driver-serialized busy check (handling turn-end wrap-up and exit
@@ -669,6 +681,14 @@ impl ProviderRegistry {
     pub fn permission_picked(&self, source: Source, id: &str, permission: &str) {
         if let Some(run) = self.run(source) {
             run.permission_picked(id, permission);
+        }
+    }
+
+    /// See [`Run::apply_settings`]. Nothing to do for a source no provider runs.
+    pub async fn apply_settings(&self, source: Source, id: &str) -> ApplyOutcome {
+        match self.run(source) {
+            Some(run) => run.apply_settings(id).await,
+            None => ApplyOutcome::NotNeeded,
         }
     }
 

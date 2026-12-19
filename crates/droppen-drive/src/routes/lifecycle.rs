@@ -136,6 +136,67 @@ pub async fn steer_queued_message(
     queue_result(state.drive.providers.steer_queued_message(source, &id, &qid).await)
 }
 
+/// What applying a session's settings to its live process did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsApplied {
+    /// The message parked waiting for the new settings went to a process
+    /// started under them: it runs now. The process it replaced, its
+    /// background tasks and its session-only scheduled tasks are gone.
+    Restarted,
+    /// The process has exited, and its background and scheduled tasks with it:
+    /// the session's next message starts one under the settings it carries.
+    Retired,
+    /// Nothing needed doing: no process holds the session, or its CLI takes
+    /// the settings with the next turn by itself (Codex, ACP agents).
+    NotNeeded,
+}
+
+/// The answer to `POST /api/sessions/{source}/{id}/settings/apply`.
+#[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplySettingsResult {
+    /// What was done.
+    pub applied: SettingsApplied,
+}
+
+/// Have a session's live process take the session's settings now.
+///
+/// A Claude Code process takes its model, effort and permission mode on its
+/// command line, so a changed setting otherwise waits for the next message —
+/// and for any background work the process is minding. This is the explicit
+/// "apply now": a message parked for the new settings is restarted for, and
+/// an idle process is retired so the next message starts one under them.
+/// Either ends the process' background and session-only scheduled tasks
+/// (`resident.background`, `resident.scheduled`); asking the user first is
+/// the client's part. Answered once done: the replacement has the message, or
+/// the retired process has exited.
+#[api(
+    id = "apply_session_settings",
+    group = "sessions",
+    summary = "Apply a session's settings now",
+    responses(200 = "What was done: restarted for the parked message, retired the idle process, or nothing needed"),
+    errors(409 = "Not now: a turn is running, a question or permission prompt is waiting, or the process could not be replaced; the error says which")
+)]
+pub async fn apply_session_settings(
+    State(state): State<DriveState>,
+    ApiPath((source, id)): ApiPath<(Source, String)>,
+) -> Result<Json<ApplySettingsResult>, ApiError> {
+    use droppen_provider::ApplyOutcome;
+    let applied = match state.drive.providers.apply_settings(source, &id).await {
+        ApplyOutcome::Restarted => SettingsApplied::Restarted,
+        ApplyOutcome::Retired => SettingsApplied::Retired,
+        ApplyOutcome::NotNeeded => SettingsApplied::NotNeeded,
+        ApplyOutcome::Refused(reason) => return Err(ApiError::conflict(reason)),
+    };
+    if applied != SettingsApplied::NotNeeded {
+        // The row's `resident` changed under it: say so now rather than at
+        // the list's next poll.
+        state.global.request_refresh(Some((source, &id)));
+    }
+    Ok(Json(ApplySettingsResult { applied }))
+}
+
 /// Desired sidebar pin state; PUT is idempotent.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 pub struct SessionPin {

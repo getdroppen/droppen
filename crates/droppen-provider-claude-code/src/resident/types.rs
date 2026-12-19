@@ -251,6 +251,14 @@ pub(super) enum Cmd {
     /// The instance's extra MCP servers changed: retire now if idle, else
     /// respawn between turns.
     RefreshMcp,
+    /// Have the process take the session's settings now rather than with the
+    /// next message: restart for a message parked waiting for them, or retire
+    /// an idle process. See [`Driver::apply_settings`].
+    ApplySettings {
+        /// Answered once the replacement has the parked message, or once the
+        /// retired process has exited.
+        reply: tokio::sync::oneshot::Sender<droppen_provider::ApplyOutcome>,
+    },
 }
 
 /// Why a Claude resident is being retired gracefully.
@@ -262,6 +270,11 @@ pub(in super::super) enum RetireReason {
     Archive,
     /// Boot-time adoption discovered the session is already archived.
     AdoptedArchived,
+    /// Somebody asked for the session's settings to apply now, and nothing was
+    /// waiting for them: the next message starts a process under them. Ends
+    /// with `SIGKILL` where the others time out, because a settings change
+    /// asked for in so many words must not wait on a process that will not go.
+    ApplySettings,
 }
 
 /// Stage of an in-progress graceful retirement.
@@ -273,6 +286,9 @@ pub(in super::super) enum RetireStage {
     StdinClosed,
     /// `SIGTERM` has been sent; waiting up to `retire_term_grace` for exit.
     SigtermSent,
+    /// `SIGKILL` has been sent ([`RetireReason::ApplySettings`] only); waiting
+    /// up to `retire_term_grace` for the exit to be seen.
+    Killed,
     /// `SIGTERM` grace elapsed without process exit; semaphore released and
     /// deliveries rejected with a bounded error (never `SIGKILL`).
     TimedOut,

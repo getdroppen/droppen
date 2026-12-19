@@ -412,6 +412,15 @@ impl Run for Codex {
         Box::pin(self.runs.codex_respond_permission(id, request_id, reply, by))
     }
 
+    /// Codex takes a mode with the next turn, so a pick changes nothing in a
+    /// running app server — but it can rename what it runs: see
+    /// [`Cmd::PermissionPicked`].
+    fn permission_picked(&self, id: &str, permission: &str) {
+        if let Some(handle) = self.runs.codex_handle(id).filter(Handle::alive) {
+            handle.permission_picked(permission);
+        }
+    }
+
     /// The app server, when one is running; nothing, when the list still shows
     /// a handle whose process is gone, because `codex_dead` already closed that
     /// turn as failed and removed its runs entry, so nothing is left to stop;
