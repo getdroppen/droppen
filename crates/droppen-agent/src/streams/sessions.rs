@@ -37,7 +37,7 @@ impl Sync {
         let len = transcript.len();
         if self.legacy_reencrypt(&row.stream) && !fresh {
             // Past the head, so the hub drops every older record at once.
-            return self.rebuild_session(row, &*transcript, sig, row.next_seq + 1, true);
+            return self.rebuild_session(row, &*transcript, sig, row.next_seq + 1);
         }
         if fresh {
             let cutoff = self.trim_cutoff();
@@ -78,7 +78,7 @@ impl Sync {
             Delta::From(from) if from >= cursor.start => {
                 let bytes: usize = (from..len).map(|i| transcript.items().size(i)).sum();
                 if bytes > REBUILD_OVER {
-                    return self.rebuild_session(row, &*transcript, sig, row.next_seq, true);
+                    return self.rebuild_session(row, &*transcript, sig, row.next_seq);
                 }
                 let steps = session_steps(&*transcript, cursor.start, from, len, chain, sig);
                 if !self.append(row, &steps) {
@@ -90,7 +90,7 @@ impl Sync {
             }
             Delta::From(_) | Delta::Rebuild => {
                 tracing::info!(stream = %short(&row.stream), "a transcript changed under its copy; rebuilding it");
-                return self.rebuild_session(row, &*transcript, sig, row.next_seq, true);
+                return self.rebuild_session(row, &*transcript, sig, row.next_seq);
             }
         }
         self.seen_sig.insert(row.stream, sig.to_string());
@@ -131,13 +131,8 @@ impl Sync {
         Ok(())
     }
 
-    pub(super) fn rebuild_session(&mut self, row: &Row, transcript: &dyn Transcript, sig: &str, upto: u64, fresh_link: bool) -> Result<(), String> {
+    pub(super) fn rebuild_session(&mut self, row: &Row, transcript: &dyn Transcript, sig: &str, upto: u64) -> Result<(), String> {
         let start = content::session_start(transcript.len());
-        let mode = if fresh_link {
-            SessionPlanMode::Rebase
-        } else {
-            SessionPlanMode::CompactNoReuse
-        };
         let (plan, _) = session_plan(
             row,
             transcript,
@@ -145,7 +140,7 @@ impl Sync {
                 sig,
                 start,
                 upto,
-                mode,
+                mode: SessionPlanMode::Rebase,
                 cutoff: self.trim_cutoff(),
                 epoch: self.epoch(),
             },
@@ -179,7 +174,7 @@ impl Sync {
                     CompactionTranscript::Missing => return Err("the session is gone".into()),
                     CompactionTranscript::Unreadable => return Err("unreadable".into()),
                 };
-                self.rebuild_session(&row, &*transcript, &sig, upto, true)
+                self.rebuild_session(&row, &*transcript, &sig, upto)
             }
         }
     }
@@ -485,7 +480,7 @@ impl Sync {
                 // so the hub can trim the tail and (for a held append) clear the
                 // superseded pending write atomically on ACK.
                 return self
-                    .rebuild_session(row, &*transcript, &sig, row.next_seq, true)
+                    .rebuild_session(row, &*transcript, &sig, row.next_seq)
                     .map_err(CompactFailure::Transient);
             }
             if !archived {
