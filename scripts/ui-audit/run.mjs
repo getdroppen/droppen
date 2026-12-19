@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | composer | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -341,6 +341,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "acp-permission", run: sessionChecks.auditAcpPermission },
       { name: "tool-use", run: sessionChecks.auditToolUse },
       { name: "message-images", run: sessionChecks.auditMessageImages },
+      { name: "composer", run: sessionChecks.auditComposerLayout },
       {
         name: "search-lazy-fold",
         when: (theme, view) => theme === "light" && view.name === "mobile",
