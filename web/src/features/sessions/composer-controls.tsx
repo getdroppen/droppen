@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CpuIcon, GaugeIcon, ShieldCheckIcon, ShieldWarningIcon, WarningIcon } from "@phosphor-icons/react";
+import { CpuIcon, ShieldCheckIcon, ShieldWarningIcon, WarningIcon } from "@phosphor-icons/react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
+import { ComposerEffortChip, ComposerModelChip } from "./composer-model-picker";
 import { activeRests, restChipText, restTitle, restTone } from "@/features/accounts/account-rest";
 import { isDynamicCatalogSource, PROVIDER_SPEC, quotaDoubtLabel } from "@/features/accounts/providers";
 import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
@@ -772,8 +773,8 @@ export function ModelSelect({
   leading?: { value: string; label: string };
   /** Offer the box a model id can be typed into; off for an agent that takes only what it lists. */
   allowCustom?: boolean;
-  /** Optional leading icon on the closed trigger; defaults to `CpuIcon` in ghost toolbar mode. */
-  icon?: IconComponent;
+  /** Optional leading icon on the closed trigger; defaults to `CpuIcon` in ghost toolbar mode (`null` hides it). */
+  icon?: IconComponent | null;
 }) {
   const { t } = useTranslation();
   // Null while the box is closed; the draft while it is open, which is why ""
@@ -820,8 +821,8 @@ export function ModelSelect({
         aria-label={t("custom model id")}
         placeholder="GLM-4.6 / claude-opus-5 …"
         className={cn(
-          "min-w-0 border border-fg bg-bg px-1.5 font-mono text-2xs text-fg placeholder:text-faint focus:outline-none",
-          ghost ? "h-6 w-44 shrink-0" : "h-5.5 w-44",
+          "min-w-0 rounded-sm border border-fg bg-bg px-1.5 font-mono text-2xs text-fg placeholder:text-faint focus:outline-none",
+          ghost ? "h-6 w-36 min-w-24 max-w-full shrink" : "h-5.5 w-44",
           className,
         )}
       />
@@ -835,7 +836,7 @@ export function ModelSelect({
       ghost={ghost}
       className={className}
       label={t("model")}
-      icon={icon}
+      icon={icon ?? undefined}
       value={value}
       options={leading ? [leading, ...options] : options}
       onChange={(next) => {
@@ -852,93 +853,75 @@ export function ModelSelect({
   );
 }
 
-/**
- * The composer's own pickers, in the order the toolbar has them: model,
- * effort, the account (`account`, where the composer chooses one — a session
- * already running has its account in the header), permission.
- *
- * One row for both composers: a session's, which saves the picks to that
- * session, and the new session's, which saves them as the CLI's default.
- */
-export function ComposerChoiceChips({
-  source,
-  choice,
-  permission = true,
-  account,
-}: {
-  source: Source;
-  choice: ReturnType<typeof useComposerChoice>;
-  /** Instant chats run under a fixed sandbox and persona: no permission to pick. */
-  permission?: boolean;
-  account?: ReactNode;
-}) {
+/** The permission-mode chip for the composer card bar (2C 30px rounded-sm trigger). */
+export function ComposerPermissionChip({ source, choice }: { source: Source; choice: ReturnType<typeof useComposerChoice> }) {
   const { t } = useTranslation();
-  // Dynamic-catalog providers (`acp`, `agy`) publish their own models, efforts
-  // and permission modes (including Turbo); static CLIs allow custom model ids.
   const dynamic = isDynamicCatalogSource(source);
-  const showPermission = permission && choice.permissionOptions.length > 0;
-  // A mode that drops the guard rails, by name or as the agent's own list
-  // marks it — or Turbo still on in the session's process after the pick left it.
+  if (choice.permissionOptions.length === 0) return null;
   const activeOption = choice.permissionOptions.find((o) => o.value === choice.activePermission);
   const turboStillOn = choice.turboStillOn === true;
   const turboUnavailable = choice.turboUnavailable === true;
   const permissionDanger =
     DANGER_PERMISSIONS.has(choice.activePermission) || (activeOption !== undefined && "danger" in activeOption && activeOption.danger === true) || turboStillOn;
+  const permissionOptions = dynamic ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions;
+  return (
+    <ComposerSelect
+      ghost
+      icon={permissionDanger ? ShieldWarningIcon : ShieldCheckIcon}
+      label={t("permission")}
+      value={choice.activePermission}
+      options={permissionOptions}
+      onChange={choice.setPermission}
+      danger={permissionDanger}
+      className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5"
+      iconClassName="max-md:hidden"
+      note={
+        turboUnavailable
+          ? t("Turbo unavailable: the agent would not start with its skip-all flag")
+          : turboStillOn
+            ? t("Turbo stays on until the current turn ends")
+            : choice.turboPending === true
+              ? t("Turbo applies after the current turn")
+              : undefined
+      }
+    />
+  );
+}
+
+/** The composer's own pickers: independent model and effort chips, optional account, and optional permission. */
+export function ComposerChoiceChips({
+  source, choice, permission = true, hideModelIcon = false, account,
+}: {
+  source: Source;
+  choice: ReturnType<typeof useComposerChoice>;
+  permission?: boolean;
+  hideModelIcon?: boolean;
+  account?: ReactNode;
+}) {
+  const dynamic = isDynamicCatalogSource(source);
+  const showPermission = permission && choice.permissionOptions.length > 0;
   if (dynamic && choice.models.length === 0 && !showPermission) {
-    // Every model left out still says why there is no picker.
     return choice.modelsHidden > 0 ? <ModelSourceHint fallback={false} hidden={choice.modelsHidden} /> : null;
   }
-  // An effort rung and a permission mode read the same in every language: the
-  // identifier the CLI takes (`low`, `plan`, `bypassPermissions`), or an ACP
-  // agent's mode as it published it. They are never translated; only what
-  // Turbo does is said in this page's words.
-  const permissionOptions = dynamic ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions;
   return (
     <>
       {(!dynamic || choice.models.length > 0) && (
-        <ModelSelect
-          ghost
+        <ComposerModelChip
+          source={source}
           models={choice.models}
           value={choice.activeModel.id}
           customId={choice.customModel}
           onChange={choice.pickModel}
           allowCustom={!dynamic}
+          hideIcon={hideModelIcon}
         />
       )}
       <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} />
-      {/* Absent, not disabled, for a model that takes no effort: an empty
-          control in a toolbar reads as something that failed to load. */}
-      {choice.activeEffort !== null && (
-        <ComposerSelect
-          ghost
-          icon={GaugeIcon}
-          label={t("effort")}
-          value={choice.activeEffort}
-          options={choice.effortOptions}
-          onChange={choice.setEffort}
-        />
+      {choice.activeEffort !== null && choice.effortOptions.length > 0 && (
+        <ComposerEffortChip value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
       )}
       {account}
-      {showPermission && (
-        <ComposerSelect
-          ghost
-          icon={permissionDanger ? ShieldWarningIcon : ShieldCheckIcon}
-          label={t("permission")}
-          value={choice.activePermission}
-          options={permissionOptions}
-          onChange={choice.setPermission}
-          danger={permissionDanger}
-          note={
-            turboUnavailable
-              ? t("Turbo unavailable: the agent would not start with its skip-all flag")
-              : turboStillOn
-                ? t("Turbo stays on until the current turn ends")
-                : choice.turboPending === true
-                  ? t("Turbo applies after the current turn")
-                  : undefined
-          }
-        />
-      )}
+      {showPermission && <ComposerPermissionChip source={source} choice={choice} />}
     </>
   );
 }
@@ -1087,19 +1070,12 @@ function BoundAccountRest({ accountId }: { accountId: string | null | undefined 
   );
 }
 
-export function ComposerQuota({
-  source,
-  accountId,
-}: {
-  source: Source;
-  /** Account this session runs under; null/undefined falls back to the provider's local row if any. */
-  accountId?: string | null;
-}) {
+/** Shared quota snapshot + panel data for both inline ComposerQuota and the narrow tray summary popover. */
+export function useComposerQuotaData(source: Source, accountId?: string | null) {
   const { t } = useTranslation();
   const { data } = useQuota();
   const localSupport = useLocalAccountSupport();
   const allowLegacy = localSupport.ready && !localSupport.supported;
-  // This server reads no quota for an ACP agent: its provider is the agent's to configure.
   if (source === "acp") return null;
 
   const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === source);
@@ -1116,58 +1092,66 @@ export function ComposerQuota({
     ? quotaDoubtLabel((() => { const a = quotaAge(legacyCodex.updatedAt); return a === "stale" || a === "unknown" ? a : null; })(), t)
     : quotaDoubtLabel(quotaDoubt(active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready", active ? active.updatedAt : (legacyLocal?.updatedAt ?? null)), t);
 
+  return { source, accountId, accounts, active, legacyCodex, legacyLocal, gaugeWindows, isBlocked, gaugeDoubt };
+}
+
+export type ComposerQuotaData = NonNullable<ReturnType<typeof useComposerQuotaData>>;
+
+/** Pure quota overview body, reusable inside any popover without nesting popovers. */
+export function ComposerQuotaPanel({ quota }: { quota: ComposerQuotaData }) {
+  if (quota.legacyCodex) {
+    return (
+      <QuotaBlock
+        provider="codex" title={quota.legacyCodex.plan ?? "codex"} windows={quota.legacyCodex.windows} current
+        updatedAt={quota.legacyCodex.updatedAt} source={quota.legacyCodex.source} blocked={quota.legacyCodex.blocked}
+        notice={<BoundAccountRest accountId={quota.accountId} />}
+      />
+    );
+  }
+  return (
+    <ClaudeQuotaOverview
+      provider={quota.source} local={quota.legacyLocal} accounts={quota.accounts}
+      accountId={quota.active?.id ?? quota.accountId}
+      activeNotice={quota.active?.id || quota.accountId ? <BoundAccountRest accountId={quota.active?.id ?? quota.accountId} /> : undefined}
+    />
+  );
+}
+
+/** Pure quota trigger + popover view consuming already-lifted `quota` data (avoids duplicate subscriptions). */
+export function ComposerQuotaView({ quota }: { quota: ComposerQuotaData }) {
+  const { t } = useTranslation();
+  const { gaugeWindows, isBlocked, gaugeDoubt, legacyCodex } = quota;
   return (
     <Popover>
       <PopoverTrigger
-        openOnHover
-        delay={150}
-        aria-label={quotaGaugesAriaLabel(gaugeWindows, t)}
-        className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1.5 hover:bg-hover"
+        openOnHover delay={150} aria-label={quotaGaugesAriaLabel(gaugeWindows, t)}
+        className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 hover:bg-hover"
       >
         {gaugeWindows.length > 0 ? (
           <>
             <QuotaGauges windows={gaugeWindows} showIcons />
-            {isBlocked && (
-              <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>
-                !
-              </span>
-            )}
-            {gaugeDoubt && (
-              <span data-signal="warn" className="font-mono text-[9px] leading-none text-warn-fg" title={gaugeDoubt}>
-                ~
-              </span>
-            )}
+            {isBlocked && <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>!</span>}
+            {gaugeDoubt && <span data-signal="warn" className="font-mono text-[9px] leading-none text-warn-fg" title={gaugeDoubt}>~</span>}
           </>
         ) : (
           <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
         )}
       </PopoverTrigger>
-      {legacyCodex ? (
-        <PopoverContent className="w-64 max-w-[calc(100vw-2rem)]">
-          <QuotaBlock
-            provider="codex"
-            title={legacyCodex.plan ?? "codex"}
-            windows={legacyCodex.windows}
-            current
-            updatedAt={legacyCodex.updatedAt}
-            source={legacyCodex.source}
-            blocked={legacyCodex.blocked}
-            notice={<BoundAccountRest accountId={accountId} />}
-          />
-        </PopoverContent>
-      ) : (
-        <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
-          <ClaudeQuotaOverview
-            provider={source}
-            local={legacyLocal}
-            accounts={accounts}
-            accountId={active?.id ?? accountId}
-            activeNotice={active?.id || accountId ? <BoundAccountRest accountId={active?.id ?? accountId} /> : undefined}
-          />
-        </PopoverContent>
-      )}
+      <PopoverContent className={legacyCodex ? "w-64 max-w-[calc(100vw-2rem)]" : "max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2"}>
+        <ComposerQuotaPanel quota={quota} />
+      </PopoverContent>
     </Popover>
   );
+}
+
+function ActiveComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
+  const quota = useComposerQuotaData(source, accountId);
+  return quota ? <ComposerQuotaView quota={quota} /> : null;
+}
+
+export function ComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
+  if (source === "acp") return null;
+  return <ActiveComposerQuota source={source} accountId={accountId} />;
 }
 
 export { ChecklistChip, ContextRing } from "./composer-status";
@@ -1232,8 +1216,10 @@ type ComposerSelectProps = {
   danger?: boolean;
   /** Borderless toolbar style with a drawn chevron, for inside the composer card. */
   ghost?: boolean;
-  /** Overrides the bordered select's own sizing, for a form that sets its own. */
+  /** Overrides the trigger's own sizing or typography. */
   className?: string;
+  /** Optional class override for the trailing chevron icon. */
+  iconClassName?: string;
   /** What the control picks, for screen readers and the tooltip; a form's `<label>` can name it instead. */
   label?: string;
   /** Said after the label in the tooltip, in place of what the picked option means. */
@@ -1257,6 +1243,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
   danger = false,
   ghost = false,
   className,
+  iconClassName,
   label,
   note,
   icon: Icon,
@@ -1276,10 +1263,14 @@ const ComposerSelectView = memo(function ComposerSelectView({
         aria-label={label}
         title={label && activeAbout ? `${label}: ${activeAbout}` : label}
         data-signal={danger ? "danger" : undefined}
-        iconClassName={danger ? "text-danger" : undefined}
+        iconClassName={cn(danger && "text-danger", iconClassName)}
         className={
           ghost
-            ? cn(danger && "bg-danger/10 text-danger hover:bg-danger/10 hover:text-danger data-[popup-open]:bg-danger/10 data-[popup-open]:text-danger")
+            ? cn(
+                "data-[popup-open]:bg-selected",
+                danger && "bg-danger/10 text-danger hover:bg-danger/10 hover:text-danger data-[popup-open]:bg-danger/10 data-[popup-open]:text-danger",
+                className,
+              )
             : cn(
                 "h-5.5 w-auto px-1",
                 danger ? "border-danger/50 text-danger" : "text-muted hover:text-fg data-[popup-open]:text-fg",
@@ -1287,7 +1278,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
               )
         }
       >
-        {Icon && <Icon aria-hidden="true" className={cn("mr-0.5 size-3 shrink-0", danger ? "text-danger" : "text-faint")} />}
+        {Icon && <Icon aria-hidden="true" className={cn("size-3.5 shrink-0", danger ? "text-danger" : "text-faint")} />}
         {/* Wide enough for a dated model id (`claude-haiku-4-5-20251001`), which
             is the longest thing this control has to say. The cap still exists so
             one freakish value cannot stretch the row, and the toolbar wraps

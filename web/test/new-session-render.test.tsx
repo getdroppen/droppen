@@ -653,10 +653,31 @@ function componentProps(node: FakeNode | undefined, name: string): Record<string
   assert.ok(node, "the element is on the page");
   const key = Object.keys(node).find((k) => k.startsWith("__reactFiber$"));
   assert.ok(key, "rendered by React");
-  let fiber = (node as unknown as Record<string, { type?: { name?: string }; return?: unknown; memoizedProps?: unknown }>)[key];
-  while (fiber && fiber.type?.name !== name) fiber = fiber.return as typeof fiber;
+  type Fiber = {
+    type?: { name?: string };
+    return?: Fiber | null;
+    child?: Fiber | null;
+    sibling?: Fiber | null;
+    alternate?: Fiber | null;
+    stateNode?: { current?: Fiber };
+    memoizedProps?: unknown;
+  };
+  let fiber = (node as unknown as Record<string, Fiber | undefined>)[key];
+  while (fiber && fiber.type?.name !== name) fiber = fiber.return ?? undefined;
   assert.ok(fiber, `inside ${name}`);
-  return fiber.memoizedProps as Record<string, (...args: unknown[]) => unknown>;
+  // DOM nodes keep the fiber from mount; after re-renders or bailouts, pick whichever
+  // of `fiber` / `fiber.alternate` is actually attached to the committed root tree.
+  let root: Fiber = fiber;
+  while (root.return) root = root.return;
+  const liveRoot = root.stateNode?.current;
+  const inTree = (cur: Fiber | null | undefined, want: Fiber): boolean => {
+    for (let n = cur; n; n = n.sibling) {
+      if (n === want || inTree(n.child, want)) return true;
+    }
+    return false;
+  };
+  const current = liveRoot && fiber.alternate && inTree(liveRoot.child, fiber.alternate) ? fiber.alternate : fiber;
+  return current.memoizedProps as Record<string, (...args: unknown[]) => unknown>;
 }
 
 test("an account picked here is sent as the session's own, whatever the server would have chosen", async (t) => {

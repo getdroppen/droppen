@@ -34,7 +34,7 @@ export function RestChip({
     <span
       data-signal={restSignal(rest.class)}
       className={cn(
-        "inline-flex max-w-full min-w-0 items-center font-mono text-2xs leading-4 whitespace-nowrap",
+        "inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-sm font-mono text-2xs leading-4 whitespace-nowrap",
         roomy ? "gap-1.5 px-2 py-0.5" : "gap-1 px-1.5 py-px",
         restTone(rest.class),
         className,
@@ -50,7 +50,7 @@ export function RestChip({
           onClick={onClear}
           title={t("clear this rest so the account is used again")}
           className={cn(
-            "-mr-1 shrink-0 hover:bg-hover disabled:opacity-40",
+            "-mr-1 shrink-0 rounded-thumb hover:bg-hover disabled:opacity-40",
             roomy
               ? "px-1.5 font-sans-text text-xs font-medium text-fg"
               : "px-1 text-muted hover:text-fg",

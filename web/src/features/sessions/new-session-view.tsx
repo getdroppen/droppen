@@ -47,7 +47,7 @@ import {
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import { PROVIDER_NAME } from "@/lib/provider-name";
-import { canStartOn, DevicePicker, deviceNote } from "@/features/machines/device-picker";
+import { canStartOn, DevicePicker, deviceNote, readOnlyHere } from "@/features/machines/device-picker";
 import { errorText } from "@/api/errors";
 import { cn } from "@/lib/cn";
 import { useUnsavedState } from "@/lib/unsaved-state";
@@ -66,7 +66,8 @@ import {
   withSendHint,
   type ComposerAttachment,
 } from "./composer-box";
-import { ComposerChoiceChips, useComposerChoice, useComposerStart } from "./composer-controls";
+import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice, useComposerStart } from "./composer-controls";
+import { ComposerTrayTop, TRAY_CHIP_CLASS } from "./composer-tray";
 import { DeliveryPreviews, seedDeliveryPreview } from "./delivery-preview-view";
 import { nextDeliveryId, type DeliveryPreview } from "./delivery-preview";
 import { AttachmentNotices, usePressedStart } from "./use-pressed-start";
@@ -147,7 +148,9 @@ export function NewSessionView({
   const machine = useMachine();
   const api = useApi();
   const info = useInfoOf(machine);
-  const several = useOpenMachines().length > 1;
+  const openMachines = useOpenMachines();
+  const several = openMachines.length > 1;
+  const writableDevices = openMachines.filter((m) => !readOnlyHere(m)).length;
   // Starting a session is using the device itself, not reading its copy.
   useEnsureLive();
 
@@ -575,6 +578,34 @@ export function NewSessionView({
             </Notice>
           )}
           <ComposerBox
+            tray={(() => {
+              const accountProps =
+                !acp && accounts.length > 0
+                  ? {
+                      accounts,
+                      value: !legacyMode ? picked : effectiveAccountId,
+                      autoAccount: !legacyMode ? resolvedAccount : null,
+                      autoReason: !legacyMode ? (startAccount?.reason ?? null) : null,
+                      legacyLocal: !legacyMode ? undefined : legacyLocal,
+                      onSelect: (id: string | null) => setAccountChoice(legacyMode && id === null ? "__legacy_local__" : id),
+                      allowAuto: !legacyMode,
+                      provider: source,
+                      disabled: busy,
+                    }
+                  : undefined;
+              return (
+                <ComposerTrayTop
+                  deviceControl={
+                    onDevice && writableDevices >= 2 ? (
+                      <DevicePicker tray forStarting writable value={machine} onSelect={switchDevice} disabled={busy} />
+                    ) : undefined
+                  }
+                  directoryControl={<DirectoryChip cwd={cwd} onShow={showList} disabled={busy} />}
+                  extra={accountProps ? <AccountPicker tray {...accountProps} /> : undefined}
+                  summary={{ kind: "new", account: accountProps, quota }}
+                />
+              );
+            })()}
             attachments={attachments}
             text={text}
             onText={setText}
@@ -583,8 +614,6 @@ export function NewSessionView({
             onSubmit={submit}
             placeholder={withSendHint(t("what should the agent do?"), sendHint)}
             chips={<>
-              {/* Never another device shown read-only here (the local app's gateway): nothing starts there. */}
-              {onDevice && <DevicePicker ghost forStarting writable value={machine} onSelect={switchDevice} disabled={busy} />}
               <AgentSelect
                 value={agentKey({ source, acpAgent })}
                 choices={choices}
@@ -594,26 +623,9 @@ export function NewSessionView({
                 }}
                 onManage={() => void manage({ to: "/settings", search: agentsSearch(source) })}
               />
-              <DirectoryChip cwd={cwd} onShow={showList} disabled={busy} />
-              <ComposerChoiceChips
-                source={source}
-                choice={choice}
-                account={!acp && accounts.length > 0 && (
-                  <AccountPicker
-                    ghost
-                    accounts={accounts}
-                    value={!legacyMode ? picked : effectiveAccountId}
-                    autoAccount={!legacyMode ? resolvedAccount : null}
-                    autoReason={!legacyMode ? (startAccount?.reason ?? null) : null}
-                    legacyLocal={!legacyMode ? undefined : legacyLocal}
-                    onSelect={(id) => setAccountChoice(legacyMode && id === null ? "__legacy_local__" : id)}
-                    allowAuto={!legacyMode}
-                    provider={source}
-                    disabled={busy}
-                  />
-                )}
-              />
+              <ComposerChoiceChips source={source} choice={choice} permission={false} hideModelIcon />
             </>}
+            rightChips={<ComposerPermissionChip source={source} choice={choice} />}
             send={{
               disabled: busy || empty || !cwd.trim() || !canStart || attachments.anyFailed,
               label: t("start session"),
@@ -743,7 +755,7 @@ function DirectoryList({
       {recent.length === 0 && (
         <p className="mb-2 font-mono text-2xs text-faint">{t("no sessions on this device yet — choose a directory to start in")}</p>
       )}
-      <div ref={listRef} role="radiogroup" aria-label={t("working directory")} className="flex flex-col">
+      <div ref={listRef} role="radiogroup" aria-label={t("working directory")} className="flex flex-col gap-px rounded-md border border-border bg-tray p-px">
         {rows.map((dir) => (
           <DirectoryRow
             key={dir.cwd}
@@ -760,13 +772,13 @@ function DirectoryList({
         {/* A directory typed or browsed to, where no session ran yet: it is the pick, so it shows as one. */}
         {other && <DirectoryRow path={other} homeDir={homeDir} on tabStop={other === tabStop} nodes={rowNodes} title={other} onPick={onPick} />}
       </div>
-      <div className="mt-1 flex items-center justify-between gap-2">
+      <div className="mt-1.5 flex items-center justify-between gap-2">
         {hidden > 0 || expanded ? (
           <button
             type="button"
             aria-expanded={expanded}
             onClick={onExpand}
-            className="-ml-1.5 h-7 px-1.5 text-xs text-muted hover:bg-hover hover:text-fg max-md:h-9"
+            className="-ml-1.5 h-7 cursor-pointer rounded-sm px-2 text-xs text-muted hover:bg-hover hover:text-fg max-md:h-9"
           >
             {expanded ? t("show fewer") : t("show all ({{n}})", { n: recent.length })}
           </button>
@@ -775,7 +787,7 @@ function DirectoryList({
           type="button"
           aria-expanded={browsing}
           onClick={onBrowse}
-          className="-mr-1.5 h-7 px-1.5 text-xs text-muted hover:bg-hover hover:text-fg max-md:h-9"
+          className="-mr-1.5 h-7 cursor-pointer rounded-sm px-2 text-xs text-muted hover:bg-hover hover:text-fg max-md:h-9"
         >
           {t("choose another directory…")}
         </button>
@@ -820,10 +832,9 @@ function DirectoryRow({
       title={title}
       onClick={() => onPick(path)}
       className={cn(
-        // Boxes that share their lines, as an answer's options do; the pick's
-        // ink box is drawn over its neighbours' hairlines.
-        "relative -mt-px flex h-8 w-full min-w-0 items-center gap-2 border bg-bg px-2.5 text-left first:mt-0 max-md:h-10",
-        on ? "z-[1] border-fg" : "border-border hover:bg-hover",
+        // Concentric 4px rows inside 6px border+p-px list frame (6 = 4 + 2).
+        "relative flex h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-sm px-3 text-left transition-colors max-md:h-11",
+        on ? "bg-selected text-fg" : "hover:bg-hover",
       )}
     >
       <RadioMark on={on} />
@@ -862,7 +873,7 @@ function OtherDirectory({ start, onPick }: { start: string; onPick: (path: strin
         <button
           type="submit"
           disabled={!typed.trim()}
-          className="h-6.5 shrink-0 border border-border-strong px-2 font-mono text-2xs text-fg hover:bg-hover disabled:opacity-40"
+          className="h-8 shrink-0 rounded-sm border border-border-strong px-2.5 font-mono text-2xs text-fg hover:bg-hover disabled:opacity-40"
         >
           {t("use")}
         </button>
@@ -873,7 +884,7 @@ function OtherDirectory({ start, onPick }: { start: string; onPick: (path: strin
 }
 
 /**
- * The working directory, as a chip: the one the session starts in. It is
+ * The working directory, as a tray chip: the one the session starts in. It is
  * chosen in the list under the composer, so the chip takes you there.
  */
 function DirectoryChip({ cwd, onShow, disabled }: { cwd: string; onShow: () => void; disabled: boolean }) {
@@ -886,11 +897,11 @@ function DirectoryChip({ cwd, onShow, disabled }: { cwd: string; onShow: () => v
       title={cwd ? `${t("working directory")}: ${cwd}` : t("working directory")}
       aria-label={t("working directory")}
       data-chip="directory"
-      className="flex h-6 max-w-48 shrink-0 items-center gap-1 rounded pr-1 pl-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
+      className={cn(TRAY_CHIP_CLASS, "max-w-48 cursor-pointer")}
     >
-      <FolderIcon className="size-3 shrink-0" />
+      <FolderIcon aria-hidden="true" className="size-4 shrink-0 text-faint" />
       <span className="truncate">{cwd ? basename(cwd) || cwd : t("working directory")}</span>
-      <CaretDownIcon className="size-2.5 shrink-0 text-faint" />
+      <CaretDownIcon aria-hidden="true" className="size-3 shrink-0 text-faint max-md:hidden" />
     </button>
   );
 }

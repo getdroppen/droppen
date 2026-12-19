@@ -10,13 +10,14 @@
  * supplies: the chips, the placeholder, what sending does and what the send
  * button says.
  */
-import { CameraIcon, FileTextIcon, ListPlusIcon, CircleNotchIcon, PaperclipIcon, PaperPlaneTiltIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowUpIcon, CameraIcon, FileTextIcon, ListPlusIcon, CircleNotchIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { HostImage } from "@/components/host-file";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
+import { formatBytes } from "@/lib/format";
 import { isSendChord, isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
@@ -348,50 +349,54 @@ export function withSendHint(prompt: string, hint: string): string {
   return hint ? `${prompt} (${hint})` : prompt;
 }
 
-/** One attachment in the strip above the textarea. */
+/** One attachment in the strip above the textarea (2C: 52px card, 4px radius, 2px concentric thumbnail). */
 function AttachmentThumb({ attachment: a, onRemove }: { attachment: ComposerAttachment; onRemove: () => void }) {
   const { t } = useTranslation();
   const frame = cn(
     a.status === "error" ? "border-danger" : "border-border",
     a.status === "uploading" && "opacity-50",
   );
+  const sizeLabel = a.error ?? (a.file ? formatBytes(a.file.size) : "");
   return (
-    <span data-attachment={a.isImage ? "image" : "file"} className="group relative">
+    <span
+      data-attachment={a.isImage ? "image" : "file"}
+      data-signal={a.status === "error" ? "failed" : undefined}
+      title={a.error ?? a.name}
+      className={cn(
+        "group relative inline-flex h-[52px] max-w-60 shrink-0 items-center rounded-sm border bg-hover p-px pr-1.5 max-md:max-w-[calc(50%-0.25rem)]",
+        frame,
+      )}
+    >
       {a.isImage && a.preview ? (
-        <img src={a.preview} alt={a.name} title={a.error ?? a.name} className={cn("size-10 rounded border object-cover", frame)} />
+        <img src={a.preview} alt={a.name} className="size-12 shrink-0 rounded-thumb object-cover" />
       ) : a.isImage && a.path ? (
         // Restored from a draft: the picture is on the device, not in this page.
-        <span title={a.error ?? a.name} className={cn("block size-10 overflow-hidden rounded border", frame)}>
+        <span className="block size-12 shrink-0 overflow-hidden rounded-thumb">
           <HostImage path={a.path} alt={a.name} className="size-full object-cover" />
         </span>
       ) : (
-        <span
-          title={a.error ?? a.name}
-          className={cn("flex h-10 max-w-40 items-center gap-1.5 rounded border bg-panel px-2 font-mono text-2xs text-fg", frame)}
-        >
-          <FileTextIcon className="size-3.5 shrink-0 text-muted" />
-          <span className="truncate">{a.name}</span>
-        </span>
+        <FileTextIcon aria-hidden="true" className="mr-0.5 ml-2.5 size-4.5 shrink-0 text-muted" />
       )}
-      {a.status === "uploading" && <CircleNotchIcon className="absolute inset-0 m-auto size-4 animate-spin text-fg" />}
-      {/* Shown on hover, and with no hover to give: by Tab, on a touch screen
-          (one beside a mouse too: `any-pointer`), and always once failed — a
-          failed one holds sending until it goes. The press target is larger
-          than the mark (`after:`). Named by its file: a row of them is not a
-          row of the same button. */}
+      <span className="flex min-w-0 max-w-40 flex-col gap-0.5 px-2">
+        <span className="truncate text-xs font-medium text-fg">{a.name}</span>
+        {sizeLabel && (
+          <span className={cn("truncate font-mono text-2xs", a.status === "error" ? "text-danger" : "text-faint")}>
+            {sizeLabel}
+          </span>
+        )}
+      </span>
+      {a.status === "uploading" && (
+        <CircleNotchIcon className="mr-1 size-3.5 shrink-0 animate-spin text-muted" />
+      )}
+      {/* Inline remove button: always reachable by touch and keyboard without covering the thumbnail. */}
       <button
         type="button"
         title={t("remove attachment")}
         aria-label={t("remove {{name}}", { name: a.name })}
         onClick={onRemove}
-        data-signal="danger"
-        className={cn(
-          "absolute -top-1 -right-1 flex size-3.5 items-center justify-center bg-danger text-white after:absolute after:-inset-1 any-pointer-coarse:after:-inset-2",
-          a.status !== "error" &&
-            "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
-        )}
+        className="relative flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-faint opacity-75 transition-all after:absolute after:-inset-1 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-selected hover:text-fg focus-visible:opacity-100 any-pointer-coarse:opacity-100 any-pointer-coarse:after:-inset-2"
       >
-        <XIcon className="size-2.5" />
+        <XIcon className="size-3" />
       </button>
     </span>
   );
@@ -407,6 +412,7 @@ function AttachmentThumb({ attachment: a, onRemove }: { attachment: ComposerAtta
  * write fanned out to other composers) would abort the composition.
  */
 export function ComposerBox({
+  tray,
   attachments,
   allowAttach = true,
   allowVoice = true,
@@ -415,12 +421,16 @@ export function ComposerBox({
   onTextLive = onText,
   disabled = false,
   placeholder,
+  placeholderImportant = false,
   onSubmit,
   chips,
+  rightChips,
   send,
   autoFocus = false,
   enterSends = false,
 }: {
+  /** Optional outer tray top bar ("where it runs"): wraps the card in the 2C nested tray (`rounded-xl` 8px / `rounded-card` 5px). */
+  tray?: ReactNode;
   attachments: ComposerAttachments;
   /** Off for a surface that takes text only — the api chat backend's provider call has no attachment part. */
   allowAttach?: boolean;
@@ -432,9 +442,13 @@ export function ComposerBox({
   /** Nothing can be typed or attached (a send being settled, a read-only copy). */
   disabled?: boolean;
   placeholder: string;
+  /** True when the placeholder conveys blocking/queued/offline/loading state (uses >= 4.5:1 `faint` instead of `dim`). */
+  placeholderImportant?: boolean;
   onSubmit: () => void;
-  /** The pickers between the attach buttons and send. */
+  /** Left-side pickers next to attach (agent, model + effort). */
   chips?: ReactNode;
+  /** Right-side pickers next to voice & send (permission mode). */
+  rightChips?: ReactNode;
   send: {
     disabled: boolean;
     /** The button's name: send, add to queue, send as your answer, start session. */
@@ -518,10 +532,13 @@ export function ComposerBox({
     return field;
   };
 
-  return (
+  const card = (
     <div
       data-composer=""
-      className={cn("border border-border-strong bg-bg focus-within:border-fg", dragging && "border-fg bg-hover")}
+      className={cn(
+        "rounded-card border border-border-card bg-card shadow-card transition-colors focus-within:border-border-strong",
+        dragging && "border-fg bg-hover",
+      )}
       // Files dropped anywhere on the box are attached, as pasted ones are.
       onDragOver={(e) => {
         if (!canAttach || !draggingFiles(e)) return;
@@ -543,14 +560,17 @@ export function ComposerBox({
     >
       {allowVoice && <VoiceCancelled here={voice.here} />}
       {attachments.attachments.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 px-2 pt-2">
+        <div
+          data-attachments-strip=""
+          className="flex max-h-32 flex-wrap items-center gap-2 overflow-y-auto overscroll-contain px-[7px] pt-[7px] max-md:max-h-28"
+        >
           {attachments.attachments.map((a) => (
             <AttachmentThumb key={a.key} attachment={a} onRemove={() => attachments.remove(a.key)} />
           ))}
         </div>
       )}
       {attachments.heldBack > 0 && (
-        <p data-attachments-held-back="" data-signal="warn" className="px-2.5 pt-1.5 font-mono text-2xs break-words text-warn-fg">
+        <p data-attachments-held-back="" data-signal="warn" className="px-3.5 pt-2 font-mono text-2xs break-words text-warn-fg">
           {t("the returned message's {{count}} attachments do not fit beside the ones here and going up (at most {{max}}), so it waits in the queue as it was", {
             count: attachments.heldBack,
             max: MAX_ATTACHMENTS,
@@ -558,7 +578,7 @@ export function ComposerBox({
         </p>
       )}
       {attachments.refused.length > 0 && (
-        <p data-attachments-refused="" data-signal="warn" className="px-2.5 pt-1.5 font-mono text-2xs break-words text-warn-fg">
+        <p data-attachments-refused="" data-signal="warn" className="px-3.5 pt-2 font-mono text-2xs break-words text-warn-fg">
           {t("at most {{max}} attachments to a message, so these were not added: {{names}}", {
             max: MAX_ATTACHMENTS,
             names: attachments.refused.join(", "),
@@ -608,12 +628,15 @@ export function ComposerBox({
         }}
         rows={2}
         placeholder={placeholder}
-        className="max-h-40 min-h-11 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg placeholder:text-faint focus:outline-none disabled:opacity-40 md:max-h-72"
+        className={cn(
+          "max-h-40 min-h-12 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm leading-5.5 text-fg focus:outline-none disabled:cursor-not-allowed disabled:text-muted max-md:px-3.5 max-md:text-base max-md:leading-6 md:max-h-72",
+          placeholderImportant ? "placeholder:text-faint" : "placeholder:text-dim",
+        )}
       />
       {allowVoice && voice.visible && <VoiceNotice voice={voice} />}
       {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
-      {/* One toolbar row: attach + pickers left, send right. */}
-      <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
+      {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. Wraps cleanly when custom model input or long labels need room. */}
+      <div data-composer-bar="" className="flex flex-wrap items-center gap-1 px-[7px] pb-[7px] max-md:gap-0.5">
         {allowAttach && (
           <>
             <input
@@ -632,9 +655,9 @@ export function ComposerBox({
               title={t("attach files (or paste into the message box)")}
               disabled={disabled}
               onClick={() => fileInputRef.current?.click()}
-              className="flex size-6 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40"
+              className="flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40"
             >
-              <PaperclipIcon className="size-3.5" />
+              <PlusIcon className="size-4.5" />
             </button>
             {/* Phones only: accept="image/*" with no capture attribute makes
                 the OS offer the camera AND the photo library, where the
@@ -656,15 +679,16 @@ export function ComposerBox({
               title={t("take or choose a photo")}
               disabled={disabled}
               onClick={() => imageInputRef.current?.click()}
-              className="flex size-6 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 md:hidden"
+              className="flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 md:hidden"
             >
-              <CameraIcon className="size-3.5" />
+              <CameraIcon className="size-4" />
             </button>
           </>
         )}
         {chips}
-        {/* Voice input and send stay together, at the right. */}
-        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+        {/* Permission, voice input and send stay together at the right; wraps cleanly without overlapping left chips. */}
+        <span className="ml-auto flex max-w-full shrink-0 items-center gap-1 max-md:gap-0.5">
+          {rightChips}
           {allowVoice && voice.visible && <VoiceControls voice={voice} disabled={disabled} />}
           <button
             type="button"
@@ -673,18 +697,26 @@ export function ComposerBox({
             title={send.label}
             aria-label={send.label}
             data-variant="primary"
-            className="flex size-6.5 shrink-0 items-center justify-center bg-fg text-bg hover:bg-fg/85 disabled:opacity-40"
+            className="ml-0.5 flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-send bg-fg text-bg transition-colors hover:bg-fg/85 disabled:cursor-default disabled:bg-selected disabled:text-dim"
           >
             {send.busy ? (
-              <CircleNotchIcon className="size-3.5 animate-spin" />
+              <CircleNotchIcon className="size-4 animate-spin" />
             ) : send.queues ? (
-              <ListPlusIcon className="size-3.5" />
+              <ListPlusIcon className="size-4" />
             ) : (
-              <PaperPlaneTiltIcon className="size-3.5" />
+              <ArrowUpIcon className="size-4" />
             )}
           </button>
         </span>
       </div>
+    </div>
+  );
+
+  if (!tray) return card;
+  return (
+    <div data-composer-tray="" className="@container/tray rounded-xl border border-border-tray bg-tray px-0.5 pb-0.5">
+      {tray}
+      {card}
     </div>
   );
 }

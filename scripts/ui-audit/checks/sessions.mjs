@@ -127,8 +127,8 @@ async function auditNewChat(theme, view, context) {
   }
   if (!claude.textarea) fail("new-chat.textarea", null, "a textarea inside the composer");
   if (!claude.tabs || Math.round(claude.tabs.rect.h) !== 32) fail("new-chat.segmented-height", claude.tabs?.rect.h, "32px");
-  if (!claude.send || Math.round(claude.send.rect.w) !== 26 || Math.round(claude.send.rect.h) !== 26) {
-    fail("new-chat.send-size", claude.send?.rect, "26 x 26 px");
+  if (!claude.send || Math.round(claude.send.rect.w) !== 30 || Math.round(claude.send.rect.h) !== 30) {
+    fail("new-chat.send-size", claude.send?.rect, "30 x 30 px");
   }
   if (claude.overflow.doc > claude.overflow.win + 1) fail("new-chat.overflow", claude.overflow, "no horizontal overflow");
   if (view.name === "desktop") {
@@ -504,9 +504,21 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     const box = document.querySelector("[data-session-view] textarea");
     const send = document.querySelector('[data-session-view] button[data-variant="primary"]');
+    const isVisible = (e) => {
+      if (!e) return false;
+      const r = e.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const s = getComputedStyle(e);
+      return s.display !== "none" && s.visibility !== "hidden";
+    };
     const composerBox = document.querySelector("[data-session-view] [data-composer]");
-    // The composer's one toolbar row: attach, the chips, send.
-    const chips = composerBox?.lastElementChild ?? null;
+    // Only visible controls count: bottom toolbar row + visible tray slot (wide extra or narrow summary chip).
+    const chips = document.querySelector("[data-session-view] [data-composer-bar]") ?? composerBox?.lastElementChild ?? null;
+    const trayExtraEl = document.querySelector("[data-session-view] [data-tray-extra]");
+    const traySummaryEl = document.querySelector("[data-session-view] [data-tray-summary]");
+    const trayExtraVisible = isVisible(trayExtraEl);
+    const traySummaryVisible = isVisible(traySummaryEl);
+    const visibleRoots = [chips, trayExtraVisible ? trayExtraEl : null].filter(Boolean);
     // The header's second row: the session's source, account, branch, model drift and size.
     const metadata = document.querySelector("[data-session-view] header")?.children[1] ?? null;
     // The chip that copies the name other agents message the session by.
@@ -526,20 +538,65 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
         cut: !name || name.scrollWidth > name.clientWidth,
       };
     }
+    const barText = chips ? chips.innerText.replace(/\s+/g, " ").trim() : "";
+    const comboboxes = chips ? [...chips.querySelectorAll('[role="combobox"]')].filter(isVisible) : [];
+    const modelTrigger = comboboxes[0] ?? null;
+    const effortTrigger = comboboxes.find((el) => el.querySelector("[data-effort-value]")) ?? null;
+    const effortShortEl = effortTrigger?.querySelector("[data-effort-short]") ?? null;
+    const visibleModelText = modelTrigger ? modelTrigger.innerText.replace(/\s+/g, " ").trim() : "";
+    const visibleEffortText = effortTrigger ? effortTrigger.innerText.replace(/\s+/g, " ").trim() : "";
+    const effortShortAriaHidden = effortShortEl?.getAttribute("aria-hidden") === "true";
+    const effortBeforeContent = effortShortEl ? getComputedStyle(effortShortEl, "::before").content : "none";
+    const effortShortStyle = effortShortEl ? getComputedStyle(effortShortEl) : null;
+    const visibleEffortShort =
+      effortShortEl &&
+      effortShortStyle &&
+      effortShortStyle.display !== "none" &&
+      effortShortStyle.visibility !== "hidden" &&
+      effortBeforeContent &&
+      effortBeforeContent !== "none" &&
+      effortBeforeContent !== '""'
+        ? effortBeforeContent.replace(/^["']|["']$/g, "")
+        : "";
+    const effortDescIds = (effortTrigger?.getAttribute("aria-describedby") ?? "").trim().split(/\s+/).filter(Boolean);
+    const effortAccessibleDesc = effortDescIds
+      .map((id) => document.getElementById(id))
+      .filter((el) => {
+        if (!el || el.getAttribute("aria-hidden") === "true") return false;
+        const s = getComputedStyle(el);
+        return s.display !== "none" && s.visibility !== "hidden";
+      })
+      .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+      .filter(Boolean)
+      .join(" ");
+    const visibleOpeners = (root) =>
+      [...root.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]')].filter(isVisible).length;
+    const visibleEnabled = (root) =>
+      [...root.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled).length;
+    const visibleMarks = (root) =>
+      [...root.querySelectorAll("[data-signal]")].filter(isVisible).length;
     return {
       agentName,
       banner: words,
       composer: box ? { placeholder: box.getAttribute("placeholder"), editable: !box.disabled, send: send ? !send.disabled : null } : null,
       composerBox: rect(composerBox),
+      trayExtraVisible,
+      traySummaryVisible,
+      traySummaryText: traySummaryVisible ? traySummaryEl.innerText.replace(/\s+/g, " ").trim() : "",
       chips: chips
         ? {
             rect: rect(chips),
-            text: chips.innerText.replace(/\s+/g, " ").trim(),
-            // Every control in the row that opens something: a picker, a gauge's overview.
-            openers: chips.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]').length,
-            // What in the row can still be pressed, and any mark it carries (the model list's fallback warning).
-            enabled: [...chips.querySelectorAll("button")].filter((b) => !b.disabled).length,
-            marks: chips.querySelectorAll("[data-signal]").length,
+            barText,
+            visibleModelText,
+            visibleEffortText,
+            visibleEffortShort,
+            effortShortAriaHidden,
+            effortAccessibleDesc,
+            text: visibleRoots.map((r) => r.innerText.replace(/\s+/g, " ").trim()).filter(Boolean).join(" "),
+            // Every visible control that opens something: model, effort, permission, and visible quota/summary trigger.
+            openers: visibleRoots.reduce((n, r) => n + visibleOpeners(r), 0) + (traySummaryVisible ? 1 : 0),
+            enabled: visibleRoots.reduce((n, r) => n + visibleEnabled(r), 0),
+            marks: visibleRoots.reduce((n, r) => n + visibleMarks(r), 0),
             // What the row holds, and where: a value arriving moves what comes after it.
             items: [...chips.children].map((e) => ({ text: e.innerText.trim(), ...rect(e) })).filter((e) => e.w > 1),
           }
@@ -552,17 +609,36 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
     };
   });
+  // On narrow viewports (`!trayExtraVisible`), open the visible summary chip in both `live` and `offline` states to inspect its popover contents.
+  let summaryPopoverText = "";
+  let summaryPopoverSections = [];
+  if ((live || variant === "offline") && !state.trayExtraVisible && state.traySummaryVisible) {
+    await page.locator("[data-session-view] [data-tray-summary]").click();
+    await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3000 }).catch(() => undefined);
+    await page.waitForTimeout(150);
+    const pop = await page.evaluate(() => {
+      const el = document.querySelector("[data-tray-summary-popover]");
+      if (!el) return { text: "", sections: [] };
+      const sections = [...el.querySelectorAll("[data-summary-section]")].map((s) => s.getAttribute("data-summary-section") ?? "");
+      return { text: el.innerText.replace(/\s+/g, " ").trim(), sections };
+    });
+    summaryPopoverText = pop.text;
+    summaryPopoverSections = pop.sections;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(150);
+  }
   if (state.agentName) state.agentName.corners = await cornerProblems(page, "[data-session-view] header [data-agent-name]");
   const tag = `${variant === "copy" ? "" : `-${variant}`}${lang === "en" ? "" : `-${lang}`}`;
   await snap(page, { path: `${out}/session-from-copy${tag}-${theme}-${view.name}.png`, animations: "disabled" });
   const { text, ...measured } = state;
-  results.push({ mode: `session-from-copy${variant === "copy" ? "" : `-${variant}`}`, lang, theme, viewport: view.name, ...measured });
+  results.push({ mode: `session-from-copy${variant === "copy" ? "" : `-${variant}`}`, lang, theme, viewport: view.name, ...measured, summaryPopoverText, summaryPopoverSections });
   const where = { lang, state: variant };
   if (!text.includes(COPY_FIRST_WORDS) || !text.includes(COPY_LAST_WORDS)) fail("session-from-copy.transcript", where, "the copy's transcript drawn, first item to last");
   if (state.opening > 0) fail("session-from-copy.opening", { ...where, opening: state.opening }, "no loading line over a drawn transcript");
   if (state.overflow.doc > state.overflow.win + 1) fail("session-from-copy.overflow", { ...where, ...state.overflow }, "no horizontal overflow");
   const c = state.composer;
   const chipWords = state.chips?.text ?? "";
+  const barWords = state.chips?.barText ?? "";
   const header = state.metadata?.text ?? "";
   // The agent name: the live machine's, on a 20px mono 11px chip in the
   // metadata row, whole, its corner on the ladder, with its tooltip; never the copy's.
@@ -590,9 +666,33 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     // The row as it is while the machine's state is not in, with attach (and
     // the camera, on a phone) and send disabled as the read-only box has them.
-    const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
-    if (!state.chips || chipWords !== "" || state.chips.openers > 0 || state.chips.enabled > 0 || state.chips.marks > 0) {
-      fail("session-from-copy.offline-chips", { ...where, chips: state.chips, shown: shownWords }, "no model, effort, permission, quota or context in the composer's row, no mark, and nothing there to press or open");
+    // On mobile the offline tray summary chip may surface connection state alone — never quota/context/checklist/model/effort/permission.
+    const visibleOfflineText = [chipWords, state.traySummaryText, summaryPopoverText].filter(Boolean).join(" ");
+    const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => visibleOfflineText.includes(w));
+    const barOpeners = state.chips ? state.chips.openers - (state.traySummaryVisible ? 1 : 0) : 0;
+    const forbiddenOfflineSections = summaryPopoverSections.filter((s) => s !== "connection");
+    const offlinePopoverHasPercent = /\d+%/.test(summaryPopoverText);
+    if (
+      !state.chips ||
+      chipWords !== "" ||
+      barOpeners > 0 ||
+      state.chips.enabled > 0 ||
+      state.chips.marks > 0 ||
+      shownWords.length > 0 ||
+      (!state.trayExtraVisible && state.traySummaryVisible && (!summaryPopoverText || forbiddenOfflineSections.length > 0 || offlinePopoverHasPercent))
+    ) {
+      fail(
+        "session-from-copy.offline-chips",
+        {
+          ...where,
+          chips: state.chips,
+          traySummaryText: state.traySummaryText,
+          summaryPopoverText,
+          summaryPopoverSections,
+          shown: shownWords,
+        },
+        "no model, effort, permission, quota or context in the composer's row or offline summary popover, no mark, and nothing there to press or open",
+      );
     }
     if (header.includes(COPY_ACCOUNT_WORDS) || header.includes(COPY_UNBOUND_WORDS[lang])) {
       fail("session-from-copy.offline-account", { ...where, header }, "no account in the header while the page is on the copy");
@@ -604,10 +704,50 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     if (!c || c.placeholder === COPY_COMPOSER_WORDS[lang] || !c.editable) {
       fail("session-from-copy.live-composer", { ...where, composer: c }, "an editable box that no longer waits for the session");
     }
-    const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
-    const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
-    if (missing.length || defaults.length || CJK.test(chipWords) || (state.chips?.openers ?? 0) < 3) {
-      fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own ${COPY_OWN_WORDS.join(", ")}, untranslated, and its model, effort and permission pickers`);
+    if (!state.trayExtraVisible && (!state.traySummaryVisible || !summaryPopoverText)) {
+      fail("session-from-copy.live-summary", { ...where, traySummaryVisible: state.traySummaryVisible, summaryPopoverText }, "visible narrow tray summary chip opening its details popover on mobile");
+    }
+    const visModel = state.chips?.visibleModelText ?? "";
+    const visEffort = state.chips?.visibleEffortText ?? "";
+    const visEffortShort = state.chips?.visibleEffortShort ?? "";
+    const effortShortAriaHidden = state.chips?.effortShortAriaHidden === true;
+    const effortAccessibleDesc = state.chips?.effortAccessibleDesc ?? "";
+    if (state.trayExtraVisible) {
+      const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
+      const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
+      if (
+        !visModel.includes("sonnet") ||
+        !visEffort.includes("low") ||
+        !effortAccessibleDesc.includes("low") ||
+        missing.length ||
+        defaults.length ||
+        CJK.test(barWords) ||
+        (state.chips?.openers ?? 0) < 4
+      ) {
+        fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own visible ${COPY_OWN_WORDS.join(", ")}, untranslated, accessible effort description, and its model, effort and permission pickers`);
+      }
+    } else {
+      // Narrow layout: verify visible model text, visible aria-hidden short effort ("L"), explicit aria-describedby full rung ("low", independent of title or hidden textContent), visible permission, and opened summary popover quota/context separately.
+      const narrowSurface = [barWords, effortAccessibleDesc, summaryPopoverText].filter(Boolean).join(" ");
+      const defaults = COPY_DEFAULT_WORDS.filter((w) => narrowSurface.includes(w));
+      const missingPopover = ["37%", "21%", "42%"].filter((w) => !summaryPopoverText.includes(w));
+      if (
+        !visModel.includes("sonnet") ||
+        visEffortShort !== "L" ||
+        !effortShortAriaHidden ||
+        !effortAccessibleDesc.includes("low") ||
+        !barWords.includes("plan") ||
+        missingPopover.length ||
+        defaults.length ||
+        CJK.test(barWords) ||
+        (state.chips?.openers ?? 0) < 4
+      ) {
+        fail(
+          "session-from-copy.live-chips",
+          { ...where, chips: state.chips, summaryPopoverText, missingPopover, defaults },
+          `visible model "sonnet", visible aria-hidden short effort "L", aria-describedby full effort "low", visible permission "plan", 4 visible openers, and summary popover readouts 37%/21%/42%`,
+        );
+      }
     }
     if (!header.includes(COPY_ACCOUNT_WORDS)) fail("session-from-copy.live-account", { ...where, header }, `the account the session runs on, "${COPY_ACCOUNT_WORDS}"`);
     return state;
@@ -981,8 +1121,8 @@ async function auditAcpPermission(theme, view, context) {
         await chip(names.permission).waitFor();
       };
       await load();
-      const effortChip = chip(names.effort);
       const permissionChip = chip(names.permission);
+      const effortChip = chip(names.effort);
       const effort = await closedOf(effortChip);
       const closed = await closedOf(permissionChip);
       await snap(page, { path: `${out}/acp-permission-${state}${tag}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
@@ -1657,6 +1797,298 @@ async function auditMessageImages(theme, view, context) {
 }
 
 /**
+ * Nested composer layout geometry (`?fixture=composer`): verifies real rendered
+ * Chromium dimensions for (1) 20 long-named attachments scrolling inside the
+ * capped attachment strip without pushing the send button off-screen, and (2)
+ * custom model ID input coexisting with adjacent toolbar controls without
+ * bounding-box overlap or horizontal overflow.
+ */
+async function auditComposerLayout(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "composer", id, actual, expected });
+
+  // 1. Attachment strip bounded scroll height with 20 long-named images.
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=attach&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-composer] textarea", { timeout: 5_000 });
+  await page.evaluate(async () => {
+    const inputs = [...document.querySelectorAll("[data-composer] input[type=file]")];
+    const target = inputs[1] ?? inputs[0];
+    if (!target) return;
+    const transfer = new DataTransfer();
+    for (let i = 0; i < 20; i++) {
+      transfer.items.add(new File(["png"], `very-long-attachment-filename-segment-${i}.png`, { type: "image/png" }));
+    }
+    target.files = transfer.files;
+    target.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.waitForFunction(() => document.querySelectorAll("[data-attachments-strip] > *").length >= 20, undefined, { timeout: 5_000 });
+  await page.waitForTimeout(150);
+
+  const attachMetrics = await page.evaluate(() => {
+    const strip = document.querySelector("[data-attachments-strip]");
+    const send = document.querySelector('[data-composer] button[data-variant="primary"]');
+    const sRect = strip ? strip.getBoundingClientRect() : null;
+    const sendRect = send ? send.getBoundingClientRect() : null;
+    return {
+      count: strip ? strip.children.length : 0,
+      clientHeight: strip ? strip.clientHeight : 0,
+      scrollHeight: strip ? strip.scrollHeight : 0,
+      rectHeight: sRect ? +sRect.height.toFixed(1) : 0,
+      sendBottom: sendRect ? +sendRect.bottom.toFixed(1) : null,
+      viewportHeight: window.innerHeight,
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+    };
+  });
+  const maxStripHeight = view.width < 768 ? 114 : 130;
+  if (attachMetrics.scrollHeight <= attachMetrics.clientHeight || attachMetrics.clientHeight > maxStripHeight) {
+    fail(
+      "composer.attachments.scroll-bounds",
+      attachMetrics,
+      `attachment strip scrolls internally (scrollHeight > clientHeight) and stays <= ${maxStripHeight}px tall`,
+    );
+  }
+  if (attachMetrics.sendBottom === null || attachMetrics.sendBottom > attachMetrics.viewportHeight + 1) {
+    fail("composer.attachments.send-visible", attachMetrics, "send button stays inside the viewport with 20 attachments");
+  }
+  if (attachMetrics.overflow.doc > attachMetrics.overflow.win + 1) {
+    fail("composer.attachments.overflow", attachMetrics.overflow, "no horizontal overflow with 20 long-named attachments");
+  }
+
+  const measureToolbarGeometry = () =>
+    page.evaluate(() => {
+      const composer = document.querySelector("[data-composer]");
+      const bar = document.querySelector("[data-composer-bar]");
+      const boxRect = composer ? composer.getBoundingClientRect() : null;
+      const isVisible = (el) => {
+        if (el.getAttribute("aria-hidden") === "true") return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 1.5 || r.height <= 1.5) return false;
+        const s = getComputedStyle(el);
+        return s.display !== "none" && s.visibility !== "hidden";
+      };
+      const controls = bar
+        ? [...bar.querySelectorAll('button, input:not([type="file"])')].filter(isVisible).map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              tag: el.tagName,
+              ariaLabel: el.getAttribute("aria-label") || "",
+              label: el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent?.trim() || "",
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              width: +r.width.toFixed(1),
+              height: +r.height.toFixed(1),
+            };
+          })
+        : [];
+      const modelTriggerEl = bar?.querySelector('[role="combobox"][aria-label="model"]') ?? null;
+      const modelValueEl = modelTriggerEl?.querySelector("span.truncate") ?? modelTriggerEl?.querySelector("span") ?? null;
+      const modelValue = modelValueEl
+        ? {
+            text: (modelValueEl.textContent ?? "").trim(),
+            scrollWidth: modelValueEl.scrollWidth,
+            clientWidth: modelValueEl.clientWidth,
+            truncated: modelValueEl.scrollWidth > modelValueEl.clientWidth,
+          }
+        : null;
+      const overlaps = [];
+      for (let i = 0; i < controls.length; i++) {
+        for (let j = i + 1; j < controls.length; j++) {
+          const a = controls[i];
+          const b = controls[j];
+          const sepX = a.right <= b.left + 1 || b.right <= a.left + 1;
+          const sepY = a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+          if (!sepX && !sepY) overlaps.push([a, b]);
+        }
+      }
+      const clipped = boxRect
+        ? controls.filter((c) => c.left < boxRect.left - 1 || c.right > boxRect.right + 1)
+        : [];
+      const modelCtrl = controls.find((c) => c.ariaLabel === "model") ?? null;
+      const effortCtrl = controls.find((c) => c.ariaLabel === "effort") ?? null;
+      const permCtrl = controls.find((c) => c.ariaLabel === "permission") ?? null;
+      return {
+        barWidth: bar ? +bar.getBoundingClientRect().width.toFixed(1) : null,
+        controlsCount: controls.length,
+        controls: controls.map((c) => ({ label: c.label, width: c.width, top: c.top })),
+        hasCustomInput: controls.some((c) => c.tag === "INPUT"),
+        chipHeights: { model: modelCtrl?.height ?? null, effort: effortCtrl?.height ?? null, permission: permCtrl?.height ?? null },
+        modelEffortSameRow: modelCtrl && effortCtrl ? Math.abs(modelCtrl.top - effortCtrl.top) <= 1.5 : null,
+        modelValue,
+        overlaps,
+        clipped,
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+      };
+    });
+
+  // 1b. Session long-paths: long model name ("Model Alpha Extended 2026") renders untruncated at 1440/1280/390.
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=long-paths&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-composer-bar] [role="combobox"][aria-label="model"]')?.textContent?.includes("Model Alpha Extended 2026"),
+    { timeout: 5_000 },
+  );
+  const sessionLongMetrics = await measureToolbarGeometry();
+  if (
+    sessionLongMetrics.overlaps.length > 0 ||
+    sessionLongMetrics.clipped.length > 0 ||
+    !sessionLongMetrics.modelValue ||
+    sessionLongMetrics.modelValue.truncated
+  ) {
+    fail("composer.session-long-model.no-truncate", sessionLongMetrics, "session long-paths renders full model name (scrollWidth <= clientWidth) without overlap or clip");
+  }
+  let sessionLong1280 = null;
+  if (view.name === "desktop") {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(50);
+    sessionLong1280 = await measureToolbarGeometry();
+    if (
+      sessionLong1280.overlaps.length > 0 ||
+      sessionLong1280.clipped.length > 0 ||
+      !sessionLong1280.modelValue ||
+      sessionLong1280.modelValue.truncated
+    ) {
+      fail("composer.session-long-model.no-truncate-1280", sessionLong1280, "session long-paths at 1280px renders full model name (scrollWidth <= clientWidth) without overlap or clip");
+    }
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.waitForTimeout(50);
+  }
+
+  // 2. New-session full-load row (Agent + long model name + Effort + Permission + Mic + Send):
+  //    verify 30px aligned chip heights, full untruncated model value at 1440/1280/390, zero overlap/clip,
+  //    real Chromium Tab between the two native Selects, closed-trigger typeahead, and keyboard scroll-into-view.
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=new&scenario=long-paths&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector('[data-composer-bar] [role="combobox"][aria-label="model"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-composer-bar] [role="combobox"][aria-label="effort"]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-composer-bar] [role="combobox"][aria-label="model"]')?.textContent?.includes("Model Alpha Extended 2026") &&
+      document.querySelector('[data-composer-bar] [role="combobox"][aria-label="effort"]')?.textContent?.trim() === "xhigh",
+    { timeout: 5_000 },
+  );
+  const fullLoadMetrics = await measureToolbarGeometry();
+  if (
+    fullLoadMetrics.overlaps.length > 0 ||
+    fullLoadMetrics.clipped.length > 0 ||
+    fullLoadMetrics.overflow.doc > fullLoadMetrics.overflow.win + 1 ||
+    !fullLoadMetrics.modelEffortSameRow
+  ) {
+    fail("composer.full-load.no-overlap", fullLoadMetrics, "full-load new-session toolbar (Agent + long model + effort + permission + mic + send) keeps model & effort on one row with zero overlap/clip/overflow");
+  }
+  if (!fullLoadMetrics.modelValue || fullLoadMetrics.modelValue.truncated) {
+    fail("composer.full-load.model-no-truncate", fullLoadMetrics, "full-load new-session renders full model name (scrollWidth <= clientWidth)");
+  }
+  let fullLoad1280 = null;
+  if (view.name === "desktop") {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(50);
+    fullLoad1280 = await measureToolbarGeometry();
+    if (
+      fullLoad1280.overlaps.length > 0 ||
+      fullLoad1280.clipped.length > 0 ||
+      fullLoad1280.overflow.doc > fullLoad1280.overflow.win + 1 ||
+      !fullLoad1280.modelEffortSameRow ||
+      !fullLoad1280.modelValue ||
+      fullLoad1280.modelValue.truncated
+    ) {
+      fail("composer.full-load.model-no-truncate-1280", fullLoad1280, "full-load new-session at 1280px renders full model name (scrollWidth <= clientWidth) on one row with effort and zero overlap/clip");
+    }
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.waitForTimeout(50);
+  }
+  const { model: mH, effort: eH, permission: pH } = fullLoadMetrics.chipHeights;
+  if (mH === null || eH === null || pH === null || Math.abs(mH - 30) > 1 || Math.abs(eH - 30) > 1 || Math.abs(pH - 30) > 1) {
+    fail("composer.chips.aligned-height", fullLoadMetrics.chipHeights, "model, effort, and permission chips all measure 30px (h-7.5)");
+  }
+
+  // Real browser Tab / Shift+Tab between the two independent native Base UI Select triggers.
+  const modelBtn = page.locator('[data-composer-bar] [role="combobox"][aria-label="model"]');
+  await modelBtn.focus();
+  await page.waitForTimeout(50);
+  const tabFlow = {};
+  tabFlow.startAria = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(60);
+  tabFlow.afterTabAria = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+  // Closed-trigger typeahead directly commits effort while both chips coexist ("xhigh" -> "m" -> "max").
+  await page.keyboard.press("m");
+  await page.waitForTimeout(80);
+  tabFlow.closedEffortAfterM = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? null);
+  await page.keyboard.press("Shift+Tab");
+  await page.waitForTimeout(60);
+  tabFlow.afterShiftTabAria = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+  if (
+    tabFlow.startAria !== "model" ||
+    tabFlow.afterTabAria !== "effort" ||
+    tabFlow.closedEffortAfterM !== "max" ||
+    tabFlow.afterShiftTabAria !== "model"
+  ) {
+    fail("composer.model-picker.tab-flow", tabFlow, "real Tab moves model -> effort (closed m commits max) -> Shift+Tab -> model");
+  }
+
+  // Verify End and letter typeahead scroll the focused option into the visible viewport when the native Select popup scrolls.
+  await page.keyboard.press("ArrowDown");
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.waitForTimeout(100);
+  await page.evaluate(() => {
+    const pop = [...document.querySelectorAll('[role="listbox"]')].find((el) => !el.closest("[hidden]"));
+    if (pop) {
+      pop.style.maxHeight = "72px";
+      pop.style.overflowY = "auto";
+    }
+  });
+  const readScroll = () =>
+    page.evaluate(() => {
+      const pop = [...document.querySelectorAll('[role="listbox"]')].find((el) => !el.closest("[hidden]"));
+      const active = document.activeElement;
+      if (!pop || !active) return null;
+      const pr = pop.getBoundingClientRect();
+      const ar = active.getBoundingClientRect();
+      return {
+        text: active.textContent?.trim() ?? "",
+        scrollTop: Math.round(pop.scrollTop),
+        inView: ar.top >= pr.top - 1 && ar.bottom <= pr.bottom + 1,
+      };
+    });
+  await page.keyboard.press("End");
+  await page.waitForTimeout(100);
+  const endScroll = await readScroll();
+  await page.keyboard.press("Home");
+  await page.waitForTimeout(80);
+  await page.keyboard.press("c");
+  await page.waitForTimeout(100);
+  const typeaheadScroll = await readScroll();
+  if (!endScroll || endScroll.scrollTop <= 0 || !endScroll.inView || !typeaheadScroll || typeaheadScroll.scrollTop <= 0 || !typeaheadScroll.inView) {
+    fail("composer.model-picker.keyboard-scroll", { endScroll, typeaheadScroll }, "End and typeahead scroll the focused option into the visible Select popup viewport");
+  }
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+
+  // 3. New-session toolbar with custom model input open: zero overlap between any visible controls.
+  await modelBtn.click();
+  await page.waitForSelector('[role="listbox"]:visible [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"]:visible [role="option"]').last().click();
+  await page.waitForSelector('input[aria-label="custom model id"]', { timeout: 5_000 });
+  await page.locator('input[aria-label="custom model id"]').fill("custom-reasoning-v2");
+  await page.waitForTimeout(100);
+
+  const toolbarMetrics = await measureToolbarGeometry();
+  results.push({ mode: "composer-layout", theme, viewport: view.name, attachMetrics, sessionLongMetrics, sessionLong1280, fullLoadMetrics, fullLoad1280, tabFlow, toolbarMetrics });
+  if (!toolbarMetrics.hasCustomInput || toolbarMetrics.overlaps.length > 0 || toolbarMetrics.clipped.length > 0) {
+    fail("composer.custom-model.no-overlap", toolbarMetrics, "custom model input and adjacent controls do not overlap or clip outside the composer card");
+  }
+  if (toolbarMetrics.overflow.doc > toolbarMetrics.overflow.win + 1) {
+    fail("composer.custom-model.overflow", toolbarMetrics.overflow, "no horizontal overflow with custom model input open");
+  }
+
+  await page.close();
+}
+
+/**
  * Transcript message cards, step cards/rows, and fenced code blocks with
  * concentric copy buttons (`?fixture=transcript-cards`): checks flat and
  * bubble layouts across themes and viewports for V1–V5 (including hovered copy
@@ -1814,6 +2246,7 @@ async function auditTranscriptCards(theme, view, context) {
     auditCrossSession,
     auditMcpNotice,
     auditMessageImages,
+    auditComposerLayout,
     auditTranscriptCards,
   };
 }

@@ -14,7 +14,7 @@ import type { VoiceInput } from "./use-voice-input";
 import { voiceUnavailableText } from "./voice-text";
 
 const GHOST =
-  "flex size-6 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40";
+  "flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40";
 
 /** The button. Its state (`data-voice-state`) is the modal's while that is open. */
 export function VoiceControls({ voice, disabled = false }: { voice: VoiceInput; disabled?: boolean }) {
@@ -42,7 +42,7 @@ export function VoiceControls({ voice, disabled = false }: { voice: VoiceInput; 
         onClick={() => voice.press()}
         className={cn(GHOST, unavailable && "opacity-40")}
       >
-        {state.kind === "denied" ? <MicrophoneSlashIcon className="size-3.5" /> : <MicrophoneIcon className="size-3.5" />}
+        {state.kind === "denied" ? <MicrophoneSlashIcon className="size-4.5" /> : <MicrophoneIcon className="size-4.5" />}
       </button>
     </span>
   );

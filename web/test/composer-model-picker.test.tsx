@@ -1,0 +1,887 @@
+// Independent 2C ComposerModelChip + ComposerEffortChip keyboard navigation,
+// closed/open Base UI Select typeahead, narrow effort differentiation,
+// ComposerBox attachment scroll & toolbar wrapping, important placeholder
+// contrast, and TraySummaryChip legacy-local / stale / blocked alerting.
+//
+// `import * as React` because the test directory is outside the tsconfig's
+// `include`, so tsx compiles JSX here with the classic runtime.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test, { after, afterEach } from "node:test";
+import { installJsdom } from "./jsdom.js";
+
+const { window, document, container } = installJsdom();
+// Relative requests (`new Request("/api/...")`) resolve as on a page.
+(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
+after(() => {
+  (window as unknown as { close(): void }).close();
+  setTimeout(() => process.exit(), 50);
+});
+
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { I18nextProvider } = await import("react-i18next");
+const { default: i18n } = await import("./i18n-all.js");
+const { ComposerEffortChip, ComposerModelChip, shortEffortLabel } = await import("../src/features/sessions/composer-model-picker.js");
+const { ComposerBox } = await import("../src/features/sessions/composer-box.js");
+const { TraySummaryChip } = await import("../src/features/sessions/composer-tray-summary.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+const { MachineProvider } = await import("../src/lib/machines/context.js");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const registry = await import("../src/lib/machines/registry.js");
+const { constantStore } = await import("../src/lib/machines/store.js");
+
+type Root = ReturnType<typeof createRoot>;
+let root: Root | null = null;
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
+  await i18n.changeLanguage("en");
+});
+
+async function render(node: React.ReactNode): Promise<void> {
+  await act(async () => root?.unmount());
+  document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
+  root = createRoot(container);
+  await act(async () => root!.render(<I18nextProvider i18n={i18n}>{node}</I18nextProvider>));
+}
+
+const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
+
+async function key(k: string, target?: Element | null): Promise<void> {
+  const el = target ?? document.activeElement ?? document.body;
+  await act(async () => {
+    el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new window.KeyboardEvent("keyup", { key: k, bubbles: true, cancelable: true }));
+  });
+  await settle();
+}
+
+async function click(el: HTMLElement): Promise<void> {
+  await act(async () => {
+    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", button: 0 }));
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  await settle();
+  await act(async () => {
+    el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "mouse", button: 0 }));
+    el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  await settle();
+}
+
+async function hover(el: HTMLElement): Promise<void> {
+  await act(async () => {
+    el.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
+    el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", movementX: 1, movementY: 1 } as PointerEventInit));
+    el.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, movementX: 1, movementY: 1 } as MouseEventInit));
+  });
+  await settle();
+}
+
+/** Collect document-order tabbable elements, excluding hidden/inert/disabled/negative-tabIndex nodes. */
+function documentTabbables(): HTMLElement[] {
+  const candidates = [...document.querySelectorAll<HTMLElement>("button, input, textarea, select, a[href], [tabindex]")];
+  return candidates.filter((el) => {
+    if (el.closest("[hidden], [inert]")) return false;
+    if ((el as HTMLButtonElement).disabled) return false;
+    if (el.getAttribute("aria-hidden") === "true" && !el.hasAttribute("data-base-ui-focus-guard")) return false;
+    return el.tabIndex >= 0;
+  });
+}
+
+/** Real document-order Tab / Shift+Tab focus traversal without manually targeting popup internals. */
+async function pressTab(shiftKey = false): Promise<void> {
+  const active = (document.activeElement as HTMLElement | null) ?? document.body;
+  const ev = new window.KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+  await act(async () => {
+    active.dispatchEvent(ev);
+  });
+  if (!ev.defaultPrevented) {
+    const order = documentTabbables();
+    const idx = order.indexOf(active);
+    const next = shiftKey
+      ? (idx > 0 ? order[idx - 1] : order[order.length - 1])
+      : (idx >= 0 && idx + 1 < order.length ? order[idx + 1] : order[0]);
+    if (next) {
+      await act(async () => {
+        next.focus();
+      });
+    }
+  }
+  await settle();
+}
+
+const MODELS = [
+  { id: "alpha", label: "Alpha", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+  { id: "beta", label: "Beta", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+  { id: "bravo", label: "Bravo", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+  { id: "compact", label: "Compact", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  { id: "gamma", label: "Gamma", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+];
+
+const FIVE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+function PickerHarness({
+  initialModel = "beta",
+  initialEffort = "xhigh",
+  effortDisabled = false,
+  onPickModel,
+  onPickEffort,
+  trailing,
+}: {
+  initialModel?: string;
+  initialEffort?: string;
+  effortDisabled?: boolean;
+  onPickModel?: (m: string) => void;
+  onPickEffort?: (e: string) => void;
+  trailing?: React.ReactNode;
+}) {
+  const [modelId, setModelId] = React.useState(initialModel);
+  const [effort, setEffort] = React.useState(initialEffort);
+  const active = MODELS.find((m) => m.id === modelId) ?? MODELS[0]!;
+  const efforts = active.efforts ?? [];
+  const resolvedEffort = efforts.includes(effort) ? effort : (active.defaultEffort ?? efforts[0] ?? null);
+  return (
+    <>
+      <ComposerModelChip
+        source="claude"
+        models={MODELS}
+        value={active.id}
+        customId={null}
+        onChange={(next) => {
+          setModelId(next);
+          const nextModel = MODELS.find((m) => m.id === next);
+          if (nextModel?.efforts && !nextModel.efforts.includes(effort)) {
+            setEffort(nextModel.defaultEffort ?? nextModel.efforts[0] ?? "medium");
+          }
+          onPickModel?.(next);
+        }}
+      />
+      {resolvedEffort !== null && (
+        <ComposerEffortChip
+          value={resolvedEffort}
+          options={efforts}
+          onChange={(next) => {
+            setEffort(next);
+            onPickEffort?.(next);
+          }}
+          disabled={effortDisabled}
+        />
+      )}
+      {trailing}
+    </>
+  );
+}
+
+const modelTrigger = () => container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="model"]')!;
+const effortTrigger = () => container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="effort"]')!;
+const openListbox = () =>
+  [...document.querySelectorAll<HTMLElement>('[role="listbox"]')].find((l) => !l.closest("[hidden]")) ?? null;
+const highlightedOption = () =>
+  openListbox()?.querySelector<HTMLElement>('[role="option"][data-highlighted]')?.textContent?.trim() ?? null;
+
+test("ComposerModelChip + ComposerEffortChip keyboard navigation: arrows open and move, Home/End and typeahead jump, Enter picks and restores focus, Escape cancels", async () => {
+  const pickedModels: string[] = [];
+  const pickedEfforts: string[] = [];
+  await render(<PickerHarness onPickModel={(m) => pickedModels.push(m)} onPickEffort={(e) => pickedEfforts.push(e)} />);
+
+  // 1. Model Select: ArrowDown opens on chosen option ("Beta"), arrows/Home/End/typeahead work, Escape cancels & restores focus.
+  await act(async () => modelTrigger().focus());
+  await settle();
+  await key("ArrowDown");
+  assert.ok(openListbox(), "ArrowDown opens the model list");
+  assert.equal(highlightedOption(), "Beta", "initial focus lands on chosen model");
+  assert.equal(document.activeElement?.textContent?.trim(), "Beta");
+
+  await key("ArrowDown");
+  assert.equal(highlightedOption(), "Bravo");
+  await key("ArrowUp");
+  await key("ArrowUp");
+  assert.equal(highlightedOption(), "Alpha");
+  await key("End");
+  assert.equal(highlightedOption(), "custom…");
+  await key("Home");
+  assert.equal(highlightedOption(), "Alpha");
+
+  // Typeahead starts after chosen "Beta" -> "Bravo", then wraps to "Beta".
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo", "typeahead starts after chosen Beta and lands on Bravo");
+  await key("b");
+  assert.equal(highlightedOption(), "Beta", "pressing b again wraps back to Beta");
+
+  await key("Escape");
+  assert.equal(openListbox(), null, "Escape closes model list");
+  assert.deepEqual(pickedModels, [], "Escape makes no model selection");
+  assert.equal(document.activeElement, modelTrigger(), "focus returns to model trigger after Escape");
+
+  await key("ArrowDown");
+  await key("ArrowDown");
+  assert.equal(highlightedOption(), "Bravo");
+  await key("Enter");
+  assert.deepEqual(pickedModels, ["bravo"], "Enter commits highlighted model");
+  assert.equal(openListbox(), null, "Enter closes model list");
+  assert.equal(document.activeElement, modelTrigger(), "focus returns to model trigger after Enter");
+
+  // 2. Coexisting Effort Select (matching main select.test.tsx:195-200): xhigh -> Home -> m -> max -> m -> medium.
+  await act(async () => effortTrigger().focus());
+  await settle();
+  await key("ArrowDown");
+  assert.ok(openListbox(), "ArrowDown opens effort list");
+  assert.equal(highlightedOption(), "xhigh", "initial focus lands on active effort rung");
+  await key("ArrowDown");
+  assert.equal(highlightedOption(), "max");
+  await key("ArrowUp");
+  await key("ArrowUp");
+  assert.equal(highlightedOption(), "high");
+  await key("Home");
+  assert.equal(highlightedOption(), "low");
+  await key("m");
+  assert.equal(highlightedOption(), "max", "typeahead starts after chosen xhigh and lands on max");
+  await key("m");
+  assert.equal(highlightedOption(), "medium", "pressing m again wraps to medium");
+  await key("Escape");
+  assert.equal(openListbox(), null);
+  assert.deepEqual(pickedEfforts, []);
+  assert.equal(document.activeElement, effortTrigger(), "focus returns to effort trigger after Escape");
+
+  await key("ArrowDown");
+  await key("ArrowUp");
+  assert.equal(highlightedOption(), "high");
+  await key("Enter");
+  assert.deepEqual(pickedEfforts, ["high"], "Enter commits highlighted effort rung");
+  assert.equal(openListbox(), null);
+  assert.equal(document.activeElement, effortTrigger(), "focus returns to effort trigger after Enter");
+});
+
+test("ComposerModelChip + ComposerEffortChip expose exactly two independent Tab stops and traverse cleanly with real Tab", async () => {
+  await render(
+    <PickerHarness
+      trailing={<button type="button" data-testid="after-picker">after</button>}
+    />,
+  );
+  const comboboxes = [...container.querySelectorAll<HTMLButtonElement>('[role="combobox"]')];
+  assert.equal(comboboxes.length, 2, "exactly two native Select triggers");
+  assert.deepEqual(
+    comboboxes.map((el) => [el.getAttribute("aria-label"), el.tabIndex]),
+    [
+      ["model", 0],
+      ["effort", 0],
+    ],
+    "exactly two Tab stops (model then effort)",
+  );
+
+  await act(async () => modelTrigger().focus());
+  await settle();
+  assert.equal(document.activeElement, modelTrigger());
+  await pressTab(false);
+  assert.equal(document.activeElement, effortTrigger(), "Tab moves from model chip to effort chip");
+  await pressTab(false);
+  const afterBtn = container.querySelector<HTMLButtonElement>('[data-testid="after-picker"]')!;
+  assert.equal(document.activeElement, afterBtn, "Tab moves from effort chip to following control");
+  await pressTab(true);
+  assert.equal(document.activeElement, effortTrigger(), "Shift+Tab returns to effort chip");
+  await pressTab(true);
+  assert.equal(document.activeElement, modelTrigger(), "Shift+Tab returns to model chip");
+});
+
+test("ComposerModelChip + ComposerEffortChip closed trigger typeahead commits directly for both coexisting selects", async () => {
+  const pickedModels: string[] = [];
+  const pickedEfforts: string[] = [];
+  await render(
+    <PickerHarness
+      initialModel="beta"
+      initialEffort="xhigh"
+      onPickModel={(m) => pickedModels.push(m)}
+      onPickEffort={(e) => pickedEfforts.push(e)}
+    />,
+  );
+
+  // Closed model trigger commits directly without opening.
+  await act(async () => modelTrigger().focus());
+  await settle();
+  assert.equal(openListbox(), null);
+  await key("g");
+  assert.deepEqual(pickedModels, ["gamma"], "closed model trigger directly commits Gamma");
+  assert.equal(openListbox(), null);
+
+  // Tab to coexisting closed effort trigger and commit directly without opening.
+  await pressTab(false);
+  assert.equal(document.activeElement, effortTrigger());
+  assert.equal(openListbox(), null);
+  await key("m");
+  assert.deepEqual(pickedEfforts, ["max"], "closed effort trigger commits max after xhigh while coexisting with models");
+  await key("m");
+  assert.deepEqual(pickedEfforts, ["max", "medium"], "pressing m again on closed effort trigger wraps to medium");
+  assert.equal(openListbox(), null);
+});
+
+test("ComposerModelChip + ComposerEffortChip typeahead clears prefix on miss so z then m matches instead of zm", async () => {
+  await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
+
+  // Model list open: z misses and clears prefix so b matches Bravo.
+  await act(async () => modelTrigger().focus());
+  await settle();
+  await key("ArrowDown");
+  await key("Home");
+  assert.equal(highlightedOption(), "Alpha");
+  await key("z");
+  assert.equal(highlightedOption(), "Alpha", "model miss leaves highlight unchanged");
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo", "model prefix cleared on miss so b matches Bravo");
+  await key("Escape");
+
+  // Coexisting effort list open: z misses and clears prefix so m matches max (not zm).
+  await pressTab(false);
+  await key("ArrowDown");
+  await key("Home");
+  assert.equal(highlightedOption(), "low");
+  await key("z");
+  assert.equal(highlightedOption(), "low", "effort miss leaves highlight unchanged");
+  await key("m");
+  assert.equal(highlightedOption(), "max", "effort prefix cleared on miss so m matches max (not zm)");
+  await key("Escape");
+});
+
+test("ComposerModelChip + ComposerEffortChip typeahead keeps prefix before 750ms and resets after 750ms", async () => {
+  await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
+
+  // Effort list: within 750ms (550ms) repeating m still cycles max -> medium; after 750ms (800ms) it resets to max.
+  await act(async () => effortTrigger().focus());
+  await settle();
+  await key("ArrowDown");
+  await key("Home");
+  await key("m");
+  assert.equal(highlightedOption(), "max", "first m after chosen xhigh jumps to max");
+  await act(async () => void (await new Promise((r) => setTimeout(r, 550))));
+  await key("m");
+  assert.equal(highlightedOption(), "medium", "within 750ms (550ms), second m still cycles to medium");
+  await act(async () => void (await new Promise((r) => setTimeout(r, 800))));
+  await key("m");
+  assert.equal(highlightedOption(), "max", "after 750ms reset (800ms), fresh m restarts from chosen xhigh -> max");
+  await key("Escape");
+
+  // Model list: after 750ms (800ms), fresh b restarts from chosen Beta -> Bravo again.
+  await act(async () => modelTrigger().focus());
+  await settle();
+  await key("ArrowDown");
+  await key("Home");
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo");
+  await act(async () => void (await new Promise((r) => setTimeout(r, 800))));
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo", "after 750ms reset, fresh b restarts from chosen Beta -> Bravo again");
+  await key("Escape");
+});
+
+test("ComposerModelChip long list End and typeahead scroll focused option into view while hover preserves scroll", async () => {
+  const longModels = [
+    ...Array.from({ length: 28 }, (_, i) => ({
+      id: `m-${i}`,
+      label: `Model ${String(i + 1).padStart(2, "0")}`,
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
+    })),
+    { id: "m-zulu", label: "Zulu Final", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  ];
+  const scrollCalls: { text: string; arg: unknown }[] = [];
+  const origScrollIntoView = window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView = function (arg?: unknown) {
+    scrollCalls.push({ text: this.textContent?.trim() ?? "", arg });
+  };
+  try {
+    await render(
+      <ComposerModelChip
+        source="claude"
+        models={longModels}
+        value={longModels[0]!.id}
+        customId={null}
+        onChange={() => {}}
+      />,
+    );
+    await act(async () => modelTrigger().focus());
+    await settle();
+    await key("ArrowDown");
+    scrollCalls.length = 0;
+
+    // Keyboard End scrolls last option into view with block: "nearest".
+    await key("End");
+    assert.equal(highlightedOption(), "custom…");
+    assert.ok(
+      scrollCalls.some((c) => c.text === "custom…" && (c.arg as ScrollIntoViewOptions | undefined)?.block === "nearest"),
+      `End must scroll focused item into view (calls: ${JSON.stringify(scrollCalls)})`,
+    );
+
+    // Keyboard typeahead ("z" -> "Zulu Final") scrolls matched item into view.
+    await key("Home");
+    scrollCalls.length = 0;
+    await key("z");
+    assert.equal(highlightedOption(), "Zulu Final");
+    assert.ok(
+      scrollCalls.some((c) => c.text === "Zulu Final" && (c.arg as ScrollIntoViewOptions | undefined)?.block === "nearest"),
+      `typeahead must scroll matched item into view (calls: ${JSON.stringify(scrollCalls)})`,
+    );
+
+    // Mouse hover syncs focus without calling scrollIntoView (preventScroll only on hover).
+    scrollCalls.length = 0;
+    const secondOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.trim() === "Model 02")!;
+    await hover(secondOpt);
+    assert.equal(highlightedOption(), "Model 02");
+    assert.equal(document.activeElement, secondOpt);
+    assert.equal(scrollCalls.length, 0, "mouse hover must not force scrollIntoView");
+  } finally {
+    window.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+  }
+});
+
+test("ComposerModelChip custom input blur commits without stealing focus back while Enter/Escape commit or cancel", async () => {
+  const picked: string[] = [];
+  await render(
+    <PickerHarness
+      onPickModel={(m) => picked.push(m)}
+      trailing={<textarea data-testid="composer-body" />}
+    />,
+  );
+  const openCustom = async () => {
+    await click(modelTrigger());
+    const customOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => /custom/i.test(o.textContent ?? ""));
+    assert.ok(customOpt, "custom option exists");
+    await click(customOpt);
+    await settle();
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="custom model id"]');
+    assert.ok(input, "custom input mounted");
+    return input;
+  };
+  const setInputValue = async (input: HTMLInputElement, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  };
+
+  // 1. Blur onto textarea: commits custom ID and leaves focus on textarea.
+  const input1 = await openCustom();
+  await setInputValue(input1, "custom-blur-id");
+  const body = container.querySelector<HTMLTextAreaElement>('[data-testid="composer-body"]')!;
+  await act(async () => {
+    body.focus();
+  });
+  await settle();
+  assert.deepEqual(picked, ["custom-blur-id"], "blur commits typed custom model ID");
+  assert.equal(container.querySelector('input[aria-label="custom model id"]'), null, "custom input unmounts");
+  assert.equal(document.activeElement, body, "blur does not steal focus back from newly focused textarea");
+
+  // 2. Enter commits and unmounts.
+  const input2 = await openCustom();
+  await setInputValue(input2, "custom-enter-id");
+  await key("Enter", input2);
+  await settle();
+  assert.deepEqual(picked, ["custom-blur-id", "custom-enter-id"], "Enter commits typed custom model ID");
+  assert.equal(container.querySelector('input[aria-label="custom model id"]'), null);
+
+  // 3. Escape cancels without committing.
+  const input3 = await openCustom();
+  await setInputValue(input3, "should-cancel");
+  await key("Escape", input3);
+  await settle();
+  assert.deepEqual(picked, ["custom-blur-id", "custom-enter-id"], "Escape cancels without committing");
+});
+
+test("ComposerModelChip + ComposerEffortChip mouse open and hover sync focus so Enter commits hovered item, closes popup, and restores focus", async () => {
+  const pickedModels: string[] = [];
+  const pickedEfforts: string[] = [];
+  await render(<PickerHarness onPickModel={(m) => pickedModels.push(m)} onPickEffort={(e) => pickedEfforts.push(e)} />);
+
+  // 1. Mouse-open model select, hover Gamma, press Enter -> commits Gamma, closes popup, returns focus to model trigger.
+  await click(modelTrigger());
+  const gammaOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Gamma")!;
+  await hover(gammaOpt);
+  assert.equal(highlightedOption(), "Gamma");
+  assert.equal(document.activeElement, gammaOpt, "mouse hover syncs DOM focus to hovered model option");
+  await key("Enter");
+  assert.deepEqual(pickedModels, ["gamma"], "Enter commits hovered model");
+  assert.equal(openListbox(), null, "Enter closes model popup after mouse open");
+  assert.equal(document.activeElement, modelTrigger(), "focus returns to model trigger");
+
+  // 2. Mouse-open effort select, hover low, press Enter -> commits low, closes popup, returns focus to effort trigger.
+  await click(effortTrigger());
+  const lowOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "low")!;
+  await hover(lowOpt);
+  assert.equal(highlightedOption(), "low");
+  assert.equal(document.activeElement, lowOpt, "mouse hover syncs DOM focus to hovered effort option");
+  await key("Enter");
+  assert.deepEqual(pickedEfforts, ["low"], "Enter commits hovered effort");
+  assert.equal(openListbox(), null, "Enter closes effort popup after mouse open");
+  assert.equal(document.activeElement, effortTrigger(), "focus returns to effort trigger");
+});
+
+test("ComposerEffortChip disabled trigger does not open by pointer or keyboard", async () => {
+  await render(<PickerHarness effortDisabled />);
+  await click(effortTrigger());
+  assert.equal(openListbox(), null);
+  await act(async () => effortTrigger().focus());
+  await key("ArrowDown");
+  assert.equal(openListbox(), null);
+});
+
+test("ComposerEffortChip distinguishes all 5 effort rungs via aria-hidden short badge and aria-describedby full rung while keeping exact raw textContent", async () => {
+  const shortLabels = FIVE_EFFORTS.map((r) => shortEffortLabel(r));
+  assert.equal(new Set(shortLabels).size, FIVE_EFFORTS.length, `all 5 short labels are unique (${shortLabels.join(", ")})`);
+  for (const rung of FIVE_EFFORTS) {
+    await render(<PickerHarness initialModel="alpha" initialEffort={rung} />);
+    const btn = effortTrigger();
+    assert.equal(btn.getAttribute("aria-label"), "effort");
+    assert.equal(btn.textContent, rung, "effort trigger textContent stays exact raw CLI identifier");
+    const shortEl = btn.querySelector<HTMLElement>("[data-effort-short]");
+    assert.ok(shortEl, "separate short-label element renders");
+    assert.equal(shortEl.getAttribute("aria-hidden"), "true", "short label is aria-hidden");
+    assert.equal(shortEl.getAttribute("data-effort-short"), shortEffortLabel(rung));
+    const descId = btn.getAttribute("aria-describedby");
+    assert.ok(descId, "effort trigger sets aria-describedby");
+    const descEl = document.getElementById(descId);
+    assert.ok(descEl, "aria-describedby target exists in DOM");
+    assert.match(descEl.className, /\bsr-only\b/, "description uses sr-only instead of display:none");
+    assert.ok((descEl.textContent ?? "").includes(rung), `accessible description carries full rung "${rung}" independently of title`);
+  }
+});
+
+test("ComposerBox bounds attachment strip height, allows bottom bar wrapping, keeps custom model input shrinkable, and uses faint contrast for important placeholders", async () => {
+  const many = Array.from({ length: 20 }, (_, i) => ({
+    key: `a-${i}`,
+    name: `very-long-attachment-filename-number-${i}.png`,
+    isImage: true,
+    status: "ready" as const,
+    path: `/uploads/u-${i}.png`,
+  }));
+  const attachments = {
+    attachments: many,
+    latest: () => many,
+    addFiles: () => {},
+    remove: () => {},
+    clear: () => {},
+    take: () => {},
+    putBack: () => [],
+    refused: [],
+    heldBack: 0,
+    heldBackFor: undefined,
+    anyUploading: false,
+    anyFailed: false,
+  };
+  const transport = {
+    fetch: async () => Response.json({ composerSend: "enter" }),
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine={LOCAL}>
+        <ComposerBox
+          attachments={attachments}
+          text=""
+          onText={() => {}}
+          disabled
+          allowVoice={false}
+          placeholder="the device is offline — this is a read-only copy"
+          placeholderImportant
+          onSubmit={() => {}}
+          send={{ disabled: true, label: "send", busy: false }}
+        />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  const strip = container.querySelector<HTMLElement>("[data-attachments-strip]");
+  assert.ok(strip, "attachment strip renders");
+  assert.match(strip.className, /\bmax-h-/, "attachment strip caps height");
+  assert.match(strip.className, /\boverflow-y-auto\b/, "attachment strip scrolls internally");
+
+  const bar = container.querySelector<HTMLElement>("[data-composer-bar]");
+  assert.ok(bar, "bottom bar renders");
+  assert.match(bar.className, /\bflex-wrap\b/, "bottom bar wraps instead of overlapping on narrow widths");
+
+  const area = container.querySelector<HTMLTextAreaElement>("textarea")!;
+  assert.match(area.className, /\bplaceholder:text-faint\b/, "important placeholder uses >= 4.5:1 faint tone");
+  assert.doesNotMatch(area.className, /\bdisabled:opacity-40\b/, "disabled state does not wash out important placeholder below 4.5:1");
+
+  // Open custom model input and confirm it can shrink rather than forcing fixed 176px overflow.
+  await render(<PickerHarness />);
+  await click(modelTrigger());
+  const customOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => /custom/i.test(o.textContent ?? ""));
+  assert.ok(customOpt, "custom model option exists");
+  await click(customOpt);
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="custom model id"]');
+  assert.ok(input, "custom model input renders");
+  assert.match(input.className, /\bmax-w-full\b/, "custom model input is capped to container width");
+  assert.match(input.className, /\bmin-w-0\b/, "custom model input can shrink on narrow 390px viewports");
+  assert.doesNotMatch(input.className, /\bshrink-0\b/, "custom model input can shrink on narrow viewports");
+});
+
+test("NewSessionTraySummaryChip surfaces legacy local low quota, stale doubt (~), and blocked alerts", async () => {
+  const info = {
+    key: LOCAL,
+    name: "Workstation",
+    state: "online" as const,
+    since: 0,
+    canManage: true,
+    live: "live" as const,
+    path: { kind: "direct" as const, rttMs: 14 },
+  };
+  const baseAccount = {
+    accounts: [],
+    value: null,
+    onSelect: () => {},
+    allowAuto: false,
+    legacyLocal: { state: "signed_in" as const, rest: [], isDefault: false },
+    provider: "claude" as const,
+  };
+  // 1. Legacy local login with 8% remaining -> shows "local login" + 8% + failed signal (not latency/account).
+  await render(
+    <TraySummaryChip
+      info={info}
+      summary={{
+        kind: "new",
+        account: baseAccount,
+        quota: {
+          accounts: [],
+          claude: {
+            plan: "Pro",
+            updatedAt: new Date().toISOString(),
+            windows: [{ label: "5h", usedPercent: 92, remainingPercent: 8, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
+          },
+          codex: null,
+        },
+      }}
+    />,
+  );
+  const legacyBtn = container.querySelector<HTMLButtonElement>("[data-tray-summary]")!;
+  assert.equal(legacyBtn.getAttribute("data-signal"), "failed", "legacy local low quota triggers failed alert");
+  assert.match(legacyBtn.textContent ?? "", /local login/, "shows local login label instead of latency");
+  assert.match(legacyBtn.textContent ?? "", /8%/, "shows remaining percentage");
+
+  // 2. Regular account with stale quota (> 1h old) -> shows ~ marker and warn signal.
+  const staleAt = new Date(Date.now() - 3 * 3600_000).toISOString();
+  await render(
+    <TraySummaryChip
+      info={info}
+      summary={{
+        kind: "new",
+        account: {
+          accounts: [{ id: "acc-1", label: "Work", provider: "claude", kind: "oauth_token", email: "dev@example.test", usageEnabled: true, rotation: true, rest: [] }],
+          value: "acc-1",
+          onSelect: () => {},
+          allowAuto: true,
+          provider: "claude",
+        },
+        quota: {
+          accounts: [
+            {
+              id: "acc-1",
+              label: "Work",
+              provider: "claude",
+              kind: "oauth_token",
+              usageEnabled: true,
+              updatedAt: staleAt,
+              windows: [{ label: "5h", usedPercent: 20, remainingPercent: 80, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
+            },
+          ],
+          claude: null,
+          codex: null,
+        },
+      }}
+    />,
+  );
+  const staleBtn = container.querySelector<HTMLButtonElement>("[data-tray-summary]")!;
+  assert.equal(staleBtn.getAttribute("data-signal"), "warn", "stale account quota surfaces warn signal");
+  assert.match(staleBtn.textContent ?? "", /80%~/, "stale account quota carries ~ marker");
+
+  // 3. Blocked account -> failed alert and ! marker.
+  await render(
+    <TraySummaryChip
+      info={info}
+      summary={{
+        kind: "new",
+        account: {
+          accounts: [{ id: "acc-1", label: "Work", provider: "codex", kind: "oauth_token", email: "dev@example.test", usageEnabled: true, rotation: true, rest: [] }],
+          value: "acc-1",
+          onSelect: () => {},
+          allowAuto: true,
+          provider: "codex",
+        },
+        quota: {
+          accounts: [
+            {
+              id: "acc-1",
+              label: "Work",
+              provider: "codex",
+              kind: "oauth_token",
+              usageEnabled: true,
+              blocked: true,
+              updatedAt: new Date().toISOString(),
+              windows: [],
+            },
+          ],
+          claude: null,
+          codex: null,
+        },
+      }}
+    />,
+  );
+  const blockedBtn = container.querySelector<HTMLButtonElement>("[data-tray-summary]")!;
+  assert.equal(blockedBtn.getAttribute("data-signal"), "failed", "blocked account surfaces failed signal");
+  assert.match(blockedBtn.textContent ?? "", /!/, "blocked account renders ! indicator");
+
+  // 4. Env account with no quota windows (doubt=unknown) stays neutral (no false yellow warn).
+  await render(
+    <TraySummaryChip
+      info={info}
+      summary={{
+        kind: "new",
+        account: {
+          accounts: [{ id: "acc-env", label: "API Env", provider: "claude", kind: "env", usageEnabled: false, rotation: false, rest: [] }],
+          value: "acc-env",
+          onSelect: () => {},
+          allowAuto: true,
+          provider: "claude",
+        },
+        quota: { accounts: [], claude: null, codex: null },
+      }}
+    />,
+  );
+  const envBtn = container.querySelector<HTMLButtonElement>("[data-tray-summary]")!;
+  assert.equal(envBtn.getAttribute("data-signal"), null, "env account without quota windows stays neutral (not warn)");
+  assert.doesNotMatch(envBtn.textContent ?? "", /~/, "no ~ doubt marker without quota windows");
+
+  // 5. Signed-out local login without quota windows still surfaces warn independently.
+  await render(
+    <TraySummaryChip
+      info={info}
+      summary={{
+        kind: "new",
+        account: {
+          ...baseAccount,
+          legacyLocal: { state: "signed_out" as const, rest: [], isDefault: false },
+        },
+        quota: { accounts: [], claude: null, codex: null },
+      }}
+    />,
+  );
+  const signedOutBtn = container.querySelector<HTMLButtonElement>("[data-tray-summary]")!;
+  assert.equal(signedOutBtn.getAttribute("data-signal"), "warn", "signed-out login preserves warn alert independently");
+});
+
+test("DevicePicker tray trigger marks offline DesktopIcon with data-signal=offline", async () => {
+  const { DevicePicker } = await import("../src/features/machines/device-picker.js");
+  const transport = {
+    fetch: async () => Response.json({}),
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  registry.openMachine("m-off", transport, {
+    info: constantStore({ key: "m-off", name: "Offline Mac", state: "offline" as const, since: 0, canManage: true, live: "copy" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  registry.openMachine("m-on", transport, {
+    info: constantStore({ key: "m-on", name: "Online Mac", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  registry.setShell("hub", "m-off");
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine="m-off">
+        <DevicePicker tray value="m-off" onSelect={() => {}} />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  const icon = container.querySelector('[data-testid="device-picker"] svg[data-signal="offline"]');
+  assert.ok(icon, "offline DevicePicker tray DesktopIcon carries V4 data-signal=offline");
+});
+
+test("SessionComposerTray lifts shared checklist/quota queries once and gates quota probing on stateIn", async () => {
+  const { SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  const hits: string[] = [];
+  const transport = {
+    fetch: async (req: Request) => {
+      const path = new URL(req.url).pathname;
+      hits.push(path);
+      if (path.endsWith("/checklist")) {
+        return Response.json({ done: 1, total: 2, items: [{ id: "1", title: "Step 1", status: "completed" }] });
+      }
+      if (path === "/api/stats/quota") {
+        return Response.json({ accounts: [], claude: null, codex: null });
+      }
+      if (path === "/api/accounts") {
+        return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+      }
+      if (path === "/api/accounts/start") {
+        return Response.json({ methods: [] });
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  const detail = {
+    summary: { id: "s-1", source: "claude", title: "Test", cwd: "/work/app", gitBranch: "main" },
+    account: { id: "acc-1", label: "Work" },
+    contextTokens: 20_000,
+    contextWindow: 200_000,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-1" detail={detail} chat={false} toolTick={0} stateIn={false} />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.equal(hits.filter((p) => p === "/api/stats/quota").length, 0, "stateIn=false must not probe /api/stats/quota");
+  assert.equal(hits.filter((p) => p === "/api/accounts").length, 0, "stateIn=false must not mount useLocalAccountSupport / /api/accounts");
+  assert.equal(hits.filter((p) => p === "/api/accounts/start").length, 0, "stateIn=false must not probe /api/accounts/start");
+  assert.equal(hits.filter((p) => p.endsWith("/checklist")).length, 1, "checklist is queried once (not duplicated across wide + narrow)");
+
+  // ACP source with stateIn=true must also never mount quota or /api/accounts/start probes.
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="acp" id="s-1" detail={detail} chat={false} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.equal(hits.filter((p) => p === "/api/stats/quota").length, 0, "ACP must not probe /api/stats/quota");
+  assert.equal(hits.filter((p) => p === "/api/accounts/start").length, 0, "ACP must not probe /api/accounts/start");
+
+  // Transitioning back to claude with stateIn=true mounts quota hooks once (and keeps checklist cached).
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-1" detail={detail} chat={false} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.equal(hits.filter((p) => p === "/api/stats/quota").length, 1, "stateIn=true enables shared quota query once");
+  assert.ok(hits.some((p) => p === "/api/accounts/start"), "live claude with unknown account protocol exercises /api/accounts/start probe");
+});
