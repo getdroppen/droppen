@@ -194,6 +194,15 @@ const LIVE_TRAILING_CALL: TranscriptItem = item({
   timestamp: at(28_000),
 });
 
+// 7. Synthetic CLI notice (rate-limit / quota wall written by the CLI).
+const SYNTHETIC_NOTICE: TranscriptItem = createTranscriptItem({
+  role: "assistant",
+  kind: "text",
+  synthetic: true,
+  timestamp: at(24_000),
+  text: "You've hit the **hourly quota limit** for this workspace. Resume after 15:00 UTC or switch to another account.",
+});
+
 const ALL_PAIRED = pairToolResults([
   ...COLLAPSED_STEPS,
   ...EXPANDABLE_STEPS,
@@ -229,6 +238,11 @@ function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
                     <StepGroup items={EXPANDABLE_STEPS} base={40} />
                   </BubbleRun>
                 </div>
+                <div data-audit-case="synthetic-notice">
+                  <BubbleRun role="assistant" model={null} timestamp={at(24_000)}>
+                    <ItemBlock item={SYNTHETIC_NOTICE} />
+                  </BubbleRun>
+                </div>
               </LiveContext.Provider>
             ) : (
               <>
@@ -247,6 +261,9 @@ function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
                   </div>
                   <div data-audit-case="expanded-steps">
                     <StepGroup items={EXPANDABLE_STEPS} base={40} />
+                  </div>
+                  <div data-audit-case="synthetic-notice">
+                    <ItemBlock item={SYNTHETIC_NOTICE} />
                   </div>
                 </LiveContext.Provider>
                 <LiveContext.Provider value={true}>

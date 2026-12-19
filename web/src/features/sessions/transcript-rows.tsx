@@ -612,7 +612,9 @@ const ThinkingRow = memo(function ThinkingRow({
   const fold = useLazyFold(false);
   const rowClass = inStepGroup ? undefined : inBubble ? "py-0.5" : "px-4 py-0.5";
   const summaryClass = inStepGroup
-    ? "-ml-[28px] block cursor-pointer list-none rounded-sm py-1 pr-2.5 pl-[29px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+    ? inBubble
+      ? "-ml-[28px] block cursor-pointer list-none rounded-sm py-1 pr-2 pl-[23px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+      : "-ml-[28px] block cursor-pointer list-none rounded-sm py-1 pr-2.5 pl-[29px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
     : inBubble
       ? "-mx-1 block cursor-pointer list-none rounded-sm px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
       : "block cursor-pointer list-none rounded-sm px-2.5 py-1 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden";

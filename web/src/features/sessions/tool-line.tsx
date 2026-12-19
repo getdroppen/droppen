@@ -560,7 +560,9 @@ export const ToolLine = memo(function ToolLine({
   );
 
   const lineSurfaceClass = inStepGroup
-    ? "-ml-[28px] block list-none rounded-sm py-1 pr-2.5 pl-[29px] [&::-webkit-details-marker]:hidden"
+    ? inBubble
+      ? "-ml-[28px] block list-none rounded-sm py-1 pr-2 pl-[23px] [&::-webkit-details-marker]:hidden"
+      : "-ml-[28px] block list-none rounded-sm py-1 pr-2.5 pl-[29px] [&::-webkit-details-marker]:hidden"
     : inBubble
       ? "-mx-1 block list-none rounded-sm px-1 py-0.5 [&::-webkit-details-marker]:hidden"
       : "block list-none rounded-sm px-2.5 py-1 [&::-webkit-details-marker]:hidden";
