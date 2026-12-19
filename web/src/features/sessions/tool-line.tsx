@@ -84,7 +84,7 @@ export function DetailPre({ item }: { item: TranscriptItem }) {
   return (
     <pre
       data-diff={asDiff ? "" : undefined}
-      className="mt-1 mb-1.5 max-h-96 overflow-auto border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-[18px] whitespace-pre-wrap break-words text-fg/85"
+      className="mt-1 mb-1.5 max-h-96 overflow-auto rounded-md border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-[18px] whitespace-pre-wrap break-words text-fg/85"
     >
       {asDiff
         ? item.detail!.split("\n").map((line, i) => (
@@ -115,7 +115,7 @@ function CopyButton({ text }: { text: string | (() => string) }) {
       onClick={() => copy(typeof text === "function" ? text() : text)}
       aria-label={label}
       title={label}
-      className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-mono text-2xs text-faint hover:text-fg"
+      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-copy bg-transparent px-2 font-mono text-2xs text-faint hover:bg-hover hover:text-fg"
     >
       {copied ? (
         <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
@@ -144,7 +144,7 @@ function SectionHeader({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-2.5 py-1 font-mono text-2xs text-muted">
+    <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border py-[3px] pr-[3px] pl-2.5 font-mono text-2xs text-muted">
       <div className="flex min-w-0 items-center gap-2">
         <span
           data-signal={signal}
@@ -321,7 +321,7 @@ function ResultImages({ paths }: { paths: string[] }) {
           source={{ kind: "host", path: p }}
           alt={p}
           frameClassName="max-w-[min(15rem,100%)]"
-          thumbClassName="max-h-40 border border-border object-contain"
+          thumbClassName="max-h-40 rounded-sm border border-border object-contain"
         />
       ))}
     </div>
@@ -375,11 +375,7 @@ export const ToolLine = memo(function ToolLine({
   // and inherit horizontal alignment from the step-group guide rather than
   // adding a second `px-4`.
   const stepNo = useContext(StepNumberContext);
-  const rowClass = inBubble
-    ? "py-[3px]"
-    : inStepGroup
-      ? "border-b border-border py-[3px]"
-      : "border-b border-border px-4 py-[3px]";
+  const rowClass = inStepGroup ? undefined : inBubble ? "py-0.5" : "px-4 py-0.5";
 
   const ack = result ? asyncLaunchAckOf(result) : null;
   const status = classifyToolStatus(item, result, Boolean(live), ack);
@@ -563,10 +559,17 @@ export const ToolLine = memo(function ToolLine({
     </span>
   );
 
+  const lineSurfaceClass = inStepGroup
+    ? "-ml-[28px] block list-none rounded-sm py-1 pr-2.5 pl-[29px] [&::-webkit-details-marker]:hidden"
+    : inBubble
+      ? "-mx-1 block list-none rounded-sm px-1 py-0.5 [&::-webkit-details-marker]:hidden"
+      : "block list-none rounded-sm px-2.5 py-1 [&::-webkit-details-marker]:hidden";
+  const runningHighlight = status.kind === "running" && "bg-hover";
+
   if (!hasBody) {
     return (
       <div data-step-row="tool" className={rowClass} title={exact}>
-        {rowContent}
+        <div className={cn(lineSurfaceClass, runningHighlight)}>{rowContent}</div>
       </div>
     );
   }
@@ -584,12 +587,17 @@ export const ToolLine = memo(function ToolLine({
     >
       <summary
         title={exact}
-        className="-mx-1 block cursor-pointer list-none px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+        className={cn(lineSurfaceClass, "cursor-pointer [&:hover]:bg-hover", runningHighlight)}
       >
         {rowContent}
       </summary>
       {fold.open && (
-        <div className="mt-1.5 mb-2 divide-y divide-border border border-border bg-raised">
+        <div
+          className={cn(
+            "mt-1.5 mb-2 divide-y divide-border overflow-hidden rounded-md border border-border bg-raised",
+            inStepGroup && "-ml-[24px] mr-1",
+          )}
+        >
           {rows !== null && (
             <div>
               <SectionHeader

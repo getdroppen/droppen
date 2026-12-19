@@ -102,20 +102,20 @@ export function MermaidBlock({ code, fallback }: { code: string; fallback: React
 
   const action = showSource ? t("show diagram") : t("show source");
   return (
-    <div data-mermaid-diagram="" className="my-1.5 min-w-0 border border-border bg-raised">
-      <div className="flex h-6 items-center justify-end border-b border-border pr-1">
+    <div data-mermaid-diagram="" className="my-2 min-w-0 overflow-hidden rounded-md border border-border bg-raised">
+      <div className="flex items-center justify-end border-b border-border py-[3px] pr-[3px] pl-3">
         <button
           type="button"
           onClick={() => setShowSource((shown) => !shown)}
           title={action}
           aria-label={action}
-          className="flex h-5 items-center px-1.5 font-mono text-[10px] text-faint hover:bg-hover hover:text-fg"
+          className="flex h-6 cursor-pointer items-center rounded-copy bg-transparent px-2 font-mono text-2xs text-faint hover:bg-hover hover:text-fg"
         >
           {showSource ? t("diagram") : t("source")}
         </button>
       </div>
       {showSource ? (
-        <pre className="overflow-x-auto px-2.5 py-2">
+        <pre className="overflow-x-auto px-3 py-2.5">
           <code className="block font-mono text-2xs leading-[18px]">{code}</code>
         </pre>
       ) : (

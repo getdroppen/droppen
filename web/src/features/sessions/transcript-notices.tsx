@@ -82,7 +82,7 @@ export function CommandChip({
   const fold = useLazyFold(defaultOpen);
   const head = (
     <>
-      <span className="shrink-0 px-1.5 py-px font-mono text-2xs font-bold text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]">
+      <span className="shrink-0 rounded-sm px-1.5 py-px font-mono text-2xs font-bold text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]">
         {item.toolName ?? "/"}
       </span>
       {item.text && <span className="min-w-0 truncate font-mono text-2xs text-muted">{item.text}</span>}
@@ -236,7 +236,7 @@ export function McpNotice({ notice, rowClass }: { notice: NonNullable<Transcript
 export function SyntheticNotice({ item, rowClass }: { item: TranscriptItem; rowClass: string }) {
   const { t } = useTranslation();
   return (
-    <div className={cn(rowClass, "border-l-2 border-l-warn/60 bg-warn/5")}>
+    <div data-signal="warn" className={cn(rowClass, "border-l-2 border-l-warn/60 bg-warn/5")}>
       <div data-signal="warn" className="mb-0.5 flex items-center gap-1.5 font-mono text-[10px] text-warn-fg">
         <WarningIcon className="size-3 shrink-0" />
         <span>{t("from the CLI, not from the model")}</span>

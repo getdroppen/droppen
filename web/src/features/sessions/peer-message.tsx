@@ -454,7 +454,7 @@ export function PeerMessageRow({ item, message, inBubble }: { item: TranscriptIt
   const label = peerSenderLabel(feedTitle, message, t("another session"));
   const source = target ? (target.source === "acp" && acpAgent ? `acp/${acpAgent}` : target.source) : null;
   return (
-    <div data-peer-message="" className={inBubble ? "py-1" : "border-b border-border px-4 pt-2 pb-2.5"}>
+    <div data-peer-message="" className={inBubble ? "py-1" : "px-4 py-2.5"}>
       <div data-peer-head="" className={MESSAGE_HEAD_CLASS}>
         {/* On the head's baseline: the name's, with the mark centred beside it. */}
         <span className="inline-flex min-w-0 items-baseline gap-1">

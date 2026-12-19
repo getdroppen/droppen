@@ -1,3 +1,4 @@
+import { CheckIcon, CopyIcon } from "@phosphor-icons/react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
@@ -7,6 +8,7 @@ import { splitMarkdownBlocks } from "@/components/markdown-blocks";
 import { gfm } from "@/components/markdown-gfm";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { ImageFallback } from "@/components/source-image";
+import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { localFilePath } from "@/lib/fs-url";
 import { imageSource } from "@/lib/image-source";
@@ -94,6 +96,22 @@ function hastText(node: HastNode): string {
   return (node.children ?? []).map(hastText).join("");
 }
 
+/** Whether `code` is rendered inside a fenced code block rather than inline prose. */
+const InCodeBlock = createContext(false);
+
+/** Extract the language info string and raw source text from a fenced `<pre><code>` node. */
+function fenceInfoOf(node: unknown): { lang: string | null; text: string } {
+  if (node === null || typeof node !== "object") return { lang: null, text: "" };
+  const pre = node as HastNode;
+  const code = (pre.children ?? []).find((child) => child.type === "element" && child.tagName === "code");
+  if (!code) return { lang: null, text: hastText(pre) };
+  const classes = code.properties?.className;
+  const names = Array.isArray(classes) ? classes.map(String) : typeof classes === "string" ? classes.split(/\s+/) : [];
+  const langClass = names.find((name) => /^language-/i.test(name));
+  const lang = langClass ? langClass.slice("language-".length) : null;
+  return { lang, text: hastText(code) };
+}
+
 /**
  * The source of a ```mermaid fence, taken from react-markdown's syntax tree,
  * or null for every other block (and for inline code, which never reaches a
@@ -101,25 +119,70 @@ function hastText(node: HastNode): string {
  * lets the whole `pre` be replaced by the diagram.
  */
 function mermaidSourceOf(node: unknown): string | null {
-  if (node === null || typeof node !== "object") return null;
-  const pre = node as HastNode;
-  const code = (pre.children ?? []).find((child) => child.type === "element" && child.tagName === "code");
-  if (!code) return null;
-  const classes = code.properties?.className;
-  const names = Array.isArray(classes) ? classes.map(String) : typeof classes === "string" ? classes.split(/\s+/) : [];
-  if (!names.some((name) => /^language-mermaid$/i.test(name))) return null;
-  return hastText(code);
+  const { lang, text } = fenceInfoOf(node);
+  if (!lang || !/^mermaid$/i.test(lang)) return null;
+  return text;
 }
 
 /**
- * A fenced block. Every block renders exactly as it always has; a ```mermaid
- * fence is drawn instead when diagrams are on and the engine can read it, and
- * is the same code block in every other case.
+ * A fenced code block with a compact header and a concentric copy key:
+ * 6px block corners (`rounded-md`), 4px inset from top/right (`1px` border + `3px`
+ * header padding), and 2px copy button corners (`rounded-copy` = `6 - 4`),
+ * transparent at rest and tinted on hover.
+ */
+function MarkdownCodeBlock({
+  lang,
+  text,
+  children,
+}: {
+  lang: string | null;
+  text: string;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const { copied, copy } = useCopy();
+  const label = copied ? t("copied") : t("copy");
+  return (
+    <div data-code-block="" className="my-2 min-w-0 overflow-hidden rounded-md border border-border bg-tray">
+      <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border py-[3px] pr-[3px] pl-3">
+        <span className="min-w-0 truncate font-mono text-2xs text-faint">{lang ?? ""}</span>
+        <button
+          type="button"
+          data-code-copy=""
+          onClick={() => copy(text.replace(/\n$/, ""))}
+          aria-label={label}
+          title={label}
+          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-copy bg-transparent px-2 font-sans text-xs font-medium text-faint hover:bg-hover hover:text-fg"
+        >
+          {copied ? (
+            <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          ) : (
+            <CopyIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          )}
+          <span>{label}</span>
+        </button>
+      </div>
+      <InCodeBlock.Provider value={true}>
+        <pre className="overflow-x-auto px-3 py-2.5 whitespace-pre">{children}</pre>
+      </InCodeBlock.Provider>
+    </div>
+  );
+}
+
+/**
+ * A fenced block. Every block renders inside {@link MarkdownCodeBlock}; a
+ * ```mermaid fence is drawn instead when diagrams are on and the engine can
+ * read it, and falls back to the same code block in every other case.
  */
 function MarkdownPre({ children, node }: React.ComponentProps<"pre"> & { node?: unknown }) {
   const renderDiagrams = useContext(DiagramRendering);
+  const { lang, text } = fenceInfoOf(node);
   const source = mermaidSourceOf(node);
-  const code = <pre className="my-1.5 overflow-x-auto border border-border bg-raised px-2.5 py-2 whitespace-pre-wrap break-words">{children}</pre>;
+  const code = (
+    <MarkdownCodeBlock lang={lang} text={text}>
+      {children}
+    </MarkdownCodeBlock>
+  );
   if (!renderDiagrams || source === null) return code;
   return <MermaidBlock code={source} fallback={code} />;
 }
@@ -199,15 +262,16 @@ const components: React.ComponentProps<typeof ReactMarkdown>["components"] = {
     <th className="min-w-24 border border-border bg-raised px-1.5 py-0.5 text-left font-semibold">{children}</th>
   ),
   td: ({ children }) => <td className="min-w-24 border border-border px-1.5 py-0.5 align-top">{children}</td>,
-  code: ({ className, children }) => {
-    const block = /language-/.test(className ?? "");
+  code: function MarkdownCode({ className, children }) {
+    const inBlock = useContext(InCodeBlock);
+    const block = inBlock || /language-/.test(className ?? "");
     if (block) {
       return <code className={cn("block font-mono text-2xs leading-[18px]", className)}>{children}</code>;
     }
     // A tint rather than an inset border: a border draws a fresh box around
     // every line an inline code span wraps onto, which reads as several chips
     // rather than one word. `slice` keeps the padding to the two ends.
-    return <code className="rounded-[2px] bg-fg/10 px-1 py-px font-mono text-[0.9em] text-fg [box-decoration-break:slice]">{children}</code>;
+    return <code className="rounded-xs bg-fg/10 px-1 py-px font-mono text-[0.9em] text-fg [box-decoration-break:slice]">{children}</code>;
   },
   pre: MarkdownPre,
 };
