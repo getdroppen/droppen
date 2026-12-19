@@ -524,20 +524,8 @@ mod tests {
         (dir, reg.host.clone())
     }
 
-    /// Claude mid-session rotation hard-filters `AccountKind::Local` (neither
-    /// rotating off `Local` nor onto `Local`), whereas Antigravity `Local`
-    /// participates seamlessly in mid-session rotation in both directions.
-    #[tokio::test]
-    async fn claude_mid_session_rotation_excludes_local_while_agy_rotates_seamlessly() {
-        let (_dir, host) = test_host();
-        let now = 1_800_000_000_000i64;
-        let verdict = Verdict {
-            class: droppen_sessions::account::LimitClass::Session,
-            scope: "all".into(),
-            until_ms: Some(now + 3_600_000),
-        };
-
-        // --- Claude: Local + Managed A + Managed B ---
+    /// Create Claude Local + Managed A + resting Managed B, returning `(local_id, managed_a_id)`.
+    async fn setup_claude_accounts(host: &RunHost, verdict: &Verdict, now: i64) -> (String, String) {
         let claude_local = host
             .accounts
             .create("Claude Local", AccountProvider::Claude, Credential::Local)
@@ -572,9 +560,28 @@ mod tests {
             )
             .expect("record rest");
 
+        (claude_local.id, claude_a.id)
+    }
+
+    /// Claude mid-session rotation hard-filters `AccountKind::Local` (neither
+    /// rotating off `Local` nor onto `Local`), whereas Antigravity `Local`
+    /// participates seamlessly in mid-session rotation in both directions.
+    #[tokio::test]
+    async fn claude_mid_session_rotation_excludes_local_while_agy_rotates_seamlessly() {
+        let (_dir, host) = test_host();
+        let now = 1_800_000_000_000i64;
+        let verdict = Verdict {
+            class: droppen_sessions::account::LimitClass::Session,
+            scope: "all".into(),
+            until_ms: Some(now + 3_600_000),
+        };
+
+        // --- Claude: Local + Managed A + resting Managed B ---
+        let (claude_local_id, claude_a_id) = setup_claude_accounts(&host, &verdict, now).await;
+
         // 1. From Claude Local: MUST NOT rotate off Local (returns None).
         host.accounts
-            .bind_session_account("s-claude-local", Some(&claude_local.id), AccountProvider::Claude)
+            .bind_session_account("s-claude-local", Some(&claude_local_id), AccountProvider::Claude)
             .await
             .expect("bind local");
         assert!(
@@ -582,7 +589,7 @@ mod tests {
                 host: &host,
                 provider: AccountProvider::Claude,
                 session_id: "s-claude-local",
-                from_id: &claude_local.id,
+                from_id: &claude_local_id,
                 family: None,
             }
             .plan_after_limit(&verdict, 0, now)
@@ -593,14 +600,14 @@ mod tests {
 
         // 2. From Claude A (with B resting and Local healthy): MUST NOT rotate onto Local.
         host.accounts
-            .bind_session_account("s-claude-a", Some(&claude_a.id), AccountProvider::Claude)
+            .bind_session_account("s-claude-a", Some(&claude_a_id), AccountProvider::Claude)
             .await
             .expect("bind a");
         let (_, _, choice_a) = RotationScope {
             host: &host,
             provider: AccountProvider::Claude,
             session_id: "s-claude-a",
-            from_id: &claude_a.id,
+            from_id: &claude_a_id,
             family: None,
         }
         .plan_after_limit(&verdict, 0, now)
