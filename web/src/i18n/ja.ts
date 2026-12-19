@@ -376,6 +376,7 @@ export const ja: Record<string, string> = {
   "start wizard": "ウィザードを開始",
   "waiting for the authorization url…": "認証 URL を待っています…",
   "open this url yourself to authorize": "この URL を自分で開いて承認してください",
+  code: "コード",
   copy: "コピー",
   copied: "コピーしました",
   "paste the code the page gave you": "ページに表示されたコードを貼り付けてください",

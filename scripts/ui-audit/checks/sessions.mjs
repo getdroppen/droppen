@@ -1037,7 +1037,7 @@ async function auditToolUse(theme, view, context) {
         .map((group) => {
           const groupCaret = group.querySelector(":scope > summary [data-group-caret]");
           const groupLabel = group.querySelector(":scope > summary [data-group-label]");
-          const guide = group.querySelector(":scope > [data-step-guide]");
+          const guide = group.querySelector(":scope > [data-step-guide], :scope > div > [data-step-guide]");
           const rowCaret = group.querySelector("[data-step-row] [data-row-caret]");
           if (!groupCaret || !groupLabel || !guide || !rowCaret) return null;
           const gc = groupCaret.getBoundingClientRect();
@@ -1077,6 +1077,11 @@ async function auditToolUse(theme, view, context) {
     await page.goto(`${base}ui-audit/index.html?fixture=tool-use&lang=${lang}&theme=${theme}`);
     await page.evaluate(() => document.fonts.ready);
     await page.waitForSelector("[data-fixture-root]");
+    const expandedGroupSummary = page.locator('[data-audit-row="expanded-group"] details[data-step-group]:not([open]) > summary').first();
+    if ((await expandedGroupSummary.count()) > 0) {
+      await expandedGroupSummary.click();
+      await page.waitForTimeout(100);
+    }
     await fitViewport();
     const overview = await inspect();
     const tag = lang === "en" ? "" : `-${lang}`;
@@ -1089,6 +1094,7 @@ async function auditToolUse(theme, view, context) {
     if (overview.invalidBorderW.length) fail("tool-use.border-width", { ...where, items: overview.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
     if (overview.invalidColor.length) fail("tool-use.color", { ...where, items: overview.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
     if (overview.wrappedRows.length) fail("tool-use.single-line-row", { ...where, items: overview.wrappedRows.slice(0, 5) }, "every tool and thinking row stays single-line (height <= 26px)");
+    if (overview.stepGroupGeom.length === 0) fail("tool-use.step-group-geom", { ...where, count: 0 }, "at least one open step group measured");
     for (const geom of overview.stepGroupGeom) {
       if (geom.guideDelta > 2) fail("tool-use.guide-under-caret", { ...where, geom }, "step-group vertical guide centered under group chevron (<= 2px)");
       if (geom.alignDelta > 2) fail("tool-use.row-caret-align", { ...where, geom }, "step row chevron left-aligned with group label (<= 2px)");
@@ -1650,6 +1656,152 @@ async function auditMessageImages(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Transcript message cards, step cards/rows, and fenced code blocks with
+ * concentric copy buttons (`?fixture=transcript-cards`): checks flat and
+ * bubble layouts across themes and viewports for V1–V5 (including hovered copy
+ * button concentricity and hovered last step row concentricity), non-empty
+ * fallback header labels for language-less fences, wrapped unbreakable long
+ * strings without horizontal overflow, and tightly hugged message images.
+ */
+async function auditTranscriptCards(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "transcript-cards", id, actual, expected });
+
+  for (const style of ["flat", "bubble"]) {
+    const where = { style };
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=transcript-cards&theme=${theme}${style === "bubble" ? "&style=bubble" : ""}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForFunction(
+      () => {
+        const imgs = [...document.querySelectorAll("[data-fixture-root] img")];
+        return imgs.length === 2 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+      },
+      undefined,
+      { timeout: 10_000 },
+    );
+    for (const sel of [
+      '[data-audit-case="expanded-steps"] details[data-step-group] > summary',
+      '[data-audit-case="running-steps"] details[data-step-group] > summary',
+    ]) {
+      const loc = page.locator(sel).first();
+      if ((await loc.count()) > 0) await loc.click();
+    }
+    await page.waitForTimeout(120);
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 24) });
+    await page.waitForTimeout(100);
+
+    const resting = await inspectVisualInvariants(page);
+    const measured = await page.evaluate(() => {
+      const blocks = [...document.querySelectorAll("[data-code-block]")].map((block) => {
+        const header = block.firstElementChild;
+        const label = header?.querySelector("span")?.textContent?.trim() ?? "";
+        const copy = block.querySelector("[data-code-copy]");
+        const pre = block.querySelector("pre");
+        const cs = copy ? getComputedStyle(copy) : null;
+        return {
+          label,
+          copyBg: cs?.backgroundColor ?? null,
+          copyRadius: cs?.borderTopRightRadius ?? null,
+          blockOverflow: block.scrollWidth - block.clientWidth,
+          preOverflow: pre ? pre.scrollWidth - pre.clientWidth : 0,
+        };
+      });
+      const imgFrames = [...document.querySelectorAll('[data-audit-case="user-images"] button')]
+        .filter((btn) => btn.querySelector("img"))
+        .map((btn) => {
+          const br = btn.getBoundingClientRect();
+          const ir = btn.querySelector("img").getBoundingClientRect();
+          return { dw: +(Math.abs(br.width - ir.width)).toFixed(1), dh: +(Math.abs(br.height - ir.height)).toFixed(1) };
+        });
+      const stepGroupGeom = [...document.querySelectorAll('[data-audit-case="expanded-steps"] details[data-step-group][open]')].flatMap((group) => {
+        const groupCaret = group.querySelector(":scope > summary [data-group-caret]");
+        const groupLabel = group.querySelector(":scope > summary [data-group-label]");
+        const guide = group.querySelector(":scope > [data-step-guide], :scope > div > [data-step-guide]");
+        if (!groupCaret || !groupLabel || !guide) return [];
+        const gc = groupCaret.getBoundingClientRect();
+        const gl = groupLabel.getBoundingClientRect();
+        const gd = guide.getBoundingClientRect();
+        const caretCenter = gc.left + gc.width / 2;
+        return [...group.querySelectorAll("[data-step-row] [data-row-caret]")].map((rowCaret) => {
+          const rc = rowCaret.getBoundingClientRect();
+          return {
+            caretCenter: Math.round(caretCenter * 10) / 10,
+            guideLeft: Math.round(gd.left * 10) / 10,
+            guideDelta: Math.round(Math.abs(gd.left - caretCenter) * 10) / 10,
+            labelLeft: Math.round(gl.left * 10) / 10,
+            rowCaretLeft: Math.round(rc.left * 10) / 10,
+            alignDelta: Math.round(Math.abs(rc.left - gl.left) * 10) / 10,
+            indent: Math.round((rc.left - gc.left) * 10) / 10,
+          };
+        });
+      });
+      const syntheticSignals = document.querySelectorAll('[data-audit-case="synthetic-notice"] [data-signal="warn"]').length;
+      return {
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        blocks,
+        imgFrames,
+        stepGroupGeom,
+        syntheticSignals,
+      };
+    });
+
+    let copyHoverVisuals = null;
+    let copyHoverBg = null;
+    let rowHoverVisuals = null;
+    if (view.name === "desktop" && style === "flat") {
+      const copyBtn = page.locator("[data-code-copy]").first();
+      await copyBtn.hover();
+      await page.waitForTimeout(60);
+      copyHoverBg = await copyBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+      copyHoverVisuals = await inspectVisualInvariants(page);
+
+      const lastStepSummary = page.locator('[data-audit-case="expanded-steps"] [data-step-row] > summary').last();
+      if ((await lastStepSummary.count()) > 0) {
+        await lastStepSummary.hover();
+        await page.waitForTimeout(60);
+        rowHoverVisuals = await inspectVisualInvariants(page);
+      }
+      await snap(page.locator("[data-fixture-root]"), { path: `${out}/transcript-cards-${theme}-${view.name}.png`, animations: "disabled" });
+    } else if (style === "flat") {
+      await snap(page.locator("[data-fixture-root]"), { path: `${out}/transcript-cards-${theme}-${view.name}.png`, animations: "disabled" });
+    }
+
+    results.push({ mode: `transcript-cards-${style}`, theme, viewport: view.name, ...measured });
+    if (measured.overflow.doc > measured.overflow.win + 1) fail("transcript-cards.overflow", { ...where, ...measured.overflow }, "no horizontal overflow");
+    if (resting.invalidRadiusShadow.length) fail("transcript-cards.radius-shadow", { ...where, items: resting.invalidRadiusShadow.slice(0, 5) }, "V1/V2 at rest");
+    if (resting.invalidBorderW.length) fail("transcript-cards.border-width", { ...where, items: resting.invalidBorderW.slice(0, 5) }, "V3 at rest");
+    if (resting.invalidColor.length) fail("transcript-cards.color", { ...where, items: resting.invalidColor.slice(0, 5) }, "V4/V5 at rest");
+    if (measured.blocks.length < 3) fail("transcript-cards.code-blocks", { ...where, count: measured.blocks.length }, "3 fenced code blocks (including language-less)");
+    for (const block of measured.blocks) {
+      if (!block.label) fail("transcript-cards.code-label", { ...where, block }, "non-empty language or fallback label");
+      if (block.copyBg !== "rgba(0, 0, 0, 0)" && block.copyBg !== "transparent") fail("transcript-cards.copy-rest-bg", { ...where, block }, "transparent copy button at rest");
+      if (block.copyRadius !== "2px") fail("transcript-cards.copy-radius", { ...where, block }, "2px concentric copy button radius");
+      if (block.blockOverflow > 1 || block.preOverflow > 1) fail("transcript-cards.code-wrap", { ...where, block }, "long unbreakable strings wrap without overflowing code block");
+    }
+    for (const frame of measured.imgFrames) {
+      if (frame.dw > 1.5 || frame.dh > 1.5) fail("transcript-cards.image-hug", { ...where, frame }, "user message image frame hugs image within 1.5px");
+    }
+    if (measured.stepGroupGeom.length === 0) fail("transcript-cards.step-group-geom", { ...where, count: 0 }, "expanded step group rows measured");
+    for (const geom of measured.stepGroupGeom) {
+      if (style === "flat" && geom.guideDelta > 2) fail("transcript-cards.guide-under-caret", { ...where, geom }, "step-group vertical guide centered under group chevron (<= 2px)");
+      if (geom.alignDelta > 2) fail("transcript-cards.row-caret-align", { ...where, geom }, "step row chevron left-aligned with group label (<= 2px)");
+      if (geom.indent < 15 || geom.indent > 22) fail("transcript-cards.group-indent", { ...where, geom }, "step-group total indent within 16-20px (tolerance 15-22px)");
+    }
+    if (measured.syntheticSignals !== 1) fail("transcript-cards.synthetic-signal-once", { ...where, count: measured.syntheticSignals }, "synthetic notice exposes exactly one data-signal=warn node");
+    if (copyHoverVisuals) {
+      if (!copyHoverBg || copyHoverBg === "rgba(0, 0, 0, 0)" || copyHoverBg === "transparent") fail("transcript-cards.copy-hover-bg", copyHoverBg, "non-transparent hover tint on copy button");
+      if (copyHoverVisuals.invalidRadiusShadow.length) fail("transcript-cards.copy-hover-concentric", copyHoverVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2 concentric copy button on hover");
+    }
+    if (rowHoverVisuals && rowHoverVisuals.invalidRadiusShadow.length) {
+      fail("transcript-cards.step-hover-concentric", rowHoverVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2 concentric last step row on hover");
+    }
+  }
+  await page.close();
+}
+
   return {
     auditNewChat,
     auditSessionOpening,
@@ -1662,5 +1814,6 @@ async function auditMessageImages(theme, view, context) {
     auditCrossSession,
     auditMcpNotice,
     auditMessageImages,
+    auditTranscriptCards,
   };
 }
