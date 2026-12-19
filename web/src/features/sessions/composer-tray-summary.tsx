@@ -218,18 +218,17 @@ function NewSessionTraySummaryChip({
       : null;
   const alert: AlertLevel = worseAlert(offline ? "failed" : null, quotaAlert);
 
-  const chipText = offline
+  const chipLabel = offline
     ? t("offline")
     : shown
-      ? summaryWin
-        ? `${shown.label} · ${Math.round(summaryWin.remainingPercent)}%`
-        : shown.label
+      ? shown.label
       : info.path?.rttMs !== null && info.path?.rttMs !== undefined
         ? `${Math.round(info.path.rttMs)} ms`
         : t("account");
+  const chipMetric = !offline && shown && summaryWin ? `${Math.round(summaryWin.remainingPercent)}%` : undefined;
 
   return (
-    <SummaryPopoverShell open={open} onOpenChange={setOpen} alert={alert} label={chipText}>
+    <SummaryPopoverShell open={open} onOpenChange={setOpen} alert={alert} label={chipLabel} metric={chipMetric}>
       <ConnectionSection info={info} />
       {account && (
         <div className="flex flex-col gap-1">
@@ -253,12 +252,14 @@ function SummaryPopoverShell({
   onOpenChange,
   alert,
   label,
+  metric,
   children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   alert: AlertLevel;
   label: string;
+  metric?: string;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -277,7 +278,7 @@ function SummaryPopoverShell({
         aria-label={t("run details")}
         title={t("run details")}
         className={cn(
-          "group inline-flex h-8 max-w-28 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected",
+          "group inline-flex h-8 max-w-36 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected",
           tone,
         )}
       >
@@ -287,6 +288,7 @@ function SummaryPopoverShell({
           <GaugeIcon aria-hidden="true" className="size-3.5 shrink-0 text-faint" />
         )}
         {label && <span className="min-w-0 truncate tabular-nums">{label}</span>}
+        {metric && <span className="shrink-0 text-faint tabular-nums">· {metric}</span>}
         <CaretDownIcon
           aria-hidden="true"
           className="size-2.5 shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"
