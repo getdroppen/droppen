@@ -219,9 +219,9 @@ pub struct ResidentInfo {
     /// it cannot tell them apart. An ACP agent: its current mode, or `turbo`
     /// while an Antigravity session runs with its skip-all flag.
     ///
-    /// Absent when the process does not say (an instant chat has no
-    /// permission mode) and from an older server: a client then knows only
-    /// the pick.
+    /// Absent when the process does not say — a Claude Code instant chat has
+    /// no permission mode, while a Codex one runs `read-only` and says so —
+    /// and from an older server: a client then knows only the pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     /// How many session-only scheduled tasks the process holds: live cron

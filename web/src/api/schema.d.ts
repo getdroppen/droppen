@@ -5847,9 +5847,9 @@ export interface components {
              *     it cannot tell them apart. An ACP agent: its current mode, or `turbo`
              *     while an Antigravity session runs with its skip-all flag.
              *
-             *     Absent when the process does not say (an instant chat has no
-             *     permission mode) and from an older server: a client then knows only
-             *     the pick.
+             *     Absent when the process does not say — a Claude Code instant chat has
+             *     no permission mode, while a Codex one runs `read-only` and says so —
+             *     and from an older server: a client then knows only the pick.
              */
             permissionMode?: string;
             /** @description Where the process is in its cycle. */
