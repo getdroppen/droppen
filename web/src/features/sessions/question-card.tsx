@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -24,7 +24,31 @@ import {
   type SessionQuestion,
 } from "./session-questions";
 import { useApi, useMachine } from "@/lib/machines/context";
-import { clearQuestionDraft, questionDraftKey, readQuestionDraft, writeQuestionDraft } from "./question-draft";
+import {
+  confirmDecision,
+  DecisionRefusedOpen,
+  DecisionTimedOut,
+  DecisionUnconfirmed,
+  lookAgain,
+  noteRecord,
+  noteRefused,
+  releaseDecision,
+  sendDecision,
+  takeDecision,
+  useDecided,
+  useDecisionInFlight,
+  useDecisionTurnedDown,
+  useDecisionUnconfirmed,
+  type DecisionRoute,
+  type DecisionTarget,
+  type Unconfirmed,
+} from "./decision-flight";
+import {
+  clearQuestionDraft,
+  questionDraftKey,
+  readQuestionDraft,
+  writeQuestionDraft,
+} from "./question-draft";
 import type { DraftStorage } from "./session-draft";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
@@ -35,7 +59,9 @@ export interface QuestionSession {
   id: string;
 }
 
-type Settle = { kind: "answer"; body: AnswerQuestion } | { kind: "dismiss" };
+// `look`: nothing settled, a look at what became of a settle that went unanswered.
+type Settle = { kind: "answer"; body: AnswerQuestion } | { kind: "dismiss" } | { kind: "look" };
+type QuestionTarget = DecisionTarget & QuestionSession;
 
 /**
  * An `AskUserQuestion` call, drawn where the transcript has it.
@@ -55,9 +81,11 @@ type Settle = { kind: "answer"; body: AnswerQuestion } | { kind: "dismiss" };
  *   wrote it, read-only. There is nobody holding it open to answer.
  *
  * Keeps its draft in the browser (`question-draft.ts`), so a session switch or
- * a window trim does not lose what was typed or ticked; and its own request, so
- * a row that is not this one never re-renders for a tap here. It also keeps what
- * the server answered (`local`) so the card settles the moment the route says so
+ * a window trim does not lose what was typed or ticked. Its answer on the way,
+ * and what the server answered, are kept by the request (`decision-flight.ts`),
+ * not by the card: so a row that is not this one never re-renders for a tap
+ * here, another card of the same request (another pane, this one remounted) is
+ * busy while it is out, and every card settles the moment the route says so
  * rather than a frame later — which matters most for a `409`, where the
  * alternative is buttons that can only fail again.
  */
@@ -65,17 +93,59 @@ export function QuestionCard({
   item,
   record,
   session,
+  answerable = session !== undefined,
 }: {
   item: TranscriptItem;
   /** The server's record of this question, when it keeps one. */
   record?: SessionQuestion;
-  /** Where to answer it; absent where nothing can be answered. */
+  /** The session it was asked in: where its draft is kept, and where it is answered. */
   session?: QuestionSession;
+  /** Whether this page answers it there (not another instance's session, or a copy). */
+  answerable?: boolean;
 }) {
-  const api = useApi();
   const machine = useMachine();
   const toolUseId = item.toolUseId;
   const draftKey = session && toolUseId ? questionDraftKey(machine, session, toolUseId) : null;
+  // The last request the record named: kept once the list has aged it out,
+  // so the card still draws what the server told it. Kept for this call only:
+  // a row drawn for another call, its record not in yet, is not the last one's.
+  const [kept, setKept] = useState({ toolUseId, requestId: record?.requestId });
+  const requestId = record ? record.requestId : kept.toolUseId === toolUseId ? kept.requestId : undefined;
+  if (kept.toolUseId !== toolUseId || kept.requestId !== requestId) setKept({ toolUseId, requestId });
+  // A request of its own — the call asked again, or a record or a session
+  // that has only now arrived — is a card of its own: its draft read afresh,
+  // nothing left of the last one's busy, error or answer.
+  return (
+    <RequestCard
+      key={`${requestId ?? ""}\n${draftKey ?? ""}`}
+      item={item}
+      record={record}
+      requestId={requestId}
+      session={session}
+      draftKey={draftKey}
+      answerable={answerable}
+    />
+  );
+}
+
+function RequestCard({
+  item,
+  record,
+  requestId,
+  session,
+  draftKey,
+  answerable,
+}: {
+  item: TranscriptItem;
+  record: SessionQuestion | undefined;
+  requestId: string | undefined;
+  session: QuestionSession | undefined;
+  draftKey: string | null;
+  answerable: boolean;
+}) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const machine = useMachine();
   const [draft, setDraft] = useState<QuestionDraft>(() => {
     const storage = browserStorage();
     return storage && draftKey ? readQuestionDraft(storage, draftKey) : EMPTY_DRAFT;
@@ -85,48 +155,99 @@ export function QuestionCard({
     const storage = browserStorage();
     if (storage && draftKey) writeQuestionDraft(storage, draftKey, next);
   };
-  const [local, setLocal] = useState<SessionQuestion | null>(null);
+  // Taken as an answer (or a dismissal) is sent, given back once it settles:
+  // the fieldset disables the card only at the next render, and a tap before
+  // that — the same option twice, or another one — would be a second POST.
+  const target = useMemo<QuestionTarget | null>(
+    () => (session && requestId ? { machine, kind: "question" as const, source: session.source, id: session.id, requestId } : null),
+    [machine, session?.source, session?.id, requestId],
+  );
+  const busy = useDecisionInFlight(target);
+  const unconfirmed = useDecisionUnconfirmed(target);
+  // Said by whichever card of the request is drawn, not only the one that sent it.
+  const turnedDown = useDecisionTurnedDown(target);
+  const local = useDecided<SessionQuestion>(target);
+  // What the session's own state lists: settled may be an answer the device takes back, open again is it taken back.
+  const listedOpen = record === undefined ? null : questionIsOpen(record.state);
+  useEffect(() => {
+    if (target && listedOpen !== null) noteRecord(target, listedOpen);
+  }, [target, listedOpen]);
+  // Where a settle that went unanswered is looked up: the device's list of the session's questions.
+  const route = (target: QuestionTarget): DecisionRoute<SessionQuestion> => ({
+    look: async (signal) => {
+      const res = await api.GET("/api/sessions/{source}/{id}/questions", {
+        params: { path: { source: target.source, id: target.id } },
+        signal,
+      });
+      if (!res.data) throw new ApiError(res.error);
+      return res.data.questions.find((question) => question.requestId === target.requestId) ?? null;
+    },
+    open: (question) => questionIsOpen(question.state),
+  });
   const settle = useMutation({
-    mutationFn: async (action: Settle) => {
-      if (!session || !record) throw new Error("no question to answer");
+    // Never paused while the browser says it is offline, to go later on its
+    // own, past every card and every change since: it goes, or fails, now.
+    networkMode: "always",
+    // What to settle travels with the action: never the card's props at the time it lands.
+    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle }) => {
+      if (action.kind === "look") return lookAgain(target, route(target));
       const release = registerUnsavedState("question-draft");
       try {
-        const path = { source: session.source, id: session.id, requestId: record.requestId };
-        if (action.kind === "answer") {
-          const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/answer", {
-            params: { path },
-            body: action.body,
-          });
-          // ApiError, not Error: a `409` carries the question as the winner left
-          // it, and `settledQuestionOf` reads it back out.
-          if (res.error || !res.data) throw new ApiError(res.error);
-          return res.data;
-        }
-        const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/dismiss", {
-          params: { path },
-        });
-        if (res.error || !res.data) throw new ApiError(res.error);
-        return res.data;
+        const path = { source: target.source, id: target.id, requestId: target.requestId };
+        return await sendDecision(
+          target,
+          async (signal) => {
+            const res =
+              action.kind === "answer"
+                ? await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/answer", { params: { path }, body: action.body, signal })
+                : await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/dismiss", { params: { path }, signal });
+            // ApiError, not Error: a `409` carries the question as the winner left
+            // it, and `settledQuestionOf` reads it back out.
+            if (res.error || !res.data) throw new ApiError(res.error);
+            return res.data.question;
+          },
+          route(target),
+          (error) => settledQuestionOf(error) !== null,
+        );
       } finally {
         release();
       }
     },
-    onSuccess: (result) => setLocal(result.question),
-    onError: (error) => {
-      const settled = settledQuestionOf(error);
-      if (settled) setLocal(settled);
+    onSuccess: (question, { target }) => confirmDecision(target, question),
+    // A refusal naming the question settled may name a moment the device takes back: see `noteRefused`.
+    onError: (error, { target }) => {
+      if (settledQuestionOf(error)) noteRefused(target);
     },
+    // The mutation's own, not the call's: it runs with the card gone too.
+    onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
-  // A lost race is not an error to show: the card simply turns into what the
-  // winner left, who and when included.
-  const refusal = settle.error && !settledQuestionOf(settle.error) ? errorText(settle.error) : null;
-  const answerable = session !== undefined && record !== undefined;
+  const send = (action: Settle) => {
+    if (!target || !takeDecision(target, action.kind === "look")) return;
+    try {
+      settle.mutate({ target, action });
+    } catch {
+      // It never started: the request is given back, as a failed settle gives it.
+      releaseDecision(target);
+    }
+  };
+  // A refusal naming the question settled is not an error to show: the card
+  // is shut as listed decided, and draws the winner (who and when included)
+  // once the session's state lists it (see `noteRefused`).
+  const failure = settle.error;
+  const refusal = turnedDown
+    ? t("the device turned this down, and shows it open again")
+    : !failure || settledQuestionOf(failure) || failure instanceof DecisionUnconfirmed || failure instanceof DecisionRefusedOpen
+      ? null
+      : failure instanceof DecisionTimedOut
+        ? t("the device did not answer in time, and still shows this open")
+        : errorText(failure);
+  const answers = answerable && record !== undefined && target !== null;
   const question = effectiveQuestion(record, local);
   const hasQuestionDraft =
-    answerable &&
+    answers &&
     question !== null &&
     questionIsOpen(question.state) &&
-    (settle.isPending ||
+    (busy ||
       Object.values(draft.picked).some((ticks) => ticks.length > 0) ||
       Object.values(draft.other).some((text) => text.trim().length > 0));
   useUnsavedState("question-draft", hasQuestionDraft);
@@ -143,11 +264,13 @@ export function QuestionCard({
       item={item}
       question={question}
       draft={draft}
-      busy={settle.isPending}
+      busy={busy}
+      unconfirmed={unconfirmed}
       error={refusal}
       onDraft={setStoredDraft}
-      onSubmit={answerable ? (body) => settle.mutate({ kind: "answer", body }) : undefined}
-      onDismiss={answerable ? () => settle.mutate({ kind: "dismiss" }) : undefined}
+      onSubmit={answers ? (body) => send({ kind: "answer", body }) : undefined}
+      onDismiss={answers ? () => send({ kind: "dismiss" }) : undefined}
+      onLookAgain={() => send({ kind: "look" })}
     />
   );
 }
@@ -173,10 +296,12 @@ export function QuestionCardView({
   question,
   draft = EMPTY_DRAFT,
   busy = false,
+  unconfirmed = null,
   error = null,
   onDraft = () => {},
   onSubmit,
   onDismiss,
+  onLookAgain,
 }: {
   item: TranscriptItem;
   /** The record to draw, already reconciled with what this screen was told. */
@@ -184,11 +309,14 @@ export function QuestionCardView({
   draft?: QuestionDraft;
   /** An answer or a dismissal is in flight: everything is disabled. */
   busy?: boolean;
+  /** An answer went unanswered and is not known to have gone ([`Unconfirmed`]): nothing is sent until it is. */
+  unconfirmed?: Unconfirmed | null;
   /** Why the last attempt failed, when it did not fail by losing a race. */
   error?: string | null;
   onDraft?: (next: QuestionDraft) => void;
   onSubmit?: (body: AnswerQuestion) => void;
   onDismiss?: () => void;
+  onLookAgain?: () => void;
 }) {
   const { t } = useTranslation();
   // The record's copy first: the transcript only carries the structured
@@ -215,16 +343,31 @@ export function QuestionCardView({
         )}
       </div>
       {open ? (
-        <OpenQuestion
-          entries={entries}
-          state={question.state}
-          draft={draft}
-          busy={busy}
-          error={error}
-          onDraft={onDraft}
-          onSubmit={onSubmit!}
-          onDismiss={onDismiss}
-        />
+        <>
+          <OpenQuestion
+            entries={entries}
+            state={question.state}
+            draft={draft}
+            busy={busy}
+            shut={unconfirmed !== null}
+            error={error}
+            onDraft={onDraft}
+            onSubmit={onSubmit!}
+            onDismiss={onDismiss}
+          />
+          {unconfirmed !== null && (
+            <p data-question-unconfirmed="" data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
+              {unconfirmed === "seen"
+                ? t("the device lists this as decided, but the session has not said so yet")
+                : t("the device did not answer, and could not say whether it took the decision")}
+              {onLookAgain && (
+                <button type="button" data-question-look="" disabled={busy} onClick={onLookAgain} className="ml-2 underline hover:text-fg disabled:opacity-40">
+                  {t("check again")}
+                </button>
+              )}
+            </p>
+          )}
+        </>
       ) : question !== null && entries.length > 0 ? (
         <SettledQuestion question={question} entries={entries} />
       ) : (
@@ -256,6 +399,7 @@ function OpenQuestion({
   state,
   draft,
   busy,
+  shut,
   error,
   onDraft,
   onSubmit,
@@ -265,6 +409,8 @@ function OpenQuestion({
   state: QuestionState;
   draft: QuestionDraft;
   busy: boolean;
+  /** Nothing can be pressed, with nothing on its way either (`unconfirmed`). */
+  shut: boolean;
   error: string | null;
   onDraft: (next: QuestionDraft) => void;
   onSubmit: (body: AnswerQuestion) => void;
@@ -280,7 +426,7 @@ function OpenQuestion({
   return (
     // A disabled fieldset disables every control inside it, which is the whole
     // of "nothing can be pressed twice while the answer is on its way".
-    <fieldset disabled={busy} className="mt-1 flex min-w-0 flex-col gap-2">
+    <fieldset disabled={busy || shut} className="mt-1 flex min-w-0 flex-col gap-2">
       {state === "expired" && (
         <p className="font-mono text-2xs leading-4 text-muted">
           {t(
@@ -340,7 +486,8 @@ function OpenQuestion({
                   onKeyDown={(e) => {
                     // Only where the field is the whole answer: on a card with
                     // more to fill in, Enter in one field must not send the lot.
-                    if (!tap || e.key !== "Enter" || isImeKeydown(e)) return;
+                    // Held down, it is still one press.
+                    if (!tap || e.key !== "Enter" || e.repeat || isImeKeydown(e)) return;
                     e.preventDefault();
                     send(draft);
                   }}

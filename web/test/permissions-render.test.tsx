@@ -64,13 +64,21 @@ afterEach(async () => {
   root = null;
 });
 
-/** The dock for `permissions`, deciding into session `sess-1` unless `props` says where (or nowhere) and whether it waits. */
+/**
+ * Each mount its own session: what a device answered is kept by the request
+ * (`decision-flight.ts`) for every card of it, so two tests on one session
+ * and one request id would be one request. `props` says whether it waits, and
+ * `session: false` mounts it with nowhere to send a decision.
+ */
+let mounts = 0;
+
 function mountWith(
   sent: Sent[],
   handler: (req: Request, body: unknown) => Response,
   permissions: SessionPermission[],
-  props: { session?: { source: "acp"; id: string }; hold?: PermissionHold | null } = { session: { source: "acp", id: "sess-1" } },
+  props: { session?: false; hold?: PermissionHold | null } = {},
 ) {
+  const session = `sess-${++mounts}`;
   const transport: Transport = {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
@@ -94,7 +102,7 @@ function mountWith(
     root!.render(
       <QueryClientProvider client={queries}>
         <MachineProvider machine={LOCAL}>
-          <PendingPermissions permissions={permissions} {...props} />
+          <PendingPermissions permissions={permissions} session={props.session === false ? undefined : { source: "acp", id: session }} hold={props.hold} />
         </MachineProvider>
       </QueryClientProvider>,
     );
@@ -156,7 +164,7 @@ test("clicking an option posts the decision and settles the permission card", as
   assert.match(document.querySelector('[data-settled="resolved"]')!.textContent!, /Allow once.*alice/);
 });
 
-test("409 permission_settled settles the card with the winning decision without showing an error", async () => {
+test("409 permission_settled is no error, and not yet the winner's decision: the card waits for the session to list it, which it then draws", async () => {
   const sent: Sent[] = [];
   const perm = samplePermission({
     options: [{ id: "once", name: "Allow once", kind: "allow_once" }],
@@ -184,7 +192,22 @@ test("409 permission_settled settles the card with the winning decision without 
   await click(document.querySelector<HTMLElement>('[data-permission-cancel]'));
   await settle();
   assert.deepEqual(sent[0]!.body, { cancel: true });
-  assert.equal(document.querySelector('[data-signal="failed"]'), null, "race loss is not shown as an error");
+  assert.equal(document.querySelector('[data-signal="failed"]') === null, true, "race loss is not shown as an error");
+  // The device may only have taken bob's decision, and take it back.
+  assert.equal(document.querySelector('[data-settled="resolved"]') === null, true, "nothing is drawn decided on the refusal alone");
+  assert.equal(document.querySelector("[data-permission-unconfirmed]") !== null, true, "it says the device lists it decided");
+  // The session's state lists it decided, as bob left it: a card handed that record draws it. (The
+  // composer docks pending prompts only, so there the card goes instead: see composer-interactions.)
+  const resolved = { ...perm, state: "resolved" as const, selectedOptionId: "once", answeredBy: "bob", answeredAt: "2026-11-28T03:00:03.000Z" };
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MachineProvider machine={LOCAL}>
+          <PendingPermissions permissions={[resolved]} session={{ source: "acp", id: `sess-${mounts}` }} />
+        </MachineProvider>
+      </QueryClientProvider>,
+    ),
+  );
   assert.match(document.querySelector('[data-settled="resolved"]')!.textContent!, /Allow once.*bob/);
 });
 
@@ -194,7 +217,6 @@ test("a hold keeps a pending permission's options shut and says why: its retry i
   const sent: Sent[] = [];
   let retried = 0;
   await mountWith(sent, () => Response.json({}), [samplePermission()], {
-    session: { source: "acp", id: "sess-1" },
     hold: { note: "checking that this session's agent is still set up…", retry: () => void retried++ },
   });
   assert.equal(container.querySelector("fieldset")?.disabled, true, "offered, not yet to be pressed");
@@ -208,7 +230,7 @@ test("a hold keeps a pending permission's options shut and says why: its retry i
 
 test("with nowhere to send a decision, a pending permission is shown, not offered, and not drawn as settled", async () => {
   const sent: Sent[] = [];
-  await mountWith(sent, () => Response.json({}), [samplePermission()], {});
+  await mountWith(sent, () => Response.json({}), [samplePermission()], { session: false });
   const card = container.querySelector<HTMLElement>("[data-permission-id]");
   assert.equal(card?.getAttribute("data-permission"), "pending", "the prompt is shown");
   assert.equal(container.querySelector("[data-permission-option]") === null, true, "with nothing to press");
@@ -217,7 +239,7 @@ test("with nowhere to send a decision, a pending permission is shown, not offere
 });
 
 test("with nowhere to send a decision, a pending permission says it waits for one", async () => {
-  await mountWith([], () => Response.json({}), [samplePermission()], {});
+  await mountWith([], () => Response.json({}), [samplePermission()], { session: false });
   const settled = container.querySelector<HTMLElement>('[data-settled="pending"]');
   assert.match(settled?.textContent ?? "", /waiting for a decision/);
   assert.equal(settled?.className.includes("text-warn-fg"), true, "in the tone of something still asked");

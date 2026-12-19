@@ -12,34 +12,58 @@ use super::source::{Fingerprints, Items, Transcript};
 use super::store::{PageRef, Row};
 use super::writer::{PageSpec, Plan, Step};
 
-/// The pages of a session's copy, standing at `upto`: its items from
-/// `start` on — or from later, past the entries older than `cutoff` (the
+/// How [`session_plan`] handles the stream's link and prior manifest pages.
+/// A fresh link (`Rebase`) never reuses pages from the previous manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionPlanMode {
+    /// Keep the existing link and reuse unchanged pages from the last manifest.
+    Compact,
+    /// Keep the existing link and re-upload every page without reusing prior ones.
+    CompactNoReuse,
+    /// Mint a fresh link and upload every page without reusing prior ones.
+    Rebase,
+}
+
+impl SessionPlanMode {
+    fn fresh_link(self) -> bool {
+        matches!(self, Self::Rebase)
+    }
+
+    fn reuse_pages(self) -> bool {
+        matches!(self, Self::Compact)
+    }
+}
+
+/// Parameters for [`session_plan`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SessionPlanRequest<'a> {
+    pub(super) sig: &'a str,
+    pub(super) start: usize,
+    pub(super) upto: u64,
+    pub(super) mode: SessionPlanMode,
+    pub(super) cutoff: Option<u64>,
+    pub(super) epoch: Option<u32>,
+}
+
+/// The pages of a session's copy, standing at `req.upto`: its items from
+/// `req.start` on — or from later, past the entries older than `req.cutoff` (the
 /// retention window), after a window-start page
 /// ([`content::window_body`]) — reusing the last manifest's unchanged
-/// pages when `reuse`. A page all of whose entries the window leaves out
-/// is dropped from the head; every later one is kept as it is (pages are
-/// content-addressed: nothing is uploaded again), so the copy may start a
-/// little before `cutoff`. Also: the item the copy now starts at.
-/// `epoch`: the machine key new pages are sealed under (pages of another
-/// are not reused).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn session_plan(
-    row: &Row,
-    transcript: &dyn Transcript,
-    sig: &str,
-    start: usize,
-    upto: u64,
-    fresh_link: bool,
-    reuse: bool,
-    cutoff: Option<u64>,
-    epoch: Option<u32>,
-) -> (Plan, usize) {
+/// pages when `req.mode` is [`SessionPlanMode::Compact`]. A page all of whose
+/// entries the window leaves out is dropped from the head; every later one is
+/// kept as it is (pages are content-addressed: nothing is uploaded again), so
+/// the copy may start a little before `req.cutoff`. Also: the item the copy now
+/// starts at. `req.epoch`: the machine key new pages are sealed under (pages of
+/// another are not reused).
+pub(super) fn session_plan(row: &Row, transcript: &dyn Transcript, req: SessionPlanRequest<'_>) -> (Plan, usize) {
+    let fresh_link = req.mode.fresh_link();
+    let reuse = req.mode.reuse_pages();
     let chain = transcript.chain();
     let items = transcript.items();
     let len = transcript.len();
     let times = content::item_times(items);
-    let k = cutoff.map_or(0, |c| retention::window_start(&times, c)).max(start).min(len);
-    let same_epoch = epoch == Some(row.epoch);
+    let k = req.cutoff.map_or(0, |c| retention::window_start(&times, c)).max(req.start).min(len);
+    let same_epoch = req.epoch == Some(row.epoch);
     let old: Vec<&PageRef> = if reuse && same_epoch {
         row.pages.iter().filter(|p| !p.window).collect()
     } else {
@@ -47,7 +71,7 @@ pub(super) fn session_plan(
     };
     let first = retention::first_kept(&old, k);
     let base = match old.get(first) {
-        Some(p) if p.from >= start && p.from <= k => p.from,
+        Some(p) if p.from >= req.start && p.from <= k => p.from,
         _ => k,
     };
     let mut pages = Vec::new();
@@ -97,9 +121,9 @@ pub(super) fn session_plan(
     let plan = Plan {
         fmt: FMT_FEED_V1,
         pages,
-        upto,
+        upto: req.upto,
         fresh_link,
-        cursor: SessionCursor::at(base, len, chain, sig).encode(),
+        cursor: SessionCursor::at(base, len, chain, req.sig).encode(),
         state_bytes,
         rows: None,
     };

@@ -560,7 +560,8 @@ export function ItemBlock(props: ItemBlockProps) {
   if (item.kind === "tool_result" && pairing.consumed.has(item)) return null;
   const id = item.kind === "tool_use" ? (item.toolUseId ?? null) : null;
   const result = id ? pairing.resultFor.get(id) : undefined;
-  const question = id && item.toolName === "AskUserQuestion" ? questions.byToolUse.get(id) : undefined;
+  const asks = id !== null && item.toolName === "AskUserQuestion";
+  const question = asks ? questions.byToolUse.get(id) : undefined;
   return (
     <ItemRow
       {...props}
@@ -574,7 +575,8 @@ export function ItemBlock(props: ItemBlockProps) {
       // The record itself, held by identity while its list is: only the card
       // whose question moved re-renders when one does.
       question={question}
-      questionSession={question ? questions.session : undefined}
+      questionSession={asks ? questions.session : undefined}
+      questionAnswers={asks && questions.answers}
     />
   );
 }
@@ -634,6 +636,7 @@ const ItemRow = memo(function ItemRow({
   noticeJoined,
   question,
   questionSession,
+  questionAnswers = false,
   subagentSession,
   streaming = false,
 }: ItemBlockProps & {
@@ -643,8 +646,10 @@ const ItemRow = memo(function ItemRow({
   noticeJoined?: boolean;
   /** The server's record of this `AskUserQuestion`, when it keeps one. */
   question?: SessionQuestion;
-  /** Where that question is answered; stable for the life of the view. */
+  /** The session that question was asked in; stable for the life of the view. */
   questionSession?: SubagentCtx;
+  /** Whether this page answers it there. */
+  questionAnswers?: boolean;
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
@@ -669,7 +674,7 @@ const ItemRow = memo(function ItemRow({
     );
   }
   if (item.kind === "tool_use" && item.toolName === "AskUserQuestion") {
-    return <QuestionCard item={item} record={question} session={questionSession} />;
+    return <QuestionCard item={item} record={question} session={questionSession} answerable={questionAnswers} />;
   }
   if (item.kind === "tool_use" || item.kind === "tool_result") {
     return <ToolLine item={item} result={result} />;
