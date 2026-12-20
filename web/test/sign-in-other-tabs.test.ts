@@ -3,10 +3,11 @@
 // `lib/hub/account/life.ts`): each stops and is told (`onLeft`: the page goes
 // to the sign-in page) as soon as it hears of it — a `BroadcastChannel`, or
 // the `storage` event of the kept session — and else, at the latest, at its
-// next renewal, mail round or write. Stopping, it clears nothing the browser
-// shares: a sign-in made since stays whole. A page whose seen record another
-// page's wipe forgot does not put it back. A refusal that registering anew
-// cannot get past ends the sign-in it began.
+// next renewal, mail round or write; a renewal on its way lands for nothing.
+// Stopping, it clears nothing the browser shares: a sign-in made since stays
+// whole. A page whose seen record another page's wipe forgot does not put it
+// back. A refusal that registering anew cannot get past ends the sign-in it
+// began.
 //
 // Each test runs on a memory browser and an IndexedDB one (two key stores
 // over one browser are two of its pages).
@@ -190,6 +191,59 @@ for (const { name, make } of keyStoreBrowsers) {
     const reloaded = await open({ ...c.session });
     assert.equal(reloaded.life.id, c.life.id);
     assert.equal(reloaded.deviceId, c.deviceId);
+  });
+
+  test(`${name}: a page wipes the browser; another page of its sign-in hears it on the channel and stops`, async () => {
+    const browser = make();
+    const { storage, a, open } = await signedIn(browser);
+    g.localStorage = storage;
+    const b = await open({ ...a.session }, { lifeHints: undefined });
+    delete g.localStorage;
+    const heard = told(b);
+    await a.wipe();
+    await until(() => b.life.stopped);
+    assert.equal(b.life.stopped, true);
+    assert.equal(heard.count, 1);
+  });
+
+  test(`${name}: another page signs in with no sign-out first; the pages of the sign-in it replaced hear it on the channel and stop`, async () => {
+    const browser = make();
+    const { storage, a, signIn, open } = await signedIn(browser);
+    g.localStorage = storage;
+    const b = await open({ ...a.session }, { lifeHints: undefined });
+    delete g.localStorage;
+    const heard = told(b);
+    const c = await signIn();
+    await until(() => b.life.stopped);
+    assert.equal(b.life.stopped, true);
+    assert.equal(heard.count, 1);
+    assert.equal(idOf(browser.disk), c.life.id, "the new sign-in stands");
+  });
+
+  test(`${name}: a renewal that lands after another page signed out is not kept`, async () => {
+    const browser = make();
+    const { hub, sessions, a, open } = await signedIn(browser);
+    const b = await open();
+    const heard = told(b);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = false;
+    hub.gate = async (request) => {
+      if (request !== "POST /v1/session" || asked) return;
+      asked = true;
+      await held;
+    };
+    const renewing = b.renewSession();
+    await until(() => asked);
+    assert.ok(asked, "b's renewal is on its way");
+    setHubShell(null);
+    await signOut(a, undefined, quiet);
+    const kept = sessions.length;
+    release();
+    await assert.rejects(renewing);
+    assert.equal(sessions.length, kept, "the session it was given is not kept");
+    assert.equal(b.life.stopped, true);
+    assert.equal(heard.count, 1);
   });
 
   test(`${name}: a seen record another page's wipe forgot is not put back by a page of that sign-in`, async () => {

@@ -8,18 +8,20 @@
 // each device among them. A late wipe never reaches a sign-in made while it
 // ran, and the screen that could not open the account ("sign out and remove
 // this browser" there) removes the browser whatever sign-in of the account it
-// finds — but not another account's.
+// finds — but not another account's. The page's offline copies, with the key
+// that sealed them, go unless the wipe found a later sign-in of the account
+// (they are its copies now) or none (its sign-out cleared them).
 //
 // Each test runs on a memory browser and an IndexedDB one (two key stores
 // over one browser are two of its pages).
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { KeyStore } from "../src/lib/e2e/index.js";
-import { CloudAccount, LIFE } from "../src/lib/hub/account.js";
+import { type KeyStore, MemoryKeyStore } from "../src/lib/e2e/index.js";
+import { CloudAccount, LIFE, WipeError } from "../src/lib/hub/account.js";
 import { startLife } from "../src/lib/hub/account/life.js";
 import { MemorySeenStore } from "../src/lib/hub/seen-store.js";
 import { setHubShell } from "../src/features/machines/shells.js";
-import { signOut } from "../src/features/cloud/sign-out.js";
+import { signOut, wipeAccountHere } from "../src/features/cloud/sign-out.js";
 import { createV2Genesis, FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
 import { type KeyStoreBrowser, keyStoreBrowsers } from "./fake-indexeddb.js";
 import { MemoryStorage } from "./storage.js";
@@ -190,3 +192,21 @@ for (const { name, make } of keyStoreBrowsers) {
     assert.equal(end, "ended");
   });
 }
+
+test("the page's wipe clears the offline copies' key unless it found a later sign-in of the account, or none", async () => {
+  const kept: Record<string, boolean> = {};
+  const cases: [string, () => Promise<unknown>][] = [
+    ["ended", async () => "ended"],
+    ["other", async () => "other"],
+    ["again", async () => "again"],
+    ["none", async () => "none"],
+    ["again, a step failing", async () => Promise.reject(new WipeError(["notes: refused"], "again"))],
+  ];
+  for (const [what, wipe] of cases) {
+    const store = new MemoryKeyStore();
+    await store.put("mirror-wrap/v1", { mirror: true });
+    await wipeAccountHere({ wipe } as never, store);
+    kept[what] = (await store.get("mirror-wrap/v1")) !== undefined;
+  }
+  assert.deepEqual(kept, { ended: false, other: false, again: true, none: true, "again, a step failing": true });
+});
