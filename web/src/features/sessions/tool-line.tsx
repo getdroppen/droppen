@@ -84,7 +84,7 @@ export function DetailPre({ item }: { item: TranscriptItem }) {
   return (
     <pre
       data-diff={asDiff ? "" : undefined}
-      className="mt-1 mb-1.5 max-h-96 overflow-auto rounded-md border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-[18px] whitespace-pre-wrap break-words text-fg/85"
+      className="mt-1 mb-1.5 max-h-96 overflow-auto rounded-md border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words text-fg/85"
     >
       {asDiff
         ? item.detail!.split("\n").map((line, i) => (
@@ -229,7 +229,7 @@ function CollapsiblePre({
         data-diff={asDiff ? "" : undefined}
         data-signal={error && !asDiff ? "failed" : undefined}
         className={cn(
-          "overflow-auto px-2.5 py-1.5 font-mono text-2xs leading-[18px] whitespace-pre-wrap break-words",
+          "overflow-auto px-2.5 py-1.5 font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words",
           expanded ? "max-h-96" : "max-h-80",
           error && !asDiff ? "text-danger" : "text-fg/85",
         )}
@@ -267,7 +267,7 @@ function DiffRows({ rows }: { rows: DiffRow[] }) {
   // A recomputed diff has no file line numbers to show, so the gutter goes.
   const hasLineNumbers = shown.some((r) => r.oldLn !== undefined || r.newLn !== undefined);
   return (
-    <div data-diff="" className="max-h-96 overflow-auto bg-bg font-mono text-2xs leading-[18px]">
+    <div data-diff="" className="max-h-96 overflow-auto bg-bg font-mono text-2xs leading-4.5">
       {shown.map((row, i) => (
         <div
           key={i}

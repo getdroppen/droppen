@@ -230,7 +230,7 @@ function MarkdownTable({ children }: React.ComponentProps<"table">) {
 
 const components: React.ComponentProps<typeof ReactMarkdown>["components"] = {
   h1: ({ children }) => <h1 className="mt-3 mb-1 text-sm font-semibold first:mt-0 text-pretty">{children}</h1>,
-  h2: ({ children }) => <h2 className="mt-3 mb-1 text-[13px] font-semibold first:mt-0 text-pretty">{children}</h2>,
+  h2: ({ children }) => <h2 className="mt-3 mb-1 text-[0.8125rem] font-semibold first:mt-0 text-pretty">{children}</h2>,
   h3: ({ children }) => <h3 className="mt-2 mb-1 text-xs font-semibold first:mt-0 text-pretty">{children}</h3>,
   h4: ({ children }) => <h4 className="mt-2 mb-0.5 text-xs font-semibold first:mt-0 text-pretty">{children}</h4>,
   p: ({ children }) => <p className="my-1 first:mt-0 last:mb-0">{children}</p>,
@@ -266,7 +266,7 @@ const components: React.ComponentProps<typeof ReactMarkdown>["components"] = {
     const inBlock = useContext(InCodeBlock);
     const block = inBlock || /language-/.test(className ?? "");
     if (block) {
-      return <code className={cn("block font-mono text-2xs leading-[18px]", className)}>{children}</code>;
+      return <code className={cn("block font-mono text-2xs leading-4.5", className)}>{children}</code>;
     }
     // A tint rather than an inset border: a border draws a fresh box around
     // every line an inline code span wraps onto, which reads as several chips
@@ -471,7 +471,7 @@ export const Markdown = memo(function Markdown({
   const blocks = useMemo(() => (useBlocks ? splitMarkdownBlocks(text) : null), [useBlocks, text]);
   return (
     <div
-      className={cn("min-w-0 text-[13px] leading-[21px] break-words max-md:text-sm max-md:leading-[22px]", className)}
+      className={cn("min-w-0 text-[0.8125rem] leading-[1.3125rem] break-words max-md:text-sm max-md:leading-5.5", className)}
       onClick={math ? handleFormulaEvent : undefined}
       onKeyDown={math ? handleFormulaEvent : undefined}
     >

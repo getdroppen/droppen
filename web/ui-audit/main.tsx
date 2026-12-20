@@ -130,6 +130,7 @@ import { mountLazyBoundary } from "./lazy-boundary";
 import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
 import { mountOverlays } from "./overlays";
+import { mountSessionFontScale } from "./session-font-scale";
 import { mountSetupCorners } from "./setup-corners";
 
 const query = new URLSearchParams(location.search);
@@ -1053,6 +1054,8 @@ if (fixture === "new-chat") {
   mountRailHint();
 } else if (fixture === "overlays") {
   await mountOverlays(query);
+} else if (fixture === "session-font-scale") {
+  await mountSessionFontScale(query);
 } else if (fixture === "setup-corners") {
   await mountSetupCorners(query);
 } else {

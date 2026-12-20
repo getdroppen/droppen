@@ -449,7 +449,7 @@ body {
   @apply bg-bg text-fg antialiased;
   position: fixed;
   inset: 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   /* viewport-fit=cover lets the page paint under the status bar, the notch and
      the home indicator. The shell insets itself from the first three; the
      bottom-most chrome pads itself out of the last (`.pb-safe`). The body
@@ -563,7 +563,7 @@ body {
   padding: 0 4px;
   background: var(--color-fg);
   color: var(--color-bg);
-  font: 10px/16px var(--font-mono);
+  font: 0.625rem/1rem var(--font-mono);
   white-space: nowrap;
   pointer-events: none;
 }
