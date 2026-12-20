@@ -20,10 +20,11 @@
 import { createHubClient, type HubClient } from "@/api/hub";
 import type { components } from "@/api/hub-schema";
 import { type Bytes, fromHex, hex, MAX_PAGE_LEN, RecordError, sha256, utf8 } from "@/lib/e2e";
-import { connLog, errorFields, routeTemplate } from "@/lib/connection-log";
 import { safeLocalStorage } from "@/lib/storage";
 import { isClockSkewError } from "./clock-skew";
+import { type Gate, gatedFetch } from "./account/gate";
 import { hubHttpOrigin } from "./config";
+import { type Fetch, loggedFetch } from "./logged-fetch";
 import type { PageFetch } from "./streams";
 import type { AuthenticationResponseJSON, CreationOptionsJSON, PasskeyChallenge, RegistrationResponseJSON, RequestOptionsJSON } from "./passkey";
 import type { RelayDirectory } from "./relays";
@@ -217,42 +218,6 @@ export function clearSession(storage: Storage | undefined = globalThis.localStor
     // nothing stored
   }
 }
-type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
-
-/**
- * `fetch`, each request said in the connection log (`hub.req`) as its
- * answer's head comes in: its method, its route as a template
- * (`/v1/streams/{stream}/pages/{page}`: no ids, no query values, no origin),
- * the status, `ttfbMs` — how long until the head, not until the body ended —
- * and `declaredBytes`, the `Content-Length` the answer declared, if any: not
- * bytes received, and the same for an answer the browser's cache served
- * (`fetch` cannot tell). A checkpoint download says its pages' real bytes
- * and time itself (`stream.done`). A request that gets no answer says `ms`,
- * how long until it failed, and why. Never a header or a body.
- */
-function loggedFetch(fetchImpl: Fetch): Fetch {
-  return async (input, init) => {
-    const startedAt = performance.now();
-    const method = init?.method ?? "GET";
-    const route = routeTemplate(input);
-    let res: Response;
-    try {
-      res = await fetchImpl(input, init);
-    } catch (error) {
-      connLog.emit("hub.req", { method, route, ms: performance.now() - startedAt, ...errorFields(error) }, "warn");
-      throw error;
-    }
-    let declaredBytes: number | null = null;
-    try {
-      declaredBytes = Number(res.headers?.get?.("content-length") ?? "") || null;
-    } catch {
-      declaredBytes = null;
-    }
-    connLog.emit("hub.req", { method, route, status: res.status, ttfbMs: performance.now() - startedAt, declaredBytes }, res.status >= 400 ? "warn" : undefined);
-    return res;
-  };
-}
-
 /**
  * Whether this page says "Macintosh" yet has a touch screen: an iPad asking
  * for desktop sites (iPadOS Safari's default), since no Mac has one. Never
@@ -278,14 +243,29 @@ export class HubApi {
 
   /** The typed client (`openapi/hub.json`): the migrated calls go through it. */
   private readonly client: HubClient;
+  private readonly fetchImpl: Fetch;
+  /** The page's API this one was gated from ({@link gated}): what its logout goes through. */
+  private ungated: HubApi | null = null;
 
   constructor(
     private readonly base = hubHttpOrigin() ?? "",
-    private readonly fetchImpl: Fetch = (input, init) => globalThis.fetch(input, init),
+    private readonly plainFetch: Fetch = (input, init) => globalThis.fetch(input, init),
     private readonly storage: KnownClientStorage | undefined = pageStorage(),
   ) {
-    this.fetchImpl = loggedFetch(fetchImpl);
+    this.fetchImpl = loggedFetch(plainFetch);
     this.client = createHubClient(this.base, this.fetchImpl);
+  }
+
+  /**
+   * This API as an account's (`CloudAccount.api`): every request it makes goes
+   * through `gate` (`gatedFetch`) — none once the account stopped, one under
+   * way aborted with it, an answer after it dropped — but its logout, which
+   * only ever ends a session (a sign-out's last request, the account stopped).
+   */
+  gated(gate: Gate): HubApi {
+    const api = new HubApi(this.base, gatedFetch(this.plainFetch, gate), this.storage);
+    api.ungated = this;
+    return api;
   }
 
   /** The known-client token a sign-in to the account with `email` gave this browser, if any. */
@@ -674,7 +654,8 @@ export class HubApi {
   }
 
   logout(token: string): Promise<void> {
-    return this.typed<void>((headers) => this.client.POST("/v1/logout", { headers }), { token, noRenew: true });
+    const api = this.ungated ?? this;
+    return api.typed<void>((headers) => api.client.POST("/v1/logout", { headers }), { token, noRenew: true });
   }
 
   /**

@@ -18,8 +18,14 @@
  *   (backed up by the `storage` event) so neither this tab nor another tab can
  *   write names back before navigation completes. A subsequent `HubShell.start()`
  *   unseals the account in the newly signed-in tab.
+ * - Every tab hears those seals from the moment this module loads (where there
+ *   is `localStorage`), not only once it wrote or read a name itself: a tab
+ *   that never named a host must not write names back after another tab
+ *   signed out. And an account that stopped in this tab (`gate`, `gate.ts`)
+ *   writes none.
  */
 import { type AccountStorage, forgetIn, hostNamesKey, readFrom, writeTo } from "./account-storage";
+import type { Gate } from "./account/gate";
 
 export const MAX_ALERT_NAME_LEN = 64;
 const MAX_REMEMBERED_HOSTS = 128;
@@ -206,15 +212,16 @@ export function readRememberedHostNames(account: string | null | undefined, stor
 
 /**
  * Record seen display names of hosts for `account` so removed or stopped hosts
- * retain their names. No-ops while `account` is sealed. Returns whether
- * anything changed.
+ * retain their names. No-ops while `account` is sealed, or once the account
+ * stopped in this tab (`gate`: `CloudAccount.life`). Returns whether anything
+ * changed.
  */
 export function rememberHostNames(
   account: string | null | undefined,
   entries: Iterable<readonly [string, string | null | undefined]>,
-  opts: { storage?: AccountStorage; allowed?: (id: string) => boolean } = {},
+  opts: { storage?: AccountStorage; allowed?: (id: string) => boolean; gate?: Pick<Gate, "stopped"> } = {},
 ): boolean {
-  if (!account || sealedAt.has(account)) return false;
+  if (!account || sealedAt.has(account) || opts.gate?.stopped) return false;
   const storage = opts.storage ?? hostNameStorage();
   if (storage === defaultLocalStorage()) ensureCrossTab();
   const current = readRememberedHostNames(account, storage);
@@ -246,7 +253,7 @@ export function rememberHostName(
   account: string | null | undefined,
   id: string,
   name: string | null | undefined,
-  opts?: AccountStorage | { storage?: AccountStorage; allowed?: (id: string) => boolean },
+  opts?: AccountStorage | { storage?: AccountStorage; allowed?: (id: string) => boolean; gate?: Pick<Gate, "stopped"> },
 ): boolean {
   const resolved = opts && "getItem" in opts ? { storage: opts } : opts;
   return rememberHostNames(account, [[id, name]], resolved);
@@ -278,3 +285,6 @@ export function subscribeRememberedHostNames(notify: () => void): () => void {
 export function rememberedHostNamesVersion(): number {
   return rememberedVersion;
 }
+
+// Heard from the start: another tab's seal reaches this one whether or not it ever named a host.
+if (defaultLocalStorage()) ensureCrossTab();

@@ -385,7 +385,7 @@ export class HubMachine implements MachineDriver {
               : "copy";
     const displayName = shownName(this.key, status);
     if (displayName && displayName !== this.rememberedName && !isRememberedHostNamesSealed(this.opts.account.account) && mayNameDevice(this.opts.account.chain, this.key)) {
-      rememberHostName(this.opts.account.account, this.key, displayName, { allowed: (id) => mayNameDevice(this.opts.account.chain, id) });
+      rememberHostName(this.opts.account.account, this.key, displayName, { allowed: (id) => mayNameDevice(this.opts.account.chain, id), gate: this.opts.account.life });
       this.rememberedName = displayName;
     }
     return {
@@ -566,7 +566,7 @@ export class HubMachine implements MachineDriver {
     void flushPendingReencrypts(account.account, this.key, (item) => account.pinnedMachineKey(item), (body) => {
       account.assertNotForked();
       return postMachineKey(this.channel, body);
-    })
+    }, account.life)
       .catch((error: unknown) => console.warn("cloud: re-encryption:", error))
       .finally(() => {
         this.flushing = false;

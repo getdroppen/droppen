@@ -53,6 +53,7 @@
 import type { components } from "@/api/schema";
 import { type Bytes, bytes, copy, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
 import { cacheSealed, cacheTransact } from "@/lib/local-cache";
+import { type Gate, gatedStore } from "./account/gate";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
 import { metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
@@ -227,6 +228,11 @@ let deviceStore: KeyStore | null = null;
 export function deviceMirrorStore(): KeyStore {
   deviceStore ??= typeof indexedDB === "undefined" ? new MemoryKeyStore() : indexedDbKeyStore();
   return deviceStore;
+}
+
+/** {@link deviceMirrorStore} as `account`'s pages write to it: nothing once the account stopped (`account/gate.ts`). A stand-in with no life of its own writes as the store does. */
+export function accountMirrorStore(account: { life?: Gate }): KeyStore {
+  return account.life ? gatedStore(deviceMirrorStore(), account.life) : deviceMirrorStore();
 }
 
 /** The seal a mirror or status reader uses when it is given none: {@link deviceMirrorStore}'s. */

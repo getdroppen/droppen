@@ -13,6 +13,7 @@
  * the hub once.
  */
 import { safeLocalStorage as defaultStorage } from "@/lib/storage";
+import { type Gate, gatedStorage } from "./account/gate";
 import type { AccountView, PlanView, SignInChange } from "./api";
 import { planView, signInChange } from "./api";
 import { atLimit, type LimitHit, REGISTRATION_TTL_MS, type Registration } from "./plan";
@@ -301,15 +302,17 @@ const stores = new WeakMap<object, MeStore>();
 
 /**
  * The store for `account` (made on first use), following `link` once given.
- * `account` is anything with an api and a session: a `CloudAccount`.
+ * `account` is anything with an api and a session: a `CloudAccount`, whose
+ * records here are written through its gate (`life`: nothing once it stopped).
  */
 export function meStore(
-  account: { account: string; api: { me(token: string): Promise<AccountView> }; session: { token: string } },
+  account: { account: string; api: { me(token: string): Promise<AccountView> }; session: { token: string }; life?: Gate },
   link?: MeLink | null,
 ): MeStore {
   let store = stores.get(account);
   if (!store) {
-    store = new MeStore(() => account.api.me(account.session.token), { account: account.account, storage: defaultStorage() });
+    const storage = defaultStorage();
+    store = new MeStore(() => account.api.me(account.session.token), { account: account.account, storage: storage && account.life ? gatedStorage(storage, account.life) : storage });
     stores.set(account, store);
   }
   if (link) store.attach(link);

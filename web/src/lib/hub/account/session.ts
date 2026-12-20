@@ -26,12 +26,15 @@ import type { Keyring } from "../keyring";
 import type { AccountBasics, AccountNote } from "./basics";
 import { type Refusal, refusalOf, type Standing } from "./devices";
 import { AccountError, KeysUnreadableError } from "./errors";
+import { assertLive, type Gate, gatedStorage } from "./gate";
 import { AccountLife, mayResumeLife, resumeLife, startLife } from "./life";
 import { RENEW_MARGIN_MS, RENEW_RETRY_MS, SECOND_REFUSAL_MS } from "./limits";
 
 /** What device session management reads of the account beyond its basics. */
 export interface AccountSessionDeps {
   api: HubApi;
+  /** The account's gate (`gate.ts`): once it stopped, no session is taken, kept or renewed, and its stop ends the renewing. */
+  life?: Gate;
   session: HubSession;
   keys: DeviceKeys;
   origin: string;
@@ -57,7 +60,14 @@ export class AccountSession {
   constructor(
     private readonly basics: AccountBasics,
     private readonly deps: AccountSessionDeps,
-  ) {}
+  ) {
+    // However the account stops (`CloudAccount.stopSession`, a sign-out's or a wipe's `life.end()`), its renewing stops with it.
+    deps.life?.signal.addEventListener("abort", () => this.stopSession(), { once: true });
+  }
+
+  private get stopped(): boolean {
+    return this.deps.life?.stopped === true;
+  }
 
   get keepFresh(): boolean {
     return this.keepFreshFlag;
@@ -89,6 +99,8 @@ export class AccountSession {
           this.deps.keys.sign.privateKey,
         );
         const fresh = await this.deps.api.deviceSession({ account: this.basics.account, device: this.basics.deviceId, timeMs, nonce, signature });
+        // An account that stopped while this was on its way takes nothing of it: not kept, not handed to a request to send again.
+        if (this.deps.life) assertLive(this.deps.life);
         Object.assign(this.deps.session, fresh);
         this.resetClockSkew();
         // The hub took these keys' signature for this id: they are the ones it was registered with.
@@ -115,14 +127,15 @@ export class AccountSession {
   }
 
   async renewAfter401(stale: string): Promise<string | null> {
-    if (this.deps.getRefusal()) return null;
+    // Stopped: the 401 stands, and nothing is sent again.
+    if (this.deps.getRefusal() || this.stopped) return null;
     if (this.renewing) {
       let skewErr: HubApiError | null = null;
       await this.renewing.catch((error: unknown) => {
         if (isClockSkewError(error)) skewErr = error;
       });
       if (skewErr) throw skewErr;
-      return this.deps.getRefusal() ? null : this.deps.session.token || null;
+      return this.deps.getRefusal() || this.stopped ? null : this.deps.session.token || null;
     }
     const now = (this.deps.now ?? Date.now)();
     if (stale !== this.deps.session.token && this.deps.session.token && !this.sessionExpiring(now)) return this.deps.session.token;
@@ -143,6 +156,7 @@ export class AccountSession {
       if (refused) this.setRefusal(refused);
       return null;
     }
+    if (this.stopped) return null;
     this.lastRenewal = { token: this.deps.session.token, atMs: (this.deps.now ?? Date.now)() };
     return this.deps.session.token;
   }
@@ -157,6 +171,7 @@ export class AccountSession {
   }
 
   keepSessionFresh(): void {
+    if (this.stopped) return;
     this.keepFreshFlag = true;
     this.schedule();
     this.deps.onKeepFresh();
@@ -173,7 +188,7 @@ export class AccountSession {
   private schedule(delayMs?: number): void {
     if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = null;
-    if (!this.keepFreshFlag || this.deps.getRefusal()) return;
+    if (!this.keepFreshFlag || this.deps.getRefusal() || this.stopped) return;
     const wait = delayMs ?? Math.max(1000, this.deps.session.expiresMs - Date.now() - RENEW_MARGIN_MS);
     // Long sessions are looked at again every six hours (timers cap at ~24.8 days).
     this.renewTimer = setTimeout(
@@ -290,7 +305,10 @@ export async function openAccount<T extends OpenableAccount>(
   const lifeId = loginToken ? await startLife(store, session.account, storage) : await resumeLife(store, session.account, storage, session.device === id);
   if (lifeId === null) throw signedOut();
   const own: HubSession = session.device === id ? { ...session } : { account: session.account, token: "", expiresMs: 0, device: id };
-  const { account, session: sessionFlow } = create(own, id, keys, storage, new AccountLife(lifeId, session.account, store, storage));
+  const life = new AccountLife(lifeId, session.account, store, storage);
+  const { account, session: sessionFlow } = create(own, id, keys, storage, life);
+  // What the account opened notes from here on: nothing once it stopped (a device registered afresh in its stead notes its own).
+  const notes = gatedStorage(storage, life);
   account.lostDevice = readFrom(storage, lostDeviceKey(session.account));
   account.lostWhy = account.lostDevice ? readFrom(storage, lostWhyKey(session.account)) : null;
   api.renew = account.renewer;
@@ -336,15 +354,15 @@ export async function openAccount<T extends OpenableAccount>(
   }
   // A lost device the account no longer lists (removed from another device) is no longer worth saying.
   if (account.lostDevice && account.chain && !account.chain.device(account.lostDevice)) {
-    forgetIn(storage, lostDeviceKey(account.account));
-    forgetIn(storage, lostWhyKey(account.account));
+    forgetIn(notes, lostDeviceKey(account.account));
+    forgetIn(notes, lostWhyKey(account.account));
     account.lostDevice = null;
     account.lostWhy = null;
   }
   // "Sign in again" asked for a device the chain names by now (added
   // meanwhile, from the QR code it showed), or for another id: not wanted.
   const asked = readFrom(storage, afreshKey(account.account));
-  if (asked !== null && (asked !== account.deviceId || !unjoined())) forgetIn(storage, afreshKey(account.account));
+  if (asked !== null && (asked !== account.deviceId || !unjoined())) forgetIn(notes, afreshKey(account.account));
   // Asked for, or past its code window: a new device, whose window is open.
   // If the hub will not register one now, this one stays: its QR code still works.
   if (mayRegisterAfresh && loginToken && unjoined() && (asked === account.deviceId || (await sessionFlow.codeWindowLapsed()))) {

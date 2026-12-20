@@ -26,6 +26,7 @@
  */
 import { hex, type KeyStore } from "@/lib/e2e";
 import { type AccountStorage, defaultStorage, LIFE_IN_IDB, readFrom, writeTo } from "../account-storage";
+import { AccountStopped, type Gate } from "./gate";
 
 /** The key store's record of the sign-in this browser is in. */
 export const LIFE = "life/v1";
@@ -107,10 +108,16 @@ export async function endLife(
   return found.end;
 }
 
-/** The sign-in a page's account opened into, for good, and the key store as it writes to it. */
-export class AccountLife {
+/**
+ * The sign-in a page's account opened into, for good, and the key store as it
+ * writes to it; and whether the account stopped on this page ({@link stop}):
+ * the gate everything it sends and writes goes through (`gate.ts`).
+ */
+export class AccountLife implements Gate {
   /** {@link lifeBoundStore}: the key store bound to {@link id}. */
   readonly store: KeyStore;
+  private readonly stopping = new AbortController();
+  private halted = false;
   constructor(
     readonly id: string,
     /** Whose sign-in it is. */
@@ -121,8 +128,30 @@ export class AccountLife {
     this.store = lifeBoundStore(raw, id);
   }
 
-  /** Sign the browser out of this sign-in (a sign-out, a wipe): {@link endLife} for {@link id}. */
+  /** Whether the account stopped on this page ({@link stop}): for good. */
+  get stopped(): boolean {
+    return this.halted;
+  }
+
+  /** Aborted, with {@link AccountStopped}, as the account stops — just after {@link stopped} is set: what is under way for it is cut short. */
+  get signal(): AbortSignal {
+    return this.stopping.signal;
+  }
+
+  /**
+   * Stop the account on this page, at once and for good: the flag first,
+   * then the signal. From here on it sends nothing and writes nothing
+   * (`gate.ts`). The browser's sign-in is left as it is: {@link end} ends it.
+   */
+  stop(): void {
+    if (this.halted) return;
+    this.halted = true;
+    this.stopping.abort(new AccountStopped());
+  }
+
+  /** Sign the browser out of this sign-in (a sign-out, a wipe), the account stopped first: {@link endLife} for {@link id}. */
   end(): Promise<LifeEnd> {
+    this.stop();
     return endLife(this.raw, { id: this.id, account: this.account }, this.storage);
   }
 }

@@ -20,6 +20,8 @@ export interface AccountBasics {
   readonly clock: ChainClock;
   /** Tell the page the account changed. */
   readonly emit: () => void;
+  /** Whether the account stopped on this page (`CloudAccount.stopSession`): nothing more is sent or written for it (`gate.ts`). */
+  readonly stopped?: boolean;
 }
 
 /**
@@ -43,6 +45,7 @@ export function accountBasics(of: {
   state: () => ChainState | null;
   clock: () => ChainClock;
   emit: () => void;
+  stopped: () => boolean;
 }): AccountBasics {
   return Object.freeze({
     get account() {
@@ -56,6 +59,9 @@ export function accountBasics(of: {
     },
     get clock() {
       return of.clock();
+    },
+    get stopped() {
+      return of.stopped();
     },
     emit: of.emit,
   });

@@ -26,6 +26,7 @@ import {
 import type { AccountBasics, AccountNote } from "./basics";
 import type { Standing } from "./devices";
 import { AccountError } from "./errors";
+import { AccountStopped } from "./gate";
 
 /** What the trust reads of the account beyond its basics. */
 export interface ChainTrustDeps {
@@ -213,6 +214,8 @@ export class ChainTrust {
     const step: { genesis: string | null; record: SeenRecord | null } = { genesis: null, record: null };
     await this.atStore(() =>
       this.seen.update(this.basics.account, (raw) => {
+        // Asked in the store's own step: an account that stopped writes nothing here (`gate.ts`), however late this comes.
+        if (this.basics.stopped) throw new AccountStopped();
         const { held, stored } = this.trustFrom(raw);
         const change = make(held);
         const next: StoredTrust = { v: 1, genesis: change?.genesis ?? held.genesis, seen: change?.record ?? held.record };
@@ -237,7 +240,7 @@ export class ChainTrust {
     return turn;
   }
 
-  /** Forget the seen record (a wipe), in the store and where older pages keep it; the pin stays. */
+  /** Forget the seen record (a wipe) in the store; the pin stays. Where older pages keep it goes with the wipe's notes (`forgetBrowser`). */
   async forgetSeen(): Promise<void> {
     try {
       await this.withSeenLock(() =>
@@ -251,7 +254,6 @@ export class ChainTrust {
     } catch (error) {
       console.warn("cloud account: could not forget the seen record:", error);
     }
-    this.deps.seenNote.forget();
   }
 
   /**
@@ -286,7 +288,7 @@ export class ChainTrust {
     try {
       return await op();
     } catch (error) {
-      if (error instanceof AccountError || error instanceof SeenStoreError) throw error;
+      if (error instanceof AccountError || error instanceof SeenStoreError || error instanceof AccountStopped) throw error;
       throw new SeenStoreError(`what this browser verified of the account could not be read or written (${describeError(error)}): try again`, { cause: error });
     }
   }
@@ -343,7 +345,7 @@ export class ChainTrust {
    * view, or another pin, is a fork.
    */
   private async recheckSeen(): Promise<void> {
-    const done = () => !this.basics.state || this.forkedWhy !== null || this.deps.standing() === "removed";
+    const done = () => !this.basics.state || this.forkedWhy !== null || this.deps.standing() === "removed" || this.basics.stopped === true;
     if (done()) return;
     if (!this.pinned) {
       // `pinned` is the store as this page last read or wrote it: another

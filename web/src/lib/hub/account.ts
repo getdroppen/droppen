@@ -163,6 +163,7 @@ import { type Refusal, type SelfRemoval, type Standing } from "./account/devices
 import { HostEnrollment } from "./account/enrollment";
 import { AccountError, notUpgraded } from "./account/errors";
 import { ActivationHold } from "./account/held-back";
+import { gatedCrossTab, gatedStore } from "./account/gate";
 import { HostKeys } from "./account/host-keys";
 import type { AccountLife } from "./account/life";
 import { HOST_KEYS_WAIT } from "./account/limits";
@@ -175,7 +176,7 @@ import { RenewalNotes } from "./account/renewal-notes";
 import { AccountSession, openAccount } from "./account/session";
 import { AccountUserKeys } from "./account/user-keys";
 import type { ChainAlert, FreshUserKey, HeldBack, HeldChange, RotationReport, VetoPlan } from "./account/views";
-import { forgetBrowser, forgetUnopened } from "./account/wipe";
+import { forgetBrowser, forgetUnopened, vaultsOver } from "./account/wipe";
 
 export { deviceFingerprint, hasRunAi, joinAction, limitedDevice } from "./account/devices";
 export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./account/devices";
@@ -215,6 +216,8 @@ export interface AccountOptions {
 type Listener = () => void;
 
 export class CloudAccount {
+  /** The hub as this account reaches it: every request through its gate (`HubApi.gated`), nothing once it stopped. */
+  readonly api: HubApi;
   private clock = ChainClock.live(Date.now(), 0);
   readonly vault: UserKeyVault;
   readonly keyring: Keyring;
@@ -256,6 +259,7 @@ export class CloudAccount {
     state: () => this.state,
     clock: () => this.clock,
     emit: () => this.emit(),
+    stopped: () => this.life.stopped,
   });
   /** The device-change alerts and their acknowledgement. */
   private readonly chainAlerts = new ChainAlerts(this.basics, {
@@ -285,7 +289,7 @@ export class CloudAccount {
   private readonly renewalFlow: RenewalFlow;
 
   private constructor(
-    readonly api: HubApi,
+    pageApi: HubApi,
     readonly session: HubSession,
     readonly deviceId: string,
     readonly keys: DeviceKeys,
@@ -295,6 +299,8 @@ export class CloudAccount {
     readonly life: AccountLife,
     opts: AccountOptions,
   ) {
+    const api = (this.api = pageApi.gated(life));
+    api.renew = this.renewer;
     const origin = opts.origin ?? hubOrigin() ?? "";
     this.storage = opts.storage ?? defaultStorage();
     const seen = opts.seen ?? pageSeenStore(this.storage);
@@ -313,6 +319,7 @@ export class CloudAccount {
     );
     this.sessionFlow = new AccountSession(this.basics, {
       api,
+      life,
       session,
       keys,
       origin,
@@ -331,10 +338,10 @@ export class CloudAccount {
         this.trust.stopWatching();
         this.unhearCrossTab?.();
         this.unhearCrossTab = null;
-        if (this.api.renew === this.renewer) this.api.renew = null;
+        for (const hub of [api, pageApi]) if (hub.renew === this.renewer) hub.renew = null;
       },
     });
-    this.crossTab = opts.crossTab === undefined ? defaultCrossTab(this.storage) : opts.crossTab;
+    this.crossTab = gatedCrossTab(opts.crossTab === undefined ? defaultCrossTab(this.storage) : opts.crossTab, life);
     this.renewalNotes = new RenewalNotes(
       this.basics,
       {
@@ -352,9 +359,11 @@ export class CloudAccount {
     });
     // Another tab kept disputes: merged here, and every listener (each channel among them) looks again once they are checked.
     this.unhearCrossTab = this.crossTab?.subscribe((message) => this.renewalNotes.heardDisputes(message)) ?? null;
-    this.vault = new UserKeyVault(store, session.account);
-    this.hostKeys = new HostKeyVault(store, session.account);
-    this.renewalStash = new RenewalStash(store, session.account);
+    // What the account keeps in the key store is written through its gate: nothing once it stopped.
+    const keyStore = gatedStore(store, life);
+    this.vault = new UserKeyVault(keyStore, session.account);
+    this.hostKeys = new HostKeyVault(keyStore, session.account);
+    this.renewalStash = new RenewalStash(keyStore, session.account);
     this.keyring = new Keyring(
       {
         list: () => api.keys(this.session.token),
@@ -364,7 +373,7 @@ export class CloudAccount {
           return api.putKey(this.session.token, name, blob);
         },
       },
-      store,
+      keyStore,
       session.account,
       deviceId,
     );
@@ -384,7 +393,7 @@ export class CloudAccount {
     this.userKeysFlow = new AccountUserKeys(this.basics, {
       api,
       token: () => this.session.token,
-      store,
+      store: keyStore,
       vault: this.vault,
       hostKeys: this.hostKeys,
       keyring: this.keyring,
@@ -591,12 +600,13 @@ export class CloudAccount {
     return readFrom(this.storage, key);
   }
 
+  /** The account's notes are written through here: nothing once it stopped ({@link stopSession}). */
   private write(key: string, value: string): void {
-    writeTo(this.storage, key, value);
+    if (!this.life.stopped) writeTo(this.storage, key, value);
   }
 
   private forget(key: string): void {
-    forgetIn(this.storage, key);
+    if (!this.life.stopped) forgetIn(this.storage, key);
   }
 
   /** This browser's note `key` for the account, bound to that key: what a collaborator that keeps a note is handed. */
@@ -630,9 +640,9 @@ export class CloudAccount {
     this.sessionFlow.keepSessionFresh();
   }
 
-  /** Stop renewing (a sign-out, a wipe). */
+  /** Stop the account on this page, for good — every way a page lets it go comes here: from now on it sends and writes nothing (`account/gate.ts`). */
   stopSession(): void {
-    this.sessionFlow.stopSession();
+    this.life.stop();
   }
 
   /** Read the chain with a password sign-in's login token to verify whether it removes this device. */
@@ -1407,7 +1417,8 @@ export class CloudAccount {
       account: this.account,
       deviceId: this.deviceId,
       life: this.life,
-      vaults: [this.vault, this.hostKeys, this.renewalStash, this.keyring],
+      // Over the store itself: the account's own vaults write nothing once it stopped, and it stopped above.
+      vaults: vaultsOver(this.store, this.account, this.deviceId),
       forgetSeen: () => this.trust.forgetSeen(),
     });
   }

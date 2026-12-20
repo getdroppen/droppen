@@ -133,6 +133,8 @@ export interface LinkOptions {
   signKey: CryptoKey;
   /** Renew the device session (after the hub refused a sign-in with 4401). */
   renew?: () => Promise<void>;
+  /** The account's stop (`AccountLife.signal`): the link stops with it, for good — no connection, no frame after. */
+  signal?: AbortSignal;
   makeSocket?: (url: string) => SocketLike;
   random?: () => number;
   now?: () => number;
@@ -210,10 +212,11 @@ export class HubLink extends SocketLink<LinkState> {
     // The connection log never writes the account's or this device's id (`connection-log.ts`, PRIVACY).
     connLog.hide(opts.account);
     connLog.hide(opts.deviceId);
+    opts.signal?.addEventListener("abort", () => this.stop(), { once: true });
   }
 
   start(): void {
-    if (!this.stopped) return;
+    if (!this.stopped || this.opts.signal?.aborted) return;
     this.stopped = false;
     this.connect();
   }

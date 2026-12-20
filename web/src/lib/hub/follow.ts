@@ -21,6 +21,10 @@
  *   when the page wipes them too: there is no account left for them to open.
  *   An account suspended (`account_suspended`) is a refusal like any other:
  *   nothing is wiped for it.
+ *
+ * It stops with the account (`CloudAccount.stopSession`, `gate.ts`): a
+ * sign-out still waiting on the hub takes no mail, acknowledges none and
+ * vouches for nothing.
  */
 import { Serial } from "@/lib/e2e";
 import { AccountError, type CloudAccount } from "./account";
@@ -64,7 +68,12 @@ export class ChainFollower {
   constructor(private readonly opts: FollowerOptions) {}
 
   start(): void {
-    const { link } = this.opts;
+    const { link, account } = this.opts;
+    // The account stopped already (a sign-out, a wipe, a refusal): nothing is followed for it.
+    if (account.life?.stopped) return this.stop();
+    const stopped = () => this.stop();
+    account.life?.signal.addEventListener("abort", stopped, { once: true });
+    this.offs.push(() => account.life?.signal.removeEventListener("abort", stopped));
     this.offs.push(
       link.onState((state) => {
         if (state === "open") this.onOpen();

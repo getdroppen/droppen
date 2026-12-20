@@ -6,6 +6,7 @@ import { lazyView, ScreenErrorBoundary } from "@/components/lazy-boundary";
 import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, indexedDbKeyStore, keepStorage, type KeyStore, type UnreadableReason } from "@/lib/e2e";
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
 import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
+import { gatedStore } from "@/lib/hub/account/gate";
 import { clearSession, HubApi, HubApiError, type HubSession, loadSession, saveSession } from "@/lib/hub/api";
 import { isClockSkewError } from "@/lib/hub/clock-skew";
 import { hubOrigin } from "@/lib/hub/config";
@@ -130,6 +131,7 @@ function startLink(account: CloudAccount, origin: string): HubLink {
     token: () => account.session.token,
     signKey: account.keys.sign.privateKey,
     renew: () => account.renewSession(),
+    signal: account.life.signal,
   });
   link.start();
   return link;
@@ -330,13 +332,13 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         follower.start();
         activeCleanups.current.push(() => follower.stop());
         // The relays channels go through (relay-and-plans §2.6); the hub carries one only when none can.
-        const relays = new RelayPool({ api, account });
+        const relays = new RelayPool({ api: account.api, account, signal: account.life.signal });
         relays.start();
         activeCleanups.current.push(() => relays.stop());
         // Every machine of the account, each on its copy until it is wanted
         // live, and the one this browser last had in view brought back.
         endHubShell();
-        const shell = new HubShell({ api, account, link, relays, store, queryClient });
+        const shell = new HubShell({ api: account.api, account, link, relays, store: gatedStore(store, account.life), queryClient });
         setHubShell(shell);
         // Every admin page renews the identity keys of the devices that run AI a removed device could control
         // (docs/host-identity-rotation.md §4.2); every page shows where they stand.

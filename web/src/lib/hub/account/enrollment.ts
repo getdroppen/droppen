@@ -323,7 +323,9 @@ export class HostEnrollment {
     const result = await deliverMachineKey(this.guarded(courier), id, mkEpoch, mk, reencrypt);
     if (result.via === "mailbox" && reencrypt) {
       // The mailbox carries no re-encryption request: ask again in the next channel.
-      notePendingReencrypt(this.basics.account, { machine: id, mkEpoch, ukEpoch, mkHash: hex(await machineKeyCommit(this.basics.account, id, mkEpoch, mk)) });
+      const mkHash = hex(await machineKeyCommit(this.basics.account, id, mkEpoch, mk));
+      // Not for an account that stopped while it was handed over (`basics.stopped`): its records stay as a wipe or a sign-out left them.
+      notePendingReencrypt(this.basics.account, { machine: id, mkEpoch, ukEpoch, mkHash }, this.basics);
       result.pending = true;
     }
     return result;
