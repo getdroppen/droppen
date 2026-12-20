@@ -581,9 +581,7 @@ body {
   padding: 0 4px;
   background: var(--color-fg);
   color: var(--color-bg);
-  font-family: var(--font-mono);
-  font-size: var(--text-3xs);
-  line-height: 1rem;
+  font: var(--text-3xs)/1rem var(--font-mono);
   white-space: nowrap;
   pointer-events: none;
 }
