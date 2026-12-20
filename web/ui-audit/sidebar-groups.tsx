@@ -7,7 +7,7 @@ import "@/index.css";
 import { useMemo, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { buildSessionList, collapseKey, compareSessions, type SessionListRow } from "@/features/sessions/session-list-model";
-import { GroupHeader, SessionRow } from "@/features/sessions/sessions-layout";
+import { GroupHeader, SESSION_LIST_SCROLLER_CLASS, SessionRow } from "@/features/sessions/sessions-layout";
 import { applyLanguage } from "@/i18n";
 import { createClock } from "../fixtures/datasets/common";
 import { createResident, createSessionSummary, type SessionSummary } from "../fixtures/datasets/sessions";
@@ -201,7 +201,7 @@ const INITIAL_COLLAPSED = new Set([
   collapseKey(DIRS.opsTools),
 ]);
 
-function SidebarGroupsFixture() {
+function SidebarGroupsFixture({ includePins }: { includePins: boolean }) {
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set(INITIAL_COLLAPSED));
   const toggleDir = (key: string) => {
     setCollapsedDirs((prev) => {
@@ -214,14 +214,14 @@ function SidebarGroupsFixture() {
   const rows = useMemo(
     () =>
       buildSessionList({
-        sessions: [...SESSIONS].sort(compareSessions),
+        sessions: (includePins ? SESSIONS : SESSIONS.filter((s) => !s.pinned)).slice().sort(compareSessions),
         source: "all",
         query: "",
         grouped: true,
         collapsedDirs,
         homeDir: "/Users/alex",
       }).rows,
-    [collapsedDirs],
+    [collapsedDirs, includePins],
   );
   const draw = (item: SessionListRow) =>
     item.type === "header" ? (
@@ -245,7 +245,7 @@ function SidebarGroupsFixture() {
       <div className="shrink-0 p-2">
         <Input placeholder="filter title / path…" value="" onChange={noop} />
       </div>
-      <div data-audit-row="sidebar-groups" className="min-h-0 flex-1 overflow-y-auto pt-1">
+      <div data-audit-row="sidebar-groups" className={SESSION_LIST_SCROLLER_CLASS}>
         {rows.map((item) => (
           <div key={item.type === "header" ? item.collapseKey : item.type === "session" ? item.session.id : item.expandKey}>{draw(item)}</div>
         ))}
@@ -260,10 +260,12 @@ export async function mountSidebarGroups(): Promise<void> {
   clearLocalStorageSafely();
   await applyLanguage("en");
 
+  const includePins = new URLSearchParams(location.search).get("pins") !== "0";
+  const page = () => <SidebarGroupsFixture includePins={includePins} />;
   const router = await import("@tanstack/react-router");
   const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
-  const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: SidebarGroupsFixture });
-  const detailRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions/$source/$id", component: SidebarGroupsFixture });
+  const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: page });
+  const detailRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions/$source/$id", component: page });
   const routes = router.createRouter({
     routeTree: rootRoute.addChildren([listRoute, detailRoute]),
     history: router.createMemoryHistory({ initialEntries: ["/sessions/acp/sg-dp-2"] }),

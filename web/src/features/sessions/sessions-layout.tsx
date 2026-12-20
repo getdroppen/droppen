@@ -530,8 +530,14 @@ export const GroupHeader = memo(function GroupHeader({
       data-allow-color=""
       className="relative mx-2 mb-1 flex h-7 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-sm bg-group-bg pr-2 pl-3 text-left shadow-[inset_0_0_0_1px_var(--color-group-border)] hover:bg-group-bg-hover data-[popup-open]:bg-group-bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset"
     >
+      {/* The heading's own edge: the strongest state inside while folded;
+          open, its rows speak for themselves and the heading stays quiet. */}
       {!isOpen && EDGE_CLASS[inside.strongest] && (
-        <span aria-hidden="true" data-edge={inside.strongest} className={cn("pointer-events-none absolute inset-y-1 left-0 w-[2px]", EDGE_CLASS[inside.strongest])} />
+        <span
+          aria-hidden="true"
+          data-edge={inside.strongest}
+          className={cn("pointer-events-none absolute inset-y-1 left-0 w-[2px]", EDGE_CLASS[inside.strongest])}
+        />
       )}
       <CaretRightIcon className={`size-3 shrink-0 text-group-muted transition-transform ${isOpen ? "rotate-90" : ""}`} />
       <FolderIcon weight="fill" className="size-3.5 shrink-0 text-group-icon" />
@@ -586,8 +592,9 @@ function findMenuRow(rows: readonly SessionListRow[], machine: MachineKey, key: 
 }
 
 function rowEstimateSize(row: SessionListRow | undefined): number {
-  return row?.type === "session" ? 53 : row?.type === "child" ? 28 : 26;
+  return row?.type === "session" ? 53 : row?.type === "child" ? 28 : 32;
 }
+export const SESSION_LIST_SCROLLER_CLASS = "min-h-0 flex-1 overflow-y-auto pt-1";
 
 const EMPTY_ROWS: SessionListRow[] = [];
 
@@ -742,7 +749,7 @@ const SessionVirtualList = memo(function SessionVirtualList({
         ref={listRef}
         onContextMenuCapture={handleContextMenuCapture}
         onTouchStartCapture={handleTouchStartCapture}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className={SESSION_LIST_SCROLLER_CLASS}
       />
     ),
     [handleContextMenuCapture, handleTouchStartCapture],

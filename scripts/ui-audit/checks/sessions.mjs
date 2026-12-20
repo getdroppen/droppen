@@ -2524,16 +2524,27 @@ async function auditSidebarGroups(theme, view, context) {
           1,
         ];
       };
-      const lum = ([r, g, b]) => {
-        const ch = (v) => {
-          const n = v / 255;
-          return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
-        };
-        return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+      const lin = (v) => {
+        const n = v / 255;
+        return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
       };
+      const lum = ([r, g, b]) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
       const cr = (c1, c2) => {
         const [l1, l2] = [lum(c1), lum(c2)].sort((a, b) => b - a);
         return +((l1 + 0.05) / (l2 + 0.05)).toFixed(2);
+      };
+      const toLab = ([r, g, b]) => {
+        const R = lin(r);
+        const G = lin(g);
+        const B = lin(b);
+        const x = (0.4124564 * R + 0.3575761 * G + 0.1804375 * B) / 0.95047;
+        const y = 0.2126729 * R + 0.7151522 * G + 0.072175 * B;
+        const z = (0.0193339 * R + 0.119192 * G + 0.9503041 * B) / 1.08883;
+        const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+        const fx = f(x);
+        const fy = f(y);
+        const fz = f(z);
+        return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
       };
       const maxDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 
@@ -2541,6 +2552,10 @@ async function auditSidebarGroups(theme, view, context) {
       const rootBg = toRgba(root ? getComputedStyle(root).backgroundColor : "#f1f2f4");
       const fgColor = toRgba(getComputedStyle(document.body).color);
       const list = document.querySelector('[data-audit-row="sidebar-groups"]');
+      const listRectRaw = list?.getBoundingClientRect();
+      const scrollerRect = listRectRaw
+        ? { top: +listRectRaw.top.toFixed(1), left: +listRectRaw.left.toFixed(1), right: +listRectRaw.right.toFixed(1), bottom: +listRectRaw.bottom.toFixed(1) }
+        : null;
       const headers = [...(list?.querySelectorAll("button[aria-expanded]") ?? [])].map((btn) => {
         const bs = getComputedStyle(btn);
         const bg = composite(toRgba(bs.backgroundColor), rootBg);
@@ -2552,6 +2567,7 @@ async function auditSidebarGroups(theme, view, context) {
         const folderRgba = composite(toRgba(folderSvg ? getComputedStyle(folderSvg).color : null), bg);
         const countEl = btn.querySelector("span.ml-auto > span:last-child");
         const countRgba = composite(toRgba(countEl ? getComputedStyle(countEl).color : null), bg);
+        const br = btn.getBoundingClientRect();
         return {
           name: label?.textContent?.trim() ?? "",
           expanded: btn.getAttribute("aria-expanded"),
@@ -2559,8 +2575,12 @@ async function auditSidebarGroups(theme, view, context) {
           edge: btn.querySelector("[data-edge]")?.getAttribute("data-edge") ?? null,
           working: btn.querySelector('[data-activity="working"]')?.textContent?.trim() ?? null,
           unread: btn.querySelector("[data-unread]")?.getAttribute("data-unread") ?? null,
-          h: Math.round(btn.getBoundingClientRect().height),
+          h: Math.round(br.height),
+          rect: { top: +br.top.toFixed(1), left: +br.left.toFixed(1), right: +br.right.toFixed(1), bottom: +br.bottom.toFixed(1) },
+          scrollW: btn.scrollWidth,
+          clientW: btn.clientWidth,
           bg,
+          bgLab: toLab(bg),
           labelRgba,
           labelWeight: Number(ls?.fontWeight ?? 0),
           labelContrast: cr(labelRgba, bg),
@@ -2585,20 +2605,32 @@ async function auditSidebarGroups(theme, view, context) {
       return {
         rootBg,
         fgColor,
+        scrollerRect,
         headers,
         idleBg,
+        idleBgLab: toLab(idleBg),
         selectedBg,
         idleTitleWeight,
         headerVsIdleBgDiff: firstHeader ? maxDiff(firstHeader.bg, idleBg) : 0,
         headerVsSelectedBgDiff: firstHeader ? maxDiff(firstHeader.bg, selectedBg) : 0,
         headerVsIdleLabelDiff: firstHeader ? maxDiff(firstHeader.labelRgba, idleTitleRgba) : 0,
-        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        overflow: { doc: document.documentElement.scrollWidth, client: document.documentElement.clientWidth },
       };
     });
+  const deltaE = (lab1, lab2) => +Math.hypot(lab1[0] - lab2[0], lab1[1] - lab2[1], lab1[2] - lab2[2]).toFixed(2);
 
   await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-${theme}-${view.name}.png`, animations: "disabled" });
   const resting = await measureState();
   const restingVisuals = await inspectVisualInvariants(page);
+
+  // Measure ordinary session row hover ΔE on the same page as the hover baseline (desktop).
+  let rowHoverDeltaE = 0;
+  if (view.name === "desktop") {
+    await page.locator('[data-audit-row="sidebar-groups"] a[href$="/sg-dp-6"]').hover();
+    await page.waitForTimeout(80);
+    const rowHovered = await measureState();
+    rowHoverDeltaE = deltaE(resting.idleBgLab, rowHovered.idleBgLab);
+  }
 
   // Hover state on the collapsed working group header (`demo-repo`).
   const demoHeader = page.locator('[data-audit-row="sidebar-groups"] button[aria-expanded]', { hasText: "demo-repo" }).first();
@@ -2608,7 +2640,7 @@ async function auditSidebarGroups(theme, view, context) {
   const hoveredVisuals = await inspectVisualInvariants(page);
   await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-hover-${theme}-${view.name}.png`, animations: "disabled" });
 
-  // Keyboard focus-visible state via Tab onto the first group header.
+  // Keyboard focus-visible state via Tab onto the first group header (with pinned row above).
   await page.mouse.move(0, 0);
   await page.locator('[data-fixture-root] input').focus();
   let focusedHeader = null;
@@ -2617,14 +2649,46 @@ async function auditSidebarGroups(theme, view, context) {
     const snapNow = await measureState();
     const hit = snapNow.headers.find((h) => h.focusVisible);
     if (hit) {
-      focusedHeader = { header: hit, fgColor: snapNow.fgColor };
+      focusedHeader = { header: hit, fgColor: snapNow.fgColor, scrollerRect: snapNow.scrollerRect };
       break;
     }
   }
   const focusedVisuals = await inspectVisualInvariants(page);
   await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-focus-${theme}-${view.name}.png`, animations: "disabled" });
 
-  results.push({ mode: "sidebar-groups", theme, viewport: view.name, resting, hoveredDemo: hovered.headers.find((h) => h.name === "demo-repo"), focusedHeader });
+  // First-row GroupHeader focus case (no pinned session above): verify top 3px of focus halo is not clipped by scroller.
+  await page.goto(`${base}ui-audit/index.html?fixture=sidebar-groups&pins=0&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector('[data-audit-row="sidebar-groups"] button[aria-expanded] [data-label]', { timeout: 5_000 });
+  await page.locator('[data-fixture-root] input').focus();
+  let firstRowFocus = null;
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press("Tab");
+    const snapNow = await measureState();
+    const first = snapNow.headers[0];
+    if (first?.focusVisible) {
+      firstRowFocus = { header: first, fgColor: snapNow.fgColor, scrollerRect: snapNow.scrollerRect };
+      break;
+    }
+  }
+  const firstRowVisuals = await inspectVisualInvariants(page);
+  await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-focus-first-${theme}-${view.name}.png`, animations: "disabled" });
+
+  const demoRest = resting.headers.find((h) => h.name === "demo-repo");
+  const demoHover = hovered.headers.find((h) => h.name === "demo-repo");
+  const groupHoverDeltaE = demoRest && demoHover ? deltaE(demoRest.bgLab, demoHover.bgLab) : 0;
+
+  results.push({
+    mode: "sidebar-groups",
+    theme,
+    viewport: view.name,
+    resting,
+    rowHoverDeltaE,
+    groupHoverDeltaE,
+    hoveredDemo: demoHover,
+    focusedHeader,
+    firstRowFocus,
+  });
 
   const expectedNames = ["data-pipe", "demo-repo", "web-app", "mobile-kit", "ops-tools"];
   if (resting.headers.map((h) => h.name).join(",") !== expectedNames.join(",")) {
@@ -2637,8 +2701,8 @@ async function auditSidebarGroups(theme, view, context) {
     if (h.countContrast < 4.5) fail("sidebar-groups.count-contrast", { name: h.name, contrast: h.countContrast }, ">= 4.5:1");
     if (h.bgVsAppDiff < 6) fail("sidebar-groups.bg-vs-app", { name: h.name, diff: h.bgVsAppDiff }, "distinct surface from sidebar app bg");
     if (h.labelWeight < 600) fail("sidebar-groups.label-weight", { name: h.name, weight: h.labelWeight }, ">= 600 semibold");
+    if (h.scrollW > h.clientW) fail("sidebar-groups.header-overflow", { name: h.name, scrollW: h.scrollW, clientW: h.clientW }, "scrollWidth <= clientWidth");
   }
-  const demoRest = resting.headers.find((h) => h.name === "demo-repo");
   const webAppRest = resting.headers.find((h) => h.name === "web-app");
   if (!demoRest || demoRest.expanded !== "false" || demoRest.edge !== "working" || demoRest.working !== "1") {
     fail("sidebar-groups.collapsed-working", demoRest, "collapsed demo-repo keeps working edge and badge");
@@ -2652,28 +2716,38 @@ async function auditSidebarGroups(theme, view, context) {
   if (resting.idleTitleWeight !== 400) fail("sidebar-groups.idle-title-weight", resting.idleTitleWeight, "400 regular on idle session title");
 
   if (view.name === "desktop") {
-    const demoHover = hovered.headers.find((h) => h.name === "demo-repo");
-    const hoverDiff = demoRest && demoHover
-      ? Math.max(Math.abs(demoRest.bg[0] - demoHover.bg[0]), Math.abs(demoRest.bg[1] - demoHover.bg[1]), Math.abs(demoRest.bg[2] - demoHover.bg[2]))
-      : 0;
-    if (hoverDiff < 4) fail("sidebar-groups.hover-bg", { rest: demoRest?.bg, hover: demoHover?.bg }, "hover state changes group header bg");
-  }
-
-  if (!focusedHeader) {
-    fail("sidebar-groups.focus-visible", null, "Tab reaches a group header with :focus-visible");
-  } else {
-    const { header: fh, fgColor } = focusedHeader;
-    const outlineDiff = Math.max(Math.abs(fh.outlineColor[0] - fgColor[0]), Math.abs(fh.outlineColor[1] - fgColor[1]), Math.abs(fh.outlineColor[2] - fgColor[2]));
-    if (fh.outlineWidth !== "2px" || fh.outlineStyle !== "solid" || fh.outlineOffset !== "1px" || outlineDiff > 2) {
-      fail("sidebar-groups.focus-ring", fh, "2px solid fg outline with 1px offset");
+    if (rowHoverDeltaE <= 0 || groupHoverDeltaE < rowHoverDeltaE) {
+      fail("sidebar-groups.hover-delta-e", { groupHoverDeltaE, rowHoverDeltaE }, "group header hover ΔE >= session row hover ΔE");
+    }
+    if (!demoHover || demoHover.labelContrast < 4.5 || demoHover.folderContrast < 4.5 || demoHover.countContrast < 4.5) {
+      fail("sidebar-groups.hover-contrast", { label: demoHover?.labelContrast, icon: demoHover?.folderContrast, count: demoHover?.countContrast }, "all >= 4.5:1 while hovered");
     }
   }
 
-  if (resting.overflow.doc > resting.overflow.win + 1) fail("sidebar-groups.overflow", resting.overflow, "no horizontal overflow");
+  const checkFocusRing = (idPrefix, entry) => {
+    if (!entry) {
+      fail(`${idPrefix}.visible`, null, "Tab reaches the group header with :focus-visible");
+      return;
+    }
+    const { header: fh, fgColor, scrollerRect } = entry;
+    const outlineDiff = Math.max(Math.abs(fh.outlineColor[0] - fgColor[0]), Math.abs(fh.outlineColor[1] - fgColor[1]), Math.abs(fh.outlineColor[2] - fgColor[2]));
+    if (fh.outlineWidth !== "2px" || fh.outlineStyle !== "solid" || fh.outlineOffset !== "1px" || outlineDiff > 2) {
+      fail(`${idPrefix}.ring`, fh, "2px solid fg outline with 1px offset");
+    }
+    const halo = parseFloat(fh.outlineWidth) + parseFloat(fh.outlineOffset);
+    if (scrollerRect && (fh.rect.top - halo < scrollerRect.top - 0.5 || fh.rect.left - halo < scrollerRect.left - 0.5 || fh.rect.right + halo > scrollerRect.right + 0.5)) {
+      fail(`${idPrefix}.unclipped`, { rect: fh.rect, halo, scrollerRect }, "full 3px focus halo fits inside scroll container without clipping");
+    }
+  };
+  checkFocusRing("sidebar-groups.focus", focusedHeader);
+  checkFocusRing("sidebar-groups.focus-first", firstRowFocus);
+
+  if (resting.overflow.doc > resting.overflow.client) fail("sidebar-groups.overflow", resting.overflow, "strict scrollWidth <= clientWidth");
   for (const [phase, visuals] of [
     ["resting", restingVisuals],
     ["hover", hoveredVisuals],
     ["focus", focusedVisuals],
+    ["focus-first", firstRowVisuals],
   ]) {
     if (visuals.invalidRadiusShadow.length) fail(`sidebar-groups.${phase}.radius-shadow`, visuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
     if (visuals.invalidBorderW.length) fail(`sidebar-groups.${phase}.border-width`, visuals.invalidBorderW.slice(0, 5), "V3");
