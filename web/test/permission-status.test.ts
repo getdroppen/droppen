@@ -562,3 +562,40 @@ test("parked queue head suppresses the unavailable bar when a downgraded session
   assert.equal(st.showApply, false);
   assert.equal(st.canApply, false);
 });
+
+test("picking default on a session downgraded to default clears unavailable without pending or restart", () => {
+  const downgraded = makeResident({
+    phase: "idle",
+    permissionMode: "default",
+    requestedPermissionMode: "auto",
+  });
+
+  // Before picking default: unavailable with effective="default".
+  const before = permissionStatus({ source: "claude", picked: "auto", resident: downgraded });
+  assert.equal(before.effective, "default");
+  assert.equal(before.unavailable, true);
+  assert.equal(before.pending, false);
+  assert.equal(before.noticeKind, "claude-unavailable");
+
+  // Once the user picks default, effective === picked so bar and hints disappear without restarting.
+  const after = permissionStatus({ source: "claude", picked: "default", resident: downgraded });
+  assert.equal(after.effective, "default");
+  assert.equal(after.picked, "default");
+  assert.equal(after.unavailable, false);
+  assert.equal(after.pending, false);
+  assert.equal(after.noticeKind, null);
+  assert.equal(after.showApply, false);
+  assert.equal(after.canApply, false);
+
+  // An API-stored default running on a default process reports neither pending nor unavailable.
+  const storedDefault = permissionStatus({
+    source: "claude",
+    picked: "default",
+    resident: makeResident({ phase: "idle", permissionMode: "default" }),
+  });
+  assert.equal(storedDefault.effective, "default");
+  assert.equal(storedDefault.picked, "default");
+  assert.equal(storedDefault.unavailable, false);
+  assert.equal(storedDefault.pending, false);
+  assert.equal(storedDefault.noticeKind, null);
+});

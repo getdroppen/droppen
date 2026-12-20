@@ -75,7 +75,7 @@ export const MODEL_FALLBACK: Record<"claude" | "codex", ModelInfo[]> = {
 
 /** claude --permission-mode values / codex exec permission modes. */
 export const PERMISSION_OPTIONS: Record<"claude" | "codex", string[]> = {
-  claude: ["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"],
+  claude: ["default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"],
   codex: ["auto", "read-only", "full-access", "bypass-all"],
 };
 

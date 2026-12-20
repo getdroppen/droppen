@@ -24,7 +24,13 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const { mq } = await import("../src/lib/machines/query.js");
 const { machineStorageKey } = await import("../src/lib/machines/storage.js");
-const { resolveAcpPermission, useComposerChoice } = await import("../src/features/sessions/composer-controls.js");
+const {
+  DANGER_PERMISSIONS,
+  PERMISSION_DEFAULT,
+  PERMISSION_OPTIONS,
+  resolveAcpPermission,
+  useComposerChoice,
+} = await import("../src/features/sessions/composer-controls.js");
 const { withStartedPermission } = await import("../src/features/sessions/new-session-flow.js");
 
 type Source = "claude" | "codex" | "acp";
@@ -190,12 +196,33 @@ test("a dangerous mode in the session's own row is still that session's pick", (
 test("a permission the composer cannot offer falls back to the CLI default", () => {
   const doc: Prefs = { defaults: {}, sessions: { "claude/B": { permission: "some-old-mode" } } };
   assert.equal(answer("claude", "B", doc), "acceptEdits");
-  // The transcript's `default` is not one of the composer's modes either; it
-  // must not be sent as an unlisted value.
+  // An unlisted transcript reading must not be sent as an unlisted value; it
+  // still falls back to the CLI default.
   assert.equal(
-    answer("claude", "B", { defaults: {}, sessions: {} }, { model: null, effort: null, permission: "default", at }),
+    answer("claude", "B", { defaults: {}, sessions: {} }, { model: null, effort: null, permission: "some-unlisted-mode", at }),
     "acceptEdits",
   );
+});
+
+test("Claude offers default without changing PERMISSION_DEFAULT or marking it dangerous", () => {
+  assert.ok(PERMISSION_OPTIONS.claude.includes("default"));
+  assert.equal(PERMISSION_DEFAULT.claude, "acceptEdits");
+  assert.equal(DANGER_PERMISSIONS.has("default"), false);
+
+  // Stored `default` (e.g. written via API) is preserved instead of falling back to acceptEdits.
+  const storedDoc: Prefs = { defaults: {}, sessions: { "claude/B": { permission: "default", updatedAt: at } } };
+  assert.equal(answer("claude", "B", storedDoc), "default");
+
+  // Observed `default` from a transcript is preserved too.
+  assert.equal(
+    answer("claude", "B", { defaults: {}, sessions: {} }, { model: null, effort: null, permission: "default", at }),
+    "default",
+  );
+
+  // A new session starts from `default` when defaults explicitly hold it, and
+  // still starts from `acceptEdits` when nothing is stored.
+  assert.equal(answer("claude", undefined, { defaults: { claude: { permission: "default", updatedAt: at } }, sessions: {} }), "default");
+  assert.equal(answer("claude", undefined, { defaults: {}, sessions: {} }), "acceptEdits");
 });
 
 test("a successful start puts its permission in this page's composer cache at once", () => {

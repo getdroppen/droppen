@@ -1029,7 +1029,7 @@ const AGY_EFFORT = "high";
 const AGY_PERMISSION_LABELS = ["Default", "Accept edits", "Auto", "Plan", "Turbo"];
 const CLAUDE_EFFORT = "high";
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
-const CLAUDE_PERMISSIONS = ["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"];
+const CLAUDE_PERMISSIONS = ["default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"];
 
 /**
  * An ACP session's composer (`?fixture=acp-permission`), its permission picker
@@ -2729,6 +2729,7 @@ async function auditPermissionPending(theme, view, context) {
       const btn = document.querySelector("[data-permission-apply-button]");
       const saveErr = document.querySelector("[data-permission-save-error]");
       const dot = document.querySelector("[data-permission-pending-dot]");
+      const trigger = document.querySelector('[role="combobox"][aria-label="permission"]');
       const barRect = bar?.getBoundingClientRect() ?? null;
       const btnRect = btn?.getBoundingClientRect() ?? null;
       return {
@@ -2742,6 +2743,8 @@ async function auditPermissionPending(theme, view, context) {
         btnHeight: btnRect?.height ?? 0,
         btnOverflow: btn ? btn.scrollWidth > btn.clientWidth : false,
         hasDot: dot !== null,
+        triggerText: trigger?.textContent?.trim() ?? "",
+        triggerSignal: trigger?.getAttribute("data-signal") ?? null,
         hasSaveErr: saveErr !== null,
         saveErrText: saveErr?.textContent?.trim() ?? "",
         docOverflow: document.documentElement.scrollWidth > window.innerWidth,
@@ -2947,26 +2950,42 @@ async function auditPermissionPending(theme, view, context) {
   await page.waitForTimeout(150);
   const unavailOptions = await page.evaluate(() => {
     const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
-    const options = [...(list?.querySelectorAll(':scope > [role="option"]') ?? [])];
-    const fallback = options.length > 0 ? options : [...(list?.querySelectorAll('[role="option"]') ?? [])];
+    const directOptions = [...(list?.querySelectorAll(':scope > [role="option"]') ?? [])];
+    const options = directOptions.length > 0 ? directOptions : [...(list?.querySelectorAll('[role="option"]') ?? [])];
+    const listRect = list?.getBoundingClientRect();
+    const vw = window.innerWidth;
     return {
-      count: fallback.length,
-      overflow: fallback.some((o) => o.scrollWidth > o.clientWidth),
-      rows: fallback.map((o) => ({
-        text: o.textContent ?? "",
-        hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
-      })),
+      listFound: list !== null,
+      listOverflowViewport: listRect ? listRect.left < -1 || listRect.right > vw + 1 : true,
+      count: options.length,
+      overflow: options.some((o) => o.scrollWidth > o.clientWidth),
+      rows: options.map((o) => {
+        const rect = o.getBoundingClientRect();
+        const style = getComputedStyle(o);
+        const hintEl = o.querySelector("[data-option-hint]");
+        const hintRect = hintEl?.getBoundingClientRect();
+        return {
+          text: o.textContent ?? "",
+          hint: hintEl?.textContent ?? null,
+          visible: rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && Number(style.opacity) > 0,
+          hintVisible: hintEl ? (hintRect ? hintRect.width > 0 && hintRect.height > 0 : false) : null,
+          rightOverflow: rect.right > vw + 1,
+        };
+      }),
     };
   });
   const unavailOpenVisuals = await inspectVisualInvariants(page);
-  if (unavailOptions.count === 0) {
+  if (!unavailOptions.listFound || unavailOptions.count === 0) {
     fail("permission-pending.claude-unavailable.options", unavailOptions, "option rows count > 0");
   }
-  if (unavailOptions.overflow) {
-    fail("permission-pending.claude-unavailable.option-overflow", unavailOptions, "options scrollWidth <= clientWidth");
+  if (unavailOptions.listOverflowViewport || unavailOptions.overflow || unavailOptions.rows.some((r) => r.rightOverflow)) {
+    fail("permission-pending.claude-unavailable.option-overflow", unavailOptions, "options visible within viewport without horizontal overflow");
   }
-  if (!unavailOptions.rows.some((o) => o.text.includes("auto") && o.hint === "Unavailable")) {
-    fail("permission-pending.claude-unavailable.hint", unavailOptions.rows, 'auto marked "Unavailable"');
+  if (!unavailOptions.rows.some((o) => o.text.includes("auto") && o.hint === "Unavailable" && o.visible && o.hintVisible)) {
+    fail("permission-pending.claude-unavailable.hint", unavailOptions.rows, 'auto marked "Unavailable" and visible');
+  }
+  if (!unavailOptions.rows.some((o) => o.text.includes("default") && o.hint === "In effect" && o.visible && o.hintVisible)) {
+    fail("permission-pending.claude-unavailable.in-effect-default", unavailOptions.rows, 'default marked "In effect" and visible');
   }
   if (unavailOpenVisuals.invalidRadiusShadow.length) {
     fail("permission-pending.claude-unavailable.open.radius-shadow", unavailOpenVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
@@ -2975,7 +2994,25 @@ async function auditPermissionPending(theme, view, context) {
     fail("permission-pending.claude-unavailable.open.color", unavailOpenVisuals.invalidColor.slice(0, 5), "V4/V5");
   }
   await snap(page, { path: `${out}/permission-pending-claude-unavailable-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
-  await page.keyboard.press("Escape");
+
+  // Picking default clears the unavailable bar and leaves no pending dot or overflow.
+  await page.locator('[role="listbox"] [role="option"]').filter({ hasText: /^default/ }).first().click();
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.waitForTimeout(300);
+  const afterPickDefault = await checkBarAndVisuals("claude-unavailable-picked-default", { expectBar: false, expectBtn: false });
+  if (afterPickDefault.hasBar || afterPickDefault.hasDot || afterPickDefault.triggerText !== "default" || afterPickDefault.triggerSignal !== null) {
+    fail("permission-pending.claude-unavailable.pick-default", afterPickDefault, 'trigger reads "default" with no pending dot, bar, or danger signal');
+  }
+
+  // 9. API-stored default: stays default without falling back to acceptEdits or showing pending bar/dot.
+  await load("claude-stored-default");
+  const storedDefaultMetrics = await checkBarAndVisuals("claude-stored-default", { expectBar: false, expectBtn: false });
+  if (storedDefaultMetrics.hasBar || storedDefaultMetrics.hasDot || storedDefaultMetrics.triggerText !== "default" || storedDefaultMetrics.triggerSignal !== null) {
+    fail("permission-pending.claude-stored-default.state", storedDefaultMetrics, 'trigger reads "default" with no pending dot, bar, or danger signal');
+  }
+  await snap(page, { path: `${out}/permission-pending-claude-stored-default-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
   await page.close();
 }

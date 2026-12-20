@@ -67,6 +67,19 @@ type Source = CliSource;
 
 const scheduledTasksKey = (machine: MachineKey) => mq(machine, "scheduled-tasks");
 
+/**
+ * Permission modes the schedule form offers for a static CLI source.
+ *
+ * Claude's `default` asks interactively on every edit and command, so the
+ * server's scheduled-task validator rejects it; unattended runs pick a
+ * non-interactive mode or leave "CLI default" (`""`).
+ */
+export function schedulePermissionOptions(source: "claude" | "codex"): string[] {
+  return source === "claude"
+    ? PERMISSION_OPTIONS.claude.filter((p) => p !== "default")
+    : PERMISSION_OPTIONS[source];
+}
+
 /** Sunday first, because `Date.getDay` and cron both number it zero. */
 const WEEKDAY_KEYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -606,7 +619,7 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
               { value: "", label: t("CLI default") },
               ...(source === "agy"
                 ? (modelData?.permissions ?? []).map((p) => ({ value: p.id, label: p.label || p.id }))
-                : PERMISSION_OPTIONS[source].map((p) => ({ value: p, label: p }))),
+                : schedulePermissionOptions(source).map((p) => ({ value: p, label: p }))),
             ]}
           />
         </SettingField>

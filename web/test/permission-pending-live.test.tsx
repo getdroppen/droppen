@@ -1018,3 +1018,144 @@ test("while it carries the running-commands hint, a Claude dropdown hint wraps r
   await until("the note gone once nothing runs", () => hints().length > 0 && hints().every((hint) => !hint.text.includes("running")));
   assert.ok(hints().every((hint) => !hint.wraps), JSON.stringify(hints()));
 });
+
+test("downgraded Claude marks default In effect alongside auto Unavailable, and picking default clears notice without restarting", async (t) => {
+  let savedPermission: string | null = null;
+  let applyCalls = 0;
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "PUT" && url.pathname === "/api/composer-prefs/claude/s-down-default") {
+        const body = (await request.json()) as { permission?: string };
+        savedPermission = body.permission ?? null;
+        return Response.json({
+          defaults: { claude: { permission: savedPermission ?? "default" } },
+          sessions: { "claude/s-down-default": { permission: savedPermission ?? "default" } },
+        });
+      }
+      if (request.method === "POST" && /\/settings\/apply$/.test(url.pathname)) {
+        applyCalls += 1;
+        return Response.json({ applied: "retired" });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const resident: PermissionResident = {
+    phase: "idle",
+    permissionMode: "default",
+    requestedPermissionMode: "auto",
+    background: 0,
+    scheduled: 0,
+    asking: false,
+    awaitingBackground: false,
+  };
+
+  const page = await harness.mountTree(<HarnessView id="s-down-default" resident={resident} />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "auto" } },
+        sessions: { "claude/s-down-default": { permission: "auto" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  const dot = () => document.querySelector("[data-permission-pending-dot]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+
+  await until("unavailable bar rendered", () => bar()?.getAttribute("data-permission-notice-kind") === "claude-unavailable");
+  await press(trigger()!);
+  await until("options open", () => document.querySelectorAll('[role="option"]').length > 0);
+  const rowsBefore = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
+    text: o.textContent ?? "",
+    hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+  }));
+  assert.ok(
+    rowsBefore.some((o) => o.text.includes("default") && o.hint === "In effect"),
+    `expected default marked In effect, got ${JSON.stringify(rowsBefore)}`,
+  );
+  assert.ok(
+    rowsBefore.some((o) => o.text.includes("auto") && o.hint === "Unavailable"),
+    `expected auto marked Unavailable, got ${JSON.stringify(rowsBefore)}`,
+  );
+
+  // Pick default: notice clears, no pending dot, no settings/apply call.
+  const defaultOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
+    (o.textContent ?? "").startsWith("default"),
+  );
+  assert.ok(defaultOpt, "default option exists");
+  await press(defaultOpt);
+  await until("bar cleared after picking default", () => bar() === null && trigger()?.textContent === "default");
+  assert.equal(savedPermission, "default");
+  assert.equal(applyCalls, 0, "no restart when process is already running default");
+  assert.equal(dot(), null, "no pending dot after picking default");
+  assert.equal(trigger()?.getAttribute("data-signal"), null, "default is not dangerous");
+
+  // Reopen dropdown: no option carries a status hint anymore.
+  await press(trigger()!);
+  await until("options reopened", () => document.querySelectorAll('[role="option"]').length > 0);
+  const rowsAfter = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
+    text: o.textContent ?? "",
+    hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+  }));
+  assert.ok(
+    rowsAfter.every((o) => o.hint === null),
+    `expected no hints once default is selected, got ${JSON.stringify(rowsAfter)}`,
+  );
+});
+
+test("API-stored default renders default on the trigger with no pending bar or dot", async (t) => {
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (url.pathname === "/api/composer-prefs") {
+        return Response.json({
+          defaults: { claude: { permission: "acceptEdits" } },
+          sessions: { "claude/s-stored-default": { permission: "default" } },
+        });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const page = await harness.mountTree(
+    <HarnessView
+      id="s-stored-default"
+      resident={{
+        phase: "idle",
+        permissionMode: "default",
+        background: 0,
+        scheduled: 0,
+        asking: false,
+        awaitingBackground: false,
+      }}
+    />,
+    {
+      withRouter: false,
+      flushMs: 40,
+      seed: (q) =>
+        q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+          defaults: { claude: { permission: "acceptEdits" } },
+          sessions: { "claude/s-stored-default": { permission: "default" } },
+        }),
+    },
+  );
+  t.after(() => page.unmount());
+
+  const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  await until("permission trigger shows default", () => trigger()?.textContent === "default");
+  assert.equal(trigger()?.getAttribute("data-signal"), null, "default is not marked dangerous");
+  assert.equal(document.querySelector("[data-permission-pending-dot]"), null, "no pending dot");
+  assert.equal(document.querySelector("[data-permission-pending-bar]"), null, "no pending bar");
+});

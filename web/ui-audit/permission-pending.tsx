@@ -22,6 +22,7 @@ import type { components } from "@/api/schema";
 import { ConfirmHost } from "@/components/confirm-dialog";
 import { permissionApplyTiming, resetPermissionApplyStore } from "@/features/sessions/permission-pending-bar";
 import { SessionDetailInner } from "@/features/sessions/session-detail";
+import { ScheduleSection } from "@/features/settings/schedule-section";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { LOCAL } from "@/lib/machines/key";
 import { openMachine, setShell } from "@/lib/machines/registry";
@@ -43,6 +44,8 @@ export type PermissionPendingScenario =
   | "claude-parked"
   | "claude-busy"
   | "claude-unavailable"
+  | "claude-stored-default"
+  | "claude-schedule-form"
   | "codex-next-turn"
   | "agy-turbo-restarting"
   | "agy-turbo-pending-on-busy"
@@ -116,6 +119,7 @@ function pickedFor(scenario: PermissionPendingScenario): string {
     return "default";
   }
   if (scenario === "claude-unavailable") return "auto";
+  if (scenario === "claude-stored-default") return "default";
   if (scenario === "claude-save-fail") return "acceptEdits";
   return "plan";
 }
@@ -286,6 +290,12 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
                 phase: "idle",
                 permissionMode: "default",
                 requestedPermissionMode: "auto",
+                turnStartedAt: null,
+              })
+          : scenario === "claude-stored-default"
+            ? createResident({
+                phase: "idle",
+                permissionMode: "default",
                 turnStartedAt: null,
               })
           : scenario === "codex-next-turn"
@@ -484,7 +494,13 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
     path: "$source/$id",
     component: () => (
       <div data-fixture-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-bg">
-        <SessionDetailInner source={source} id={SESSION_ID} />
+        {scenario === "claude-schedule-form" ? (
+          <div className="@container/settings mx-auto w-full max-w-3xl p-4">
+            <ScheduleSection />
+          </div>
+        ) : (
+          <SessionDetailInner source={source} id={SESSION_ID} />
+        )}
         <ConfirmHost />
       </div>
     ),
