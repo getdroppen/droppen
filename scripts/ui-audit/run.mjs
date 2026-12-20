@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | composer | queue-restart | transcript-cards | session-mobile | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | overlays | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | composer | queue-restart | transcript-cards | session-mobile | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | overlays | canvas | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -39,6 +39,7 @@ import { createSettingsAndAccountsChecks } from "./checks/settings-and-accounts.
 import { createShellAndCloudChecks } from "./checks/shell-and-cloud.mjs";
 import { createVoiceRecordingCheck } from "./checks/voice-recording.mjs";
 import { createOverlaysCheck } from "./checks/overlays.mjs";
+import { createCanvasCheck } from "./checks/canvas.mjs";
 import { createSessionFontScaleCheck } from "./checks/session-font-scale.mjs";
 import { createSetupCornersCheck } from "./checks/setup-corners.mjs";
 import { runPool } from "./lib/invariants.mjs";
@@ -365,6 +366,7 @@ async function main(argv = process.argv.slice(2)) {
       // A hover hint belongs to the desktop rail; a phone has no hover.
       { name: "rail-hint", when: (theme, view) => view.name === "desktop", run: createRailHintCheck(ctx) },
       { name: "overlays", run: createOverlaysCheck(ctx) },
+      { name: "canvas", run: createCanvasCheck(ctx) },
       { name: "session-font-scale", run: createSessionFontScaleCheck(ctx) },
       { name: "setup-corners", run: createSetupCornersCheck(ctx) },
       { name: "sidebar-groups", run: sessionChecks.auditSidebarGroups },

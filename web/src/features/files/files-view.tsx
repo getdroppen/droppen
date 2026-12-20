@@ -25,6 +25,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { Content } from "@/components/panel";
 import { SelectField } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { DownloadLink, startDownload } from "@/components/host-file";
@@ -64,13 +65,16 @@ export function FilesView() {
   // The home's `/files` or another machine's: the same page.
   const location = useSearch({ strict: false }) as FilesSearch;
   const navigate = useMachineNavigate();
+  // The page's canvas; a pane's files float as the pane's (`pane-tree-view`).
   return (
-    <FilesBrowser
-      location={location}
-      onNavigate={(search, replace) =>
-        void navigate({ to: "/files", search: { ...search }, replace })
-      }
-    />
+    <Content>
+      <FilesBrowser
+        location={location}
+        onNavigate={(search, replace) =>
+          void navigate({ to: "/files", search: { ...search }, replace })
+        }
+      />
+    </Content>
   );
 }
 

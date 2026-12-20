@@ -150,7 +150,7 @@ function Rail({ rail, list, flush }: { rail: InputRailView; list: InputList; flu
   }
 
   return (
-    <nav aria-label={t("inputs in this session")} data-input-rail={list.origin} className="flex w-4 shrink-0 flex-col items-center">
+    <nav aria-label={t("inputs in this session")} data-input-rail={list.origin} className="flex w-4 shrink-0 flex-col items-center md:ml-3">
       <RailListButton rail={rail} list={list} />
       {/* Clipped top and bottom only: a cap's count wider than the gutter shows whole. */}
       <div ref={dotsRef} onKeyDown={onKeyDown} className="flex min-h-0 w-4 flex-1 flex-col items-center justify-center overflow-y-clip">
@@ -191,11 +191,13 @@ function firstLine(input: Pick<SessionInput, "preview">): string {
 /**
  * `▲ +N` / `▼ +N`: the inputs past an end of the rail, and the way to them.
  * The count is one line under the caret, centred on the gutter; wider than it
- * (`+12K`), it reaches a little past both sides, drawn over the list's edge
- * and the rows' (and the sticky background tasks) but taking no pointer from
- * them: the cap is still the gutter's 16px. Where nothing is to the gutter's
- * left — a pane of its own, or a narrow window that hides the list — it
- * starts at the gutter's left edge and reaches into the rows only.
+ * (`+12K`), it reaches a little past both sides, drawn over the rows' edge
+ * (and the sticky background tasks) but taking no pointer from them: the cap
+ * is still the gutter's 16px. On desktop the gutter sits 12px inside the
+ * canvas (`md:ml-3`), so even `+999K` stays clear of the canvas's edge. Where
+ * nothing is to the gutter's left — a pane of its own, or a narrow window that
+ * hides the list — it starts at the gutter's left edge and reaches into the
+ * rows only.
  */
 function Cap({ up, flush, n, onClick, busy = false }: { up: boolean; flush: boolean; n: number; onClick: () => void; busy?: boolean }) {
   const { t } = useTranslation();
