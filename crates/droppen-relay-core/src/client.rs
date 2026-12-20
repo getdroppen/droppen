@@ -241,12 +241,13 @@ struct ConnState {
     /// `None` before a successful `login`; `Some((role, account, current))`
     /// once signed in, where `role` is the ticket's role (agent or device),
     /// `account` is the owning account ID, and `current` holds this
-    /// connection's atomic rate, frame-rate, throttle, expiry, and account
-    /// meter handles updated by the Hub or ticket renewal.
+    /// connection's atomic rate, frame-rate, throttle, and expiry handles
+    /// (written by the Hub's throttle and ticket renewals), plus a handle to
+    /// the account's byte meter, which relayed data counts into.
     signed: Option<(TicketRole, String, ConnRate)>,
     /// Active per-connection byte rate limit in bytes per second. Starts at
     /// 4 MiB/s before sign-in; on sign-in it is the ticket's `bytes_per_sec`,
-    /// or the Hub's throttle while the account is throttled; re-read from
+    /// or the Hub's throttle while the Hub throttles the account; re-read from
     /// `signed`'s [`ConnRate`] on each inbound message, so a throttle change or
     /// a renewal takes effect there.
     rate: u64,
