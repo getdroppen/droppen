@@ -2,6 +2,7 @@ import { useRouterState } from "@tanstack/react-router";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CANVAS } from "@/components/panel";
 import { cn } from "@/lib/cn";
 import { useUnsavedState } from "@/lib/unsaved-state";
 import { useApps } from "@/lib/machines/queries";
@@ -11,7 +12,7 @@ function AppFrame({ id, title }: { id: string; title: string }) {
   const { t } = useTranslation();
   const [loaded, setLoaded] = useState(false);
   return (
-    <div className="relative flex size-full">
+    <div data-canvas="" className={cn("relative flex size-full", CANVAS)}>
       {!loaded && (
         <div className="absolute inset-0 flex items-center justify-center gap-2 bg-bg">
           <CircleNotchIcon className="size-4 animate-spin text-muted" />
@@ -58,7 +59,7 @@ export function AppFrames() {
   return (
     <>
       {next.map((id) => (
-        <div key={id} className={cn("absolute inset-0 z-10 bg-bg", id !== activeId && "hidden")}>
+        <div key={id} className={cn("absolute inset-0 z-10 bg-bg md:bg-app md:p-2", id !== activeId && "hidden")}>
           <AppFrame id={id} title={apps?.find((a) => a.id === id)?.title ?? "app"} />
         </div>
       ))}

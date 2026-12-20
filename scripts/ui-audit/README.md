@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|voice-recording|mcp|list|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|voice-recording|mcp|list|canvas|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -68,14 +68,28 @@ can see:
   concentric on each axis (the same inset on both, outer radius = inner
   radius + inset, radii as drawn after the browser's overlap scaling; a
   square box flush in a corner that clips it is fine, one inset from it is
-  not); no drop shadow except one of the two elevation tokens
-  (`--shadow-card`, `--shadow-popover`), inset strokes aside. A terminal's
+  not); no drop shadow except one of the three elevation tokens
+  (`--shadow-card`, `--shadow-popover`, the desktop canvas's
+  `--shadow-panel`), inset strokes and spread-only rings aside. A terminal's
   own DOM (`.xterm`) is held to V2 only. A check that holds one control to
   the ladder (`cornerProblems(page, selector)`) reads its four corner
   longhands at its drawn size, never the `border-radius` shorthand;
 - V5 by value and alpha: a colour on a see-through token's RGB (hover,
   selection, the layer lines) counts only at that token's alpha, gray or not
   (the dark theme's are white); an opaque token may be worn at any opacity.
+
+The `canvas` fixture (`list`, `solo`, `split`; at 1225, 1280 and 1440 on
+desktop, 390 on a phone) adds: every view's canvas 8px in on each side, its
+four 6px corners clipping, the `bg` surface, exactly one 1px `border-strong`
+ring and the `shadow-panel` elevation, with `app` in the gap; 8px from the
+rail when there is no list; the list's grip as tall as the canvas and inside
+the gap; in a split one canvas per pane, 17px between neighbours, seams with
+nothing drawn at rest and no registration marks, and each pane's state frame
+and focus corners on its square cell, outside its canvas and cut by no round
+clip; the input rail's `+1M`, `+99K` and `+10K` at least 6px inside the
+canvas's left edge and clear of the rows' cards; no canvas wider inside than
+out (`scrollWidth > clientWidth` fails); and on a phone, no inset, corner,
+ring or shadow.
 
 The `devices` fixture adds: two or more card columns at desktop, one 1px card
 frame, 16px card padding, a card at least 88px tall, a hover that changes the
