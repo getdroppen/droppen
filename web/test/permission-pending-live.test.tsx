@@ -921,8 +921,8 @@ test("Claude unavailable mode hides pending dot and Apply now, marks dropdown hi
   assert.ok(applyBtn() !== null && !applyBtn()!.disabled, "Apply now appears and is enabled");
 });
 
-/** A Claude session in acceptEdits with one background task, its permission dropdown open. */
-async function openRunningDropdown(t: { after: (fn: () => void) => void }, id: string) {
+/** A Claude session in acceptEdits with one background task, `picked` picked, its permission dropdown open. */
+async function openRunningDropdown(t: { after: (fn: () => void) => void }, id: string, picked = "acceptEdits") {
   t.after(() => resetPermissionApplyStore());
 
   const transport: Transport = {
@@ -956,7 +956,7 @@ async function openRunningDropdown(t: { after: (fn: () => void) => void }, id: s
     seed: (q) =>
       q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
         defaults: { claude: { permission: "acceptEdits" } },
-        sessions: { [`claude/${id}`]: { permission: "acceptEdits" } },
+        sessions: { [`claude/${id}`]: { permission: picked } },
       }),
   });
   t.after(() => page.unmount());
@@ -967,7 +967,7 @@ async function openRunningDropdown(t: { after: (fn: () => void) => void }, id: s
       text: o.textContent ?? "",
       hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
     }));
-  await until("permission trigger", () => trigger()?.textContent === "acceptEdits");
+  await until("permission trigger", () => trigger()?.textContent === picked);
   await press(trigger()!);
   await until("options open", () => hints().length > 1);
   return {
@@ -1000,4 +1000,21 @@ test("the Claude dropdown is wider than a select's own only while it carries the
   await stopTasks();
   await until("no note once nothing runs", () => hints().length > 1 && hints().every((o) => o.hint === null));
   assert.ok(listClass().includes("max-w-[min(var(--available-width),20rem)]"), listClass());
+});
+
+test("while it carries the running-commands hint, a Claude dropdown hint wraps rather than being cut short", async (t) => {
+  const { stopTasks } = await openRunningDropdown(t, "s-wrap", "bypassPermissions");
+  const hints = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-option-hint]")].map((hint) => ({
+      text: hint.textContent ?? "",
+      wraps: hint.classList.contains("whitespace-normal"),
+    }));
+
+  // The longest a row gets: a mode picked and not yet in force, beside the running commands.
+  assert.ok(hints().some((hint) => hint.text === "Pending · running commands finish"), JSON.stringify(hints()));
+  assert.ok(hints().every((hint) => hint.wraps), JSON.stringify(hints()));
+
+  await stopTasks();
+  await until("the note gone once nothing runs", () => hints().length > 0 && hints().every((hint) => !hint.text.includes("running")));
+  assert.ok(hints().every((hint) => !hint.wraps), JSON.stringify(hints()));
 });

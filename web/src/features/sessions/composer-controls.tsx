@@ -1181,6 +1181,9 @@ type ComposerSelectProps = {
   note?: string;
   /** Overrides the open list's own sizing, for options that say more than a name. */
   listClassName?: string;
+  /** Lets a hint run onto another line where the list is too narrow for it,
+   * for hints that have to be read whole on a screen with no tooltip. */
+  wrapHints?: boolean;
   /** Optional leading Phosphor icon rendered before the value on the closed trigger. */
   icon?: IconComponent;
   /** Optional status dot rendered after the value on the closed trigger. */
@@ -1206,6 +1209,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
   label,
   note,
   listClassName,
+  wrapHints = false,
   icon: Icon,
   indicator,
 }: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
@@ -1254,9 +1258,9 @@ const ComposerSelectView = memo(function ComposerSelectView({
           <SelectItem key={o.value} value={o.value} title={o.about ?? o.hint}>
             <OptionLabel label={o.label} glyph={o.glyph} />
             {/* One line, as every row is: cut short where the list is too
-                narrow for it, and whole in the tooltip. */}
+                narrow for it, and whole in the tooltip — unless it wraps. */}
             {o.hint && (
-              <span data-option-hint="" className="ml-2 font-normal text-muted">
+              <span data-option-hint="" className={cn("ml-2 font-normal text-muted", wrapHints && "whitespace-normal")}>
                 {o.hint}
               </span>
             )}

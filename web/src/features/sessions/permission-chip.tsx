@@ -324,8 +324,9 @@ export function ComposerPermissionChip({
       iconClassName="max-md:hidden"
       // Wider than a select's own 20rem, which cuts the running-commands hint
       // short beside the longest mode name, "Pending" included; never past the
-      // viewport.
+      // viewport. Where the viewport is narrower still, the hint wraps.
       listClassName={runningNote ? "max-w-[min(var(--available-width),26rem)]" : undefined}
+      wrapHints={runningNote !== null}
       note={note}
     />
   );
