@@ -359,8 +359,8 @@ export class CloudAccount {
     });
     // Another tab kept disputes: merged here, and every listener (each channel among them) looks again once they are checked.
     this.unhearCrossTab = this.crossTab?.subscribe((message) => this.renewalNotes.heardDisputes(message)) ?? null;
-    // What the account keeps in the key store is written through its gate: nothing once it stopped.
-    const keyStore = gatedStore(store, life);
+    // What the account keeps in the key store is written for its sign-in only (`life.store`), and through its gate: nothing once it stopped.
+    const keyStore = gatedStore(life.store, life);
     this.vault = new UserKeyVault(keyStore, session.account);
     this.hostKeys = new HostKeyVault(keyStore, session.account);
     this.renewalStash = new RenewalStash(keyStore, session.account);

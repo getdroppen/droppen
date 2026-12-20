@@ -4,9 +4,10 @@
  *
  * - **`UK` epochs** (`UserKeyVault`): 32 random bytes each. At rest in this
  *   browser a `UK` epoch exists only encrypted under a device-local AES-GCM
- *   key — generated here once, non-extractable, kept as a `CryptoKey` in the
- *   key store — with an AAD naming the account and the epoch. For use it is
- *   unwrapped straight into a non-extractable HKDF `CryptoKey`; its bytes
+ *   key — non-extractable, kept as a `CryptoKey` in the key store with an id
+ *   beside it (`local-wrap.ts`) — with an AAD naming the account and the
+ *   epoch, committed only while that key is still the one kept. For use it
+ *   is unwrapped straight into a non-extractable HKDF `CryptoKey`; its bytes
  *   appear only transiently (to seal it to a new device, to the recovery key,
  *   or when a rotation makes a new one) and are zeroed after.
  * - **`MK` epochs** are never kept as bytes at all: an `MK` exists at rest
@@ -61,17 +62,15 @@ import {
   requireCommitted,
   type SealContext,
   Serial,
-  storeKeepsCryptoKeys,
-  underKeyStoreLock,
   unwrapUnder,
   utf8,
   wrapUnder,
   Writer,
 } from "@/lib/e2e";
 import type { KeyringEntry } from "./api";
-import { deviceKey, forgetDeviceKey, isAesKey } from "./device-key";
+import { isAesKey } from "./device-key";
+import { commitSealed, LOCAL_WRAP, localWrapToOpen, localWrapToSeal, openUnder } from "./local-wrap";
 
-const LOCAL_WRAP = "local-wrap/v1";
 const UK_LABEL = utf8("rh/v1 local UK\0");
 const HK_LABEL = utf8("rh/v1 local MK\0");
 const RN_LABEL = utf8("rh/v1 local renewal\0");
@@ -93,74 +92,30 @@ function isStoredUserKey(value: unknown): value is StoredUserKey {
   return !!v && v.v === 1 && v.iv instanceof Uint8Array && v.ct instanceof Uint8Array;
 }
 
+/** Whether `a` is the very sealed record `b` is: the same nonce and the same ciphertext. */
+function sameSealed(a: unknown, b: unknown): boolean {
+  return isStoredUserKey(a) && isStoredUserKey(b) && equal(a.iv, b.iv) && equal(a.ct, b.ct);
+}
+
 function ukAad(account: string, epoch: number): Bytes {
   return new Writer().raw(UK_LABEL).str16(account).u32(epoch).finish();
 }
 
-/** One device-local wrap key per key store, however many vaults use it (two creating it at once would orphan one's keys). */
-const localKeys = new WeakMap<KeyStore, Promise<CryptoKey>>();
+/** A list of epochs as stored: the valid ones, ascending (none for anything else). */
+function epochList(raw: unknown): number[] {
+  return Array.isArray(raw) ? raw.filter((e): e is number => Number.isInteger(e) && e >= 0).sort((a, b) => a - b) : [];
+}
 
-/** The records sealed under the device-local wrap key, every account's: the user keys and the hosts' machine keys, with their lists, and the renewals under way. */
-const SEALED_LOCALLY = ["uk/", "uk-epochs/", "hk/", "hk-index/", "rn/"];
+/** `list` with `epoch` in it, ascending. */
+const withEpoch = (list: number[], epoch: number) => [...new Set([...list, epoch])].sort((a, b) => a - b);
 
 /**
- * Forget every record sealed under a device-local wrap key that is gone, with
- * the lists that name them: a vault that still listed an epoch would skip it
- * when another device sends it again (`put`), and would not say it lacks keys.
+ * This browser's `UK` epochs for one account, encrypted at rest under the
+ * device-local key (`local-wrap.ts`). Each is committed with the list naming
+ * it in one transaction of the key store, under the key it was sealed with:
+ * no Web Lock, and pages of the browser storing at once each keep theirs.
  */
-async function forgetSealedLocally(store: KeyStore): Promise<void> {
-  if (!store.list) return console.warn("keyring: this key store cannot list its records: what the old local key sealed stays listed");
-  for (const prefix of SEALED_LOCALLY) for (const name of await store.list(prefix)) await store.delete(name);
-}
-
-function localWrapKey(store: KeyStore): Promise<CryptoKey> {
-  let key = localKeys.get(store);
-  if (!key) {
-    // Kept, but handed back as nothing (WebKit, for a stored `CryptoKey` it
-    // cannot unseal) is read again: a new one orphans every key sealed
-    // under it. Only when that one will never open again (the store keeps
-    // new keys fine) is it replaced — and what it sealed forgotten, so that
-    // another device sending those keys again restores them. Otherwise fail
-    // this time: the next use reads it again.
-    key = deviceKey(store, LOCAL_WRAP, {
-      usages: ["encrypt", "decrypt", "unwrapKey"],
-      unreadable: "this browser could not read the key its user keys are sealed under; reload the page",
-      // Decided under the lock, on one more read: another page may have made it, or this read may work now.
-      make: (_existing, fresh) =>
-        underKeyStoreLock("rh-local-wrap", async () => {
-          const again = await store.get(LOCAL_WRAP);
-          if (isAesKey(again)) return again;
-          // Kept but handed back as nothing here (whatever the first read said): replaced only if it provably never opens again.
-          if (again !== undefined) {
-            if (!(await storeKeepsCryptoKeys(store))) throw new Error("this browser could not read the key its user keys are sealed under; reload the page");
-            // The store keeps new keys: one more read before deciding this one never opens again — it may now.
-            const last = await store.get(LOCAL_WRAP);
-            if (isAesKey(last)) return last;
-          }
-          // The new key first: a store that will not take it changes nothing (the old key and what it sealed stay).
-          const key = await fresh();
-          if (again !== undefined) {
-            console.warn("keyring: the device-local key will never open again: what it sealed is forgotten, and other devices send it again");
-            await forgetSealedLocally(store);
-          }
-          return key;
-        }),
-    });
-    key.catch(() => localKeys.delete(store));
-    localKeys.set(store, key);
-  }
-  return key;
-}
-
-/** Forget the device-local wrap key (a removed device's wipe). */
-export async function forgetLocalWrapKey(store: KeyStore): Promise<void> {
-  localKeys.delete(store);
-  await forgetDeviceKey(store, LOCAL_WRAP);
-}
-
-/** This browser's `UK` epochs for one account, encrypted at rest under the device-local key. */
 export class UserKeyVault {
-  private readonly serial = new Serial();
   private readonly inUse = new Map<number, Promise<CryptoKey>>();
 
   constructor(
@@ -170,8 +125,7 @@ export class UserKeyVault {
 
   /** The epochs held, ascending. */
   async epochs(): Promise<number[]> {
-    const list = await this.store.get(ukIndex(this.account));
-    return Array.isArray(list) ? list.filter((e): e is number => Number.isInteger(e) && e >= 0).sort((a, b) => a - b) : [];
+    return epochList(await this.store.get(ukIndex(this.account)));
   }
 
   async has(epoch: number): Promise<boolean> {
@@ -184,23 +138,32 @@ export class UserKeyVault {
 
   /**
    * Keep `raw` as epoch `epoch` (encrypted; `raw` itself is left for the
-   * caller to zero). An epoch already held is kept as it is: `false`.
+   * caller to zero), resolved once that is committed: what it came in may be
+   * acknowledged then, and not before. An epoch already held is kept as it
+   * is: `false`. Rejects, nothing kept, when the local key it was sealed
+   * under is not the one kept by then (`WrapChanged`) or the store would not
+   * write (a sign-in ended, the account stopped): the page lets go of what
+   * it held of the keys, and the next try reads them afresh.
    */
-  put(epoch: number, raw: Uint8Array): Promise<boolean> {
-    if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffff_ffff) return Promise.reject(new Error(`not a key epoch: ${epoch}`));
-    if (raw.length !== 32) return Promise.reject(new Error("a user key is 32 bytes"));
-    return this.serial.run(async () => {
-      // The local key first: one that had to be replaced forgets what it sealed, and the list read after says so.
-      const local = await localWrapKey(this.store);
-      const epochs = await this.epochs();
-      if (epochs.includes(epoch)) return false;
+  async put(epoch: number, raw: Uint8Array): Promise<boolean> {
+    if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffff_ffff) throw new Error(`not a key epoch: ${epoch}`);
+    if (raw.length !== 32) throw new Error("a user key is 32 bytes");
+    const name = ukRecord(this.account, epoch);
+    const index = ukIndex(this.account);
+    try {
+      const local = await localWrapToSeal(this.store);
       const iv = crypto.getRandomValues(new Uint8Array(12));
-      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, copy(raw)));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local.key, copy(raw)));
       const record: StoredUserKey = { v: 1, iv, ct };
-      await this.store.put(ukRecord(this.account, epoch), record);
-      await this.store.put(ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b));
-      return true;
-    });
+      return await commitSealed(this.store, local, [name, index], (view) => {
+        const epochs = epochList(view.get(index));
+        if (epochs.includes(epoch) && isStoredUserKey(view.get(name))) return undefined;
+        return { put: [[name, record], [index, withEpoch(epochs, epoch)]] };
+      });
+    } catch (error) {
+      this.inUse.clear();
+      throw error;
+    }
   }
 
   private async record(epoch: number): Promise<StoredUserKey> {
@@ -214,12 +177,11 @@ export class UserKeyVault {
     let key = this.inUse.get(epoch);
     if (!key) {
       key = (async () => {
-        const local = await localWrapKey(this.store);
+        const local = await localWrapToOpen(this.store);
         const { iv, ct } = await this.record(epoch);
-        return crypto.subtle.unwrapKey("raw", ct, local, { name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, "HKDF", false, [
-          "deriveKey",
-          "deriveBits",
-        ]);
+        return openUnder(this.store, local, (k) =>
+          crypto.subtle.unwrapKey("raw", ct, k, { name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, "HKDF", false, ["deriveKey", "deriveBits"]),
+        );
       })();
       key.catch(() => this.inUse.delete(epoch));
       this.inUse.set(epoch, key);
@@ -229,9 +191,9 @@ export class UserKeyVault {
 
   /** Epoch `epoch`'s bytes for the length of `use` only (sealing it to someone), zeroed after. */
   async withRaw<T>(epoch: number, use: (raw: Bytes) => Promise<T>): Promise<T> {
-    const local = await localWrapKey(this.store);
+    const local = await localWrapToOpen(this.store);
     const { iv, ct } = await this.record(epoch);
-    const raw = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, ct));
+    const raw = await openUnder(this.store, local, async (k) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, k, ct)));
     try {
       return await use(raw);
     } finally {
@@ -243,10 +205,10 @@ export class UserKeyVault {
   async withAllRaw<T>(use: (keys: { epoch: number; key: Bytes }[]) => Promise<T>): Promise<T> {
     const keys: { epoch: number; key: Bytes }[] = [];
     try {
-      const local = await localWrapKey(this.store);
+      const local = await localWrapToOpen(this.store);
       for (const epoch of await this.epochs()) {
         const { iv, ct } = await this.record(epoch);
-        keys.push({ epoch, key: new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, ct)) });
+        keys.push({ epoch, key: await openUnder(this.store, local, async (k) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, k, ct))) });
       }
       return await use(keys);
     } finally {
@@ -254,13 +216,12 @@ export class UserKeyVault {
     }
   }
 
-  /** Forget every epoch of this account. */
-  wipe(): Promise<void> {
-    return this.serial.run(async () => {
-      for (const epoch of await this.epochs()) await this.store.delete(ukRecord(this.account, epoch));
-      await this.store.delete(ukIndex(this.account));
-      this.inUse.clear();
-    });
+  /** Forget every epoch of this account, with the list, in one transaction. */
+  async wipe(): Promise<void> {
+    const prefix = `uk/${this.account}/`;
+    const index = ukIndex(this.account);
+    await this.store.update({ names: [index], prefixes: [prefix] }, (view) => ({ delete: [...view.list(prefix), index] }));
+    this.inUse.clear();
   }
 }
 
@@ -268,14 +229,24 @@ function hkAad(account: string, host: string, epoch: number): Bytes {
   return new Writer().raw(HK_LABEL).str16(account).str16(host).u32(epoch).finish();
 }
 
+/** A host key list as stored: each host's valid epochs, ascending (none for anything else). */
+function hostIndexOf(raw: unknown): Record<string, number[]> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, number[]> = {};
+  for (const [host, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(list)) out[host] = epochList(list);
+  }
+  return out;
+}
+
 /**
  * The hosts' machine key epochs this device was handed one by one (chain v3:
  * a device that does not manage the account, mailbox purpose 5), encrypted
- * at rest under the device-local key. The caller checks each against the
- * chain's commitment before `put`; nothing here reads the chain.
+ * at rest under the device-local key and committed with the list as the user
+ * keys are (`UserKeyVault`). The caller checks each against the chain's
+ * commitment before `put`; nothing here reads the chain.
  */
 export class HostKeyVault {
-  private readonly serial = new Serial();
   private readonly inUse = new Map<string, Promise<MachineKey>>();
 
   constructor(
@@ -284,13 +255,7 @@ export class HostKeyVault {
   ) {}
 
   private async index(): Promise<Record<string, number[]>> {
-    const raw = await this.store.get(hkIndex(this.account));
-    if (!raw || typeof raw !== "object") return {};
-    const out: Record<string, number[]> = {};
-    for (const [host, list] of Object.entries(raw as Record<string, unknown>)) {
-      if (Array.isArray(list)) out[host] = list.filter((e): e is number => Number.isInteger(e) && e >= 0).sort((a, b) => a - b);
-    }
-    return out;
+    return hostIndexOf(await this.store.get(hkIndex(this.account)));
   }
 
   /** The hosts this device holds a key epoch of. */
@@ -307,27 +272,28 @@ export class HostKeyVault {
     return (await this.epochs(host)).includes(epoch);
   }
 
-  /** Keep `raw` as host `host`'s epoch `epoch` (encrypted; the caller zeroes `raw`). One held already is kept: `false`. */
-  put(host: string, epoch: number, raw: Uint8Array): Promise<boolean> {
-    if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffff_ffff) return Promise.reject(new Error(`not a key epoch: ${epoch}`));
-    if (raw.length !== 32) return Promise.reject(new Error("a machine key is 32 bytes"));
-    if (!host || host.length > 64) return Promise.reject(new Error("not a host id"));
-    // One page of the browser at a time (Web Locks): two writing the list at once would each drop the other's epoch.
-    return this.serial.run(() =>
-      underKeyStoreLock(this.lockName, async () => {
-        // The local key first (see UserKeyVault.put).
-        const local = await localWrapKey(this.store);
-        const index = await this.index();
-        const held = index[host] ?? [];
-        if (held.includes(epoch)) return false;
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: hkAad(this.account, host, epoch) }, local, copy(raw)));
-        const record: StoredUserKey = { v: 1, iv, ct };
-        await this.store.put(hkRecord(this.account, host, epoch), record);
-        await this.store.put(hkIndex(this.account), { ...index, [host]: [...held, epoch].sort((a, b) => a - b) });
-        return true;
-      }),
-    );
+  /** Keep `raw` as host `host`'s epoch `epoch` (encrypted; the caller zeroes `raw`), as `UserKeyVault.put` keeps a user key. One held already is kept: `false`. */
+  async put(host: string, epoch: number, raw: Uint8Array): Promise<boolean> {
+    if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffff_ffff) throw new Error(`not a key epoch: ${epoch}`);
+    if (raw.length !== 32) throw new Error("a machine key is 32 bytes");
+    if (!host || host.length > 64) throw new Error("not a host id");
+    const name = hkRecord(this.account, host, epoch);
+    const index = hkIndex(this.account);
+    try {
+      const local = await localWrapToSeal(this.store);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: hkAad(this.account, host, epoch) }, local.key, copy(raw)));
+      const record: StoredUserKey = { v: 1, iv, ct };
+      return await commitSealed(this.store, local, [name, index], (view) => {
+        const hosts = hostIndexOf(view.get(index));
+        const held = hosts[host] ?? [];
+        if (held.includes(epoch) && isStoredUserKey(view.get(name))) return undefined;
+        return { put: [[name, record], [index, { ...hosts, [host]: withEpoch(held, epoch) }]] };
+      });
+    } catch (error) {
+      this.inUse.clear();
+      throw error;
+    }
   }
 
   /** Host `host`'s epoch `epoch` as the record layer's non-extractable keys. */
@@ -336,17 +302,14 @@ export class HostKeyVault {
     let key = this.inUse.get(id);
     if (!key) {
       key = (async () => {
-        const local = await localWrapKey(this.store);
+        const local = await localWrapToOpen(this.store);
         const record = await this.store.get(hkRecord(this.account, host, epoch));
         if (!isStoredUserKey(record)) throw new Error(`this device does not hold ${host}'s key epoch ${epoch}`);
-        const hkdf = await crypto.subtle.unwrapKey(
-          "raw",
-          record.ct,
-          local,
-          { name: "AES-GCM", iv: record.iv, additionalData: hkAad(this.account, host, epoch) },
-          "HKDF",
-          false,
-          ["deriveKey", "deriveBits"],
+        const hkdf = await openUnder(this.store, local, (k) =>
+          crypto.subtle.unwrapKey("raw", record.ct, k, { name: "AES-GCM", iv: record.iv, additionalData: hkAad(this.account, host, epoch) }, "HKDF", false, [
+            "deriveKey",
+            "deriveBits",
+          ]),
         );
         return machineKeyFrom(hkdf);
       })();
@@ -378,22 +341,12 @@ export class HostKeyVault {
     }
   }
 
-  /** Forget every host key of this account (a removed device's wipe). */
-  wipe(): Promise<void> {
-    return this.serial.run(() =>
-      underKeyStoreLock(this.lockName, async () => {
-        for (const [host, epochs] of Object.entries(await this.index())) {
-          for (const epoch of epochs) await this.store.delete(hkRecord(this.account, host, epoch));
-        }
-        await this.store.delete(hkIndex(this.account));
-        this.inUse.clear();
-      }),
-    );
-  }
-
-  /** The Web Lock its list is written under, across the browser's pages. */
-  private get lockName(): string {
-    return `rh-host-keys/${this.account}`;
+  /** Forget every host key of this account (a removed device's wipe), with the list, in one transaction. */
+  async wipe(): Promise<void> {
+    const prefix = `hk/${this.account}/`;
+    const index = hkIndex(this.account);
+    await this.store.update({ names: [index], prefixes: [prefix] }, (view) => ({ delete: [...view.list(prefix), index] }));
+    this.inUse.clear();
   }
 }
 
@@ -459,41 +412,55 @@ export class RenewalStash {
     readonly account: string,
   ) {}
 
-  /** Keep `renewal`, in place of whatever was kept for its host. */
+  /** Keep `renewal`, in place of whatever was kept for its host: committed under the local key it was sealed with, as a user key is (`UserKeyVault.put`). */
   async put(renewal: KeptRenewal): Promise<void> {
-    const local = await localWrapKey(this.store);
+    const local = await localWrapToSeal(this.store);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const plain = utf8(JSON.stringify(renewal));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: rnAad(this.account, renewal.host) }, local, plain));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: rnAad(this.account, renewal.host) }, local.key, plain));
     const record: StoredUserKey = { v: 1, iv, ct };
-    await this.store.put(rnRecord(this.account, renewal.host), record);
+    await commitSealed(this.store, local, [], () => ({ put: [[rnRecord(this.account, renewal.host), record]] }));
   }
 
   /** What is kept for `host`: `null` when nothing is, or what is there does not open as this browser sealed it. */
   async get(host: string): Promise<KeptRenewal | null> {
-    const record = await this.store.get(rnRecord(this.account, host));
+    return this.opened(host, await this.store.get(rnRecord(this.account, host)));
+  }
+
+  /** `record`, kept for `host`, as it opens under the local key (read, never made): `null` when it is not one, or does not open. */
+  private async opened(host: string, record: unknown): Promise<KeptRenewal | null> {
     if (!isStoredUserKey(record)) return null;
     try {
-      const local = await localWrapKey(this.store);
-      const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: record.iv, additionalData: rnAad(this.account, host) }, local, record.ct));
+      const local = await localWrapToOpen(this.store);
+      const plain = await openUnder(this.store, local, async (k) =>
+        new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: record.iv, additionalData: rnAad(this.account, host) }, k, record.ct)),
+      );
       return keptRenewal(JSON.parse(fromUtf8(plain)), host);
     } catch {
       return null;
     }
   }
 
-  /** Forget what is kept for `host` — when `nonceHash` is given, only if it is that attempt. */
+  /**
+   * Forget what is kept for `host` — when `nonceHash` is given, only if it is
+   * that attempt (or does not open here). Only the very record read goes, in
+   * one transaction: one another page kept for the host since stays.
+   */
   async drop(host: string, nonceHash?: string): Promise<void> {
+    const name = rnRecord(this.account, host);
+    const read = await this.store.get(name);
+    if (read === undefined) return;
     if (nonceHash !== undefined) {
-      const kept = await this.get(host);
+      const kept = await this.opened(host, read);
       if (kept && kept.nonceHash !== nonceHash) return;
     }
-    await this.store.delete(rnRecord(this.account, host));
+    await this.store.update({ names: [name] }, (view) => (sameSealed(view.get(name), read) ? { delete: [name] } : undefined));
   }
 
-  /** Forget every renewal kept for this account (a removed device's wipe). */
+  /** Forget every renewal kept for this account (a removed device's wipe), in one transaction. */
   async wipe(): Promise<void> {
-    for (const name of (await this.store.list?.(`rn/${this.account}/`)) ?? []) await this.store.delete(name);
+    const prefix = `rn/${this.account}/`;
+    await this.store.update({ prefixes: [prefix] }, (view) => ({ delete: view.list(prefix) }));
   }
 
   /** The hosts something is kept for (none where the store cannot list its records). */
@@ -675,9 +642,10 @@ export class Keyring {
     this.loaded = true;
   }
 
-  private save(): Promise<void> {
+  /** The copy written in one transaction of the store: an account's, bound to its sign-in and stopped with it, as its vaults' are. */
+  private async save(): Promise<void> {
     const value: CachedKeyring = { v: 1, entries: [...this.entries.values()].map((e) => ({ name: e.name, blob: hex(e.blob), updatedMs: e.updatedMs })) };
-    return this.store.put(keyringCache(this.account), value);
+    await this.store.update({}, () => ({ put: [[keyringCache(this.account), value]] }));
   }
 
   /** The hub's keyring, replacing the cached copy. */
@@ -767,7 +735,7 @@ export class Keyring {
   /** Forget the cached copy (a removed device's wipe). */
   async wipe(): Promise<void> {
     this.entries.clear();
-    await this.store.delete(keyringCache(this.account));
+    await this.store.update({}, () => ({ delete: [keyringCache(this.account)] }));
   }
 }
 

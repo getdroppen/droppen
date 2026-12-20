@@ -23,7 +23,8 @@ import {
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
 import { forgetRememberedHostNames } from "../host-names";
-import { forgetLocalWrapKey, HostKeyVault, Keyring, RenewalStash, UserKeyVault } from "../keyring";
+import { HostKeyVault, Keyring, RenewalStash, UserKeyVault } from "../keyring";
+import { forgetLocalWrapKey } from "../local-wrap";
 import { parseStored, type SeenStore, seenKey } from "../seen-store";
 import { type AccountLife, endLife } from "./life";
 
