@@ -535,3 +535,30 @@ test("unavailable permission copy is translated in all four languages", () => {
   assert.equal(zhTW.Unavailable, "目前無法使用");
   assert.equal(ja.Unavailable, "現在利用不可");
 });
+
+test("parked queue head suppresses the unavailable bar when a downgraded session has a queued message waiting on background tasks", () => {
+  const parkedDowngraded = makeResident({
+    phase: "idle",
+    permissionMode: "default",
+    requestedPermissionMode: "auto",
+    background: 1,
+    awaitingBackground: true,
+    queued: 1,
+    queuedMessages: [{ id: "q-1", text: "retry after switching model", steered: false }],
+  });
+  assert.equal(hasParkedHeadOf(parkedDowngraded), true);
+
+  const st = permissionStatus({
+    source: "claude",
+    picked: "auto",
+    resident: parkedDowngraded,
+    hasParkedQueueHead: true,
+  });
+  assert.equal(st.suppressedByParkedHead, true);
+  assert.equal(st.noticeKind, null, "unavailable bar stays hidden when parked queue head owns the notice");
+  assert.equal(formatPermissionNotice(st, t), null);
+  assert.equal(st.unavailable, false);
+  assert.equal(st.pending, true);
+  assert.equal(st.showApply, false);
+  assert.equal(st.canApply, false);
+});

@@ -248,18 +248,14 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
   }
 
   if (source === "claude") {
-    const requested =
-      typeof resident.requestedPermissionMode === "string" && resident.requestedPermissionMode.trim() !== ""
-        ? resident.requestedPermissionMode.trim()
-        : null;
-    if (requested !== null && requested === picked && effective !== requested) {
+    if (parkedHead) {
       return {
         effective,
         picked,
-        pending: false,
-        unavailable: true,
-        noticeKind: "claude-unavailable",
-        suppressedByParkedHead: false,
+        pending: true,
+        unavailable: false,
+        noticeKind: null,
+        suppressedByParkedHead: true,
         showApply: false,
         canApply: false,
         applyDisabledReason: null,
@@ -273,14 +269,18 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
       };
     }
 
-    if (parkedHead) {
+    const requested =
+      typeof resident.requestedPermissionMode === "string" && resident.requestedPermissionMode.trim() !== ""
+        ? resident.requestedPermissionMode.trim()
+        : null;
+    if (requested !== null && requested === picked && effective !== requested) {
       return {
         effective,
         picked,
-        pending: true,
-        unavailable: false,
-        noticeKind: null,
-        suppressedByParkedHead: true,
+        pending: false,
+        unavailable: true,
+        noticeKind: "claude-unavailable",
+        suppressedByParkedHead: false,
         showApply: false,
         canApply: false,
         applyDisabledReason: null,
