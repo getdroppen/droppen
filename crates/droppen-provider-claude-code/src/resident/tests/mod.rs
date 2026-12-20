@@ -4,6 +4,7 @@ mod apply_tests;
 mod background_and_recovery;
 mod mcp_tests;
 mod permission_status_tests;
+mod permission_switch_tests;
 mod question_tests;
 mod retire_tests;
 mod rotation_tests;

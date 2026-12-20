@@ -110,6 +110,7 @@ mod journal;
 mod journal_tests;
 mod lifecycle;
 mod mcp;
+mod permission_switch;
 mod queue;
 mod replay;
 mod scheduled;
@@ -135,6 +136,7 @@ use interactive::{OpenPermission, OpenQuestion};
 pub use journal::ClaudeRowsExt;
 pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
 use lifecycle::Selector;
+use permission_switch::PermissionSwitch;
 use queue::AbsorbWatch;
 use scheduled::ScheduledTasks;
 #[cfg(test)]
@@ -151,8 +153,8 @@ use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
 #[cfg(test)]
 use wire::classify;
 use wire::{
-    answered_in, classify_value, clip, clip_to, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks, ControlRequest,
-    DeadlineKind, Event, StdinLine, Wake,
+    answered_in, classify_value, clip, clip_to, init_version, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks,
+    ControlAnswer, ControlRequest, DeadlineKind, Event, StdinLine, Wake,
 };
 
 /// Claude Code, as the provider registry knows it.
@@ -683,6 +685,12 @@ impl Run for ClaudeCode {
 
     fn steer_queued<'a>(&'a self, id: &'a str, qid: &'a str) -> BoxFuture<'a, QueueOutcome> {
         Box::pin(self.runs.steer_queued(id, qid))
+    }
+
+    /// Switched in place when the process can take it; see
+    /// `Driver::on_permission_picked`.
+    fn permission_picked(&self, id: &str, permission: &str) {
+        self.runs.permission_picked(id, permission);
     }
 
     /// The one CLI here that takes a setting by replacing its process; see

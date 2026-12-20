@@ -128,6 +128,7 @@ impl Driver {
             || self.awaiting_user()
             || !self.background.is_empty()
             || self.awaiting_background
+            || self.switch.is_pending()
     }
 
     /// Next independent timer deadline for `Driver::run`'s `tokio::select!`.

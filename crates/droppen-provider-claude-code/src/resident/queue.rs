@@ -245,6 +245,8 @@ impl Driver {
             }
             Cmd::RefreshMcp => self.on_refresh_mcp().await,
             Cmd::ApplySettings { reply } => self.apply_settings(reply).await,
+            Cmd::PermissionPicked { permission } => self.on_permission_picked(&permission).await,
+            Cmd::SwitchTimedOut { request_id } => self.on_switch_timeout(&request_id).await,
         }
     }
 
@@ -291,6 +293,13 @@ impl Driver {
         let Some(at) = self.queue.iter().position(|pending| pending.id == qid) else {
             return QueueOutcome::Unknown;
         };
+        // The process' permission mode is being switched, and a line written
+        // now would run in whichever mode wins: it waits, for milliseconds.
+        if self.switch.is_pending() {
+            return QueueOutcome::Refused {
+                reason: "the session's permission mode is switching; try again in a moment".to_string(),
+            };
+        }
         // "Now" overrides a queue held after a limit, as it overrides a park.
         if let Some(hold) = self.take_hold() {
             self.release_hold(hold, None, "a held message was steered");

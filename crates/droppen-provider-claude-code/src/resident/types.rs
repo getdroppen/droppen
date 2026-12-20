@@ -264,6 +264,16 @@ pub(super) enum Cmd {
         /// retired process has exited.
         reply: tokio::sync::oneshot::Sender<droppen_provider::ApplyOutcome>,
     },
+    /// The session's permission mode was picked: switch the process to it in
+    /// place, when that is allowed. See [`Driver::on_permission_picked`].
+    PermissionPicked { permission: String },
+    /// An in-place permission switch has waited its whole
+    /// [`super::permission_switch::SWITCH_TIMEOUT`].
+    SwitchTimedOut {
+        /// Which switch, by the `request_id` it went out under: a timer that
+        /// comes due after its switch was settled or superseded does nothing.
+        request_id: String,
+    },
 }
 
 /// Why a Claude resident is being retired gracefully.

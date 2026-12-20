@@ -159,12 +159,17 @@ impl Driver {
                 model,
                 permission_mode,
             } => {
-                self.note_cli_permission(permission_mode);
+                self.switch.note_version(value.as_ref().and_then(init_version));
+                self.note_cli_permission(permission_mode.clone());
                 self.canonicalize_model(model);
-                self.on_init(session.as_deref()).await
+                self.on_init(session.as_deref()).await;
+                if let Some(mode) = permission_mode {
+                    self.on_mode_report(&mode).await;
+                }
             }
             Event::PermissionMode { mode } => {
-                self.note_cli_permission(Some(mode));
+                self.note_cli_permission(Some(mode.clone()));
+                self.on_mode_report(&mode).await;
             }
             Event::Result {
                 is_error,
@@ -183,7 +188,8 @@ impl Driver {
             // Acknowledged but not trusted: the CLI answers `success` to
             // requests it then ignores, so the ladder is timed from when the
             // request was *sent* and the turn's own `result` is the only proof
-            // an interrupt landed.
+            // an interrupt landed. A permission switch reads its answer, and
+            // still waits for the report after it.
             Event::ControlResponse => {
                 let response = value.as_ref().map(|value| &value["response"]);
                 let field = |name: &str| response.and_then(|response| response[name].as_str()).unwrap_or("-");
@@ -193,7 +199,10 @@ impl Driver {
                     subtype = field("subtype"),
                     bytes = line.len(),
                     "claude answered a control request"
-                )
+                );
+                if let Some(answer) = value.as_ref().and_then(ControlAnswer::parse) {
+                    self.on_control_answer(&answer).await;
+                }
             }
             Event::BackgroundTasks { tasks } => {
                 let changed = self.background.snapshot(tasks);

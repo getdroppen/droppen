@@ -424,6 +424,9 @@ pub(super) struct Adoption {
     /// The fingerprint of the recipe the driver holds, when it is not the
     /// default: a process started under an account, for the rotation tests.
     pub(super) recipe: Option<Fingerprint>,
+    /// The command-line settings of the recipe the driver holds: what a
+    /// recovery respawn passes before the session selector's flags.
+    pub(super) recipe_args: Vec<String>,
     /// A queue the record says was held after a limit, as a server that
     /// restarted mid-hold finds it.
     pub(super) hold: Option<Hold>,
@@ -471,6 +474,7 @@ impl Default for Adoption {
             live: Some(Fingerprint::default()),
             queued: Vec::new(),
             recipe: None,
+            recipe_args: Vec::new(),
             hold: None,
             ring: None,
             transcript: None,
@@ -612,6 +616,7 @@ impl Harness {
             live,
             queued,
             recipe: recipe_fingerprint,
+            recipe_args,
             hold,
             ring,
             transcript: tail,
@@ -783,7 +788,11 @@ impl Harness {
                 record: "record-under-test".to_string(),
                 live,
                 cli_permission: None,
-                recipe: Some(recipe(&bin, &spawns, &after, recipe_fingerprint.unwrap_or_default())),
+                switch: PermissionSwitch::default(),
+                recipe: Some(Recipe {
+                    args: recipe_args,
+                    ..recipe(&bin, &spawns, &after, recipe_fingerprint.unwrap_or_default())
+                }),
                 tx: tx.clone(),
                 rx,
                 shared: shared.clone(),
