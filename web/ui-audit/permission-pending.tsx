@@ -6,10 +6,11 @@
  * Query parameters:
  *   - `scenario`:
  *       claude-idle | claude-tasks | claude-parked | claude-busy |
- *       codex-next-turn | agy-turbo-restarting | agy-turbo-pending-on-busy |
- *       agy-turbo-pending-off-busy | agy-turbo-pending-on-idle |
- *       agy-turbo-pending-off-idle | claude-apply-hang | claude-apply-ok |
- *       claude-apply-fail | claude-apply-timeout | claude-save-fail
+ *       claude-unavailable | codex-next-turn | agy-turbo-restarting |
+ *       agy-turbo-pending-on-busy | agy-turbo-pending-off-busy |
+ *       agy-turbo-pending-on-idle | agy-turbo-pending-off-idle |
+ *       claude-apply-hang | claude-apply-ok | claude-apply-fail |
+ *       claude-apply-timeout | claude-save-fail
  *   - `theme=dark|light`
  *   - `lang=en|zh-CN|zh-TW|ja`
  *
@@ -41,6 +42,7 @@ export type PermissionPendingScenario =
   | "claude-tasks"
   | "claude-parked"
   | "claude-busy"
+  | "claude-unavailable"
   | "codex-next-turn"
   | "agy-turbo-restarting"
   | "agy-turbo-pending-on-busy"
@@ -113,6 +115,7 @@ function pickedFor(scenario: PermissionPendingScenario): string {
   ) {
     return "default";
   }
+  if (scenario === "claude-unavailable") return "auto";
   if (scenario === "claude-save-fail") return "acceptEdits";
   return "plan";
 }
@@ -278,6 +281,13 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
               permissionMode: "acceptEdits",
               turnStartedAt: clock.minutesAgo(1),
             })
+          : scenario === "claude-unavailable"
+            ? createResident({
+                phase: "idle",
+                permissionMode: "default",
+                requestedPermissionMode: "auto",
+                turnStartedAt: null,
+              })
           : scenario === "codex-next-turn"
             ? createResident({
                 phase: "working",

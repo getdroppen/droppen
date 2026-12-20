@@ -814,3 +814,109 @@ test("switching permission mid-apply shows pending bar for the new pick instead 
   assert.match(bar()!.textContent ?? "", /Selected dontAsk, process still running plan/);
   assert.equal(applyBtn()?.disabled, false, "Apply now enabled for dontAsk");
 });
+
+test("Claude unavailable mode hides pending dot and Apply now, marks dropdown hints, and transitions to pending on repick", async (t) => {
+  t.after(() => resetPermissionApplyStore());
+
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "PUT" && url.pathname === "/api/composer-prefs/claude/s-unavail") {
+        const body = (await request.json()) as { permission?: string };
+        const permission = body.permission ?? "plan";
+        return Response.json({
+          defaults: { claude: { permission } },
+          sessions: { "claude/s-unavail": { permission, updatedAt: new Date().toISOString() } },
+        });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  let setResident!: (r: PermissionResident | null) => void;
+  function Stateful() {
+    const [res, setRes] = React.useState<PermissionResident | null>({
+      phase: "idle",
+      permissionMode: "default",
+      requestedPermissionMode: "auto",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    });
+    setResident = setRes;
+    return <HarnessView id="s-unavail" resident={res} />;
+  }
+
+  const page = await harness.mountTree(<Stateful />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "auto" } },
+        sessions: { "claude/s-unavail": { permission: "auto" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  const dot = () => document.querySelector("[data-permission-pending-dot]");
+  const applyBtn = () => document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+
+  await until("unavailable bar rendered", () => bar()?.getAttribute("data-permission-notice-kind") === "claude-unavailable");
+  assert.equal(dot(), null, "no pending dot when mode is unavailable");
+  assert.equal(applyBtn(), null, "no Apply now button when mode is unavailable");
+  assert.equal(bar()?.getAttribute("data-signal"), "warn");
+  assert.match(bar()!.textContent ?? "", /auto is not supported by the current model; process is running default/);
+
+  // Open dropdown: auto is marked Unavailable.
+  await press(trigger()!);
+  await until("options open", () => document.querySelectorAll('[role="option"]').length > 0);
+  const optionsAfterDowngrade = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
+    text: o.textContent ?? "",
+    hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+  }));
+  assert.ok(
+    optionsAfterDowngrade.some((o) => o.text.includes("auto") && o.hint === "Unavailable"),
+    `expected auto marked Unavailable, got ${JSON.stringify(optionsAfterDowngrade)}`,
+  );
+
+  // When the running effective mode is one of the dropdown options, it is marked "In effect" alongside "Unavailable".
+  await act(async () =>
+    setResident({
+      phase: "idle",
+      permissionMode: "acceptEdits",
+      requestedPermissionMode: "auto",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    }),
+  );
+  await until("acceptEdits marked In effect", () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].some(
+      (o) => (o.textContent ?? "").includes("acceptEdits") && o.querySelector("[data-option-hint]")?.textContent === "In effect",
+    ),
+  );
+  const optionsWithBoth = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
+    text: o.textContent ?? "",
+    hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+  }));
+  assert.ok(optionsWithBoth.some((o) => o.text.includes("auto") && o.hint === "Unavailable"));
+  assert.ok(optionsWithBoth.some((o) => o.text.includes("acceptEdits") && o.hint === "In effect"));
+
+  // Choosing another mode ("plan") transitions cleanly to pending + Apply now.
+  const planOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
+    o.textContent?.includes("plan"),
+  );
+  assert.ok(planOpt, "plan option exists");
+  await press(planOpt);
+  await until("pending bar with Apply now shown for plan", () => bar()?.getAttribute("data-permission-notice-kind") === "claude-idle");
+  assert.ok(dot() !== null, "pending dot appears once repicked to a different mode");
+  assert.ok(applyBtn() !== null && !applyBtn()!.disabled, "Apply now appears and is enabled");
+});

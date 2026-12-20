@@ -256,14 +256,17 @@ export function ComposerPermissionChip({
     : choice.permissionOptions;
 
   const permissionOptions =
-    status.pending && status.effective !== null
+    (status.pending || status.unavailable) && status.effective !== null
       ? baseOptions.map((option) => {
           const existingHint = "hint" in option && typeof option.hint === "string" ? option.hint : undefined;
           if (option.value === status.effective) {
             return { ...option, hint: withHint(t("In effect"), existingHint) };
           }
           if (option.value === choice.activePermission) {
-            return { ...option, hint: withHint(t("Pending"), existingHint) };
+            return {
+              ...option,
+              hint: withHint(status.unavailable ? t("Unavailable") : t("Pending"), existingHint),
+            };
           }
           return option;
         })
