@@ -220,6 +220,8 @@ impl ClaudeCodeRuns {
             permission: None,
             model: recipe.fingerprint.running_name().map(str::to_owned),
             turbo: None,
+            permission_mode: recipe.fingerprint.running_permission(None),
+            scheduled: Some(0),
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         self.residents.lock().expect("residents poisoned").insert(
@@ -250,6 +252,7 @@ impl ClaudeCodeRuns {
             link: spawned.link,
             record: spawned.record,
             live: Some(recipe.fingerprint.clone()),
+            cli_permission: None,
             recipe: Some(recipe),
             tx,
             rx,

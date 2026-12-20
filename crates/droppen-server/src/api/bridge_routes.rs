@@ -168,3 +168,26 @@ fn a_peek_reaches_as_far_as_the_session_detail() {
         }
     }
 }
+
+/// Applying a session's settings now reaches exactly as far as steering a
+/// queued message, which restarts the process the same way: the same class,
+/// and the same answer to a device in every standing.
+#[test]
+fn applying_settings_reaches_as_far_as_a_steer() {
+    let apply = "/api/sessions/claude/s-1/settings/apply";
+    let steer = "/api/sessions/claude/s-1/queue/q-1/steer";
+    assert_eq!(classify("POST", apply), Some(RouteClass::Use));
+    assert_eq!(classify("POST", apply), classify("POST", steer));
+    for admin in [true, false] {
+        for view in [View::Fresh, View::Stale, View::Behind, View::Fork] {
+            for controls in [true, false] {
+                let standing = Standing { admin, view, controls };
+                assert_eq!(
+                    refusal("POST", apply, standing),
+                    refusal("POST", steer, standing),
+                    "{admin} {view:?} {controls}"
+                );
+            }
+        }
+    }
+}

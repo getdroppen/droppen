@@ -150,7 +150,7 @@ impl Driver {
                 Cmd::Queue { reply, .. } => {
                     let _ = reply.send(QueueOutcome::NoResident);
                 }
-                Cmd::Interrupt(_) | Cmd::RefreshMcp => {}
+                Cmd::Interrupt(_) | Cmd::RefreshMcp | Cmd::PermissionPicked(_) => {}
                 Cmd::RespondPermission { respond, .. } => {
                     let _ = respond.send(PermissionOutcome::NoResident);
                 }

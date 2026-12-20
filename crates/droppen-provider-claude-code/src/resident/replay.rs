@@ -27,8 +27,15 @@ impl Driver {
         self.cross_turn_mark();
         let value = serde_json::from_str::<Value>(line).ok();
         match value.as_ref().map_or(Event::Unparseable, classify_value) {
-            Event::Init { session, model } => {
+            Event::Init {
+                session,
+                model,
+                permission_mode,
+            } => {
                 self.ready = true;
+                // The process' own word on its mode, as of the last `init` it
+                // wrote: what it runs in now, unless a later one says otherwise.
+                self.note_cli_permission(permission_mode);
                 // An `init` closes the start-up *preamble* — the hook lines and
                 // junk above it must not read as an open turn. It does not close
                 // a turn whose journal mark it comes after: claude says `init`

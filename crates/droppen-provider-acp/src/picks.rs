@@ -177,34 +177,142 @@ fn for_model(model: Option<&str>) -> String {
     model.map(|model| format!(" for \"{model}\"")).unwrap_or_default()
 }
 
-/// Validate `(model, effort, permission)` against what `agent` offers,
-/// including per-model effort ladders ([`check_switched_effort`]) and the
-/// `known && empty` refusal when a probe proved the agent offers nothing.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn check_pick_values(
-    agent: &AcpAgent,
-    offered: &[ConfigOption],
-    available_models: &[String],
-    modes: Option<&SessionModes>,
-    known: bool,
-    model: Option<&str>,
-    effort: Option<&str>,
-    permission: Option<&str>,
-) -> Result<(), InjectError> {
-    check_choice(agent, offered, modes, model, effort, permission)
-        .and_then(|()| {
-            if !known || !offered.is_empty() || modes.is_some() {
-                return Ok(());
+/// Read-only view of what an ACP agent offers, used to validate per-message
+/// picks ([`Self::check_values`]) and apply persisted picks on a cold reopen
+/// ([`Self::apply_cold_picks`]).
+#[derive(Clone, Copy)]
+pub(super) struct Offer<'a> {
+    /// Configured agent whose offered options are checked; used for refusal
+    /// wording, warning logs, and secret redaction.
+    pub(super) agent: &'a AcpAgent,
+    /// Configuration options (`model`, `thought_level`, `mode`, …) reported by
+    /// the running session or cached from a fresh probe.
+    pub(super) offered: &'a [ConfigOption],
+    /// Model ids from `models.availableModels` (from the running session's
+    /// handle or the cached option probe), passed to [`models::Ladders`] to
+    /// resolve per-model effort ladders when switching models; an empty slice
+    /// means the agent published no model-specific effort ladders.
+    pub(super) available_models: &'a [String],
+    /// Legacy top-level `modes` block; `None` when the agent reported no legacy
+    /// session modes.
+    pub(super) modes: Option<&'a SessionModes>,
+    /// Whether what the agent offers has already been queried (from a live
+    /// session handle or a completed probe). When `true`, `offered` is empty
+    /// and `modes` is `None`, offering nothing is confirmed rather than "not
+    /// known yet", so every requested pick is refused instead of passed through
+    /// by [`check_choice`].
+    pub(super) known: bool,
+}
+
+impl Offer<'_> {
+    /// Validate `(model, effort, permission)` against what `self.agent` offers,
+    /// including per-model effort ladders ([`check_switched_effort`]) and the
+    /// `known && empty` refusal when a probe proved the agent offers nothing.
+    pub(super) fn check_values(&self, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), InjectError> {
+        check_choice(self.agent, self.offered, self.modes, model, effort, permission)
+            .and_then(|()| {
+                if !self.known || !self.offered.is_empty() || self.modes.is_some() {
+                    return Ok(());
+                }
+                let what = match (model, effort, permission) {
+                    (Some(_), _, _) => "model",
+                    (None, Some(_), _) => "effort",
+                    (None, None, Some(_)) => "permission mode",
+                    (None, None, None) => return Ok(()),
+                };
+                Err(InjectError::message(format!("{} offers no {what} to choose", self.agent.name)))
+            })
+            .and_then(|()| check_switched_effort(self.agent, self.offered, self.available_models, model, effort))
+    }
+
+    /// Fill settings left open on a cold ACP reopen from the session's
+    /// persisted picks, validating every candidate against the target model's
+    /// own ladder ([`check_choice`] + [`check_switched_effort`], never
+    /// clamping).
+    ///
+    /// Restores explicitly persisted dangerous modes (such as `yolo`, when
+    /// advertised by the agent). Any stored pick that can no longer be applied
+    /// is skipped and returned as a user-visible notice for the session
+    /// transcript (#770 N7).
+    pub(super) fn apply_cold_picks(&self, picks: &droppen_provider::Picks, chat: bool, message: &mut Message) -> ColdPickOutcome {
+        fn pick(value: &Option<String>) -> Option<&str> {
+            value.as_deref().map(str::trim).filter(|value| !value.is_empty())
+        }
+        let safe_label = |value: &str| -> String {
+            let stripped = self.agent.without_values(value);
+            if stripped != value || value.chars().count() > crate::agents::MAX_AGENT_WORD {
+                "[redacted]".to_string()
+            } else {
+                value.to_string()
             }
-            let what = match (model, effort, permission) {
-                (Some(_), _, _) => "model",
-                (None, Some(_), _) => "effort",
-                (None, None, Some(_)) => "permission mode",
-                (None, None, None) => return Ok(()),
-            };
-            Err(InjectError::message(format!("{} offers no {what} to choose", agent.name)))
-        })
-        .and_then(|()| check_switched_effort(agent, offered, available_models, model, effort))
+        };
+        let mut outcome = ColdPickOutcome::default();
+        if message.model.is_none() {
+            if let Some(model) = pick(&picks.model) {
+                match self.check_values(Some(model), None, None) {
+                    Ok(()) => message.model = Some(model.to_owned()),
+                    Err(reason) => {
+                        let label = safe_label(model);
+                        tracing::warn!(
+                            agent = %self.agent.id,
+                            model = %label,
+                            %reason,
+                            "skipping stored ACP model on cold resume because the agent no longer advertises it"
+                        );
+                        outcome.skipped_model = true;
+                        outcome.notices.push(format!(
+                            "Skipped saved model \"{label}\" on resume because {} no longer offers it.",
+                            self.agent.name
+                        ));
+                    }
+                }
+            }
+        }
+        if message.effort.is_none() {
+            if let Some(effort) = pick(&picks.effort) {
+                match self.check_values(message.model.as_deref(), Some(effort), None) {
+                    Ok(()) => message.effort = Some(effort.to_owned()),
+                    Err(reason) => {
+                        let label = safe_label(effort);
+                        tracing::warn!(
+                            agent = %self.agent.id,
+                            effort = %label,
+                            model = ?message.model,
+                            %reason,
+                            "skipping stored ACP effort on cold resume because it is invalid for the target model"
+                        );
+                        outcome.skipped_effort = true;
+                        outcome.notices.push(format!(
+                            "Skipped saved effort \"{label}\" on resume because {} does not support it for the active model.",
+                            self.agent.name
+                        ));
+                    }
+                }
+            }
+        }
+        if !chat && message.permission.is_none() {
+            if let Some(permission) = pick(&picks.permission) {
+                match self.check_values(None, None, Some(permission)) {
+                    Ok(()) => message.permission = Some(permission.to_owned()),
+                    Err(reason) => {
+                        let label = safe_label(permission);
+                        tracing::warn!(
+                            agent = %self.agent.id,
+                            permission = %label,
+                            %reason,
+                            "skipping stored ACP permission on cold resume because the agent no longer advertises it"
+                        );
+                        outcome.skipped_permission = true;
+                        outcome.notices.push(format!(
+                            "Skipped saved permission mode \"{label}\" on resume because {} no longer offers it.",
+                            self.agent.name
+                        ));
+                    }
+                }
+            }
+        }
+        outcome
+    }
 }
 
 /// Whether `picks` carries any setting that a cold reopen would need the
@@ -219,13 +327,6 @@ pub(super) fn has_cold_picks(picks: &droppen_provider::Picks, chat: bool) -> boo
     has_model || has_effort || has_mode
 }
 
-/// Fill settings left open on a cold ACP reopen from the session's persisted
-/// picks, validating every candidate against the target model's own ladder
-/// ([`check_choice`] + [`check_switched_effort`], never clamping).
-///
-/// Restores explicitly persisted dangerous modes (such as `yolo`, when
-/// advertised by the agent). Any stored pick that can no longer be applied is
-/// skipped and returned as a user-visible notice for the session transcript (#770 N7).
 /// Outcome of applying stored composer picks to a cold ACP reopen (N6).
 #[derive(Debug, Default)]
 pub(super) struct ColdPickOutcome {
@@ -245,103 +346,4 @@ impl ColdPickOutcome {
             permission: picks.permission.clone().filter(|_| self.skipped_permission),
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_cold_picks(
-    agent: &AcpAgent,
-    offered: &[ConfigOption],
-    available_models: &[String],
-    modes: Option<&SessionModes>,
-    known: bool,
-    picks: &droppen_provider::Picks,
-    chat: bool,
-    message: &mut Message,
-) -> ColdPickOutcome {
-    fn pick(value: &Option<String>) -> Option<&str> {
-        value.as_deref().map(str::trim).filter(|value| !value.is_empty())
-    }
-    let safe_label = |value: &str| -> String {
-        let stripped = agent.without_values(value);
-        if stripped != value || value.chars().count() > crate::agents::MAX_AGENT_WORD {
-            "[redacted]".to_string()
-        } else {
-            value.to_string()
-        }
-    };
-    let mut outcome = ColdPickOutcome::default();
-    if message.model.is_none() {
-        if let Some(model) = pick(&picks.model) {
-            match check_pick_values(agent, offered, available_models, modes, known, Some(model), None, None) {
-                Ok(()) => message.model = Some(model.to_owned()),
-                Err(reason) => {
-                    let label = safe_label(model);
-                    tracing::warn!(
-                        agent = %agent.id,
-                        model = %label,
-                        %reason,
-                        "skipping stored ACP model on cold resume because the agent no longer advertises it"
-                    );
-                    outcome.skipped_model = true;
-                    outcome.notices.push(format!(
-                        "Skipped saved model \"{label}\" on resume because {} no longer offers it.",
-                        agent.name
-                    ));
-                }
-            }
-        }
-    }
-    if message.effort.is_none() {
-        if let Some(effort) = pick(&picks.effort) {
-            match check_pick_values(
-                agent,
-                offered,
-                available_models,
-                modes,
-                known,
-                message.model.as_deref(),
-                Some(effort),
-                None,
-            ) {
-                Ok(()) => message.effort = Some(effort.to_owned()),
-                Err(reason) => {
-                    let label = safe_label(effort);
-                    tracing::warn!(
-                        agent = %agent.id,
-                        effort = %label,
-                        model = ?message.model,
-                        %reason,
-                        "skipping stored ACP effort on cold resume because it is invalid for the target model"
-                    );
-                    outcome.skipped_effort = true;
-                    outcome.notices.push(format!(
-                        "Skipped saved effort \"{label}\" on resume because {} does not support it for the active model.",
-                        agent.name
-                    ));
-                }
-            }
-        }
-    }
-    if !chat && message.permission.is_none() {
-        if let Some(permission) = pick(&picks.permission) {
-            match check_pick_values(agent, offered, available_models, modes, known, None, None, Some(permission)) {
-                Ok(()) => message.permission = Some(permission.to_owned()),
-                Err(reason) => {
-                    let label = safe_label(permission);
-                    tracing::warn!(
-                        agent = %agent.id,
-                        permission = %label,
-                        %reason,
-                        "skipping stored ACP permission on cold resume because the agent no longer advertises it"
-                    );
-                    outcome.skipped_permission = true;
-                    outcome.notices.push(format!(
-                        "Skipped saved permission mode \"{label}\" on resume because {} no longer offers it.",
-                        agent.name
-                    ));
-                }
-            }
-        }
-    }
-    outcome
 }
