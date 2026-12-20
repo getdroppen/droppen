@@ -10,6 +10,7 @@ import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice } from "@/features/sessions/composer-controls";
+import { effectiveActivityBanner, PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
 import { SessionComposerTray } from "@/features/sessions/composer-tray";
 import {
   attachmentPaths,
@@ -385,7 +386,7 @@ export const Composer = memo(function Composer({
 
   // The models offered are the ones the account this session is *bound to* may
   // run — the same value `ComposerQuota` below is given, for the same reason.
-  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null);
+  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null);
   const { activeModel, activeEffort, activePermission } = choice;
   // Without the machine's own state (`useMachineStateIn`) what the session
   // last ran with is not known, and the choice above stands on the defaults.
@@ -612,7 +613,7 @@ export const Composer = memo(function Composer({
   // half a turn spends `starting`, and only the injection record covers codex,
   // which has no resident at all. Either one saying "running" is running — which
   // is the whole of the "it said the task finished while it was thinking" bug.
-  const banner = activityBanner(detail.summary, injectionRunning);
+  const banner = effectiveActivityBanner(activityBanner(detail.summary, injectionRunning), { source, picked: activePermission, resident: residentOf(detail.summary), turnRunning: injectionRunning, turboRestarting: choice.turboRestarting });
   const interrupted = detail.injection?.state === "failed" && detail.injection.interrupted;
   const failed = injectionFailurePausesQueue(detail.injection);
   // A message that failed on the local login, while that login is signed out or
@@ -949,6 +950,7 @@ export const Composer = memo(function Composer({
           {attachments.find((a) => a.error)?.error ?? t("upload failed")} — {t("remove the failed attachment to send")}
         </div>
       )}
+      {stateIn && !chat && <PermissionPendingBar source={source} id={id} choice={choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} onChanged={onQueueChanged} />}
       <div className="px-4 pt-2 pb-3 max-md:px-2 max-md:pt-1.5 max-md:pb-2">
         {chat && (source === "claude" || source === "codex") && (
           <p data-attachment-hint="" className="mb-1.5 px-2.5 font-mono text-2xs text-faint">
@@ -979,7 +981,7 @@ export const Composer = memo(function Composer({
           }
           tray={<SessionComposerTray source={source} id={id} detail={detail} toolTick={toolTick} stateIn={stateIn} />}
           chips={stateIn && <ComposerChoiceChips source={source} choice={choice} permission={false} />}
-          rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} />}
+          rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} />}
           sendBase={{
             disabled: send.isPending || shut || !stateIn || questionPending || anyFailed,
             label: sendsAnswer ? t("send as your answer") : willQueue ? t("add to queue") : t("send"),

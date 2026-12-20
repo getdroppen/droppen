@@ -1,0 +1,430 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  effectiveActivityBanner,
+  formatApplyConfirmMessage,
+  formatApplyDisabledReason,
+  formatApplyFailureReason,
+  formatPermissionNotice,
+  hasParkedHeadOf,
+  isPermissionApplied,
+  permissionStatus,
+  type PermissionResident,
+} from "../src/features/sessions/permission-status.js";
+
+const t = (key: string, opts?: Record<string, unknown>): string => {
+  if (!opts) return key;
+  return key.replace(/\{\{(\w+)\}\}/g, (_, k) => String(opts[k] ?? ""));
+};
+
+function makeResident(over: Partial<PermissionResident> = {}): PermissionResident {
+  return {
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 0,
+    scheduled: 0,
+    asking: false,
+    awaitingBackground: false,
+    ...over,
+  };
+}
+
+test("no running process or unknown permissionMode produces no pending state", () => {
+  const noProc = permissionStatus({ source: "claude", picked: "plan", resident: null });
+  assert.equal(noProc.pending, false);
+  assert.equal(noProc.effective, null);
+  assert.equal(noProc.noticeKind, null);
+  assert.equal(noProc.showApply, false);
+
+  // Older server without `permissionMode` (or Claude instant chat): no dual state.
+  const older = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ permissionMode: undefined }),
+  });
+  assert.equal(older.pending, false);
+  assert.equal(older.effective, null);
+  assert.equal(older.noticeKind, null);
+
+  // Picked matches effective: no pending state.
+  const matched = permissionStatus({
+    source: "claude",
+    picked: "acceptEdits",
+    resident: makeResident({ permissionMode: "acceptEdits" }),
+  });
+  assert.equal(matched.pending, false);
+  assert.equal(matched.effective, "acceptEdits");
+  assert.equal(matched.noticeKind, null);
+});
+
+test("Claude idle without background or scheduled tasks allows Apply now without confirmation", () => {
+  const st = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ phase: "idle", permissionMode: "acceptEdits", background: 0, scheduled: 0 }),
+  });
+  assert.equal(st.pending, true);
+  assert.equal(st.effective, "acceptEdits");
+  assert.equal(st.noticeKind, "claude-idle");
+  assert.equal(st.showApply, true);
+  assert.equal(st.canApply, true);
+  assert.equal(st.needsConfirm, false);
+  assert.equal(st.applyDisabledReason, null);
+  assert.equal(
+    formatPermissionNotice(st, t),
+    "Selected plan, process still running acceptEdits; restarts on the next message.",
+  );
+});
+
+test("Claude idle with background and/or scheduled tasks requires confirmation with exact counts", () => {
+  const bgOnly = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ phase: "idle", permissionMode: "acceptEdits", background: 2, scheduled: 0 }),
+  });
+  assert.equal(bgOnly.noticeKind, "claude-idle-tasks");
+  assert.equal(bgOnly.canApply, true);
+  assert.equal(bgOnly.needsConfirm, true);
+  assert.equal(bgOnly.backgroundCount, 2);
+  assert.equal(bgOnly.scheduledCount, 0);
+  assert.match(formatPermissionNotice(bgOnly, t) ?? "", /2 background tasks/);
+  assert.match(formatApplyConfirmMessage(bgOnly, t), /2 background tasks/);
+
+  const schedOnly = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ phase: "idle", permissionMode: "acceptEdits", background: 0, scheduled: 1 }),
+  });
+  assert.equal(schedOnly.noticeKind, "claude-idle-tasks");
+  assert.equal(schedOnly.needsConfirm, true);
+  assert.match(formatPermissionNotice(schedOnly, t) ?? "", /1 scheduled task/);
+  assert.match(formatApplyConfirmMessage(schedOnly, t), /1 scheduled task/);
+
+  const both = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ phase: "idle", permissionMode: "acceptEdits", background: 2, scheduled: 1 }),
+  });
+  assert.equal(both.noticeKind, "claude-idle-tasks");
+  assert.equal(both.needsConfirm, true);
+  assert.match(formatPermissionNotice(both, t) ?? "", /2 background tasks.*1 scheduled task/);
+  assert.match(formatApplyConfirmMessage(both, t), /2 background tasks and 1 scheduled task/);
+});
+
+test("Claude mid-turn or waiting on approval disables Apply now with explicit reason", () => {
+  const running = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ phase: "working", permissionMode: "acceptEdits" }),
+  });
+  assert.equal(running.pending, true);
+  assert.equal(running.noticeKind, "claude-busy");
+  assert.equal(running.showApply, true);
+  assert.equal(running.canApply, false);
+  assert.equal(running.applyDisabledReason, "turn-running");
+  assert.equal(formatApplyDisabledReason(running.applyDisabledReason!, t), "Turn in progress");
+  assert.match(formatPermissionNotice(running, t) ?? "", /after this turn ends/);
+
+  const approval = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ phase: "working", permissionMode: "acceptEdits" }),
+    hasPendingApproval: true,
+  });
+  assert.equal(approval.noticeKind, "claude-busy");
+  assert.equal(approval.showApply, true);
+  assert.equal(approval.canApply, false);
+  assert.equal(approval.applyDisabledReason, "pending-approval");
+  assert.equal(formatApplyDisabledReason(approval.applyDisabledReason!, t), "Pending approval");
+
+  const asking = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ phase: "working", permissionMode: "acceptEdits", asking: true }),
+  });
+  assert.equal(asking.applyDisabledReason, "pending-approval");
+});
+
+test("Codex, ordinary ACP, and agy normal mode report next-turn with no Apply now", () => {
+  for (const [source, effective, picked] of [
+    ["codex", "auto", "read-only"],
+    ["acp", "default", "plan"],
+    ["agy", "default", "plan"],
+  ] as const) {
+    const st = permissionStatus({
+      source,
+      picked,
+      resident: makeResident({
+        phase: "working",
+        permissionMode: effective,
+        turbo: source === "agy" ? { on: false, wanted: false, unavailable: false, mode: effective } : undefined,
+      }),
+    });
+    assert.equal(st.pending, true, source);
+    assert.equal(st.noticeKind, "next-turn", source);
+    assert.equal(st.showApply, false, source);
+    assert.equal(st.canApply, false, source);
+    assert.match(formatPermissionNotice(st, t) ?? "", /next turn/);
+  }
+});
+
+test("agy Turbo handles pending on/off, idle restart, and unavailable fallback", () => {
+  const restartingOn = permissionStatus({
+    source: "agy",
+    picked: "turbo",
+    resident: makeResident({
+      phase: "starting",
+      permissionMode: "default",
+      turbo: { on: false, wanted: true, unavailable: false, mode: "default" },
+    }),
+  });
+  assert.equal(restartingOn.pending, true);
+  assert.equal(restartingOn.noticeKind, "turbo-restarting");
+  assert.equal(restartingOn.restartingAgent, true);
+  assert.equal(restartingOn.turboPending, true);
+  assert.equal(restartingOn.showApply, false);
+  assert.equal(formatPermissionNotice(restartingOn, t), "Restarting agent…");
+
+  const midTurnOn = permissionStatus({
+    source: "agy",
+    picked: "turbo",
+    resident: makeResident({
+      phase: "working",
+      permissionMode: "default",
+      turbo: { on: false, wanted: false, unavailable: false, mode: "default" },
+    }),
+  });
+  assert.equal(midTurnOn.noticeKind, "turbo-pending-on");
+  assert.equal(midTurnOn.turboPending, true);
+  assert.equal(midTurnOn.restartingAgent, false);
+  assert.match(formatPermissionNotice(midTurnOn, t) ?? "", /next message after this turn ends/);
+
+  const midTurnOff = permissionStatus({
+    source: "agy",
+    picked: "default",
+    resident: makeResident({
+      phase: "working",
+      permissionMode: "turbo",
+      turbo: { on: true, wanted: true, unavailable: false, mode: "auto" },
+    }),
+  });
+  assert.equal(midTurnOff.noticeKind, "turbo-pending-off");
+  assert.equal(midTurnOff.turboStillOn, true);
+  assert.match(
+    formatPermissionNotice(midTurnOff, t, new Map([["default", "Default"]])) ?? "",
+    /Default.*next message after this turn ends/,
+  );
+
+  const idleAfterMidTurnToggle = permissionStatus({
+    source: "agy",
+    picked: "turbo",
+    resident: makeResident({
+      phase: "idle",
+      permissionMode: "default",
+      turbo: { on: false, wanted: false, unavailable: false, mode: "default" },
+    }),
+    turboRestarting: false,
+  });
+  assert.equal(idleAfterMidTurnToggle.noticeKind, "turbo-pending-on-idle");
+
+  const idleTriggerRestart = permissionStatus({
+    source: "agy",
+    picked: "turbo",
+    resident: makeResident({
+      phase: "idle",
+      permissionMode: "default",
+      turbo: { on: false, wanted: false, unavailable: false, mode: "default" },
+    }),
+    turboRestarting: true,
+  });
+  assert.equal(idleTriggerRestart.noticeKind, "turbo-restarting");
+  assert.equal(idleTriggerRestart.restartingAgent, true);
+
+  const unavailable = permissionStatus({
+    source: "agy",
+    picked: "turbo",
+    resident: makeResident({
+      phase: "idle",
+      permissionMode: "default",
+      turbo: { on: false, wanted: false, unavailable: true, mode: "default" },
+    }),
+  });
+  assert.equal(unavailable.pending, false);
+  assert.equal(unavailable.turboUnavailable, true);
+});
+
+test("isPermissionApplied returns true when resident exits or permissionMode converges", () => {
+  assert.equal(isPermissionApplied(null, "plan"), true);
+  assert.equal(isPermissionApplied(undefined, "plan"), true);
+  assert.equal(isPermissionApplied({ permissionMode: "plan" }, "plan"), true);
+  assert.equal(isPermissionApplied({ permissionMode: "acceptEdits" }, "plan"), false);
+  assert.equal(isPermissionApplied({}, "plan"), false);
+});
+
+test("parked queue head suppresses the pending bar while keeping picker dual-state", () => {
+  const parkedResident = makeResident({
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 2,
+    awaitingBackground: true,
+    queued: 1,
+    queuedMessages: [{ id: "q-1", text: "next prompt", steered: false }],
+  });
+  assert.equal(hasParkedHeadOf(parkedResident), true);
+  assert.equal(
+    hasParkedHeadOf(makeResident({ awaitingBackground: true, queuedMessages: [{ id: "q-1", text: "x", steered: true }] })),
+    false,
+  );
+
+  const st = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: parkedResident,
+    hasParkedQueueHead: true,
+  });
+  assert.equal(st.pending, true, "picker keeps amber dot and dropdown hints");
+  assert.equal(st.effective, "acceptEdits");
+  assert.equal(st.suppressedByParkedHead, true);
+  assert.equal(st.noticeKind, null, "pending bar stays hidden to avoid duplicating parked row");
+  assert.equal(st.showApply, false);
+  assert.equal(st.canApply, false);
+});
+
+test("effectiveActivityBanner hides the working activity bar only during an explicit local idle Turbo restart", () => {
+  const workingBanner = { kind: "working", queued: 0, stalled: false };
+  const restarting = makeResident({
+    phase: "starting",
+    permissionMode: "default",
+    turbo: { on: false, wanted: true, unavailable: false, mode: "default" },
+    turnStartedAt: null,
+  });
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "turbo",
+      resident: restarting,
+      turnRunning: false,
+      turboRestarting: true,
+    }),
+    null,
+    "local idle Turbo toggle hides generic working bar",
+  );
+
+  // Dequeuing a user message while Turbo is pending also puts the resident into
+  // `phase: "starting"` with `queued: 0` and `turnStartedAt: null`, but
+  // `turboRestarting` is false — the activity bar (and Stop button) must stay visible.
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "turbo",
+      resident: restarting,
+      turnRunning: false,
+      turboRestarting: false,
+    }),
+    workingBanner,
+    "message-triggered restart keeps activity bar and Stop button visible",
+  );
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "default",
+      resident: makeResident({
+        phase: "starting",
+        permissionMode: "turbo",
+        turbo: { on: true, wanted: false, unavailable: false, mode: "default" },
+        turnStartedAt: null,
+      }),
+      turnRunning: false,
+      turboRestarting: false,
+    }),
+    workingBanner,
+    "message-triggered Turbo-off restart keeps activity bar visible",
+  );
+
+  // Real turn with turnStartedAt, queued message, or turnRunning keeps the activity bar even if turboRestarting was set.
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "turbo",
+      resident: { ...restarting, turnStartedAt: "2026-12-19T00:00:00Z" },
+      turnRunning: false,
+      turboRestarting: true,
+    }),
+    workingBanner,
+  );
+  assert.equal(
+    effectiveActivityBanner({ kind: "working", queued: 1, stalled: false }, {
+      source: "agy",
+      picked: "turbo",
+      resident: restarting,
+      turnRunning: false,
+      turboRestarting: true,
+    })?.queued,
+    1,
+  );
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "claude",
+      picked: "plan",
+      resident: makeResident({ phase: "starting", permissionMode: "acceptEdits" }),
+      turnRunning: false,
+      turboRestarting: true,
+    }),
+    workingBanner,
+  );
+});
+
+test("formatApplyFailureReason localizes 409 by refreshed session state and handles race fallback", () => {
+  const base = {
+    statusCode: 409,
+    serverReason: "a turn is running; the new settings apply once it ends, or stop it first",
+    resident: makeResident({ phase: "working" }),
+    hasPendingApproval: false,
+    turnRunning: false,
+    canApply: false,
+  };
+  assert.equal(
+    formatApplyFailureReason(base, t),
+    "Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.",
+  );
+  assert.equal(
+    formatApplyFailureReason({ ...base, hasPendingApproval: true }, t),
+    "Answer the pending question or permission request first.",
+  );
+  assert.equal(
+    formatApplyFailureReason({ ...base, resident: makeResident({ phase: "idle", asking: true }) }, t),
+    "Answer the pending question or permission request first.",
+  );
+  // Race: turn ended right as 409 came back and refreshed state is now idle + canApply.
+  assert.equal(
+    formatApplyFailureReason({ ...base, resident: makeResident({ phase: "idle" }), canApply: true }, t),
+    "Could not apply just now; you can retry now.",
+  );
+  // Unrecognized persistent 409 reason falls back to the server message.
+  assert.equal(
+    formatApplyFailureReason(
+      {
+        ...base,
+        serverReason: "the queue is held after a usage limit; the new settings apply when it moves",
+        resident: makeResident({ phase: "idle" }),
+        canApply: true,
+      },
+      t,
+    ),
+    "the queue is held after a usage limit; the new settings apply when it moves",
+  );
+  // Non-409 keeps the server message as-is.
+  assert.equal(
+    formatApplyFailureReason({ ...base, statusCode: 500, serverReason: "internal error" }, t),
+    "internal error",
+  );
+  // Request timeout or network loss returns the localized retryable no-reply message.
+  assert.equal(
+    formatApplyFailureReason({ ...base, statusCode: null, serverReason: "TimeoutError", transportFailure: "timeout" }, t),
+    "No reply received; you can retry.",
+  );
+  assert.equal(
+    formatApplyFailureReason({ ...base, statusCode: null, serverReason: "Failed to fetch", transportFailure: "network" }, t),
+    "No reply received; you can retry.",
+  );
+});

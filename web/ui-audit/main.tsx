@@ -42,7 +42,9 @@
  * `?fixture=overlays` (menus, the input list and cards, search matches, the
  * shared dialog, notices, a page's contents sheet and a running session's
  * header, `&part=`:
- * `overlays.tsx`), plus `?theme=dark`.
+ * `overlays.tsx`), `?fixture=canvas` (the desktop canvas beside the list, on a
+ * page with no list, and in a split, `&part=list|solo|split`: `canvas.tsx`),
+ * plus `?theme=dark`.
  * `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
@@ -109,12 +111,14 @@ import { createAccount, createQuotaWindow } from "../fixtures/datasets/settings"
 import { sessionPrefixFingerprint, sessionRecordKey } from "../fixtures/mock-transport";
 import { clearLocalStorageSafely, createAuditAcpData, mountMockMachine, NO_ATTACHMENTS, noop, renderAuditApp } from "./harness";
 import { mountAcpPermission } from "./acp-permission";
+import { mountPermissionPending } from "./permission-pending";
 import { mountComposerAudit } from "./composer";
 import { mountQueueRestart } from "./queue-restart";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
 import { mountAccounts } from "./accounts";
 import { mountSessionList } from "./session-list";
+import { mountSidebarGroups } from "./sidebar-groups";
 import { mountSearchLazyFold } from "./search-lazy-fold";
 import { mountCrossSession } from "./cross-session";
 import { mountMcpNotice } from "./mcp-notice";
@@ -131,6 +135,7 @@ import { mountLazyBoundary } from "./lazy-boundary";
 import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
 import { mountOverlays } from "./overlays";
+import { mountCanvas } from "./canvas";
 import { mountSetupCorners } from "./setup-corners";
 
 const query = new URLSearchParams(location.search);
@@ -1004,6 +1009,8 @@ if (fixture === "new-chat") {
   await mountNewChat();
 } else if (fixture === "acp-permission") {
   await mountAcpPermission(query);
+} else if (fixture === "permission-pending") {
+  await mountPermissionPending(query);
 } else if (fixture === "composer") {
   await mountComposerAudit(query);
 } else if (fixture === "queue-restart") {
@@ -1056,8 +1063,12 @@ if (fixture === "new-chat") {
   mountRailHint();
 } else if (fixture === "overlays") {
   await mountOverlays(query);
+} else if (fixture === "canvas") {
+  await mountCanvas(query);
 } else if (fixture === "setup-corners") {
   await mountSetupCorners(query);
+} else if (fixture === "sidebar-groups") {
+  await mountSidebarGroups();
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

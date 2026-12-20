@@ -12,7 +12,7 @@ use droppen_sessions::{ScopeFilter, SessionActivity, SessionStatus, SessionSumma
 
 use crate::routes::DriveState;
 
-use super::super::store::{self, AgentSessionMeta};
+use super::super::store::{self, AgentSessionMeta, AuditAction};
 use super::super::token::AgentsCaller;
 use super::resolve::{is_chat, is_live_name_claimed_by_other, resolve_target, stable_name_of, validate_reason, AgentRequestCtx, ResolvedTarget};
 use super::types::{ArchiveAgentSessionBody, ArchiveAgentSessionResponse, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse};
@@ -176,19 +176,21 @@ pub async fn archive_agent_session(
         }
         store::record_audit(
             &drive.paths,
-            &caller_ref,
-            "archive_session",
-            Some(&target_ref),
-            None,
-            &format!(
-                "archived session (force={force}, interrupted={interrupted}, cancelled_scheduled={}, terminated_children={}, surviving_children={}, force_killed={})",
-                cleanup.cancelled_scheduled_tasks.len(),
-                cleanup.terminated_children.len(),
-                cleanup.surviving_children.len(),
-                cleanup.force_killed.as_deref().unwrap_or("none"),
-            ),
-            Some(&reason),
-            &audit_payload,
+            &AuditAction {
+                caller_ref: &caller_ref,
+                action: "archive_session",
+                target_ref: Some(&target_ref),
+                request_id: None,
+                summary: &format!(
+                    "archived session (force={force}, interrupted={interrupted}, cancelled_scheduled={}, terminated_children={}, surviving_children={}, force_killed={})",
+                    cleanup.cancelled_scheduled_tasks.len(),
+                    cleanup.terminated_children.len(),
+                    cleanup.surviving_children.len(),
+                    cleanup.force_killed.as_deref().unwrap_or("none"),
+                ),
+                reason: Some(&reason),
+                content: &audit_payload,
+            },
         );
         state.global.request_refresh(None);
         tracing::info!(
@@ -429,13 +431,15 @@ pub async fn unarchive_agent_session(
     let audit_payload = format!("target={target_ref}\nreason={}", reason.as_deref().unwrap_or(""));
     store::record_audit(
         &drive.paths,
-        &caller_ref,
-        "unarchive_session",
-        Some(&target_ref),
-        None,
-        "unarchived session",
-        reason.as_deref(),
-        &audit_payload,
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "unarchive_session",
+            target_ref: Some(&target_ref),
+            request_id: None,
+            summary: "unarchived session",
+            reason: reason.as_deref(),
+            content: &audit_payload,
+        },
     );
     state.global.request_refresh(None);
     tracing::info!(caller = %caller_ref, target = %target_ref, "agents: unarchived session");
