@@ -1179,6 +1179,8 @@ type ComposerSelectProps = {
   label?: string;
   /** Said after the label in the tooltip, in place of what the picked option means. */
   note?: string;
+  /** Overrides the open list's own sizing, for options that say more than a name. */
+  listClassName?: string;
   /** Optional leading Phosphor icon rendered before the value on the closed trigger. */
   icon?: IconComponent;
   /** Optional status dot rendered after the value on the closed trigger. */
@@ -1203,6 +1205,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
   iconClassName,
   label,
   note,
+  listClassName,
   icon: Icon,
   indicator,
 }: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
@@ -1246,7 +1249,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
       </SelectTrigger>
       {/* Anchored to the chip like every select: a chip at the bottom of the
           composer opens upward, over the message box. */}
-      <SelectContent variant={ghost ? "chip" : "field"}>
+      <SelectContent variant={ghost ? "chip" : "field"} className={listClassName}>
         {items.map((o) => (
           <SelectItem key={o.value} value={o.value} title={o.about ?? o.hint}>
             <OptionLabel label={o.label} glyph={o.glyph} />

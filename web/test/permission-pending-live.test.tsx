@@ -921,7 +921,8 @@ test("Claude unavailable mode hides pending dot and Apply now, marks dropdown hi
   assert.ok(applyBtn() !== null && !applyBtn()!.disabled, "Apply now appears and is enabled");
 });
 
-test("with background tasks running, the Claude dropdown says running commands finish on every other mode", async (t) => {
+/** A Claude session in acceptEdits with one background task, its permission dropdown open. */
+async function openRunningDropdown(t: { after: (fn: () => void) => void }, id: string) {
   t.after(() => resetPermissionApplyStore());
 
   const transport: Transport = {
@@ -947,7 +948,7 @@ test("with background tasks running, the Claude dropdown says running commands f
   function Stateful() {
     const [res, setRes] = React.useState<PermissionResident | null>(idle);
     setResident = setRes;
-    return <HarnessView id="s-running" resident={res} />;
+    return <HarnessView id={id} resident={res} />;
   }
   const page = await harness.mountTree(<Stateful />, {
     withRouter: false,
@@ -955,7 +956,7 @@ test("with background tasks running, the Claude dropdown says running commands f
     seed: (q) =>
       q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
         defaults: { claude: { permission: "acceptEdits" } },
-        sessions: { "claude/s-running": { permission: "acceptEdits" } },
+        sessions: { [`claude/${id}`]: { permission: "acceptEdits" } },
       }),
   });
   t.after(() => page.unmount());
@@ -969,6 +970,14 @@ test("with background tasks running, the Claude dropdown says running commands f
   await until("permission trigger", () => trigger()?.textContent === "acceptEdits");
   await press(trigger()!);
   await until("options open", () => hints().length > 1);
+  return {
+    hints,
+    stopTasks: () => act(async () => setResident({ ...idle, background: 0 })),
+  };
+}
+
+test("with background tasks running, the Claude dropdown says running commands finish on every other mode", async (t) => {
+  const { hints, stopTasks } = await openRunningDropdown(t, "s-running");
 
   const note = "running commands finish";
   const options = hints();
@@ -976,6 +985,19 @@ test("with background tasks running, the Claude dropdown says running commands f
   assert.ok(options.some((o) => o.text.startsWith("dontAsk") && o.hint === note), JSON.stringify(options));
   assert.ok(options.some((o) => o.text.startsWith("acceptEdits") && o.hint === null), JSON.stringify(options));
 
-  await act(async () => setResident({ ...idle, background: 0 }));
+  await stopTasks();
   await until("no note once nothing runs", () => hints().length > 1 && hints().every((o) => o.hint === null));
+});
+
+test("the Claude dropdown is wider than a select's own only while it carries the running-commands hint", async (t) => {
+  const { hints, stopTasks } = await openRunningDropdown(t, "s-wide");
+  // The open list is the one element sized against the space left in the viewport.
+  const listClass = () => document.querySelector<HTMLElement>('[class*="var(--available-width)"]')?.className ?? "";
+
+  assert.ok(listClass().includes("max-w-[min(var(--available-width),26rem)]"), listClass());
+  assert.ok(!listClass().includes("max-w-[min(var(--available-width),20rem)]"), listClass());
+
+  await stopTasks();
+  await until("no note once nothing runs", () => hints().length > 1 && hints().every((o) => o.hint === null));
+  assert.ok(listClass().includes("max-w-[min(var(--available-width),20rem)]"), listClass());
 });

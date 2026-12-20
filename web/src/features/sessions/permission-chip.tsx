@@ -322,6 +322,10 @@ export function ComposerPermissionChip({
       danger={permissionDanger}
       className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5"
       iconClassName="max-md:hidden"
+      // Wider than a select's own 20rem, which cuts the running-commands hint
+      // short beside the longest mode name, "Pending" included; never past the
+      // viewport.
+      listClassName={runningNote ? "max-w-[min(var(--available-width),26rem)]" : undefined}
       note={note}
     />
   );
