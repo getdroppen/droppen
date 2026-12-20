@@ -141,8 +141,19 @@ pub async fn put_composer_session(
     // Told to the session's process as well as stored: an ACP session going
     // into Turbo or out of it restarts its process with or without the
     // agent's skip-all flag, between turns, without waiting for a message.
+    // With the model and effort the session's next message will carry — its
+    // own pick, else the source default — so a Claude process is not switched
+    // to the mode in place when that message restarts it anyway.
     if let Some(permission) = body.permission.as_deref() {
-        state.drive.providers.permission_picked(source, &id, permission);
+        let session = state.drive.composer.session(source, &id);
+        let default = updated.defaults.get(source.as_str());
+        let picked = |field: fn(&ComposerChoice) -> Option<&str>| session.as_ref().and_then(field).or_else(|| default.and_then(field));
+        let choice = droppen_provider::PickedChoice {
+            permission,
+            model: picked(|choice| choice.model.as_deref()),
+            effort: picked(|choice| choice.effort.as_deref()),
+        };
+        state.drive.providers.choice_picked(source, &id, choice);
     }
     // N6 + R3-G: a valid composer preference save clears ONLY the stale-setting
     // notice banners matching the fields actually updated, preserving unrelated

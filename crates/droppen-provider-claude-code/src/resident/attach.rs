@@ -97,6 +97,7 @@ impl ClaudeCodeRuns {
             // Learnt again from the replayed `init`, which is the process'
             // own word; the journal does not keep it.
             cli_permission: None,
+            switch: PermissionSwitch::default(),
             recipe: None,
             tx,
             rx,

@@ -13,8 +13,11 @@ use droppen_base::process_env::Env;
 /// simply be written to a process started under the old one. claude does have
 /// `control_request` subtypes that change some of these in place, but they are
 /// per-setting, versioned, and acknowledged even for values the CLI then
-/// ignores — so the honest implementation is to compare and restart, and to
-/// leave in-place switching to a phase that can verify it took.
+/// ignores — so a difference means a restart, with one exception: the
+/// permission mode alone, switched in place for the CLI versions and modes
+/// that were measured to take it, and only once the process has confirmed it
+/// twice over (see [`Fingerprint::fits_but_for_permission`] and
+/// [`super::permission_switch`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct Fingerprint {
@@ -240,6 +243,21 @@ impl Fingerprint {
         self.compact_window != live.compact_window
             && Fingerprint {
                 compact_window: live.compact_window,
+                ..self.clone()
+            }
+            .satisfied_by(live)
+    }
+
+    /// Whether a message wanting `self` would fit a process running `live` but
+    /// for the permission mode alone: the one difference a process may be
+    /// switched to in place rather than restarted for. Never for an instant
+    /// chat, which has no permission mode to switch.
+    pub(super) fn fits_but_for_permission(&self, live: &Fingerprint) -> bool {
+        self.permission.is_some()
+            && self.permission != live.permission
+            && !self.chat
+            && Fingerprint {
+                permission: live.permission.clone(),
                 ..self.clone()
             }
             .satisfied_by(live)

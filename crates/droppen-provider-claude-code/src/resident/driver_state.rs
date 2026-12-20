@@ -68,8 +68,14 @@ pub(super) struct Driver {
     /// `live.permission`: the CLI may downgrade an unsupported mode right
     /// after launch (such as `auto` falling back to `default`), or move modes
     /// inside a process. `None` until the process' first report, and again
-    /// from every replacement until its own.
+    /// from every replacement until its own. Always the latest word, even
+    /// while the mirror shows another — see [`Driver::shown_permission`].
     pub(super) cli_permission: Option<String>,
+    /// Switching this process' permission mode in place: the CLI version
+    /// that decides whether it may be, the switch outstanding, and the
+    /// targets that failed. Reset with every replacement. See
+    /// [`super::permission_switch`].
+    pub(super) switch: PermissionSwitch,
     /// The whole recipe, for a process this server started.
     ///
     /// `None` after an attach. The journal records the settings but not the argv

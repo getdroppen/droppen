@@ -254,6 +254,7 @@ impl ClaudeCodeRuns {
             record: spawned.record,
             live: Some(recipe.fingerprint.clone()),
             cli_permission: None,
+            switch: PermissionSwitch::default(),
             recipe: Some(recipe),
             tx,
             rx,

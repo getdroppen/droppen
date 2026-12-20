@@ -502,6 +502,57 @@ test("Claude CLI downgrade reports unavailable instead of pending and never offe
   }
 });
 
+test("a Claude process taken over in another mode than picked is pending with Apply now, while a downgrade stays unavailable", () => {
+  // What the server publishes for a process whose own word it cannot vouch
+  // for: the mode the process says it runs in, and no mode as asked for.
+  const takenOver = { permissionMode: "acceptEdits" } as const;
+
+  const idle = permissionStatus({ source: "claude", picked: "plan", resident: makeResident(takenOver) });
+  assert.equal(idle.effective, "acceptEdits");
+  assert.equal(idle.unavailable, false);
+  assert.equal(idle.pending, true);
+  assert.equal(idle.noticeKind, "claude-idle");
+  assert.equal(idle.showApply, true);
+  assert.equal(idle.canApply, true);
+  assert.equal(idle.needsConfirm, false);
+  assert.equal(
+    formatPermissionNotice(idle, t),
+    "Selected plan, process still running acceptEdits; restarts on the next message.",
+  );
+
+  const beside = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ ...takenOver, background: 1 }),
+  });
+  assert.equal(beside.noticeKind, "claude-idle-tasks");
+  assert.equal(beside.canApply, true);
+  assert.equal(beside.needsConfirm, true);
+
+  const mid = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: makeResident({ ...takenOver, phase: "working" }),
+  });
+  assert.equal(mid.noticeKind, "claude-busy");
+  assert.equal(mid.showApply, true);
+  assert.equal(mid.canApply, false);
+
+  // The pick in force: nothing pending.
+  const same = permissionStatus({ source: "claude", picked: "acceptEdits", resident: makeResident(takenOver) });
+  assert.equal(same.noticeKind, null);
+
+  // The server names a mode as asked for beside another in force only for the
+  // CLI's own downgrade, which a restart cannot cure.
+  const downgraded = permissionStatus({
+    source: "claude",
+    picked: "auto",
+    resident: makeResident({ permissionMode: "default", requestedPermissionMode: "auto" }),
+  });
+  assert.equal(downgraded.noticeKind, "claude-unavailable");
+  assert.equal(downgraded.showApply, false);
+});
+
 test("unavailable permission copy is translated in all four languages", () => {
   const s = permissionStatus({
     source: "claude",

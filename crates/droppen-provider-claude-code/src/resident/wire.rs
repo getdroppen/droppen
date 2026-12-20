@@ -125,6 +125,76 @@ pub(super) enum ControlRequest<'a> {
     Interrupt,
     /// Stop one background task.
     StopTask { task_id: &'a str },
+    /// Run in permission mode `mode` from here on, without a restart.
+    /// Answered with the mode in force; see [`ControlAnswer`].
+    SetPermissionMode { mode: &'a str },
+}
+
+/// claude's answer to a `control_request` this server sent, as far as
+/// anything here reads one:
+///
+/// ```text
+/// {"type":"control_response","response":{"subtype":"success","request_id":"…","response":{"mode":"plan"}}}
+/// {"type":"control_response","response":{"subtype":"error","request_id":"…","error":"…","error_code":"auto_mode_model"}}
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ControlAnswer {
+    /// The `request_id` the request went out under, echoed.
+    pub(super) request_id: String,
+    /// What the CLI made of the request.
+    pub(super) outcome: ControlOutcome,
+}
+
+/// Whether claude did what a control request asked: `subtype` is `success`,
+/// or it is anything else, which is a refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ControlOutcome {
+    /// Done.
+    Success {
+        /// `response.mode`: the permission mode in force, on a switch's answer.
+        mode: Option<String>,
+    },
+    /// Refused.
+    Error {
+        /// `error_code`: `auto_mode_model`, `bypass_not_launched`, …
+        code: Option<String>,
+        /// `error`: the CLI's one sentence about it.
+        message: Option<String>,
+    },
+}
+
+impl ControlAnswer {
+    /// Read a `control_response` line; `None` for one with no request id,
+    /// which answers nothing this server can match.
+    pub(super) fn parse(value: &Value) -> Option<ControlAnswer> {
+        let response = value.get("response")?;
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        let outcome = if response.get("subtype").and_then(Value::as_str) == Some("success") {
+            ControlOutcome::Success {
+                mode: text(response.pointer("/response/mode")),
+            }
+        } else {
+            ControlOutcome::Error {
+                code: text(response.get("error_code")),
+                message: text(response.get("error")),
+            }
+        };
+        Some(ControlAnswer {
+            request_id: text(response.get("request_id"))?,
+            outcome,
+        })
+    }
+}
+
+/// The CLI version a `system:init` names (`claude_code_version`), which
+/// decides whether the process' permission mode may be switched in place.
+pub(super) fn init_version(value: &Value) -> Option<String> {
+    value
+        .get("claude_code_version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_owned)
 }
 
 impl StdinLine<'_> {

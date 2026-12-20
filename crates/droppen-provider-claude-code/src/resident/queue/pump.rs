@@ -86,6 +86,12 @@ impl Driver {
             self.set_phase(Phase::Idle);
             return;
         }
+        // A permission switch is outstanding: nothing goes in until it is
+        // settled, because a message written now would run in whichever mode
+        // wins. Settling it pumps again.
+        if self.switch.is_pending() {
+            return;
+        }
         let Some(mut next) = self.queue.pop_front() else {
             self.set_awaiting(false);
             self.on_idle_pump().await;
@@ -101,7 +107,16 @@ impl Driver {
             let Some(again) = self.queue.pop_front() else { return };
             next = again;
         }
-        if !next.fingerprint.accepted_by(self.live.as_ref()) {
+        if !self.takes(&next.fingerprint) {
+            // The permission mode alone, where the process can be switched to
+            // it in place: no restart, so no wait behind background work
+            // either. The message goes in once the switch is confirmed.
+            if self.switch_for(&next.fingerprint).await {
+                self.queue.push_front(next);
+                self.set_awaiting(false);
+                self.publish();
+                return;
+            }
             // A journalled message for the account the session is bound to now
             // gets a recipe for it; see [`Driver::recipe_for_binding`].
             if next.recipe.is_none() {
@@ -115,7 +130,10 @@ impl Driver {
                 // message the journal kept: adoption keeps one because it fitted
                 // what the record said, or because the record said nothing, and
                 // a recovery respawn can then bring back a process neither
-                // description covers. Such a message can be neither delivered
+                // description covers. Or where the adopted process' own word
+                // puts its permission mode in doubt ([`Driver::takes`]): the
+                // message fits the record, but not, perhaps, what the process
+                // has become since. Such a message can be neither delivered
                 // nor spawned for, and would park the queue for ever, so it is
                 // failed out loud instead.
                 //
@@ -124,13 +142,8 @@ impl Driver {
                 // there is nothing to rebuild a process from and nothing the
                 // driver can do about it. What it can do is say which setting
                 // is in the way, so the answer — send it again — is obvious
-                // rather than a mystery about a server restart. `live` is known
-                // here by construction: an unknown one accepts every message.
-                let differs = self
-                    .live
-                    .as_ref()
-                    .map(|live| next.fingerprint.differences(live))
-                    .unwrap_or_else(|| "different settings".to_string());
+                // rather than a mystery about a server restart.
+                let differs = self.differences_from_live(&next.fingerprint);
                 tracing::error!(session = %self.id, %differs, "a re-delivered message no longer fits the process running this session");
                 self.receipt(&next, ReceiptStatus::Failed);
                 self.fail_message(&format!(
@@ -269,9 +282,12 @@ impl Driver {
     /// message runs where the session is; the new window arrives with the
     /// first message after the work is done, or with the next replacement the
     /// process gets for a reason of its own. See
-    /// [`Fingerprint::fits_but_for_compact_window`].
+    /// [`Fingerprint::fits_but_for_compact_window`]. Never to a process whose
+    /// permission mode a failed switch put in doubt ([`Driver::vouched_for`]).
     pub(super) async fn window_waits_for_background(&self, wanted: &Fingerprint) -> bool {
-        self.live.as_ref().is_some_and(|live| wanted.fits_but_for_compact_window(live)) && self.minding_background().await
+        self.live.as_ref().is_some_and(|live| wanted.fits_but_for_compact_window(live))
+            && self.vouched_for(wanted)
+            && self.minding_background().await
     }
 
     /// Whether anything claude's background work writes to was written to just now.
@@ -518,6 +534,7 @@ impl Driver {
         // it runs in is its own word again, once its `init` says.
         self.live = Some(recipe.fingerprint.clone());
         self.cli_permission = None;
+        self.switch = PermissionSwitch::default();
         if recipe.workdir.is_some() {
             self.cwd = recipe.workdir.clone();
         }

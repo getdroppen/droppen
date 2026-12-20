@@ -161,6 +161,39 @@ pub(super) fn with_open_settings_from(recipe: &resident::Recipe, live: &resident
     }
 }
 
+/// `recipe`, started in permission mode `mode` instead: its
+/// `--permission-mode` replaced, or put in among the settings at the head of
+/// the line ([`setting_flags`]) when it was started without one, and its
+/// fingerprint to match.
+///
+/// What a recovery respawns from once the process has switched mode in place
+/// ([`super::permission_switch`]): the line it was started with names the old
+/// mode, or none — which is the CLI's `default`, not the mode now in force.
+pub(super) fn with_permission_mode(recipe: &resident::Recipe, mode: &str) -> resident::Recipe {
+    let mut args = recipe.args.clone();
+    let flag = args.iter().position(|arg| arg == "--permission-mode");
+    match flag.and_then(|at| args.get_mut(at + 1)) {
+        Some(value) => *value = mode.to_string(),
+        None => {
+            let mut at = 0;
+            while matches!(args.get(at).map(String::as_str), Some("--model" | "--effort")) {
+                at += 2;
+            }
+            let at = at.min(args.len());
+            args.splice(at..at, ["--permission-mode".to_string(), mode.to_string()]);
+        }
+    }
+    resident::Recipe {
+        args,
+        env: recipe.env.clone(),
+        workdir: recipe.workdir.clone(),
+        fingerprint: resident::Fingerprint {
+            permission: Some(mode.to_string()),
+            ..recipe.fingerprint.clone()
+        },
+    }
+}
+
 /// Insert `--mcp-config <path>` ahead of `--permission-prompt-tool` so the
 /// variadic `--mcp-config` option stops before later flags and never collides
 /// with `--disallowedTools`.
