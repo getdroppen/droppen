@@ -15,7 +15,7 @@ import { type Bytes, equal, fromHex, hex, machineKeyCommit, type NoiseKeyPair, s
 import { safeLocalStorage as storage } from "@/lib/storage";
 import { type PipeOpener, tunnelTransport } from "@/lib/transport/tunnel";
 import type { CloudAccount } from "./account";
-import type { Gate } from "./account/gate";
+import { AccountStopped, type Gate } from "./account/gate";
 import { type HubApi, MAIL_MACHINE_KEY } from "./api";
 import type { HubLink } from "./link";
 import { ChannelIsolated, MachineChannel } from "./machine";
@@ -423,6 +423,8 @@ export function linkCourier(
    * renewed its identity key, whose old channels lead nowhere.
    */
   async function inChannel(machine: string, post: (opener: PipeOpener) => Promise<{ status: number; body: unknown }>, opts: { isolatedRenewal?: boolean } = {}): Promise<{ status: number; body: unknown }> {
+    // Nothing for an account that stopped (`gate.ts`), nor tried again for one that stops meanwhile.
+    if (account.life?.stopped) throw new AccountStopped();
     const current = open?.(machine);
     const now = account.machine(machine)?.dhKey;
     const to = current?.responderKey;
@@ -433,6 +435,7 @@ export function linkCourier(
         return await post(current);
       } catch (error) {
         if (account.forked !== null) throw error;
+        if (account.life?.stopped) throw new AccountStopped();
         // it went away meanwhile: a new one, below
       }
     }
@@ -444,6 +447,7 @@ export function linkCourier(
         return await post(channel);
       } catch (error) {
         if (account.forked !== null) throw error;
+        if (account.life?.stopped) throw new AccountStopped();
         if (channel.status === "offline") throw new ChannelUnavailable("offline", channel.error ?? "the device is offline");
         // Isolated (§3.8): no channel goes to it but a renewal confirmed on the device's, and waiting does not change that.
         if (error instanceof ChannelIsolated) throw new ChannelUnavailable("failed", error.message);

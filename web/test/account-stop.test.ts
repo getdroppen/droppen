@@ -6,17 +6,24 @@
 //   was renewing for is not sent again;
 // - a key request in flight across a wipe writes no throttle record back, and
 //   a key handed over by mailbox across a stop notes no re-encryption;
-// - a sign-out waiting on the hub takes no mail and acknowledges none.
+// - a sign-out waiting on the hub takes no mail and acknowledges none;
+// - a key handed over in a channel is not tried again once the account stopped;
+// - mail read before a sign-out stops the mailbox is neither kept nor answered.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { CloudAccount } from "../src/lib/hub/account.js";
 import { hostKeyRequestKey } from "../src/lib/hub/account-storage.js";
-import { ChannelUnavailable, forgetPendingReencrypts, pendingReencrypts } from "../src/lib/hub/deliver.js";
+import { KEY_REQUEST_EVERY_MS } from "../src/lib/hub/account/limits.js";
+import { AccountStopped } from "../src/lib/hub/account/gate.js";
+import { ChannelUnavailable, forgetPendingReencrypts, linkCourier, pendingReencrypts } from "../src/lib/hub/deliver.js";
+import type { HubLink } from "../src/lib/hub/link.js";
+import type { MachineChannel } from "../src/lib/hub/machine.js";
 import { ChainFollower, type FollowLink } from "../src/lib/hub/follow.js";
 import { setHubShell } from "../src/features/machines/shells.js";
 import { signOut } from "../src/features/cloud/sign-out.js";
-import { browserOf, browserStorage, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
+import { MAIL_USER_KEY } from "../src/lib/hub/api.js";
+import { browserOf, browserStorage, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser, RecordingKeyStore } from "./fake-keys-hub.js";
 import { MemoryStorage } from "./storage.js";
 import { until } from "./stream-fixtures.js";
 
@@ -217,4 +224,196 @@ test("a sign-out takes no mail while it lets go of the push subscription: nothin
   assert.deepEqual(during, [], "its mailbox is neither read nor acknowledged");
   assert.equal(mailFor(), 1, "its mail is left in the mailbox");
   assert.equal(link.listening, 0, "the follower let go of the link");
+});
+
+test("a key handed over in a channel is not tried again once the account stopped: stopped before, in the channel the page had open, or in a new one", async () => {
+  const link = { presence: new Map(), presenceFresh: false } as unknown as HubLink;
+  const body = { epoch: 1, key: "00", reencrypt: false };
+  const handOver = async (courier: ReturnType<typeof linkCourier>) => {
+    const started = Date.now();
+    const error = await courier.postInChannel("m-1", body).then(
+      () => assert.fail("handed over"),
+      (e: unknown) => e,
+    );
+    return { error, ms: Date.now() - started };
+  };
+  // Stopped before: not even the channel the page has open is used.
+  const before = (await account()).a;
+  before.stopSession();
+  const used: string[] = [];
+  const kept = { machine: "m-1", status: "open", responderKey: undefined, open: () => (used.push("open"), assert.fail("used")) } as unknown as MachineChannel;
+  const asked = await handOver(linkCourier(link, before, () => kept));
+  assert.ok(asked.error instanceof AccountStopped, String(asked.error));
+  assert.deepEqual(used, []);
+  // The channel the page had open goes away as the account stops: no new one is tried (each try asks about a fork first).
+  const open = (await account()).a;
+  let tries = 0;
+  const forkCheck = open.assertNotForked.bind(open);
+  open.assertNotForked = () => (tries++, forkCheck());
+  const current = {
+    machine: "m-1",
+    status: "open",
+    responderKey: undefined,
+    open: () => {
+      open.stopSession();
+      throw new Error("the channel went away");
+    },
+  } as unknown as MachineChannel;
+  const inOpen = await handOver(linkCourier(link, open, () => current));
+  assert.ok(inOpen.error instanceof AccountStopped, String(inOpen.error));
+  assert.equal(tries, 1, "only the channel it had open was tried");
+  // A new channel, the account stopping as it is asked.
+  const fresh = (await account()).a;
+  const inNew = handOver(linkCourier(link, fresh));
+  fresh.stopSession();
+  const outcome = await inNew;
+  assert.ok(outcome.error instanceof AccountStopped, String(outcome.error));
+  for (const { ms } of [asked, inOpen, outcome]) assert.ok(ms < 1_500, `given up at once, not after ${ms} ms of tries`);
+});
+
+/** `a` lets `ids` control host `m-1`: it mails them its keys (review D2). */
+async function admit(a: CloudAccount, ...ids: string[]): Promise<void> {
+  const now = a.chain!.acceptPolicy("m-1");
+  await a.setAccept("m-1", { type: "devices", ids: [...(now.type === "devices" ? now.ids : []), ...ids] });
+}
+
+/** The first request to reach the hub after `after` is held until `release()`. */
+function holdNext(hub: FakeKeysHub, after: (request: string) => boolean) {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const hold = { armed: false, held: "", release, seen: [] as string[] };
+  hub.gate = async (request) => {
+    hold.seen.push(request);
+    if (hold.armed && !hold.held) {
+      hold.held = request;
+      await released;
+    } else if (after(request)) hold.armed = true;
+  };
+  return hold;
+}
+
+test("a host key read from the mailbox before a sign-out stopped it is not kept", async () => {
+  const { hub, a, b } = await account();
+  // An admin `b` has not seen yet lets it control the host: it mails `b` its keys.
+  const c = await pairBrowser(hub, a, { admin: true });
+  await c.receiveMail();
+  await admit(c, b.deviceId);
+  assert.ok(hub.mail.some((m) => m.recipient === b.deviceId && m.sender === c.deviceId), "its key is in b's mailbox");
+  const store = b.store as RecordingKeyStore;
+  const putsBefore = store.puts.length;
+  // `b` reads its mail, then catches up on the chain (a sender it does not know yet): held, and its mailbox stopped meanwhile.
+  const hold = holdNext(hub, (request) => request.startsWith("GET /v1/mailbox"));
+  const receiving = b.receiveMail().then(
+    (n) => n,
+    (error: unknown) => error,
+  );
+  await until(() => hold.held !== "", "b catches up after reading its mail");
+  b.life.mail.stop();
+  hold.release();
+  const outcome = await receiving;
+  assert.ok(outcome instanceof AccountStopped, String(outcome));
+  assert.deepEqual(
+    store.puts.slice(putsBefore).filter((p) => p.name.startsWith("hk/")),
+    [],
+    "no host key kept",
+  );
+  assert.deepEqual(hold.seen.filter((r) => r.startsWith("DELETE /v1/mailbox")), [], "nor acknowledged");
+});
+
+test("a user key read from the mailbox before a sign-out stopped it is not kept", async () => {
+  const { hub, a } = await account();
+  const d = await pairBrowser(hub, a, { admin: true });
+  await d.receiveMail();
+  // An admin removed: `a` makes a new user key and mails it to `d`, whose view has not seen it yet.
+  const x = await pairBrowser(hub, a, { admin: true });
+  await a.sync();
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  assert.ok(hub.mail.some((m) => m.recipient === d.deviceId), "the new key is in d's mailbox");
+  const store = d.store as RecordingKeyStore;
+  const putsBefore = store.puts.length;
+  const hold = holdNext(hub, (request) => request.startsWith("GET /v1/mailbox"));
+  const receiving = d.receiveMail().then(
+    (n) => n,
+    (error: unknown) => error,
+  );
+  await until(() => hold.held !== "", "d catches up after reading its mail");
+  d.life.mail.stop();
+  hold.release();
+  const outcome = await receiving;
+  assert.ok(outcome instanceof AccountStopped, String(outcome));
+  assert.deepEqual(
+    store.puts.slice(putsBefore).filter((p) => p.name.startsWith("uk/")),
+    [],
+    "no user key kept",
+  );
+});
+
+test("key requests read from the mailbox before a sign-out stopped it are answered no further", async () => {
+  const { hub, a, b } = await account();
+  const c = await pairBrowser(hub, a, { admin: false });
+  await a.sync();
+  await admit(a, b.deviceId, c.deviceId);
+  // Both lost their mail (say), and ask again; `a` may answer both at once.
+  hub.mail = hub.mail.filter((m) => m.recipient !== b.deviceId && m.recipient !== c.deviceId);
+  for (const x of [b, c]) {
+    await x.sync();
+    await x.requestHostKeys(true);
+    const storage = (a as unknown as { storage: { getItem(k: string): string | null; setItem(k: string, v: string): void } }).storage;
+    const key = `rh.hub.hostkeysent.${a.account}.${a.deviceId}.${x.deviceId}`;
+    const sent = JSON.parse(storage.getItem(key) ?? '{"atMs":0,"through":{}}') as { atMs: number };
+    storage.setItem(key, JSON.stringify({ ...sent, atMs: Date.now() - KEY_REQUEST_EVERY_MS - 1 }));
+  }
+  const answered = () => hub.mail.filter((m) => m.recipient === b.deviceId || m.recipient === c.deviceId).length;
+  // The first answer is held at the hub, and `a`'s mailbox stopped meanwhile.
+  let first = true;
+  const hold = holdNext(hub, () => false);
+  hub.gate = async (request) => {
+    hold.seen.push(request);
+    if (request === "POST /v1/mailbox" && first) {
+      first = false;
+      hold.held = request;
+      await new Promise<void>((resolve) => (hold.release = resolve));
+    }
+  };
+  const receiving = a.receiveMail().then(
+    (n) => n,
+    (error: unknown) => error,
+  );
+  await until(() => hold.held !== "", "a answers the first request");
+  a.life.mail.stop();
+  hold.release();
+  const outcome = await receiving;
+  assert.ok(outcome instanceof AccountStopped, String(outcome));
+  assert.equal(answered(), 1, "only the answer under way went");
+});
+
+test("user key requests read from the mailbox before a sign-out stopped it are answered no further", async () => {
+  const { hub, a } = await account();
+  const c = await pairBrowser(hub, a, { admin: true });
+  const d = await pairBrowser(hub, a, { admin: true });
+  for (const x of [c, d]) await x.receiveMail();
+  await a.sync();
+  for (const x of [c, d]) await x.requestUserKeys(0, true);
+  // Who was sent user keys (every epoch `a` holds, a mail each).
+  const answered = () => new Set(hub.mail.filter((m) => (m.recipient === c.deviceId || m.recipient === d.deviceId) && m.purpose === MAIL_USER_KEY).map((m) => m.recipient));
+  assert.equal(answered().size, 0);
+  // The first answer is held at the hub, and `a`'s mailbox stopped meanwhile.
+  let release!: () => void;
+  let held = false;
+  hub.gate = async (request) => {
+    if (request === "POST /v1/mailbox" && !held) {
+      held = true;
+      await new Promise<void>((resolve) => (release = resolve));
+    }
+  };
+  const receiving = a.receiveMail().then(
+    (n) => n,
+    (error: unknown) => error,
+  );
+  await until(() => held, "a answers the first request");
+  a.life.mail.stop();
+  release();
+  const outcome = await receiving;
+  assert.ok(outcome instanceof AccountStopped, String(outcome));
+  assert.equal(answered().size, 1, "only the answer under way went");
 });

@@ -259,7 +259,7 @@ export class CloudAccount {
     state: () => this.state,
     clock: () => this.clock,
     emit: () => this.emit(),
-    stopped: () => this.life.stopped,
+    life: () => this.life,
   });
   /** The device-change alerts and their acknowledgement. */
   private readonly chainAlerts = new ChainAlerts(this.basics, {
