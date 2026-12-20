@@ -74,11 +74,11 @@ function checklistGlyph(status: string): { mark: string; tone: string } {
   return { mark: "○", tone: "text-faint" };
 }
 
-/** Shared checklist query for both the desktop ChecklistChip and the narrow tray summary popover. */
-export function useChecklist(source: Source, id: string, toolTick: number): Checklist | null {
+/** Shared checklist query + loading state for both the desktop ChecklistChip and the tray top bar. */
+export function useChecklistState(source: Source, id: string, toolTick: number): { data: Checklist | null; loading: boolean } {
   const api = useApi();
   const machine = useMachine();
-  const { data, refetch } = useQuery({
+  const { data, isLoading, refetch } = useQuery({
     enabled: source === "claude",
     queryKey: mq(machine, "checklist", source, id),
     queryFn: async () => {
@@ -101,7 +101,12 @@ export function useChecklist(source: Source, id: string, toolTick: number): Chec
     return () => clearTimeout(timer);
   }, [toolTick, refetch]);
 
-  return data && data.total > 0 ? data : null;
+  return { data: data && data.total > 0 ? data : null, loading: isLoading };
+}
+
+/** Shared checklist query for both the desktop ChecklistChip and the narrow tray summary popover. */
+export function useChecklist(source: Source, id: string, toolTick: number): Checklist | null {
+  return useChecklistState(source, id, toolTick).data;
 }
 
 /** Pure checklist items list, reusable inside any popover without nesting popovers. */

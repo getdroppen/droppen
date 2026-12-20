@@ -851,7 +851,7 @@ test("SessionComposerTray lifts shared checklist/quota queries once and gates qu
   await render(
     <QueryClientProvider client={qc}>
       <MachineProvider machine={LOCAL}>
-        <SessionComposerTray source="claude" id="s-1" detail={detail} chat={false} toolTick={0} stateIn={false} />
+        <SessionComposerTray source="claude" id="s-1" detail={detail} toolTick={0} stateIn={false} />
       </MachineProvider>
     </QueryClientProvider>,
   );
@@ -865,7 +865,7 @@ test("SessionComposerTray lifts shared checklist/quota queries once and gates qu
   await render(
     <QueryClientProvider client={qc}>
       <MachineProvider machine={LOCAL}>
-        <SessionComposerTray source="acp" id="s-1" detail={detail} chat={false} toolTick={0} stateIn />
+        <SessionComposerTray source="acp" id="s-1" detail={detail} toolTick={0} stateIn />
       </MachineProvider>
     </QueryClientProvider>,
   );
@@ -877,11 +877,374 @@ test("SessionComposerTray lifts shared checklist/quota queries once and gates qu
   await render(
     <QueryClientProvider client={qc}>
       <MachineProvider machine={LOCAL}>
-        <SessionComposerTray source="claude" id="s-1" detail={detail} chat={false} toolTick={0} stateIn />
+        <SessionComposerTray source="claude" id="s-1" detail={detail} toolTick={0} stateIn />
       </MachineProvider>
     </QueryClientProvider>,
   );
   await settle();
   assert.equal(hits.filter((p) => p === "/api/stats/quota").length, 1, "stateIn=true enables shared quota query once");
   assert.ok(hits.some((p) => p === "/api/accounts/start"), "live claude with unknown account protocol exercises /api/accounts/start probe");
+});
+
+test("SessionComposerTray omits device/dir/branch/connection and renders nothing when quota, context, and checklist are all absent", async () => {
+  const { ComposerTrayTop, SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  const { ComposerBox } = await import("../src/features/sessions/composer-box.js");
+  const emptyTransport = {
+    fetch: async () => new Response(null, { status: 404 }),
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  const infoWithRelay = {
+    key: LOCAL,
+    name: "Workstation",
+    state: "online" as const,
+    since: 0,
+    canManage: true,
+    live: "live" as const,
+    path: { kind: "relay" as const, relay: "relay-1", rttMs: 18 },
+  };
+  registry.openMachine(LOCAL, emptyTransport, {
+    info: constantStore(infoWithRelay),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+
+  // 1. Existing session with context: tray top renders, but device/dir/branch/connection are absent.
+  const activeDetail = {
+    summary: { id: "s-active", source: "claude", title: "Active", cwd: "/work/app", gitBranch: "feat/demo" },
+    account: { id: "acc-1", label: "Work" },
+    contextTokens: 40_000,
+    contextWindow: 200_000,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+  const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qc1}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-active" detail={activeDetail} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "active session renders tray top for context readout");
+  assert.equal(container.querySelector("[data-tray-device]"), null, "existing session omits device badge");
+  assert.equal(container.querySelector("[data-tray-dir]"), null, "existing session omits directory badge");
+  assert.equal(container.querySelector("[data-tray-branch]"), null, "existing session omits git branch badge");
+  assert.equal(container.querySelector("[data-tray-latency]"), null, "existing session omits relay/latency readout");
+  assert.ok(container.querySelector("[data-tray-extra]"), "existing session keeps wide run-context slot");
+  assert.ok(container.querySelector("[data-tray-summary]"), "existing session keeps narrow summary chip for context");
+
+  // 2. Existing session with no quota, no context, no checklist (e.g. ACP session without data sources):
+  //    never enters loading state, renders no tray top bar, and ComposerBox keeps tray chrome conditional on [data-composer-tray-top].
+  const emptyDetail = {
+    summary: { id: "s-empty", source: "acp", title: "Empty", cwd: "/work/app", gitBranch: "main" },
+    account: null,
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+  const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qc2}>
+      <MachineProvider machine={LOCAL}>
+        <ComposerBox
+          tray={<SessionComposerTray source="acp" id="s-empty" detail={emptyDetail} toolTick={0} stateIn />}
+          attachments={{ attachments: [], refused: [], heldBack: 0, anyFailed: false, addFiles: () => undefined, remove: () => undefined }}
+          text=""
+          onText={() => undefined}
+          disabled={false}
+          onSubmit={() => undefined}
+          placeholder="Message"
+          send={{ disabled: true, label: "Send", busy: false }}
+        />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "ACP session with no data sources never renders tray top while mounting");
+  await settle();
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "empty session tray renders no top bar");
+  assert.equal(container.querySelector("[data-tray-summary]"), null, "empty session tray renders no summary chip");
+  const trayShell = container.querySelector<HTMLElement>("[data-composer-tray]");
+  assert.ok(trayShell, "ComposerBox renders tray wrapper");
+  assert.match(trayShell.className, /has-\[\[data-composer-tray-top\]\]:border/, "tray chrome applies only when [data-composer-tray-top] exists");
+  assert.doesNotMatch(trayShell.className, /(?:^|\s)border(?:\s|$)/, "empty tray shell carries no unconditional border");
+
+  // 3. Narrow SessionTraySummaryChip omits connection even when device is offline with relay info.
+  const offlineInfo = { ...infoWithRelay, state: "offline" as const };
+  await render(
+    <TraySummaryChip
+      info={offlineInfo}
+      summary={{ kind: "session", quota: null, checklist: null, contextTokens: null, contextWindow: 0 }}
+    />,
+  );
+  assert.equal(container.querySelector("[data-tray-summary]"), null, "session summary chip returns null when only connection state exists");
+
+  // 4. New-session ComposerTrayTop places connection status immediately after the device control and before directory,
+  //    splitting relay (truncatable) from latency (non-shrinking).
+  await render(
+    <QueryClientProvider client={qc2}>
+      <MachineProvider machine={LOCAL}>
+        <ComposerTrayTop
+          deviceControl={<button type="button" data-testid="mock-device">Workstation</button>}
+          directoryControl={<button type="button" data-chip="directory">docs-site</button>}
+          extra={<span>Account</span>}
+          summary={{ kind: "new" }}
+        />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  const leftGroup = container.querySelector("[data-composer-tray-top] > div");
+  assert.ok(leftGroup, "new-session tray renders left group");
+  const children = [...leftGroup.children];
+  const devIdx = children.findIndex((el) => el.getAttribute("data-testid") === "mock-device");
+  const latIdx = children.findIndex((el) => el.hasAttribute("data-tray-latency"));
+  const dirIdx = children.findIndex((el) => el.getAttribute("data-chip") === "directory");
+  assert.equal(devIdx, 0, "device control comes first");
+  assert.equal(latIdx, 1, "connection status immediately follows device control");
+  assert.equal(dirIdx, 2, "directory control follows connection status");
+  const relayEl = container.querySelector<HTMLElement>("[data-tray-relay]");
+  const rttEl = container.querySelector<HTMLElement>("[data-tray-rtt]");
+  assert.ok(relayEl && relayEl.classList.contains("truncate"), "relay name truncates independently");
+  assert.ok(rttEl && rttEl.classList.contains("shrink-0") && rttEl.textContent?.includes("18 ms"), "latency stays shrink-0 beside relay");
+});
+
+test("SessionComposerTray reserves top bar while quota/checklist are loading, renders when data arrives, and collapses when settled empty", async () => {
+  const { SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  let resolveChecklist!: (r: Response) => void;
+  let resolveQuota!: (r: Response) => void;
+  const resetDeferred = () => ({
+    checklist: new Promise<Response>((r) => {
+      resolveChecklist = r;
+    }),
+    quota: new Promise<Response>((r) => {
+      resolveQuota = r;
+    }),
+  });
+
+  // Case A: loading -> settles with checklist data (no height jump between loading and loaded).
+  let pending = resetDeferred();
+  const deferredTransport = {
+    fetch: async (req: Request) => {
+      const path = new URL(req.url).pathname;
+      if (path.endsWith("/checklist")) return pending.checklist;
+      if (path === "/api/stats/quota") return pending.quota;
+      if (path === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+      return new Response(null, { status: 404 });
+    },
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  registry.openMachine(LOCAL, deferredTransport, {
+    info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+
+  const detailNoContext = {
+    summary: { id: "s-load", source: "claude", title: "Loading", cwd: "/work/app", gitBranch: "main" },
+    account: null,
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+
+  const qcA = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcA}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-load" detail={detailNoContext} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  // While loading: top bar is reserved to prevent layout jump, without fake controls.
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "reserves tray top bar while quota/checklist are loading");
+  assert.equal(container.querySelector("[data-tray-extra]"), null, "no empty extra slot while loading");
+  assert.equal(container.querySelector("[data-tray-summary]"), null, "no summary chip while loading");
+
+  // Resolve checklist with real data, quota empty -> top bar stays mounted and renders checklist.
+  resolveChecklist(Response.json({ done: 1, total: 2, items: [{ id: "1", title: "Step", status: "completed" }] }));
+  resolveQuota(Response.json({ accounts: [], claude: null, codex: null }));
+  await settle();
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "keeps tray top bar once checklist data arrives");
+  assert.ok(container.querySelector("[data-tray-extra]")?.textContent?.includes("1/2"), "renders loaded checklist readout");
+
+  // Case B: loading -> both quota and checklist settle empty -> top bar collapses cleanly.
+  pending = resetDeferred();
+  const qcB = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcB}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-load-empty" detail={detailNoContext} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "reserves tray top bar while queries are in flight");
+  resolveChecklist(new Response(null, { status: 404 }));
+  resolveQuota(Response.json({ accounts: [], claude: null, codex: null }));
+  await settle();
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "unmounts tray top bar once all sources settle empty");
+});
+
+test("SessionComposerTray skips loading reservation on offline read-only copies and reserves on online stateIn=false copies", async () => {
+  const { SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  let resolveChecklist!: (r: Response) => void;
+  let checklistPending = new Promise<Response>((r) => {
+    resolveChecklist = r;
+  });
+  const transport = {
+    fetch: async (req: Request) => {
+      const path = new URL(req.url).pathname;
+      if (path.endsWith("/checklist")) return checklistPending;
+      return new Response(null, { status: 404 });
+    },
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  const detailNoContext = {
+    summary: { id: "s-copy", source: "claude", title: "Copy", cwd: "/work/app", gitBranch: "main" },
+    account: null,
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+
+  // Offline read-only copy: never reserves an empty top bar while checklist is pending.
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "Workstation", state: "offline" as const, since: 0, canManage: true, live: "offline" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  const qcOffline = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcOffline}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-copy-offline" detail={detailNoContext} toolTick={0} stateIn={false} />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "offline read-only copy does not reserve an empty top bar");
+
+  // Online copy (stateIn=false, catching up to live): reserves while checklist loads, then collapses when empty.
+  checklistPending = new Promise<Response>((r) => {
+    resolveChecklist = r;
+  });
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  const qcOnline = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcOnline}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-copy-online" detail={detailNoContext} toolTick={0} stateIn={false} />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "online stateIn=false copy reserves top bar while checklist is loading");
+  assert.equal(container.querySelector("[data-tray-extra]"), null, "no fake controls while loading");
+  resolveChecklist(new Response(null, { status: 404 }));
+  await settle();
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "collapses once online copy checklist settles empty");
+});
+
+test("SessionComposerTray collapses after quota request throws and keeps waiting while legacy localSupport is pending", async () => {
+  const { SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  const detailNoContext = {
+    summary: { id: "s-edge", source: "claude", title: "Edge", cwd: "/work/app", gitBranch: "main" },
+    account: null,
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+
+  // 1. Quota fetch rejects -> once settled, top bar unmounts cleanly instead of staying stuck in loading.
+  let rejectQuota!: (err: Error) => void;
+  const quotaFailure = new Promise<Response>((_res, rej) => {
+    rejectQuota = rej;
+  });
+  registry.openMachine(
+    LOCAL,
+    {
+      fetch: async (req: Request) => {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith("/checklist")) return new Response(null, { status: 404 });
+        if (path === "/api/stats/quota") return quotaFailure;
+        if (path === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+        return new Response(null, { status: 404 });
+      },
+      socketUrl: async (p: string) => p,
+      openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    },
+    {
+      info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
+  const qcErr = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcErr}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-quota-err" detail={detailNoContext} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "reserves top bar while quota fetch is in flight");
+  rejectQuota(new Error("network failed"));
+  await settle();
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "collapses top bar after quota fetch throws");
+
+  // 2. Legacy quota candidate arrives before localSupport is ready -> keeps reserving until accounts/probe settle, then renders quota.
+  let resolveAccounts!: (r: Response) => void;
+  const accountsPending = new Promise<Response>((r) => {
+    resolveAccounts = r;
+  });
+  registry.openMachine(
+    LOCAL,
+    {
+      fetch: async (req: Request) => {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith("/checklist")) return new Response(null, { status: 404 });
+        if (path === "/api/stats/quota") {
+          return Response.json({
+            accounts: [],
+            claude: {
+              plan: "Pro",
+              updatedAt: new Date().toISOString(),
+              windows: [{ label: "5h", usedPercent: 42, remainingPercent: 58, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
+            },
+            codex: null,
+          });
+        }
+        if (path === "/api/accounts") return accountsPending;
+        if (path === "/api/accounts/start") return new Response(null, { status: 404 });
+        return new Response(null, { status: 404 });
+      },
+      socketUrl: async (p: string) => p,
+      openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    },
+    {
+      info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
+  const qcLegacy = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcLegacy}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-legacy-wait" detail={detailNoContext} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "keeps top bar reserved while localSupport is pending with legacy quota candidate");
+  assert.equal(container.querySelector("[data-tray-extra]"), null, "does not render legacy quota until localSupport settles");
+
+  resolveAccounts(Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null }));
+  await settle();
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "keeps top bar mounted once legacy quota resolves");
+  assert.ok(container.querySelector("[data-tray-extra]")?.textContent?.includes("58%"), "renders legacy quota readout once localSupport resolves as legacy");
 });
