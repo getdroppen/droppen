@@ -1,7 +1,9 @@
 /*
- * The outer tray top bar of the nested double-layer composer: shows where the
- * session runs (device, directory, git branch, and relay/latency when present)
- * plus run-context readouts (account, quota, context, checklist) on the right.
+ * The outer tray top bar of the nested double-layer composer:
+ * - New sessions show where the session runs on the left (device, relay/latency
+ *   status right after the device, directory, git branch) and account on the right.
+ * - Existing sessions show only run-context readouts (quota, context, checklist)
+ *   on the right, and omit the top bar entirely when all three are absent.
  *
  * Below `40rem` (640px) tray container width (phones and narrow split panes),
  * right-side controls collapse into a single summary chip (`TraySummaryChip`)
@@ -14,7 +16,7 @@ import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
 import { ComposerQuotaView, useComposerQuotaData, type ComposerQuotaData } from "@/features/sessions/composer-controls";
-import { ChecklistChipView, ContextRing, useChecklist } from "@/features/sessions/composer-status";
+import { ChecklistChipView, ContextRing, contextPct, useChecklist } from "@/features/sessions/composer-status";
 import { TraySummaryChip, type TraySummaryData } from "@/features/sessions/composer-tray-summary";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
 import { cn } from "@/lib/cn";
@@ -52,8 +54,8 @@ export function TrayDeviceLabel({ info }: { info: MachineInfo }) {
   );
 }
 
-/** Right-aligned connection/relay status in the wide tray top bar (in narrow widths it lives in TraySummaryChip). */
-function TrayConnectionStatus({ info }: { info: MachineInfo }) {
+/** Connection/relay status shown in the new-session tray top-left (in narrow widths it lives in TraySummaryChip). */
+function TrayConnectionStatus({ info, className }: { info: MachineInfo; className?: string }) {
   const { t } = useTranslation();
   const offline = info.state === "offline";
   if (offline) {
@@ -61,7 +63,7 @@ function TrayConnectionStatus({ info }: { info: MachineInfo }) {
       <span
         data-tray-latency=""
         data-signal="offline"
-        className="inline-flex shrink-0 items-center gap-1.5 pr-1.5 pl-1.5 font-mono text-2xs text-danger tabular-nums"
+        className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 px-1.5 font-mono text-2xs text-danger tabular-nums", className)}
       >
         <span data-shape="dot" className="size-1.5 shrink-0 rounded-full bg-danger" />
         <span>{t("offline")}</span>
@@ -76,7 +78,7 @@ function TrayConnectionStatus({ info }: { info: MachineInfo }) {
   return (
     <span
       data-tray-latency=""
-      className="inline-flex shrink-0 items-center gap-1.5 pr-1.5 pl-1.5 font-mono text-2xs text-faint tabular-nums"
+      className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 px-1.5 font-mono text-2xs text-faint tabular-nums", className)}
     >
       <span data-shape="dot" data-signal="online" className="size-1.5 shrink-0 rounded-full bg-ok" />
       <span>{parts.join(" · ")}</span>
@@ -93,6 +95,7 @@ function TrayConnectionStatus({ info }: { info: MachineInfo }) {
  * both outer edges (`8 = 4 + 4` concentric).
  */
 export function ComposerTrayTop({
+  showWhere = true,
   deviceControl,
   directoryControl,
   cwd,
@@ -100,13 +103,15 @@ export function ComposerTrayTop({
   extra,
   summary,
 }: {
+  /** Show device, directory, branch, and connection status in the top-left (new session only; omitted on existing sessions). */
+  showWhere?: boolean;
   /** Interactive device picker (new session with multiple devices); falls back to a static device label. */
   deviceControl?: ReactNode;
   /** Interactive directory chip (new session); falls back to a static directory label when `cwd` is set. */
   directoryControl?: ReactNode;
-  /** Working directory for an existing session (omitted for instant chats). */
+  /** Working directory (when `showWhere` is true and no interactive directory control is supplied). */
   cwd?: string | null;
-  /** Git branch for an existing session, when known. */
+  /** Git branch (when `showWhere` is true and known). */
   gitBranch?: string | null;
   /** Wide-layout right-aligned run-context controls (account picker, quota gauges, context ring, checklist). */
   extra?: ReactNode;
@@ -121,32 +126,34 @@ export function ComposerTrayTop({
       data-composer-tray-top=""
       className="flex min-h-[38px] min-w-0 items-center gap-1 overflow-hidden px-[1px] py-[3px]"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-        {deviceControl ?? <TrayDeviceLabel info={info} />}
-        {directoryControl ??
-          (dirName && (
-            <span data-tray-dir="" title={cwd ?? undefined} className={cn(TRAY_ITEM_CLASS, "max-w-44")}>
-              <FolderIcon aria-hidden="true" className="size-4 shrink-0 text-faint" />
-              <span className="min-w-0 truncate">{dirName}</span>
+      {showWhere && (
+        <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
+          {deviceControl ?? <TrayDeviceLabel info={info} />}
+          <TrayConnectionStatus info={info} className="hidden @[40rem]/tray:inline-flex" />
+          {directoryControl ??
+            (dirName && (
+              <span data-tray-dir="" title={cwd ?? undefined} className={cn(TRAY_ITEM_CLASS, "max-w-44")}>
+                <FolderIcon aria-hidden="true" className="size-4 shrink-0 text-faint" />
+                <span className="min-w-0 truncate">{dirName}</span>
+              </span>
+            ))}
+          {gitBranch && (
+            <span data-tray-branch="" title={gitBranch} className={cn(TRAY_ITEM_CLASS, "max-w-48 shrink-[2]")}>
+              <GitBranchIcon aria-hidden="true" className="size-4 shrink-0 text-faint" />
+              <span className="min-w-0 truncate font-mono text-xs">{gitBranch}</span>
             </span>
-          ))}
-        {gitBranch && (
-          <span data-tray-branch="" title={gitBranch} className={cn(TRAY_ITEM_CLASS, "max-w-48 shrink-[2]")}>
-            <GitBranchIcon aria-hidden="true" className="size-4 shrink-0 text-faint" />
-            <span className="min-w-0 truncate font-mono text-xs">{gitBranch}</span>
-          </span>
-        )}
-      </div>
-      <div className="hidden shrink-0 items-center gap-1 @[40rem]/tray:flex">
-        {extra && (
+          )}
+        </div>
+      )}
+      {extra && (
+        <div className="ml-auto hidden shrink-0 items-center gap-1 @[40rem]/tray:flex">
           <div data-tray-extra="" className="flex shrink-0 items-center gap-1">
             {extra}
           </div>
-        )}
-        <TrayConnectionStatus info={info} />
-      </div>
+        </div>
+      )}
       {summary && (
-        <div className="flex shrink-0 items-center @[40rem]/tray:hidden">
+        <div className="ml-auto flex shrink-0 items-center @[40rem]/tray:hidden">
           <TraySummaryChip info={info} summary={summary} />
         </div>
       )}
@@ -156,25 +163,24 @@ export function ComposerTrayTop({
 
 function SessionComposerTrayBody({
   detail,
-  chat,
   checklist,
   quota,
   stateIn,
 }: {
   detail: FeedState;
-  chat: boolean;
   checklist: Checklist | null;
   quota: ComposerQuotaData | null;
   stateIn: boolean;
 }) {
+  const hasContext = stateIn && contextPct(detail.contextTokens, detail.contextWindow) !== null;
+  if (!quota && !hasContext && !checklist) return null;
   return (
     <ComposerTrayTop
-      cwd={chat ? null : detail.summary.cwd}
-      gitBranch={detail.summary.gitBranch}
+      showWhere={false}
       extra={
         <>
           {quota && <ComposerQuotaView quota={quota} />}
-          {stateIn && <ContextRing used={detail.contextTokens} contextWindow={detail.contextWindow} />}
+          {hasContext && <ContextRing used={detail.contextTokens} contextWindow={detail.contextWindow} />}
           {checklist && <ChecklistChipView data={checklist} />}
         </>
       }
@@ -193,16 +199,14 @@ function SessionComposerTrayBody({
 function LiveSessionComposerTray({
   source,
   detail,
-  chat,
   checklist,
 }: {
   source: Source;
   detail: FeedState;
-  chat: boolean;
   checklist: Checklist | null;
 }) {
   const quota = useComposerQuotaData(source, detail.account?.id ?? null);
-  return <SessionComposerTrayBody detail={detail} chat={chat} checklist={checklist} quota={quota} stateIn />;
+  return <SessionComposerTrayBody detail={detail} checklist={checklist} quota={quota} stateIn />;
 }
 
 /** Presentational tray top bar for an existing session composer (lifts shared checklist once and mounts quota only when live). */
@@ -210,14 +214,13 @@ export function SessionComposerTray({
   source,
   id,
   detail,
-  chat,
   toolTick,
   stateIn,
 }: {
   source: Source;
   id: string;
   detail: FeedState;
-  chat: boolean;
+  chat?: boolean;
   toolTick: number;
   stateIn: boolean;
 }) {
@@ -225,7 +228,7 @@ export function SessionComposerTray({
   // refetch timer across stateIn changes; quota hooks mount only when stateIn.
   const checklist = useChecklist(source, id, toolTick);
   if (stateIn && source !== "acp") {
-    return <LiveSessionComposerTray source={source} detail={detail} chat={chat} checklist={checklist} />;
+    return <LiveSessionComposerTray source={source} detail={detail} checklist={checklist} />;
   }
-  return <SessionComposerTrayBody detail={detail} chat={chat} checklist={checklist} quota={null} stateIn={stateIn} />;
+  return <SessionComposerTrayBody detail={detail} checklist={checklist} quota={null} stateIn={stateIn} />;
 }

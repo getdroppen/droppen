@@ -544,6 +544,9 @@ export interface PathIndicatorProps {
  * "slow · ≥5 s" (red), never as a round trip nobody measured; once an answer
  * comes, its round trip shows again.
  */
+const PATH_ACTION_ITEM =
+  "flex min-h-8 w-full cursor-pointer items-center rounded-sm px-[11px] py-1 text-left text-xs text-fg outline-none select-none transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent pointer-coarse:min-h-11";
+
 export function PathIndicator({ paths, route = null, notice = null, noDirect = false, onChangeRelay, onConnectionLog }: PathIndicatorProps) {
   const { t } = useTranslation();
   const direct = paths?.direct === true;
@@ -590,6 +593,7 @@ export function PathIndicator({ paths, route = null, notice = null, noDirect = f
           ? t("through the Hub, round trip {{ms}}", { ms: shown })
           : t("through the {{city}} relay, round trip {{ms}}", { city: city || "—", ms: shown });
   const [open, setOpen] = useState(false);
+  const hasActions = Boolean(onChangeRelay || onConnectionLog);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -597,44 +601,32 @@ export function PathIndicator({ paths, route = null, notice = null, noDirect = f
         delay={150}
         data-path={kind}
         aria-label={label}
-        className="flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums"
+        className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-0.5 leading-none whitespace-nowrap tabular-nums transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
       >
-        <DirectIcon className={direct ? "text-fg" : "text-faint"} />
-        <RelayIcon className={!direct && !connecting ? "text-fg" : "text-faint"} />
+        <DirectIcon className={cn("block", direct ? "text-fg" : "text-faint")} />
+        <RelayIcon className={cn("block", !direct && !connecting ? "text-fg" : "text-faint")} />
         {emergency && <span data-signal="warn" className="size-[5px] shrink-0 bg-warn" />}
-        <span data-latency={tone ?? undefined} data-slow={slow !== null ? "" : undefined} className={cn("ml-0.5", tone ? TONE_CLASS[tone] : "text-faint")}>
+        <span data-latency={tone ?? undefined} data-slow={slow !== null ? "" : undefined} className={cn("ml-0.5 leading-none", tone ? TONE_CLASS[tone] : "text-faint")}>
           {shown}
         </span>
       </PopoverTrigger>
-      <PopoverContent side="bottom" className="w-72 max-w-[calc(100vw-2rem)]">
-        <div data-testid="path-card" className="flex flex-col gap-1 font-mono text-2xs leading-4">
-          {lines.map((line) => (
-            <span key={line} className="text-muted">
-              {line}
-            </span>
-          ))}
+      <PopoverContent side="bottom" className="w-72 max-w-[calc(100vw-2rem)] p-px">
+        <div data-testid="path-card" className="flex flex-col">
+          {lines.length > 0 && (
+            <div className="flex flex-col gap-1 px-[11px] py-2 font-mono text-2xs leading-4">
+              {lines.map((line) => (
+                <span key={line} className="text-muted">{line}</span>
+              ))}
+            </div>
+          )}
+          {hasActions && lines.length > 0 && <div role="separator" className="my-0.5 h-px bg-border" />}
           {onChangeRelay && (
-            <button
-              type="button"
-              className="mt-1 self-start text-fg underline-offset-2 hover:underline"
-              onClick={() => {
-                setOpen(false);
-                onChangeRelay();
-              }}
-            >
+            <button type="button" className={PATH_ACTION_ITEM} onClick={() => { setOpen(false); onChangeRelay(); }}>
               {t("Change relay…")}
             </button>
           )}
           {onConnectionLog && (
-            <button
-              type="button"
-              data-testid="path-card-connection-log"
-              className={cn("self-start text-fg underline-offset-2 hover:underline", !onChangeRelay && "mt-1")}
-              onClick={() => {
-                setOpen(false);
-                onConnectionLog();
-              }}
-            >
+            <button type="button" data-testid="path-card-connection-log" className={PATH_ACTION_ITEM} onClick={() => { setOpen(false); onConnectionLog(); }}>
               {t("Connection log…")}
             </button>
           )}
