@@ -160,6 +160,14 @@ export type ResponderState =
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const retryAfterOf = (error: unknown) => (error instanceof HubApiError ? error.retryAfterMs : undefined);
 
+/** The chain a delivery is checked against could not be read (`reason`): no word on the delivery itself. */
+class ChainUnread extends Error {
+  constructor(readonly reason: unknown) {
+    super(`the account's chain could not be read: ${messageOf(reason)}`);
+    this.name = "ChainUnread";
+  }
+}
+
 export interface ResponderDeps {
   api: Pick<HubApi, "mailbox" | "ackMail" | "openPairing" | "pairingMessages" | "postPairingMessage" | "closePairing">;
   token: string;
@@ -434,7 +442,9 @@ export class PairingResponder {
           // hub slow to serve that entry gets a few more tries.
           const retries = this.deps.chainRetries ?? 5;
           for (let attempt = 0; ; attempt++) {
-            const chain = await this.deps.chain();
+            const chain = await this.deps.chain().catch((error: unknown) => {
+              throw new ChainUnread(error);
+            });
             if (!chain) throw new PairingError("notListed", "the account has no chain");
             try {
               keys = await openDelivery(delivery, secret, chain, this.deps.device, this.deps.signPublic, this.deps.noise);
@@ -445,6 +455,9 @@ export class PairingResponder {
             }
           }
         } catch (error) {
+          // The chain was not read (offline, the hub unwell): nothing is known of the delivery yet. It stays in the
+          // mailbox for the next round, which `loop` waits for through a moment offline.
+          if (error instanceof ChainUnread) throw error.reason;
           await this.deps.api.ackMail(this.deps.token, m.id).catch(() => undefined);
           this.fail("badDelivery", "badDelivery", messageOf(error));
           return true;
