@@ -725,13 +725,16 @@ export function ServerQueue({
       if (res.error) throw new QueueRefusal(res.response.status, res.error);
     },
     onSuccess: (_data, { qid, steer, restart, session: at }) => {
-      if (!mountedRef.current) return;
-      if (restart) setTimedOutLock((current) => (current?.session === at && current.qid === qid ? null : current));
       if (!steer) {
+        // Notify the session-scoped delivery store even if the composer
+        // unmounted while DELETE was in flight, so remounting cannot resurrect
+        // a ghost "waiting for transcript" preview.
         onDropped?.(qid);
-        setNotice(null, at);
+        if (mountedRef.current) setNotice(null, at);
         return;
       }
+      if (!mountedRef.current) return;
+      if (restart) setTimedOutLock((current) => (current?.session === at && current.qid === qid ? null : current));
       if (restart) {
         // Timed, not bound to qid: the row leaves the queue on restart, so a
         // qid-bound notice would vanish before anyone sees it.

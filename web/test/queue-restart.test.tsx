@@ -21,6 +21,9 @@ globalThis.AbortController = window.AbortController;
 globalThis.AbortSignal = window.AbortSignal;
 const { act } = await import("react");
 const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
+const { DeliveryPreviews, seedDeliveryPreview, useDeliveryPreviews } = await import(
+  "../src/features/sessions/delivery-preview-view.js"
+);
 const {
   QueueRestartTimeout,
   ServerQueue,
@@ -581,4 +584,95 @@ test("ServerQueue does not schedule timers or setState when unmounted while a re
   });
   assert.deepEqual(scheduledAfterUnmount, [], "no 4s success timer scheduled after unmount");
   assert.equal(changed, 0, "onChanged not called after unmount");
+});
+
+test("ServerQueue notifies onDropped after unmount so remounting does not show a ghost delivery preview", async (t) => {
+  let releaseDrop!: () => void;
+  const dropped: string[] = [];
+
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      assert.equal(request.method, "DELETE");
+      await new Promise<void>((resolve) => {
+        releaseDrop = resolve;
+      });
+      return Response.json({});
+    },
+    socketUrl: async (path) => path,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const sessionKey = "local:claude:s-drop-unmount";
+  seedDeliveryPreview(sessionKey, {
+    id: "local:drop-unmount",
+    text: "queued before drop",
+    after: 0,
+    sending: false,
+    queueId: "q-drop-unmount",
+    seenInQueue: true,
+  });
+
+  function Harness({ resident }: { resident: ResidentInfo }) {
+    const delivery = useDeliveryPreviews(
+      sessionKey,
+      { items: [], startIndex: 0, totalItems: 0, queue: resident.queuedMessages },
+      true,
+    );
+    return (
+      <I18nextProvider i18n={enI18n}>
+        <DeliveryPreviews messages={delivery.previews} />
+        <ServerQueue
+          source="claude"
+          id="s-drop-unmount"
+          resident={resident}
+          onChanged={noop}
+          onDropped={(queueId) => {
+            dropped.push(queueId);
+            delivery.change({ type: "drop", queueId });
+          }}
+        />
+      </I18nextProvider>
+    );
+  }
+
+  const withQueued = {
+    phase: "idle",
+    queued: 1,
+    queuedMessages: [{ id: "q-drop-unmount", text: "queued before drop", steered: false }],
+    background: 0,
+    scheduled: 0,
+    tasks: [],
+    awaitingBackground: false,
+    stalled: false,
+  } as unknown as ResidentInfo;
+
+  let first!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    first = await harness.mountTree(<Harness resident={withQueued} />, { withRouter: false });
+  });
+
+  const dropBtn = document.querySelector<HTMLButtonElement>('button[title="remove from queue"]');
+  assert.ok(dropBtn, "remove button rendered");
+  await act(async () => void click(dropBtn));
+  await until("DELETE in flight disables remove button", () => dropBtn.disabled === true);
+
+  // Unmount while DELETE is still in flight, then let DELETE succeed.
+  await act(async () => first.unmount());
+  await act(async () => {
+    releaseDrop();
+    await sleep(40);
+  });
+  assert.deepEqual(dropped, ["q-drop-unmount"], "onDropped still runs after unmount");
+
+  // Remount with the dropped row gone from the server queue: no ghost preview appears.
+  const afterDrop = { ...withQueued, queued: 0, queuedMessages: [] } as unknown as ResidentInfo;
+  let remounted!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    remounted = await harness.mountTree(<Harness resident={afterDrop} />, { withRouter: false });
+  });
+  t.after(() => remounted.unmount());
+
+  assert.doesNotMatch(document.body.textContent ?? "", /sent — waiting for transcript/, "no ghost waiting preview");
+  assert.doesNotMatch(document.body.textContent ?? "", /queued before drop/, "dropped message text does not reappear");
 });
