@@ -418,4 +418,13 @@ test("formatApplyFailureReason localizes 409 by refreshed session state and hand
     formatApplyFailureReason({ ...base, statusCode: 500, serverReason: "internal error" }, t),
     "internal error",
   );
+  // Request timeout or network loss returns the localized retryable no-reply message.
+  assert.equal(
+    formatApplyFailureReason({ ...base, statusCode: null, serverReason: "TimeoutError", transportFailure: "timeout" }, t),
+    "No reply received; you can retry.",
+  );
+  assert.equal(
+    formatApplyFailureReason({ ...base, statusCode: null, serverReason: "Failed to fetch", transportFailure: "network" }, t),
+    "No reply received; you can retry.",
+  );
 });

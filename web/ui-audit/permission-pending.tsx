@@ -19,6 +19,7 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import type { components } from "@/api/schema";
 import { ConfirmHost } from "@/components/confirm-dialog";
+import { permissionApplyTiming, resetPermissionApplyStore } from "@/features/sessions/permission-pending-bar";
 import { SessionDetailInner } from "@/features/sessions/session-detail";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { LOCAL } from "@/lib/machines/key";
@@ -145,7 +146,7 @@ function withScenarioRoutes(
           );
         }
         if (scenario === "claude-apply-timeout") {
-          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+          return new Promise<Response>(() => undefined);
         }
         onApplied();
         return Response.json({ applied: "retired" });
@@ -168,7 +169,10 @@ function withScenarioRoutes(
 
 export async function mountPermissionPending(query: URLSearchParams): Promise<void> {
   clearLocalStorageSafely();
+  resetPermissionApplyStore();
   const scenario = (query.get("scenario") ?? "claude-idle") as PermissionPendingScenario;
+  permissionApplyTiming.timeoutMs = scenario === "claude-apply-timeout" ? 120 : 30_000;
+  permissionApplyTiming.requestTimeoutMs = 60_000;
   const lang = (query.get("lang") as LanguagePref | null) ?? "en";
   await applyLanguage(lang);
 

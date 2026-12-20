@@ -5,7 +5,7 @@
  * fails.
  */
 import { CheckIcon, XIcon } from "@phosphor-icons/react";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { ApiError, errorText } from "@/api/errors";
@@ -23,7 +23,7 @@ import {
   permissionStatus,
   type PermissionResident,
 } from "@/features/sessions/permission-status";
-import { thrownFailure, timeoutSignal } from "@/features/sessions/send-receipts";
+import { thrownFailure } from "@/features/sessions/send-receipts";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { sessionKey } from "@/lib/machines/key";
 
@@ -31,18 +31,123 @@ export { effectiveActivityBanner };
 
 type Source = components["schemas"]["Source"];
 
-/** Timing knobs (exported so unit tests can drive fast timeouts without waiting 30s). */
+/** Timing knobs (exported so unit tests can drive fast timeouts without waiting 30s/60s). */
 export const permissionApplyTiming = {
   timeoutMs: 30_000,
-  requestTimeoutMs: 120_000,
+  requestTimeoutMs: 60_000,
   appliedDismissMs: 4_000,
 };
 
-type ApplyPhase =
-  | { session: string; picked: string; phase: "applying" }
-  | { session: string; picked: string; phase: "applied" }
-  | { session: string; picked: string; phase: "failed"; statusCode: number | null; error: string }
-  | { session: string; picked: string; phase: "timed-out" };
+type ApplyEntry =
+  | { reqId: number; picked: string; phase: "applying"; inFlight: true }
+  | { reqId: number; picked: string; phase: "timed-out"; inFlight: true }
+  | { reqId: number; picked: string; phase: "applied"; inFlight: false }
+  | {
+      reqId: number;
+      picked: string;
+      phase: "failed";
+      inFlight: false;
+      statusCode: number | null;
+      error: string;
+      transportFailure?: "timeout" | "network" | null;
+    };
+
+interface SessionTimers {
+  visual: ReturnType<typeof setTimeout> | null;
+  dismiss: ReturnType<typeof setTimeout> | null;
+}
+
+/*
+ * Session-scoped apply state held outside the React tree so navigating to
+ * another session (or resizing across the mobile/desktop breakpoint) and
+ * returning never drops an in-flight lock or permits a duplicate apply POST.
+ */
+const applyEntries = new Map<string, ApplyEntry>();
+const applyTimers = new Map<string, SessionTimers>();
+const applyListeners = new Map<string, Set<() => void>>();
+const sessionOnChanged = new Map<string, () => void>();
+const confirmingSessions = new Set<string>();
+let nextApplyReqId = 1;
+
+function subscribeApply(session: string, listener: () => void): () => void {
+  let set = applyListeners.get(session);
+  if (!set) {
+    set = new Set();
+    applyListeners.set(session, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) applyListeners.delete(session);
+  };
+}
+
+function getApplyEntry(session: string): ApplyEntry | null {
+  return applyEntries.get(session) ?? null;
+}
+
+function emitApply(session: string): void {
+  const set = applyListeners.get(session);
+  if (!set) return;
+  for (const listener of set) listener();
+}
+
+function clearSessionTimers(session: string, which: "visual" | "dismiss" | "all"): void {
+  const timers = applyTimers.get(session);
+  if (!timers) return;
+  if ((which === "visual" || which === "all") && timers.visual !== null) {
+    clearTimeout(timers.visual);
+    timers.visual = null;
+  }
+  if ((which === "dismiss" || which === "all") && timers.dismiss !== null) {
+    clearTimeout(timers.dismiss);
+    timers.dismiss = null;
+  }
+  if (timers.visual === null && timers.dismiss === null) {
+    applyTimers.delete(session);
+  }
+}
+
+function ensureTimers(session: string): SessionTimers {
+  let timers = applyTimers.get(session);
+  if (!timers) {
+    timers = { visual: null, dismiss: null };
+    applyTimers.set(session, timers);
+  }
+  return timers;
+}
+
+function setApplyEntry(session: string, entry: ApplyEntry | null): void {
+  if (entry === null) {
+    clearSessionTimers(session, "all");
+    applyEntries.delete(session);
+    emitApply(session);
+    return;
+  }
+  if (entry.phase !== "applying") clearSessionTimers(session, "visual");
+  if (entry.phase !== "applied") clearSessionTimers(session, "dismiss");
+  applyEntries.set(session, entry);
+  if (entry.phase === "applied") {
+    clearSessionTimers(session, "dismiss");
+    const timers = ensureTimers(session);
+    timers.dismiss = setTimeout(() => {
+      const cur = applyEntries.get(session);
+      if (cur && cur.reqId === entry.reqId && cur.phase === "applied") {
+        setApplyEntry(session, null);
+      }
+    }, permissionApplyTiming.appliedDismissMs);
+  }
+  emitApply(session);
+}
+
+/** Clear all session-scoped apply entries and timers (for isolated tests/fixtures). */
+export function resetPermissionApplyStore(): void {
+  for (const session of [...applyTimers.keys()]) clearSessionTimers(session, "all");
+  const sessions = [...applyEntries.keys()];
+  applyEntries.clear();
+  confirmingSessions.clear();
+  for (const session of sessions) emitApply(session);
+}
 
 type PendingBarChoice = Pick<
   ReturnType<typeof useComposerChoice>,
@@ -115,158 +220,148 @@ export function PermissionPendingBar({
     [choice.permissionOptions],
   );
 
-  const [applyState, setApplyState] = useState<ApplyPhase | null>(null);
-  const inFlightRef = useRef(false);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const storedApply = useSyncExternalStore(
+    (cb) => subscribeApply(session, cb),
+    () => getApplyEntry(session),
+    () => null,
+  );
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
+  useEffect(() => {
+    const notify = () => onChangedRef.current();
+    sessionOnChanged.set(session, notify);
+    return () => {
+      if (sessionOnChanged.get(session) === notify) {
+        sessionOnChanged.delete(session);
+      }
+    };
+  }, [session]);
 
-  const clearApplyTimer = () => {
-    if (timeoutRef.current !== null) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-  };
-
-  useEffect(() => clearApplyTimer, []);
-
-  // Only keep apply state belonging to this session and the pick it was
-  // started for (changing sessions or picking a new mode clears stale state).
-  // A previous apply failure also clears immediately once the live process
-  // converges on the picked mode or the pending state is gone.
+  // Keep any in-flight entry locked for this session across remounts and pick
+  // changes until the request settles. Settled entries (`applied` / `failed`)
+  // apply only to the pick they were started for, and a `failed` banner clears
+  // immediately once the live process converges or the pending state is gone.
   const failedObsolete =
-    applyState?.phase === "failed" &&
-    (isPermissionApplied(resident, applyState.picked) || !status.pending || status.suppressedByParkedHead);
+    storedApply?.phase === "failed" &&
+    (isPermissionApplied(resident, storedApply.picked) || !status.pending || status.suppressedByParkedHead);
   const activeApply =
-    applyState && applyState.session === session && applyState.picked === choice.activePermission && !failedObsolete
-      ? applyState
+    storedApply &&
+    (storedApply.inFlight || (storedApply.picked === choice.activePermission && !failedObsolete))
+      ? storedApply
       : null;
 
-  // Clear stale apply state once the live process matches the picked mode or
-  // exits so the next message starts fresh.
+  // Converge session-scoped apply state when the live process matches the
+  // picked mode or exits so the next message starts fresh.
   useEffect(() => {
-    if (!applyState || applyState.session !== session || applyState.picked !== choice.activePermission) return;
-    if (applyState.phase === "failed") {
-      if (isPermissionApplied(resident, applyState.picked) || !status.pending || status.suppressedByParkedHead) {
-        setApplyState(null);
+    if (!storedApply) return;
+    if (storedApply.phase === "failed") {
+      if (isPermissionApplied(resident, storedApply.picked) || !status.pending || status.suppressedByParkedHead) {
+        setApplyEntry(session, null);
       }
       return;
     }
-    if (applyState.phase !== "applying" && applyState.phase !== "timed-out") return;
-    if (!isPermissionApplied(resident, applyState.picked)) return;
-    clearApplyTimer();
-    setApplyState({ session, picked: applyState.picked, phase: "applied" });
-  }, [applyState, choice.activePermission, resident, session, status.pending, status.suppressedByParkedHead]);
-
-  // Auto-hide the "Applied" confirmation after ~4 seconds.
-  useEffect(() => {
-    if (activeApply?.phase !== "applied") return;
-    const timer = setTimeout(() => {
-      setApplyState((cur) => (cur?.session === session && cur.phase === "applied" ? null : cur));
-    }, permissionApplyTiming.appliedDismissMs);
-    return () => clearTimeout(timer);
-  }, [activeApply?.phase, activeApply?.picked, session]);
-
-  // Reset the in-flight guard if the panel moved to another session.
-  const prevSessionRef = useRef(session);
-  if (prevSessionRef.current !== session) {
-    prevSessionRef.current = session;
-    inFlightRef.current = false;
-    clearApplyTimer();
-  }
+    if (!storedApply.inFlight) return;
+    if (!isPermissionApplied(resident, storedApply.picked)) return;
+    setApplyEntry(session, {
+      reqId: storedApply.reqId,
+      picked: choice.activePermission,
+      phase: "applied",
+      inFlight: false,
+    });
+  }, [choice.activePermission, resident, session, status.pending, status.suppressedByParkedHead, storedApply]);
 
   const handleApply = async () => {
-    if (inFlightRef.current || !status.canApply) return;
-    inFlightRef.current = true;
+    if (applyEntries.get(session)?.inFlight || confirmingSessions.has(session) || !status.canApply) return;
     const targetPicked = choice.activePermission;
     const targetSession = session;
 
-    try {
-      if (status.needsConfirm) {
+    if (status.needsConfirm) {
+      confirmingSessions.add(targetSession);
+      let ok = false;
+      try {
         const message = formatApplyConfirmMessage(status, t, labels);
-        const ok = await requestConfirm(message, { confirmLabel: t("Apply now"), danger: true });
-        if (!ok) return;
+        ok = await requestConfirm(message, { confirmLabel: t("Apply now"), danger: true });
+      } finally {
+        confirmingSessions.delete(targetSession);
       }
+      if (!ok || applyEntries.get(targetSession)?.inFlight) return;
+    }
 
-      clearApplyTimer();
-      setApplyState({ session: targetSession, picked: targetPicked, phase: "applying" });
+    const reqId = nextApplyReqId++;
+    setApplyEntry(targetSession, { reqId, picked: targetPicked, phase: "applying", inFlight: true });
 
-      timeoutRef.current = setTimeout(() => {
-        timeoutRef.current = null;
-        setApplyState((cur) =>
-          cur?.session === targetSession && cur.picked === targetPicked && cur.phase === "applying"
-            ? { session: targetSession, picked: targetPicked, phase: "timed-out" }
-            : cur,
-        );
-        onChangedRef.current();
-      }, permissionApplyTiming.timeoutMs);
+    clearSessionTimers(targetSession, "visual");
+    const timers = ensureTimers(targetSession);
+    timers.visual = setTimeout(() => {
+      const cur = applyEntries.get(targetSession);
+      if (cur && cur.inFlight && cur.reqId === reqId && cur.phase === "applying") {
+        setApplyEntry(targetSession, { reqId, picked: targetPicked, phase: "timed-out", inFlight: true });
+        sessionOnChanged.get(targetSession)?.();
+      }
+    }, permissionApplyTiming.timeoutMs);
 
-      const res = await api.POST("/api/sessions/{source}/{id}/settings/apply", {
-        params: { path: { source, id } },
-        signal: timeoutSignal(permissionApplyTiming.requestTimeoutMs),
+    const controller = new AbortController();
+    let requestTimer: ReturnType<typeof setTimeout> | null = null;
+    let onAbort: (() => void) | null = null;
+
+    try {
+      const abortPromise = new Promise<never>((_, reject) => {
+        onAbort = () =>
+          reject(controller.signal.reason ?? new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+        controller.signal.addEventListener("abort", onAbort, { once: true });
       });
+      requestTimer = setTimeout(() => {
+        controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      }, permissionApplyTiming.requestTimeoutMs);
+
+      const res = await Promise.race([
+        api.POST("/api/sessions/{source}/{id}/settings/apply", {
+          params: { path: { source, id } },
+          signal: controller.signal,
+        }),
+        abortPromise,
+      ]);
+
+      const cur = applyEntries.get(targetSession);
+      if (!cur || !cur.inFlight || cur.reqId !== reqId) return;
+
       if (res.error || !res.response.ok) {
-        clearApplyTimer();
         const reason = res.error ? errorText(new ApiError(res.error)) : `HTTP ${res.response.status}`;
-        setApplyState((cur) =>
-          cur?.session === targetSession &&
-          cur.picked === targetPicked &&
-          (cur.phase === "applying" || cur.phase === "timed-out")
-            ? {
-                session: targetSession,
-                picked: targetPicked,
-                phase: "failed",
-                statusCode: res.response.status,
-                error: reason,
-              }
-            : cur,
-        );
-        onChangedRef.current();
+        setApplyEntry(targetSession, {
+          reqId,
+          picked: targetPicked,
+          phase: "failed",
+          inFlight: false,
+          statusCode: res.response.status,
+          error: reason,
+        });
+        sessionOnChanged.get(targetSession)?.();
         return;
       }
+
       // Refresh session state immediately so `resident` converges without
       // waiting for the next 2s state frame.
-      onChangedRef.current();
+      sessionOnChanged.get(targetSession)?.();
       if (res.data?.applied === "notNeeded") {
-        clearApplyTimer();
-        setApplyState((cur) =>
-          cur?.session === targetSession &&
-          cur.picked === targetPicked &&
-          (cur.phase === "applying" || cur.phase === "timed-out")
-            ? { session: targetSession, picked: targetPicked, phase: "applied" }
-            : cur,
-        );
+        setApplyEntry(targetSession, { reqId, picked: targetPicked, phase: "applied", inFlight: false });
       }
     } catch (err) {
-      clearApplyTimer();
-      if (thrownFailure(err).kind === "timeout") {
-        setApplyState((cur) =>
-          cur?.session === targetSession &&
-          cur.picked === targetPicked &&
-          (cur.phase === "applying" || cur.phase === "timed-out")
-            ? { session: targetSession, picked: targetPicked, phase: "timed-out" }
-            : cur,
-        );
-        onChangedRef.current();
-      } else {
-        const message = errorText(err);
-        setApplyState((cur) =>
-          cur?.session === targetSession &&
-          cur.picked === targetPicked &&
-          (cur.phase === "applying" || cur.phase === "timed-out")
-            ? {
-                session: targetSession,
-                picked: targetPicked,
-                phase: "failed",
-                statusCode: null,
-                error: message,
-              }
-            : cur,
-        );
-        onChangedRef.current();
-      }
+      const cur = applyEntries.get(targetSession);
+      if (!cur || !cur.inFlight || cur.reqId !== reqId) return;
+      const transportFailure = thrownFailure(err).kind === "timeout" ? "timeout" : "network";
+      setApplyEntry(targetSession, {
+        reqId,
+        picked: targetPicked,
+        phase: "failed",
+        inFlight: false,
+        statusCode: null,
+        error: errorText(err),
+        transportFailure,
+      });
+      sessionOnChanged.get(targetSession)?.();
     } finally {
-      inFlightRef.current = false;
+      if (requestTimer !== null) clearTimeout(requestTimer);
+      if (onAbort !== null) controller.signal.removeEventListener("abort", onAbort);
     }
   };
 
@@ -296,6 +391,7 @@ export function PermissionPendingBar({
           {
             statusCode: activeApply.statusCode,
             serverReason: activeApply.error,
+            transportFailure: activeApply.transportFailure,
             resident,
             hasPendingApproval,
             turnRunning,
@@ -415,7 +511,7 @@ export function PermissionPendingBar({
           className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 tabular-nums text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
         >
           <span className="min-w-0 flex-1 break-words">
-            {noticeText ? renderWithMonoModes(noticeText, modeTokens) : null}
+            {noticeText ? renderWithMonoModes(noticeText, modeTokens) : t("Applying…")}
           </span>
           <button
             type="button"

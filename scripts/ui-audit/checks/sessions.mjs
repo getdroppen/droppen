@@ -2695,6 +2695,10 @@ async function auditPermissionPending(theme, view, context) {
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.locator('[role="listbox"] [role="option"]', { hasText: "plan" }).click();
   await page.waitForSelector("[data-permission-save-error]", { timeout: 5_000 });
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.waitForTimeout(300);
   const saveFailMetrics = await checkBarAndVisuals("save-failed", { expectBar: false, expectBtn: false });
   if (saveFailMetrics.hasDot || saveFailMetrics.hasBar || !saveFailMetrics.saveErrText.includes("reverted to acceptEdits")) {
     fail("permission-pending.save-failed.rollback", saveFailMetrics, "rolled back to acceptEdits with no pending dot/bar");

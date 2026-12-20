@@ -1496,6 +1496,7 @@ export const zhTW: Record<string, string> = {
   "Answer the pending question or permission request first.": "先處理待處理的提問或權限請求",
   "Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.": "回合進行中：本回合結束後隨下一則訊息生效，或先停止回合",
   "Could not apply just now; you can retry now.": "剛才沒能套用，現在可以重試",
+  "No reply received; you can retry.": "沒有收到回覆，可以重試",
   "Retry": "重試",
   "Still applying — check session status for the latest state.": "仍在套用，以工作階段狀態為準",
   "Could not save permission, reverted to {{mode}}: {{reason}}": "儲存權限選擇失敗，已改回 {{mode}}：{{reason}}",

@@ -1497,6 +1497,7 @@ export const ja: Record<string, string> = {
   "Answer the pending question or permission request first.": "先に保留中の質問または権限リクエストを処理してください。",
   "Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.": "ターン実行中：このターン終了後の次のメッセージで適用されるか、先にターンを停止してください。",
   "Could not apply just now; you can retry now.": "先ほどは適用できませんでしたが、今すぐ再試行できます。",
+  "No reply received; you can retry.": "応答がありませんでした。再試行できます。",
   "Retry": "再試行",
   "Still applying — check session status for the latest state.": "適用を継続中です。最新の状態はセッション状態を確認してください。",
   "Could not save permission, reverted to {{mode}}: {{reason}}": "権限設定の保存に失敗したため {{mode}} に戻しました：{{reason}}",

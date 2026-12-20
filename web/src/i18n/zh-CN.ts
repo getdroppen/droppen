@@ -1496,6 +1496,7 @@ export const zhCN: Record<string, string> = {
   "Answer the pending question or permission request first.": "先处理待处理的提问或权限请求",
   "Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.": "回合进行中：本回合结束后随下一条消息生效，或先停止回合",
   "Could not apply just now; you can retry now.": "刚才没能应用，现在可以重试",
+  "No reply received; you can retry.": "没有收到答复，可以重试",
   "Retry": "重试",
   "Still applying — check session status for the latest state.": "还在应用，以会话状态为准",
   "Could not save permission, reverted to {{mode}}: {{reason}}": "保存权限选择失败，已改回 {{mode}}：{{reason}}",

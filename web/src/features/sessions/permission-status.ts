@@ -452,17 +452,20 @@ const TRANSIENT_APPLY_409_RE = /turn is running|waiting for an answer|reading ba
 
 /**
  * Localize an "Apply now" failure using the refreshed session state when HTTP
- * 409 arrives without a machine error code:
- *   1. Pending question or permission prompt → localized prompt reason.
- *   2. Turn still in flight → localized turn-in-progress reason.
- *   3. State already cleared back to idle (`canApply`) after a transient 409 →
- *      clear retryable fallback instead of stale English refusal text.
- *   4. Otherwise → the server's original message.
+ * 409 arrives without a machine error code, or when the request timed out /
+ * lost its network reply:
+ *   1. Transport timeout or network loss → localized retryable no-reply message.
+ *   2. HTTP 409 + pending question or permission prompt → localized prompt reason.
+ *   3. HTTP 409 + turn still in flight → localized turn-in-progress reason.
+ *   4. HTTP 409 + state already cleared back to idle (`canApply`) after a
+ *      transient refusal → clear retryable fallback instead of stale English text.
+ *   5. Otherwise → the server's original message.
  */
 export function formatApplyFailureReason(
   input: {
     statusCode: number | null;
     serverReason: string;
+    transportFailure?: "timeout" | "network" | null;
     resident: PermissionResident | null | undefined;
     hasPendingApproval: boolean;
     turnRunning: boolean;
@@ -470,6 +473,9 @@ export function formatApplyFailureReason(
   },
   t: TranslateFn,
 ): string {
+  if (input.transportFailure === "timeout" || input.transportFailure === "network") {
+    return t("No reply received; you can retry.");
+  }
   if (input.statusCode === 409) {
     if (input.hasPendingApproval || input.resident?.asking === true) {
       return t("Answer the pending question or permission request first.");

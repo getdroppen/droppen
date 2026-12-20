@@ -17,7 +17,9 @@ const { act } = await import("react");
 const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
 const { useComposerChoice } = await import("../src/features/sessions/composer-controls.js");
 const { ComposerPermissionChip } = await import("../src/features/sessions/permission-chip.js");
-const { PermissionPendingBar, permissionApplyTiming } = await import("../src/features/sessions/permission-pending-bar.js");
+const { PermissionPendingBar, permissionApplyTiming, resetPermissionApplyStore } = await import(
+  "../src/features/sessions/permission-pending-bar.js"
+);
 const { mq } = await import("../src/lib/machines/query.js");
 
 type Transport = import("../src/lib/transport/index.js").Transport;
@@ -156,6 +158,7 @@ test("Apply now transitions through 409 race fallback, safe retry (no duplicate 
   t.after(() => {
     permissionApplyTiming.timeoutMs = prevTimeout;
     permissionApplyTiming.appliedDismissMs = prevDismiss;
+    resetPermissionApplyStore();
   });
 
   let mode: "fail-race" | "fail-working" | "hang" = "fail-race";
@@ -262,11 +265,18 @@ test("Apply now transitions through 409 race fallback, safe retry (no duplicate 
   await until("applied banner auto-dismissed", () => bar() === null);
 });
 
-test("failed apply banner clears once permissionMode converges on picked mode", async (t) => {
+test("failed apply banner clears once permissionMode converges on picked mode and late 409 after convergence is ignored", async (t) => {
+  let mode: "immediate-409" | "delayed-409" = "immediate-409";
+  let resolveDelayed!: (res: Response) => void;
   const transport: Transport = {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
       if (request.method === "POST" && url.pathname === "/api/sessions/claude/s-m2/settings/apply") {
+        if (mode === "delayed-409") {
+          return new Promise<Response>((resolve) => {
+            resolveDelayed = resolve;
+          });
+        }
         return Response.json(
           { error: "a turn is running; the new settings apply once it ends, or stop it first" },
           { status: 409 },
@@ -279,6 +289,7 @@ test("failed apply banner clears once permissionMode converges on picked mode", 
     openSocket: harness.noopSocket,
   };
   harness.openLocalMachine(transport);
+  t.after(() => resetPermissionApplyStore());
 
   let setResident!: (r: PermissionResident | null) => void;
   function Stateful() {
@@ -309,13 +320,13 @@ test("failed apply banner clears once permissionMode converges on picked mode", 
   const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
   await until("pending bar ready", () => applyBtn() !== null);
 
+  // 1. After 409, a turn starts and restarts the process in "plan" mode -> failed banner disappears completely.
   await act(async () => void click(applyBtn()!));
   await until("failed state shown", () => bar()?.getAttribute("data-apply-state") === "failed");
 
-  // Simulate the turn ending and the next message starting the process in "plan" mode.
   await act(async () =>
     setResident({
-      phase: "idle",
+      phase: "working",
       permissionMode: "plan",
       background: 0,
       scheduled: 0,
@@ -323,7 +334,46 @@ test("failed apply banner clears once permissionMode converges on picked mode", 
       awaitingBackground: false,
     }),
   );
-  await until("failed banner cleared on convergence", () => bar() === null);
+  await until("failed banner cleared when new process runs picked mode", () => bar() === null);
+
+  // 2. Variant: while apply is in flight, process converges to "plan" -> shows Applied; a late 409 must NOT turn it into failed.
+  await act(async () =>
+    setResident({
+      phase: "idle",
+      permissionMode: "acceptEdits",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    }),
+  );
+  await until("pending bar restored", () => applyBtn() !== null);
+  mode = "delayed-409";
+  await act(async () => void click(applyBtn()!));
+  await until("applying shown", () => bar()?.getAttribute("data-apply-state") === "applying");
+
+  await act(async () =>
+    setResident({
+      phase: "working",
+      permissionMode: "plan",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    }),
+  );
+  await until("converged to applied", () => bar()?.getAttribute("data-apply-state") === "applied");
+
+  await act(async () => {
+    resolveDelayed(
+      Response.json(
+        { error: "a turn is running; the new settings apply once it ends, or stop it first" },
+        { status: 409 },
+      ),
+    );
+    await sleep(30);
+  });
+  assert.equal(bar()?.getAttribute("data-apply-state"), "applied", "late 409 must not overwrite applied state");
 });
 
 test("visual timeout keeps apply request alive so a late 409 or 200 settles timed-out", async (t) => {
@@ -337,6 +387,7 @@ test("visual timeout keeps apply request alive so a late 409 or 200 settles time
     permissionApplyTiming.timeoutMs = prevTimeout;
     permissionApplyTiming.requestTimeoutMs = prevReqTimeout;
     permissionApplyTiming.appliedDismissMs = prevDismiss;
+    resetPermissionApplyStore();
   });
 
   const pendingReqs: Array<{ signal: AbortSignal; resolve: (res: Response) => void }> = [];
@@ -509,4 +560,171 @@ test("out-of-order failure of an earlier pick does not overwrite a newer success
   await until("prefs invalidated after stale error", () => prefsGetCalls > getsBeforeFail);
   assert.equal(trigger()?.textContent, "auto", "newer successful pick preserved");
   assert.equal(document.querySelector("[data-permission-save-error]"), null, "no misleading revert error");
+});
+
+test("hanging apply request hits request timeout cap and enters retryable failed state with localized reason", async (t) => {
+  const prevTimeout = permissionApplyTiming.timeoutMs;
+  const prevReqTimeout = permissionApplyTiming.requestTimeoutMs;
+  const prevDismiss = permissionApplyTiming.appliedDismissMs;
+  permissionApplyTiming.timeoutMs = 40;
+  permissionApplyTiming.requestTimeoutMs = 120;
+  permissionApplyTiming.appliedDismissMs = 80;
+  t.after(() => {
+    permissionApplyTiming.timeoutMs = prevTimeout;
+    permissionApplyTiming.requestTimeoutMs = prevReqTimeout;
+    permissionApplyTiming.appliedDismissMs = prevDismiss;
+    resetPermissionApplyStore();
+  });
+
+  let applyCalls = 0;
+  let lastSignal: AbortSignal | null = null;
+  let mode: "hang" | "network-error" | "succeed" = "hang";
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname === "/api/sessions/claude/s-cap/settings/apply") {
+        applyCalls += 1;
+        lastSignal = request.signal;
+        if (mode === "hang") return new Promise<Response>(() => undefined);
+        if (mode === "network-error") throw new TypeError("Failed to fetch");
+        return Response.json({ applied: "notNeeded" });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const resident: PermissionResident = {
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 0,
+    scheduled: 0,
+    asking: false,
+    awaitingBackground: false,
+  };
+  const page = await harness.mountTree(<HarnessView id="s-cap" resident={resident} />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "plan" } },
+        sessions: { "claude/s-cap": { permission: "plan" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const applyBtn = () => document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+  await until("pending bar ready", () => applyBtn() !== null);
+
+  // 1. Hanging request first hits 30s visual hint (40ms), then hits 60s abort cap (120ms) -> failed + Retry enabled.
+  await act(async () => void click(applyBtn()!));
+  await until("visual timed-out hint", () => bar()?.getAttribute("data-apply-state") === "timed-out");
+  await until("request timeout cap settles into failed", () => bar()?.getAttribute("data-apply-state") === "failed");
+  assert.equal(lastSignal?.aborted, true, "request AbortSignal aborted at cap");
+  assert.match(bar()!.textContent ?? "", /Apply failed: No reply received; you can retry\./);
+  assert.equal(applyBtn()?.disabled, false, "Retry enabled after request timeout cap");
+
+  // 2. Network error also enters localized retryable failed state.
+  mode = "network-error";
+  await act(async () => void click(applyBtn()!));
+  await until("network error enters failed", () => applyCalls === 2 && bar()?.getAttribute("data-apply-state") === "failed");
+  assert.match(bar()!.textContent ?? "", /Apply failed: No reply received; you can retry\./);
+  assert.equal(applyBtn()?.disabled, false, "Retry enabled after network error");
+
+  // 3. Subsequent retry succeeds cleanly.
+  mode = "succeed";
+  await act(async () => void click(applyBtn()!));
+  await until("retry succeeds", () => bar()?.getAttribute("data-apply-state") === "applied");
+  assert.equal(applyCalls, 3);
+});
+
+test("in-flight apply lock survives unmounting and remounting the session view without allowing a duplicate POST", async (t) => {
+  const prevTimeout = permissionApplyTiming.timeoutMs;
+  const prevReqTimeout = permissionApplyTiming.requestTimeoutMs;
+  permissionApplyTiming.timeoutMs = 50;
+  permissionApplyTiming.requestTimeoutMs = 5_000;
+  t.after(() => {
+    permissionApplyTiming.timeoutMs = prevTimeout;
+    permissionApplyTiming.requestTimeoutMs = prevReqTimeout;
+    resetPermissionApplyStore();
+  });
+
+  let applyCalls = 0;
+  let resolveApply!: (res: Response) => void;
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname === "/api/sessions/claude/s-remount/settings/apply") {
+        applyCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolveApply = resolve;
+        });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const resident: PermissionResident = {
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 0,
+    scheduled: 0,
+    asking: false,
+    awaitingBackground: false,
+  };
+
+  let setShowSession!: (show: boolean) => void;
+  function NavHost() {
+    const [show, setShow] = React.useState(true);
+    setShowSession = setShow;
+    return show ? <HarnessView id="s-remount" resident={resident} /> : <div data-other-session="">other</div>;
+  }
+
+  const page = await harness.mountTree(<NavHost />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "plan" } },
+        sessions: { "claude/s-remount": { permission: "plan" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const applyBtn = () => document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+  await until("pending bar ready", () => applyBtn() !== null);
+
+  // Start apply and wait until timed-out hint is active.
+  await act(async () => void click(applyBtn()!));
+  await until("timed-out active", () => bar()?.getAttribute("data-apply-state") === "timed-out");
+  assert.equal(applyCalls, 1);
+
+  // Simulate navigating to another session (unmounting PermissionPendingBar) and returning.
+  await act(async () => setShowSession(false));
+  await until("switched away", () => document.querySelector("[data-other-session]") !== null);
+
+  await act(async () => setShowSession(true));
+  await until("remounted still locked in timed-out", () => bar()?.getAttribute("data-apply-state") === "timed-out");
+  assert.equal(applyBtn()?.disabled, true, "button remains disabled after remount");
+
+  // Attempting to click the disabled button must not issue a second apply POST.
+  await act(async () => void click(applyBtn()!));
+  await sleep(30);
+  assert.equal(applyCalls, 1, "still only one apply POST after unmount/remount");
+
+  // Resolving the original request settles cleanly.
+  await act(async () => {
+    resolveApply(Response.json({ applied: "notNeeded" }));
+    await sleep(30);
+  });
+  await until("original request settles into applied", () => bar()?.getAttribute("data-apply-state") === "applied");
 });
