@@ -234,24 +234,26 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
 /// Sign-in and per-connection rate-limit state for a single WebSocket connection.
 ///
 /// Lives for the duration of [`connection`]: created before sign-in with
-/// pre-login defaults, populated on a successful `login`, and updated whenever
-/// the account's shared [`ConnRate`] changes.
+/// pre-login defaults, populated on a successful `login`, and re-synced on each
+/// inbound message from this connection's [`ConnRate`], which the Hub's
+/// throttle and ticket renewals write.
 struct ConnState {
     /// `None` before a successful `login`; `Some((role, account, current))`
     /// once signed in, where `role` is the ticket's role (agent or device),
-    /// `account` is the owning account ID, and `current` holds the shared
-    /// atomic rate, frame-rate, throttle, expiry, and meter handles updated by
-    /// the Hub or ticket renewal.
+    /// `account` is the owning account ID, and `current` holds this
+    /// connection's atomic rate, frame-rate, throttle, expiry, and account
+    /// meter handles updated by the Hub or ticket renewal.
     signed: Option<(TicketRole, String, ConnRate)>,
     /// Active per-connection byte rate limit in bytes per second. Starts at
-    /// 4 MiB/s before sign-in, is loaded from the ticket on sign-in, and is
-    /// synchronized from `signed`'s [`ConnRate`] whenever the account's
-    /// effective rate changes.
+    /// 4 MiB/s before sign-in; on sign-in it is the ticket's `bytes_per_sec`,
+    /// or the Hub's throttle while the account is throttled; re-read from
+    /// `signed`'s [`ConnRate`] on each inbound message, so a throttle change or
+    /// a renewal takes effect there.
     rate: u64,
     /// Active per-connection frame rate limit in frames per second. Starts at
-    /// [`FRAMES_PER_SEC`] before sign-in, is loaded from the ticket on
-    /// sign-in, and is synchronized from `signed`'s [`ConnRate`] alongside
-    /// `rate`.
+    /// [`FRAMES_PER_SEC`] before sign-in; on sign-in it is the ticket's
+    /// `frames_per_sec`; re-read from `signed`'s [`ConnRate`] on each inbound
+    /// message alongside `rate`, so a ticket renewal takes effect there.
     frames: u64,
     /// Per-connection byte and frame token buckets enforcing `rate` and
     /// `frames`. Layered independently of account-wide throttling
