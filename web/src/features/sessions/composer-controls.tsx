@@ -684,7 +684,7 @@ export function useComposerChoice(
         setTurboHere(v === TURBO_PERMISSION);
         if (v === TURBO_PERMISSION) return;
       }
-      permSave.save(v);
+      permSave.save(v, acpActivePermission);
     };
     return {
       models,
@@ -701,6 +701,7 @@ export function useComposerChoice(
       setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
       permissionSaving: permSave.permissionSaving,
       permissionSaveError: permSave.permissionSaveError,
+      permissionSaveRevertedTo: permSave.permissionSaveRevertedTo,
       clearPermissionSaveError: permSave.clearPermissionSaveError,
       turboStillOn: !!scope && turboOn && acpActivePermission !== TURBO_PERMISSION,
       turboPending: !!scope && !turboOn && !turboFellBack && acpActivePermission === TURBO_PERMISSION && (liveTurbo ? true : !!cliChoice),
@@ -728,9 +729,10 @@ export function useComposerChoice(
     setEffort,
     permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
     activePermission,
-    setPermission: permSave.save,
+    setPermission: (v: string) => permSave.save(v, activePermission),
     permissionSaving: permSave.permissionSaving,
     permissionSaveError: permSave.permissionSaveError,
+    permissionSaveRevertedTo: permSave.permissionSaveRevertedTo,
     clearPermissionSaveError: permSave.clearPermissionSaveError,
     turboStillOn: false,
     turboPending: false,

@@ -2603,24 +2603,35 @@ async function auditPermissionPending(theme, view, context) {
   }
   await snap(page, { path: `${out}/permission-pending-apply-confirm-${theme}-${view.name}.png`, animations: "disabled" });
 
-  // 3. Claude busy (button disabled with visible reason).
+  // 3. Claude parked queue head: pending bar stays hidden while picker keeps dot & dropdown labels.
+  await load("claude-parked");
+  const parkedMetrics = await checkBarAndVisuals("claude-parked", { expectBar: false, expectBtn: false });
+  if (parkedMetrics.hasBar) fail("permission-pending.claude-parked.no-dup-bar", parkedMetrics, "no duplicate pending bar when queue head is parked");
+  if (!parkedMetrics.hasDot) fail("permission-pending.claude-parked.dot", parkedMetrics, "pending dot stays visible on closed trigger");
+  await snap(page, { path: `${out}/permission-pending-claude-parked-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 4. Claude busy (button disabled with visible reason).
   await load("claude-busy");
   await checkBarAndVisuals("claude-busy", { expectBtn: true, expectBtnDisabled: true });
   const busyReason = await page.locator("[data-permission-disabled-reason]").textContent();
   if (!busyReason?.trim()) fail("permission-pending.claude-busy.reason", busyReason, "visible disabled reason");
   await snap(page, { path: `${out}/permission-pending-claude-busy-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  // 4. Codex next-turn (no Apply now button).
+  // 5. Codex next-turn (no Apply now button).
   await load("codex-next-turn");
   await checkBarAndVisuals("codex-next-turn", { expectBtn: false });
   await snap(page, { path: `${out}/permission-pending-codex-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  // 5. agy Turbo restarting (LiveDot + Restarting agent…).
+  // 6. agy Turbo restarting (LiveDot + Restarting agent…, no conflicting ActivityBar).
   await load("agy-turbo-restarting");
   await checkBarAndVisuals("agy-turbo-restarting", { expectBtn: false });
+  const hasActivityDuringRestart = (await page.locator("[data-activity-bar]").count()) > 0;
+  if (hasActivityDuringRestart) {
+    fail("permission-pending.agy-turbo-restarting.no-activity-bar", hasActivityDuringRestart, "no conflicting activity bar while idle-restarting for Turbo");
+  }
   await snap(page, { path: `${out}/permission-pending-agy-turbo-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  // 6. Apply-now interactive states (loading, applied, failed, timeout).
+  // 7. Apply-now interactive states (loading, applied, failed, timeout) + save rollback.
   await load("claude-apply-hang");
   await page.locator("[data-permission-apply-button]").click();
   await page.waitForSelector('[data-permission-pending-bar][data-apply-state="applying"]', { timeout: 5_000 });
@@ -2636,7 +2647,11 @@ async function auditPermissionPending(theme, view, context) {
   await load("claude-apply-fail");
   await page.locator("[data-permission-apply-button]").click();
   await page.waitForSelector('[data-permission-pending-bar][data-apply-state="failed"]', { timeout: 5_000 });
-  await checkBarAndVisuals("apply-failed", { expectBtn: true, expectBtnDisabled: false });
+  await page.waitForFunction(
+    () => (document.querySelector('[data-permission-pending-bar][data-apply-state="failed"]')?.textContent ?? "").includes("Turn in progress"),
+    { timeout: 5_000 },
+  );
+  const failMetrics = await checkBarAndVisuals("apply-failed", { expectBtn: true });
   await snap(page, { path: `${out}/permission-pending-apply-failed-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
   await load("claude-apply-timeout");
@@ -2644,6 +2659,17 @@ async function auditPermissionPending(theme, view, context) {
   await page.waitForSelector('[data-permission-pending-bar][data-apply-state="timed-out"]', { timeout: 5_000 });
   await checkBarAndVisuals("apply-timeout", { expectBtn: true, expectBtnDisabled: true });
   await snap(page, { path: `${out}/permission-pending-apply-timeout-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-save-fail");
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"] [role="option"]', { hasText: "plan" }).click();
+  await page.waitForSelector("[data-permission-save-error]", { timeout: 5_000 });
+  const saveFailMetrics = await checkBarAndVisuals("save-failed", { expectBar: false, expectBtn: false });
+  if (saveFailMetrics.hasDot || saveFailMetrics.hasBar || !saveFailMetrics.saveErrText.includes("reverted to acceptEdits")) {
+    fail("permission-pending.save-failed.rollback", saveFailMetrics, "rolled back to acceptEdits with no pending dot/bar");
+  }
+  await snap(page, { path: `${out}/permission-pending-save-failed-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
   await page.close();
 }

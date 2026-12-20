@@ -51,8 +51,13 @@ export function usePermissionSave({
   const prefsKey = scope ? `${source}/${scope}` : null;
   const scopeKey = `${machine}|${source}|${scope ?? ""}`;
 
-  const [permErrorState, setPermErrorState] = useState<{ key: string; message: string } | null>(null);
+  const [permErrorState, setPermErrorState] = useState<{
+    key: string;
+    message: string;
+    revertedTo: string | null;
+  } | null>(null);
   const permissionSaveError = permErrorState?.key === scopeKey ? permErrorState.message : null;
+  const permissionSaveRevertedTo = permErrorState?.key === scopeKey ? permErrorState.revertedTo : null;
   const clearPermissionSaveError = () => setPermErrorState(null);
 
   const [turboRestartState, setTurboRestartState] = useState<{ key: string; wantTurbo: boolean } | null>(null);
@@ -66,7 +71,7 @@ export function usePermissionSave({
 
   const mutation = useMutation({
     networkMode: "always",
-    mutationFn: async (permission: string) => {
+    mutationFn: async ({ permission }: { permission: string; previous?: string }) => {
       const patch: ComposerChoice = { permission };
       const res = scope
         ? await api.PUT("/api/composer-prefs/{source}/{id}", {
@@ -82,7 +87,7 @@ export function usePermissionSave({
       if (!res.response.ok) throw new Error(`HTTP ${res.response.status}`);
       return res.data;
     },
-    onMutate: (permission) => {
+    onMutate: ({ permission, previous }) => {
       setPermErrorState(null);
       const prevBulk = queryClient.getQueryData<ComposerPrefs>(mq(machine, "composer-prefs"));
       const prevSingle = scope
@@ -105,7 +110,12 @@ export function usePermissionSave({
           ...stamped,
         }));
       }
-      return { prevBulk, prevSingle, key: scopeKey };
+      const revertedTo =
+        previous ??
+        prevSingle?.permission ??
+        (prefsKey ? prevBulk?.sessions[prefsKey]?.permission : prevBulk?.defaults[source]?.permission) ??
+        null;
+      return { prevBulk, prevSingle, key: scopeKey, revertedTo };
     },
     onSuccess: (doc) => {
       if (doc) {
@@ -115,29 +125,30 @@ export function usePermissionSave({
         }
       }
     },
-    onError: (error, _permission, ctx) => {
+    onError: (error, _vars, ctx) => {
       if (ctx) {
         queryClient.setQueryData(mq(machine, "composer-prefs"), ctx.prevBulk);
         if (scope) {
           queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), ctx.prevSingle);
         }
-        setPermErrorState({ key: ctx.key, message: errorText(error) });
+        setPermErrorState({ key: ctx.key, message: errorText(error), revertedTo: ctx.revertedTo });
       }
       setTurboRestartState(null);
     },
   });
 
-  const save = (permission: string) => {
+  const save = (permission: string, previous?: string) => {
     if (scope && liveTurbo && residentPhase === "idle" && (permission === TURBO_PERMISSION) !== liveTurbo.on) {
       setTurboRestartState({ key: scopeKey, wantTurbo: permission === TURBO_PERMISSION });
     }
-    mutation.mutate(permission);
+    mutation.mutate({ permission, previous });
   };
 
   return {
     save,
     permissionSaving: mutation.isPending,
     permissionSaveError,
+    permissionSaveRevertedTo,
     clearPermissionSaveError,
     turboRestarting: activeTurboRestart !== null,
   };
@@ -238,13 +249,7 @@ export function ComposerPermissionChip({
 
   const note = status.turboUnavailable
     ? t("Turbo unavailable: the agent would not start with its skip-all flag")
-    : resident && status.pending
-      ? (formatPermissionNotice(status, t, labels) ?? undefined)
-      : status.turboStillOn
-        ? t("Turbo stays on until the current turn ends")
-        : status.turboPending
-          ? t("Turbo applies after the current turn")
-          : undefined;
+    : (formatPermissionNotice(status, t, labels) ?? undefined);
 
   const indicator =
     choice.permissionSaving === true ? (

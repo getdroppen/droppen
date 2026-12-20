@@ -10,7 +10,7 @@ import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice } from "@/features/sessions/composer-controls";
-import { PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
+import { effectiveActivityBanner, PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
 import { SessionComposerTray } from "@/features/sessions/composer-tray";
 import {
   attachmentPaths,
@@ -613,7 +613,7 @@ export const Composer = memo(function Composer({
   // half a turn spends `starting`, and only the injection record covers codex,
   // which has no resident at all. Either one saying "running" is running — which
   // is the whole of the "it said the task finished while it was thinking" bug.
-  const banner = activityBanner(detail.summary, injectionRunning);
+  const banner = effectiveActivityBanner(activityBanner(detail.summary, injectionRunning), { source, picked: activePermission, resident: residentOf(detail.summary), turnRunning: injectionRunning, turboRestarting: choice.turboRestarting });
   const interrupted = detail.injection?.state === "failed" && detail.injection.interrupted;
   const failed = injectionFailurePausesQueue(detail.injection);
   // A message that failed on the local login, while that login is signed out or

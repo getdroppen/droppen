@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  effectiveActivityBanner,
   formatApplyConfirmMessage,
   formatApplyDisabledReason,
+  formatApplyFailureReason,
   formatPermissionNotice,
+  hasParkedHeadOf,
   isPermissionApplied,
   permissionStatus,
   type PermissionResident,
@@ -256,4 +259,128 @@ test("isPermissionApplied returns true when resident exits or permissionMode con
   assert.equal(isPermissionApplied({ permissionMode: "plan" }, "plan"), true);
   assert.equal(isPermissionApplied({ permissionMode: "acceptEdits" }, "plan"), false);
   assert.equal(isPermissionApplied({}, "plan"), false);
+});
+
+test("parked queue head suppresses the pending bar while keeping picker dual-state", () => {
+  const parkedResident = makeResident({
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 2,
+    awaitingBackground: true,
+    queued: 1,
+    queuedMessages: [{ id: "q-1", text: "next prompt", steered: false }],
+  });
+  assert.equal(hasParkedHeadOf(parkedResident), true);
+  assert.equal(
+    hasParkedHeadOf(makeResident({ awaitingBackground: true, queuedMessages: [{ id: "q-1", text: "x", steered: true }] })),
+    false,
+  );
+
+  const st = permissionStatus({
+    source: "claude",
+    picked: "plan",
+    resident: parkedResident,
+    hasParkedQueueHead: true,
+  });
+  assert.equal(st.pending, true, "picker keeps amber dot and dropdown hints");
+  assert.equal(st.effective, "acceptEdits");
+  assert.equal(st.suppressedByParkedHead, true);
+  assert.equal(st.noticeKind, null, "pending bar stays hidden to avoid duplicating parked row");
+  assert.equal(st.showApply, false);
+  assert.equal(st.canApply, false);
+});
+
+test("effectiveActivityBanner hides the working activity bar only during an idle agy Turbo restart", () => {
+  const workingBanner = { kind: "working", queued: 0, stalled: false };
+  const restarting = makeResident({
+    phase: "starting",
+    permissionMode: "default",
+    turbo: { on: false, wanted: true, unavailable: false, mode: "default" },
+    turnStartedAt: null,
+  });
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "turbo",
+      resident: restarting,
+      turnRunning: false,
+    }),
+    null,
+    "idle Turbo restart hides generic working bar",
+  );
+
+  // Real turn with turnStartedAt or queued message keeps the activity bar.
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "turbo",
+      resident: { ...restarting, turnStartedAt: "2026-12-19T00:00:00Z" },
+      turnRunning: false,
+    }),
+    workingBanner,
+  );
+  assert.equal(
+    effectiveActivityBanner({ kind: "working", queued: 1, stalled: false }, {
+      source: "agy",
+      picked: "turbo",
+      resident: restarting,
+      turnRunning: false,
+    })?.queued,
+    1,
+  );
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "claude",
+      picked: "plan",
+      resident: makeResident({ phase: "starting", permissionMode: "acceptEdits" }),
+      turnRunning: false,
+    }),
+    workingBanner,
+  );
+});
+
+test("formatApplyFailureReason localizes 409 by refreshed session state and handles race fallback", () => {
+  const base = {
+    statusCode: 409,
+    serverReason: "a turn is running; the new settings apply once it ends, or stop it first",
+    resident: makeResident({ phase: "working" }),
+    hasPendingApproval: false,
+    turnRunning: false,
+    canApply: false,
+  };
+  assert.equal(
+    formatApplyFailureReason(base, t),
+    "Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.",
+  );
+  assert.equal(
+    formatApplyFailureReason({ ...base, hasPendingApproval: true }, t),
+    "Answer the pending question or permission request first.",
+  );
+  assert.equal(
+    formatApplyFailureReason({ ...base, resident: makeResident({ phase: "idle", asking: true }) }, t),
+    "Answer the pending question or permission request first.",
+  );
+  // Race: turn ended right as 409 came back and refreshed state is now idle + canApply.
+  assert.equal(
+    formatApplyFailureReason({ ...base, resident: makeResident({ phase: "idle" }), canApply: true }, t),
+    "Could not apply just now; you can retry now.",
+  );
+  // Unrecognized persistent 409 reason falls back to the server message.
+  assert.equal(
+    formatApplyFailureReason(
+      {
+        ...base,
+        serverReason: "the queue is held after a usage limit; the new settings apply when it moves",
+        resident: makeResident({ phase: "idle" }),
+        canApply: true,
+      },
+      t,
+    ),
+    "the queue is held after a usage limit; the new settings apply when it moves",
+  );
+  // Non-409 keeps the server message as-is.
+  assert.equal(
+    formatApplyFailureReason({ ...base, statusCode: 500, serverReason: "internal error" }, t),
+    "internal error",
+  );
 });

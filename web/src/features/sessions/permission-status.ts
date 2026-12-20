@@ -34,7 +34,8 @@ type Source = components["schemas"]["Source"];
 export type PermissionResident = Pick<
   ResidentInfo,
   "phase" | "permissionMode" | "background" | "scheduled" | "asking" | "turbo" | "awaitingBackground"
->;
+> &
+  Partial<Pick<ResidentInfo, "queued" | "queuedMessages" | "turnStartedAt">>;
 
 export type PermissionNoticeKind =
   | "claude-idle"
@@ -61,6 +62,13 @@ export interface PermissionStatusInput {
   turnRunning?: boolean;
   /** True while an idle Turbo toggle is restarting the agent before `resident.turbo.on` flips. */
   turboRestarting?: boolean;
+  /**
+   * True when the head of the server queue is already parked for a settings
+   * change (`resident.awaitingBackground`). In that state the queue row owns
+   * the explanation and restart action, so the pending bar stays hidden while
+   * the picker keeps its pending dot and dropdown labels.
+   */
+  hasParkedQueueHead?: boolean;
   /** Fallback flags for callers without `resident` (e.g. legacy tests or older servers). */
   turboFallback?: {
     stillOn?: boolean;
@@ -78,6 +86,8 @@ export interface PermissionStatus {
   pending: boolean;
   /** Which explanation bar (if any) to display above the composer. */
   noticeKind: PermissionNoticeKind | null;
+  /** True when `pending` is true but the parked queue head owns the banner & action. */
+  suppressedByParkedHead: boolean;
   /** Whether the "Apply now" button is rendered (enabled or disabled). */
   showApply: boolean;
   /** Whether the "Apply now" button can be clicked right now. */
@@ -108,6 +118,7 @@ const NONE_STATUS = (
   picked,
   pending: false,
   noticeKind: null,
+  suppressedByParkedHead: false,
   showApply: false,
   canApply: false,
   applyDisabledReason: null,
@@ -135,16 +146,41 @@ function effectiveModeOf(resident: PermissionResident, picked: string): string |
 }
 
 /**
+ * Whether `resident` currently has a queued head message parked behind
+ * background work because of a settings change.
+ */
+export function hasParkedHeadOf(resident: PermissionResident | null | undefined): boolean {
+  if (!resident?.awaitingBackground) return false;
+  if (Array.isArray(resident.queuedMessages)) {
+    return resident.queuedMessages.some((m) => !m.steered);
+  }
+  return true;
+}
+
+/**
  * Derive the complete permission pending/apply state from engine, live process,
  * and picked permission.
  */
 export function permissionStatus(input: PermissionStatusInput): PermissionStatus {
-  const { source, picked, resident, hasPendingApproval = false, turnRunning = false, turboRestarting = false, turboFallback } = input;
+  const {
+    source,
+    picked,
+    resident,
+    hasPendingApproval = false,
+    turnRunning = false,
+    turboRestarting = false,
+    hasParkedQueueHead,
+    turboFallback,
+  } = input;
 
   if (!resident) {
     if (turboFallback?.unavailable) return NONE_STATUS(picked, { turboUnavailable: true });
-    if (turboFallback?.stillOn) return NONE_STATUS(picked, { turboStillOn: true });
-    if (turboFallback?.pending) return NONE_STATUS(picked, { turboPending: true });
+    if (turboFallback?.stillOn) {
+      return NONE_STATUS(picked, { turboStillOn: true, noticeKind: "turbo-pending-off" });
+    }
+    if (turboFallback?.pending) {
+      return NONE_STATUS(picked, { turboPending: true, noticeKind: "turbo-pending-on" });
+    }
     return NONE_STATUS(picked);
   }
 
@@ -162,6 +198,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
   const scheduledCount = Math.max(0, resident.scheduled ?? 0);
   const awaitingApproval = hasPendingApproval || resident.asking === true;
   const turnInFlight = resident.phase === "working" || resident.phase === "starting" || turnRunning;
+  const parkedHead = hasParkedQueueHead ?? hasParkedHeadOf(resident);
 
   const isTurboTransition =
     (source === "agy" || resident.turbo != null) &&
@@ -186,6 +223,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
       picked,
       pending: true,
       noticeKind,
+      suppressedByParkedHead: false,
       showApply: false,
       canApply: false,
       applyDisabledReason: null,
@@ -200,12 +238,33 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
   }
 
   if (source === "claude") {
+    if (parkedHead) {
+      return {
+        effective,
+        picked,
+        pending: true,
+        noticeKind: null,
+        suppressedByParkedHead: true,
+        showApply: false,
+        canApply: false,
+        applyDisabledReason: null,
+        needsConfirm: false,
+        backgroundCount,
+        scheduledCount,
+        turboStillOn: false,
+        turboPending: false,
+        turboUnavailable: false,
+        restartingAgent: false,
+      };
+    }
+
     if (awaitingApproval || turnInFlight) {
       return {
         effective,
         picked,
         pending: true,
         noticeKind: "claude-busy",
+        suppressedByParkedHead: false,
         showApply: true,
         canApply: false,
         applyDisabledReason: awaitingApproval ? "pending-approval" : "turn-running",
@@ -225,6 +284,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
       picked,
       pending: true,
       noticeKind: needsConfirm ? "claude-idle-tasks" : "claude-idle",
+      suppressedByParkedHead: false,
       showApply: true,
       canApply: true,
       applyDisabledReason: null,
@@ -243,6 +303,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
     picked,
     pending: true,
     noticeKind: "next-turn",
+    suppressedByParkedHead: false,
     showApply: false,
     canApply: false,
     applyDisabledReason: null,
@@ -254,6 +315,22 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
     turboUnavailable: false,
     restartingAgent: false,
   };
+}
+
+/**
+ * Suppress the generic "working on your message / Stop" activity bar when an
+ * Antigravity process is only restarting from idle for a Turbo toggle (no user
+ * message is running or queued).
+ */
+export function effectiveActivityBanner<T extends { kind: string; queued: number }>(
+  banner: T | null,
+  input: PermissionStatusInput,
+): T | null {
+  if (!banner || banner.kind !== "working" || banner.queued > 0 || input.turnRunning) {
+    return banner;
+  }
+  if (input.resident?.turnStartedAt) return banner;
+  return permissionStatus(input).restartingAgent ? null : banner;
 }
 
 type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
@@ -366,6 +443,42 @@ export function formatApplyConfirmMessage(
     picked,
     tasks,
   });
+}
+
+const TRANSIENT_APPLY_409_RE = /turn is running|waiting for an answer|reading back its history|about to start/i;
+
+/**
+ * Localize an "Apply now" failure using the refreshed session state when HTTP
+ * 409 arrives without a machine error code:
+ *   1. Pending question or permission prompt → localized prompt reason.
+ *   2. Turn still in flight → localized turn-in-progress reason.
+ *   3. State already cleared back to idle (`canApply`) after a transient 409 →
+ *      clear retryable fallback instead of stale English refusal text.
+ *   4. Otherwise → the server's original message.
+ */
+export function formatApplyFailureReason(
+  input: {
+    statusCode: number | null;
+    serverReason: string;
+    resident: PermissionResident | null | undefined;
+    hasPendingApproval: boolean;
+    turnRunning: boolean;
+    canApply: boolean;
+  },
+  t: TranslateFn,
+): string {
+  if (input.statusCode === 409) {
+    if (input.hasPendingApproval || input.resident?.asking === true) {
+      return t("Answer the pending question or permission request first.");
+    }
+    if (input.resident?.phase === "working" || input.resident?.phase === "starting" || input.turnRunning) {
+      return t("Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.");
+    }
+    if (input.canApply && (!input.serverReason || TRANSIENT_APPLY_409_RE.test(input.serverReason))) {
+      return t("Could not apply just now; you can retry now.");
+    }
+  }
+  return input.serverReason;
 }
 
 /** Whether `resident` has converged on `picked` (or exited so the next message starts fresh). */

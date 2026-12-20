@@ -1,5 +1,5 @@
 // Live DOM tests for permission picker dual-state, save rollback + error bar,
-// and PermissionPendingBar Apply-now loading / applied / failed / 30s timeout.
+// and PermissionPendingBar Apply-now loading / applied / localized 409 / race-safe retry / timeout.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -43,24 +43,38 @@ function HarnessView({
   source = "claude",
   id = "s-1",
   resident,
+  hasPendingApproval = false,
   onChanged = () => undefined,
 }: {
   source?: "claude" | "codex" | "agy";
   id?: string;
   resident: PermissionResident | null;
+  hasPendingApproval?: boolean;
   onChanged?: () => void;
 }) {
   const choice = useComposerChoice(source, id, null, null, null, null, resident?.turbo ?? null, resident?.phase ?? null);
   return (
     <>
-      <PermissionPendingBar source={source} id={id} choice={choice} resident={resident} onChanged={onChanged} />
-      <ComposerPermissionChip source={source} choice={choice} resident={resident} />
+      <PermissionPendingBar
+        source={source}
+        id={id}
+        choice={choice}
+        resident={resident}
+        hasPendingApproval={hasPendingApproval}
+        onChanged={onChanged}
+      />
+      <ComposerPermissionChip
+        source={source}
+        choice={choice}
+        resident={resident}
+        hasPendingApproval={hasPendingApproval}
+      />
       <ConfirmHost />
     </>
   );
 }
 
-test("saving a permission pick shows a loading dot and rolls back with an error message on failure", async (t) => {
+test("saving a permission pick shows a loading dot and rolls back cleanly with a clear revert message on failure", async (t) => {
   let resolvePut!: (res: Response) => void;
   const transport: Transport = {
     fetch: async (request: Request) => {
@@ -105,6 +119,8 @@ test("saving a permission pick shows a loading dot and rolls back with an error 
 
   const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
   await until("permission trigger", () => trigger()?.textContent === "acceptEdits");
+  assert.equal(document.querySelector("[data-permission-pending-dot]"), null, "no pending dot initially");
+  assert.equal(document.querySelector("[data-permission-pending-bar]"), null, "no pending bar initially");
 
   // Open dropdown and pick "plan".
   await press(trigger()!);
@@ -118,19 +134,21 @@ test("saving a permission pick shows a loading dot and rolls back with an error 
   await until("saving dot visible while PUT is in flight", () => document.querySelector("[data-permission-saving-dot]") !== null);
   assert.equal(trigger()?.textContent, "plan");
 
-  // Reject PUT: picker must roll back to acceptEdits and display save error.
+  // Reject PUT: picker must roll back to acceptEdits, drop pending dot/bar, and name the reverted mode.
   await act(async () => {
     resolvePut(Response.json({ error: "disk full" }, { status: 500 }));
     await sleep(40);
   });
 
   await until("picker rolled back to original value", () => trigger()?.textContent === "acceptEdits");
+  assert.equal(document.querySelector("[data-permission-pending-dot]"), null, "no pending dot after rollback");
+  assert.equal(document.querySelector("[data-permission-pending-bar]"), null, "no pending bar after rollback");
   const errBar = document.querySelector("[data-permission-save-error]");
   assert.ok(errBar, "save error bar shown");
-  assert.match(errBar.textContent ?? "", /Could not save permission:.*disk full/);
+  assert.match(errBar.textContent ?? "", /Could not save permission, reverted to acceptEdits: disk full/);
 });
 
-test("Apply now transitions through loading, applied, auto-dismiss, failure retry, and timeout", async (t) => {
+test("Apply now transitions through 409 race fallback, safe retry (no duplicate POST), timeout, applied, and auto-dismiss", async (t) => {
   const prevTimeout = permissionApplyTiming.timeoutMs;
   const prevDismiss = permissionApplyTiming.appliedDismissMs;
   permissionApplyTiming.timeoutMs = 80;
@@ -140,7 +158,7 @@ test("Apply now transitions through loading, applied, auto-dismiss, failure retr
     permissionApplyTiming.appliedDismissMs = prevDismiss;
   });
 
-  let mode: "ok" | "fail" | "hang" = "fail";
+  let mode: "fail-race" | "fail-working" | "hang" = "fail-race";
   let refreshCount = 0;
   let applyCalls = 0;
   const transport: Transport = {
@@ -148,13 +166,13 @@ test("Apply now transitions through loading, applied, auto-dismiss, failure retr
       const url = new URL(request.url, "http://device.test");
       if (request.method === "POST" && url.pathname === "/api/sessions/claude/s-apply/settings/apply") {
         applyCalls += 1;
-        if (mode === "fail") {
-          return Response.json({ error: "turn started right before apply" }, { status: 409 });
+        if (mode === "fail-race" || mode === "fail-working") {
+          return Response.json(
+            { error: "a turn is running; the new settings apply once it ends, or stop it first" },
+            { status: 409 },
+          );
         }
-        if (mode === "hang") {
-          return new Promise<Response>(() => undefined);
-        }
-        return Response.json({ applied: "retired" });
+        return new Promise<Response>(() => undefined);
       }
       if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
       return Response.json({});
@@ -194,25 +212,52 @@ test("Apply now transitions through loading, applied, auto-dismiss, failure retr
   await until("pending bar with Apply now button", () => applyBtn() !== null);
   assert.ok(document.querySelector("[data-permission-pending-dot]"), "trigger has pending dot");
 
-  // 1. Failure shows localized prefix + server reason and Retry button.
+  // 1. 409 when refreshed state is already idle (race): shows clear retryable message.
   await act(async () => void click(applyBtn()!));
   await until("failed state", () => bar()?.getAttribute("data-apply-state") === "failed");
-  assert.match(bar()!.textContent ?? "", /Apply failed:.*turn started right before apply/);
+  assert.match(bar()!.textContent ?? "", /Apply failed: Could not apply just now; you can retry now\./);
   assert.equal(applyBtn()?.disabled, false, "retry button stays enabled");
 
-  // 2. Timeout shows amber warning, refreshes session state, and keeps button disabled.
+  // If the refreshed state updates to working, the same 409 switches to the localized turn-running message.
+  await act(async () =>
+    setResident({
+      phase: "working",
+      permissionMode: "acceptEdits",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    }),
+  );
+  assert.match(bar()!.textContent ?? "", /Turn in progress: takes effect on the next message after this turn ends/);
+  assert.equal(applyBtn()?.disabled, true, "retry button disabled while turn runs");
+
+  // Return to idle and double-click Retry rapidly: must send only ONE apply request, then time out.
+  await act(async () =>
+    setResident({
+      phase: "idle",
+      permissionMode: "acceptEdits",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    }),
+  );
   mode = "hang";
   const beforeRefresh = refreshCount;
-  await act(async () => void click(applyBtn()!));
+  await act(async () => {
+    click(applyBtn()!);
+    click(applyBtn()!);
+  });
   await until("timed-out state", () => bar()?.getAttribute("data-apply-state") === "timed-out");
   assert.match(bar()!.textContent ?? "", /Still applying/);
   assert.equal(applyBtn()?.disabled, true, "button remains disabled after timeout");
   assert.ok(refreshCount > beforeRefresh, "session state re-read on timeout");
+  assert.equal(applyCalls, 2, "double-click on retry fired only one apply POST");
 
   // 3. When resident subsequently exits, transitions to Applied and auto-dismisses.
   await act(async () => setResident(null));
   await until("applied state", () => bar()?.getAttribute("data-apply-state") === "applied");
   assert.match(bar()!.textContent ?? "", /Applied/);
   await until("applied banner auto-dismissed", () => bar() === null);
-  assert.equal(applyCalls, 2);
 });

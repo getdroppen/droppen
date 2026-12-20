@@ -5,9 +5,10 @@
  *
  * Query parameters:
  *   - `scenario`:
- *       claude-idle | claude-tasks | claude-busy | codex-next-turn |
- *       agy-turbo-restarting | claude-apply-hang | claude-apply-ok |
- *       claude-apply-fail | claude-apply-timeout | claude-save-fail
+ *       claude-idle | claude-tasks | claude-parked | claude-busy |
+ *       codex-next-turn | agy-turbo-restarting | claude-apply-hang |
+ *       claude-apply-ok | claude-apply-fail | claude-apply-timeout |
+ *       claude-save-fail
  *   - `theme=dark|light`
  *   - `lang=en|zh-CN|zh-TW|ja`
  *
@@ -36,6 +37,7 @@ type Source = components["schemas"]["Source"];
 export type PermissionPendingScenario =
   | "claude-idle"
   | "claude-tasks"
+  | "claude-parked"
   | "claude-busy"
   | "codex-next-turn"
   | "agy-turbo-restarting"
@@ -88,6 +90,7 @@ function sourceFor(scenario: PermissionPendingScenario): Source {
 function pickedFor(scenario: PermissionPendingScenario): string {
   if (scenario === "codex-next-turn") return "read-only";
   if (scenario === "agy-turbo-restarting") return "turbo";
+  if (scenario === "claude-save-fail") return "acceptEdits";
   return "plan";
 }
 
@@ -95,6 +98,7 @@ function withScenarioRoutes(
   base: Transport,
   scenario: PermissionPendingScenario,
   onApplied: () => void,
+  onConflictBusy: () => void,
 ): Transport {
   return {
     ...base,
@@ -111,6 +115,7 @@ function withScenarioRoutes(
           return Response.json({ applied: "retired" });
         }
         if (scenario === "claude-apply-fail") {
+          onConflictBusy();
           return Response.json(
             { error: "a turn is running; the new settings apply once it ends, or stop it first" },
             { status: 409 },
@@ -218,30 +223,46 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
           ],
           turnStartedAt: null,
         })
-      : scenario === "claude-busy"
+      : scenario === "claude-parked"
         ? createResident({
-            phase: "working",
+            phase: "idle",
             permissionMode: "acceptEdits",
-            turnStartedAt: clock.minutesAgo(1),
+            background: 2,
+            awaitingBackground: true,
+            queued: 1,
+            queuedMessages: [
+              { id: "q-1", text: "Review the chunk boundary tests under plan mode.", steered: false },
+            ],
+            tasks: [
+              { id: "task-1", kind: "bash", summary: "pnpm test:watch", startedAt: clock.minutesAgo(5) },
+              { id: "task-2", kind: "agent", summary: "audit stream boundary tests", startedAt: clock.minutesAgo(3) },
+            ],
+            turnStartedAt: null,
           })
-        : scenario === "codex-next-turn"
+        : scenario === "claude-busy"
           ? createResident({
               phase: "working",
-              permissionMode: "auto",
+              permissionMode: "acceptEdits",
               turnStartedAt: clock.minutesAgo(1),
             })
-          : scenario === "agy-turbo-restarting"
+          : scenario === "codex-next-turn"
             ? createResident({
-                phase: "starting",
-                permissionMode: "default",
-                turbo: { on: false, wanted: true, unavailable: false, mode: "default" },
-                turnStartedAt: null,
+                phase: "working",
+                permissionMode: "auto",
+                turnStartedAt: clock.minutesAgo(1),
               })
-            : createResident({
-                phase: "idle",
-                permissionMode: "acceptEdits",
-                turnStartedAt: null,
-              });
+            : scenario === "agy-turbo-restarting"
+              ? createResident({
+                  phase: "starting",
+                  permissionMode: "default",
+                  turbo: { on: false, wanted: true, unavailable: false, mode: "default" },
+                  turnStartedAt: null,
+                })
+              : createResident({
+                  phase: "idle",
+                  permissionMode: "acceptEdits",
+                  turnStartedAt: null,
+                });
 
   const isWorking = scenario === "claude-busy" || scenario === "codex-next-turn";
   const summary = createSessionSummary(
@@ -252,49 +273,71 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
       cwd: "/home/dev/work/tokenizer",
       gitBranch: "feat/crlf-fix",
       updatedAt: clock.minutesAgo(1),
-      activity: isWorking ? "working" : scenario === "claude-tasks" ? "background" : "idle",
+      activity: isWorking
+        ? "working"
+        : scenario === "claude-parked"
+          ? "queued"
+          : scenario === "claude-tasks"
+            ? "background"
+            : "idle",
       status: isWorking ? "running" : "idle",
       resident,
     },
     clock,
   );
 
-  const record = createSessionRecord(
-    summary,
-    [
-      createTranscriptItem({
-        role: "user",
-        text: "Switch to plan mode before touching the buffer pool, then review the chunk boundary tests.",
-        timestamp: clock.minutesAgo(4),
-      }),
-      createTranscriptItem({
-        role: "assistant",
-        text: "Added `crlf_split_across_chunks` to `tests/stream.rs` — all 38 tests pass with zero measurable regression.",
-        timestamp: clock.minutesAgo(2),
-      }),
-    ],
-    {
-      account: source === "claude" ? { id: ACCOUNT_WORK, label: "Work" } : undefined,
-      contextTokens: 46_000,
-      contextWindow: 200_000,
-      canSend: true,
-      cliChoice: {
-        model: "model-alpha",
-        effort: "high",
-        permission: resident.permissionMode ?? "acceptEdits",
-        at: clock.minutesAgo(2),
-      },
-      injection: isWorking
-        ? {
-            state: "running",
-            startedAt: clock.minutesAgo(1),
-            completedAt: null,
-            error: null,
-            interrupted: false,
-          }
-        : null,
+  const items = [
+    createTranscriptItem({
+      role: "user",
+      text: "Switch to plan mode before touching the buffer pool, then review the chunk boundary tests.",
+      timestamp: clock.minutesAgo(4),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      text: "Added `crlf_split_across_chunks` to `tests/stream.rs` — all 38 tests pass with zero measurable regression.",
+      timestamp: clock.minutesAgo(2),
+    }),
+    ...(isWorking
+      ? [
+          createTranscriptItem({
+            kind: "tool_use",
+            role: "assistant",
+            toolName: "Read",
+            toolUseId: "tool-1",
+            text: "src/chunker.rs",
+            detail: "src/chunker.rs",
+            timestamp: clock.isoOffset(-40_000),
+          }),
+          createTranscriptItem({
+            role: "assistant",
+            text: "Checking the EOF flush path before updating the benchmark suite.",
+            timestamp: clock.isoOffset(-15_000),
+          }),
+        ]
+      : []),
+  ];
+
+  const record = createSessionRecord(summary, items, {
+    account: source === "claude" ? { id: ACCOUNT_WORK, label: "Work" } : undefined,
+    contextTokens: 46_000,
+    contextWindow: 200_000,
+    canSend: true,
+    cliChoice: {
+      model: "model-alpha",
+      effort: "high",
+      permission: resident.permissionMode ?? "acceptEdits",
+      at: clock.minutesAgo(2),
     },
-  );
+    injection: isWorking
+      ? {
+          state: "running",
+          startedAt: clock.minutesAgo(1),
+          completedAt: null,
+          error: null,
+          interrupted: false,
+        }
+      : null,
+  });
 
   state.sessions = new Map([[sessionRecordKey(source, SESSION_ID), record]]);
 
@@ -305,12 +348,27 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
     reconnectHoldMs: Infinity,
   });
 
-  const transport = withScenarioRoutes(server.transport, scenario, () => {
-    const current = state.sessions.get(sessionRecordKey(source, SESSION_ID));
-    if (current) {
-      current.summary = { ...current.summary, activity: "idle", status: "idle", resident: null };
-    }
-  });
+  const transport = withScenarioRoutes(
+    server.transport,
+    scenario,
+    () => {
+      const current = state.sessions.get(sessionRecordKey(source, SESSION_ID));
+      if (current) {
+        current.summary = { ...current.summary, activity: "idle", status: "idle", resident: null };
+      }
+    },
+    () => {
+      const current = state.sessions.get(sessionRecordKey(source, SESSION_ID));
+      if (current && current.summary.resident) {
+        current.summary = {
+          ...current.summary,
+          activity: "working",
+          status: "running",
+          resident: { ...current.summary.resident, phase: "working", turnStartedAt: clock.isoOffset(-5_000) },
+        };
+      }
+    },
+  );
 
   openMachine(LOCAL, transport, {
     ...server.driver,

@@ -5,7 +5,7 @@
  * fails.
  */
 import { CheckIcon, XIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { ApiError, errorText } from "@/api/errors";
@@ -13,9 +13,12 @@ import { requestConfirm } from "@/components/confirm-dialog";
 import { LiveDot } from "@/components/live-dot";
 import type { useComposerChoice } from "@/features/sessions/composer-controls";
 import {
+  effectiveActivityBanner,
   formatApplyConfirmMessage,
   formatApplyDisabledReason,
+  formatApplyFailureReason,
   formatPermissionNotice,
+  hasParkedHeadOf,
   isPermissionApplied,
   permissionStatus,
   type PermissionResident,
@@ -23,6 +26,8 @@ import {
 import { thrownFailure, timeoutSignal } from "@/features/sessions/send-receipts";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { sessionKey } from "@/lib/machines/key";
+
+export { effectiveActivityBanner };
 
 type Source = components["schemas"]["Source"];
 
@@ -35,13 +40,38 @@ export const permissionApplyTiming = {
 type ApplyPhase =
   | { session: string; picked: string; phase: "applying" }
   | { session: string; picked: string; phase: "applied" }
-  | { session: string; picked: string; phase: "failed"; error: string }
+  | { session: string; picked: string; phase: "failed"; statusCode: number | null; error: string }
   | { session: string; picked: string; phase: "timed-out" };
 
 type PendingBarChoice = Pick<
   ReturnType<typeof useComposerChoice>,
   "permissionOptions" | "activePermission" | "permissionSaveError" | "clearPermissionSaveError" | "turboRestarting"
->;
+> &
+  Partial<Pick<ReturnType<typeof useComposerChoice>, "permissionSaveRevertedTo">>;
+
+/**
+ * Render prose in the body sans font while styling permission mode identifiers
+ * in monospace for crisp visual separation.
+ */
+function renderWithMonoModes(text: string, modes: readonly (string | null | undefined)[]): ReactNode {
+  const unique = [...new Set(modes.filter((m): m is string => Boolean(m && m.trim())))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (unique.length === 0) return text;
+  const escaped = unique.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(${escaped.join("|")})`, "g");
+  const parts = text.split(re);
+  const set = new Set(unique);
+  return parts.map((part, idx) =>
+    set.has(part) ? (
+      <span key={idx} className="font-mono">
+        {part}
+      </span>
+    ) : (
+      <Fragment key={idx}>{part}</Fragment>
+    ),
+  );
+}
 
 export function PermissionPendingBar({
   source,
@@ -64,6 +94,7 @@ export function PermissionPendingBar({
   const api = useApi();
   const session = sessionKey({ machine: useMachine(), source, id });
 
+  const parkedQueueHead = hasParkedHeadOf(resident);
   const status = useMemo(
     () =>
       permissionStatus({
@@ -73,8 +104,9 @@ export function PermissionPendingBar({
         hasPendingApproval,
         turnRunning,
         turboRestarting: choice.turboRestarting === true,
+        hasParkedQueueHead: parkedQueueHead,
       }),
-    [source, choice.activePermission, resident, hasPendingApproval, turnRunning, choice.turboRestarting],
+    [source, choice.activePermission, resident, hasPendingApproval, turnRunning, choice.turboRestarting, parkedQueueHead],
   );
 
   const labels = useMemo(
@@ -133,30 +165,30 @@ export function PermissionPendingBar({
 
   const handleApply = async () => {
     if (inFlightRef.current || !status.canApply) return;
+    inFlightRef.current = true;
     const targetPicked = choice.activePermission;
     const targetSession = session;
 
-    if (status.needsConfirm) {
-      const message = formatApplyConfirmMessage(status, t, labels);
-      const ok = await requestConfirm(message, { confirmLabel: t("Apply now"), danger: true });
-      if (!ok) return;
-    }
-
-    inFlightRef.current = true;
-    clearApplyTimer();
-    setApplyState({ session: targetSession, picked: targetPicked, phase: "applying" });
-
-    timeoutRef.current = setTimeout(() => {
-      timeoutRef.current = null;
-      setApplyState((cur) =>
-        cur?.session === targetSession && cur.picked === targetPicked && cur.phase === "applying"
-          ? { session: targetSession, picked: targetPicked, phase: "timed-out" }
-          : cur,
-      );
-      onChangedRef.current();
-    }, permissionApplyTiming.timeoutMs);
-
     try {
+      if (status.needsConfirm) {
+        const message = formatApplyConfirmMessage(status, t, labels);
+        const ok = await requestConfirm(message, { confirmLabel: t("Apply now"), danger: true });
+        if (!ok) return;
+      }
+
+      clearApplyTimer();
+      setApplyState({ session: targetSession, picked: targetPicked, phase: "applying" });
+
+      timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
+        setApplyState((cur) =>
+          cur?.session === targetSession && cur.picked === targetPicked && cur.phase === "applying"
+            ? { session: targetSession, picked: targetPicked, phase: "timed-out" }
+            : cur,
+        );
+        onChangedRef.current();
+      }, permissionApplyTiming.timeoutMs);
+
       const res = await api.POST("/api/sessions/{source}/{id}/settings/apply", {
         params: { path: { source, id } },
         signal: timeoutSignal(permissionApplyTiming.timeoutMs),
@@ -164,7 +196,13 @@ export function PermissionPendingBar({
       if (res.error || !res.response.ok) {
         clearApplyTimer();
         const reason = res.error ? errorText(new ApiError(res.error)) : `HTTP ${res.response.status}`;
-        setApplyState({ session: targetSession, picked: targetPicked, phase: "failed", error: reason });
+        setApplyState({
+          session: targetSession,
+          picked: targetPicked,
+          phase: "failed",
+          statusCode: res.response.status,
+          error: reason,
+        });
         onChangedRef.current();
         return;
       }
@@ -185,6 +223,7 @@ export function PermissionPendingBar({
           session: targetSession,
           picked: targetPicked,
           phase: "failed",
+          statusCode: null,
           error: errorText(err),
         });
         onChangedRef.current();
@@ -198,23 +237,53 @@ export function PermissionPendingBar({
   const disabledReasonText = status.applyDisabledReason
     ? formatApplyDisabledReason(status.applyDisabledReason, t)
     : null;
+  const pickedLabel = labels.get(status.picked) ?? status.picked;
+  const effectiveLabel = status.effective ? (labels.get(status.effective) ?? status.effective) : null;
+  const modeTokens = [pickedLabel, effectiveLabel];
 
-  const showSaveError = Boolean(choice.permissionSaveError);
+  const revertedLabel = choice.permissionSaveRevertedTo
+    ? (labels.get(choice.permissionSaveRevertedTo) ?? choice.permissionSaveRevertedTo)
+    : null;
+  const saveErrorText = choice.permissionSaveError
+    ? revertedLabel
+      ? t("Could not save permission, reverted to {{mode}}: {{reason}}", {
+          mode: revertedLabel,
+          reason: choice.permissionSaveError,
+        })
+      : t("Could not save permission: {{reason}}", { reason: choice.permissionSaveError })
+    : null;
+
+  const applyFailedReason =
+    activeApply?.phase === "failed"
+      ? formatApplyFailureReason(
+          {
+            statusCode: activeApply.statusCode,
+            serverReason: activeApply.error,
+            resident,
+            hasPendingApproval,
+            turnRunning,
+            canApply: status.canApply,
+          },
+          t,
+        )
+      : null;
+
+  const showSaveError = Boolean(saveErrorText);
   const showBar = activeApply !== null || (status.pending && noticeText !== null);
 
   if (!showSaveError && !showBar) return null;
 
   return (
     <>
-      {showSaveError && (
+      {showSaveError && saveErrorText && (
         <div
           role="status"
           data-permission-save-error=""
           data-signal="failed"
-          className="flex items-start gap-2 border-t border-border px-4 py-1.5 font-mono text-2xs leading-4 text-danger shadow-[inset_2px_0_0_var(--color-danger)] max-md:px-3"
+          className="flex items-start gap-2 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 text-danger shadow-[inset_2px_0_0_var(--color-danger)] max-md:px-3"
         >
           <span className="min-w-0 flex-1 break-words">
-            {t("Could not save permission:")} {choice.permissionSaveError}
+            {renderWithMonoModes(saveErrorText, [revertedLabel])}
           </span>
           {choice.clearPermissionSaveError && (
             <button
@@ -235,23 +304,23 @@ export function PermissionPendingBar({
           data-permission-pending-bar=""
           data-apply-state="applied"
           data-signal="ok"
-          className="flex items-center gap-2 border-t border-border px-4 py-1.5 font-mono text-2xs leading-4 text-ok shadow-[inset_2px_0_0_var(--color-ok)] max-md:px-3"
+          className="flex items-center gap-2 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 text-ok shadow-[inset_2px_0_0_var(--color-ok)] max-md:px-3"
         >
           <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
           <span className="min-w-0 flex-1 break-words">{t("Applied")}</span>
         </div>
       )}
 
-      {showBar && activeApply?.phase === "failed" && (
+      {showBar && activeApply?.phase === "failed" && applyFailedReason !== null && (
         <div
           role="status"
           data-permission-pending-bar=""
           data-apply-state="failed"
           data-signal="failed"
-          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-mono text-2xs leading-4 text-danger shadow-[inset_2px_0_0_var(--color-danger)] max-md:px-3"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 text-danger shadow-[inset_2px_0_0_var(--color-danger)] max-md:px-3"
         >
           <span className="min-w-0 flex-1 break-words">
-            {t("Apply failed:")} {activeApply.error}
+            {t("Apply failed: {{reason}}", { reason: applyFailedReason })}
           </span>
           {status.showApply && (
             <div className="flex shrink-0 items-center gap-2">
@@ -281,7 +350,7 @@ export function PermissionPendingBar({
           data-permission-pending-bar=""
           data-apply-state="timed-out"
           data-signal="waiting"
-          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
         >
           <span className="min-w-0 flex-1 break-words">
             {t("Still applying — check session status for the latest state.")}
@@ -306,9 +375,11 @@ export function PermissionPendingBar({
           data-permission-pending-bar=""
           data-apply-state="applying"
           data-signal="waiting"
-          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 tabular-nums text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
         >
-          <span className="min-w-0 flex-1 break-words">{noticeText}</span>
+          <span className="min-w-0 flex-1 break-words">
+            {noticeText ? renderWithMonoModes(noticeText, modeTokens) : null}
+          </span>
           <button
             type="button"
             data-permission-apply-button=""
@@ -329,7 +400,7 @@ export function PermissionPendingBar({
           data-apply-state="idle"
           data-permission-notice-kind={status.noticeKind ?? undefined}
           data-signal="waiting"
-          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 tabular-nums text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {status.restartingAgent && (
@@ -337,7 +408,9 @@ export function PermissionPendingBar({
                 <LiveDot />
               </span>
             )}
-            <span className="min-w-0 flex-1 break-words">{noticeText}</span>
+            <span className="min-w-0 flex-1 break-words">
+              {renderWithMonoModes(noticeText, modeTokens)}
+            </span>
           </div>
           {status.showApply && (
             <div className="flex shrink-0 items-center gap-2">
