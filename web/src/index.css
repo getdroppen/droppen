@@ -452,11 +452,12 @@
   }
 }
 
-/* Session view root (`session-detail.tsx`): definite layout-driven flex pane
-   so composer queue strips cap against pane height (`cqh`) in vertical splits
-   as well as full windows without interfering with `@container/tray` or
-   `@container/activity` (`inline-size`). Falls back to `svh` outside a size
-   container. */
+/* Session view root (`session-detail.tsx`): definite layout-driven size
+   container so `cqh` on composer queue strips resolves to the nearest size
+   container (this pane root, in vertical splits as well as full windows)
+   without interfering with `@container/tray` or `@container/activity`
+   (`inline-size`). The `session-pane` name is only for `@container
+   session-pane` queries; `cqh` falls back to `svh` outside a size container. */
 .session-pane-container {
   container: session-pane / size;
 }

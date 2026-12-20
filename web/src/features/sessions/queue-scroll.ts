@@ -4,8 +4,10 @@ import { type RefObject, useEffect, useState } from "react";
  * Shared height cap and scroll container classes for queued-message strips
  * above the composer (`ServerQueueList` and `OutboxList`).
  *
- * Caps height at `min(12rem, 20cqh)` against the named `session-pane` size
- * container (falling back to `svh` outside a size container): ~5–6 rows on
+ * Caps height at `min(12rem, 20cqh)` against the nearest size query container
+ * — the session view root `.session-pane-container` (the `session-pane` name
+ * is only for `@container session-pane` queries; `cqh` always resolves to the
+ * nearest size container and falls back to `svh` outside one): ~5–6 rows on
  * desktop/mobile, ~3.5 rows on 600px short viewports, and ~2 rows in a 50/50
  * vertical split (~413px pane) so the transcript always retains readable height
  * while 1–3 items stay naturally compact with zero wasted space.
