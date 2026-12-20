@@ -169,6 +169,28 @@ test("a kept session the browser no longer holds the keys of: opening refuses it
   assert.equal(await a.life.current(), false, "and another page of it stops");
 });
 
+test("a kept session refused for keys the browser no longer holds, the account signed in again on another page as it opens: the new sign-in stays", async () => {
+  const { browser, hub, opts, a } = await signedIn();
+  localStorage.setItem(deviceSignKey(a.account), "00".repeat(32));
+  // Once it has read which sign-in the browser is in, another page signs the account in again.
+  const raw = browser.page();
+  let again: string | null = null;
+  const store = new Proxy(raw, {
+    get: (target, key) => {
+      if (key === "get")
+        return async (name: string) => {
+          if (name !== LIFE && again === null) again = await startLife(target, a.account, localStorage);
+          return target.get(name);
+        };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  await assert.rejects(CloudAccount.open(hub.api(), { ...a.session }, store, opts), AccountError);
+  assert.ok(again, "signed in again as it opened");
+  assert.deepEqual(await raw.get(LIFE), { v: 1, id: again, account: a.account }, "the new sign-in stays");
+});
+
 test("a kept session refused as it opens, for keys this browser no longer holds: the page clears it with the sign-in", async () => {
   const { browser, a } = await signedIn();
   localStorage.setItem(deviceSignKey(a.account), "00".repeat(32));
