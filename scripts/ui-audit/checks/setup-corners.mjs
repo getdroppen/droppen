@@ -172,6 +172,15 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
         expectCards: ["section[data-tool]", "[data-setup-terminal]", '[data-testid="tools-advanced"]'],
         expectControls: ['[data-testid="task-stop"]', '[data-testid="tools-advanced"] [role="radio"]'],
       });
+      const termPalette = await page.evaluate(() => {
+        const outer = document.querySelector("[data-setup-terminal]");
+        if (!outer) return null;
+        const st = getComputedStyle(outer);
+        return { bg: st.backgroundColor, border: st.borderTopColor };
+      });
+      if (!termPalette || termPalette.bg !== "rgb(15, 17, 21)" || termPalette.border !== "rgb(43, 49, 58)") {
+        fail("tools-terminal.palette", termPalette, "TaskTerminal uses xterm-pane palette (#0f1115 / #2b313a)");
+      }
 
       // 4. Setup Step 02: Where cards + sign-in box
       await visit("part=where");
@@ -186,6 +195,26 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
         expectCards: [],
         expectControls: ["button[data-prompt]", '[data-testid="first-own"]', '[role="radiogroup"][aria-label="Run with"]'],
       });
+      const firstOwnAuto = await page.evaluate(() => {
+        const ta = document.querySelector('[data-testid="first-own"]');
+        if (!ta) return null;
+        const st = getComputedStyle(ta);
+        return { active: document.activeElement === ta, outlineStyle: st.outlineStyle, outlineWidth: st.outlineWidth };
+      });
+      if (!firstOwnAuto || !firstOwnAuto.active || firstOwnAuto.outlineStyle !== "none") {
+        fail("first.own-autofocus-no-double-ring", firstOwnAuto, "autoFocus on first-own shows 1px border without outer ring");
+      }
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      const firstOwnTab = await page.evaluate(() => {
+        const ta = document.querySelector('[data-testid="first-own"]');
+        if (!ta) return null;
+        const st = getComputedStyle(ta);
+        return { active: document.activeElement === ta, outlineStyle: st.outlineStyle, outlineWidth: st.outlineWidth };
+      });
+      if (!firstOwnTab || !firstOwnTab.active || firstOwnTab.outlineStyle === "none" || parseFloat(firstOwnTab.outlineWidth) < 2) {
+        fail("first.own-tab-focus-ring", firstOwnTab, "2px :focus-visible ring when tabbing into first-own");
+      }
 
       // 6. Setup Step 04: Wrap step
       await visit("part=wrap");

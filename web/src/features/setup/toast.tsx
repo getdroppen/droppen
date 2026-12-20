@@ -67,7 +67,7 @@ export function SetupToasts() {
   const toast = useSyncExternalStore(subscribe, setupToastNow, () => null);
   const toastRef = useRef<HTMLDivElement>(null);
   const mobileStyle = useMobileFloatingBottom(toast !== null);
-  useObserveFloatingToast(toastRef, toast !== null);
+  useObserveFloatingToast(toastRef, toast !== null && mobileStyle !== null);
   return (
     <div
       aria-live="polite"

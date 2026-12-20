@@ -9,7 +9,7 @@
  * Measures live heights via ResizeObserver + MutationObserver + visualViewport
  * on existing DOM elements, without modifying layout or composer files.
  */
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import { useMediaQuery } from "usehooks-ts";
 
 const MOBILE_QUERY = "(max-width: 767px)";
@@ -55,7 +55,7 @@ interface ViewportMeasurement {
 }
 
 /** Measure visible bottom-docked chrome and active visualViewport inset. */
-function measureBottomChrome(): ViewportMeasurement {
+export function measureBottomChrome(): ViewportMeasurement {
   if (typeof document === "undefined" || typeof window === "undefined") {
     return { clearance: 0, visibleTop: 0, viewportHeight: 0, elements: [] };
   }
@@ -249,10 +249,6 @@ export function useMobileFloatingBottom(
       vv?.removeEventListener("resize", schedule);
       vv?.removeEventListener("scroll", schedule);
     };
-  }, [enabled]);
-
-  useEffect(() => {
-    if (!enabled) setMetrics({ clearance: 0, visibleTop: 0, viewportHeight: 0 });
   }, [enabled]);
 
   return computeFloatingBottomStyle({

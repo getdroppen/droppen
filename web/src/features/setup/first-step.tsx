@@ -19,6 +19,7 @@ import { DirBrowser } from "@/features/sessions/dir-browser";
 import { cn } from "@/lib/cn";
 import { desktopSystemOf } from "@/lib/desktop-app";
 import { basename, shortenHome } from "@/lib/format";
+import { useKeyboardFocusMode } from "@/lib/keyboard-focus";
 import { usePracticeFolder, useRecentFolders } from "./api";
 import { FootNote } from "./frame";
 import { TOOL_NAME } from "./model";
@@ -144,6 +145,7 @@ export function FirstStepView({
   onGoto: (step: StepId) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const kbFocus = useKeyboardFocusMode();
   if (noToolReady(report)) return <NoTool onGoto={onGoto} />;
   const agents = readyAgents(report);
   const agent = agentOf(ui, report);
@@ -243,7 +245,10 @@ export function FirstStepView({
           value={ui.own}
           aria-label={t("First message")}
           onChange={(e) => onUi({ ...ui, own: e.target.value })}
-          className="mt-2 w-full resize-y rounded-sm border border-border-field bg-bg px-3 py-2 text-xs leading-[18px] text-fg hover:border-border-strong focus:border-fg"
+          className={cn(
+            "mt-2 w-full resize-y rounded-sm border border-border-field bg-bg px-3 py-2 text-xs leading-[18px] text-fg hover:border-border-strong",
+            kbFocus ? "focus:border-border-strong" : "outline-none focus:border-fg",
+          )}
         />
       )}
       <FootNote>{t("You send it yourself on the next screen; nothing runs until you press Send.")}</FootNote>

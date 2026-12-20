@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CaretRightIcon, CheckIcon, CircleNotchIcon, CopyIcon } from "@phosphor-icons/react";
 import { BrandMark } from "@/components/brand-mark";
@@ -6,6 +6,7 @@ import { PrefsControls } from "@/components/prefs-controls";
 import { ApiError } from "@/api/errors";
 import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { useKeyboardFocusMode } from "@/lib/keyboard-focus";
 import { currentUser, isDesktopApp, isLocalOwner, localOpenFailure, LOGIN_PATH, pageDroppenCommand, setupAccount } from "@/lib/auth";
 import { desktopSystem } from "@/lib/desktop-app";
 
@@ -244,19 +245,7 @@ export function FirstAccountForm({
   const [form, setForm] = useState<SetupForm>({ code: "", username: "", password: "", confirm: "" });
   const [problem, setProblem] = useState<SetupProblem | null>(null);
   const [busy, setBusy] = useState(false);
-  const [kbFocus, setKbFocus] = useState(false);
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab") setKbFocus(true);
-    };
-    const onPointerDown = () => setKbFocus(false);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("pointerdown", onPointerDown, true);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("pointerdown", onPointerDown, true);
-    };
-  }, []);
+  const kbFocus = useKeyboardFocusMode();
   const look = SIZES[size];
   const fieldClass = cn(look.field, kbFocus ? "focus:border-border-strong" : "outline-none focus:border-fg");
 
