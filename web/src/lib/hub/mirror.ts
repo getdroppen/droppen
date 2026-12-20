@@ -120,7 +120,7 @@ const validState: Record<StreamKind, (state: unknown) => boolean> = {
 
 // ------------------------------------------------------------ at rest
 
-/** Where the mirror key is kept in the key store (one per store, beside `keyring.ts`'s `local-wrap/v1`). */
+/** Where the mirror key is kept in the key store (one per store, beside `local-wrap.ts`'s `local-wrap/v1`). */
 export const MIRROR_KEY_NAME = "mirror-wrap/v1";
 const SEAL_LABEL = utf8("rh/v1 mirror copy\0");
 
