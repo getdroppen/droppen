@@ -10,6 +10,7 @@ import { Link, useParams, useRouterState } from "@tanstack/react-router";
 import { PuzzlePieceIcon } from "@phosphor-icons/react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { Content } from "@/components/panel";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/cn";
 import { isCloud } from "@/lib/hub/config";
@@ -85,8 +86,7 @@ export function PluginNotices({ status }: { status: PluginStatus }) {
 }
 
 export function PluginRoute() {
-  if (isCloud()) return <CloudPluginRoute />;
-  return <LocalPluginRoute />;
+  return <Content>{isCloud() ? <CloudPluginRoute /> : <LocalPluginRoute />}</Content>;
 }
 
 function LocalPluginRoute() {

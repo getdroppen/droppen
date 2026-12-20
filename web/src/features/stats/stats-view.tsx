@@ -339,7 +339,8 @@ export function StatsView() {
       <header className="flex h-8 shrink-0 items-center justify-between border-b border-border bg-panel px-3">
         <span className="font-mono text-xs">{t("Usage")}</span>
         <Tabs value={String(days)} onValueChange={(v) => setDays(Number(v))}>
-          <TabsList className="w-40">
+          {/* 24px in the 32px header: clear of its rule and the canvas's edge. */}
+          <TabsList className="h-6 w-40">
             {WINDOWS.map((w) => (
               <TabsTab key={w} value={String(w)}>
                 {w}d

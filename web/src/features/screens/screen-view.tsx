@@ -1,6 +1,7 @@
 import { Link, useParams } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useScreens } from "@/app/screens";
+import { Content } from "@/components/panel";
 
 /**
  * Routed placeholder for a screen. The actual pane tree lives in the
@@ -14,12 +15,12 @@ export function ScreenView() {
 
   if (screens && !screens.some((s) => s.id === id)) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2">
+      <Content className="items-center justify-center gap-2">
         <div className="font-mono text-xs text-muted">{t("this screen was deleted")}</div>
         <Link to="/sessions" className="font-mono text-2xs text-accent hover:underline">
           {t("back to sessions")}
         </Link>
-      </div>
+      </Content>
     );
   }
 

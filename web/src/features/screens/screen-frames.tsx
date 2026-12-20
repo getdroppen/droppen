@@ -105,7 +105,7 @@ const ScreenFrame = memo(function ScreenFrame({
     [],
   );
   return (
-    <div className={cn("absolute inset-0 z-10 flex bg-bg", !active && "hidden")}>
+    <div className={cn("absolute inset-0 z-10 flex bg-bg md:bg-app", !active && "hidden")}>
       <LazyViewScopeProvider scope="pane">
         <PaneTreeView api={treeApi} active={active} renderLeaf={renderLeaf} />
       </LazyViewScopeProvider>
