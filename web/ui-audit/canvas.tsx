@@ -5,8 +5,10 @@
  * (`Content`) of a routed view; `part=solo` is a page with no list (Files,
  * Stats); `part=split` is the real pane tree (`PaneTreeView`): the routed
  * view beside two panes, one of them working (its state frame) and one
- * focused (its corners). Each session body has the input rail with a count
- * as wide as a count gets (`+1M`, `+99K`, `+10K`) at the canvas's left edge.
+ * focused (its corners). Each session body has the input rail with a wide
+ * count at the canvas's left edge: `+99K` beside the list, centred on the
+ * rail, and `+1M` and `+10K` in panes, from the rail's left edge (`flush`, as
+ * `session-detail.tsx` draws a pane's).
  */
 import { PaneTreeView } from "@/app/pane-tree-view";
 import type { LeafNode, PaneNode, PaneTreeApi } from "@/app/pane-tree";
@@ -59,14 +61,14 @@ function railView(earlier: number): InputRailView {
 }
 
 /** A session's body: its header, then the rail beside the rows (as `session-detail.tsx` lays them out). */
-function SessionBody({ title, earlier }: { title: string; earlier: number }) {
+function SessionBody({ title, earlier, flush = false }: { title: string; earlier: number; flush?: boolean }) {
   return (
     <div data-session-body="" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3">
         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-fg">{title}</span>
       </header>
       <div className="isolate flex min-h-0 flex-1">
-        <InputRail rail={railView(earlier)} />
+        <InputRail rail={railView(earlier)} flush={flush} />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden py-2.5">
           {PROMPTS.map((text) => (
             <div key={text} data-user-card="" className="mx-4 rounded-md border border-border bg-raised px-3.5 py-2.5 text-sm text-fg">
@@ -146,11 +148,11 @@ const SPLIT_API: PaneTreeApi = {
 };
 
 function renderLeaf(leaf: LeafNode) {
-  if (leaf.content.kind === "main") return <RoutedView earlier={1_000_050} />;
+  if (leaf.content.kind === "main") return <RoutedView earlier={99_400} />;
   return leaf.id === "pane-working" ? (
-    <SessionBody title="Audit dark-mode hairlines" earlier={99_400} />
+    <SessionBody title="Audit dark-mode hairlines" earlier={1_000_050} flush />
   ) : (
-    <SessionBody title="Checkout retry" earlier={10_200} />
+    <SessionBody title="Checkout retry" earlier={10_200} flush />
   );
 }
 
@@ -175,7 +177,7 @@ export async function mountCanvas(query: URLSearchParams): Promise<void> {
     ) : part === "solo" ? (
       <SoloView />
     ) : (
-      <RoutedView earlier={1_000_050} />
+      <RoutedView earlier={99_400} />
     );
   renderAuditApp(<Shell>{page}</Shell>, { globalFeed: true, icons: true });
 }

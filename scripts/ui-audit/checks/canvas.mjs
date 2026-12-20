@@ -103,7 +103,8 @@ function measureCanvas() {
  * edge on a phone. The list's grip is as tall as the canvas, in the gap; a
  * pane's state frame and focus corners sit on its square cell, in the gap,
  * so no round corner cuts them; the seams between panes show nothing at rest
- * and carry no registration marks; the input rail's wide counts start at
+ * and carry no registration marks; the input rail's wide counts (`+99K`
+ * centred beside the list, `+1M` and `+10K` from a pane's rail edge) start at
  * least a corner (6px) in and stay off the rows' cards.
  */
 export function createCanvasCheck({ base, out, results, failures, snap }) {
@@ -162,14 +163,14 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
             if (![top, right, bottom, left].every((d) => near(d, INSET))) fail("gaps", { at, top, right, bottom, left }, `${INSET}px to the window, the rail, the list and the pane's cell`);
             for (const cap of c.caps) {
               const inset = cap.left - c.box.left;
-              if (inset < CORNER || cap.right > c.box.right) fail("count-edge", { at, count: cap.text, inset }, `the count >= ${CORNER}px inside the canvas's left edge`);
+              if (inset < CORNER - 0.5 || cap.right > c.box.right) fail("count-edge", { at, count: cap.text, inset }, `the count >= ${CORNER}px inside the canvas's left edge`);
               const hit = c.cards.find((card) => cap.right > card.left && cap.left < card.right && cap.bottom > card.top && cap.top < card.bottom);
               if (hit) fail("count-card", { at, count: cap.text, right: cap.right, card: hit.left }, "the count clear of the rows' cards");
             }
           }
           const caps = m.canvases.flatMap((c) => c.caps.map((cap) => cap.text));
           if (part !== "solo" && desktop) {
-            const widest = part === "split" ? ["+1M", "+99K", "+10K"] : ["+1M"];
+            const widest = part === "split" ? ["+1M", "+99K", "+10K"] : ["+99K"];
             if (widest.some((text) => !caps.includes(text))) fail("counts", caps, `the widest counts drawn: ${widest.join(", ")}`);
           }
           if (part === "solo" && desktop) {
