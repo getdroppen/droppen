@@ -246,9 +246,13 @@
      are per theme (`--elevation-*` on `:root` and `.dark`); the whole Tailwind
      scale points at the two, so `shadow-sm` is a card and `shadow-lg` a
      floating layer, and no other drop shadow exists. Inset rings (a 1px
-     `inset 0 0 0` stroke, the 2px state edges) are strokes, not elevation. */
+     `inset 0 0 0` stroke, the 2px state edges) are strokes, not elevation.
+     One more, outside the scale: `shadow-panel`, the desktop canvas's own and
+     the faintest; the canvas floats a step above the shell (`app`), under
+     every card. */
   --shadow-card: var(--elevation-card);
   --shadow-popover: var(--elevation-popover);
+  --shadow-panel: var(--elevation-panel);
   --shadow: var(--elevation-card);
   --shadow-2xs: var(--elevation-card);
   --shadow-xs: var(--elevation-card);
@@ -264,6 +268,7 @@
 
   --elevation-card: 0 1px 2px rgb(15 20 30 / 0.06), 0 12px 28px -14px rgb(15 20 30 / 0.22);
   --elevation-popover: 0 4px 12px -4px rgb(15 20 30 / 0.1), 0 24px 56px -16px rgb(15 20 30 / 0.25);
+  --elevation-panel: 0 1px 3px rgb(15 20 30 / 0.05);
 }
 
 /* The dark sheet: a near-black shell (#09090b) behind a canvas one step up
@@ -312,6 +317,7 @@
 
   --elevation-card: 0 14px 32px -14px rgb(0 0 0 / 0.65);
   --elevation-popover: 0 28px 64px -16px rgb(0 0 0 / 0.75);
+  --elevation-panel: 0 1px 3px rgb(0 0 0 / 0.5);
 }
 
 /* Keyboard focus is ink, never blue, and always visible: a 2px outline from

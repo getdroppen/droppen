@@ -109,7 +109,7 @@ export function Panel({
           between them or along the panel's edge, the canvas beside them is a
           surface of its own (docs/ui-spec.md §1). */}
       {isCollapsed && (
-        <aside className="hidden w-7 shrink-0 flex-col items-center bg-app py-1.5 md:flex">
+        <aside className="hidden w-7 shrink-0 flex-col items-center bg-app pt-3.5 pb-1.5 md:flex">
           <button
             type="button"
             title={t("expand panel")}
@@ -128,7 +128,8 @@ export function Panel({
       )}
       <aside
         className={cn(
-          "relative flex shrink-0 flex-col bg-app max-md:w-full",
+          // Its header lines up with the canvas's, 8px down.
+          "relative flex shrink-0 flex-col bg-app max-md:w-full md:pt-2",
           resizable ? "md:w-[var(--panel-w)]" : "md:w-76",
           isCollapsed && "md:hidden",
           className,
@@ -136,11 +137,12 @@ export function Panel({
         style={resizable ? { ["--panel-w" as string]: `${width}px` } : undefined}
       >
         {children}
+        {/* The grip sits in the gap beside the canvas, as tall as the canvas. */}
         {resizable && (
           <div
             onPointerDown={startResize}
             title={t("drag to resize")}
-            className="absolute inset-y-0 -right-[2px] z-10 hidden w-[5px] cursor-col-resize hover:bg-fg/30 active:bg-fg/60 md:block"
+            className="absolute inset-y-2 -right-[6.5px] z-10 hidden w-[5px] cursor-col-resize hover:bg-fg/30 active:bg-fg/60 md:block"
           />
         )}
       </aside>
@@ -171,6 +173,19 @@ export function PanelHeader({ title, extra }: { title: string; extra?: React.Rea
   );
 }
 
+/**
+ * The canvas a view draws on, floating over the shell on desktop: 8px in from
+ * the window, the rail, a list panel and the panes beside it, with its own
+ * corner, a 1px ring and the faintest shadow (docs/ui-spec.md §1, §4). A phone
+ * shows one view at a time, edge to edge, as before. The margin is the
+ * caller's: a flex item takes `md:m-2`, a layer fills a padded frame.
+ */
+export const CANVAS = "md:overflow-hidden md:rounded-lg md:bg-bg md:shadow-panel md:ring-1 md:ring-border-strong";
+
 export function Content({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <main className={cn("flex min-w-0 flex-1 flex-col", className)}>{children}</main>;
+  return (
+    <main data-canvas="" className={cn("flex min-w-0 flex-1 flex-col md:m-2", CANVAS, className)}>
+      {children}
+    </main>
+  );
 }

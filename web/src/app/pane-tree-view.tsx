@@ -7,7 +7,8 @@ import { feedRow, useMachineFeedSelector, type GlobalFeedState } from "./global-
 import { PaneBadgeContext, PaneFrame, PaneSeatContext, usePaneSeat, type PaneSeat } from "./pane-seat";
 import { PaneVisibilityProvider } from "@/lib/pane-visibility";
 import { LazyViewScopeProvider } from "@/components/lazy-boundary";
-import { RegMark } from "@/components/reg-mark";
+import { CANVAS } from "@/components/panel";
+import { cn } from "@/lib/cn";
 import { useHomeMachine, useOpenMachines } from "@/lib/machines/context";
 import { isOpen } from "@/lib/machines/registry";
 import type { MachineKey } from "@/lib/machines/key";
@@ -76,40 +77,15 @@ function SplitDivider({
         target.addEventListener("pointermove", onMove);
         target.addEventListener("pointerup", onUp);
       }}
-      // A 1px hairline you can see, with a 7px band you can grab.
-      className={`relative z-10 shrink-0 bg-border before:absolute before:content-[''] hover:bg-fg/40 active:bg-fg ${
+      // On desktop the gap between two floating canvases is the seam: a 1px
+      // line seen only under the pointer, with a 7px band you can grab. A
+      // phone's panes do not float, so there the line is always drawn.
+      className={`relative z-10 shrink-0 before:absolute before:content-[''] hover:bg-fg/40 active:bg-fg max-md:bg-border ${
         direction === "row"
           ? "w-px cursor-col-resize before:inset-y-0 before:-right-[3px] before:-left-[3px]"
           : "h-px cursor-row-resize before:inset-x-0 before:-top-[3px] before:-bottom-[3px]"
       }`}
     />
-  );
-}
-
-/**
- * Registration marks where this split's gutter meets another: the T where a
- * child split's gutter runs into this one, and — for a side-by-side split — the
- * shared 32px header line. Positioned from the ratios, so they follow a drag.
- * A gutter sits at (size − 1px) × ratio; the mark's centre pixel goes on it.
- */
-function SplitMarks({ node }: { node: SplitNode }) {
-  const at = (ratio: number) => `calc((100% - 1px) * ${ratio} - 4px)`;
-  const marks: React.CSSProperties[] = [];
-  for (const child of node.children) {
-    if (child.type !== "split" || child.direction === node.direction) continue;
-    marks.push(
-      node.direction === "row"
-        ? { left: at(node.ratio), top: at(child.ratio) }
-        : { left: at(child.ratio), top: at(node.ratio) },
-    );
-  }
-  if (node.direction === "row") marks.push({ left: at(node.ratio), top: "27px" });
-  return (
-    <>
-      {marks.map((style, i) => (
-        <RegMark key={i} style={style} />
-      ))}
-    </>
   );
 }
 
@@ -179,18 +155,24 @@ const PaneLeaf = memo(function PaneLeaf({
             // the screens and apps layered over it stay).
             content
           ) : (
-            <LazyViewScopeProvider scope="pane">
-              <PaneErrorBoundary
-                resetKey={leaf.content}
-                onReset={handleReset}
-                onClose={handleClose}
-              >
-                {content}
-              </PaneErrorBoundary>
-            </LazyViewScopeProvider>
+            // A pane of its own floats as a canvas of its own (the routed
+            // view's floats inside it, beside its list).
+            <div data-canvas="" className={cn("flex min-h-0 min-w-0 flex-1 md:m-2", CANVAS)}>
+              <LazyViewScopeProvider scope="pane">
+                <PaneErrorBoundary
+                  resetKey={leaf.content}
+                  onReset={handleReset}
+                  onClose={handleClose}
+                >
+                  {content}
+                </PaneErrorBoundary>
+              </LazyViewScopeProvider>
+            </div>
           )}
         </PaneBadgeContext.Provider>
       </PaneSeatContext.Provider>
+      {/* On the pane's square cell, in the gap around its canvas: the canvas's
+          rounded corner never cuts the frame or the focus corners. */}
       <PaneFrame state={pane.state} focused={focused} />
     </div>
   );
@@ -343,7 +325,6 @@ const PaneTreeNode = memo(function PaneTreeNode({
   const pct = node.ratio * 100;
   return (
     <div className={`relative flex min-h-0 min-w-0 flex-1 ${node.direction === "column" ? "flex-col" : ""}`}>
-      <SplitMarks node={node} />
       <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${pct}%` }}>
         <PaneTreeNode
           node={node.children[0]}
