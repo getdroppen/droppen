@@ -44,9 +44,9 @@ function useNow(everyMs: number, initial?: number): number {
   return now;
 }
 
-const primary = "flex h-7 items-center justify-center bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40";
+const primary = "flex h-7 items-center justify-center rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40";
 const quiet =
-  "flex h-7 shrink-0 items-center justify-center gap-1.5 rounded border border-border px-3 font-mono text-2xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40";
+  "flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-border px-3 font-mono text-2xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40";
 
 /** Copy `text`, saying so for a moment. */
 function CopyLink({ text }: { text: string }) {
@@ -124,7 +124,7 @@ export function BrowserSignInWaiting({
       </div>
       <p className="text-2xs leading-4 text-faint">{t("The wrong browser opened? Copy the link into the one you use droppen.app in, on this device.")}</p>
       {/* The link is the attempt's credential until it expires: whoever opens it can add this device to their own account. */}
-      <p className="text-2xs leading-4 text-danger" data-testid="droppen-link-private">
+      <p data-signal="failed" className="text-2xs leading-4 text-danger" data-testid="droppen-link-private">
         {t("Whoever opens this link can add this device to their own Droppen account: never send it to anyone, and open it only on this device.")}
       </p>
     </div>
