@@ -161,6 +161,8 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
             const bottom = c.parent.bottom - c.box.bottom;
             const left = c.box.left - (c.prev ? c.prev.right : c.parent.left);
             if (![top, right, bottom, left].every((d) => near(d, INSET))) fail("gaps", { at, top, right, bottom, left }, `${INSET}px to the window, the rail, the list and the pane's cell`);
+            // No cards, and the count-card test below would pass on nothing.
+            if (c.caps.length > 0 && c.cards.length === 0) fail("cards-count", { at, caps: c.caps.map((cap) => cap.text) }, "the rows' user cards beside each count");
             for (const cap of c.caps) {
               const inset = cap.left - c.box.left;
               if (inset < CORNER - 0.5 || cap.right > c.box.right) fail("count-edge", { at, count: cap.text, inset }, `the count >= ${CORNER}px inside the canvas's left edge`);
