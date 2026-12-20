@@ -262,12 +262,15 @@ export class HubApi {
    * way aborted with it, an answer after it dropped — but its logout, which
    * only ever ends a session (a sign-out's last request, the account stopped).
    * What takes from its mailbox ({@link takesMail}) goes through `mail` too,
-   * which a sign-out stops first.
+   * which a sign-out stops first. Nor is a known-client token kept for it once
+   * it stopped; one is forgotten as its logout goes ({@link forgetKnownClient}).
    */
   gated(gate: Gate, mail?: Gate): HubApi {
     const own = gatedFetch(this.plainFetch, gate);
     const taking = mail && gatedFetch(own, mail);
-    const api = new HubApi(this.base, taking ? (input, init) => (takesMail(input, init?.method) ? taking : own)(input, init) : own, this.storage);
+    const kept = this.storage;
+    const storage = kept && { getItem: (key: string) => kept.getItem(key), setItem: (key: string, token: string) => void (gate.stopped || kept.setItem(key, token)) };
+    const api = new HubApi(this.base, taking ? (input, init) => (takesMail(input, init?.method) ? taking : own)(input, init) : own, storage);
     api.ungated = this;
     return api;
   }
@@ -605,11 +608,15 @@ export class HubApi {
     return { purged: r?.purged !== false };
   }
 
-  /** Forget the known-client token kept for `email` (its account is gone: the token is worth nothing, and the address need not stay here). */
+  /**
+   * Forget the known-client token kept for `email` (its account is gone: the
+   * token is worth nothing, and the address need not stay here). As the page
+   * does, the account stopped or not: what forgets it is what ends it.
+   */
   async forgetKnownClient(email: string): Promise<void> {
     try {
       const key = await knownClientKey(email);
-      if (key !== null) this.storage?.removeItem?.(key);
+      if (key !== null) (this.ungated ?? this).storage?.removeItem?.(key);
     } catch {
       // nothing kept
     }

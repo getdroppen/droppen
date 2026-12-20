@@ -12,8 +12,7 @@
  *   dropped — its caller gets {@link AccountStopped}; a session renewal, and
  *   the request a 401 sends again, among them;
  * - its key store writes ({@link gatedStore}: the vaults', the keyring
- *   copy's, the mirror key's), refused as they are asked for, an update
- *   inside its own transaction;
+ *   copy's, the mirror key's), refused inside their own transaction;
  * - its notes in `localStorage` ({@link gatedStorage}: `CloudAccount.write`,
  *   and the records kept for it elsewhere), neither written nor removed;
  * - its offline copies ({@link gatedTransact}: the mirror's, the status
@@ -81,7 +80,7 @@ export function assertLive(gate: Gate): void {
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 /** `own` and `gate` as one signal: aborted with either. */
-function eitherSignal(own: AbortSignal | null | undefined, gate: AbortSignal): AbortSignal {
+export function eitherSignal(own: AbortSignal | null | undefined, gate: AbortSignal): AbortSignal {
   if (!own || own === gate) return gate;
   if (typeof AbortSignal.any === "function") return AbortSignal.any([own, gate]);
   const both = new AbortController();
@@ -125,12 +124,11 @@ const gatedStores = new WeakMap<Gate, WeakMap<KeyStore, KeyStore>>();
 
 /**
  * `store` as an account writes to it: nothing once the account stopped
- * ({@link AccountStopped}). An `update` asks `gate` inside its own
- * transaction, as its change is decided — as late as it can be asked; a
- * `put` or a `delete` as it is asked for, the store's own one-write
- * transaction then taken in the order asked (before a wipe's, which is asked
- * after the stop). Reads are the store's own. The same one for the same store
- * and gate.
+ * ({@link AccountStopped}). Every write — `put` and `delete` as updates, as
+ * `life.ts` binds them — asks `gate` inside its own transaction, as its
+ * change is decided: however long the store takes to open, a write it opens
+ * for after the stop writes nothing. Reads are the store's own. The same one
+ * for the same store and gate.
  */
 export function gatedStore(store: KeyStore, gate: Gate): KeyStore {
   let ofGate = gatedStores.get(gate);
@@ -150,8 +148,8 @@ function gateWrites(store: KeyStore, gate: Gate): KeyStore {
   };
   return {
     get: (name) => store.get(name),
-    put: (name, value) => (gate.stopped ? Promise.reject(new AccountStopped()) : store.put(name, value)),
-    delete: (name) => (gate.stopped ? Promise.reject(new AccountStopped()) : store.delete(name)),
+    put: async (name, value) => void (await update({}, () => ({ put: [[name, value]] }))),
+    delete: async (name) => void (await update({}, () => ({ delete: [name] }))),
     update,
     reopen: () => store.reopen?.(),
     createdAfresh: () => store.createdAfresh?.() ?? false,

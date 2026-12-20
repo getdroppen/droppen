@@ -11,6 +11,7 @@ import { AccountSession } from "../src/lib/hub/account/session.js";
 import { HubApi, type HubSession } from "../src/lib/hub/api.js";
 import { HubLink } from "../src/lib/hub/link.js";
 import { MANUAL_KEY, RelayPool } from "../src/lib/hub/relays.js";
+import { RenewalRunner } from "../src/lib/hub/renewal.js";
 import type { SocketLike } from "../src/lib/hub/socket-link.js";
 import { FakeKv } from "./stream-fixtures.js";
 import { MemoryStorage } from "./storage.js";
@@ -77,28 +78,32 @@ test("an answer that comes after the account stopped is dropped", async () => {
   assert.equal((await live("https://hub.test/v1/keys")).status, 200, "a live account's answer is its own");
 });
 
-test("a key store update whose transaction opens after the stop writes nothing; a put or delete asked after it neither", async () => {
+test("a key store write whose transaction opens after the stop writes nothing — an update, a put, a delete; one asked after it neither", async () => {
   const mem = new MemoryKeyStore();
+  await mem.put("kept", 1);
   let open!: () => void;
   const opened = new Promise<void>((resolve) => (open = resolve));
-  // A store whose transactions open later (IndexedDB's): the update was asked for before the stop, and decides after.
+  // A store whose transactions open later (IndexedDB's): every write is asked for before the stop, and decided after.
   const slow: KeyStore = {
     get: (n) => mem.get(n),
-    put: (n, v) => mem.put(n, v),
-    delete: (n) => mem.delete(n),
+    put: async (n, v) => (await opened, mem.put(n, v)),
+    delete: async (n) => (await opened, mem.delete(n)),
     update: async (read, change) => (await opened, mem.update(read, change)),
   };
   const l = life();
   const gated = gatedStore(slow, l);
   assert.equal(gatedStore(slow, l), gated, "one per store and gate");
-  await gated.put("kept", 1);
-  const updating = gated.update({}, () => ({ put: [["k", 1]] }));
+  const live = gatedStore(slow, life()).put("live", 1);
+  const asked = [gated.update({}, () => ({ put: [["k", 1]] })), gated.put("k", 2), gated.delete("kept")];
   l.stop();
   open();
-  await assert.rejects(updating, stopped);
-  assert.equal(await mem.get("k"), undefined);
-  await assert.rejects(gated.update({}, () => ({ put: [["k", 2]] })), stopped);
-  await assert.rejects(gated.put("k", 3), stopped);
+  for (const write of asked) await assert.rejects(write, stopped);
+  await live;
+  assert.equal(await mem.get("live"), 1, "a live account's write lands");
+  assert.equal(await mem.get("k"), undefined, "nothing written");
+  assert.equal(await mem.get("kept"), 1, "nothing removed");
+  await assert.rejects(gated.update({}, () => ({ put: [["k", 3]] })), stopped);
+  await assert.rejects(gated.put("k", 4), stopped);
   await assert.rejects(gated.delete("kept"), stopped);
   assert.equal(await mem.get("k"), undefined);
   assert.equal(await gated.get("kept"), 1, "reads are the store's own");
@@ -163,6 +168,30 @@ test("an account's hub requests stop with it; its sign-out's logout still goes",
   assert.deepEqual(sent, ["GET /v1/me", "POST /v1/logout"]);
 });
 
+test("an answer read across the stop keeps no known-client token for the account; a deleted account's is still forgotten", async () => {
+  const items = new Map<string, string>();
+  const storage = { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), removeItem: (k: string) => void items.delete(k) };
+  // The hub's answer comes in before the stop; its body is read after it.
+  let finish!: () => void;
+  const me = JSON.stringify({ account: "a-gate", email: { address: "someone@example.test", verified: true }, known_client: "kc1.a-gate.1.tag" });
+  const body = new ReadableStream<Uint8Array>({ start: (c) => void (finish = () => (c.enqueue(new TextEncoder().encode(me)), c.close())) });
+  const page = new HubApi("https://hub.test", async () => new Response(body, { status: 200, headers: { "content-type": "application/json" } }), storage);
+  const l = life();
+  const api = page.gated(l);
+  const asked = api.me("tok").catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  l.stop();
+  finish();
+  await asked;
+  assert.deepEqual([...items.keys()], [], "no token kept for the stopped account");
+  // A live account's is kept, and forgotten through the stopped one's API (its account deleted).
+  const live = new HubApi("https://hub.test", async () => new Response(me, { status: 200, headers: { "content-type": "application/json" } }), storage).gated(life());
+  await live.me("tok");
+  assert.equal(items.size, 1, "a live account's token is kept");
+  await api.forgetKnownClient("someone@example.test");
+  assert.equal(items.size, 0, "forgotten");
+});
+
 /** A socket that never opens. */
 function socket(): SocketLike {
   return { binaryType: "arraybuffer", readyState: 0, send: () => undefined, close: () => undefined, onopen: null, onmessage: null, onclose: null, onerror: null };
@@ -205,6 +234,98 @@ test("the relays stop with the account: nothing pinged, opened or kept after", a
   assert.deepEqual([...storage.values.keys()], [], "nothing kept");
   await assert.rejects(pool.link({ id: "r-1", origin: "wss://r1.test", city: null, state: "up" } as never), stopped);
   assert.deepEqual(pinged, []);
+});
+
+test("a relay check under way stops with the account: no more probes, nothing it heard kept; nothing measured or refreshed after", async () => {
+  const l = life();
+  let clock = 1_000_000;
+  const pinged: string[] = [];
+  let asked = 0;
+  let answer: (() => void) | null = null;
+  const relay = { id: "r-1", origin: "wss://r1.test", city: null, state: "up" };
+  const pool = new RelayPool({
+    api: { relays: async () => (asked++, { relays: [relay], accountSet: [], limit: 1, emergency: [], throttled: false }) } as unknown as HubApi,
+    account: { account: "a-gate", deviceId: "d-1", session: { token: "tok" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    // The first probe is answered when the test says (a fetch that does not heed its signal); the others at once.
+    fetchImpl: (url) => (pinged.push(url), pinged.length === 1 ? new Promise<Response>((resolve) => (answer = () => resolve(ok()))) : Promise.resolve(ok())),
+    storage: new MemoryStorage(),
+    now: () => clock,
+    pingTimeoutMs: 5_000,
+    signal: l.signal,
+  });
+  await pool.refresh();
+  pool.setManual("r-1");
+  let measured = 0;
+  pool.onMeasure(() => measured++);
+  const checking = pool.checkManualReachable();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(pinged.length, 1, "the check's first probe is under way");
+  l.stop();
+  answer!();
+  await checking;
+  assert.equal(pinged.length, 1, "no probe after the stop");
+  assert.equal(pool.rtt("r-1"), null, "what came back is kept nowhere");
+  clock += 120_000;
+  pool.wake();
+  await pool.measure();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(asked, 1, "the list is not fetched again");
+  assert.equal(measured, 0, "nothing measured");
+  assert.equal(pinged.length, 1);
+  // The check's last probe answered as the account stops: what it heard is kept nowhere either.
+  const late = life();
+  let probes = 0;
+  const answered = new RelayPool({
+    api: { relays: async () => ({ relays: [relay], accountSet: [], limit: 1, emergency: [], throttled: false }) } as unknown as HubApi,
+    account: { account: "a-gate", deviceId: "d-1", session: { token: "tok" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    fetchImpl: async () => {
+      if (++probes === 4) late.stop();
+      return ok();
+    },
+    storage: new MemoryStorage(),
+    signal: late.signal,
+  });
+  await answered.refresh();
+  answered.setManual("r-1");
+  await answered.checkManualReachable();
+  assert.equal(probes, 4);
+  assert.equal(answered.rtt("r-1"), null, "the answers that came before the stop are kept nowhere");
+});
+
+test("the renewal runner stops with the account: nothing it hears reads the hub again; one started for a stopped account reads nothing", async () => {
+  let read = 0;
+  const heard = new Set<(m?: Record<string, unknown>) => void>();
+  const on = (fn: (m?: Record<string, unknown>) => void) => (heard.add(fn), () => void heard.delete(fn));
+  const runnerFor = (l: AccountLife) => {
+    const account = {
+      life: l,
+      chain: null,
+      isAdmin: false,
+      session: { token: "tok" },
+      api: { rotations: async () => (read++, { enabled: false, hosts: [], disputes: [], nowMs: null }) },
+      onChange: on,
+      keepDisputes: () => undefined,
+      keptDisputes: () => [],
+      noteRenewals: () => undefined,
+    };
+    return new RenewalRunner({ account: account as never, link: { onControl: on, onState: on, onPresence: on } as never, courier: () => assert.fail("nothing renewed") });
+  };
+  const l = life();
+  const runner = runnerFor(l);
+  runner.start();
+  await runner.idle();
+  assert.equal(read, 1);
+  l.stop();
+  assert.equal(heard.size, 0, "it listens to nothing any more");
+  await runner.refresh();
+  await runner.idle();
+  const stoppedLife = life();
+  stoppedLife.stop();
+  const late = runnerFor(stoppedLife);
+  late.start();
+  await late.idle();
+  assert.equal(read, 1, "the hub is not read again");
+  assert.equal(heard.size, 0);
 });
 
 test("what takes from the mailbox stops first: a read and an acknowledgement, not a mail sent nor anything else", async () => {

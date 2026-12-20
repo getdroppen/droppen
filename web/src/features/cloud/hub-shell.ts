@@ -76,8 +76,11 @@ import { agentVersionOf, systemLabel } from "@/features/machines/device-facts";
 import { ModeController, SwitchingTransport } from "@/lib/transport/switching";
 import { isRememberedHostNamesSealed, mayNameDevice, rememberHostName, unsealRememberedHostNames } from "./device-names";
 import { DEVICES_PATH, isShellPagePath } from "./devices-route";
+import { mainMachine, rememberMain, rememberSelected } from "./remembered-machines";
 import { shownName } from "./machine-name";
 import { offlineTransport, type OfflineOptions } from "@/lib/transport/offline";
+
+export { mainMachine, selectedMachine } from "./remembered-machines";
 
 /**
  * End the page's hub shell: stop it, drop the slot, and stop renewals. Every
@@ -623,49 +626,6 @@ export function sessionPath(source: string, id: string): string {
   return `/sessions/${encodeURIComponent(source)}/${encodeURIComponent(id)}`;
 }
 
-const selectedKey = (account: string) => `rh.hub.machine.${account}`;
-/** This browser's copy of the account's main device (the hub keeps the account's own: {@link HubShell}). */
-const mainKey = (account: string) => `rh.hub.home.${account}`;
-
-/** The machine this browser last had in view, for `account`. */
-export function selectedMachine(account: string): string | null {
-  try {
-    return localStorage.getItem(selectedKey(account));
-  } catch {
-    return null;
-  }
-}
-
-function rememberSelected(account: string, machine: string | null): void {
-  try {
-    if (machine) localStorage.setItem(selectedKey(account), machine);
-    else localStorage.removeItem(selectedKey(account));
-  } catch {
-    // nothing to remember it in: the next load lands on the list
-  }
-}
-
-/**
- * The main device this browser keeps `account`'s screens on (§6.5 「主设备」),
- * once there is one: its copy of the account's, from the hub, or what it chose
- * itself while the hub could not say.
- */
-export function mainMachine(account: string): string | null {
-  try {
-    return localStorage.getItem(mainKey(account));
-  } catch {
-    return null;
-  }
-}
-
-function rememberMain(account: string, machine: string): void {
-  try {
-    localStorage.setItem(mainKey(account), machine);
-  } catch {
-    // nothing to remember it in: the next load derives it again
-  }
-}
-
 /** The `location` of the page as a path and search, or `null` outside a page. */
 function here(): string | null {
   return typeof location === "undefined" ? null : `${location.pathname}${location.search}`;
@@ -742,6 +702,12 @@ export class HubShell implements AppShell {
    * for an address that names none, if there is one yet — or 「我的设备」.
    */
   start(): void {
+    // It stops with the account (`life`: a sign-out, a refusal, another account): nothing of it goes on after.
+    const { life } = this.opts.account;
+    if (life?.stopped) return this.stop();
+    const end = () => this.stop();
+    life?.signal.addEventListener("abort", end, { once: true });
+    this.offs.push(() => life?.signal.removeEventListener("abort", end));
     enterHubShell();
     unsealRememberedHostNames(this.opts.account.account);
     // The page back (in view, online again): the hub link reconnects or is
@@ -1051,7 +1017,7 @@ export class HubShell implements AppShell {
     if (this.stopped || !this.held.has(key)) return;
     this.main = key;
     this.derived = derived;
-    rememberMain(this.opts.account.account, key);
+    rememberMain(this.opts.account.account, key, this.opts.account.life);
     const old = homeMachine();
     if (old === key && isOpen(old)) return;
     const address = here();
@@ -1083,7 +1049,7 @@ export class HubShell implements AppShell {
   select(key: MachineKey | null): void {
     if (this.stopped) return;
     if (key !== null && !this.held.has(key)) return;
-    rememberSelected(this.opts.account.account, key);
+    rememberSelected(this.opts.account.account, key, this.opts.account.life);
     if (key !== null) this.fresh = false;
     this.moveAddress(key);
     this.show(key);
@@ -1112,7 +1078,7 @@ export class HubShell implements AppShell {
    */
   follow(key: MachineKey): void {
     if (this.stopped || this.focused.get() === null || this.focused.get() === key || !this.held.has(key)) return;
-    rememberSelected(this.opts.account.account, key);
+    rememberSelected(this.opts.account.account, key, this.opts.account.life);
     this.show(key);
   }
 
@@ -1128,7 +1094,7 @@ export class HubShell implements AppShell {
     const address = machinePath(key, path, homeMachine());
     if (here() !== address) globalThis.history?.replaceState(globalThis.history.state, "", address);
     if (this.focused.get() !== null) {
-      rememberSelected(this.opts.account.account, key);
+      rememberSelected(this.opts.account.account, key, this.opts.account.life);
       return this.show(key);
     }
     this.pinned = true;
