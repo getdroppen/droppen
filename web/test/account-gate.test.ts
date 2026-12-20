@@ -125,9 +125,11 @@ test("a session renewal answered after the stop is neither kept nor handed on", 
   const l = life();
   const keys = await generateDeviceKeys();
   let answer!: (session: HubSession) => void;
+  let sent!: () => void;
+  const onItsWay = new Promise<void>((resolve) => (sent = resolve));
   const api = {
     sessionChallenge: async () => new Uint8Array(32),
-    deviceSession: () => new Promise<HubSession>((resolve) => (answer = resolve)),
+    deviceSession: () => new Promise<HubSession>((resolve) => ((answer = resolve), sent())),
   } as unknown as HubApi;
   const session: HubSession = { account: "a-gate", token: "stale", expiresMs: 0, device: "d-1" };
   const handed: HubSession[] = [];
@@ -146,7 +148,8 @@ test("a session renewal answered after the stop is neither kept nor handed on", 
     onStop: () => undefined,
   });
   const renewed = flow.renewAfter401("stale");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Once the renewal is signed and on its way to the hub (however long signing takes): then the account stops.
+  await onItsWay;
   l.stop();
   answer({ account: "a-gate", token: "fresh", expiresMs: Date.now() + 3_600_000, device: "d-1" });
   assert.equal(await renewed, null, "no token to send the request again with");
@@ -242,12 +245,14 @@ test("a relay check under way stops with the account: no more probes, nothing it
   const pinged: string[] = [];
   let asked = 0;
   let answer: (() => void) | null = null;
+  let probing!: () => void;
+  const probed = new Promise<void>((resolve) => (probing = resolve));
   const relay = { id: "r-1", origin: "wss://r1.test", city: null, state: "up" };
   const pool = new RelayPool({
     api: { relays: async () => (asked++, { relays: [relay], accountSet: [], limit: 1, emergency: [], throttled: false }) } as unknown as HubApi,
     account: { account: "a-gate", deviceId: "d-1", session: { token: "tok" }, keys: { sign: { privateKey: {} as CryptoKey } } },
     // The first probe is answered when the test says (a fetch that does not heed its signal); the others at once.
-    fetchImpl: (url) => (pinged.push(url), pinged.length === 1 ? new Promise<Response>((resolve) => (answer = () => resolve(ok()))) : Promise.resolve(ok())),
+    fetchImpl: (url) => (pinged.push(url), pinged.length === 1 ? (probing(), new Promise<Response>((resolve) => (answer = () => resolve(ok())))) : Promise.resolve(ok())),
     storage: new MemoryStorage(),
     now: () => clock,
     pingTimeoutMs: 5_000,
@@ -258,7 +263,8 @@ test("a relay check under way stops with the account: no more probes, nothing it
   let measured = 0;
   pool.onMeasure(() => measured++);
   const checking = pool.checkManualReachable();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  // Until its first probe is sent, however long that takes.
+  await probed;
   assert.equal(pinged.length, 1, "the check's first probe is under way");
   l.stop();
   answer!();
