@@ -339,6 +339,8 @@ export class HostEnrollment {
 
   async receiveMail(): Promise<number> {
     if (this.deps.standing() !== "active" || !this.basics.state || !this.deps.pinned()) return 0;
+    // Another page signed the browser out or in again since: nothing is taken or answered for this sign-in (it stops).
+    if (this.basics.current && !(await this.basics.current())) return 0;
     const mail = await this.deps.api.mailbox(this.deps.token());
     if (!mail.length) return 0;
     const hostKeyAhead = (m: { sender: string; epoch: number; sealed: Uint8Array }) => {

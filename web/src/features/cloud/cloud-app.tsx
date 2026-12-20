@@ -220,6 +220,8 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         const failures = await wipeRemoved(account, link, store);
         return setPhase({ kind: "removed", failures });
       }
+      // Its sign-in ends with its session, the keys kept: the browser's other pages in it stop too (`life/v1`).
+      await account.life.end().catch(() => undefined);
       clearSession();
       endHubShell();
       setPhase({ kind: "refused", reason: refusal ?? "denied", account });
@@ -259,6 +261,9 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         // The page's account from before (a screen moving on) renews nothing any more: this one does.
         if (opened.current && opened.current !== account) opened.current.stopSession();
         opened.current = account;
+        // Another page ended its sign-in (signed out, wiped, signed in again): this one stops and goes to the sign-in
+        // page, clearing nothing the browser shares — a sign-in there since takes this page on as it loads.
+        activeCleanups.current.push(account.life.onLeft(() => void (stale() || (teardownActive(), endHubShell(), location.replace(SIGN_IN_PATH)))));
         if (account.refusal) return await refused(account, null);
         let link: HubLink | null = null;
         let stopped = false;
@@ -362,6 +367,8 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           return setPhase({ kind: "clockSkew", session, serverTimeMs: error.serverTimeMs ?? null, detectedAtMs: Date.now(), held });
         }
         if ((error instanceof HubApiError && error.status === 401) || (error instanceof AccountError && error.kind === "refused")) {
+          // The sign-in this page opened (if it is still the browser's) ends with the session it clears.
+          await opened.current?.life.end().catch(() => undefined);
           clearSession();
           // Someone who was signed in here: the sign-in form, not the landing page.
           if (publicPage(location.pathname) === "landing") goPublic(SIGN_IN_PATH, { replace: true });

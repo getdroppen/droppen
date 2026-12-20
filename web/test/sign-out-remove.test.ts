@@ -167,13 +167,15 @@ test("a hub that does not answer cannot keep the keys here: the wipe follows the
 test("a wipe tries every step and says each that failed", async () => {
   const { hub, a } = await account();
   const c = await pairBrowser(hub, a, { admin: true });
-  // The key store will not delete the device keys; every later step still runs.
-  const store = c.store as unknown as { delete(name: string): Promise<void> };
-  const del = store.delete.bind(store);
-  store.delete = async (name: string) => {
-    if (name === "device-keys/v2") throw new Error(`cannot delete ${name}`);
-    return del(name);
-  };
+  // The key store will not delete the device keys (the wipe deletes them in one transaction, which it refuses); every later step still runs.
+  const store = c.store;
+  const update = store.update.bind(store);
+  store.update = (read, change) =>
+    update(read, (view) => {
+      const plan = change(view);
+      if (plan?.clear || plan?.delete?.includes("device-keys/v2")) throw new Error("cannot delete device-keys/v2");
+      return plan;
+    });
   const error = await c.wipe().then(
     () => null,
     (e: unknown) => e,

@@ -198,6 +198,21 @@ export function writeTo(storage: AccountStorage, key: string, value: string): vo
   }
 }
 
+/** The keys `storage` holds that start with `prefix` — none where it cannot list them (a stand-in with no `key`). */
+export function keysIn(storage: AccountStorage, prefix: string): string[] {
+  const listed = storage as Partial<Pick<Storage, "key" | "length">>;
+  const keys: string[] = [];
+  try {
+    for (let i = 0; i < (listed.length ?? 0); i++) {
+      const key = listed.key?.(i);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+  } catch {
+    // none it can list
+  }
+  return keys;
+}
+
 export function forgetIn(storage: AccountStorage, key: string): void {
   try {
     storage.removeItem(key);

@@ -31,6 +31,9 @@ const OVERRIDE = [
 ];
 
 export function installJsdom(): { window: Window; document: Document; container: HTMLElement } {
+  // Node's `MessageEvent` (what its `BroadcastChannel` dispatches) is made on first use, over the `Event` it finds
+  // then: made before the page's `Event` is jsdom's, it stays Node's own, and a channel's message still dispatches.
+  void globalThis.MessageEvent;
   const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
     pretendToBeVisual: true,
     url: "http://localhost/",

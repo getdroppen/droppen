@@ -26,8 +26,8 @@ import type { Keyring } from "../keyring";
 import type { AccountBasics, AccountNote } from "./basics";
 import { type Refusal, refusalOf, type Standing } from "./devices";
 import { AccountError, KeysUnreadableError } from "./errors";
-import { assertLive, type Gate, gatedStorage } from "./gate";
-import { AccountLife, mayResumeLife, resumeLife, startLife } from "./life";
+import { AccountStopped, assertLive, type Gate, gatedStorage } from "./gate";
+import { AccountLife, defaultLifeHints, type LifeHints, mayResumeLife, resumeLife, startLife } from "./life";
 import { RENEW_MARGIN_MS, RENEW_RETRY_MS, SECOND_REFUSAL_MS } from "./limits";
 
 /** What device session management reads of the account beyond its basics. */
@@ -35,6 +35,8 @@ export interface AccountSessionDeps {
   api: HubApi;
   /** The account's gate (`gate.ts`): once it stopped, no session is taken, kept or renewed, and its stop ends the renewing. */
   life?: Gate;
+  /** Whether the browser is still in the account's sign-in, read now (`AccountLife.current`): asked before a renewal is sent and before one lands. */
+  signedIn?: () => Promise<boolean>;
   session: HubSession;
   keys: DeviceKeys;
   origin: string;
@@ -92,6 +94,8 @@ export class AccountSession {
   renewSession(): Promise<void> {
     this.renewing ??= (async () => {
       try {
+        // Another page signed the browser out or in again since: no session for this one (it stops: `AccountLife`).
+        if (this.deps.signedIn && !(await this.deps.signedIn())) throw new AccountStopped();
         const nonce = await this.deps.api.sessionChallenge(this.basics.account, this.basics.deviceId);
         const timeMs = Date.now();
         const signature = await signHubLogin(
@@ -99,7 +103,9 @@ export class AccountSession {
           this.deps.keys.sign.privateKey,
         );
         const fresh = await this.deps.api.deviceSession({ account: this.basics.account, device: this.basics.deviceId, timeMs, nonce, signature });
-        // An account that stopped while this was on its way takes nothing of it: not kept, not handed to a request to send again.
+        // An account that stopped while this was on its way — or whose sign-in another page ended meanwhile — takes
+        // nothing of it: not kept, not handed to a request to send again.
+        if (this.deps.signedIn && !(await this.deps.signedIn())) throw new AccountStopped();
         if (this.deps.life) assertLive(this.deps.life);
         Object.assign(this.deps.session, fresh);
         this.resetClockSkew();
@@ -236,9 +242,18 @@ export interface OpenableAccount {
 
 /** Options read by {@link openAccount}. */
 export interface OpenAccountOptions {
+  /** Where the device id and acknowledgements are kept (`localStorage`), and older pages' pin and seen record (read, never deleted). */
   storage?: AccountStorage;
+  /**
+   * Device keys that are stored but will not open are replaced, and this
+   * browser signs in as a new device: what a person chooses on the "could not
+   * open its keys" screen. Never on its own.
+   */
   replaceUnreadableKeys?: boolean;
+  /** The waits between reads of a key store that did not give the device keys (`DEVICE_KEYS_RETRY_MS`; tests). */
   keyReadRetryMs?: readonly number[];
+  /** Where the account hears that another page may have ended its sign-in (`AccountLife`; `null`: none). Defaults to the browser's, with `localStorage`. */
+  lifeHints?: LifeHints | null;
 }
 
 /**
@@ -305,7 +320,7 @@ export async function openAccount<T extends OpenableAccount>(
   const lifeId = loginToken ? await startLife(store, session.account, storage) : await resumeLife(store, session.account, storage, session.device === id);
   if (lifeId === null) throw signedOut();
   const own: HubSession = session.device === id ? { ...session } : { account: session.account, token: "", expiresMs: 0, device: id };
-  const life = new AccountLife(lifeId, session.account, store, storage);
+  const life = new AccountLife(lifeId, session.account, store, storage, opts.lifeHints === undefined ? defaultLifeHints(storage) : opts.lifeHints);
   const { account, session: sessionFlow } = create(own, id, keys, storage, life);
   // What the account opened notes from here on: nothing once it stopped (a device registered afresh in its stead notes its own).
   const notes = gatedStorage(storage, life);
@@ -347,8 +362,15 @@ export async function openAccount<T extends OpenableAccount>(
       } catch (e) {
         console.warn("cloud account: could not read the chain to check the removal:", e);
       }
-      // Not a device of the chain, and the hub no longer has it: what the sign-in is for is a new one.
-      if (mayRegisterAfresh && refused === "denied" && unjoined()) return (await registerAfresh(false)) ?? account;
+      // Not a device of the chain, and the hub no longer has it: what the sign-in is for is a new one. Not
+      // registered, the sign-in this open began ends with it: no session is kept for it.
+      if (mayRegisterAfresh && refused === "denied" && unjoined()) {
+        const fresh = await registerAfresh(false).catch(async (error: unknown) => {
+          await life.end().catch(() => undefined);
+          throw error;
+        });
+        return fresh ?? account;
+      }
     }
     return account;
   }

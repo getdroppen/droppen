@@ -1,5 +1,5 @@
 import type { KeyStore } from "@/lib/e2e";
-import { CloudAccount, endLife, type SelfRemoval, wipeFailures } from "@/lib/hub/account";
+import { CloudAccount, endLife, type LifeEnd, type SelfRemoval, WipeError, wipeFailures } from "@/lib/hub/account";
 import { clearSession, type HubApi, type Proof } from "@/lib/hub/api";
 import { deviceMirrorStore, forgetMirrorKey } from "@/lib/hub/mirror";
 import { forgetPasskeySignIn } from "@/lib/hub/passkey-join";
@@ -65,16 +65,26 @@ export function takeSignOutFailures(storage: Storage | undefined = globalThis.se
 /**
  * Forget everything this browser holds for `account`: its keys
  * (`CloudAccount.wipe`: user keys, the cached keyring, the device keys) and
- * every offline copy with the key that sealed them (`clearDeviceCopies`).
- * Every clear is waited for; what failed comes back, to be shown. What a
- * removed device does, and a device whose account was deleted.
+ * then every offline copy with the key that sealed them
+ * (`clearDeviceCopies`) — not when the wipe found the browser in a later
+ * sign-in (this account's again, or another's), whose copies they are, or
+ * signed out since (its sign-out cleared them). Every clear is waited for;
+ * what failed comes back, to be shown. What a removed device does, and a
+ * device whose account was deleted.
  */
-export async function wipeAccountHere(account: Pick<CloudAccount, "wipe">, store?: KeyStore): Promise<string[]> {
+export async function wipeAccountHere(account: { wipe(): Promise<LifeEnd | void> }, store?: KeyStore): Promise<string[]> {
   const failures: string[] = [];
-  const [wiped, copies] = await Promise.allSettled([account.wipe(), clearDeviceCopies(store)]);
-  if (wiped.status === "rejected") failures.push(failure("keys", wiped.reason));
-  if (copies.status === "fulfilled") failures.push(...copies.value);
-  else failures.push(failure("offline copies", copies.reason));
+  let end: LifeEnd | void | undefined;
+  try {
+    end = await account.wipe();
+  } catch (error) {
+    failures.push(failure("keys", error));
+    end = error instanceof WipeError ? error.end : undefined;
+  }
+  if (end === "ended" || end === undefined) {
+    const copies = await clearDeviceCopies(store).catch((error: unknown) => [failure("offline copies", error)]);
+    failures.push(...copies);
+  }
   return failures;
 }
 

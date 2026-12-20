@@ -28,6 +28,12 @@ export interface AccountBasics {
    * kept nor answered.
    */
   readonly mailStopped?: boolean;
+  /**
+   * Whether the account goes on, read now: the browser is still in the
+   * sign-in it opened into (`AccountLife.current`) — a page that finds it is
+   * not stops, and goes to the sign-in page.
+   */
+  readonly current?: () => Promise<boolean>;
 }
 
 /**
@@ -51,7 +57,7 @@ export function accountBasics(of: {
   state: () => ChainState | null;
   clock: () => ChainClock;
   emit: () => void;
-  life: () => { readonly stopped: boolean; readonly mail: { readonly stopped: boolean } };
+  life: () => { readonly stopped: boolean; readonly mail: { readonly stopped: boolean }; current(): Promise<boolean> };
 }): AccountBasics {
   return Object.freeze({
     get account() {
@@ -72,6 +78,7 @@ export function accountBasics(of: {
     get mailStopped() {
       return of.life().mail.stopped;
     },
+    current: () => of.life().current(),
     emit: of.emit,
   });
 }

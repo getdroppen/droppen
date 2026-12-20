@@ -277,7 +277,8 @@ export class HubMachine implements MachineDriver {
       account: account.account,
       machine: key,
       source: this.source,
-      seal: mirrorSeal(store),
+      // Its key kept as the sign-in's: a page another page signed out or wiped makes none again (`AccountLife.bind`).
+      seal: mirrorSeal(account.life?.bind?.(store) ?? store),
       transact: opts.transact,
       followSessions: false,
       sweep: false,

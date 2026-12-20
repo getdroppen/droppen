@@ -235,9 +235,18 @@ export function deviceMirrorStore(): KeyStore {
   return deviceStore;
 }
 
-/** {@link deviceMirrorStore} as `account`'s pages write to it: nothing once the account stopped (`account/gate.ts`). A stand-in with no life of its own writes as the store does. */
-export function accountMirrorStore(account: { life?: Gate }): KeyStore {
-  return account.life ? gatedStore(deviceMirrorStore(), account.life) : deviceMirrorStore();
+/**
+ * {@link deviceMirrorStore} as `account`'s pages write to it: nothing once the
+ * account stopped (`account/gate.ts`), nor once the browser left the sign-in
+ * it opened into (`AccountLife.bind`): a page another page signed out or
+ * wiped makes no mirror key again. A stand-in with no life of its own writes
+ * as the store does.
+ */
+export function accountMirrorStore(account: { life?: Gate & { bind?(store: KeyStore): KeyStore } }): KeyStore {
+  const life = account.life;
+  if (!life) return deviceMirrorStore();
+  const store = deviceMirrorStore();
+  return gatedStore(life.bind?.(store) ?? store, life);
 }
 
 /** The seal a mirror or status reader uses when it is given none: {@link deviceMirrorStore}'s. */

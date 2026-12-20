@@ -1,8 +1,9 @@
 /*
- * Forgetting everything this browser keeps for an account, every step tried
- * whatever the others did (`CloudAccount.wipe`, `CloudAccount.wipeLocal`).
+ * Forgetting everything this browser keeps for an account (`CloudAccount.wipe`,
+ * `CloudAccount.wipeLocal`): the key store in one transaction, then what the
+ * account keeps elsewhere.
  */
-import { forgetDeviceKeys, type KeyStore } from "@/lib/e2e";
+import type { KeyStore } from "@/lib/e2e";
 import {
   type AccountStorage,
   ackKey,
@@ -11,26 +12,31 @@ import {
   deviceSignKey,
   forgetIn,
   hostKeyRequestKey,
+  hostKeysSentKey,
   joinedKey,
   keptDisputesKey,
   keyRequestKey,
+  keysIn,
+  LIFE_IN_IDB,
   localAssuredKey,
   lostDeviceKey,
   lostWhyKey,
   readFrom,
   reEnrollConnectedKey,
   reEnrollDismissedKey,
+  writeTo,
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
 import { forgetRememberedHostNames } from "../host-names";
-import { HostKeyVault, Keyring, RenewalStash, UserKeyVault } from "../keyring";
-import { forgetLocalWrapKey } from "../local-wrap";
 import { parseStored, type SeenStore, seenKey } from "../seen-store";
-import { type AccountLife, endLife } from "./life";
+import { type AccountLife, LIFE, type LifeEnd, lifeEnd, tellOtherPages } from "./life";
 
-/** What a wipe could not forget, each step on its own (`CloudAccount.wipe`, `CloudAccount.wipeLocal`). */
+/** What a wipe could not forget, each step on its own (`CloudAccount.wipe`, `CloudAccount.wipeLocal`); `end`, what it found of the sign-in, when it knows. */
 export class WipeError extends Error {
-  constructor(readonly failures: string[]) {
+  constructor(
+    readonly failures: string[],
+    readonly end?: LifeEnd,
+  ) {
     super(failures.join("; "));
     this.name = "WipeError";
   }
@@ -42,18 +48,31 @@ export function wipeFailures(error: unknown): string[] {
   return [error instanceof Error ? error.message : String(error)];
 }
 
+/** What is `account`'s alone in the key store: its sealed keys (each listed under its prefix) with their lists, and its keyring copy. */
+const ownPrefixes = (account: string) => [`uk/${account}/`, `hk/${account}/`, `rn/${account}/`];
+const ownNames = (account: string) => [`uk-epochs/${account}`, `hk-index/${account}`, `keyring/${account}`];
+
 /**
  * Everything a browser keeps for `account` (as device `deviceId`, when it
- * noted one), forgotten one step at a time: every step is tried whatever an
- * earlier one did, and what failed is thrown at the end ({@link WipeError}).
- * First the sign-in ends: `life`'s, the one the page opened into, if the
- * browser is still in it; with none (a page that could not open the
- * account), whichever the browser is in. A page whose sign-in a later one
- * replaced forgets nothing more when that is the same account's: the keys,
- * records and notes are the new sign-in's now. When it is another account's,
- * the browser's device keys and wrap key are that sign-in's, and stay; what
- * is `account`'s alone (its sealed keys, keyring copy, notes, seen record)
- * goes all the same.
+ * noted one), forgotten as far as the sign-in the browser is in lets it. The
+ * key store goes in one transaction, which reads `life/v1` and decides there:
+ * - `ended` — the page's own sign-in (`life`'s id), or, for a page that could
+ *   not open the account (`life` null: "sign out and remove this browser" on
+ *   it), any sign-in of `account`, or none: the whole store is emptied — the
+ *   record, the device keys, the local wrap key and its id, the mirror key,
+ *   every account's sealed keys with their lists, the keyring copies. The
+ *   wrap key is the browser's, so nothing sealed under it outlives it.
+ * - `other` — another account's sign-in: the device keys and the wrap key
+ *   are that sign-in's, and stay; what is `account`'s alone goes, every
+ *   record under its prefixes, listed or not.
+ * - `again` — a later sign-in of `account` — or `none` — signed out since:
+ *   nothing, here or anywhere else. What is kept then is a later sign-in's,
+ *   or what a sign-out keeps for the next.
+ * Then, for `ended` and `other`, the account's notes, its pending
+ * re-encryptions, its host names and seen record. A step that fails does not
+ * stop the next: what failed is thrown at the end ({@link WipeError}), with
+ * what was found. A key store that would not answer at all is read again on
+ * its own for that.
  */
 export async function forgetBrowser(input: {
   store: KeyStore;
@@ -61,68 +80,67 @@ export async function forgetBrowser(input: {
   account: string;
   deviceId: string | null;
   life: AccountLife | null;
-  vaults: [UserKeyVault, HostKeyVault, RenewalStash, { wipe(): Promise<void> }];
   forgetSeen: () => Promise<void>;
-}): Promise<void> {
-  const { store, storage, account, deviceId } = input;
-  const [vault, hostKeys, renewalStash, keyring] = input.vaults;
+}): Promise<LifeEnd> {
+  const { store, storage, account, deviceId, life } = input;
   const failures: string[] = [];
-  const step = async <T>(what: string, work: () => Promise<T> | T): Promise<T | undefined> => {
+  const step = async (what: string, work: () => Promise<void> | void): Promise<void> => {
     try {
-      return await work();
+      await work();
     } catch (error) {
       failures.push(`${what}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200));
-      return undefined;
     }
   };
-  const ended = await step("sign-in", () => (input.life ? input.life.end() : endLife(store, "any", storage)));
-  if (ended === "again") {
-    console.info(`cloud account: ${account} was signed in again in this browser since this page opened: its wipe leaves that sign-in's keys as they are`);
-    return;
+  life?.stop();
+  // Before the record goes (as `endLife` notes it): no kept session makes it again.
+  writeTo(storage, LIFE_IN_IDB, "1");
+  const of = life ? { id: life.id, account } : { account };
+  const decide = (value: unknown): LifeEnd => {
+    const end = lifeEnd(value, of);
+    return !life && end === "none" ? "ended" : end;
+  };
+  const read: { end: LifeEnd | null } = { end: null };
+  await step("device keys", async () => {
+    await store.update({ names: [LIFE], prefixes: ownPrefixes(account) }, (view) => {
+      const end = (read.end = decide(view.get(LIFE)));
+      if (end === "ended") return { clear: true };
+      if (end === "other") return { delete: [...ownPrefixes(account).flatMap((prefix) => view.list(prefix)), ...ownNames(account)] };
+      return undefined;
+    });
+    if (read.end === "ended") tellOtherPages();
+  });
+  // A transaction that did not commit: what it would have found, read on its own. A store that answers nothing
+  // leaves the rest to go as it always did.
+  const found: LifeEnd = failures.length ? await store.get(LIFE).then(decide, () => "ended" as const) : (read.end ?? "none");
+  if (found === "again" || found === "none") {
+    console.info(`cloud account: this browser is ${found === "again" ? "in a later sign-in to the account" : "signed out of the account"} since this page opened: its wipe leaves what is kept as it is`);
+    if (failures.length) throw new WipeError(failures, found);
+    return found;
   }
-  // The keys that sign as this device and open what it was sealed, first: the browser's, so not when another
-  // account's sign-in holds them now. What is this account's alone goes all the same.
-  if (ended !== "other") {
-    await step("device keys", () => forgetDeviceKeys(store));
-    await step("local wrap key", () => forgetLocalWrapKey(store));
-  }
-  await step("user keys", () => vault.wipe());
-  await step("host keys", () => hostKeys.wipe());
-  await step("renewals", () => renewalStash.wipe());
-  await step("keyring copy", () => keyring.wipe());
   await step("pending re-encryptions", () => forgetPendingReencrypts(account));
   // The browser's notes (forgetting one never throws).
   const notes = [deviceKey(account), deviceSignKey(account), lostDeviceKey(account), lostWhyKey(account), afreshKey(account)];
   if (deviceId) notes.push(hostKeyRequestKey(account, deviceId), keyRequestKey(account, deviceId), joinedKey(account, deviceId), ackKey(account, deviceId));
+  // What it sealed each device lately, one note per device (`hostKeysSentKey`).
+  if (deviceId) notes.push(...keysIn(storage, hostKeysSentKey(account, deviceId, "")));
   notes.push(reEnrollDismissedKey(account), reEnrollConnectedKey(account), keptDisputesKey(account), localAssuredKey(account));
   for (const key of notes) forgetIn(storage, key);
   forgetRememberedHostNames(account, storage);
   await step("seen record", () => input.forgetSeen());
   // Where older pages read it (`localStorage`), as the notes above: what forgets it here is not the account's own write.
   forgetIn(storage, seenKey(account));
-  if (failures.length) throw new WipeError(failures);
+  if (failures.length) throw new WipeError(failures, found);
+  return found;
 }
 
-/**
- * The vaults a wipe forgets `account`'s keys through, made over `store`
- * itself: not an open account's, which write nothing once it stopped
- * (`gate.ts`) — and a wipe stops it first.
- */
-export function vaultsOver(store: KeyStore, account: string, deviceId: string): [UserKeyVault, HostKeyVault, RenewalStash, Keyring] {
-  const keyring = new Keyring({ list: async () => [], put: async () => undefined }, store, account, deviceId);
-  return [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring];
-}
-
-/** {@link forgetBrowser} for a page that could not open `account`: its vaults made over `store`, as the browser noted them. */
-export function forgetUnopened(store: KeyStore, account: string, storage: AccountStorage, seen: SeenStore): Promise<void> {
-  const deviceId = readFrom(storage, deviceKey(account));
+/** {@link forgetBrowser} for a page that could not open `account` (the user's "sign out and remove this browser" on it), as the browser noted the account. */
+export function forgetUnopened(store: KeyStore, account: string, storage: AccountStorage, seen: SeenStore): Promise<LifeEnd> {
   return forgetBrowser({
     store,
     storage,
     account,
-    deviceId,
+    deviceId: readFrom(storage, deviceKey(account)),
     life: null,
-    vaults: vaultsOver(store, account, deviceId ?? ""),
     forgetSeen: async () => {
       await seen.update(account, (raw) => {
         const stored = parseStored(raw);

@@ -1,0 +1,192 @@
+// A wipe (`CloudAccount.wipe`, `lib/hub/account/wipe.ts`) forgets the key
+// store in one transaction, deciding there by the sign-in it reads
+// (`life/v1`): its own sign-in — the whole store goes, every account's sealed
+// keys with the wrap key they were sealed under; another account's — only
+// what is this account's alone, the browser's keys staying for that sign-in;
+// a later sign-in of the account, or none — nothing at all, here or in its
+// notes. Then the account's notes go, the throttle records of what it sealed
+// each device among them. A late wipe never reaches a sign-in made while it
+// ran, and the screen that could not open the account ("sign out and remove
+// this browser" there) removes the browser whatever sign-in of the account it
+// finds — but not another account's.
+//
+// Each test runs on a memory browser and an IndexedDB one (two key stores
+// over one browser are two of its pages).
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { KeyStore } from "../src/lib/e2e/index.js";
+import { CloudAccount, LIFE } from "../src/lib/hub/account.js";
+import { startLife } from "../src/lib/hub/account/life.js";
+import { MemorySeenStore } from "../src/lib/hub/seen-store.js";
+import { setHubShell } from "../src/features/machines/shells.js";
+import { signOut } from "../src/features/cloud/sign-out.js";
+import { createV2Genesis, FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
+import { type KeyStoreBrowser, keyStoreBrowsers } from "./fake-indexeddb.js";
+import { MemoryStorage } from "./storage.js";
+
+const g = globalThis as { sessionStorage?: unknown; location?: unknown };
+g.sessionStorage = new MemoryStorage();
+g.location = { replace: () => undefined };
+
+const OTHER = "a-other";
+/** What another account keeps in the browser's key store: its sealed keys with their lists, a renewal, its keyring copy. */
+const othersRecords = (): [string, unknown][] => [
+  [`uk/${OTHER}/0`, { v: 1, sealed: "uk" }],
+  [`uk-epochs/${OTHER}`, [0]],
+  [`hk/${OTHER}/m-9/0`, { v: 1, sealed: "hk" }],
+  [`hk-index/${OTHER}`, { "m-9": [0] }],
+  [`rn/${OTHER}/m-9`, { v: 1, sealed: "rn" }],
+  [`keyring/${OTHER}`, { v: 1, entries: [] }],
+];
+const sorted = (map: Map<string, unknown>) => new Map([...map.entries()].sort(([x], [y]) => x.localeCompare(y)));
+const idOf = (disk: Map<string, unknown>) => (disk.get(LIFE) as { id?: string } | undefined)?.id;
+
+/** A browser whose first page signed in with the password (`a`, with the account's chain and user key epoch 0), and how more pages open. */
+async function signedIn(browser: KeyStoreBrowser) {
+  const hub = new FakeKeysHub();
+  const storage = new MemoryStorage();
+  const seen = new MemorySeenStore();
+  const opts = { origin: HUB_ORIGIN, storage, seen, keyReadRetryMs: [0], crossTab: null, lifeHints: null };
+  const signIn = async (store: KeyStore = browser.page()) => {
+    const api = hub.api();
+    return CloudAccount.open(api, await api.login("someone@example.test", "a password"), store, opts);
+  };
+  const a = await signIn();
+  await createV2Genesis(a, false);
+  /** Another page of the browser opening the account with a kept session (`a`'s by default). */
+  const open = (session = { ...a.session }, store: KeyStore = browser.page()) => CloudAccount.open(hub.api(), session, store, opts);
+  return { hub, storage, seen, a, signIn, open };
+}
+
+for (const { name, make } of keyStoreBrowsers) {
+  test(`${name}: a wipe in the browser's own sign-in empties the whole key store — every account's sealed keys and lists, the device keys, the wrap key, the mirror key, the record`, async () => {
+    const browser = make();
+    const { a } = await signedIn(browser);
+    // What the browser keeps besides: another account's records from an earlier sign-in of it, and the mirror key.
+    for (const [key, value] of othersRecords()) await browser.page().put(key, value);
+    await browser.page().put("mirror-wrap/v1", { mirror: true });
+    assert.ok(browser.disk.has("local-wrap/v1") && browser.disk.has(`uk/${a.account}/0`) && browser.disk.has("device-keys/v2"));
+    const end = await a.wipe();
+    assert.deepEqual([...browser.disk.keys()], [], "nothing is left: no record outlives the wrap key it was sealed under, whoever's it was");
+    assert.equal(end, "ended");
+  });
+
+  test(`${name}: a late wipe, the browser in another account's sign-in since, forgets this account's own records in one transaction and leaves the rest`, async () => {
+    const browser = make();
+    const { a, storage, open } = await signedIn(browser);
+    const b = await open();
+    await startLife(browser.page(), OTHER, storage);
+    for (const [key, value] of othersRecords()) await browser.page().put(key, value);
+    // A record of this account no list names (left by a store that failed half way, say).
+    await browser.page().put(`uk/${a.account}/9`, { v: 1, sealed: "stray" });
+    const before = sorted(browser.disk);
+    const end = await b.wipe();
+    const own = (key: string) => [`uk/${a.account}/`, `hk/${a.account}/`, `rn/${a.account}/`].some((p) => key.startsWith(p)) || [`uk-epochs/${a.account}`, `hk-index/${a.account}`, `keyring/${a.account}`].includes(key);
+    assert.deepEqual(sorted(browser.disk), new Map([...before].filter(([key]) => !own(key))), "the other account's sign-in, its records, the device keys and the wrap key stay");
+    assert.ok(![...browser.disk.keys()].some(own), "and nothing of this account's is left");
+    assert.equal(end, "other");
+  });
+
+  test(`${name}: a late wipe, the browser signed out since, forgets nothing: what a sign-out keeps stays for the next sign-in`, async () => {
+    const browser = make();
+    const { a, storage, open, signIn } = await signedIn(browser);
+    const b = await open();
+    setHubShell(null);
+    await signOut(a, undefined, { dropPush: async () => undefined, finish: () => undefined });
+    const [disk, notes] = [sorted(browser.disk), storage.snapshot()];
+    assert.ok(disk.has("device-keys/v2") && disk.has(`uk/${a.account}/0`), "a sign-out keeps the device's keys");
+    const end = await b.wipe();
+    assert.deepEqual([sorted(browser.disk), storage.snapshot()], [disk, notes], "nothing deleted, in the key store or in the notes");
+    assert.equal(end, "none");
+    // The next sign-in opens the same device, its user key with it.
+    const c = await signIn();
+    assert.equal(c.deviceId, a.deviceId);
+    assert.deepEqual(await c.vault.epochs(), [0]);
+  });
+
+  test(`${name}: a wipe whose sign-in ends while the browser signs in again deletes nothing of the new sign-in`, async () => {
+    const browser = make();
+    const { hub, storage, seen } = await signedIn(browser);
+    // Page b, whose every key store call waits once the sign-in it wipes is gone, until released: a late page, slow to finish its wipe.
+    let [armed, gone] = [false, false];
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let paused!: () => void;
+    const reached = new Promise<void>((resolve) => (paused = resolve));
+    const raw = browser.page();
+    const wait = async () => {
+      if (gone) {
+        paused();
+        await released;
+      }
+    };
+    const after = async <T>(work: Promise<T>): Promise<T> => {
+      const out = await work;
+      if (!gone && armed && !browser.disk.has(LIFE)) gone = true;
+      return out;
+    };
+    const slow: KeyStore = {
+      get: async (name) => (await wait(), raw.get(name)),
+      put: async (name, value) => (await wait(), after(raw.put(name, value))),
+      delete: async (name) => (await wait(), after(raw.delete(name))),
+      update: async (read, change) => (await wait(), after(raw.update(read, change))),
+      list: async (prefix) => (await wait(), raw.list!(prefix)),
+    };
+    const opts = { origin: HUB_ORIGIN, storage, seen, keyReadRetryMs: [0], crossTab: null, lifeHints: null };
+    const api = hub.api();
+    const b = await CloudAccount.open(api, { ...(await CloudAccount.open(api, await api.login("someone@example.test", "a password"), browser.page(), opts)).session }, slow, opts);
+    armed = true;
+    const wiping = b.wipe().catch(() => undefined);
+    // Once its sign-in is gone (or the wipe is over), the browser signs in again on another page.
+    await Promise.race([reached, wiping]);
+    const signedInAgain = await CloudAccount.open(api, await api.login("someone@example.test", "a password"), browser.page(), opts);
+    const kept = sorted(browser.disk);
+    release();
+    await wiping;
+    assert.equal(idOf(browser.disk), signedInAgain.life.id, "the new sign-in stands");
+    assert.deepEqual(sorted(browser.disk), kept, "its device keys, wrap key and records are all there");
+    const reloaded = await CloudAccount.open(api, { ...signedInAgain.session }, browser.page(), opts);
+    assert.equal(reloaded.deviceId, signedInAgain.deviceId, "and it opens again as the same device");
+    assert.equal(reloaded.life.id, signedInAgain.life.id);
+  });
+
+  test(`${name}: a wipe forgets what this device sealed each device lately (its throttle notes), and no other account's`, async () => {
+    const browser = make();
+    const { a, storage } = await signedIn(browser);
+    const sent = [`rh.hub.hostkeysent.${a.account}.${a.deviceId}.d-2`, `rh.hub.hostkeysent.${a.account}.${a.deviceId}.d-3`];
+    for (const key of sent) storage.setItem(key, JSON.stringify({ atMs: 1, through: {} }));
+    const others = `rh.hub.hostkeysent.${OTHER}.d-9.d-2`;
+    storage.setItem(others, JSON.stringify({ atMs: 1, through: {} }));
+    await a.wipe();
+    for (const key of sent) assert.equal(storage.getItem(key), null, key);
+    assert.notEqual(storage.getItem(others), null, "another account's stays");
+  });
+
+  test(`${name}: "sign out and remove this browser" where the account could not open removes the browser in any sign-in of the account, or none — and leaves another account's sign-in whole`, async () => {
+    const browser = make();
+    const { a, storage, seen } = await signedIn(browser);
+    // Another account is signed in now: its sign-in and the browser's keys stay; this account's records go.
+    await startLife(browser.page(), OTHER, storage);
+    for (const [key, value] of othersRecords()) await browser.page().put(key, value);
+    const end = await CloudAccount.wipeLocal(browser.page(), a.account, { storage, seen });
+    assert.equal((browser.disk.get(LIFE) as { account?: string } | undefined)?.account, OTHER, "the other account's sign-in stands");
+    assert.ok(browser.disk.has("device-keys/v2") && browser.disk.has("local-wrap/v1"), "with the browser's keys");
+    assert.ok(![...browser.disk.keys()].some((key) => key.includes(`/${a.account}`)), "nothing of this account's is left");
+    assert.ok(browser.disk.has(`uk/${OTHER}/0`));
+    assert.equal(end, "other");
+    // Signed out of every account: the browser goes, all of it.
+    await browser.page().delete(LIFE);
+    const gone = await CloudAccount.wipeLocal(browser.page(), a.account, { storage, seen });
+    assert.deepEqual([...browser.disk.keys()], []);
+    assert.equal(gone, "ended");
+  });
+
+  test(`${name}: "sign out and remove this browser" where the account could not open ends a sign-in of the account another page opened, and empties the store`, async () => {
+    const browser = make();
+    const { a, storage, seen } = await signedIn(browser);
+    const end = await CloudAccount.wipeLocal(browser.page(), a.account, { storage, seen });
+    assert.deepEqual([...browser.disk.keys()], []);
+    assert.equal(storage.getItem(`rh.hub.device.${a.account}`), null, "its notes go");
+    assert.equal(end, "ended");
+  });
+}
