@@ -77,9 +77,10 @@ function SplitDivider({
         target.addEventListener("pointermove", onMove);
         target.addEventListener("pointerup", onUp);
       }}
-      // The gap between two floating canvases is the seam: a 1px line seen
-      // only under the pointer, with a 7px band you can grab.
-      className={`relative z-10 shrink-0 before:absolute before:content-[''] hover:bg-fg/40 active:bg-fg ${
+      // On desktop the gap between two floating canvases is the seam: a 1px
+      // line seen only under the pointer, with a 7px band you can grab. A
+      // phone's panes do not float, so there the line is always drawn.
+      className={`relative z-10 shrink-0 before:absolute before:content-[''] hover:bg-fg/40 active:bg-fg max-md:bg-border ${
         direction === "row"
           ? "w-px cursor-col-resize before:inset-y-0 before:-right-[3px] before:-left-[3px]"
           : "h-px cursor-row-resize before:inset-x-0 before:-top-[3px] before:-bottom-[3px]"
