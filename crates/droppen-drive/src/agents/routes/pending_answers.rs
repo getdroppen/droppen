@@ -18,7 +18,7 @@ use droppen_sessions::{ScopeFilter, SessionSummary, Source};
 
 use crate::routes::{already_settled, permission_already_settled, DriveState};
 
-use super::super::store;
+use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
 use super::resolve::{
     is_chat, is_chat_path, observe_owned_names, preferred_agent_name, resolve_target, sender_display_name, validate_reason, AgentRequestCtx,
@@ -316,17 +316,19 @@ pub async fn answer_agent_permission(
     let action_word = if is_allow { "allow_once" } else { "deny" };
     store::record_audit(
         &drive.paths,
-        &caller_ref,
-        "answer_permission",
-        Some(&target_ref),
-        Some(request_id),
-        &format!(
-            "{action_word} permission '{}' (tool: {})",
-            stored.title,
-            stored.tool_name.as_deref().unwrap_or("-")
-        ),
-        Some(&reason),
-        &format!("{action_word}:{request_id}:{reason}"),
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "answer_permission",
+            target_ref: Some(&target_ref),
+            request_id: Some(request_id),
+            summary: &format!(
+                "{action_word} permission '{}' (tool: {})",
+                stored.title,
+                stored.tool_name.as_deref().unwrap_or("-")
+            ),
+            reason: Some(&reason),
+            content: &format!("{action_word}:{request_id}:{reason}"),
+        },
     );
 
     Ok(Json(AnswerAgentPermissionResponse {
@@ -440,13 +442,15 @@ pub async fn answer_agent_question(
     let content_payload = serde_json::to_string(&delivered_answer).unwrap_or_default();
     store::record_audit(
         &drive.paths,
-        &caller_ref,
-        "answer_question",
-        Some(&target_ref),
-        Some(request_id),
-        &format!("answered question '{}'", questions::headline(&stored.questions)),
-        Some(&reason),
-        &content_payload,
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "answer_question",
+            target_ref: Some(&target_ref),
+            request_id: Some(request_id),
+            summary: &format!("answered question '{}'", questions::headline(&stored.questions)),
+            reason: Some(&reason),
+            content: &content_payload,
+        },
     );
 
     Ok(Json(AnswerAgentQuestionResponse {
