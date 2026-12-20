@@ -51,7 +51,7 @@ export function SetupBarView({ bar, onOpen, onDismiss }: { bar: SetupBar; onOpen
           aria-label={t("Don't remind me")}
           title={t("Don't remind me")}
           onClick={onDismiss}
-          className="flex size-5 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg"
+          className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg"
         >
           <XIcon className="size-3" />
         </button>

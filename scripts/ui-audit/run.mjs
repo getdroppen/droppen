@@ -40,6 +40,7 @@ import { createShellAndCloudChecks } from "./checks/shell-and-cloud.mjs";
 import { createVoiceRecordingCheck } from "./checks/voice-recording.mjs";
 import { createOverlaysCheck } from "./checks/overlays.mjs";
 import { createCanvasCheck } from "./checks/canvas.mjs";
+import { createSetupCornersCheck } from "./checks/setup-corners.mjs";
 import { runPool } from "./lib/invariants.mjs";
 
 const repo = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -363,6 +364,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "rail-hint", when: (theme, view) => view.name === "desktop", run: createRailHintCheck(ctx) },
       { name: "overlays", run: createOverlaysCheck(ctx) },
       { name: "canvas", run: createCanvasCheck(ctx) },
+      { name: "setup-corners", run: createSetupCornersCheck(ctx) },
     ];
 
     const { exitCode } = await runAudit({

@@ -19,6 +19,7 @@ import { DirBrowser } from "@/features/sessions/dir-browser";
 import { cn } from "@/lib/cn";
 import { desktopSystemOf } from "@/lib/desktop-app";
 import { basename, shortenHome } from "@/lib/format";
+import { useKeyboardFocusMode } from "@/lib/keyboard-focus";
 import { usePracticeFolder, useRecentFolders } from "./api";
 import { FootNote } from "./frame";
 import { TOOL_NAME } from "./model";
@@ -79,8 +80,8 @@ function FolderRow({
       data-testid={testId}
       onClick={onPick}
       className={cn(
-        "grid w-full grid-cols-[16px_minmax(0,1fr)_auto_14px] items-center gap-x-3 border-b border-border px-3.5 py-2.5 text-left last:border-b-0 disabled:opacity-50",
-        checked ? "bg-hover" : "hover:bg-hover",
+        "grid w-full grid-cols-[16px_minmax(0,1fr)_auto_14px] items-center gap-x-3 border-b border-border px-3.5 py-2.5 text-left last:border-b-0 focus-visible:-outline-offset-2 disabled:opacity-50",
+        checked ? "bg-selected" : "hover:bg-hover",
       )}
     >
       <span className="text-muted [&_svg]:size-4">{icon}</span>
@@ -96,9 +97,9 @@ function FolderRow({
 
 function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return (
-    <div className="mb-4 border border-border">
+    <div className="mb-4 overflow-hidden rounded-md border border-border">
       {title && (
-        <h2 data-label="" className="label-caps flex h-8 items-center gap-2 border-b border-border px-3.5 text-2xs text-muted">
+        <h2 data-label="" className="flex h-8 items-center gap-2 border-b border-border px-3.5 text-xs font-medium text-muted">
           <span className="min-w-0 flex-1 truncate">{title}</span>
           {aside}
         </h2>
@@ -112,8 +113,8 @@ function Section({ title, aside, children }: { title: string; aside?: ReactNode;
 function NoTool({ onGoto }: { onGoto: (step: StepId) => void }) {
   const { t } = useTranslation();
   return (
-    <div data-testid="first-no-tool" className="grid max-w-[720px] grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-3 border border-border px-4 py-3.5 max-[720px]:grid-cols-[16px_minmax(0,1fr)]">
-      <WarningIcon className="size-4 text-warn-fg" aria-hidden="true" />
+    <div data-testid="first-no-tool" className="grid max-w-[720px] grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-3 rounded-md border border-border px-4 py-3.5 max-[720px]:grid-cols-[16px_minmax(0,1fr)]">
+      <WarningIcon data-signal="warn" className="size-4 text-warn-fg" aria-hidden="true" />
       <p className="text-xs leading-[18px]">{t("No AI tool is ready yet, so there is nothing to start. Get one ready in step 1, or skip this step.")}</p>
       <Button variant="primary" data-guide-primary="" data-testid="first-back" className="max-[720px]:col-start-2 max-[720px]:justify-self-start" onClick={() => onGoto("tools")}>
         {t("Back to step 1")}
@@ -144,6 +145,7 @@ export function FirstStepView({
   onGoto: (step: StepId) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const kbFocus = useKeyboardFocusMode();
   if (noToolReady(report)) return <NoTool onGoto={onGoto} />;
   const agents = readyAgents(report);
   const agent = agentOf(ui, report);
@@ -214,7 +216,7 @@ export function FirstStepView({
         <span className="ml-auto font-mono text-2xs text-muted">{t("Run with")}</span>
         {agent && <Segmented label={t("Run with")} value={agent} options={agents.map((id) => ({ value: id, label: TOOL_NAME[id] }))} onChange={(id) => onUi({ ...ui, agent: id })} />}
       </div>
-      <div role="radiogroup" aria-label={t("First message")} className="flex flex-col">
+      <div role="radiogroup" aria-label={t("First message")} className="flex flex-col gap-2">
         {promptChoices(ui.practice).map((choice) => {
           const on = choice === prompt;
           return (
@@ -225,10 +227,10 @@ export function FirstStepView({
               aria-checked={on}
               data-prompt={choice}
               onClick={() => onUi({ ...ui, prompt: choice })}
-              className={cn("-mt-px grid grid-cols-[13px_minmax(0,1fr)] items-center gap-x-3 border px-3.5 py-2.5 text-left first:mt-0", on ? "relative z-[1] border-fg" : "border-border hover:bg-hover")}
+              className={cn("grid grid-cols-[13px_minmax(0,1fr)] items-center gap-x-3 rounded-sm border px-3.5 py-2.5 text-left", on ? "border-fg bg-bg" : "border-border hover:bg-hover")}
             >
-              <span aria-hidden="true" className={cn("flex size-[13px] items-center justify-center rounded-full border", on ? "border-fg" : "border-border-strong")}>
-                {on && <span className="size-[7px] rounded-full bg-fg" />}
+              <span data-shape="radio" aria-hidden="true" className={cn("flex size-[13px] items-center justify-center rounded-full border", on ? "border-fg" : "border-border-strong")}>
+                {on && <span data-shape="radio" className="size-[7px] rounded-full bg-fg" />}
               </span>
               <span className="text-xs leading-[18px]">{choice === "own" ? t("Write my own") : t(PROMPTS[choice])}</span>
             </button>
@@ -243,7 +245,10 @@ export function FirstStepView({
           value={ui.own}
           aria-label={t("First message")}
           onChange={(e) => onUi({ ...ui, own: e.target.value })}
-          className="mt-2 w-full resize-y border border-border bg-bg px-3 py-2 text-xs leading-[18px] text-fg focus:border-fg focus:outline-none"
+          className={cn(
+            "mt-2 w-full resize-y rounded-sm border border-border-field bg-bg px-3 py-2 text-xs leading-[18px] text-fg hover:border-border-strong",
+            kbFocus ? "focus:border-border-strong" : "outline-none focus:border-fg",
+          )}
         />
       )}
       <FootNote>{t("You send it yourself on the next screen; nothing runs until you press Send.")}</FootNote>

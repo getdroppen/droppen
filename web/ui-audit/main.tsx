@@ -133,6 +133,7 @@ import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
 import { mountOverlays } from "./overlays";
 import { mountCanvas } from "./canvas";
+import { mountSetupCorners } from "./setup-corners";
 
 const query = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
@@ -1057,6 +1058,8 @@ if (fixture === "new-chat") {
   await mountOverlays(query);
 } else if (fixture === "canvas") {
   await mountCanvas(query);
+} else if (fixture === "setup-corners") {
+  await mountSetupCorners(query);
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

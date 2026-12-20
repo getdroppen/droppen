@@ -38,7 +38,7 @@ function Crashed({ name, error, retry }: { name: string; error: Error; retry: ()
       <button
         type="button"
         onClick={retry}
-        className="flex h-7 items-center border border-border-strong px-3 text-xs text-fg hover:bg-hover"
+        className="flex h-7 items-center rounded-sm border border-border-strong px-3 text-xs text-fg hover:bg-hover"
       >
         {t("retry")}
       </button>
