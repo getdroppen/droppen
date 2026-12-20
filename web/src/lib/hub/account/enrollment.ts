@@ -36,6 +36,7 @@ import {
 } from "../deliver";
 import { type HostKeyVault, keyName, type Keyring, type UserKeyVault, wrapMachineKey } from "../keyring";
 import { type AccountBasics, random32 } from "./basics";
+import { AccountStopped } from "./gate";
 import { joinAction, type Standing } from "./devices";
 import { AccountError, hostAdminRefused } from "./errors";
 import type { FreshUserKey } from "./views";
@@ -323,10 +324,17 @@ export class HostEnrollment {
     const result = await deliverMachineKey(this.guarded(courier), id, mkEpoch, mk, reencrypt);
     if (result.via === "mailbox" && reencrypt) {
       // The mailbox carries no re-encryption request: ask again in the next channel.
-      notePendingReencrypt(this.basics.account, { machine: id, mkEpoch, ukEpoch, mkHash: hex(await machineKeyCommit(this.basics.account, id, mkEpoch, mk)) });
+      const mkHash = hex(await machineKeyCommit(this.basics.account, id, mkEpoch, mk));
+      // Not for an account that stopped while it was handed over (`basics.stopped`): its records stay as a wipe or a sign-out left them.
+      notePendingReencrypt(this.basics.account, { machine: id, mkEpoch, ukEpoch, mkHash }, this.basics);
       result.pending = true;
     }
     return result;
+  }
+
+  /** Mail read before the mailbox stopped (`basics.mailStopped`: a sign-out's first step) is neither kept nor answered from then on. */
+  private assertTakingMail(): void {
+    if (this.basics.mailStopped) throw new AccountStopped();
   }
 
   async receiveMail(): Promise<number> {
@@ -378,6 +386,7 @@ export class HostEnrollment {
           const { host, sealed } = decodeHostKeyMail(m.sealed);
           const raw = await openHostKey(this.deps.noiseKeys(), this.basics.deviceId, state, { account: this.basics.account, sender: m.sender, recipient: this.basics.deviceId, host, epoch: m.epoch }, sealed);
           try {
+            this.assertTakingMail();
             if (await this.deps.hostKeys.put(host, m.epoch, raw)) fresh++;
           } finally {
             raw.fill(0);
@@ -392,6 +401,7 @@ export class HostEnrollment {
         try {
           const raw = await openUserKey(this.deps.noiseKeys(), this.basics.deviceId, state, ctx, m.sealed);
           try {
+            this.assertTakingMail();
             if (await this.deps.vault.put(m.epoch, raw)) fresh++;
           } finally {
             raw.fill(0);
@@ -413,6 +423,7 @@ export class HostEnrollment {
       }
     }
     for (const [id, wanted] of asking) {
+      this.assertTakingMail();
       // A user key goes to a current admin only (chain v3 §3.3: never to a host or a plain device).
       const peer = this.basics.state!.admin(id);
       if (!peer) continue;
@@ -427,6 +438,7 @@ export class HostEnrollment {
       }
     }
     for (const id of askingHostKeys) {
+      this.assertTakingMail();
       try {
         await this.deps.answerHostKeyRequest(id);
       } catch (error) {

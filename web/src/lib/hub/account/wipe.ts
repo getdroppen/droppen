@@ -97,26 +97,36 @@ export async function forgetBrowser(input: {
   for (const key of notes) forgetIn(storage, key);
   forgetRememberedHostNames(account, storage);
   await step("seen record", () => input.forgetSeen());
+  // Where older pages read it (`localStorage`), as the notes above: what forgets it here is not the account's own write.
+  forgetIn(storage, seenKey(account));
   if (failures.length) throw new WipeError(failures);
+}
+
+/**
+ * The vaults a wipe forgets `account`'s keys through, made over `store`
+ * itself: not an open account's, which write nothing once it stopped
+ * (`gate.ts`) — and a wipe stops it first.
+ */
+export function vaultsOver(store: KeyStore, account: string, deviceId: string): [UserKeyVault, HostKeyVault, RenewalStash, Keyring] {
+  const keyring = new Keyring({ list: async () => [], put: async () => undefined }, store, account, deviceId);
+  return [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring];
 }
 
 /** {@link forgetBrowser} for a page that could not open `account`: its vaults made over `store`, as the browser noted them. */
 export function forgetUnopened(store: KeyStore, account: string, storage: AccountStorage, seen: SeenStore): Promise<void> {
   const deviceId = readFrom(storage, deviceKey(account));
-  const keyring = new Keyring({ list: async () => [], put: async () => undefined }, store, account, deviceId ?? "");
   return forgetBrowser({
     store,
     storage,
     account,
     deviceId,
     life: null,
-    vaults: [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring],
+    vaults: vaultsOver(store, account, deviceId ?? ""),
     forgetSeen: async () => {
       await seen.update(account, (raw) => {
         const stored = parseStored(raw);
         return stored.seen === null ? undefined : { ...stored, seen: null };
       });
-      forgetIn(storage, seenKey(account));
     },
   });
 }

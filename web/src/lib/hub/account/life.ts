@@ -26,6 +26,7 @@
  */
 import { hex, type KeyStore } from "@/lib/e2e";
 import { type AccountStorage, defaultStorage, LIFE_IN_IDB, readFrom, writeTo } from "../account-storage";
+import { type Gate, Halt } from "./gate";
 
 /** The key store's record of the sign-in this browser is in. */
 export const LIFE = "life/v1";
@@ -107,10 +108,22 @@ export async function endLife(
   return found.end;
 }
 
-/** The sign-in a page's account opened into, for good, and the key store as it writes to it. */
-export class AccountLife {
+/**
+ * The sign-in a page's account opened into, for good, and the key store as it
+ * writes to it; and whether the account stopped on this page ({@link stop}):
+ * the gate everything it sends and writes goes through (`gate.ts`).
+ */
+export class AccountLife implements Gate {
   /** {@link lifeBoundStore}: the key store bound to {@link id}. */
   readonly store: KeyStore;
+  private readonly halt = new Halt();
+  /**
+   * What the account takes from its mailbox — the chain follower, a read of
+   * the mailbox, an acknowledgement — as a gate of its own: a sign-out stops
+   * it first, while the account lets go of its push subscription, and
+   * {@link stop} stops it with the rest.
+   */
+  readonly mail = new Halt();
   constructor(
     readonly id: string,
     /** Whose sign-in it is. */
@@ -121,8 +134,30 @@ export class AccountLife {
     this.store = lifeBoundStore(raw, id);
   }
 
-  /** Sign the browser out of this sign-in (a sign-out, a wipe): {@link endLife} for {@link id}. */
+  /** Whether the account stopped on this page ({@link stop}): for good. */
+  get stopped(): boolean {
+    return this.halt.stopped;
+  }
+
+  /** Aborted, with `AccountStopped`, as the account stops — just after {@link stopped} is set: what is under way for it is cut short. */
+  get signal(): AbortSignal {
+    return this.halt.signal;
+  }
+
+  /**
+   * Stop the account on this page, at once and for good: its mail (if a
+   * sign-out did not first), then the rest — each flag set before its signal.
+   * From here on it sends nothing and writes nothing (`gate.ts`). The
+   * browser's sign-in is left as it is: {@link end} ends it.
+   */
+  stop(): void {
+    this.mail.stop();
+    this.halt.stop();
+  }
+
+  /** Sign the browser out of this sign-in (a sign-out, a wipe), the account stopped first: {@link endLife} for {@link id}. */
   end(): Promise<LifeEnd> {
+    this.stop();
     return endLife(this.raw, { id: this.id, account: this.account }, this.storage);
   }
 }

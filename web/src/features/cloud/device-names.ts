@@ -202,7 +202,7 @@ export function useAccountDeviceNames(account: CloudAccount | null | undefined, 
     rememberHostNames(
       account.account,
       machines.map((m) => [m.key, m.name] as const),
-      { allowed: (id) => mayNameDevice(chain, id) },
+      { allowed: (id) => mayNameDevice(chain, id), gate: account.life },
     );
     // `machinesKey` captures every `(key, name)` change without re-running on identical snapshots.
   }, [account?.account, chain, machinesKey]);

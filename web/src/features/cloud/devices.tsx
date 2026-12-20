@@ -11,7 +11,7 @@ import { chainV3Writable } from "@/lib/hub/api";
 import { hubOrigin } from "@/lib/hub/config";
 import type { MachineKeyCourier } from "@/lib/hub/deliver";
 import type { HubLink, PresenceState } from "@/lib/hub/link";
-import { deviceMirrorStore } from "@/lib/hub/mirror";
+import { accountMirrorStore } from "@/lib/hub/mirror";
 import type { StatusState } from "@/lib/hub/streams";
 import { uaLabel, uaLabelOf } from "@/lib/hub/ua-label";
 import { useHomeMachine } from "@/lib/machines/context";
@@ -214,7 +214,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   const devices = chain?.allDevices() ?? [];
   const prints = useFingerprints(devices);
   const hostIds = devices.filter((d) => d.host && d.status.type === "active").map((d) => d.info.id);
-  const statuses = useMachineStatuses(account, link, deviceMirrorStore(), hostIds, useShellCopies());
+  const statuses = useMachineStatuses(account, link, accountMirrorStore(account), hostIds, useShellCopies());
   const rememberedHosts = useRememberedHostNames(account.account);
   const hostEntriesKey = hostIds.map((id) => `${id}\t${shownName(id, statuses.get(id) ?? null) ?? ""}`).join("\n");
   useEffect(() => {
@@ -222,7 +222,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
     rememberHostNames(
       account.account,
       hostIds.map((id) => [id, shownName(id, statuses.get(id) ?? null)] as const),
-      { allowed: (id) => mayNameDevice(chain, id) },
+      { allowed: (id) => mayNameDevice(chain, id), gate: account.life },
     );
     // `hostEntriesKey` captures every `(id, name)` change so unrelated renders do not touch storage.
   }, [account.account, chain, hostEntriesKey]);
@@ -486,7 +486,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
               onRename={async (next) => {
                 const updated = await renameThroughNewChannel(link, account, id, next, shell?.relays);
                 noteRenamed(id, updated, statuses.get(id) ?? null);
-                if (updated) rememberHostName(account.account, id, updated, { allowed: (deviceId) => mayNameDevice(chain, deviceId) });
+                if (updated) rememberHostName(account.account, id, updated, { allowed: (deviceId) => mayNameDevice(chain, deviceId), gate: account.life });
               }}
               onDone={() => setRenaming(null)}
             />

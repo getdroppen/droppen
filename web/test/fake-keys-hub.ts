@@ -26,6 +26,9 @@ import {
   hex,
   hostRotateBody,
   type KeyStore,
+  type KeyStoreChange,
+  type KeyStoreRead,
+  type KeyStoreView,
   MemoryKeyStore,
   mnemonicFromEntropy,
   type NoiseKeyPair,
@@ -946,6 +949,14 @@ export class RecordingKeyStore extends MemoryKeyStore {
   override async put(name: string, value: unknown): Promise<void> {
     this.puts.push({ name, value });
     return super.put(name, value);
+  }
+  /** An update's puts are recorded as puts are (a store put asked through an update is one). */
+  override async update(read: KeyStoreRead, change: (view: KeyStoreView) => KeyStoreChange | undefined): Promise<boolean> {
+    return super.update(read, (view) => {
+      const planned = change(view);
+      for (const [name, value] of planned?.put ?? []) this.puts.push({ name, value });
+      return planned;
+    });
   }
 }
 

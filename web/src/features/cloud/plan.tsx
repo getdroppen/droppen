@@ -6,7 +6,7 @@ import { formatExactTime, formatMoment, formatRelative, formatResetAt } from "@/
 import type { CloudAccount } from "@/lib/hub/account";
 import type { PlanView, SignInChange } from "@/lib/hub/api";
 import type { HubLink } from "@/lib/hub/link";
-import { deviceMirrorStore } from "@/lib/hub/mirror";
+import { accountMirrorStore } from "@/lib/hub/mirror";
 import { formatAlertDevice, useAccountDeviceNames, useMe } from "./device-names";
 import { shortDeviceId } from "./device-row";
 import {
@@ -242,7 +242,7 @@ export function UsageSummary({ account, link }: { account: CloudAccount; link: H
   const store = useMe(account, link);
   const machines = store?.view?.machines ?? [];
   // Each machine's sealed status, for its name, as the device list reads it (`machine-name.tsx`).
-  const statuses = useMachineStatuses(account, link, deviceMirrorStore(), machines.map((m) => m.id), useShellCopies());
+  const statuses = useMachineStatuses(account, link, accountMirrorStore(account), machines.map((m) => m.id), useShellCopies());
   if (!store?.plan) return null;
   const names = new Map(machines.map((m) => [m.id, shownName(m.id, statuses.get(m.id) ?? null)]));
   return <UsagePanel plan={store.plan} machines={machines} names={names} />;

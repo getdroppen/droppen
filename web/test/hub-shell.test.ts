@@ -44,6 +44,8 @@ import zhCN from "../src/i18n/lang-zh-CN.js";
 import i18next from "i18next";
 import { FakeKv, FakeStreamLink, flush, type Machine, makeMachine, StreamWriter, until } from "./stream-fixtures.js";
 import { MemoryStorage } from "./storage.js";
+import { AccountLife } from "../src/lib/hub/account/life.js";
+import { rememberMain, rememberSelected } from "../src/features/cloud/remembered-machines.js";
 
 const storage = new MemoryStorage();
 const reloads: string[] = [];
@@ -1257,6 +1259,32 @@ test("leaving the account ends the shell, its slot and the renewal runner togeth
     setHubShell(null);
     setRenewalRunner(null);
   }
+});
+
+test("the shell stops with its account: every machine closed, nothing more remembered for it; a stopped account's shell never starts", async (t) => {
+  const { link, account, shell } = world([{ id: "m-a" }, { id: "m-b" }]);
+  t.after(() => shell.stop());
+  const life = new AccountLife("life-1", "a-1", new MemoryKeyStore(), new MemoryStorage());
+  Object.assign(account, { life });
+  link.set("m-a", "online");
+  shell.start();
+  shell.select("m-b");
+  const remembered = () => [storage.getItem("rh.hub.machine.a-1"), storage.getItem("rh.hub.home.a-1")];
+  assert.deepEqual(remembered(), ["m-b", "m-a"]);
+  life.stop();
+  assert.deepEqual(openMachines(), [], "every machine closed with it");
+  assert.deepEqual(shell.machines().get(), []);
+  shell.select("m-a");
+  link.control({ t: "main_device", machine: "m-b", set_ms: 1 });
+  rememberSelected("a-1", "m-a", life);
+  rememberMain("a-1", "m-b", life);
+  assert.deepEqual(remembered(), ["m-b", "m-a"], "nothing more remembered for the stopped account");
+  const late = world([{ id: "m-a" }]);
+  Object.assign(late.account, { life });
+  t.after(() => late.shell.stop());
+  late.shell.start();
+  assert.deepEqual(openMachines(), [], "nothing opened for it");
+  assert.deepEqual(remembered(), [null, null]);
 });
 
 test("a session with no copy here says the device is offline only when the hub says so: online or still connecting, it is the copy that is missing", async (t) => {

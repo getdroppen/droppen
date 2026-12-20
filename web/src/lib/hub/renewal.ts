@@ -297,10 +297,15 @@ export class RenewalRunner {
     }
   }
 
-  /** Read the hub's renewals and follow them: its pushes, the link coming back, presence, the chain, `/v1/me`. */
+  /** Read the hub's renewals and follow them: its pushes, the link coming back, presence, the chain, `/v1/me`. Until the account stops (`life`). */
   start(): void {
     const { link, account, me } = this.opts;
+    const { life } = account;
+    if (life?.stopped) return this.stop();
+    const end = () => this.stop();
+    life?.signal.addEventListener("abort", end, { once: true });
     this.offs.push(
+      () => life?.signal.removeEventListener("abort", end),
       link.onControl((message) => {
         // Any word of a renewal or a dispute (`state: "none"` after a withdrawal included): read them again.
         if (rotationPush(message) || disputePush(message) || message.t === "rotation" || message.t === "host_dispute") void this.refresh();
