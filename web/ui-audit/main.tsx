@@ -114,6 +114,7 @@ import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
 import { mountAccounts } from "./accounts";
 import { mountSessionList } from "./session-list";
+import { mountSidebarGroups } from "./sidebar-groups";
 import { mountSearchLazyFold } from "./search-lazy-fold";
 import { mountCrossSession } from "./cross-session";
 import { mountMcpNotice } from "./mcp-notice";
@@ -1052,6 +1053,8 @@ if (fixture === "new-chat") {
   mountRailHint();
 } else if (fixture === "overlays") {
   await mountOverlays(query);
+} else if (fixture === "sidebar-groups") {
+  await mountSidebarGroups();
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
