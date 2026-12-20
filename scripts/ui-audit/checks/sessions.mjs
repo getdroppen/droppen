@@ -2488,6 +2488,218 @@ async function auditSessionMobile(theme, view, context) {
 }
 
 /**
+ * Permission picker dual-state and pending bar (`?fixture=permission-pending`):
+ * verifies closed pending dot, open dropdown "In effect"/"Pending" hints,
+ * every engine pending bar state, Apply-now interactive states (confirm,
+ * applying, applied, failed, timeout) and save-failure rollback, enforcing
+ * visible text, strict scrollWidth <= clientWidth, mobile >= 36px touch
+ * targets, and V1–V5 visual invariants.
+ */
+async function auditPermissionPending(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "permission-pending", id, actual, expected });
+  const isMobile = view.name === "mobile";
+  const foot = { x: 0, y: view.height - 420, width: view.width, height: 420 };
+
+  const load = async (scenario) => {
+    await page.goto(`${base}ui-audit/index.html?fixture=permission-pending&scenario=${scenario}&theme=${theme}&lang=en`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.locator('[role="combobox"][aria-label="permission"]').first().waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(150);
+  };
+
+  const checkBarAndVisuals = async (tag, opts = {}) => {
+    const visuals = await inspectVisualInvariants(page);
+    const metrics = await page.evaluate(() => {
+      const bar = document.querySelector("[data-permission-pending-bar]");
+      const btn = document.querySelector("[data-permission-apply-button]");
+      const saveErr = document.querySelector("[data-permission-save-error]");
+      const dot = document.querySelector("[data-permission-pending-dot]");
+      const barRect = bar?.getBoundingClientRect() ?? null;
+      const btnRect = btn?.getBoundingClientRect() ?? null;
+      return {
+        hasBar: bar !== null,
+        barText: bar?.textContent?.trim() ?? "",
+        barState: bar?.getAttribute("data-apply-state") ?? null,
+        barOverflow: bar ? bar.scrollWidth > bar.clientWidth : false,
+        barHeight: barRect?.height ?? 0,
+        hasBtn: btn !== null,
+        btnDisabled: btn ? btn.hasAttribute("disabled") : null,
+        btnHeight: btnRect?.height ?? 0,
+        btnOverflow: btn ? btn.scrollWidth > btn.clientWidth : false,
+        hasDot: dot !== null,
+        hasSaveErr: saveErr !== null,
+        saveErrText: saveErr?.textContent?.trim() ?? "",
+        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    results.push({ mode: `permission-pending-${tag}`, theme, viewport: view.name, ...metrics });
+    if (metrics.docOverflow) fail(`permission-pending.${tag}.doc-overflow`, metrics, "scrollWidth <= innerWidth");
+    if (metrics.barOverflow) fail(`permission-pending.${tag}.bar-overflow`, metrics, "bar scrollWidth <= clientWidth");
+    if (metrics.btnOverflow) fail(`permission-pending.${tag}.btn-overflow`, metrics, "button scrollWidth <= clientWidth");
+    if (opts.expectBar !== false && (!metrics.hasBar || !metrics.barText || metrics.barHeight <= 0)) {
+      fail(`permission-pending.${tag}.bar-visible`, metrics, "visible non-empty pending bar text");
+    }
+    if (opts.expectBtn === true && !metrics.hasBtn) {
+      fail(`permission-pending.${tag}.btn-present`, metrics, "Apply now button present");
+    }
+    if (opts.expectBtn === false && metrics.hasBtn) {
+      fail(`permission-pending.${tag}.btn-absent`, metrics, "no Apply now button");
+    }
+    if (opts.expectBtnDisabled !== undefined && metrics.btnDisabled !== opts.expectBtnDisabled) {
+      fail(`permission-pending.${tag}.btn-disabled`, metrics.btnDisabled, String(opts.expectBtnDisabled));
+    }
+    if (isMobile && metrics.hasBtn && metrics.btnHeight < 36) {
+      fail(`permission-pending.${tag}.touch-target`, metrics.btnHeight, ">= 36px on mobile");
+    }
+    if (visuals.invalidRadiusShadow.length) fail(`permission-pending.${tag}.radius-shadow`, visuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+    if (visuals.invalidBorderW.length) fail(`permission-pending.${tag}.border-width`, visuals.invalidBorderW.slice(0, 5), "V3");
+    if (visuals.invalidColor.length) fail(`permission-pending.${tag}.color`, visuals.invalidColor.slice(0, 5), "V4/V5");
+    return metrics;
+  };
+
+  // 1. Claude idle: picker closed (pending dot) + open (In effect / Pending hints) + pending bar.
+  await load("claude-idle");
+  const idleMetrics = await checkBarAndVisuals("claude-idle", { expectBtn: true, expectBtnDisabled: false });
+  if (!idleMetrics.hasDot) fail("permission-pending.claude-idle.dot", idleMetrics, "pending dot visible on closed trigger");
+  await snap(page, { path: `${out}/permission-pending-claude-idle-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.waitForTimeout(150);
+  const openHints = await page.evaluate(() => {
+    const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+    const options = [...(list?.querySelectorAll('[role="option"]') ?? [])];
+    return options.map((o) => ({
+      text: o.textContent ?? "",
+      hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+    }));
+  });
+  const openVisuals = await inspectVisualInvariants(page);
+  if (openHints.length === 0) fail("permission-pending.open.options", openHints, "option rows present");
+  if (!openHints.some((o) => o.text.includes("acceptEdits") && o.hint === "In effect")) {
+    fail("permission-pending.open.in-effect-hint", openHints, 'acceptEdits marked "In effect"');
+  }
+  if (!openHints.some((o) => o.text.includes("plan") && o.hint === "Pending")) {
+    fail("permission-pending.open.pending-hint", openHints, 'plan marked "Pending"');
+  }
+  if (openVisuals.invalidRadiusShadow.length) fail("permission-pending.open.radius-shadow", openVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+  if (openVisuals.invalidColor.length) fail("permission-pending.open.color", openVisuals.invalidColor.slice(0, 5), "V4/V5");
+  await snap(page, { path: `${out}/permission-pending-picker-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  await page.keyboard.press("Escape");
+
+  // 2. Claude with 2 background + 1 scheduled tasks + confirm dialog.
+  await load("claude-tasks");
+  const tasksMetrics = await checkBarAndVisuals("claude-tasks", { expectBtn: true, expectBtnDisabled: false });
+  if (!tasksMetrics.barText.includes("2 background tasks") || !tasksMetrics.barText.includes("1 scheduled task")) {
+    fail("permission-pending.claude-tasks.counts", tasksMetrics.barText, "mentions 2 background tasks and 1 scheduled task");
+  }
+  await snap(page, { path: `${out}/permission-pending-claude-tasks-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+  const dialogText = (await page.locator('[role="dialog"]').textContent()) ?? "";
+  if (!dialogText.includes("2 background tasks") || !dialogText.includes("1 scheduled task")) {
+    fail("permission-pending.claude-tasks.dialog", dialogText, "confirm dialog names both counts");
+  }
+  await snap(page, { path: `${out}/permission-pending-apply-confirm-${theme}-${view.name}.png`, animations: "disabled" });
+
+  // 3. Claude parked queue head: pending bar stays hidden while picker keeps dot & dropdown labels.
+  await load("claude-parked");
+  const parkedMetrics = await checkBarAndVisuals("claude-parked", { expectBar: false, expectBtn: false });
+  if (parkedMetrics.hasBar) fail("permission-pending.claude-parked.no-dup-bar", parkedMetrics, "no duplicate pending bar when queue head is parked");
+  if (!parkedMetrics.hasDot) fail("permission-pending.claude-parked.dot", parkedMetrics, "pending dot stays visible on closed trigger");
+  await snap(page, { path: `${out}/permission-pending-claude-parked-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 4. Claude busy (button disabled with visible reason).
+  await load("claude-busy");
+  await checkBarAndVisuals("claude-busy", { expectBtn: true, expectBtnDisabled: true });
+  const busyReason = await page.locator("[data-permission-disabled-reason]").textContent();
+  if (!busyReason?.trim()) fail("permission-pending.claude-busy.reason", busyReason, "visible disabled reason");
+  await snap(page, { path: `${out}/permission-pending-claude-busy-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 5. Codex next-turn (no Apply now button).
+  await load("codex-next-turn");
+  await checkBarAndVisuals("codex-next-turn", { expectBtn: false });
+  await snap(page, { path: `${out}/permission-pending-codex-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 6. agy Turbo pending on/off (mid-turn and idle) + local idle toggle restarting (LiveDot, no conflicting ActivityBar).
+  for (const turboScenario of [
+    "agy-turbo-pending-on-busy",
+    "agy-turbo-pending-off-busy",
+    "agy-turbo-pending-on-idle",
+    "agy-turbo-pending-off-idle",
+  ]) {
+    await load(turboScenario);
+    await checkBarAndVisuals(turboScenario, { expectBtn: false });
+    await snap(page, { path: `${out}/permission-pending-${turboScenario}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  }
+
+  await load("agy-turbo-restarting");
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"] [role="option"]', { hasText: "Turbo" }).click();
+  await page.waitForSelector('[data-permission-pending-bar][data-permission-notice-kind="turbo-restarting"]', {
+    timeout: 5_000,
+  });
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.waitForTimeout(300);
+  await checkBarAndVisuals("agy-turbo-restarting", { expectBtn: false });
+  const hasActivityDuringRestart = (await page.locator("[data-activity-bar]").count()) > 0;
+  if (hasActivityDuringRestart) {
+    fail("permission-pending.agy-turbo-restarting.no-activity-bar", hasActivityDuringRestart, "no conflicting activity bar while idle-restarting for Turbo");
+  }
+  await snap(page, { path: `${out}/permission-pending-agy-turbo-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 7. Apply-now interactive states (loading, applied, failed, timeout) + save rollback.
+  await load("claude-apply-hang");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="applying"]', { timeout: 5_000 });
+  await checkBarAndVisuals("apply-loading", { expectBtn: true, expectBtnDisabled: true });
+  await snap(page, { path: `${out}/permission-pending-apply-loading-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-apply-ok");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="applied"]', { timeout: 5_000 });
+  await checkBarAndVisuals("apply-done", { expectBtn: false });
+  await snap(page, { path: `${out}/permission-pending-apply-done-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-apply-fail");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="failed"]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => (document.querySelector('[data-permission-pending-bar][data-apply-state="failed"]')?.textContent ?? "").includes("Turn in progress"),
+    { timeout: 5_000 },
+  );
+  const failMetrics = await checkBarAndVisuals("apply-failed", { expectBtn: true });
+  await snap(page, { path: `${out}/permission-pending-apply-failed-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-apply-timeout");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="timed-out"]', { timeout: 5_000 });
+  await checkBarAndVisuals("apply-timeout", { expectBtn: true, expectBtnDisabled: true });
+  await snap(page, { path: `${out}/permission-pending-apply-timeout-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-save-fail");
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"] [role="option"]', { hasText: "plan" }).click();
+  await page.waitForSelector("[data-permission-save-error]", { timeout: 5_000 });
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.waitForTimeout(300);
+  const saveFailMetrics = await checkBarAndVisuals("save-failed", { expectBar: false, expectBtn: false });
+  if (saveFailMetrics.hasDot || saveFailMetrics.hasBar || !saveFailMetrics.saveErrText.includes("reverted to acceptEdits")) {
+    fail("permission-pending.save-failed.rollback", saveFailMetrics, "rolled back to acceptEdits with no pending dot/bar");
+  }
+  await snap(page, { path: `${out}/permission-pending-save-failed-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await page.close();
+}
+
+/**
  * Grouped sidebar directory headers (`?fixture=sidebar-groups`): measures real
  * WCAG contrast on label, folder icon, and session count in both light and dark
  * themes, checks visual separation from both ordinary and selected session rows,
@@ -3022,6 +3234,7 @@ async function auditQueueRestart(theme, view, context) {
     auditSidebarGroups,
     auditSearchLazyFold,
     auditAcpPermission,
+    auditPermissionPending,
     auditToolUse,
     auditCrossSession,
     auditMcpNotice,
