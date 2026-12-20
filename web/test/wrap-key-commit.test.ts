@@ -130,10 +130,14 @@ function refusing(store: KeyStore, name: string): KeyStore {
   });
 }
 
-/** Another page of the browser forgets the wrap key — and for `replaced` makes another, storing a key of its own under it. */
-async function wrapKeyTaken(browser: KeyStoreBrowser, change: "deleted" | "replaced"): Promise<void> {
+/**
+ * Another page of the browser forgets the wrap key — and for `replaced` makes
+ * another, storing a key of its own under it. One of an older build
+ * (`deleted alone`) forgets the key and leaves the id beside it.
+ */
+async function wrapKeyTaken(browser: KeyStoreBrowser, change: "deleted" | "deleted alone" | "replaced"): Promise<void> {
   const other = browser.page();
-  await other.update({}, () => ({ delete: [WRAP, WRAP_ID] }));
+  await other.update({}, () => ({ delete: change === "deleted alone" ? [WRAP] : [WRAP, WRAP_ID] }));
   if (change === "replaced") assert.ok(await new UserKeyVault(other, "a-other").put(0, rawKey()));
 }
 
@@ -176,11 +180,11 @@ async function accountOf(browser: KeyStoreBrowser) {
   return { hub, a, b, keys, rotate, sendAgain, mailed };
 }
 
-test("H1: a page whose wrap key another page deleted or replaced acknowledges no key from the mail until it kept it under the key kept: then a page after it opens every one", QUICK, async (t) => {
+test("a page whose wrap key another page deleted or replaced acknowledges no key from the mail until it kept it under the key kept: then a page after it opens every one", QUICK, async (t) => {
   withoutWebLocks(t);
   const wrong: string[] = [];
   for (const { name, make } of keyStoreBrowsers) {
-    for (const change of ["deleted", "replaced"] as const) {
+    for (const change of ["deleted", "deleted alone", "replaced"] as const) {
       const browser = make();
       const { a, keys, rotate, sendAgain, mailed } = await accountOf(browser);
       await rotate();
@@ -212,7 +216,7 @@ async function storingAtOnce(browser: KeyStoreBrowser, page: (store: KeyStore) =
   return [(await opensLater(browser, "a-1", 1)) === hex(k1), (await opensLater(browser, "a-1", 2)) === hex(k2)];
 }
 
-test("H3: two WebKit pages replacing a wrap key that never opens again, at once and without Web Locks, both seal under the one kept: neither's key is lost", QUICK, async (t) => {
+test("two WebKit pages replacing a wrap key that never opens again, at once and without Web Locks, both seal under the one kept: neither's key is lost", QUICK, async (t) => {
   withoutWebLocks(t);
   const wrong: string[] = [];
   for (const { name, make } of keyStoreBrowsers) {
@@ -227,7 +231,7 @@ test("H3: two WebKit pages replacing a wrap key that never opens again, at once 
   assert.deepEqual(wrong, []);
 });
 
-test("H3: two pages making the first wrap key of an empty store, at once and without Web Locks, both seal under the one kept", QUICK, async (t) => {
+test("two pages making the first wrap key of an empty store, at once and without Web Locks, both seal under the one kept", QUICK, async (t) => {
   withoutWebLocks(t);
   const wrong: string[] = [];
   for (const { name, make } of keyStoreBrowsers) {
@@ -272,7 +276,7 @@ function holdingWrapKeyMade(t: TestContext) {
   };
 }
 
-test("M1: a cold page's key from the mail, held where it reads or makes the wrap key while it stops, the browser signs out or another page wipes it, keeps nothing and acknowledges nothing", QUICK, async (t) => {
+test("a cold page's key from the mail, held where it reads or makes the wrap key while it stops, the browser signs out or another page wipes it, keeps nothing and acknowledges nothing", QUICK, async (t) => {
   withoutWebLocks(t);
   const making = holdingWrapKeyMade(t);
   const wrong: string[] = [];
@@ -311,7 +315,7 @@ test("M1: a cold page's key from the mail, held where it reads or makes the wrap
   assert.deepEqual(wrong, []);
 });
 
-test("M1: no read makes a wrap key: a store without one gives no key to read, and is left without one", QUICK, async () => {
+test("no read makes a wrap key: a store without one gives no key to read, and is left without one", QUICK, async () => {
   const wrong: string[] = [];
   for (const { name, make } of keyStoreBrowsers) {
     const browser = make();
@@ -356,7 +360,7 @@ async function listingAtOnce(browser: KeyStoreBrowser, vault: "user" | "host"): 
   return vault === "user" ? new UserKeyVault(browser.page(), "a-1").epochs() : new HostKeyVault(browser.page(), "a-1").epochs("m-1");
 }
 
-test("S1: two pages storing keys at once, without Web Locks, each keep theirs listed: neither list write drops the other's epoch", QUICK, async (t) => {
+test("two pages storing keys at once, without Web Locks, each keep theirs listed: neither list write drops the other's epoch", QUICK, async (t) => {
   withoutWebLocks(t);
   const wrong: string[] = [];
   for (const { name, make } of keyStoreBrowsers) {
@@ -368,7 +372,7 @@ test("S1: two pages storing keys at once, without Web Locks, each keep theirs li
   assert.deepEqual(wrong, []);
 });
 
-test("S3: a key whose commit fails is kept nowhere: neither its record nor its list is written", QUICK, async () => {
+test("a key whose commit fails is kept nowhere: neither its record nor its list is written", QUICK, async () => {
   const wrong: string[] = [];
   for (const { name, make } of keyStoreBrowsers) {
     for (const vault of ["user", "host"] as const) {
@@ -429,25 +433,28 @@ test("a browser left by a build from before wrap key ids keeps its wrap key: no 
   }
 });
 
-test("a read clearing a wrap key that never opens again leaves the key another page put in its place meanwhile, and what it sealed", QUICK, async (t) => {
+test("a page clearing or replacing a wrap key that never opens again leaves the key another page put in its place meanwhile, and what it sealed", QUICK, async (t) => {
   withoutWebLocks(t);
   for (const { name, make } of keyStoreBrowsers) {
-    const browser = make();
-    const first = browser.page();
-    await first.put(WRAP, await deadWrapKey());
-    assert.ok(await new UserKeyVault(first, "a-1").put(0, rawKey()));
-    // A page that reads no wrap key at all (every one is handed back as nothing, while new keys elsewhere read), held where it clears the dead one.
-    const reader = holding(blind(browser.page(), (v, n) => n === WRAP && v instanceof CryptoKey), writes(WRAP));
-    const reading = new UserKeyVault(reader.page, "a-1").key(0).catch(() => null);
-    await until(() => reader.held, "the page clears the wrap key");
-    // Meanwhile another page replaces it, and stores a key under the new one.
-    const k = rawKey();
-    await browser.page().update({}, () => ({ delete: [WRAP, WRAP_ID] }));
-    assert.ok(await new UserKeyVault(browser.page(), "a-2").put(0, k.slice()));
-    reader.release();
-    await reading;
-    assert.ok(browser.disk.get(WRAP) instanceof CryptoKey, `${name}: the other page's wrap key stays`);
-    assert.equal(await opensLater(browser, "a-2", 0), hex(k), `${name}: and what it sealed`);
+    for (const by of ["a read", "a key stored"] as const) {
+      const browser = make();
+      const first = browser.page();
+      await first.put(WRAP, await deadWrapKey());
+      assert.ok(await new UserKeyVault(first, "a-1").put(0, rawKey()));
+      // A page that reads no wrap key at all (every one is handed back as nothing, while new keys elsewhere read), held where it clears the dead one.
+      const reader = holding(blind(browser.page(), (v, n) => n === WRAP && v instanceof CryptoKey), writes(WRAP));
+      const vault = new UserKeyVault(reader.page, "a-1");
+      const reading = (by === "a read" ? vault.key(0) : vault.put(1, rawKey())).catch(() => null);
+      await until(() => reader.held, "the page clears the wrap key");
+      // Meanwhile another page replaces it, and stores a key under the new one.
+      const k = rawKey();
+      await browser.page().update({}, () => ({ delete: [WRAP, WRAP_ID] }));
+      assert.ok(await new UserKeyVault(browser.page(), "a-2").put(0, k.slice()));
+      reader.release();
+      await reading;
+      assert.ok(browser.disk.get(WRAP) instanceof CryptoKey, `${name}, by ${by}: the other page's wrap key stays`);
+      assert.equal(await opensLater(browser, "a-2", 0), hex(k), `${name}, by ${by}: and what it sealed`);
+    }
   }
 });
 
