@@ -66,13 +66,13 @@ export function SetupToasts() {
   const { t } = useTranslation();
   const toast = useSyncExternalStore(subscribe, setupToastNow, () => null);
   const toastRef = useRef<HTMLDivElement>(null);
-  const mobileBottom = useMobileFloatingBottom(toast !== null);
+  const mobileStyle = useMobileFloatingBottom(toast !== null);
   useObserveFloatingToast(toastRef, toast !== null);
   return (
     <div
       aria-live="polite"
       className="pointer-events-none fixed inset-x-0 bottom-16 z-50 flex justify-center px-4"
-      style={mobileBottom ? { bottom: mobileBottom } : undefined}
+      style={mobileStyle ? { bottom: mobileStyle.bottom } : undefined}
     >
       {toast && <ToastLifetime key={toast.id} toast={toast} />}
       {toast && (

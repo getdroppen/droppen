@@ -5,16 +5,22 @@
  * - `tools-expanded`: Step 01 with an expanded install confirm box (segmented
  *   method picker + command well + facts), a failed card tail block, and
  *   expanded advanced accounts.
+ * - `tools-terminal`: Step 01 with an embedded `TaskTerminal` installing card
+ *   and expanded `AdvancedAccounts` form.
  * - `where`: Step 02 radio cards + browser sign-in failed status box.
  * - `first`: Step 03 folder lists, segmented agent picker, prompt radio cards,
  *   and custom prompt textarea.
+ * - `wrap`: Step 04 finishing-up rows and summary table.
+ * - `first-run`: local first-run onboarding card (`features/link/first-run.tsx`).
  * - `login`: local password login page (`features/auth/login-view.tsx`).
  * - `local-setup`: local first-account setup page (`features/auth/setup-view.tsx`).
  * - `errors`: error boundary fallbacks (`RouteErrorFallback`, `StaleViewCard`,
  *   `ChunkErrorCard`, `PaneFailed`, `PluginBoundary`, `ReloadNotice`).
- * - `mobile-notices` (`&show=toast|downloads|both`): a realistic 390px view
- *   with a transcript, ComposerBox (with Send button) and bottom mobile nav,
- *   plus `SetupToasts` and/or `TransferList` to verify elevation and stacking.
+ * - `mobile-notices` (`&show=toast|downloads|both|dynamic`): a realistic view
+ *   with transcript, ActivityBar (Stop), ServerQueueList (steer/drop),
+ *   ComposerBox (Send), and bottom mobile nav, plus `SetupToasts` and/or
+ *   `TransferList` to verify full bottom-dock elevation, stacking, dynamic
+ *   growth, soft-keyboard clamping, and toast-dismiss fallback.
  *
  * 100% synthetic data only.
  */
@@ -30,7 +36,9 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import type { PluginHost } from "@droppen/plugin-sdk";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { components } from "@/api/schema";
 import { PaneFailed } from "@/app/pane-tree-view";
 import { NAV_ITEM_CLASS } from "@/app/rail-item";
 import { TransferList, type Transfer } from "@/components/blob-transfers";
@@ -40,7 +48,11 @@ import { ChunkErrorCard, StaleViewCard } from "@/components/lazy-boundary";
 import type { Quota } from "@/features/accounts/use-accounts";
 import { LoginView } from "@/features/auth/login-view";
 import { SetupPage } from "@/features/auth/setup-view";
+import { LinkFirstRun } from "@/features/link/first-run";
+import { cloudKey } from "@/features/link/link-flow";
+import { ActivityBar } from "@/features/sessions/activity-bar";
 import { ComposerBox } from "@/features/sessions/composer-box";
+import { ServerQueueList } from "@/features/sessions/server-queue";
 import { SetupBarView } from "@/features/setup/bars";
 import { EMPTY_FIRST_UI, LANDED } from "@/features/setup/first-model";
 import { FirstStepView } from "@/features/setup/first-step";
@@ -63,6 +75,8 @@ import { createClock } from "../fixtures/datasets/common";
 import { createAuthStatus, createQuotaWindow } from "../fixtures/datasets/settings";
 import { createDefaultMockState, createMockServer } from "../fixtures/mock-transport";
 import { mountMockMachine, NO_ATTACHMENTS, noop, renderAuditApp } from "./harness";
+
+type QueuedMessage = components["schemas"]["QueuedMessage"];
 
 const HOME = "/home/demo";
 const OS = { platform: "linux", macos: null, arch: "x86_64" } as const;
@@ -175,18 +189,21 @@ function StepFrame({ step, progress, report, children }: { step: StepId; progres
   );
 }
 
-const SAMPLE_QUOTA: Quota = {
-  accounts: [],
-  claude: {
-    plan: "Pro Plan",
-    updatedAt: "2026-11-15T09:00:00Z",
-    windows: [
-      createQuotaWindow({ id: "5h", usedPercent: 34, resetsAt: "2026-11-15T12:00:00Z" }),
-      createQuotaWindow({ id: "7d", usedPercent: 62, resetsAt: "2026-11-20T09:00:00Z" }),
-    ],
-  },
-  codex: null,
-};
+function makeSampleQuota(): Quota {
+  const now = Date.now();
+  return {
+    accounts: [],
+    claude: {
+      plan: "Pro Plan",
+      updatedAt: new Date(now - 60_000).toISOString(),
+      windows: [
+        createQuotaWindow({ id: "5h", usedPercent: 34, resetsAt: new Date(now + 3 * 3_600_000).toISOString() }),
+        createQuotaWindow({ id: "7d", usedPercent: 62, resetsAt: new Date(now + 4 * 86_400_000).toISOString() }),
+      ],
+    },
+    codex: null,
+  };
+}
 
 function ToolsListPart() {
   const report: ToolsReport = {
@@ -210,7 +227,7 @@ function ToolsListPart() {
       <ToolsStepView
         report={report}
         commands={COMMANDS}
-        quota={SAMPLE_QUOTA}
+        quota={makeSampleQuota()}
         homeDir={HOME}
         online
         ui={IDLE_TOOLS_UI}
@@ -265,6 +282,57 @@ function ToolsExpandedPart() {
         homeDir={HOME}
         online
         ui={{ ...IDLE_TOOLS_UI, codex: { ...IDLE_CARD, open: "confirm", kind: "install", method: "native" } }}
+        status={IDLE_STATUS}
+        acts={ACTS}
+        advanced={{ open: true, kind: "env", onOpen: noop, onKind: noop }}
+      />
+    </StepFrame>
+  );
+}
+
+function ToolsTerminalPart() {
+  const report: ToolsReport = {
+    pathRead: "ok",
+    os: OS,
+    helpers: { brew: false, node: "v22.12.0", git: "ready" },
+    canInstall: true,
+    tools: [
+      makeTool("claude", {
+        found: null,
+        version: null,
+        login: { state: "unknown", method: null, plan: null, email: null, usable: null },
+        ready: false,
+        task: {
+          kind: "install",
+          method: "native",
+          command: "/bin/sh -c 'curl -fsSL https://example.test/install.sh | sh'",
+          running: true,
+          failed: false,
+          failure: null,
+          exitCode: null,
+          terminalId: "term-setup-demo",
+          startedAt: new Date(Date.now() - 18_000).toISOString(),
+          tail: [],
+        },
+      }),
+      makeTool("codex", {
+        found: null,
+        version: null,
+        login: { state: "unknown", method: null, plan: null, email: null, usable: null },
+        ready: false,
+      }),
+    ],
+  };
+  const progress = { ...emptyProgress(), startedAt: "2026-11-15T09:00:00Z" };
+  return (
+    <StepFrame step="tools" progress={progress} report={report}>
+      <ToolsStepView
+        report={report}
+        commands={COMMANDS}
+        quota={null}
+        homeDir={HOME}
+        online
+        ui={IDLE_TOOLS_UI}
         status={IDLE_STATUS}
         acts={ACTS}
         advanced={{ open: true, kind: "env", onOpen: noop, onKind: noop }}
@@ -341,6 +409,33 @@ function FirstPart() {
   );
 }
 
+function WrapPart() {
+  const report: ToolsReport = {
+    pathRead: "ok",
+    os: OS,
+    helpers: { brew: false, node: null, git: "ready" },
+    canInstall: true,
+    tools: [makeTool("claude"), makeTool("codex")],
+  };
+  const progress: SetupProgress = {
+    ...emptyProgress(),
+    startedAt: "2026-11-15T09:00:00Z",
+    steps: { tools: "done", where: "done", first: "done", wrap: "pending" },
+    where: { choice: "local" },
+    first: { cwd: `${HOME}/workspace/shop-api`, agent: "claude", prompt: "Summarize the module layout." },
+  };
+  return (
+    <GuideScreen
+      screen="wrap"
+      progress={progress}
+      tools={report}
+      online
+      onLater={noop}
+      action={{ label: "Finish and open my first session", onClick: noop, primary: true }}
+    />
+  );
+}
+
 function Thrower(): never {
   throw new Error("Unexpected null response while hydrating plugin state.");
 }
@@ -385,6 +480,21 @@ const MOBILE_TRANSFERS: Transfer[] = [
   { id: 2, name: "snapshot-export.csv", received: 0, total: null, error: new Error("the device could not be reached") },
 ];
 
+const DYNAMIC_TRANSFERS: Transfer[] = [
+  { id: 1, name: "build-trace-2026.tar.gz", received: 4_800_000, total: 12_000_000 },
+  { id: 2, name: "release-bundle-arm64.zip", received: 18_400_000, total: 24_000_000 },
+  { id: 3, name: "coverage-report-full.json", received: 920_000, total: 1_200_000 },
+  { id: 4, name: "snapshot-export.csv", received: 0, total: null, error: new Error("the device could not be reached") },
+];
+
+const QUEUED_MESSAGES: QueuedMessage[] = [
+  { id: "q-1", text: "Run the regression checks after the refactor finishes.", steered: false, clientMessageId: "cm-1" },
+  { id: "q-2", text: "Verify mobile layout heights across themes.", steered: false, clientMessageId: "cm-2" },
+];
+
+const LONG_TOAST =
+  "Press Send when you're ready. Model, effort and permission are in the row below, and queued follow-up messages stay visible right above the composer.";
+
 const MOBILE_NAV = [
   { label: "Sessions", icon: ChatsCircleIcon, active: true },
   { label: "Instant Chat", icon: LightningIcon, active: false },
@@ -394,8 +504,17 @@ const MOBILE_NAV = [
   { label: "Settings", icon: GearIcon, active: false },
 ] as const;
 
-function MobileNoticesPart({ show }: { show: "toast" | "downloads" | "both" }) {
+function MobileNoticesPart({ show }: { show: "toast" | "downloads" | "both" | "dynamic" }) {
   const { t } = useTranslation();
+  const dynamic = show === "dynamic";
+  const [draft, setDraft] = useState(
+    dynamic
+      ? "Summarize the test setup and list the key entry points.\nAlso inspect how the bottom dock grows when activity and queued rows appear.\nKeep every action button unobstructed."
+      : "Summarize the test setup and list the key entry points.",
+  );
+  const transfers = dynamic ? DYNAMIC_TRANSFERS : MOBILE_TRANSFERS;
+  const showTransfers = show === "downloads" || show === "both" || dynamic;
+
   return (
     <div data-fixture-root="" className="flex h-full min-h-0 flex-col bg-bg text-fg">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
@@ -431,19 +550,36 @@ function MobileNoticesPart({ show }: { show: "toast" | "downloads" | "both" }) {
               The repository separates shared protocol types from the runtime services. Run the workspace checks before opening a pull request.
             </p>
           </div>
-          <div className="pb-safe shrink-0 border-t border-border bg-panel">
+          <div data-testid="composer-bottom-dock" className="pb-safe shrink-0 border-t border-border bg-panel">
+            <ActivityBar
+              banner={{ kind: "working", queued: QUEUED_MESSAGES.length }}
+              subtask={null}
+              progress={{ startedAtMs: Date.now() - 42_000, lastActivityMs: Date.now() - 2_000, items: 4 }}
+              stopping={false}
+              onStop={noop}
+            />
+            <ServerQueueList
+              source="claude"
+              messages={QUEUED_MESSAGES}
+              pendingId={null}
+              restartId={null}
+              notice={null}
+              onSteer={noop}
+              onDrop={noop}
+            />
             <div className="px-3 pt-2 pb-3 max-md:px-2 max-md:pb-2">
               <ComposerBox
                 tray={
-                  <div className="flex h-8 items-center gap-2 px-2.5 font-mono text-2xs text-muted">
+                  <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1 font-mono text-2xs text-muted">
                     <span>Studio Workstation</span>
                     <span className="text-faint">~/workspace/shop-api</span>
+                    {dynamic && <span className="text-faint">feat/layout · 32 ms</span>}
                   </div>
                 }
                 attachments={NO_ATTACHMENTS}
                 allowVoice={false}
-                text="Summarize the test setup and list the key entry points."
-                onText={noop}
+                text={draft}
+                onText={setDraft}
                 placeholder="Write a message"
                 onSubmit={noop}
                 chips={
@@ -458,7 +594,7 @@ function MobileNoticesPart({ show }: { show: "toast" | "downloads" | "both" }) {
         </div>
       </div>
       <SetupToasts />
-      {(show === "downloads" || show === "both") && <TransferList transfers={MOBILE_TRANSFERS} />}
+      {showTransfers && <TransferList transfers={transfers} />}
     </div>
   );
 }
@@ -483,6 +619,40 @@ async function mountLogin(): Promise<void> {
     </div>,
     { icons: true },
   );
+}
+
+async function mountFirstRun(client: QueryClient): Promise<void> {
+  mountMockMachine();
+  try {
+    localStorage.clear();
+  } catch {
+    // ignore
+  }
+  client.setQueryData(cloudKey(LOCAL), {
+    state: "none",
+    localAuth: true,
+    canManage: true,
+    hubWeb: "https://example.test",
+    account: null,
+    owner: null,
+    machine: { hostname: "demo-workstation", fingerprint: "ABCD-EFGH-IJKL-MNOP" },
+  });
+  const rootRoute = createRootRoute({
+    component: () => (
+      <div data-fixture-root="" className="flex h-full items-start justify-center bg-bg p-6 text-fg">
+        <div className="w-full max-w-md">
+          <LinkFirstRun />
+        </div>
+      </div>
+    ),
+  });
+  const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: () => null });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([settingsRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
+  renderAuditApp(<RouterProvider router={router} />, { queryClient: client, icons: true });
 }
 
 export async function mountSetupCorners(query: URLSearchParams): Promise<void> {
@@ -527,25 +697,39 @@ export async function mountSetupCorners(query: URLSearchParams): Promise<void> {
     composerSend: "enter",
   });
 
+  if (part === "first-run") {
+    await mountFirstRun(client);
+    return;
+  }
+
   if (part === "mobile-notices") {
     mountMockMachine();
-    const show = (query.get("show") as "toast" | "downloads" | "both" | null) ?? "both";
+    const show = (query.get("show") as "toast" | "downloads" | "both" | "dynamic" | null) ?? "both";
     dismissSetupToast();
     if (show === "toast" || show === "both") {
       showSetupToast(LANDED, undefined, 3_600_000);
+    } else if (show === "dynamic") {
+      showSetupToast(LONG_TOAST, undefined, 3_600_000);
     }
     renderAuditApp(<MobileNoticesPart show={show} />, { queryClient: client, icons: true });
     return;
   }
 
   dismissSetupToast();
+  if (part === "tools-terminal") {
+    mountMockMachine();
+  }
   const page =
     part === "tools-expanded" ? (
       <ToolsExpandedPart />
+    ) : part === "tools-terminal" ? (
+      <ToolsTerminalPart />
     ) : part === "where" ? (
       <WherePart />
     ) : part === "first" ? (
       <FirstPart />
+    ) : part === "wrap" ? (
+      <WrapPart />
     ) : part === "local-setup" ? (
       <SetupPage owner={false} />
     ) : part === "errors" ? (

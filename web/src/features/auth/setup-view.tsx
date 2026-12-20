@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CaretRightIcon, CheckIcon, CircleNotchIcon, CopyIcon } from "@phosphor-icons/react";
 import { BrandMark } from "@/components/brand-mark";
@@ -213,13 +213,13 @@ const SIZES = {
   page: {
     form: "flex flex-col gap-3",
     field:
-      "h-8 w-full rounded-sm border border-border-field bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint hover:border-border-strong focus:border-fg max-md:h-10",
+      "h-8 w-full rounded-sm border border-border-field bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint hover:border-border-strong max-md:h-10",
     button: "flex h-8 items-center justify-center gap-1.5 rounded-sm bg-fg text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40 max-md:h-10",
   },
   settings: {
     form: "flex max-w-xs flex-col gap-2",
     field:
-      "h-6.5 w-full rounded-sm border border-border-field bg-bg px-2 font-mono text-2xs text-fg placeholder:text-faint hover:border-border-strong focus:border-fg",
+      "h-6.5 w-full rounded-sm border border-border-field bg-bg px-2 font-mono text-2xs text-fg placeholder:text-faint hover:border-border-strong",
     button:
       "flex h-7 items-center justify-center gap-1.5 self-start rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40",
   },
@@ -244,7 +244,21 @@ export function FirstAccountForm({
   const [form, setForm] = useState<SetupForm>({ code: "", username: "", password: "", confirm: "" });
   const [problem, setProblem] = useState<SetupProblem | null>(null);
   const [busy, setBusy] = useState(false);
+  const [kbFocus, setKbFocus] = useState(false);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") setKbFocus(true);
+    };
+    const onPointerDown = () => setKbFocus(false);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, []);
   const look = SIZES[size];
+  const fieldClass = cn(look.field, kbFocus ? "focus:border-border-strong" : "outline-none focus:border-fg");
 
   const edit = (key: keyof SetupForm) => (event: React.ChangeEvent<HTMLInputElement>) => {
     const value = event.target.value;
@@ -286,7 +300,7 @@ export function FirstAccountForm({
             spellCheck={false}
             autoFocus={autoFocus}
             placeholder="ABCD-EFGH-JKMN-PQRS"
-            className={cn(look.field, "uppercase")}
+            className={cn(fieldClass, "uppercase")}
           />
         </label>
       )}
@@ -301,7 +315,7 @@ export function FirstAccountForm({
           autoCorrect="off"
           spellCheck={false}
           autoFocus={autoFocus && !withCode}
-          className={look.field}
+          className={fieldClass}
         />
       </label>
       <label className="flex flex-col gap-1">
@@ -312,7 +326,7 @@ export function FirstAccountForm({
           onChange={edit("password")}
           data-testid="setup-password"
           autoComplete="new-password"
-          className={look.field}
+          className={fieldClass}
         />
       </label>
       <label className="flex flex-col gap-1">
@@ -323,7 +337,7 @@ export function FirstAccountForm({
           onChange={edit("confirm")}
           data-testid="setup-confirm"
           autoComplete="new-password"
-          className={look.field}
+          className={fieldClass}
         />
       </label>
       {problem && <SetupProblemLine problem={problem} />}

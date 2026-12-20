@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BrandMark } from "@/components/brand-mark";
 import { PrefsControls } from "@/components/prefs-controls";
@@ -6,6 +6,7 @@ import { useSearch } from "@tanstack/react-router";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { ApiError } from "@/api/errors";
 import { login, pageDroppenCommand, safeNext } from "@/lib/auth";
+import { cn } from "@/lib/cn";
 
 /**
  * The server's one answer to every refused login — wrong name, wrong password,
@@ -22,6 +23,23 @@ export function LoginView() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Text inputs match `:focus-visible` even on autoFocus and pointer clicks,
+  // which stacks a 2px ring over the 1px focused border. Keep the ring for
+  // keyboard navigation (`Tab`), and show the crisp 1px `fg` border otherwise.
+  const [kbFocus, setKbFocus] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") setKbFocus(true);
+    };
+    const onPointerDown = () => setKbFocus(false);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, []);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -48,8 +66,10 @@ export function LoginView() {
     }
   };
 
-  const field =
-    "h-8 w-full rounded-sm border border-border-field bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint hover:border-border-strong focus:border-fg max-md:h-10";
+  const field = cn(
+    "h-8 w-full rounded-sm border border-border-field bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint hover:border-border-strong max-md:h-10",
+    kbFocus ? "focus:border-border-strong" : "outline-none focus:border-fg",
+  );
 
   return (
     <div className="flex h-full w-full items-center justify-center p-6">

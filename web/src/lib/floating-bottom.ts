@@ -1,19 +1,30 @@
 /*
  * Mobile (< 768px) bottom-edge positioning for floating notices (setup toasts
- * and cloud blob download progress) so they lift cleanly above whatever bottom
- * chrome is mounted (Composer, mobile bottom nav, setup action bar) and never
- * overlap each other when both are visible. Desktop (>= 768px) is untouched.
+ * and cloud blob download progress) so they lift cleanly above the entire
+ * bottom dock (mobile bottom nav, ActivityBar, PendingPermissions, ServerQueue,
+ * OutboxList, ComposerBox, setup action bar) and any active soft keyboard
+ * (`visualViewport`), stay within the visible viewport, and never overlap each
+ * other when both are visible. Desktop (>= 768px) is completely untouched.
  *
- * Measures live heights via ResizeObserver + MutationObserver on the existing
- * bottom chrome elements, without coupling to or editing layout/composer files.
+ * Measures live heights via ResizeObserver + MutationObserver + visualViewport
+ * on existing DOM elements, without modifying layout or composer files.
  */
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import { useMediaQuery } from "usehooks-ts";
 
 const MOBILE_QUERY = "(max-width: 767px)";
 const FLOATING_GAP = 8;
-const BOTTOM_CHROME_SELECTOR =
-  "nav.pb-safe, .pb-safe, [data-composer-tray], [data-composer], [data-testid='composer-read-only'], [data-testid='action-bar']";
+const VIEWPORT_TOP_MARGIN = 8;
+const DEFAULT_BOTTOM_GAP = 12;
+
+/**
+ * Matches the full bottom dock wrappers (`div.pb-safe` in composer / new-session
+ * / chat-home, `nav.pb-safe` in root-layout) plus fallback selectors for
+ * individual bottom bars (`ActivityBar`, `PendingPermissions`, `ComposerBox`,
+ * `ActionBar`) if rendered outside `.pb-safe`.
+ */
+export const BOTTOM_CHROME_SELECTOR =
+  "nav.pb-safe, .pb-safe, [data-activity-bar], [data-permissions-dock], [data-composer-tray], [data-composer], [data-testid='composer-read-only'], [data-testid='action-bar']";
 
 let toastHeight = 0;
 const toastListeners = new Set<() => void>();
@@ -36,15 +47,26 @@ function getToastHeight(): number {
   return toastHeight;
 }
 
-/** Measure visible bottom-docked chrome and return how many px from the bottom edge it occupies. */
-function measureBottomChrome(): { clearance: number; elements: Element[] } {
+interface ViewportMeasurement {
+  clearance: number;
+  visibleTop: number;
+  viewportHeight: number;
+  elements: Element[];
+}
+
+/** Measure visible bottom-docked chrome and active visualViewport inset. */
+function measureBottomChrome(): ViewportMeasurement {
   if (typeof document === "undefined" || typeof window === "undefined") {
-    return { clearance: 0, elements: [] };
+    return { clearance: 0, visibleTop: 0, viewportHeight: 0, elements: [] };
   }
   const vh = window.innerHeight;
-  if (vh <= 0) return { clearance: 0, elements: [] };
+  if (vh <= 0) return { clearance: 0, visibleTop: 0, viewportHeight: 0, elements: [] };
 
-  let clearance = 0;
+  const vv = window.visualViewport;
+  const visibleTop = vv ? Math.max(0, Math.ceil(vv.offsetTop)) : 0;
+  const keyboardInset = vv ? Math.max(0, Math.ceil(vh - (vv.offsetTop + vv.height))) : 0;
+
+  let clearance = keyboardInset;
   const elements: Element[] = [];
   for (const el of document.querySelectorAll(BOTTOM_CHROME_SELECTOR)) {
     if (el.closest("[role='dialog'], [data-bottom-sheet], [data-testid='setup-toast'], [data-testid='blob-transfers']")) {
@@ -53,12 +75,12 @@ function measureBottomChrome(): { clearance: number; elements: Element[] } {
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
     if (getComputedStyle(el).visibility === "hidden") continue;
-    // Ignore full-height scroll containers or elements outside the lower dock.
-    if (r.top <= 48 || r.bottom > vh + 2 || r.height >= vh * 0.65) continue;
+    // Skip full-viewport wrappers; allow tall bottom docks (activity bar + queue + multiline composer).
+    if (r.top <= visibleTop + 24 || r.bottom > vh + 2 || r.height >= vh - 48) continue;
     elements.push(el);
     clearance = Math.max(clearance, Math.ceil(vh - r.top));
   }
-  return { clearance, elements };
+  return { clearance, visibleTop, viewportHeight: vh, elements };
 }
 
 /**
@@ -90,21 +112,78 @@ export function useObserveFloatingToast(ref: RefObject<HTMLElement | null>, acti
   }, [ref, active]);
 }
 
+export interface MobileFloatingStyle {
+  bottom: string;
+  maxHeight?: string;
+  availablePx?: number;
+}
+
 /**
- * Returns a CSS `bottom` value on mobile (`< 768px`) that clears Composer,
- * bottom nav, safe-area inset, and (when `stackAboveToast` is true) any
- * visible setup toast. Returns `null` on desktop so static classes apply.
+ * Pure calculation for mobile (`< 768px`) floating notice positioning.
+ * Returns `null` when desktop (`mobile === false`) so static classes stay intact.
  */
-export function useMobileFloatingBottom(active: boolean, { stackAboveToast = false }: { stackAboveToast?: boolean } = {}): string | null {
+export function computeFloatingBottomStyle({
+  mobile,
+  active,
+  clearance,
+  visibleTop,
+  viewportHeight,
+  toastHeight: currentToastHeight,
+  stackAboveToast = false,
+}: {
+  mobile: boolean;
+  active: boolean;
+  clearance: number;
+  visibleTop: number;
+  viewportHeight: number;
+  toastHeight: number;
+  stackAboveToast?: boolean;
+}): MobileFloatingStyle | null {
+  if (!mobile || !active) return null;
+
+  const basePx = clearance > 0 ? clearance + FLOATING_GAP : DEFAULT_BOTTOM_GAP;
+  const base =
+    clearance > 0
+      ? `max(calc(${DEFAULT_BOTTOM_GAP}px + env(safe-area-inset-bottom, 0px)), ${basePx}px)`
+      : `calc(${DEFAULT_BOTTOM_GAP}px + env(safe-area-inset-bottom, 0px))`;
+
+  const stackOffset = stackAboveToast && currentToastHeight > 0 ? currentToastHeight + FLOATING_GAP : 0;
+  const bottom = stackOffset > 0 ? `calc(${base} + ${stackOffset}px)` : base;
+
+  const available =
+    viewportHeight > 0
+      ? Math.max(48, viewportHeight - visibleTop - basePx - stackOffset - VIEWPORT_TOP_MARGIN)
+      : null;
+
+  return available !== null ? { bottom, maxHeight: `${available}px`, availablePx: available } : { bottom };
+}
+
+/**
+ * Returns inline positioning (`bottom`, plus `maxHeight` when clamped inside
+ * the visible viewport) on mobile (`< 768px`) so floating notices clear the
+ * entire bottom dock, soft keyboard, safe-area inset, and (when
+ * `stackAboveToast` is true) any visible setup toast.
+ *
+ * Returns `null` on desktop (`>= 768px`) so static desktop classes stay active
+ * with zero observers attached.
+ */
+export function useMobileFloatingBottom(
+  active: boolean,
+  { stackAboveToast = false }: { stackAboveToast?: boolean } = {},
+): MobileFloatingStyle | null {
   const mobile = useMediaQuery(MOBILE_QUERY, { defaultValue: false });
   const currentToastHeight = useSyncExternalStore(subscribeToastHeight, getToastHeight, () => 0);
-  const [clearance, setClearance] = useState(0);
+  const [metrics, setMetrics] = useState<{ clearance: number; visibleTop: number; viewportHeight: number }>({
+    clearance: 0,
+    visibleTop: 0,
+    viewportHeight: 0,
+  });
 
   const enabled = active && mobile;
 
   useLayoutEffect(() => {
     if (!enabled) {
-      setClearance(0);
+      setMetrics({ clearance: 0, visibleTop: 0, viewportHeight: 0 });
       return;
     }
     let raf = 0;
@@ -118,8 +197,12 @@ export function useMobileFloatingBottom(active: boolean, { stackAboveToast = fal
 
     const sync = () => {
       raf = 0;
-      const { clearance: next, elements } = measureBottomChrome();
-      setClearance((prev) => (prev === next ? prev : next));
+      const { clearance, visibleTop, viewportHeight, elements } = measureBottomChrome();
+      setMetrics((prev) =>
+        prev.clearance === clearance && prev.visibleTop === visibleTop && prev.viewportHeight === viewportHeight
+          ? prev
+          : { clearance, visibleTop, viewportHeight },
+      );
       if (ro) {
         for (const el of elements) {
           if (!observed.has(el)) {
@@ -154,27 +237,31 @@ export function useMobileFloatingBottom(active: boolean, { stackAboveToast = fal
       attributeFilter: ["class", "style", "hidden"],
     });
     window.addEventListener("resize", schedule);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", schedule);
+    vv?.addEventListener("scroll", schedule);
 
     return () => {
       if (raf !== 0) cancelAnimationFrame(raf);
       ro?.disconnect();
       mo?.disconnect();
       window.removeEventListener("resize", schedule);
+      vv?.removeEventListener("resize", schedule);
+      vv?.removeEventListener("scroll", schedule);
     };
   }, [enabled]);
 
-  // Reset stored clearance if viewport crosses from mobile to desktop.
   useEffect(() => {
-    if (!enabled) setClearance(0);
+    if (!enabled) setMetrics({ clearance: 0, visibleTop: 0, viewportHeight: 0 });
   }, [enabled]);
 
-  if (!enabled) return null;
-  const base =
-    clearance > 0
-      ? `max(calc(12px + env(safe-area-inset-bottom, 0px)), ${clearance + FLOATING_GAP}px)`
-      : "calc(12px + env(safe-area-inset-bottom, 0px))";
-  if (stackAboveToast && currentToastHeight > 0) {
-    return `calc(${base} + ${currentToastHeight + FLOATING_GAP}px)`;
-  }
-  return base;
+  return computeFloatingBottomStyle({
+    mobile,
+    active,
+    clearance: metrics.clearance,
+    visibleTop: metrics.visibleTop,
+    viewportHeight: metrics.viewportHeight,
+    toastHeight: currentToastHeight,
+    stackAboveToast,
+  });
 }
