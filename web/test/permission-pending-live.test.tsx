@@ -728,3 +728,89 @@ test("in-flight apply lock survives unmounting and remounting the session view w
   });
   await until("original request settles into applied", () => bar()?.getAttribute("data-apply-state") === "applied");
 });
+
+test("switching permission mid-apply shows pending bar for the new pick instead of Applied when the old target converges", async (t) => {
+  t.after(() => resetPermissionApplyStore());
+
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname === "/api/sessions/claude/s-repick/settings/apply") {
+        return new Promise<Response>(() => undefined);
+      }
+      if (request.method === "PUT" && url.pathname === "/api/composer-prefs/claude/s-repick") {
+        const body = (await request.json()) as { permission?: string };
+        const permission = body.permission ?? "dontAsk";
+        return Response.json({
+          defaults: { claude: { permission } },
+          sessions: { "claude/s-repick": { permission, updatedAt: new Date().toISOString() } },
+        });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  let setResident!: (r: PermissionResident | null) => void;
+  function Stateful() {
+    const [res, setRes] = React.useState<PermissionResident | null>({
+      phase: "idle",
+      permissionMode: "acceptEdits",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    });
+    setResident = setRes;
+    return <HarnessView id="s-repick" resident={res} />;
+  }
+
+  const page = await harness.mountTree(<Stateful />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "plan" } },
+        sessions: { "claude/s-repick": { permission: "plan" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  const applyBtn = () => document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+  await until("pending bar for plan ready", () => applyBtn() !== null && trigger()?.textContent === "plan");
+
+  // Start applying "plan".
+  await act(async () => void click(applyBtn()!));
+  await until("applying state active", () => bar()?.getAttribute("data-apply-state") === "applying");
+
+  // While applying "plan", user picks "dontAsk" (lock stays active).
+  await press(trigger()!);
+  await until("options open", () => document.querySelectorAll('[role="option"]').length > 0);
+  const dontAskOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
+    o.textContent?.includes("dontAsk"),
+  );
+  assert.ok(dontAskOpt, "dontAsk option exists");
+  await press(dontAskOpt);
+  await until("picker switched to dontAsk while still applying", () => trigger()?.textContent === "dontAsk");
+  assert.equal(bar()?.getAttribute("data-apply-state"), "applying", "in-flight lock held across repick");
+
+  // Process converges on the old target ("plan"): must NOT show "Applied"; must show pending bar for "dontAsk".
+  await act(async () =>
+    setResident({
+      phase: "idle",
+      permissionMode: "plan",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    }),
+  );
+  await until("idle pending bar shown for new pick dontAsk", () => bar()?.getAttribute("data-apply-state") === "idle");
+  assert.match(bar()!.textContent ?? "", /Selected dontAsk, process still running plan/);
+  assert.equal(applyBtn()?.disabled, false, "Apply now enabled for dontAsk");
+});

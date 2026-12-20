@@ -264,11 +264,11 @@ export function PermissionPendingBar({
     if (!isPermissionApplied(resident, storedApply.picked)) return;
     setApplyEntry(session, {
       reqId: storedApply.reqId,
-      picked: choice.activePermission,
+      picked: storedApply.picked,
       phase: "applied",
       inFlight: false,
     });
-  }, [choice.activePermission, resident, session, status.pending, status.suppressedByParkedHead, storedApply]);
+  }, [resident, session, status.pending, status.suppressedByParkedHead, storedApply]);
 
   const handleApply = async () => {
     if (applyEntries.get(session)?.inFlight || confirmingSessions.has(session) || !status.canApply) return;
