@@ -109,6 +109,7 @@ import { createAccount, createQuotaWindow } from "../fixtures/datasets/settings"
 import { sessionPrefixFingerprint, sessionRecordKey } from "../fixtures/mock-transport";
 import { clearLocalStorageSafely, createAuditAcpData, mountMockMachine, NO_ATTACHMENTS, noop, renderAuditApp } from "./harness";
 import { mountAcpPermission } from "./acp-permission";
+import { mountPermissionPending } from "./permission-pending";
 import { mountComposerAudit } from "./composer";
 import { mountQueueRestart } from "./queue-restart";
 import { mountDesktopApp } from "./desktop-app";
@@ -1006,6 +1007,8 @@ if (fixture === "new-chat") {
   await mountNewChat();
 } else if (fixture === "acp-permission") {
   await mountAcpPermission(query);
+} else if (fixture === "permission-pending") {
+  await mountPermissionPending(query);
 } else if (fixture === "composer") {
   await mountComposerAudit(query);
 } else if (fixture === "queue-restart") {
