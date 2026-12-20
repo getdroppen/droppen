@@ -15,8 +15,8 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
-import { ComposerQuotaView, useComposerQuotaData, type ComposerQuotaData } from "@/features/sessions/composer-controls";
-import { ChecklistChipView, ContextRing, contextPct, useChecklist } from "@/features/sessions/composer-status";
+import { ComposerQuotaView, useComposerQuotaState, type ComposerQuotaData } from "@/features/sessions/composer-controls";
+import { ChecklistChipView, ContextRing, contextPct, useChecklistState } from "@/features/sessions/composer-status";
 import { TraySummaryChip, type TraySummaryData } from "@/features/sessions/composer-tray-summary";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
 import { cn } from "@/lib/cn";
@@ -72,21 +72,30 @@ function TrayConnectionStatus({ info, className }: { info: MachineInfo; classNam
   }
   const path = info.path;
   if (!path || (path.rttMs === null && !path.relay)) return null;
-  const parts: string[] = [];
-  if (path.relay) parts.push(path.relay);
-  if (path.rttMs !== null) parts.push(`${Math.round(path.rttMs)} ms`);
-  const label = parts.join(" · ");
+  const rtt = path.rttMs !== null ? `${Math.round(path.rttMs)} ms` : null;
+  const label = [path.relay, rtt].filter(Boolean).join(" · ");
   return (
     <span
       data-tray-latency=""
       title={label}
       className={cn(
-        "inline-flex h-8 min-w-0 max-w-48 shrink-[0.5] items-center gap-1.5 overflow-hidden px-1.5 font-mono text-2xs text-faint tabular-nums",
+        "inline-flex h-8 min-w-0 max-w-52 shrink-[0.5] items-center gap-1.5 overflow-hidden px-1.5 font-mono text-2xs text-faint tabular-nums",
         className,
       )}
     >
       <span data-shape="dot" data-signal="online" className="size-1.5 shrink-0 rounded-full bg-ok" />
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="flex min-w-0 items-center gap-1">
+        {path.relay && (
+          <span data-tray-relay="" className="min-w-0 truncate">
+            {path.relay}
+          </span>
+        )}
+        {rtt && (
+          <span data-tray-rtt="" className="shrink-0 whitespace-nowrap">
+            {path.relay ? `· ${rtt}` : rtt}
+          </span>
+        )}
+      </span>
     </span>
   );
 }
@@ -170,32 +179,41 @@ function SessionComposerTrayBody({
   detail,
   checklist,
   quota,
+  loading,
   stateIn,
 }: {
   detail: FeedState;
   checklist: Checklist | null;
   quota: ComposerQuotaData | null;
+  loading: boolean;
   stateIn: boolean;
 }) {
   const hasContext = stateIn && contextPct(detail.contextTokens, detail.contextWindow) !== null;
-  if (!quota && !hasContext && !checklist) return null;
+  const hasContent = Boolean(quota || hasContext || checklist);
+  if (!hasContent && !loading) return null;
   return (
     <ComposerTrayTop
       showWhere={false}
       extra={
-        <>
-          {quota && <ComposerQuotaView quota={quota} />}
-          {hasContext && <ContextRing used={detail.contextTokens} contextWindow={detail.contextWindow} />}
-          {checklist && <ChecklistChipView data={checklist} />}
-        </>
+        hasContent ? (
+          <>
+            {quota && <ComposerQuotaView quota={quota} />}
+            {hasContext && <ContextRing used={detail.contextTokens} contextWindow={detail.contextWindow} />}
+            {checklist && <ChecklistChipView data={checklist} />}
+          </>
+        ) : undefined
       }
-      summary={{
-        kind: "session",
-        quota,
-        checklist,
-        contextTokens: stateIn ? detail.contextTokens : null,
-        contextWindow: detail.contextWindow,
-      }}
+      summary={
+        hasContent
+          ? {
+              kind: "session",
+              quota,
+              checklist,
+              contextTokens: stateIn ? detail.contextTokens : null,
+              contextWindow: detail.contextWindow,
+            }
+          : undefined
+      }
     />
   );
 }
@@ -205,13 +223,23 @@ function LiveSessionComposerTray({
   source,
   detail,
   checklist,
+  checklistLoading,
 }: {
   source: Source;
   detail: FeedState;
   checklist: Checklist | null;
+  checklistLoading: boolean;
 }) {
-  const quota = useComposerQuotaData(source, detail.account?.id ?? null);
-  return <SessionComposerTrayBody detail={detail} checklist={checklist} quota={quota} stateIn />;
+  const quotaState = useComposerQuotaState(source, detail.account?.id ?? null);
+  return (
+    <SessionComposerTrayBody
+      detail={detail}
+      checklist={checklist}
+      quota={quotaState.data}
+      loading={checklistLoading || quotaState.loading}
+      stateIn
+    />
+  );
 }
 
 /** Presentational tray top bar for an existing session composer (lifts shared checklist once and mounts quota only when live). */
@@ -225,15 +253,29 @@ export function SessionComposerTray({
   source: Source;
   id: string;
   detail: FeedState;
-  chat?: boolean;
   toolTick: number;
   stateIn: boolean;
 }) {
   // Checklist stays in the outer tray so wide and narrow layouts share one
   // refetch timer across stateIn changes; quota hooks mount only when stateIn.
-  const checklist = useChecklist(source, id, toolTick);
+  const checklistState = useChecklistState(source, id, toolTick);
   if (stateIn && source !== "acp") {
-    return <LiveSessionComposerTray source={source} detail={detail} checklist={checklist} />;
+    return (
+      <LiveSessionComposerTray
+        source={source}
+        detail={detail}
+        checklist={checklistState.data}
+        checklistLoading={checklistState.loading}
+      />
+    );
   }
-  return <SessionComposerTrayBody detail={detail} checklist={checklist} quota={null} stateIn={stateIn} />;
+  return (
+    <SessionComposerTrayBody
+      detail={detail}
+      checklist={checklistState.data}
+      quota={null}
+      loading={checklistState.loading}
+      stateIn={stateIn}
+    />
+  );
 }

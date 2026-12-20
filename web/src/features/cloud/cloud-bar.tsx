@@ -529,6 +529,9 @@ export interface PathIndicatorProps {
   onConnectionLog?: () => void;
 }
 
+const PATH_ACTION_ITEM =
+  "flex min-h-8 w-full cursor-pointer items-center rounded-sm px-[11px] py-1 text-left text-xs text-fg outline-none select-none transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent pointer-coarse:min-h-11";
+
 /**
  * How the channel reaches the machine (relay-and-plans §2.14): two 12 px
  * icons — direct, through a relay (or the hub, when no relay could carry the
@@ -544,9 +547,6 @@ export interface PathIndicatorProps {
  * "slow · ≥5 s" (red), never as a round trip nobody measured; once an answer
  * comes, its round trip shows again.
  */
-const PATH_ACTION_ITEM =
-  "flex min-h-8 w-full cursor-pointer items-center rounded-sm px-[11px] py-1 text-left text-xs text-fg outline-none select-none transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent pointer-coarse:min-h-11";
-
 export function PathIndicator({ paths, route = null, notice = null, noDirect = false, onChangeRelay, onConnectionLog }: PathIndicatorProps) {
   const { t } = useTranslation();
   const direct = paths?.direct === true;

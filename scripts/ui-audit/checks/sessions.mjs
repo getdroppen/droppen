@@ -2109,6 +2109,7 @@ async function auditComposerLayout(theme, view, context) {
       const dir = document.querySelector('[data-composer-tray-top] [data-chip="directory"], [data-composer-tray-top] [data-tray-dir]');
       const branch = document.querySelector("[data-composer-tray-top] [data-tray-branch]");
       const latency = document.querySelector("[data-composer-tray-top] [data-tray-latency]");
+      const rtt = document.querySelector("[data-composer-tray-top] [data-tray-rtt]");
       const extra = document.querySelector("[data-composer-tray-top] [data-tray-extra]");
       const summary = document.querySelector("[data-composer-tray-top] [data-tray-summary]");
       const visibleItems = [dev, latency, dir, branch, extra, summary].filter(isVisible).map((el) => ({
@@ -2147,7 +2148,15 @@ async function auditComposerLayout(theme, view, context) {
         },
         device: isVisible(dev) ? rect(dev) : null,
         dir: isVisible(dir) ? rect(dir) : null,
+        dirText: isVisible(dir) ? (dir.textContent ?? "").trim() : null,
         latency: isVisible(latency) ? rect(latency) : null,
+        rtt: isVisible(rtt)
+          ? {
+              ...rect(rtt),
+              text: (rtt.textContent ?? "").trim(),
+              overflow: rtt.scrollWidth > rtt.clientWidth,
+            }
+          : null,
         extra: isVisible(extra) ? rect(extra) : null,
         summary: isVisible(summary) ? rect(summary) : null,
         visibleCount: visibleItems.length,
@@ -2225,6 +2234,14 @@ async function auditComposerLayout(theme, view, context) {
     const inLeftHalf = Boolean(m.latency && m.topRect && m.latency.left < midX);
     const afterDevice = Boolean(m.device && m.latency && m.device.right <= m.latency.left + 1);
     const beforeDir = Boolean(m.latency && m.dir && m.latency.right <= m.dir.left + 1);
+    const rttWhole = Boolean(
+      m.rtt &&
+        m.latency &&
+        m.rtt.text.includes("148 ms") &&
+        !m.rtt.overflow &&
+        m.rtt.right <= m.latency.right + 0.5,
+    );
+    const longDirSelected = m.dirText === "streaming-chunker-core";
     if (
       !m.device ||
       !m.latency ||
@@ -2232,12 +2249,18 @@ async function auditComposerLayout(theme, view, context) {
       !inLeftHalf ||
       !afterDevice ||
       !beforeDir ||
+      !rttWhole ||
+      !longDirSelected ||
       m.topOverflow ||
       m.docOverflow ||
       m.overlaps.length > 0 ||
       m.clipped.length > 0
     ) {
-      fail(`composer.tray.new-${label}`, { ...m, midX, inLeftHalf, afterDevice, beforeDir }, `new-session tray at ${label} places connection status in left half immediately after device selector with strict scrollWidth <= clientWidth and zero overlap/clip`);
+      fail(
+        `composer.tray.new-${label}`,
+        { ...m, midX, inLeftHalf, afterDevice, beforeDir, rttWhole, longDirSelected },
+        `new-session tray at ${label} places connection status in left half immediately after device selector, keeps latency ("148 ms") whole when relay name is long, selects long dir ("streaming-chunker-core"), and holds strict scrollWidth <= clientWidth with zero overlap/clip`,
+      );
     }
   };
   if (view.name === "desktop") {
@@ -2251,8 +2274,18 @@ async function auditComposerLayout(theme, view, context) {
     await page.waitForTimeout(50);
   } else {
     const newMobile = await measureTrayTop();
-    if (!newMobile.device || !newMobile.dir || !newMobile.summary || newMobile.latency !== null || newMobile.topOverflow || newMobile.docOverflow || newMobile.overlaps.length > 0 || newMobile.clipped.length > 0) {
-      fail("composer.tray.new-390", newMobile, "new-session tray at 390px keeps device, dir, and summary chip with zero overflow/overlap and moves connection into summary chip");
+    if (
+      !newMobile.device ||
+      !newMobile.dir ||
+      newMobile.dirText !== "streaming-chunker-core" ||
+      !newMobile.summary ||
+      newMobile.latency !== null ||
+      newMobile.topOverflow ||
+      newMobile.docOverflow ||
+      newMobile.overlaps.length > 0 ||
+      newMobile.clipped.length > 0
+    ) {
+      fail("composer.tray.new-390", newMobile, "new-session tray at 390px selects long dir (streaming-chunker-core), keeps device/dir/summary chip with zero overflow/overlap, and moves connection into summary chip");
     }
     await page.locator("[data-composer-tray-top] [data-tray-summary]").click();
     await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3_000 });

@@ -1071,13 +1071,13 @@ function BoundAccountRest({ accountId }: { accountId: string | null | undefined 
   );
 }
 
-/** Shared quota snapshot + panel data for both inline ComposerQuota and the narrow tray summary popover. */
-export function useComposerQuotaData(source: Source, accountId?: string | null) {
+/** Shared quota snapshot + loading state for both inline ComposerQuota and the tray top bar. */
+export function useComposerQuotaState(source: Source, accountId?: string | null) {
   const { t } = useTranslation();
-  const { data } = useQuota();
+  const { data, isLoading } = useQuota();
   const localSupport = useLocalAccountSupport();
   const allowLegacy = localSupport.ready && !localSupport.supported;
-  if (source === "acp") return null;
+  if (source === "acp") return { data: null, loading: false };
 
   const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === source);
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : (accounts.find((a) => a.kind === "local") ?? null);
@@ -1087,14 +1087,19 @@ export function useComposerQuotaData(source: Source, accountId?: string | null) 
   const gaugeWindows = activeWindows(active ? active.windows : legacyCodex ? legacyCodex.windows : legacyLocal?.windows);
   const isBlocked = active?.blocked === true || legacyCodex?.blocked === true;
 
-  if (source === "codex" ? gaugeWindows.length === 0 && !isBlocked : gaugeWindows.length === 0 && accounts.length === 0) return null;
+  if (source === "codex" ? gaugeWindows.length === 0 && !isBlocked : gaugeWindows.length === 0 && accounts.length === 0) {
+    const hasLegacyCandidate = source === "codex" ? Boolean(data?.codex) : Boolean(PROVIDER_SPEC[source].localQuota(data));
+    return { data: null, loading: isLoading || (!localSupport.ready && hasLegacyCandidate) };
+  }
 
   const gaugeDoubt = legacyCodex
     ? quotaDoubtLabel((() => { const a = quotaAge(legacyCodex.updatedAt); return a === "stale" || a === "unknown" ? a : null; })(), t)
     : quotaDoubtLabel(quotaDoubt(active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready", active ? active.updatedAt : (legacyLocal?.updatedAt ?? null)), t);
 
-  return { source, accountId, accounts, active, legacyCodex, legacyLocal, gaugeWindows, isBlocked, gaugeDoubt };
+  return { data: { source, accountId, accounts, active, legacyCodex, legacyLocal, gaugeWindows, isBlocked, gaugeDoubt }, loading: false };
 }
+
+export const useComposerQuotaData = (source: Source, accountId?: string | null) => useComposerQuotaState(source, accountId).data;
 
 export type ComposerQuotaData = NonNullable<ReturnType<typeof useComposerQuotaData>>;
 
