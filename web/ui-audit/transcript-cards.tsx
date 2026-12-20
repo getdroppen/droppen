@@ -16,10 +16,11 @@ import {
   LiveContext,
   PairingContext,
   StepNumberContext,
+  type SubagentCtx,
   type TranscriptItem,
 } from "@/features/sessions/transcript-context";
 import { pairToolResults } from "@/features/sessions/transcript-groups";
-import { ItemBlock, StepGroup } from "@/features/sessions/transcript-rows";
+import { ItemBlock, StepGroup, SubagentTool } from "@/features/sessions/transcript-rows";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { ICON_CONTEXT } from "@/lib/icon";
 import { createTranscriptItem } from "../fixtures/datasets/sessions";
@@ -203,10 +204,55 @@ const SYNTHETIC_NOTICE: TranscriptItem = createTranscriptItem({
   text: "You've hit the **hourly quota limit** for this workspace. Resume after 15:00 UTC or switch to another account.",
 });
 
+// 8. Subagent card with an expandable synthetic transcript (completed Read + running Bash).
+const SUBAGENT_SESSION: SubagentCtx = { source: "claude", id: "audit-session" };
+const SUBAGENT_CALL: TranscriptItem = item({
+  toolName: "Agent",
+  toolUseId: "sub-audit-1",
+  agent: "ag-audit-1",
+  text: "Audit stream chunker invariants",
+  timestamp: at(29_000),
+});
+const SUBAGENT_RESULT: TranscriptItem = item({
+  role: "user",
+  kind: "tool_result",
+  resultOf: "sub-audit-1",
+  agent: "ag-audit-1",
+  text: "Checked 4 stream modules; no violations.",
+  detail: "Checked chunker.rs, lexer.rs, decoder.rs, and tests/stream.rs.",
+  timestamp: at(31_000),
+});
+const SUBAGENT_TRANSCRIPT_ITEMS: TranscriptItem[] = [
+  item({
+    toolName: "Read",
+    toolUseId: "sa-read-1",
+    text: "src/stream/chunker.rs",
+    detail: JSON.stringify({ path: "src/stream/chunker.rs", startLine: 1, endLine: 20 }, null, 2),
+    timestamp: at(29_200),
+  }),
+  item({
+    role: "user",
+    kind: "tool_result",
+    resultOf: "sa-read-1",
+    text: "pub struct Chunker { pending: String }",
+    detail: "pub struct Chunker {\n  pending: String,\n}",
+    timestamp: at(29_500),
+  }),
+  item({
+    toolName: "Bash",
+    toolUseId: "sa-run-1",
+    text: "Run subagent verification checks",
+    detail: "cargo test -p tokenizer --quiet",
+    timestamp: at(29_800),
+  }),
+];
+
 const ALL_PAIRED = pairToolResults([
   ...COLLAPSED_STEPS,
   ...EXPANDABLE_STEPS,
   ...RUNNING_STEPS,
+  SUBAGENT_CALL,
+  SUBAGENT_RESULT,
 ]);
 
 function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
@@ -254,6 +300,11 @@ function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
                       </StepNumberContext.Provider>
                     </BubbleRun>
                   </div>
+                  <div data-audit-case="subagent-steps">
+                    <BubbleRun role="assistant" model="Model A" timestamp={at(29_000)}>
+                      <SubagentTool item={SUBAGENT_CALL} session={SUBAGENT_SESSION} result={SUBAGENT_RESULT} />
+                    </BubbleRun>
+                  </div>
                 </LiveContext.Provider>
               </>
             ) : (
@@ -284,6 +335,9 @@ function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
                     <StepNumberContext.Provider value={null}>
                       <ToolLine item={LIVE_TRAILING_CALL} live />
                     </StepNumberContext.Provider>
+                  </div>
+                  <div data-audit-case="subagent-steps">
+                    <SubagentTool item={SUBAGENT_CALL} session={SUBAGENT_SESSION} result={SUBAGENT_RESULT} />
                   </div>
                 </LiveContext.Provider>
               </>
@@ -321,6 +375,19 @@ export async function mountTranscriptCards(query: URLSearchParams): Promise<void
           if (blob) {
             return new Response(blob, { status: 200, headers: { "content-type": "image/png" } });
           }
+        }
+        if (url.pathname === "/api/sessions/claude/audit-session/agents/ag-audit-1") {
+          return new Response(
+            JSON.stringify({
+              agentId: "ag-audit-1",
+              agentType: "Explore",
+              description: "Audit stream chunker invariants",
+              totalItems: SUBAGENT_TRANSCRIPT_ITEMS.length,
+              omittedItems: 0,
+              items: SUBAGENT_TRANSCRIPT_ITEMS,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
         }
         return base.fetch(request, options);
       },

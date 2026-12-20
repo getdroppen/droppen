@@ -1214,21 +1214,49 @@ async function auditToolUse(theme, view, context) {
         };
       });
       const stepDetails = [...root.querySelectorAll("[data-step-detail]")].map((detail) => {
-        const st = getComputedStyle(detail);
-        const maxBorderW = Math.max(
-          parseFloat(st.borderTopWidth) || 0,
-          parseFloat(st.borderRightWidth) || 0,
-          parseFloat(st.borderBottomWidth) || 0,
-          parseFloat(st.borderLeftWidth) || 0,
-        );
+        const borderViolations = [];
+        for (const el of [detail, ...detail.querySelectorAll("*")]) {
+          if (el.tagName === "IMG") continue;
+          const est = getComputedStyle(el);
+          const t = parseFloat(est.borderTopWidth) || 0;
+          const r = parseFloat(est.borderRightWidth) || 0;
+          const b = parseFloat(est.borderBottomWidth) || 0;
+          const l = parseFloat(est.borderLeftWidth) || 0;
+          if (el.hasAttribute("data-diff-gutter")) {
+            if (t > 0 || b > 0 || l > 0 || r > 1.05) {
+              borderViolations.push({ tag: el.tagName.toLowerCase(), attr: "data-diff-gutter", t, r, b, l });
+            }
+            continue;
+          }
+          if (t > 0 || r > 0 || b > 0 || l > 0) {
+            borderViolations.push({
+              tag: el.tagName.toLowerCase(),
+              t,
+              r,
+              b,
+              l,
+              text: (el.textContent ?? "").trim().slice(0, 32),
+            });
+          }
+        }
         const dr = detail.getBoundingClientRect();
         const row = detail.closest("[data-step-row]");
         const caret = row?.querySelector(":scope > summary [data-row-caret]");
         const caretLeft = caret ? caret.getBoundingClientRect().left : dr.left;
         return {
-          maxBorderW,
+          borderViolations,
           overhangLeft: +(caretLeft - dr.left).toFixed(1),
         };
+      });
+      const detailCopyButtons = [...root.querySelectorAll('[data-step-detail] button[aria-label="copy"], [data-step-detail] button[aria-label="复制"]')].map((btn) => {
+        const r = btn.getBoundingClientRect();
+        return { w: +r.width.toFixed(1), h: +r.height.toFixed(1) };
+      });
+      const expandOutputButtons = [...root.querySelectorAll("[data-step-detail] [data-expand-output]")].map((btn) => {
+        const r = btn.getBoundingClientRect();
+        const detail = btn.closest("[data-step-detail]");
+        const dr = detail ? detail.getBoundingClientRect() : r;
+        return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), detailW: +dr.width.toFixed(1) };
       });
       const statusEdges = [...root.querySelectorAll("[data-step-status-edge]")].map((edge) => {
         const r = edge.getBoundingClientRect();
@@ -1257,6 +1285,8 @@ async function auditToolUse(theme, view, context) {
         stepGroupGeom,
         stepGroups,
         stepDetails,
+        detailCopyButtons,
+        expandOutputButtons,
         statusEdges,
         collapsedPreviews,
       };
@@ -1330,9 +1360,17 @@ async function auditToolUse(theme, view, context) {
       if (expanded.invalidRadiusShadow.length) fail("tool-use.expanded-radius-shadow", { ...whereExp, items: expanded.invalidRadiusShadow.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
       if (expanded.invalidBorderW.length) fail("tool-use.expanded-border-width", { ...whereExp, items: expanded.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
       if (expanded.invalidColor.length) fail("tool-use.expanded-color", { ...whereExp, items: expanded.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
-      const badDetails = expanded.stepDetails.filter((d) => d.maxBorderW > 0 || d.overhangLeft > 1);
+      const badDetails = expanded.stepDetails.filter((d) => d.borderViolations.length > 0 || d.overhangLeft > 1);
       if (expanded.stepDetails.length === 0 || badDetails.length > 0) {
-        fail("tool-use.detail-flat", { ...whereExp, badDetails, count: expanded.stepDetails.length }, "expanded step details have 0px border and align with or inside the step caret");
+        fail("tool-use.detail-flat", { ...whereExp, badDetails, count: expanded.stepDetails.length }, "expanded step details and descendants have 0px border (except diff gutter hairline and images) and do not jut left past step caret");
+      }
+      const badCopyBtns = expanded.detailCopyButtons.filter((b) => b.h < 23.5);
+      if (expanded.detailCopyButtons.length === 0 || badCopyBtns.length > 0) {
+        fail("tool-use.copy-hit-target", { ...whereExp, badCopyBtns, count: expanded.detailCopyButtons.length }, "step detail copy buttons are at least 24px tall");
+      }
+      const badExpandBtns = expanded.expandOutputButtons.filter((b) => b.h < 23.5 || b.w < b.detailW - 2);
+      if (expanded.expandOutputButtons.length === 0 || badExpandBtns.length > 0) {
+        fail("tool-use.expand-hit-target", { ...whereExp, badExpandBtns, count: expanded.expandOutputButtons.length }, "Show all output button is full width and at least 24px tall");
       }
       const badPreviews = expanded.collapsedPreviews.filter(
         (p) => p.overflowY !== "hidden" || !p.maskImage.includes("linear-gradient") || p.height > p.maxExpected,
@@ -2591,7 +2629,7 @@ async function auditTranscriptCards(theme, view, context) {
     ) {
       fail("transcript-cards.focus-ring", { ...where, focusRing }, "StepGroup summary shows unclipped 2px solid :focus-visible outline");
     }
-    // Expand a step row inside expanded-steps to assert flat borderless detail with no leftward overhang.
+    // Expand a step row inside expanded-steps to assert flat borderless detail (root + all descendants) with no leftward overhang.
     const stepSummary = page.locator('[data-audit-case="expanded-steps"] [data-step-row="tool"] > summary').first();
     if ((await stepSummary.count()) > 0) {
       await stepSummary.click();
@@ -2600,24 +2638,107 @@ async function auditTranscriptCards(theme, view, context) {
       const detailCheck = await page.evaluate(() => {
         const detail = document.querySelector('[data-audit-case="expanded-steps"] [data-step-detail]');
         if (!detail) return null;
-        const st = getComputedStyle(detail);
-        const maxBorderW = Math.max(
-          parseFloat(st.borderTopWidth) || 0,
-          parseFloat(st.borderRightWidth) || 0,
-          parseFloat(st.borderBottomWidth) || 0,
-          parseFloat(st.borderLeftWidth) || 0,
-        );
+        const borderViolations = [];
+        for (const el of [detail, ...detail.querySelectorAll("*")]) {
+          if (el.tagName === "IMG") continue;
+          const est = getComputedStyle(el);
+          const t = parseFloat(est.borderTopWidth) || 0;
+          const r = parseFloat(est.borderRightWidth) || 0;
+          const b = parseFloat(est.borderBottomWidth) || 0;
+          const l = parseFloat(est.borderLeftWidth) || 0;
+          if (el.hasAttribute("data-diff-gutter")) {
+            if (t > 0 || b > 0 || l > 0 || r > 1.05) {
+              borderViolations.push({ tag: el.tagName.toLowerCase(), attr: "data-diff-gutter", t, r, b, l });
+            }
+            continue;
+          }
+          if (t > 0 || r > 0 || b > 0 || l > 0) {
+            borderViolations.push({ tag: el.tagName.toLowerCase(), t, r, b, l, text: (el.textContent ?? "").trim().slice(0, 32) });
+          }
+        }
         const dr = detail.getBoundingClientRect();
         const caret = detail.closest("[data-step-row]")?.querySelector(":scope > summary [data-row-caret]");
         const caretLeft = caret ? caret.getBoundingClientRect().left : dr.left;
-        return { maxBorderW, overhangLeft: +(caretLeft - dr.left).toFixed(1) };
+        return { borderViolations, overhangLeft: +(caretLeft - dr.left).toFixed(1) };
       });
       const detailVisuals = await inspectVisualInvariants(page);
-      if (!detailCheck || detailCheck.maxBorderW > 0 || detailCheck.overhangLeft > 1) {
-        fail("transcript-cards.detail-flat", { ...where, detailCheck }, "expanded step detail has 0px border and does not jut left past step caret");
+      if (!detailCheck || detailCheck.borderViolations.length > 0 || detailCheck.overhangLeft > 1) {
+        fail("transcript-cards.detail-flat", { ...where, detailCheck }, "expanded step detail and descendants have 0px border (except diff gutter hairline and images) and do not jut left past step caret");
       }
       if (detailVisuals.invalidRadiusShadow.length) {
         fail("transcript-cards.detail-v1v2", { ...where, items: detailVisuals.invalidRadiusShadow.slice(0, 5) }, "V1/V2 pass with expanded step detail");
+      }
+    }
+    // Expand the subagent card and an inner step: verify card has 0px border, inner code well and running row contrast with the raised card surface, and inner detail stays borderless.
+    const subagentBtn = page.locator('[data-audit-case="subagent-steps"] [data-subagent-card] > button').first();
+    if ((await subagentBtn.count()) > 0) {
+      await subagentBtn.click();
+      await page.waitForSelector('[data-audit-case="subagent-steps"] [data-step-row="tool"]', { timeout: 5_000 });
+      const innerSummary = page.locator('[data-audit-case="subagent-steps"] details[data-step-row="tool"] > summary').first();
+      await innerSummary.click();
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(80);
+      const subTall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+      if (subTall + 24 > view.height) await page.setViewportSize({ width: view.width, height: subTall + 24 });
+      await page.waitForTimeout(60);
+      const subagentCheck = await page.evaluate(() => {
+        const card = document.querySelector('[data-audit-case="subagent-steps"] [data-subagent-card]');
+        if (!card) return null;
+        const cst = getComputedStyle(card);
+        const cardMaxBorderW = Math.max(
+          parseFloat(cst.borderTopWidth) || 0,
+          parseFloat(cst.borderRightWidth) || 0,
+          parseFloat(cst.borderBottomWidth) || 0,
+          parseFloat(cst.borderLeftWidth) || 0,
+        );
+        const cardBg = cst.backgroundColor;
+        const wells = [...card.querySelectorAll("[data-step-well]")].map((well) => ({
+          bg: getComputedStyle(well).backgroundColor,
+        }));
+        const runningEl = [...card.querySelectorAll('[data-step-row="tool"] > summary, [data-step-row="tool"] > div')].find((el) => el.querySelector("[data-live]"));
+        const runningBg = runningEl ? getComputedStyle(runningEl).backgroundColor : null;
+        const detailBorderViolations = [];
+        for (const detail of card.querySelectorAll("[data-step-detail]")) {
+          for (const el of [detail, ...detail.querySelectorAll("*")]) {
+            if (el.tagName === "IMG") continue;
+            const est = getComputedStyle(el);
+            const t = parseFloat(est.borderTopWidth) || 0;
+            const r = parseFloat(est.borderRightWidth) || 0;
+            const b = parseFloat(est.borderBottomWidth) || 0;
+            const l = parseFloat(est.borderLeftWidth) || 0;
+            if (el.hasAttribute("data-diff-gutter")) {
+              if (t > 0 || b > 0 || l > 0 || r > 1.05) {
+                detailBorderViolations.push({ tag: el.tagName.toLowerCase(), attr: "data-diff-gutter", t, r, b, l });
+              }
+              continue;
+            }
+            if (t > 0 || r > 0 || b > 0 || l > 0) {
+              detailBorderViolations.push({ tag: el.tagName.toLowerCase(), t, r, b, l, text: (el.textContent ?? "").trim().slice(0, 32) });
+            }
+          }
+        }
+        return { cardMaxBorderW, cardBg, wells, runningBg, detailBorderViolations };
+      });
+      const subagentVisuals = await inspectVisualInvariants(page);
+      const isTransparent = (bg) => !bg || bg === "rgba(0, 0, 0, 0)" || bg === "transparent";
+      if (
+        !subagentCheck ||
+        subagentCheck.cardMaxBorderW > 0 ||
+        isTransparent(subagentCheck.cardBg) ||
+        subagentCheck.wells.length === 0 ||
+        subagentCheck.wells.some((w) => isTransparent(w.bg) || w.bg === subagentCheck.cardBg) ||
+        isTransparent(subagentCheck.runningBg) ||
+        subagentCheck.runningBg === subagentCheck.cardBg ||
+        subagentCheck.detailBorderViolations.length > 0
+      ) {
+        fail(
+          "transcript-cards.subagent-surface",
+          { ...where, subagentCheck },
+          "subagent card has 0px border, inner code wells and running row have distinct bg from raised card, and inner step details have 0px borders",
+        );
+      }
+      if (subagentVisuals.invalidRadiusShadow.length) {
+        fail("transcript-cards.subagent-v1v2", { ...where, items: subagentVisuals.invalidRadiusShadow.slice(0, 5) }, "V1/V2 pass with expanded subagent card and inner step detail");
       }
     }
     if (measured.syntheticSignals !== 1) fail("transcript-cards.synthetic-signal-once", { ...where, count: measured.syntheticSignals }, "synthetic notice exposes exactly one data-signal=warn node");

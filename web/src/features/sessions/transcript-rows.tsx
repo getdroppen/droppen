@@ -32,6 +32,7 @@ import { classifyToolStatus, formatToolDuration } from "@/features/sessions/tool
 import {
   BubbleModelContext,
   InBubbleContext,
+  InRaisedSurfaceContext,
   InStepGroupContext,
   LiveContext,
   PairingContext,
@@ -201,7 +202,7 @@ export const StepGroup = memo(function StepGroup({
         <summary
           data-signal={summarySignal}
           className={cn(
-            "relative block cursor-pointer list-none rounded-sm group-open/steps:rounded-md [&:hover]:bg-hover [&::-webkit-details-marker]:hidden",
+            "relative block cursor-pointer list-none rounded-sm group-open/steps:rounded-md hover:bg-hover [&::-webkit-details-marker]:hidden",
             inBubble ? "px-2" : "px-3",
           )}
         >
@@ -248,17 +249,19 @@ export const StepGroup = memo(function StepGroup({
         </summary>
         <div className="px-0.5 pt-0.5 pb-0.5">
           <div data-step-guide="" className={inBubble ? "ml-[12px] pl-[11px]" : "ml-[16px] pl-[11px]"}>
-            <InStepGroupContext.Provider value={true}>
-              {items.map((item, i) => (
-                <div key={stepRowKey(item, base + i)} data-ti={base + i}>
-                  {open && (
-                    <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
-                      <ItemBlock item={item} />
-                    </StepNumberContext.Provider>
-                  )}
-                </div>
-              ))}
-            </InStepGroupContext.Provider>
+            <InRaisedSurfaceContext.Provider value={true}>
+              <InStepGroupContext.Provider value={true}>
+                {items.map((item, i) => (
+                  <div key={stepRowKey(item, base + i)} data-ti={base + i}>
+                    {open && (
+                      <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
+                        <ItemBlock item={item} />
+                      </StepNumberContext.Provider>
+                    )}
+                  </div>
+                ))}
+              </InStepGroupContext.Provider>
+            </InRaisedSurfaceContext.Provider>
           </div>
         </div>
       </details>
@@ -316,7 +319,7 @@ export function AgentTranscriptBody({
   // The subagent's transcript is its own window, so it pairs on its own.
   const subPairing = useMemo(() => pairToolResults(data?.items ?? []), [data?.items]);
   return (
-    <div className={flush ? undefined : "ml-3 border-l border-border"}>
+    <div className={flush ? undefined : "ml-3 border-l border-border pr-1.5 pb-1.5"}>
       {/* A refused drill-down used to spin here for ever, which reads as a
           subagent that is still loading rather than as one that cannot be
           read at all — and the retry is one click, so offer it. */}
@@ -535,8 +538,10 @@ export const SubagentTool = memo(function SubagentTool({
             <LiveDot className="bg-ok" title={t("this subagent is still running")} />
           )}
         </button>
-        {result && <AgentResultLine result={result} defaultOpen={defaultResultOpen} />}
-        {open && <AgentTranscriptBody query={query} session={session} />}
+        <InRaisedSurfaceContext.Provider value={true}>
+          {result && <AgentResultLine result={result} defaultOpen={defaultResultOpen} />}
+          {open && <AgentTranscriptBody query={query} session={session} />}
+        </InRaisedSurfaceContext.Provider>
       </div>
     </div>
   );

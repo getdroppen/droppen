@@ -38,6 +38,7 @@ import {
 } from "@/features/sessions/tool-meta";
 import {
   InBubbleContext,
+  InRaisedSurfaceContext,
   InStepGroupContext,
   LiveContext,
   StepNumberContext,
@@ -88,13 +89,18 @@ function detailLineClass(line: string): string | undefined {
 
 export function DetailPre({ item }: { item: TranscriptItem }) {
   const { t } = useTranslation();
+  const inRaisedSurface = useContext(InRaisedSurfaceContext);
   const asDiff =
     item.kind === "tool_use" &&
     (item.toolName === "Edit" || item.toolName === "edit" || item.toolName === "apply_patch");
   return (
     <pre
       data-diff={asDiff ? "" : undefined}
-      className="mt-1 mb-1.5 max-h-96 overflow-auto rounded-sm bg-bg px-2.5 py-1.5 font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words text-fg/85"
+      data-step-well=""
+      className={cn(
+        "mt-1 mb-1.5 max-h-96 overflow-auto rounded-sm px-2.5 py-1.5 font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words text-fg/85",
+        inRaisedSurface ? "bg-bg" : "bg-raised",
+      )}
     >
       {asDiff
         ? item.detail!.split("\n").map((line, i) => (
@@ -125,7 +131,7 @@ function CopyButton({ text }: { text: string | (() => string) }) {
       onClick={() => copy(typeof text === "function" ? text() : text)}
       aria-label={label}
       title={label}
-      className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-transparent px-1.5 font-mono text-2xs text-faint hover:bg-hover hover:text-fg"
+      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-transparent px-2 font-mono text-2xs text-faint hover:bg-hover hover:text-fg"
     >
       {copied ? (
         <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
@@ -238,7 +244,7 @@ function CollapsiblePre({
 
   return (
     <div>
-      <div className={cn("rounded-sm px-2.5 py-2", surfaceClass)}>
+      <div data-step-well="" className={cn("rounded-sm px-2.5 py-2", surfaceClass)}>
         <pre
           data-diff={asDiff ? "" : undefined}
           data-signal={error && !asDiff ? "failed" : undefined}
@@ -266,8 +272,9 @@ function CollapsiblePre({
       {isLong && (
         <button
           type="button"
+          data-expand-output=""
           onClick={toggleExpanded}
-          className="mt-1 inline-flex cursor-pointer items-center rounded-sm px-2 py-0.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+          className="mt-1 flex h-6 w-full cursor-pointer items-center rounded-sm px-2.5 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
         >
           {expanded ? t("Collapse") : expandLabel}
         </button>
@@ -284,7 +291,7 @@ function DiffRows({ rows, surfaceClass }: { rows: DiffRow[]; surfaceClass: strin
   // A recomputed diff has no file line numbers to show, so the gutter goes.
   const hasLineNumbers = shown.some((r) => r.oldLn !== undefined || r.newLn !== undefined);
   return (
-    <div data-diff="" className={cn("max-h-96 overflow-auto rounded-sm py-1 font-mono text-2xs leading-4.5", surfaceClass)}>
+    <div data-diff="" data-step-well="" className={cn("max-h-96 overflow-auto rounded-sm py-1 font-mono text-2xs leading-4.5", surfaceClass)}>
       {shown.map((row, i) => (
         <div
           key={i}
@@ -297,7 +304,7 @@ function DiffRows({ rows, surfaceClass }: { rows: DiffRow[]; surfaceClass: strin
           )}
         >
           {hasLineNumbers && (
-            <span className="w-9 shrink-0 border-r border-border pr-2 text-right tabular-nums opacity-80 select-none">
+            <span data-diff-gutter="" className="w-9 shrink-0 border-r border-border pr-2 text-right tabular-nums opacity-80 select-none">
               {row.newLn ?? row.oldLn ?? ""}
             </span>
           )}
@@ -353,7 +360,7 @@ function ResultImages({ paths }: { paths: string[] }) {
 function LiveToolRunningDot() {
   const { t } = useTranslation();
   const live = useContext(LiveContext);
-  return live ? <LiveDot title={t("still running")} className="bg-ok" /> : null;
+  return live ? <LiveDot title={t("still running")} className="tool-running-dot bg-ok" /> : null;
 }
 
 /**
@@ -383,6 +390,8 @@ export const ToolLine = memo(function ToolLine({
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
   const inStepGroup = useContext(InStepGroupContext);
+  const inRaisedSurface = useContext(InRaisedSurfaceContext);
+  const onRaisedSurface = inStepGroup || inRaisedSurface;
   const fold = useLazyFold(defaultOpen);
   // Preserve "Show all N lines" across collapsing/re-opening this card.
   const [inputExpanded, setInputExpanded] = useState(false);
@@ -583,8 +592,18 @@ export const ToolLine = memo(function ToolLine({
     : inBubble
       ? "block list-none rounded-sm px-2 py-1 [&::-webkit-details-marker]:hidden"
       : "block list-none rounded-sm px-3 py-1 [&::-webkit-details-marker]:hidden";
-  const runningHighlight = status.kind === "running" && (inStepGroup ? "bg-hover" : "bg-raised");
-  const detailSurface = inStepGroup ? "bg-bg" : "bg-raised";
+  const isPendingLive = status.kind === "idle" && isUse && !result && live === undefined;
+  const runningHighlight =
+    status.kind === "running"
+      ? onRaisedSurface
+        ? "bg-hover"
+        : "bg-raised"
+      : isPendingLive
+        ? onRaisedSurface
+          ? "has-[.tool-running-dot]:bg-hover"
+          : "has-[.tool-running-dot]:bg-raised"
+        : false;
+  const detailSurface = onRaisedSurface ? "bg-bg" : "bg-raised";
 
   if (!hasBody) {
     return (
