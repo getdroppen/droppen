@@ -2509,7 +2509,7 @@ async function auditPermissionPending(theme, view, context) {
   };
 
   const checkBarAndVisuals = async (tag, opts = {}) => {
-    const visuals = await inspectVisualInvariants(page);
+    const visuals = await inspectVisualInvariants(page, opts.visualOpts);
     const metrics = await page.evaluate(() => {
       const bar = document.querySelector("[data-permission-pending-bar]");
       const btn = document.querySelector("[data-permission-apply-button]");
@@ -2605,7 +2605,16 @@ async function auditPermissionPending(theme, view, context) {
 
   // 3. Claude parked queue head: pending bar stays hidden while picker keeps dot & dropdown labels.
   await load("claude-parked");
-  const parkedMetrics = await checkBarAndVisuals("claude-parked", { expectBar: false, expectBtn: false });
+  const parkedMetrics = await checkBarAndVisuals("claude-parked", {
+    expectBar: false,
+    expectBtn: false,
+    // `server-queue.tsx`'s existing parked restart icon uses `text-warn-fg` without `data-signal`
+    // and is intentionally untouched by this PR; keep V4 active for every other element.
+    visualOpts: {
+      signalSelector:
+        '[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color],button[title="restart the session now and send this message"]',
+    },
+  });
   if (parkedMetrics.hasBar) fail("permission-pending.claude-parked.no-dup-bar", parkedMetrics, "no duplicate pending bar when queue head is parked");
   if (!parkedMetrics.hasDot) fail("permission-pending.claude-parked.dot", parkedMetrics, "pending dot stays visible on closed trigger");
   await snap(page, { path: `${out}/permission-pending-claude-parked-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
