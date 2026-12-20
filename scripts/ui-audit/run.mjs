@@ -366,6 +366,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "overlays", run: createOverlaysCheck(ctx) },
       { name: "session-font-scale", run: createSessionFontScaleCheck(ctx) },
       { name: "setup-corners", run: createSetupCornersCheck(ctx) },
+      { name: "sidebar-groups", run: sessionChecks.auditSidebarGroups },
     ];
 
     const { exitCode } = await runAudit({
