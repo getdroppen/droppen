@@ -364,6 +364,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "rail-hint", when: (theme, view) => view.name === "desktop", run: createRailHintCheck(ctx) },
       { name: "overlays", run: createOverlaysCheck(ctx) },
       { name: "setup-corners", run: createSetupCornersCheck(ctx) },
+      { name: "sidebar-groups", run: sessionChecks.auditSidebarGroups },
     ];
 
     const { exitCode } = await runAudit({
