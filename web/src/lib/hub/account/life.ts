@@ -306,19 +306,22 @@ export async function startLife(store: KeyStore, account: string, storage: Accou
 /**
  * Whether a kept device session of `account` may go on opening, asked before
  * anything is read, made or noted for it: the browser is in a sign-in of
- * `account`, or — a browser from before the record — has never had one. Not
- * when it was signed out or wiped since, or is in another account's sign-in.
- * A store that does not answer is left to the reads after, which say so.
- * {@link resumeLife} decides for good, in one transaction.
+ * `account` (its `id`), or — a browser from before the record — has never had
+ * one (`id` `null`). Not (`null`) when it was signed out or wiped since, or is
+ * in another account's sign-in. A store that does not answer is left to the
+ * reads after, which say so. {@link resumeLife} decides for good, in one
+ * transaction.
  */
-export async function mayResumeLife(store: KeyStore, account: string, storage: AccountStorage): Promise<boolean> {
+export async function mayResumeLife(store: KeyStore, account: string, storage: AccountStorage): Promise<{ id: string | null } | null> {
   let value: unknown;
   try {
     value = await store.get(LIFE);
   } catch {
-    return true;
+    return { id: null };
   }
-  return value === undefined ? readFrom(storage, LIFE_IN_IDB) === null : lifeOf(value)?.account === account;
+  if (value === undefined) return readFrom(storage, LIFE_IN_IDB) === null ? { id: null } : null;
+  const held = lifeOf(value);
+  return held?.account === account ? { id: held.id } : null;
 }
 
 /**

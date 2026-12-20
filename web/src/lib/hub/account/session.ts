@@ -27,7 +27,7 @@ import type { AccountBasics, AccountNote } from "./basics";
 import { type Refusal, refusalOf, type Standing } from "./devices";
 import { AccountError, KeysUnreadableError } from "./errors";
 import { AccountStopped, assertLive, type Gate, gatedStorage } from "./gate";
-import { AccountLife, defaultLifeHints, type LifeHints, mayResumeLife, resumeLife, startLife } from "./life";
+import { AccountLife, defaultLifeHints, endLife, type LifeHints, mayResumeLife, resumeLife, startLife } from "./life";
 import { RENEW_MARGIN_MS, RENEW_RETRY_MS, SECOND_REFUSAL_MS } from "./limits";
 
 /** What device session management reads of the account beyond its basics. */
@@ -276,7 +276,8 @@ export async function openAccount<T extends OpenableAccount>(
   // A kept session of a browser signed out or wiped since, or signed in to another account, goes no further:
   // no device id is noted, no key read or made, nothing said lost for it (`life.ts`).
   const signedOut = () => new AccountError("refused", "sign in again: this browser was signed out after it kept that session");
-  if (!loginToken && !(await mayResumeLife(store, session.account, storage))) throw signedOut();
+  const kept = loginToken ? null : await mayResumeLife(store, session.account, storage);
+  if (!loginToken && !kept) throw signedOut();
   let id = readFrom(storage, deviceKey(session.account));
   if (!id && session.device) {
     id = session.device;
@@ -308,7 +309,12 @@ export async function openAccount<T extends OpenableAccount>(
     id = null;
   }
   if (!id) {
-    if (!loginToken) throw new AccountError("refused", "sign in again: this browser is not a device of the account yet");
+    if (!loginToken) {
+      // The sign-in the session was kept under ends with it, for every page of it (no other made since): it holds
+      // no device this browser can be any more.
+      if (kept?.id) await endLife(store, { id: kept.id, account: session.account }, storage).catch(() => undefined);
+      throw new AccountError("refused", "sign in again: this browser is not a device of the account yet");
+    }
     // The device whose keys this browser lost, if it did: the one that adds this one offers to remove it (`replaces`).
     id = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: readFrom(storage, lostDeviceKey(session.account)) });
     writeTo(storage, deviceKey(session.account), id);
