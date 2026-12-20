@@ -1197,11 +1197,68 @@ async function auditToolUse(theme, view, context) {
           };
         })
         .filter(Boolean);
+      const stepGroups = [...root.querySelectorAll("details[data-step-group]")].map((group) => {
+        const st = getComputedStyle(group);
+        const maxBorderW = Math.max(
+          parseFloat(st.borderTopWidth) || 0,
+          parseFloat(st.borderRightWidth) || 0,
+          parseFloat(st.borderBottomWidth) || 0,
+          parseFloat(st.borderLeftWidth) || 0,
+        );
+        return {
+          open: group.open,
+          maxBorderW,
+          bg: st.backgroundColor,
+          overflowX: st.overflowX,
+          overflowY: st.overflowY,
+        };
+      });
+      const stepDetails = [...root.querySelectorAll("[data-step-detail]")].map((detail) => {
+        const st = getComputedStyle(detail);
+        const maxBorderW = Math.max(
+          parseFloat(st.borderTopWidth) || 0,
+          parseFloat(st.borderRightWidth) || 0,
+          parseFloat(st.borderBottomWidth) || 0,
+          parseFloat(st.borderLeftWidth) || 0,
+        );
+        const dr = detail.getBoundingClientRect();
+        const row = detail.closest("[data-step-row]");
+        const caret = row?.querySelector(":scope > summary [data-row-caret]");
+        const caretLeft = caret ? caret.getBoundingClientRect().left : dr.left;
+        return {
+          maxBorderW,
+          overhangLeft: +(caretLeft - dr.left).toFixed(1),
+        };
+      });
+      const statusEdges = [...root.querySelectorAll("[data-step-status-edge]")].map((edge) => {
+        const r = edge.getBoundingClientRect();
+        return {
+          signal: edge.getAttribute("data-signal"),
+          w: +r.width.toFixed(1),
+          h: +r.height.toFixed(1),
+          bg: getComputedStyle(edge).backgroundColor,
+        };
+      });
+      const collapsedPreviews = [...root.querySelectorAll("[data-collapsed-preview]")].map((pre) => {
+        const st = getComputedStyle(pre);
+        const r = pre.getBoundingClientRect();
+        const lh = parseFloat(st.lineHeight) || 18;
+        return {
+          overflowY: st.overflowY,
+          maskImage: st.maskImage || st.webkitMaskImage || "",
+          height: +r.height.toFixed(1),
+          maxExpected: +(14 * lh + 1.5).toFixed(1),
+        };
+      });
       return {
         height: Math.ceil(root.getBoundingClientRect().height),
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         wrappedRows,
         stepGroupGeom,
+        stepGroups,
+        stepDetails,
+        statusEdges,
+        collapsedPreviews,
       };
     });
     return { ...details, ...visuals };
@@ -1241,6 +1298,16 @@ async function auditToolUse(theme, view, context) {
       if (geom.alignDelta > 2) fail("tool-use.row-caret-align", { ...where, geom }, "step row chevron left-aligned with group label (<= 2px)");
       if (geom.indent < 15 || geom.indent > 22) fail("tool-use.group-indent", { ...where, geom }, "step-group total indent within 16-20px (tolerance 15-22px)");
     }
+    const badGroups = overview.stepGroups.filter(
+      (g) => g.maxBorderW > 0 || g.bg === "rgba(0, 0, 0, 0)" || g.bg === "transparent" || g.overflowX !== "visible" || g.overflowY !== "visible",
+    );
+    if (overview.stepGroups.length === 0 || badGroups.length > 0) {
+      fail("tool-use.group-flat", { ...where, badGroups, count: overview.stepGroups.length }, "StepGroups have 0px border, tonal bg-raised fill, and unclipped overflow");
+    }
+    const visibleFailedEdge = overview.statusEdges.some((e) => e.signal === "failed" && e.w >= 1.5 && e.h >= 12);
+    if (!visibleFailedEdge) {
+      fail("tool-use.status-edge", { ...where, statusEdges: overview.statusEdges }, "failed StepGroup displays visible 2px status edge");
+    }
 
     if (lang === "en") {
       // Open representative rows: MCP legacy fallback (data-ti=100), Edit diff (data-ti=112), Failed Bash (data-ti=120), Long output standalone.
@@ -1263,6 +1330,16 @@ async function auditToolUse(theme, view, context) {
       if (expanded.invalidRadiusShadow.length) fail("tool-use.expanded-radius-shadow", { ...whereExp, items: expanded.invalidRadiusShadow.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
       if (expanded.invalidBorderW.length) fail("tool-use.expanded-border-width", { ...whereExp, items: expanded.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
       if (expanded.invalidColor.length) fail("tool-use.expanded-color", { ...whereExp, items: expanded.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
+      const badDetails = expanded.stepDetails.filter((d) => d.maxBorderW > 0 || d.overhangLeft > 1);
+      if (expanded.stepDetails.length === 0 || badDetails.length > 0) {
+        fail("tool-use.detail-flat", { ...whereExp, badDetails, count: expanded.stepDetails.length }, "expanded step details have 0px border and align with or inside the step caret");
+      }
+      const badPreviews = expanded.collapsedPreviews.filter(
+        (p) => p.overflowY !== "hidden" || !p.maskImage.includes("linear-gradient") || p.height > p.maxExpected,
+      );
+      if (expanded.collapsedPreviews.length === 0 || badPreviews.length > 0) {
+        fail("tool-use.preview-whole-lines", { ...whereExp, badPreviews, count: expanded.collapsedPreviews.length }, "collapsed long output clamps to 14 whole lines with fade and no half-line clipping");
+      }
 
       // Interactive per-row hover & expand/collapse isolation on the mixed StepGroup (desktop fine pointer).
       if (view.name === "desktop") {
@@ -2328,6 +2405,37 @@ async function auditTranscriptCards(theme, view, context) {
       undefined,
       { timeout: 10_000 },
     );
+    // Before opening running-steps, verify collapsed live StepGroup carries a visible LiveDot
+    // and keyboard-focusing a StepGroup summary exposes an unclipped 2px focus-visible outline.
+    const collapsedLiveDot = await page.evaluate(() => {
+      const dot = document.querySelector('[data-audit-case="running-steps"] details[data-step-group]:not([open]) > summary [data-live]');
+      if (!dot) return null;
+      const r = dot.getBoundingClientRect();
+      return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), bg: getComputedStyle(dot).backgroundColor };
+    });
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(40);
+    const focusRing = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el.tagName !== "SUMMARY" || !el.closest("details[data-step-group]")) return null;
+      const st = getComputedStyle(el);
+      const det = el.closest("details[data-step-group]");
+      const dst = det ? getComputedStyle(det) : null;
+      const r = el.getBoundingClientRect();
+      const dr = det ? det.getBoundingClientRect() : r;
+      return {
+        focusVisible: el.matches(":focus-visible"),
+        outlineWidth: st.outlineWidth,
+        outlineStyle: st.outlineStyle,
+        detailsOverflow: dst ? `${dst.overflowX}/${dst.overflowY}` : null,
+        summaryW: +r.width.toFixed(1),
+        detailsW: +dr.width.toFixed(1),
+      };
+    });
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+
     for (const sel of [
       '[data-audit-case="expanded-steps"] details[data-step-group] > summary',
       '[data-audit-case="running-steps"] details[data-step-group] > summary',
@@ -2335,6 +2443,7 @@ async function auditTranscriptCards(theme, view, context) {
       const loc = page.locator(sel).first();
       if ((await loc.count()) > 0) await loc.click();
     }
+    await page.mouse.move(0, 0);
     await page.waitForTimeout(120);
     const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
     await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 24) });
@@ -2386,12 +2495,36 @@ async function auditTranscriptCards(theme, view, context) {
         });
       });
       const syntheticSignals = document.querySelectorAll('[data-audit-case="synthetic-notice"] [data-signal="warn"]').length;
+      const stepGroups = [...document.querySelectorAll("details[data-step-group]")].map((group) => {
+        const st = getComputedStyle(group);
+        const maxBorderW = Math.max(
+          parseFloat(st.borderTopWidth) || 0,
+          parseFloat(st.borderRightWidth) || 0,
+          parseFloat(st.borderBottomWidth) || 0,
+          parseFloat(st.borderLeftWidth) || 0,
+        );
+        return {
+          open: group.open,
+          maxBorderW,
+          bg: st.backgroundColor,
+          overflowX: st.overflowX,
+          overflowY: st.overflowY,
+        };
+      });
+      const statusEdge = (() => {
+        const edge = document.querySelector('[data-audit-case="collapsed-steps"] [data-step-status-edge][data-signal="failed"]');
+        if (!edge) return null;
+        const r = edge.getBoundingClientRect();
+        return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), bg: getComputedStyle(edge).backgroundColor };
+      })();
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         blocks,
         imgFrames,
         stepGroupGeom,
         syntheticSignals,
+        stepGroups,
+        statusEdge,
       };
     });
 
@@ -2433,9 +2566,59 @@ async function auditTranscriptCards(theme, view, context) {
     }
     if (measured.stepGroupGeom.length === 0) fail("transcript-cards.step-group-geom", { ...where, count: 0 }, "expanded step group rows measured");
     for (const geom of measured.stepGroupGeom) {
-      if (style === "flat" && geom.guideDelta > 2) fail("transcript-cards.guide-under-caret", { ...where, geom }, "step-group vertical guide centered under group chevron (<= 2px)");
+      if (geom.guideDelta > 2) fail("transcript-cards.guide-under-caret", { ...where, geom }, "step-group vertical guide centered under group chevron (<= 2px)");
       if (geom.alignDelta > 2) fail("transcript-cards.row-caret-align", { ...where, geom }, "step row chevron left-aligned with group label (<= 2px)");
       if (geom.indent < 15 || geom.indent > 22) fail("transcript-cards.group-indent", { ...where, geom }, "step-group total indent within 16-20px (tolerance 15-22px)");
+    }
+    const badGroups = measured.stepGroups.filter(
+      (g) => g.maxBorderW > 0 || g.bg === "rgba(0, 0, 0, 0)" || g.bg === "transparent" || g.overflowX !== "visible" || g.overflowY !== "visible",
+    );
+    if (measured.stepGroups.length === 0 || badGroups.length > 0) {
+      fail("transcript-cards.group-flat", { ...where, badGroups, count: measured.stepGroups.length }, "StepGroups have 0px border, tonal bg-raised fill, and unclipped overflow");
+    }
+    if (!measured.statusEdge || measured.statusEdge.w < 1.5 || measured.statusEdge.h < 12) {
+      fail("transcript-cards.status-edge", { ...where, statusEdge: measured.statusEdge }, "failed StepGroup displays visible 2px status edge");
+    }
+    if (!collapsedLiveDot || collapsedLiveDot.w < 4 || collapsedLiveDot.h < 4) {
+      fail("transcript-cards.running-live-dot", { ...where, collapsedLiveDot }, "collapsed running StepGroup displays visible green LiveDot");
+    }
+    if (
+      !focusRing ||
+      !focusRing.focusVisible ||
+      focusRing.outlineWidth !== "2px" ||
+      focusRing.outlineStyle !== "solid" ||
+      focusRing.detailsOverflow !== "visible/visible"
+    ) {
+      fail("transcript-cards.focus-ring", { ...where, focusRing }, "StepGroup summary shows unclipped 2px solid :focus-visible outline");
+    }
+    // Expand a step row inside expanded-steps to assert flat borderless detail with no leftward overhang.
+    const stepSummary = page.locator('[data-audit-case="expanded-steps"] [data-step-row="tool"] > summary').first();
+    if ((await stepSummary.count()) > 0) {
+      await stepSummary.click();
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(80);
+      const detailCheck = await page.evaluate(() => {
+        const detail = document.querySelector('[data-audit-case="expanded-steps"] [data-step-detail]');
+        if (!detail) return null;
+        const st = getComputedStyle(detail);
+        const maxBorderW = Math.max(
+          parseFloat(st.borderTopWidth) || 0,
+          parseFloat(st.borderRightWidth) || 0,
+          parseFloat(st.borderBottomWidth) || 0,
+          parseFloat(st.borderLeftWidth) || 0,
+        );
+        const dr = detail.getBoundingClientRect();
+        const caret = detail.closest("[data-step-row]")?.querySelector(":scope > summary [data-row-caret]");
+        const caretLeft = caret ? caret.getBoundingClientRect().left : dr.left;
+        return { maxBorderW, overhangLeft: +(caretLeft - dr.left).toFixed(1) };
+      });
+      const detailVisuals = await inspectVisualInvariants(page);
+      if (!detailCheck || detailCheck.maxBorderW > 0 || detailCheck.overhangLeft > 1) {
+        fail("transcript-cards.detail-flat", { ...where, detailCheck }, "expanded step detail has 0px border and does not jut left past step caret");
+      }
+      if (detailVisuals.invalidRadiusShadow.length) {
+        fail("transcript-cards.detail-v1v2", { ...where, items: detailVisuals.invalidRadiusShadow.slice(0, 5) }, "V1/V2 pass with expanded step detail");
+      }
     }
     if (measured.syntheticSignals !== 1) fail("transcript-cards.synthetic-signal-once", { ...where, count: measured.syntheticSignals }, "synthetic notice exposes exactly one data-signal=warn node");
     if (copyHoverVisuals) {

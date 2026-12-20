@@ -216,34 +216,46 @@ function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
         <InBubbleContext.Provider value={false}>
           <div data-fixture-root="" className="mx-auto max-w-4xl bg-bg py-3">
             {bubble ? (
-              <LiveContext.Provider value={false}>
-                <div data-audit-case="collapsed-steps">
-                  <BubbleRun role="assistant" model="Model A" timestamp={at(0)}>
-                    <StepGroup items={COLLAPSED_STEPS} base={0} />
-                    <ItemBlock item={AGENT_CODE_REPLY} />
-                  </BubbleRun>
-                </div>
-                <div data-audit-case="user-short">
-                  <BubbleRun role="user" model={null} timestamp={at(15_000)}>
-                    <ItemBlock item={USER_SHORT} />
-                  </BubbleRun>
-                </div>
-                <div data-audit-case="user-images">
-                  <BubbleRun role="user" model={null} timestamp={at(18_000)}>
-                    <ItemBlock item={USER_LONG_WITH_IMAGES} />
-                  </BubbleRun>
-                </div>
-                <div data-audit-case="expanded-steps">
-                  <BubbleRun role="assistant" model="Model A" timestamp={at(20_000)}>
-                    <StepGroup items={EXPANDABLE_STEPS} base={40} />
-                  </BubbleRun>
-                </div>
-                <div data-audit-case="synthetic-notice">
-                  <BubbleRun role="assistant" model={null} timestamp={at(24_000)}>
-                    <ItemBlock item={SYNTHETIC_NOTICE} />
-                  </BubbleRun>
-                </div>
-              </LiveContext.Provider>
+              <>
+                <LiveContext.Provider value={false}>
+                  <div data-audit-case="collapsed-steps">
+                    <BubbleRun role="assistant" model="Model A" timestamp={at(0)}>
+                      <StepGroup items={COLLAPSED_STEPS} base={0} />
+                      <ItemBlock item={AGENT_CODE_REPLY} />
+                    </BubbleRun>
+                  </div>
+                  <div data-audit-case="user-short">
+                    <BubbleRun role="user" model={null} timestamp={at(15_000)}>
+                      <ItemBlock item={USER_SHORT} />
+                    </BubbleRun>
+                  </div>
+                  <div data-audit-case="user-images">
+                    <BubbleRun role="user" model={null} timestamp={at(18_000)}>
+                      <ItemBlock item={USER_LONG_WITH_IMAGES} />
+                    </BubbleRun>
+                  </div>
+                  <div data-audit-case="expanded-steps">
+                    <BubbleRun role="assistant" model="Model A" timestamp={at(20_000)}>
+                      <StepGroup items={EXPANDABLE_STEPS} base={40} />
+                    </BubbleRun>
+                  </div>
+                  <div data-audit-case="synthetic-notice">
+                    <BubbleRun role="assistant" model={null} timestamp={at(24_000)}>
+                      <ItemBlock item={SYNTHETIC_NOTICE} />
+                    </BubbleRun>
+                  </div>
+                </LiveContext.Provider>
+                <LiveContext.Provider value={true}>
+                  <div data-audit-case="running-steps">
+                    <BubbleRun role="assistant" model="Model A" timestamp={at(25_000)}>
+                      <StepGroup items={RUNNING_STEPS} base={80} live />
+                      <StepNumberContext.Provider value={null}>
+                        <ToolLine item={LIVE_TRAILING_CALL} live />
+                      </StepNumberContext.Provider>
+                    </BubbleRun>
+                  </div>
+                </LiveContext.Provider>
+              </>
             ) : (
               <>
                 <LiveContext.Provider value={false}>
