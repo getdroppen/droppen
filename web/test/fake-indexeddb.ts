@@ -2,6 +2,7 @@
 // what they must not lose rely on (`lib/hub/seen-store.ts`,
 // `lib/e2e/keystore.ts`). Every connection a factory opens is a page of one
 // browser: they share the database.
+import { indexedDbKeyStore, type KeyStore, MemoryKeyStore } from "../src/lib/e2e/keystore.js";
 
 const task = (fn: () => void) => void setTimeout(fn, 0);
 
@@ -185,3 +186,26 @@ export function fakeIndexedDb(failOpens: string[] = [], opts: { activeUntil?: "m
   return { factory: factory as unknown as IDBFactory, data, state };
 }
 
+/** A browser's key store: `page()` is a new page of it (its own store over the browser's records, kept in `disk`). */
+export interface KeyStoreBrowser {
+  page(): KeyStore;
+  disk: Map<string, unknown>;
+}
+
+/** The two kinds of key store, each a browser of its own: memory (tests, no IndexedDB) and IndexedDB, held to the same tests. */
+export const keyStoreBrowsers: { name: string; make(): KeyStoreBrowser }[] = [
+  {
+    name: "memory",
+    make() {
+      const disk = new Map<string, unknown>();
+      return { disk, page: () => new MemoryKeyStore(disk) };
+    },
+  },
+  {
+    name: "IndexedDB",
+    make() {
+      const { factory, data } = fakeIndexedDb();
+      return { disk: data, page: () => indexedDbKeyStore(factory, "rh-e2e-test") };
+    },
+  },
+];
