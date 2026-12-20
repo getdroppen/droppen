@@ -290,7 +290,7 @@ test("parked queue head suppresses the pending bar while keeping picker dual-sta
   assert.equal(st.canApply, false);
 });
 
-test("effectiveActivityBanner hides the working activity bar only during an idle agy Turbo restart", () => {
+test("effectiveActivityBanner hides the working activity bar only during an explicit local idle Turbo restart", () => {
   const workingBanner = { kind: "working", queued: 0, stalled: false };
   const restarting = makeResident({
     phase: "starting",
@@ -304,18 +304,51 @@ test("effectiveActivityBanner hides the working activity bar only during an idle
       picked: "turbo",
       resident: restarting,
       turnRunning: false,
+      turboRestarting: true,
     }),
     null,
-    "idle Turbo restart hides generic working bar",
+    "local idle Turbo toggle hides generic working bar",
   );
 
-  // Real turn with turnStartedAt or queued message keeps the activity bar.
+  // Dequeuing a user message while Turbo is pending also puts the resident into
+  // `phase: "starting"` with `queued: 0` and `turnStartedAt: null`, but
+  // `turboRestarting` is false — the activity bar (and Stop button) must stay visible.
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "turbo",
+      resident: restarting,
+      turnRunning: false,
+      turboRestarting: false,
+    }),
+    workingBanner,
+    "message-triggered restart keeps activity bar and Stop button visible",
+  );
+  assert.equal(
+    effectiveActivityBanner(workingBanner, {
+      source: "agy",
+      picked: "default",
+      resident: makeResident({
+        phase: "starting",
+        permissionMode: "turbo",
+        turbo: { on: true, wanted: false, unavailable: false, mode: "default" },
+        turnStartedAt: null,
+      }),
+      turnRunning: false,
+      turboRestarting: false,
+    }),
+    workingBanner,
+    "message-triggered Turbo-off restart keeps activity bar visible",
+  );
+
+  // Real turn with turnStartedAt, queued message, or turnRunning keeps the activity bar even if turboRestarting was set.
   assert.equal(
     effectiveActivityBanner(workingBanner, {
       source: "agy",
       picked: "turbo",
       resident: { ...restarting, turnStartedAt: "2026-12-19T00:00:00Z" },
       turnRunning: false,
+      turboRestarting: true,
     }),
     workingBanner,
   );
@@ -325,6 +358,7 @@ test("effectiveActivityBanner hides the working activity bar only during an idle
       picked: "turbo",
       resident: restarting,
       turnRunning: false,
+      turboRestarting: true,
     })?.queued,
     1,
   );
@@ -334,6 +368,7 @@ test("effectiveActivityBanner hides the working activity bar only during an idle
       picked: "plan",
       resident: makeResident({ phase: "starting", permissionMode: "acceptEdits" }),
       turnRunning: false,
+      turboRestarting: true,
     }),
     workingBanner,
   );

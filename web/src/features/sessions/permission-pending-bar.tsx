@@ -34,6 +34,7 @@ type Source = components["schemas"]["Source"];
 /** Timing knobs (exported so unit tests can drive fast timeouts without waiting 30s). */
 export const permissionApplyTiming = {
   timeoutMs: 30_000,
+  requestTimeoutMs: 120_000,
   appliedDismissMs: 4_000,
 };
 
@@ -131,20 +132,31 @@ export function PermissionPendingBar({
 
   // Only keep apply state belonging to this session and the pick it was
   // started for (changing sessions or picking a new mode clears stale state).
+  // A previous apply failure also clears immediately once the live process
+  // converges on the picked mode or the pending state is gone.
+  const failedObsolete =
+    applyState?.phase === "failed" &&
+    (isPermissionApplied(resident, applyState.picked) || !status.pending || status.suppressedByParkedHead);
   const activeApply =
-    applyState && applyState.session === session && applyState.picked === choice.activePermission
+    applyState && applyState.session === session && applyState.picked === choice.activePermission && !failedObsolete
       ? applyState
       : null;
 
   // Clear stale apply state once the live process matches the picked mode or
   // exits so the next message starts fresh.
   useEffect(() => {
-    if (!activeApply) return;
-    if (activeApply.phase !== "applying" && activeApply.phase !== "timed-out") return;
-    if (!isPermissionApplied(resident, activeApply.picked)) return;
+    if (!applyState || applyState.session !== session || applyState.picked !== choice.activePermission) return;
+    if (applyState.phase === "failed") {
+      if (isPermissionApplied(resident, applyState.picked) || !status.pending || status.suppressedByParkedHead) {
+        setApplyState(null);
+      }
+      return;
+    }
+    if (applyState.phase !== "applying" && applyState.phase !== "timed-out") return;
+    if (!isPermissionApplied(resident, applyState.picked)) return;
     clearApplyTimer();
-    setApplyState({ session, picked: activeApply.picked, phase: "applied" });
-  }, [activeApply, resident, session]);
+    setApplyState({ session, picked: applyState.picked, phase: "applied" });
+  }, [applyState, choice.activePermission, resident, session, status.pending, status.suppressedByParkedHead]);
 
   // Auto-hide the "Applied" confirmation after ~4 seconds.
   useEffect(() => {
@@ -191,18 +203,24 @@ export function PermissionPendingBar({
 
       const res = await api.POST("/api/sessions/{source}/{id}/settings/apply", {
         params: { path: { source, id } },
-        signal: timeoutSignal(permissionApplyTiming.timeoutMs),
+        signal: timeoutSignal(permissionApplyTiming.requestTimeoutMs),
       });
       if (res.error || !res.response.ok) {
         clearApplyTimer();
         const reason = res.error ? errorText(new ApiError(res.error)) : `HTTP ${res.response.status}`;
-        setApplyState({
-          session: targetSession,
-          picked: targetPicked,
-          phase: "failed",
-          statusCode: res.response.status,
-          error: reason,
-        });
+        setApplyState((cur) =>
+          cur?.session === targetSession &&
+          cur.picked === targetPicked &&
+          (cur.phase === "applying" || cur.phase === "timed-out")
+            ? {
+                session: targetSession,
+                picked: targetPicked,
+                phase: "failed",
+                statusCode: res.response.status,
+                error: reason,
+              }
+            : cur,
+        );
         onChangedRef.current();
         return;
       }
@@ -211,21 +229,40 @@ export function PermissionPendingBar({
       onChangedRef.current();
       if (res.data?.applied === "notNeeded") {
         clearApplyTimer();
-        setApplyState({ session: targetSession, picked: targetPicked, phase: "applied" });
+        setApplyState((cur) =>
+          cur?.session === targetSession &&
+          cur.picked === targetPicked &&
+          (cur.phase === "applying" || cur.phase === "timed-out")
+            ? { session: targetSession, picked: targetPicked, phase: "applied" }
+            : cur,
+        );
       }
     } catch (err) {
       clearApplyTimer();
       if (thrownFailure(err).kind === "timeout") {
-        setApplyState({ session: targetSession, picked: targetPicked, phase: "timed-out" });
+        setApplyState((cur) =>
+          cur?.session === targetSession &&
+          cur.picked === targetPicked &&
+          (cur.phase === "applying" || cur.phase === "timed-out")
+            ? { session: targetSession, picked: targetPicked, phase: "timed-out" }
+            : cur,
+        );
         onChangedRef.current();
       } else {
-        setApplyState({
-          session: targetSession,
-          picked: targetPicked,
-          phase: "failed",
-          statusCode: null,
-          error: errorText(err),
-        });
+        const message = errorText(err);
+        setApplyState((cur) =>
+          cur?.session === targetSession &&
+          cur.picked === targetPicked &&
+          (cur.phase === "applying" || cur.phase === "timed-out")
+            ? {
+                session: targetSession,
+                picked: targetPicked,
+                phase: "failed",
+                statusCode: null,
+                error: message,
+              }
+            : cur,
+        );
         onChangedRef.current();
       }
     } finally {

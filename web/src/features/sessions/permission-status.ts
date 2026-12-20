@@ -318,14 +318,17 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
 }
 
 /**
- * Suppress the generic "working on your message / Stop" activity bar when an
- * Antigravity process is only restarting from idle for a Turbo toggle (no user
- * message is running or queued).
+ * Suppress the generic "working on your message / Stop" activity bar only when
+ * this browser explicitly initiated an idle Turbo toggle (`turboRestarting`).
+ * A message dequeued while Turbo is pending also puts the resident in
+ * `phase: "starting"` before the turn starts, and must keep the activity bar
+ * (and its Stop button) visible.
  */
 export function effectiveActivityBanner<T extends { kind: string; queued: number }>(
   banner: T | null,
   input: PermissionStatusInput,
 ): T | null {
+  if (!input.turboRestarting) return banner;
   if (!banner || banner.kind !== "working" || banner.queued > 0 || input.turnRunning) {
     return banner;
   }

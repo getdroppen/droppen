@@ -2631,8 +2631,29 @@ async function auditPermissionPending(theme, view, context) {
   await checkBarAndVisuals("codex-next-turn", { expectBtn: false });
   await snap(page, { path: `${out}/permission-pending-codex-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  // 6. agy Turbo restarting (LiveDot + Restarting agent…, no conflicting ActivityBar).
+  // 6. agy Turbo pending on/off (mid-turn and idle) + local idle toggle restarting (LiveDot, no conflicting ActivityBar).
+  for (const turboScenario of [
+    "agy-turbo-pending-on-busy",
+    "agy-turbo-pending-off-busy",
+    "agy-turbo-pending-on-idle",
+    "agy-turbo-pending-off-idle",
+  ]) {
+    await load(turboScenario);
+    await checkBarAndVisuals(turboScenario, { expectBtn: false });
+    await snap(page, { path: `${out}/permission-pending-${turboScenario}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  }
+
   await load("agy-turbo-restarting");
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"] [role="option"]', { hasText: "Turbo" }).click();
+  await page.waitForSelector('[data-permission-pending-bar][data-permission-notice-kind="turbo-restarting"]', {
+    timeout: 5_000,
+  });
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.waitForTimeout(300);
   await checkBarAndVisuals("agy-turbo-restarting", { expectBtn: false });
   const hasActivityDuringRestart = (await page.locator("[data-activity-bar]").count()) > 0;
   if (hasActivityDuringRestart) {

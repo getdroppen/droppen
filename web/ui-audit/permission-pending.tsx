@@ -6,9 +6,10 @@
  * Query parameters:
  *   - `scenario`:
  *       claude-idle | claude-tasks | claude-parked | claude-busy |
- *       codex-next-turn | agy-turbo-restarting | claude-apply-hang |
- *       claude-apply-ok | claude-apply-fail | claude-apply-timeout |
- *       claude-save-fail
+ *       codex-next-turn | agy-turbo-restarting | agy-turbo-pending-on-busy |
+ *       agy-turbo-pending-off-busy | agy-turbo-pending-on-idle |
+ *       agy-turbo-pending-off-idle | claude-apply-hang | claude-apply-ok |
+ *       claude-apply-fail | claude-apply-timeout | claude-save-fail
  *   - `theme=dark|light`
  *   - `lang=en|zh-CN|zh-TW|ja`
  *
@@ -41,6 +42,10 @@ export type PermissionPendingScenario =
   | "claude-busy"
   | "codex-next-turn"
   | "agy-turbo-restarting"
+  | "agy-turbo-pending-on-busy"
+  | "agy-turbo-pending-off-busy"
+  | "agy-turbo-pending-on-idle"
+  | "agy-turbo-pending-off-idle"
   | "claude-apply-hang"
   | "claude-apply-ok"
   | "claude-apply-fail"
@@ -81,15 +86,32 @@ const SYNTHETIC_AGY_MODELS: ModelList = {
   defaultPermission: "default",
 };
 
+function isAgyScenario(scenario: PermissionPendingScenario): boolean {
+  return (
+    scenario === "agy-turbo-restarting" ||
+    scenario === "agy-turbo-pending-on-busy" ||
+    scenario === "agy-turbo-pending-off-busy" ||
+    scenario === "agy-turbo-pending-on-idle" ||
+    scenario === "agy-turbo-pending-off-idle"
+  );
+}
+
 function sourceFor(scenario: PermissionPendingScenario): Source {
   if (scenario === "codex-next-turn") return "codex";
-  if (scenario === "agy-turbo-restarting") return "agy";
+  if (isAgyScenario(scenario)) return "agy";
   return "claude";
 }
 
 function pickedFor(scenario: PermissionPendingScenario): string {
   if (scenario === "codex-next-turn") return "read-only";
-  if (scenario === "agy-turbo-restarting") return "turbo";
+  if (scenario === "agy-turbo-pending-on-busy" || scenario === "agy-turbo-pending-on-idle") return "turbo";
+  if (
+    scenario === "agy-turbo-restarting" ||
+    scenario === "agy-turbo-pending-off-busy" ||
+    scenario === "agy-turbo-pending-off-idle"
+  ) {
+    return "default";
+  }
   if (scenario === "claude-save-fail") return "acceptEdits";
   return "plan";
 }
@@ -99,6 +121,7 @@ function withScenarioRoutes(
   scenario: PermissionPendingScenario,
   onApplied: () => void,
   onConflictBusy: () => void,
+  onTurboRestarting: () => void,
 ): Transport {
   return {
     ...base,
@@ -130,6 +153,12 @@ function withScenarioRoutes(
 
       if (scenario === "claude-save-fail" && method === "PUT" && /\/api\/composer-prefs\//.test(url)) {
         return Response.json({ error: "disk full while saving composer preferences" }, { status: 500 });
+      }
+
+      if (scenario === "agy-turbo-restarting" && method === "PUT" && /\/api\/composer-prefs\//.test(url)) {
+        const res = await base.fetch(input, opts);
+        onTurboRestarting();
+        return res;
       }
 
       return base.fetch(input, opts);
@@ -253,18 +282,50 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
               })
             : scenario === "agy-turbo-restarting"
               ? createResident({
-                  phase: "starting",
+                  phase: "idle",
                   permissionMode: "default",
-                  turbo: { on: false, wanted: true, unavailable: false, mode: "default" },
+                  turbo: { on: false, wanted: false, unavailable: false, mode: "default" },
                   turnStartedAt: null,
                 })
-              : createResident({
-                  phase: "idle",
-                  permissionMode: "acceptEdits",
-                  turnStartedAt: null,
-                });
+              : scenario === "agy-turbo-pending-on-busy"
+                ? createResident({
+                    phase: "working",
+                    permissionMode: "default",
+                    turbo: { on: false, wanted: false, unavailable: false, mode: "default" },
+                    turnStartedAt: clock.minutesAgo(1),
+                  })
+                : scenario === "agy-turbo-pending-off-busy"
+                  ? createResident({
+                      phase: "working",
+                      permissionMode: "turbo",
+                      turbo: { on: true, wanted: true, unavailable: false, mode: "default" },
+                      turnStartedAt: clock.minutesAgo(1),
+                    })
+                  : scenario === "agy-turbo-pending-on-idle"
+                    ? createResident({
+                        phase: "idle",
+                        permissionMode: "default",
+                        turbo: { on: false, wanted: false, unavailable: false, mode: "default" },
+                        turnStartedAt: null,
+                      })
+                    : scenario === "agy-turbo-pending-off-idle"
+                      ? createResident({
+                          phase: "idle",
+                          permissionMode: "turbo",
+                          turbo: { on: true, wanted: true, unavailable: false, mode: "default" },
+                          turnStartedAt: null,
+                        })
+                      : createResident({
+                          phase: "idle",
+                          permissionMode: "acceptEdits",
+                          turnStartedAt: null,
+                        });
 
-  const isWorking = scenario === "claude-busy" || scenario === "codex-next-turn";
+  const isWorking =
+    scenario === "claude-busy" ||
+    scenario === "codex-next-turn" ||
+    scenario === "agy-turbo-pending-on-busy" ||
+    scenario === "agy-turbo-pending-off-busy";
   const summary = createSessionSummary(
     {
       id: SESSION_ID,
@@ -366,6 +427,23 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
           status: "running",
           resident: { ...current.summary.resident, phase: "working", turnStartedAt: clock.isoOffset(-5_000) },
         };
+      }
+    },
+    () => {
+      const current = state.sessions.get(sessionRecordKey(source, SESSION_ID));
+      if (current && current.summary.resident) {
+        current.summary = {
+          ...current.summary,
+          activity: "working",
+          status: "running",
+          resident: {
+            ...current.summary.resident,
+            phase: "starting",
+            turbo: { on: false, wanted: true, unavailable: false, mode: "default" },
+            turnStartedAt: null,
+          },
+        };
+        server.pushSessionState(source, SESSION_ID);
       }
     },
   );

@@ -8,7 +8,7 @@
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheckIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -69,6 +69,8 @@ export function usePermissionSave({
     }
   }, [activeTurboRestart, liveTurbo]);
 
+  const lastStampMsRef = useRef(0);
+
   const mutation = useMutation({
     networkMode: "always",
     mutationFn: async ({ permission }: { permission: string; previous?: string }) => {
@@ -93,8 +95,11 @@ export function usePermissionSave({
       const prevSingle = scope
         ? queryClient.getQueryData<ComposerChoice>(mq(machine, "composer-prefs-session", source, scope))
         : undefined;
-      const stamped: ComposerChoice = { permission, updatedAt: new Date().toISOString() };
-      const forDefault: ComposerChoice = permission === TURBO_PERMISSION ? { updatedAt: stamped.updatedAt } : stamped;
+      const nowMs = Math.max(Date.now(), lastStampMsRef.current + 1);
+      lastStampMsRef.current = nowMs;
+      const stampedAt = new Date(nowMs).toISOString();
+      const stamped: ComposerChoice = { permission, updatedAt: stampedAt };
+      const forDefault: ComposerChoice = permission === TURBO_PERMISSION ? { updatedAt: stampedAt } : stamped;
       queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) => {
         const doc = old ?? { defaults: {}, sessions: {} };
         return {
@@ -115,7 +120,7 @@ export function usePermissionSave({
         prevSingle?.permission ??
         (prefsKey ? prevBulk?.sessions[prefsKey]?.permission : prevBulk?.defaults[source]?.permission) ??
         null;
-      return { prevBulk, prevSingle, key: scopeKey, revertedTo };
+      return { prevBulk, prevSingle, key: scopeKey, revertedTo, stampedAt };
     },
     onSuccess: (doc) => {
       if (doc) {
@@ -125,15 +130,34 @@ export function usePermissionSave({
         }
       }
     },
-    onError: (error, _vars, ctx) => {
+    onError: (error, vars, ctx) => {
       if (ctx) {
-        queryClient.setQueryData(mq(machine, "composer-prefs"), ctx.prevBulk);
-        if (scope) {
-          queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), ctx.prevSingle);
+        const currentSingle = scope
+          ? queryClient.getQueryData<ComposerChoice>(mq(machine, "composer-prefs-session", source, scope))
+          : undefined;
+        const currentBulk = queryClient.getQueryData<ComposerPrefs>(mq(machine, "composer-prefs"));
+        const currentChoice = scope
+          ? (currentSingle ?? (prefsKey ? currentBulk?.sessions[prefsKey] : undefined))
+          : currentBulk?.defaults[source];
+        const stillShowsFailedPick =
+          currentChoice?.permission === vars.permission && currentChoice?.updatedAt === ctx.stampedAt;
+
+        if (stillShowsFailedPick) {
+          queryClient.setQueryData(mq(machine, "composer-prefs"), ctx.prevBulk);
+          if (scope) {
+            queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), ctx.prevSingle);
+          }
+          setPermErrorState({ key: ctx.key, message: errorText(error), revertedTo: ctx.revertedTo });
+          setTurboRestartState(null);
+        } else {
+          void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
+          if (scope) {
+            void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", source, scope) });
+          }
         }
-        setPermErrorState({ key: ctx.key, message: errorText(error), revertedTo: ctx.revertedTo });
+      } else {
+        setTurboRestartState(null);
       }
-      setTurboRestartState(null);
     },
   });
 

@@ -261,3 +261,252 @@ test("Apply now transitions through 409 race fallback, safe retry (no duplicate 
   assert.match(bar()!.textContent ?? "", /Applied/);
   await until("applied banner auto-dismissed", () => bar() === null);
 });
+
+test("failed apply banner clears once permissionMode converges on picked mode", async (t) => {
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname === "/api/sessions/claude/s-m2/settings/apply") {
+        return Response.json(
+          { error: "a turn is running; the new settings apply once it ends, or stop it first" },
+          { status: 409 },
+        );
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  let setResident!: (r: PermissionResident | null) => void;
+  function Stateful() {
+    const [res, setRes] = React.useState<PermissionResident | null>({
+      phase: "idle",
+      permissionMode: "acceptEdits",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    });
+    setResident = setRes;
+    return <HarnessView id="s-m2" resident={res} />;
+  }
+
+  const page = await harness.mountTree(<Stateful />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "plan" } },
+        sessions: { "claude/s-m2": { permission: "plan" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const applyBtn = () => document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+  await until("pending bar ready", () => applyBtn() !== null);
+
+  await act(async () => void click(applyBtn()!));
+  await until("failed state shown", () => bar()?.getAttribute("data-apply-state") === "failed");
+
+  // Simulate the turn ending and the next message starting the process in "plan" mode.
+  await act(async () =>
+    setResident({
+      phase: "idle",
+      permissionMode: "plan",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    }),
+  );
+  await until("failed banner cleared on convergence", () => bar() === null);
+});
+
+test("visual timeout keeps apply request alive so a late 409 or 200 settles timed-out", async (t) => {
+  const prevTimeout = permissionApplyTiming.timeoutMs;
+  const prevReqTimeout = permissionApplyTiming.requestTimeoutMs;
+  const prevDismiss = permissionApplyTiming.appliedDismissMs;
+  permissionApplyTiming.timeoutMs = 50;
+  permissionApplyTiming.requestTimeoutMs = 5_000;
+  permissionApplyTiming.appliedDismissMs = 80;
+  t.after(() => {
+    permissionApplyTiming.timeoutMs = prevTimeout;
+    permissionApplyTiming.requestTimeoutMs = prevReqTimeout;
+    permissionApplyTiming.appliedDismissMs = prevDismiss;
+  });
+
+  const pendingReqs: Array<{ signal: AbortSignal; resolve: (res: Response) => void }> = [];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname === "/api/sessions/claude/s-l1/settings/apply") {
+        return new Promise<Response>((resolve) => {
+          pendingReqs.push({ signal: request.signal, resolve });
+        });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  let setResident!: (r: PermissionResident | null) => void;
+  function Stateful() {
+    const [res, setRes] = React.useState<PermissionResident | null>({
+      phase: "idle",
+      permissionMode: "acceptEdits",
+      background: 0,
+      scheduled: 0,
+      asking: false,
+      awaitingBackground: false,
+    });
+    setResident = setRes;
+    return <HarnessView id="s-l1" resident={res} />;
+  }
+
+  const page = await harness.mountTree(<Stateful />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "plan" } },
+        sessions: { "claude/s-l1": { permission: "plan" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const applyBtn = () => document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+  await until("pending bar ready", () => applyBtn() !== null);
+
+  // 1. Visual timeout fires at 50ms, but the HTTP request is NOT aborted; a late 409 settles into failed.
+  await act(async () => void click(applyBtn()!));
+  await until("entered timed-out hint", () => bar()?.getAttribute("data-apply-state") === "timed-out");
+  assert.equal(pendingReqs.length, 1);
+  assert.equal(pendingReqs[0]!.signal.aborted, false, "apply request must stay open past visual timeout");
+
+  await act(async () => {
+    pendingReqs[0]!.resolve(
+      Response.json(
+        { error: "a turn is running; the new settings apply once it ends, or stop it first" },
+        { status: 409 },
+      ),
+    );
+    await sleep(30);
+  });
+  await until("late 409 moved timed-out to failed", () => bar()?.getAttribute("data-apply-state") === "failed");
+  assert.equal(applyBtn()?.disabled, false, "Retry enabled after late 409");
+
+  // 2. Retry times out visually again, then a late 200 + resident exit moves timed-out to applied and dismisses.
+  await act(async () => void click(applyBtn()!));
+  await until("re-entered timed-out hint", () => bar()?.getAttribute("data-apply-state") === "timed-out");
+  assert.equal(pendingReqs.length, 2);
+  assert.equal(pendingReqs[1]!.signal.aborted, false);
+
+  await act(async () => {
+    pendingReqs[1]!.resolve(Response.json({ applied: "retired" }));
+    setResident(null);
+    await sleep(30);
+  });
+  await until("late 200 settled into applied", () => bar()?.getAttribute("data-apply-state") === "applied");
+  await until("applied auto-dismissed", () => bar() === null);
+});
+
+test("out-of-order failure of an earlier pick does not overwrite a newer successful pick and invalidates prefs", async (t) => {
+  let putCalls = 0;
+  let resolveFirstPut!: (res: Response) => void;
+  let prefsGetCalls = 0;
+  let serverSavedPermission = "acceptEdits";
+
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "PUT" && url.pathname === "/api/composer-prefs/claude/s-race") {
+        putCalls += 1;
+        const body = (await request.json()) as { permission?: string };
+        if (putCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirstPut = resolve;
+          });
+        }
+        serverSavedPermission = body.permission ?? serverSavedPermission;
+        return Response.json({
+          defaults: { claude: { permission: serverSavedPermission } },
+          sessions: { "claude/s-race": { permission: serverSavedPermission, updatedAt: new Date().toISOString() } },
+        });
+      }
+      if (request.method === "GET" && url.pathname === "/api/composer-prefs") {
+        prefsGetCalls += 1;
+        return Response.json({
+          defaults: { claude: { permission: serverSavedPermission } },
+          sessions: { "claude/s-race": { permission: serverSavedPermission } },
+        });
+      }
+      if (request.method === "GET" && url.pathname === "/api/composer-prefs/claude/s-race") {
+        return Response.json({ permission: serverSavedPermission });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({}, { status: 404 });
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const resident: PermissionResident = {
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 0,
+    scheduled: 0,
+    asking: false,
+    awaitingBackground: false,
+  };
+  const page = await harness.mountTree(<HarnessView id="s-race" resident={resident} />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "acceptEdits" } },
+        sessions: { "claude/s-race": { permission: "acceptEdits" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  await until("initial acceptEdits", () => trigger()?.textContent === "acceptEdits");
+
+  const pickOption = async (name: string) => {
+    await press(trigger()!);
+    await until("options open", () => document.querySelectorAll('[role="option"]').length > 0);
+    const opt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
+      o.textContent?.includes(name),
+    );
+    assert.ok(opt, `option ${name} exists`);
+    await press(opt);
+  };
+
+  // Pick 1: "plan" (PUT stays pending).
+  await pickOption("plan");
+  await until("optimistic plan", () => trigger()?.textContent === "plan");
+
+  // Pick 2: "auto" (PUT succeeds immediately).
+  await pickOption("auto");
+  await until("settled auto", () => trigger()?.textContent === "auto" && putCalls === 2);
+
+  const getsBeforeFail = prefsGetCalls;
+  // Now Pick 1 fails late: must NOT roll back to acceptEdits or show a revert error; must invalidate prefs.
+  await act(async () => {
+    resolveFirstPut(Response.json({ error: "stale write failed" }, { status: 500 }));
+    await sleep(50);
+  });
+
+  await until("prefs invalidated after stale error", () => prefsGetCalls > getsBeforeFail);
+  assert.equal(trigger()?.textContent, "auto", "newer successful pick preserved");
+  assert.equal(document.querySelector("[data-permission-save-error]"), null, "no misleading revert error");
+});
