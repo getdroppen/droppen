@@ -469,12 +469,13 @@ function RootLayoutInner() {
       <VersionBanner />
       {CloudBar && <CloudBar />}
       <SideBySideTipBar />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
+      {/* On desktop the whole shell is `app`: the canvas floats on it (`CANVAS`). */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:bg-app">
         <nav
           className={cn(
             // min-h (not h) on phones: `pb-safe` adds the home-indicator inset
             // on top of the 3rem bar rather than eating into it.
-            "pb-safe flex shrink-0 items-center border-border bg-app max-[480px]:px-[8px] max-md:order-last max-md:min-h-12 max-md:w-full max-md:flex-row max-md:border-t min-[480px]:max-md:px-3 md:relative md:w-11 md:flex-col",
+            "pb-safe flex shrink-0 items-center border-border bg-app max-[480px]:px-[8px] max-md:order-last max-md:min-h-12 max-md:w-full max-md:flex-row max-md:border-t min-[480px]:max-md:px-3 md:relative md:w-11 md:flex-col md:pt-2",
             deepView && "max-md:hidden",
           )}
         >

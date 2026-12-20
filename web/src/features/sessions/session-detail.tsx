@@ -1618,7 +1618,7 @@ export function SessionDetailInner({
       {/* Its own stacking context: the rail's count is drawn over the rows and
           the background-task strip, and stays under everything outside. */}
       <div ref={railRowRef} className="isolate flex min-h-0 flex-1">
-      <InputRail rail={inputs} flush={paneActions !== undefined} />
+      <InputRail rail={inputs} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <BackgroundTaskPanel
         panel={bgPanel}

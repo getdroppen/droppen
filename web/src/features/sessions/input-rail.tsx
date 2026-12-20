@@ -31,15 +31,16 @@ export { useInputRail } from "./use-input-rail";
 const CARD_POPUP = "popup-motion w-72 max-w-[calc(100vw-2rem)] rounded-md border border-border-pop bg-pop p-3 shadow-popover outline-none";
 
 /**
- * The gutter, when the rail is to be drawn. `flush`: nothing is to its left to
- * reach over (a pane of its own), so a wide count starts at its left edge.
+ * The gutter, when the rail is to be drawn. A count wider than the gutter
+ * starts at its left edge and reaches over the rows: on desktop the canvas's
+ * edge is its corner's 6px to the left (`md:ml-1.5`), on a phone the screen's.
  */
-export function InputRail({ rail, flush = false }: { rail: InputRailView; flush?: boolean }) {
+export function InputRail({ rail }: { rail: InputRailView }) {
   if (!rail.railShown || !rail.list) return null;
-  return <Rail rail={rail} list={rail.list} flush={flush} />;
+  return <Rail rail={rail} list={rail.list} />;
 }
 
-function Rail({ rail, list, flush }: { rail: InputRailView; list: InputList; flush: boolean }) {
+function Rail({ rail, list }: { rail: InputRailView; list: InputList }) {
   const { t } = useTranslation();
   const dotsRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
@@ -150,21 +151,20 @@ function Rail({ rail, list, flush }: { rail: InputRailView; list: InputList; flu
   }
 
   return (
-    <nav aria-label={t("inputs in this session")} data-input-rail={list.origin} className="flex w-4 shrink-0 flex-col items-center">
+    <nav aria-label={t("inputs in this session")} data-input-rail={list.origin} className="flex w-4 shrink-0 flex-col items-center md:ml-1.5">
       <RailListButton rail={rail} list={list} />
       {/* Clipped top and bottom only: a cap's count wider than the gutter shows whole. */}
       <div ref={dotsRef} onKeyDown={onKeyDown} className="flex min-h-0 w-4 flex-1 flex-col items-center justify-center overflow-y-clip">
         {layout.above + unloaded > 0 && (
           <Cap
             up
-            flush={flush}
             n={layout.above + unloaded}
             onClick={() => (layout.above > 0 ? pageTo(layout.start - shown + Math.floor(shown / 2)) : rail.loadEarlier())}
             busy={rail.loadingEarlier}
           />
         )}
         {dots}
-        {layout.below > 0 && <Cap up={false} flush={flush} n={layout.below} onClick={() => pageTo(layout.end + Math.floor(shown / 2))} />}
+        {layout.below > 0 && <Cap up={false} n={layout.below} onClick={() => pageTo(layout.end + Math.floor(shown / 2))} />}
       </div>
       <PreviewCard.Root handle={handle}>
         {({ payload }) =>
@@ -190,14 +190,13 @@ function firstLine(input: Pick<SessionInput, "preview">): string {
 
 /**
  * `▲ +N` / `▼ +N`: the inputs past an end of the rail, and the way to them.
- * The count is one line under the caret, centred on the gutter; wider than it
- * (`+12K`), it reaches a little past both sides, drawn over the list's edge
- * and the rows' (and the sticky background tasks) but taking no pointer from
- * them: the cap is still the gutter's 16px. Where nothing is to the gutter's
- * left — a pane of its own, or a narrow window that hides the list — it
- * starts at the gutter's left edge and reaches into the rows only.
+ * The count is one line under the caret, from the gutter's left edge; wider
+ * than it (`+12K`), it reaches into the rows, drawn over them (and the sticky
+ * background tasks) but taking no pointer from them: the cap is still the
+ * gutter's 16px. Nothing is drawn left of the gutter: that is the canvas's
+ * edge.
  */
-function Cap({ up, flush, n, onClick, busy = false }: { up: boolean; flush: boolean; n: number; onClick: () => void; busy?: boolean }) {
+function Cap({ up, n, onClick, busy = false }: { up: boolean; n: number; onClick: () => void; busy?: boolean }) {
   const { t } = useTranslation();
   const label = up ? t("{{n}} earlier inputs", { n: formatInt(n) }) : t("{{n}} later inputs", { n: formatInt(n) });
   const Icon = up ? CaretUpIcon : CaretDownIcon;
@@ -214,10 +213,7 @@ function Cap({ up, flush, n, onClick, busy = false }: { up: boolean; flush: bool
       {busy ? <CircleNotchIcon aria-hidden="true" className="size-3 animate-spin" /> : <Icon aria-hidden="true" className="size-3" />}
       <span
         aria-hidden="true"
-        className={cn(
-          "pointer-events-none relative z-30 font-mono text-2xs leading-none whitespace-nowrap tabular-nums",
-          flush ? "self-start" : "max-md:self-start",
-        )}
+        className="pointer-events-none relative z-30 self-start font-mono text-2xs leading-none whitespace-nowrap tabular-nums"
       >
         {capCount(n)}
       </span>

@@ -1,5 +1,6 @@
 import { Link, useParams } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { Content } from "@/components/panel";
 import { useApps } from "@/lib/machines/queries";
 
 /**
@@ -16,12 +17,12 @@ export function AppView() {
 
   if (apps && !app) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2">
+      <Content className="items-center justify-center gap-2">
         <div className="font-mono text-xs text-muted">{t("this app instance is closed")}</div>
         <Link to="/sessions" className="font-mono text-2xs text-accent hover:underline">
           {t("back to sessions")}
         </Link>
-      </div>
+      </Content>
     );
   }
 
