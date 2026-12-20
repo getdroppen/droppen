@@ -11,6 +11,8 @@ import {
   deviceKey,
   deviceSignKey,
   forgetIn,
+  HINTS,
+  hintKey,
   hostKeyRequestKey,
   hostKeysSentKey,
   joinedKey,
@@ -21,9 +23,13 @@ import {
   localAssuredKey,
   lostDeviceKey,
   lostWhyKey,
+  mainMachineKey,
   readFrom,
   reEnrollConnectedKey,
   reEnrollDismissedKey,
+  registeredDismissedKey,
+  selectedMachineKey,
+  signInChangesKey,
   writeTo,
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
@@ -125,6 +131,8 @@ export async function forgetBrowser(input: {
   // What it sealed each device lately, one note per device (`hostKeysSentKey`).
   if (deviceId) notes.push(...keysIn(storage, hostKeysSentKey(account, deviceId, "")));
   notes.push(reEnrollDismissedKey(account), reEnrollConnectedKey(account), keptDisputesKey(account), localAssuredKey(account));
+  // What its pages remember of it: the device in view and the main device, the account view's notes, the hints put away.
+  notes.push(selectedMachineKey(account), mainMachineKey(account), signInChangesKey(account), registeredDismissedKey(account), ...HINTS.map((hint) => hintKey(hint, account)));
   for (const key of notes) forgetIn(storage, key);
   forgetRememberedHostNames(account, storage);
   await step("seen record", () => input.forgetSeen());

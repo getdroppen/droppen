@@ -76,6 +76,17 @@ export const keptDisputesKey = (account: string) => `rh.hub.renewal.disputes.${a
 export const localAssuredKey = (account: string) => `rh.hub.renewal.localAssured.${account}`;
 /** Last seen display names of devices that run AI (`m-…`), so a removed or stopped host keeps its name in alerts and the removed-devices list. */
 export const hostNamesKey = (account: string) => `rh.hub.host-names.${account}`;
+/** The device this browser last had in view for `account` (`features/cloud/remembered-machines.ts`). */
+export const selectedMachineKey = (account: string) => `rh.hub.machine.${account}`;
+/** This browser's copy of `account`'s main device (`features/cloud/remembered-machines.ts`). */
+export const mainMachineKey = (account: string) => `rh.hub.home.${account}`;
+/** The account view's notes (`me.ts`): the sign-in changes seen, and the registrations put away. */
+export const signInChangesKey = (account: string) => `rh.hub.sign-in-changes.${account}`;
+export const registeredDismissedKey = (account: string) => `rh.hub.registered.dismissed.${account}`;
+/** The onboarding hints (`features/cloud/onboarding.ts`), and where one put away for `account` is noted. */
+export const HINTS = ["add-device", "side-by-side"] as const;
+export type Hint = (typeof HINTS)[number];
+export const hintKey = (hint: Hint, account: string) => `rh.hub.hint.${hint}.${account}`;
 /** The Web Lock a page holds while it renews `host` (asking, waiting for the window, writing): across this browser's tabs. */
 export const renewalLockName = (account: string, host: string) => `rh.hub.renewal.${account}.${host}`;
 /**
