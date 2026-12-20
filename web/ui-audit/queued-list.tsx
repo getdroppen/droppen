@@ -10,12 +10,16 @@
  * and brand-neutral.
  */
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+import { useState } from "react";
 import type { components } from "@/api/schema";
 import { ConfirmHost } from "@/components/confirm-dialog";
+import { CANVAS } from "@/components/panel";
+import { OutboxList } from "@/features/sessions/outbox-list";
 import { SessionDetailInner } from "@/features/sessions/session-detail";
-import type { MessageReceipt } from "@/features/sessions/send-receipts";
+import type { MessageReceipt, OutgoingMessage } from "@/features/sessions/send-receipts";
 import type { QueuedMessage } from "@/features/sessions/session-activity";
 import { applyLanguage, type LanguagePref } from "@/i18n";
+import { cn } from "@/lib/cn";
 import { LOCAL } from "@/lib/machines/key";
 import { openMachine, setShell } from "@/lib/machines/registry";
 import { constantStore } from "@/lib/machines/store";
@@ -34,6 +38,7 @@ import { clearLocalStorageSafely, noop, renderAuditApp } from "./harness";
 type ModelList = components["schemas"]["ModelList"];
 
 const SESSION_ID = "c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
+const COMPANION_ID = "d5e6f7a8-2b3c-4d5e-9f0a-1b2c3d4e5f6a";
 const ACCOUNT_WORK = "a2000000-0000-4000-8000-000000000001";
 
 const SYNTHETIC_MODELS: ModelList = {
@@ -47,7 +52,51 @@ const SYNTHETIC_MODELS: ModelList = {
 declare global {
   interface Window {
     __queuedListDropped?: string[];
+    __outboxRemoved?: string[];
   }
+}
+
+function OutboxAuditShell({ count, paused }: { count: number; paused: boolean }) {
+  const [queue, setQueue] = useState<OutgoingMessage[]>(() =>
+    Array.from({ length: count }, (_, i) => ({
+      clientMessageId: `out-${i + 1}`,
+      text:
+        i === 1
+          ? "Draft outbox note about layout spacing across desktop, split panes, and narrow mobile screens that truncates cleanly with an ellipsis"
+          : `Outbox draft ${i + 1}: follow-up layout verification note`,
+      state: i === 0 && paused ? "unsent" : "saved",
+    })),
+  );
+  return (
+    <div data-fixture-root="" className="session-pane-container flex h-full min-h-0 min-w-0 flex-1 flex-col bg-bg">
+      <div className="transcript-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-3 text-xs leading-5 text-muted">
+        <div className="rounded-md border border-border bg-raised px-3.5 py-2.5 text-fg">
+          Verify local outbox queue height cap and sticky header alignment.
+        </div>
+        <p className="mt-3">
+          When messages wait locally in this tab, the outbox strip shares the same cap and internal scroll rules as the server queue.
+        </p>
+      </div>
+      <div className="pb-safe shrink-0 border-t border-border bg-panel">
+        <OutboxList
+          queue={queue}
+          paused={paused}
+          steering={false}
+          headAction="send"
+          checking={false}
+          onSendHead={noop}
+          onSteerHead={noop}
+          onResend={noop}
+          onCheck={noop}
+          onRemove={(message) => {
+            window.__outboxRemoved = [...(window.__outboxRemoved ?? []), message.clientMessageId];
+            setQueue((prev) => prev.filter((item) => item.clientMessageId !== message.clientMessageId));
+          }}
+        />
+        <div className="px-4 py-3 font-mono text-2xs text-faint">Composer input dock</div>
+      </div>
+    </div>
+  );
 }
 
 const envelope = (from: string, name: string, body: string) =>
@@ -107,12 +156,20 @@ function buildQueuedMessages(count: number, isoAt: string): { messages: QueuedMe
 
 export async function mountQueuedList(query: URLSearchParams): Promise<void> {
   clearLocalStorageSafely();
+  const mode = query.get("mode") ?? "session";
   const parsed = Number.parseInt(query.get("count") ?? "28", 10);
   const count = Number.isFinite(parsed) && parsed > 0 ? parsed : 28;
+  const paused = query.get("paused") === "1";
   const lang = (query.get("lang") as LanguagePref | null) ?? "en";
   await applyLanguage(lang);
 
   window.__queuedListDropped = [];
+  window.__outboxRemoved = [];
+
+  if (mode === "outbox") {
+    renderAuditApp(<OutboxAuditShell count={count} paused={paused} />, { icons: true });
+    return;
+  }
 
   const clock = createClock();
   const state = createDefaultMockState(clock);
@@ -274,6 +331,21 @@ export async function mountQueuedList(query: URLSearchParams): Promise<void> {
     }),
   ];
 
+  const companionSummary = createSessionSummary(
+    {
+      id: COMPANION_ID,
+      source: "claude",
+      title: "Companion split pane notes",
+      cwd: "/home/dev/work/app-core",
+      gitBranch: "feat/layout-notes",
+      updatedAt: clock.minutesAgo(4),
+      activity: "idle",
+      status: "idle",
+      resident: null,
+    },
+    clock,
+  );
+
   state.sessions = new Map();
   state.sessions.set(
     sessionRecordKey("claude", SESSION_ID),
@@ -285,6 +357,32 @@ export async function mountQueuedList(query: URLSearchParams): Promise<void> {
       cliChoice: { model: "model-a", effort: "high", permission: "acceptEdits", at: clock.minutesAgo(2) },
       receipts,
     }),
+  );
+  state.sessions.set(
+    sessionRecordKey("claude", COMPANION_ID),
+    createSessionRecord(
+      companionSummary,
+      [
+        createTranscriptItem({
+          role: "user",
+          text: "Compare spacing in the lower split pane while the upper pane holds a deep queue.",
+          timestamp: clock.minutesAgo(6),
+        }),
+        createTranscriptItem({
+          role: "assistant",
+          text: "Both panes stay readable in a 50/50 vertical split without squeezing the conversation area.",
+          model: "model-a",
+          timestamp: clock.minutesAgo(4),
+        }),
+      ],
+      {
+        account: { id: ACCOUNT_WORK, label: "Work" },
+        contextTokens: 18_000,
+        contextWindow: 200_000,
+        canSend: true,
+        cliChoice: { model: "model-a", effort: "high", permission: "acceptEdits", at: clock.minutesAgo(4) },
+      },
+    ),
   );
   state.sessions.set(sessionRecordKey("claude", "7d1e"), peerA);
   state.sessions.set(sessionRecordKey("codex", "4c8a"), peerB);
@@ -301,6 +399,27 @@ export async function mountQueuedList(query: URLSearchParams): Promise<void> {
     fetch: async (input, opts) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const method = (opts?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      const steerMatch =
+        method === "POST" ? /\/api\/sessions\/[^/]+\/[^/]+\/queue\/([^/?]+)\/steer(?:\?|$)/.exec(url) : null;
+      if (steerMatch) {
+        const qid = decodeURIComponent(steerMatch[1] ?? "");
+        const current = state.sessions.get(sessionRecordKey("claude", SESSION_ID));
+        if (current?.summary.resident) {
+          const next = (current.summary.resident.queuedMessages ?? []).map((m) =>
+            m.id === qid ? { ...m, steered: true } : m,
+          );
+          current.sigSeq += 1;
+          current.summary = {
+            ...current.summary,
+            resident: {
+              ...current.summary.resident,
+              queued: next.length,
+              queuedMessages: next,
+            },
+          };
+        }
+        return Response.json({});
+      }
       const dropMatch =
         method === "DELETE" ? /\/api\/sessions\/[^/]+\/[^/]+\/queue\/([^/?]+)/.exec(url) : null;
       if (dropMatch) {
@@ -345,12 +464,39 @@ export async function mountQueuedList(query: URLSearchParams): Promise<void> {
   const detailRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: "$source/$id",
-    component: () => (
-      <div data-fixture-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-bg">
-        <SessionDetailInner source="claude" id={SESSION_ID} />
-        <ConfirmHost />
-      </div>
-    ),
+    component: () => {
+      if (mode === "split" || mode === "split-row") {
+        const isColumn = mode === "split";
+        return (
+          <div data-fixture-root="" className="flex h-full min-h-0 min-w-0 flex-1 bg-app">
+            <div className={cn("relative flex min-h-0 min-w-0 flex-1", isColumn && "flex-col")}>
+              <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: "1 1 50%" }}>
+                <div data-pane-id="pane-top" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <div data-canvas="" className={cn("flex min-h-0 min-w-0 flex-1 flex-col md:m-2", CANVAS)}>
+                    <SessionDetailInner source="claude" id={SESSION_ID} />
+                  </div>
+                </div>
+              </div>
+              <div className={cn("shrink-0 bg-border", isColumn ? "h-px w-full" : "h-full w-px")} />
+              <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: "1 1 50%" }}>
+                <div data-pane-id="pane-bottom" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <div data-canvas="" className={cn("flex min-h-0 min-w-0 flex-1 flex-col md:m-2", CANVAS)}>
+                    <SessionDetailInner source="claude" id={COMPANION_ID} />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <ConfirmHost />
+          </div>
+        );
+      }
+      return (
+        <div data-fixture-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-bg">
+          <SessionDetailInner source="claude" id={SESSION_ID} />
+          <ConfirmHost />
+        </div>
+      );
+    },
   });
   const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "settings", component: () => null });
   const router = createRouter({
