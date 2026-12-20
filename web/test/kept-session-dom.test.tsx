@@ -200,3 +200,46 @@ test("a refusal, the account signed in again on another page meanwhile: the new 
   assert.deepEqual(await store.get(LIFE), { v: 1, id: "a-later-sign-in", account: "a-refused" }, "and its sign-in");
   await act(async () => root.unmount());
 });
+
+test("a kept session refused as it opens, another account signed in on another page meanwhile: that account's session stays", async () => {
+  localStorage.clear();
+  replaced.length = 0;
+  const inner = new MemoryKeyStore();
+  await loadDeviceKeys(inner);
+  saveSession({ account: "a-left", token: "tok-left", expiresMs: Date.now() + 3_600_000, device: "d-1" });
+  localStorage.setItem(deviceKey("a-left"), "d-1");
+  // As the page reads which sign-in the browser is in, another tab has signed it in to another account, its session kept.
+  const store = new Proxy(inner, {
+    get: (target, key) => {
+      if (key === "get")
+        return async (name: string) => {
+          if (name !== LIFE) return target.get(name);
+          saveSession(OTHER);
+          return { v: 1, id: "a-other-sign-in", account: OTHER.account };
+        };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } })) as typeof fetch;
+  window.history.replaceState(null, "", "/sessions");
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nextProvider i18n={i18n}>
+          <CloudApp store={store} keyReadRetryMs={[0]}>
+            <div data-testid="the-app" />
+          </CloudApp>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    );
+  });
+  const end = Date.now() + 5_000;
+  while (!container.querySelector('[data-testid="auth-email"]')) {
+    if (Date.now() > end) assert.fail(`expected the sign-in form, got: ${container.innerHTML.slice(0, 600)}`);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  }
+  assert.equal(loadSession()?.token, OTHER.token, "the other account's session stays");
+  await act(async () => root.unmount());
+});
