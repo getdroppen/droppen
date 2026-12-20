@@ -714,7 +714,10 @@ export function ComposerBox({
 
   if (!tray) return card;
   return (
-    <div data-composer-tray="" className="@container/tray rounded-xl border border-border-tray bg-tray px-0.5 pb-0.5">
+    <div
+      data-composer-tray=""
+      className="@container/tray has-[[data-composer-tray-top]]:rounded-xl has-[[data-composer-tray-top]]:border has-[[data-composer-tray-top]]:border-border-tray has-[[data-composer-tray-top]]:bg-tray has-[[data-composer-tray-top]]:px-0.5 has-[[data-composer-tray-top]]:pb-0.5"
+    >
       {tray}
       {card}
     </div>

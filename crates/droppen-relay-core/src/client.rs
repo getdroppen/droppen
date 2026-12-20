@@ -80,10 +80,7 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
     let timing = server.config.timing;
     let opened = Instant::now();
     let mut last_inbound = Instant::now();
-    let mut signed: Option<(TicketRole, String, ConnRate)> = None;
-    let mut rate = 4 * 1024 * 1024u64;
-    let mut frames = FRAMES_PER_SEC;
-    let mut limiter = ConnLimiter::new(rate, frames, Instant::now());
+    let mut state = ConnState::new(Instant::now());
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut window_start = Instant::now();
     let mut window_bytes = 0u64;
@@ -95,11 +92,11 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                     out.close(4002, "no heartbeat");
                     break;
                 }
-                if signed.is_none() && opened.elapsed() > timing.login_timeout {
+                if state.signed.is_none() && opened.elapsed() > timing.login_timeout {
                     out.close(crate::server::CLOSE_DENIED, "sign in first");
                     break;
                 }
-                if let Some((_, _, current)) = &signed {
+                if let Some((_, _, current)) = &state.signed {
                     if let Err((code, reason)) = server.still_valid_expires(current.expires_ms.load(Ordering::Relaxed)) {
                         out.text(&RelayToPeer::Error {
                             code: "expired".into(),
@@ -114,7 +111,7 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                 if window_start.elapsed() >= SUSTAINED_WINDOW {
                     let secs = window_start.elapsed().as_secs().max(1);
                     if window_bytes / secs > SUSTAINED_BYTES_PER_SEC {
-                        if let Some((_, account, _)) = &signed {
+                        if let Some((_, account, _)) = &state.signed {
                             tracing::warn!(conn = id, %account, mib_per_s = window_bytes / secs / (1024 * 1024), "a connection relayed more than 2 MiB/s for ten minutes");
                         }
                     }
@@ -140,13 +137,13 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                 break;
             }
         }
-        if let Some((_, _, current)) = &signed {
+        if let Some((_, _, current)) = &state.signed {
             let now_rate = current.rate.load(Ordering::Relaxed);
             let now_frames = current.frames.load(Ordering::Relaxed);
-            if now_rate != rate || now_frames != frames {
-                rate = now_rate;
-                frames = now_frames;
-                limiter.set_rates(rate, frames, last_inbound);
+            if now_rate != state.rate || now_frames != state.frames {
+                state.rate = now_rate;
+                state.frames = now_frames;
+                state.limiter.set_rates(state.rate, state.frames, last_inbound);
             }
         }
         let (len, cost) = match &message {
@@ -156,10 +153,10 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
         };
         window_bytes += len as u64;
         let now = Instant::now();
-        let mut wait = limiter.charge(len, cost, now);
-        if let Some((_, account, current)) = &signed {
+        let mut wait = state.limiter.charge(len, cost, now);
+        if let Some((_, account, current)) = &state.signed {
             if current.throttled.load(Ordering::Relaxed) {
-                wait = wait.max(server.charge_account(account, rate, len, now));
+                wait = wait.max(server.charge_account(account, state.rate, len, now));
             }
         }
         if wait > MAX_RATE_WAIT {
@@ -177,10 +174,10 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                         if last_inbound.elapsed() > timing.silence {
                             out.close(4002, "no heartbeat");
                             keep_waiting = false;
-                        } else if signed.is_none() && opened.elapsed() > timing.login_timeout {
+                        } else if state.signed.is_none() && opened.elapsed() > timing.login_timeout {
                             out.close(crate::server::CLOSE_DENIED, "sign in first");
                             keep_waiting = false;
-                        } else if let Some((_, _, current)) = &signed {
+                        } else if let Some((_, _, current)) = &state.signed {
                             if let Err((code, reason)) = server.still_valid_expires(current.expires_ms.load(Ordering::Relaxed)) {
                                 out.text(&RelayToPeer::Error {
                                     code: "expired".into(),
@@ -208,8 +205,8 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
             }
         }
         let keep = match message {
-            Message::Text(text) => on_text(&server, id, &out, &nonce, &mut signed, &mut rate, &mut frames, &mut limiter, text.as_str()),
-            Message::Binary(bytes) => match &signed {
+            Message::Text(text) => state.on_text(&server, id, &out, &nonce, text.as_str()),
+            Message::Binary(bytes) => match &state.signed {
                 Some((role, _, current)) => on_binary(&server, id, &out, *role, bytes, &current.account_meter),
                 None => {
                     out.close(crate::server::CLOSE_DENIED, "sign in first");
@@ -223,7 +220,7 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
             break;
         }
     }
-    if let Some((role, account, _)) = &signed {
+    if let Some((role, account, _)) = &state.signed {
         tracing::info!(conn = id, %account, kind = if *role == TicketRole::Agent { "agent" } else { "device" }, "signed out");
         server.unregister(id);
     }
@@ -234,84 +231,118 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn on_text(
-    server: &Server,
-    id: u64,
-    out: &Outbound,
-    nonce: &[u8; 32],
-    signed: &mut Option<(TicketRole, String, ConnRate)>,
-    rate: &mut u64,
-    frames: &mut u64,
-    limiter: &mut ConnLimiter,
-    text: &str,
-) -> bool {
-    let fail_with = |code: u16, what: &str, message: &str, server_time_ms: Option<u64>| {
-        out.text(&RelayToPeer::Error {
-            code: what.into(),
-            message: message.into(),
-            retry_ms: None,
-            server_time_ms,
-        });
-        out.close(code, message);
-        false
-    };
-    let fail = |code: u16, what: &str, message: &str| fail_with(code, what, message, None);
-    let Ok(message) = serde_json::from_str::<PeerToRelay>(text) else {
-        return fail(4400, "bad_message", "not a message this relay understands");
-    };
-    match (signed.as_ref(), message) {
-        (None, PeerToRelay::Login { ticket, time_ms, sig }) => {
-            let ticket = match server.admit(&ticket, time_ms, &sig, *nonce) {
-                Ok(t) => t,
-                Err(refusal) => {
-                    let close = refusal.close_code();
-                    let code = refusal.error_code();
-                    let reason = refusal.reason();
-                    tracing::info!(conn = id, close, code, reason, "a sign-in refused");
-                    return fail_with(close, code, reason, refusal.server_time_ms());
-                }
-            };
-            let current = match server.register(id, &ticket, out.clone()) {
-                Ok(rate) => rate,
-                Err((code, reason)) => return fail(code, "limit", reason),
-            };
-            *rate = current.rate.load(Ordering::Relaxed);
-            *frames = current.frames.load(Ordering::Relaxed);
-            *limiter = ConnLimiter::new(*rate, *frames, Instant::now());
-            out.text(&RelayToPeer::Welcome {
-                relay: server.config.id.clone(),
-                id: ticket.id.clone(),
-                expires_ms: ticket.expires_ms,
+/// Sign-in and per-connection rate-limit state for a single WebSocket connection.
+///
+/// Lives for the duration of [`connection`]: created before sign-in with
+/// pre-login defaults, populated on a successful `login`, and re-synced on each
+/// inbound message from this connection's [`ConnRate`], which the Hub's
+/// throttle and ticket renewals write.
+struct ConnState {
+    /// `None` before a successful `login`; `Some((role, account, current))`
+    /// once signed in, where `role` is the ticket's role (agent or device),
+    /// `account` is the owning account ID, and `current` holds this
+    /// connection's atomic rate, frame-rate, throttle, and expiry handles
+    /// (written by the Hub's throttle and ticket renewals), plus a handle to
+    /// the account's byte meter, which relayed data counts into.
+    signed: Option<(TicketRole, String, ConnRate)>,
+    /// Active per-connection byte rate limit in bytes per second. Starts at
+    /// 4 MiB/s before sign-in; on sign-in it is the ticket's `bytes_per_sec`,
+    /// or the Hub's throttle while the Hub throttles the account; re-read from
+    /// `signed`'s [`ConnRate`] on each inbound message, so a throttle change or
+    /// a renewal takes effect there.
+    rate: u64,
+    /// Active per-connection frame rate limit in frames per second. Starts at
+    /// [`FRAMES_PER_SEC`] before sign-in; on sign-in it is the ticket's
+    /// `frames_per_sec`; re-read from `signed`'s [`ConnRate`] on each inbound
+    /// message alongside `rate`, so a ticket renewal takes effect there.
+    frames: u64,
+    /// Per-connection byte and frame token buckets enforcing `rate` and
+    /// `frames`. Layered independently of account-wide throttling
+    /// ([`Server::charge_account`]), which is charged in addition while the
+    /// account is throttled.
+    limiter: ConnLimiter,
+}
+
+impl ConnState {
+    fn new(now: Instant) -> Self {
+        let rate = 4 * 1024 * 1024u64;
+        let frames = FRAMES_PER_SEC;
+        Self {
+            signed: None,
+            rate,
+            frames,
+            limiter: ConnLimiter::new(rate, frames, now),
+        }
+    }
+
+    fn on_text(&mut self, server: &Server, id: u64, out: &Outbound, nonce: &[u8; 32], text: &str) -> bool {
+        let fail_with = |code: u16, what: &str, message: &str, server_time_ms: Option<u64>| {
+            out.text(&RelayToPeer::Error {
+                code: what.into(),
+                message: message.into(),
+                retry_ms: None,
+                server_time_ms,
             });
-            server.presence_snapshot(id);
-            tracing::info!(conn = id, account = %ticket.account, id = %ticket.id, kind = if ticket.role == TicketRole::Agent { "agent" } else { "device" }, "signed in");
-            *signed = Some((ticket.role, ticket.account, current));
-            true
-        }
-        (Some(_), PeerToRelay::Ticket { ticket }) => {
-            let ticket = match server.check_ticket(&ticket) {
-                Ok(t) => t,
-                Err(error) => {
-                    out.text(&RelayToPeer::Error {
-                        code: "bad_ticket".into(),
-                        message: error.to_string(),
-                        retry_ms: None,
-                        server_time_ms: None,
-                    });
-                    return true;
-                }
-            };
-            match server.renew(id, &ticket) {
-                Ok(expires_ms) => {
-                    out.text(&RelayToPeer::TicketOk { expires_ms });
-                    true
-                }
-                Err((code, reason)) => fail(code, "denied", reason),
+            out.close(code, message);
+            false
+        };
+        let fail = |code: u16, what: &str, message: &str| fail_with(code, what, message, None);
+        let Ok(message) = serde_json::from_str::<PeerToRelay>(text) else {
+            return fail(4400, "bad_message", "not a message this relay understands");
+        };
+        match (self.signed.as_ref(), message) {
+            (None, PeerToRelay::Login { ticket, time_ms, sig }) => {
+                let ticket = match server.admit(&ticket, time_ms, &sig, *nonce) {
+                    Ok(t) => t,
+                    Err(refusal) => {
+                        let close = refusal.close_code();
+                        let code = refusal.error_code();
+                        let reason = refusal.reason();
+                        tracing::info!(conn = id, close, code, reason, "a sign-in refused");
+                        return fail_with(close, code, reason, refusal.server_time_ms());
+                    }
+                };
+                let current = match server.register(id, &ticket, out.clone()) {
+                    Ok(rate) => rate,
+                    Err((code, reason)) => return fail(code, "limit", reason),
+                };
+                self.rate = current.rate.load(Ordering::Relaxed);
+                self.frames = current.frames.load(Ordering::Relaxed);
+                self.limiter = ConnLimiter::new(self.rate, self.frames, Instant::now());
+                out.text(&RelayToPeer::Welcome {
+                    relay: server.config.id.clone(),
+                    id: ticket.id.clone(),
+                    expires_ms: ticket.expires_ms,
+                });
+                server.presence_snapshot(id);
+                tracing::info!(conn = id, account = %ticket.account, id = %ticket.id, kind = if ticket.role == TicketRole::Agent { "agent" } else { "device" }, "signed in");
+                self.signed = Some((ticket.role, ticket.account, current));
+                true
             }
+            (Some(_), PeerToRelay::Ticket { ticket }) => {
+                let ticket = match server.check_ticket(&ticket) {
+                    Ok(t) => t,
+                    Err(error) => {
+                        out.text(&RelayToPeer::Error {
+                            code: "bad_ticket".into(),
+                            message: error.to_string(),
+                            retry_ms: None,
+                            server_time_ms: None,
+                        });
+                        return true;
+                    }
+                };
+                match server.renew(id, &ticket) {
+                    Ok(expires_ms) => {
+                        out.text(&RelayToPeer::TicketOk { expires_ms });
+                        true
+                    }
+                    Err((code, reason)) => fail(code, "denied", reason),
+                }
+            }
+            (None, _) => fail(crate::server::CLOSE_DENIED, "sign_in_first", "sign in first"),
+            (Some(_), PeerToRelay::Login { .. }) => fail(4400, "unexpected", "already signed in"),
         }
-        (None, _) => fail(crate::server::CLOSE_DENIED, "sign_in_first", "sign in first"),
-        (Some(_), PeerToRelay::Login { .. }) => fail(4400, "unexpected", "already signed in"),
     }
 }
 

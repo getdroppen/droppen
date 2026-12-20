@@ -116,7 +116,7 @@ export function MermaidBlock({ code, fallback }: { code: string; fallback: React
       </div>
       {showSource ? (
         <pre className="overflow-x-auto px-3 py-2.5">
-          <code className="block font-mono text-2xs leading-[18px]">{code}</code>
+          <code className="block font-mono text-2xs leading-4.5">{code}</code>
         </pre>
       ) : (
         <div data-mermaid-image="" className="overflow-x-auto p-2">

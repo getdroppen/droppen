@@ -667,12 +667,11 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     // The row as it is while the machine's state is not in, with attach (and
     // the camera, on a phone) and send disabled as the read-only box has them.
-    // On mobile the offline tray summary chip may surface connection state alone — never quota/context/checklist/model/effort/permission.
+    // Existing sessions omit connection state from the tray, so an offline copy
+    // has no quota/context/checklist and renders no tray summary chip at all.
     const visibleOfflineText = [chipWords, state.traySummaryText, summaryPopoverText].filter(Boolean).join(" ");
     const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => visibleOfflineText.includes(w));
     const barOpeners = state.chips ? state.chips.openers - (state.traySummaryVisible ? 1 : 0) : 0;
-    const forbiddenOfflineSections = summaryPopoverSections.filter((s) => s !== "connection");
-    const offlinePopoverHasPercent = /\d+%/.test(summaryPopoverText);
     if (
       !state.chips ||
       chipWords !== "" ||
@@ -680,19 +679,20 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       state.chips.enabled > 0 ||
       state.chips.marks > 0 ||
       shownWords.length > 0 ||
-      (!state.trayExtraVisible && state.traySummaryVisible && (!summaryPopoverText || forbiddenOfflineSections.length > 0 || offlinePopoverHasPercent))
+      state.traySummaryVisible
     ) {
       fail(
         "session-from-copy.offline-chips",
         {
           ...where,
           chips: state.chips,
+          traySummaryVisible: state.traySummaryVisible,
           traySummaryText: state.traySummaryText,
           summaryPopoverText,
           summaryPopoverSections,
           shown: shownWords,
         },
-        "no model, effort, permission, quota or context in the composer's row or offline summary popover, no mark, and nothing there to press or open",
+        "no model, effort, permission, quota, context or summary chip on an offline copy, no mark, and nothing there to press or open",
       );
     }
     if (header.includes(COPY_ACCOUNT_WORDS) || header.includes(COPY_UNBOUND_WORDS[lang])) {
@@ -2084,6 +2084,220 @@ async function auditComposerLayout(theme, view, context) {
   }
   if (toolbarMetrics.overflow.doc > toolbarMetrics.overflow.win + 1) {
     fail("composer.custom-model.overflow", toolbarMetrics.overflow, "no horizontal overflow with custom model input open");
+  }
+
+  // 4. Existing session tray top bar: omits device/dir/branch/connection in wide and narrow views,
+  //    keeps run-context readouts without overflow, and drops the connection section from the narrow summary popover.
+  const measureTrayTop = () =>
+    page.evaluate(() => {
+      const tray = document.querySelector("[data-composer-tray]");
+      const top = document.querySelector("[data-composer-tray-top]");
+      const card = document.querySelector("[data-composer]");
+      const rect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: +r.left.toFixed(1), right: +r.right.toFixed(1), top: +r.top.toFixed(1), bottom: +r.bottom.toFixed(1), width: +r.width.toFixed(1), height: +r.height.toFixed(1) };
+      };
+      const isVisible = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const s = getComputedStyle(el);
+        return s.display !== "none" && s.visibility !== "hidden";
+      };
+      const dev = document.querySelector('[data-composer-tray-top] [data-testid="device-picker"], [data-composer-tray-top] [data-tray-device]');
+      const dir = document.querySelector('[data-composer-tray-top] [data-chip="directory"], [data-composer-tray-top] [data-tray-dir]');
+      const branch = document.querySelector("[data-composer-tray-top] [data-tray-branch]");
+      const latency = document.querySelector("[data-composer-tray-top] [data-tray-latency]");
+      const rtt = document.querySelector("[data-composer-tray-top] [data-tray-rtt]");
+      const extra = document.querySelector("[data-composer-tray-top] [data-tray-extra]");
+      const summary = document.querySelector("[data-composer-tray-top] [data-tray-summary]");
+      const visibleItems = [dev, latency, dir, branch, extra, summary].filter(isVisible).map((el) => ({
+        role: el.getAttribute("data-testid") || el.getAttribute("data-chip") || [...el.attributes].find((a) => a.name.startsWith("data-tray-"))?.name || el.tagName,
+        ...rect(el),
+      }));
+      const overlaps = [];
+      for (let i = 0; i < visibleItems.length; i++) {
+        for (let j = i + 1; j < visibleItems.length; j++) {
+          const a = visibleItems[i];
+          const b = visibleItems[j];
+          if (!(a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)) {
+            overlaps.push([a, b]);
+          }
+        }
+      }
+      const topRect = rect(top);
+      const clipped = topRect ? visibleItems.filter((it) => it.left < topRect.left - 1 || it.right > topRect.right + 1) : [];
+      const ts = tray ? getComputedStyle(tray) : null;
+      return {
+        hasTop: Boolean(top),
+        trayRect: rect(tray),
+        cardRect: rect(card),
+        trayBorderTop: ts?.borderTopWidth ?? null,
+        trayPadTop: ts?.paddingTop ?? null,
+        topRect,
+        topOverflow: top ? top.scrollWidth > top.clientWidth : false,
+        topScrollWidth: top?.scrollWidth ?? 0,
+        topClientWidth: top?.clientWidth ?? 0,
+        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        counts: {
+          device: document.querySelectorAll("[data-composer-tray-top] [data-tray-device]").length,
+          dir: document.querySelectorAll("[data-composer-tray-top] [data-tray-dir]").length,
+          branch: document.querySelectorAll("[data-composer-tray-top] [data-tray-branch]").length,
+          latency: document.querySelectorAll("[data-composer-tray-top] [data-tray-latency]").length,
+        },
+        device: isVisible(dev) ? rect(dev) : null,
+        dir: isVisible(dir) ? rect(dir) : null,
+        dirText: isVisible(dir) ? (dir.textContent ?? "").trim() : null,
+        latency: isVisible(latency) ? rect(latency) : null,
+        rtt: isVisible(rtt)
+          ? {
+              ...rect(rtt),
+              text: (rtt.textContent ?? "").trim(),
+              overflow: rtt.scrollWidth > rtt.clientWidth,
+            }
+          : null,
+        extra: isVisible(extra) ? rect(extra) : null,
+        summary: isVisible(summary) ? rect(summary) : null,
+        visibleCount: visibleItems.length,
+        overlaps,
+        clipped,
+      };
+    });
+
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=default&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-composer-tray-top]", { timeout: 5_000 });
+  await page.waitForTimeout(150);
+  const sessionTray = await measureTrayTop();
+  if (
+    sessionTray.counts.device !== 0 ||
+    sessionTray.counts.dir !== 0 ||
+    sessionTray.counts.branch !== 0 ||
+    sessionTray.counts.latency !== 0
+  ) {
+    fail("composer.tray.session-omits-where", sessionTray.counts, "existing session tray omits device, directory, git branch, and connection status");
+  }
+  if (sessionTray.visibleCount === 0 || sessionTray.topOverflow || sessionTray.docOverflow || sessionTray.overlaps.length > 0 || sessionTray.clipped.length > 0) {
+    fail("composer.tray.session-geometry", sessionTray, "existing session tray renders run status without overflow, overlap, or clipping");
+  }
+  if (view.name === "mobile") {
+    await page.locator("[data-composer-tray-top] [data-tray-summary]").click();
+    await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3_000 });
+    await page.waitForTimeout(100);
+    const sessionSections = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-tray-summary-popover] [data-summary-section]")].map((el) => el.getAttribute("data-summary-section") ?? ""),
+    );
+    if (sessionSections.length === 0 || sessionSections.includes("connection") || !sessionSections.includes("context")) {
+      fail("composer.tray.session-summary-no-connection", sessionSections, "existing session narrow summary popover omits connection section while keeping context/quota/checklist");
+    }
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+  } else {
+    for (const width of [1280, 1225]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForTimeout(50);
+      const m = await measureTrayTop();
+      if (m.topOverflow || m.docOverflow || m.overlaps.length > 0 || m.clipped.length > 0) {
+        fail(`composer.tray.session-geometry-${width}`, m, `existing session tray at ${width}px has zero overflow, overlap, or clipping`);
+      }
+    }
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.waitForTimeout(50);
+  }
+
+  // 5. Existing session with no quota/context/checklist renders no tray top bar and zero empty shell height.
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=disabled&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-composer] textarea", { timeout: 5_000 });
+  await page.waitForTimeout(150);
+  const emptyTray = await measureTrayTop();
+  if (
+    emptyTray.hasTop ||
+    !emptyTray.trayRect ||
+    !emptyTray.cardRect ||
+    Math.abs(emptyTray.trayRect.height - emptyTray.cardRect.height) > 0.5 ||
+    emptyTray.trayBorderTop !== "0px" ||
+    emptyTray.trayPadTop !== "0px"
+  ) {
+    fail("composer.tray.session-empty-collapsed", emptyTray, "empty existing session tray renders no [data-composer-tray-top] and adds 0px height/border/padding");
+  }
+
+  // 6. New-session tray top bar: keeps device + connection (left half, immediately after device) + directory,
+  //    with strict scrollWidth <= clientWidth at 1440/1280/1225/672(40rem)/390 even with long names.
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=new&scenario=long-paths&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-composer-tray-top]", { timeout: 5_000 });
+  await page.waitForTimeout(150);
+  const checkNewWideTray = (m, label) => {
+    const midX = m.topRect ? m.topRect.left + m.topRect.width / 2 : 0;
+    const inLeftHalf = Boolean(m.latency && m.topRect && m.latency.left < midX);
+    const afterDevice = Boolean(m.device && m.latency && m.device.right <= m.latency.left + 1);
+    const beforeDir = Boolean(m.latency && m.dir && m.latency.right <= m.dir.left + 1);
+    const rttWhole = Boolean(
+      m.rtt &&
+        m.latency &&
+        m.rtt.text.includes("148 ms") &&
+        !m.rtt.overflow &&
+        m.rtt.right <= m.latency.right + 0.5,
+    );
+    const longDirSelected = m.dirText === "streaming-chunker-core";
+    if (
+      !m.device ||
+      !m.latency ||
+      !m.dir ||
+      !inLeftHalf ||
+      !afterDevice ||
+      !beforeDir ||
+      !rttWhole ||
+      !longDirSelected ||
+      m.topOverflow ||
+      m.docOverflow ||
+      m.overlaps.length > 0 ||
+      m.clipped.length > 0
+    ) {
+      fail(
+        `composer.tray.new-${label}`,
+        { ...m, midX, inLeftHalf, afterDevice, beforeDir, rttWhole, longDirSelected },
+        `new-session tray at ${label} places connection status in left half immediately after device selector, keeps latency ("148 ms") whole when relay name is long, selects long dir ("streaming-chunker-core"), and holds strict scrollWidth <= clientWidth with zero overlap/clip`,
+      );
+    }
+  };
+  if (view.name === "desktop") {
+    checkNewWideTray(await measureTrayTop(), "1440");
+    for (const width of [1280, 1225, 672]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForTimeout(60);
+      checkNewWideTray(await measureTrayTop(), String(width));
+    }
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.waitForTimeout(50);
+  } else {
+    const newMobile = await measureTrayTop();
+    if (
+      !newMobile.device ||
+      !newMobile.dir ||
+      newMobile.dirText !== "streaming-chunker-core" ||
+      !newMobile.summary ||
+      newMobile.latency !== null ||
+      newMobile.topOverflow ||
+      newMobile.docOverflow ||
+      newMobile.overlaps.length > 0 ||
+      newMobile.clipped.length > 0
+    ) {
+      fail("composer.tray.new-390", newMobile, "new-session tray at 390px selects long dir (streaming-chunker-core), keeps device/dir/summary chip with zero overflow/overlap, and moves connection into summary chip");
+    }
+    await page.locator("[data-composer-tray-top] [data-tray-summary]").click();
+    await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3_000 });
+    await page.waitForTimeout(100);
+    const newSections = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-tray-summary-popover] [data-summary-section]")].map((el) => el.getAttribute("data-summary-section") ?? ""),
+    );
+    if (!newSections.includes("connection") || !newSections.includes("account")) {
+      fail("composer.tray.new-390-summary", newSections, "new-session narrow summary popover keeps both connection and account sections");
+    }
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
   }
 
   await page.close();

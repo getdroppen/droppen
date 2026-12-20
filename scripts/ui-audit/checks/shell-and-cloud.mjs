@@ -325,6 +325,67 @@ async function auditCloudBar(theme, view, context) {
       });
       await snap(page.locator('[data-audit-row="device-retry"] [data-cloud-bar]'), { path: `${out}/cloud-bar-focus-${theme}-${view.name}.png` });
       if (!focus.focusVisible || focus.style === "none" || parseFloat(focus.width) < 2) fail("cloud-bar.focus", focus, "2px visible outline on the countdown");
+
+      // Cloud bar connection path popover (`path-card`): 2C menu rows (32px desktop / 44px touch, 11px padding,
+      // rounded-sm concentric inside p-px rounded-md popover), separator, and vertically aligned trigger icons.
+      const pathTrigger = page.locator('[data-audit-row="live"] [data-path="relay"]');
+      await pathTrigger.click();
+      await page.waitForSelector('[data-testid="path-card"]', { timeout: 3_000 });
+      await page.waitForTimeout(120);
+      const firstAction = page.locator('[data-testid="path-card"] button').first();
+      await firstAction.hover();
+      await page.waitForTimeout(80);
+      const pathCard = await page.evaluate(() => {
+        const trigger = document.querySelector('[data-audit-row="live"] [data-path="relay"]');
+        const direct = trigger?.querySelector('[data-icon="direct"]');
+        const relay = trigger?.querySelector('[data-icon="relay"]');
+        const latency = trigger?.querySelector("[data-latency]");
+        const midY = (el) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return +(r.top + r.height / 2).toFixed(2);
+        };
+        const card = document.querySelector('[data-testid="path-card"]');
+        const popup = card?.parentElement ?? null;
+        const buttons = card ? [...card.querySelectorAll("button")] : [];
+        return {
+          triggerMidY: { direct: midY(direct), relay: midY(relay), latency: midY(latency) },
+          hasSeparator: Boolean(card?.querySelector('[role="separator"]')),
+          popup: popup ? { padding: getComputedStyle(popup).padding, radius: getComputedStyle(popup).borderRadius } : null,
+          buttons: buttons.map((b) => {
+            const s = getComputedStyle(b);
+            return {
+              text: (b.textContent ?? "").trim(),
+              height: +b.getBoundingClientRect().height.toFixed(1),
+              paddingLeft: s.paddingLeft,
+              paddingRight: s.paddingRight,
+              radius: s.borderRadius,
+              overflow: b.scrollWidth > b.clientWidth,
+            };
+          }),
+        };
+      });
+      const pathCardVisuals = await inspectVisualInvariants(page, { only: '[data-testid="path-card"], [data-testid="path-card"] button' });
+      const wantRowH = view.name === "mobile" ? 44 : 32;
+      const midYs = [pathCard.triggerMidY.direct, pathCard.triggerMidY.relay, pathCard.triggerMidY.latency];
+      const triggerAligned = midYs.every((v) => v !== null) && Math.max(...midYs) - Math.min(...midYs) <= 1.5;
+      if (!triggerAligned) fail("cloud-bar.path-trigger-align", pathCard.triggerMidY, "DirectIcon, RelayIcon, and latency text vertically aligned within 1.5px");
+      if (!pathCard.hasSeparator || pathCard.buttons.length !== 2) {
+        fail("cloud-bar.path-card-structure", pathCard, "path-card renders separator and 2 menu action buttons");
+      }
+      if (!pathCard.popup || pathCard.popup.padding !== "1px" || pathCard.popup.radius !== "6px") {
+        fail("cloud-bar.path-card-popup", pathCard.popup, "path-card popover uses 1px padding and 6px radius");
+      }
+      for (const btn of pathCard.buttons) {
+        if (btn.height < wantRowH - 0.5 || btn.paddingLeft !== "11px" || btn.paddingRight !== "11px" || btn.radius !== "4px" || btn.overflow) {
+          fail("cloud-bar.path-card-row", { btn, wantRowH }, `menu row >= ${wantRowH}px tall, 11px horizontal padding, 4px radius, zero overflow`);
+        }
+      }
+      if (pathCardVisuals.invalidRadiusShadow.length) {
+        fail("cloud-bar.path-card-concentric", pathCardVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2 concentric path-card menu rows");
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(80);
     }
     results.push({ mode: "cloud-bar", lang, theme, viewport: view.name, before, focus });
 
