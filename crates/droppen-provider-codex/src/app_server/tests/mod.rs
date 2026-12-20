@@ -4,6 +4,7 @@ mod approval_tests;
 mod codex_collision_tests;
 mod fake_codex;
 mod mcp_tests;
+mod permission_mode_tests;
 mod respawn_settings_tests;
 
 use fake_codex::codex;

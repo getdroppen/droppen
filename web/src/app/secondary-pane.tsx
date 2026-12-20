@@ -55,22 +55,22 @@ function PickerShell({
 }) {
   const { t: tr } = useTranslation();
   return (
-    <div className="my-auto flex min-h-0 max-h-[75%] w-88 max-w-full flex-col border border-border-strong bg-bg">
+    <div className="my-auto flex min-h-0 max-h-[75%] w-88 max-w-full flex-col overflow-hidden rounded-md border border-border bg-bg">
       <header className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border px-2">
         <button
           type="button"
           onClick={onBack}
-          className="flex size-5 items-center justify-center rounded text-muted hover:bg-hover"
+          className="flex size-5 items-center justify-center rounded-sm text-muted hover:bg-hover"
         >
           <CaretLeftIcon className="size-3.5" />
         </button>
-        <span className="flex-1 font-mono text-2xs font-semibold tracking-wider text-muted uppercase">{title}</span>
+        <span className="flex-1 font-sans text-xs font-medium text-muted">{title}</span>
         {devices}
         {onNew && (
           <button
             type="button"
             onClick={onNew}
-            className="flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-2xs text-accent hover:bg-hover"
+            className="flex items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-accent hover:bg-hover"
           >
             <PlusIcon className="size-3" /> {tr("new")}
           </button>
@@ -195,7 +195,7 @@ function TerminalPickerPanel({
           onClick={() => onPick({ kind: "terminal", id: t.id })}
           className="flex w-full items-center gap-1.5 border-b border-border px-2.5 py-1.5 text-left hover:bg-hover"
         >
-          <TerminalWindowIcon className="size-3.5 shrink-0 text-ok/70" />
+          <TerminalWindowIcon className="size-3.5 shrink-0 text-muted" />
           <span className="min-w-0 flex-1 truncate text-xs">{t.title}</span>
           <span className="shrink-0 font-mono text-2xs text-faint">{formatRelative(t.createdAt)}</span>
         </button>
@@ -304,7 +304,7 @@ function PanePicker({
                     }) as PaneContent,
                   )
                 }
-                className="flex items-center gap-2.5 border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
+                className="flex items-center gap-2.5 rounded-md border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
               >
                 {opt.local?.icon ? (
                   <PluginIcon host={opt.local.host} icon={opt.local.icon} className="size-4 shrink-0 text-muted" />
@@ -323,7 +323,7 @@ function PanePicker({
           <button
             type="button"
             onClick={() => onPick({ kind: "files" })}
-            className="flex items-center gap-2.5 border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
+            className="flex items-center gap-2.5 rounded-md border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
           >
             <FolderIcon className="size-4 shrink-0 text-muted" />
             <span><span className="block text-xs font-medium">{tr("Files")}</span><span className="block font-mono text-2xs text-faint">{tr("browse, preview and transfer files")}</span></span>
@@ -331,7 +331,7 @@ function PanePicker({
           <button
             type="button"
             onClick={() => setLevel("session")}
-            className="flex items-center gap-2.5 border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
+            className="flex items-center gap-2.5 rounded-md border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
           >
             <ChatsCircleIcon className="size-4 shrink-0 text-muted" />
             <span>
@@ -342,9 +342,9 @@ function PanePicker({
           <button
             type="button"
             onClick={() => setLevel("chat")}
-            className="flex items-center gap-2.5 border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
+            className="flex items-center gap-2.5 rounded-md border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
           >
-            <LightningIcon className="size-4 shrink-0 text-warn-fg/80" />
+            <LightningIcon className="size-4 shrink-0 text-muted" />
             <span>
               <span className="block text-xs font-medium">{tr("Instant Chat")}</span>
               <span className="block truncate font-mono text-2xs text-faint">{tr("daily chat")}</span>
@@ -353,9 +353,9 @@ function PanePicker({
           <button
             type="button"
             onClick={() => setLevel("terminal")}
-            className="flex items-center gap-2.5 border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
+            className="flex items-center gap-2.5 rounded-md border border-border bg-bg px-3 py-2.5 text-left hover:border-fg hover:bg-hover"
           >
-            <TerminalWindowIcon className="size-4 shrink-0 text-ok/80" />
+            <TerminalWindowIcon className="size-4 shrink-0 text-muted" />
             <span>
               <span className="block text-xs font-medium">{tr("Terminal")}</span>
               <span className="block font-mono text-2xs text-faint">{tr("shell")}</span>
@@ -385,7 +385,7 @@ function MissingContent({ note, onReset }: { note: string; onReset: () => void }
       <button
         type="button"
         onClick={onReset}
-        className="flex items-center gap-1 rounded border border-border px-2 py-1 font-mono text-2xs text-accent hover:bg-hover"
+        className="flex items-center gap-1 rounded-sm border border-border px-2 py-1 font-mono text-2xs text-accent hover:bg-hover"
       >
         {tr("pick new content")}
       </button>
@@ -553,7 +553,7 @@ function PaneActions({
           title={tr("change content")}
           aria-label={tr("change content")}
           onClick={onSwitch}
-          className="shrink-0 px-1.5 py-0.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+          className="shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
         >
           {tr("switch")}
         </button>
@@ -563,7 +563,7 @@ function PaneActions({
         title={tr("close pane")}
         aria-label={tr("close pane")}
         onClick={onClose}
-        className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg"
+        className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg"
       >
         <XIcon className="size-3.5" />
       </button>

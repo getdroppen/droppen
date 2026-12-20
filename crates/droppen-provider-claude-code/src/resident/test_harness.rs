@@ -760,6 +760,8 @@ impl Harness {
             permission: None,
             model: live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned),
             turbo: None,
+            permission_mode: live.as_ref().and_then(|live| live.running_permission(None)),
+            scheduled: Some(0),
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         registry.residents.lock().expect("residents").insert(
@@ -779,6 +781,7 @@ impl Harness {
                 link,
                 record: "record-under-test".to_string(),
                 live,
+                cli_permission: None,
                 recipe: Some(recipe(&bin, &spawns, &after, recipe_fingerprint.unwrap_or_default())),
                 tx: tx.clone(),
                 rx,

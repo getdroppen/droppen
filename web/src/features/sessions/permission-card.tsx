@@ -69,7 +69,7 @@ export function PendingPermissions({
 }) {
   if (permissions.length === 0) return null;
   return (
-    <div data-permissions-dock="" className="flex flex-col">
+    <div data-permissions-dock="" className="flex flex-col gap-2 px-4 pt-2 max-md:px-2">
       {permissions.map((permission) => (
         <PermissionCard key={permission.requestId} record={permission} session={session} hold={hold} />
       ))}
@@ -233,21 +233,31 @@ export function PermissionCardView({
       data-permission={permission.state}
       data-permission-id={permission.requestId}
       data-signal="asking"
-      className="border-t border-border bg-warn/7 px-4 py-2.5 shadow-[inset_2px_0_0_var(--color-warn)]"
+      className="relative overflow-hidden rounded-md border border-border bg-warn/7 px-3.5 py-2.5"
     >
-      <div className="mb-1.5 flex items-center gap-2 font-mono text-[10px] leading-[14px]">
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn" />
+      <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] leading-[14px]">
         {open ? (
-          <span data-signal="warn" className="inline-flex h-4 items-center gap-1 bg-warn px-1 font-semibold text-on-signal">
-            <ShieldWarningIcon className="size-3" />
+          <span
+            data-signal="warn"
+            className="inline-flex min-h-4 shrink-0 items-center gap-1 rounded-sm bg-warn px-1.5 py-0.5 leading-none font-semibold whitespace-nowrap text-on-signal"
+          >
+            <ShieldWarningIcon className="size-3 shrink-0" />
             {t("permission required")}
           </span>
         ) : null}
-        <span data-label="" className="label-caps font-semibold text-fg">
-          {t("PERMISSION")}
+        <span data-label="" className="shrink-0 font-sans text-2xs font-medium text-fg">
+          {t("Permission")}
         </span>
-        {permission.toolName && <span className="border border-border bg-bg px-1 text-muted">{permission.toolName}</span>}
+        {permission.toolName && (
+          <span className="max-w-full rounded-sm border border-border bg-bg px-1.5 break-all text-muted">
+            {permission.toolName}
+          </span>
+        )}
         {permission.createdAt && (
-          <span className="ml-auto tabular-nums text-faint">{formatTime(permission.createdAt)}</span>
+          <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums text-faint">
+            {formatTime(permission.createdAt)}
+          </span>
         )}
       </div>
 
@@ -255,7 +265,7 @@ export function PermissionCardView({
         <div className="font-mono text-xs leading-5 font-medium break-words text-fg">{permission.title}</div>
         {permission.reason && <div className="text-2xs leading-4 break-words text-muted">{permission.reason}</div>}
         {permission.input && (
-          <pre className="max-h-36 overflow-y-auto border border-border bg-raised px-2 py-1.5 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg select-text">
+          <pre className="max-h-36 overflow-y-auto rounded-sm border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg select-text">
             {permission.input}
           </pre>
         )}
@@ -274,7 +284,7 @@ export function PermissionCardView({
                 data-permission-kind={option.kind}
                 onClick={() => onSelect!(option.id)}
                 className={cn(
-                  "h-7 px-2.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                  "h-7 rounded-sm px-2.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-9",
                   optionClass(option.kind),
                 )}
               >
@@ -286,7 +296,7 @@ export function PermissionCardView({
                 type="button"
                 data-permission-cancel=""
                 onClick={onCancel}
-                className="h-7 px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
+                className="h-7 rounded-sm px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40 pointer-coarse:h-9"
               >
                 {t("cancel")}
               </button>

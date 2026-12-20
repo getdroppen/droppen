@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -50,6 +50,7 @@ import {
   writeQuestionDraft,
 } from "./question-draft";
 import type { DraftStorage } from "./session-draft";
+import { InBubbleContext } from "./transcript-context";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
 
@@ -329,6 +330,7 @@ export function QuestionCardView({
   onLookAgain?: () => void;
 }) {
   const { t } = useTranslation();
+  const inBubble = useContext(InBubbleContext);
   // The record's copy first: the transcript only carries the structured
   // options while the call is unanswered, and a settled card still has to say
   // what was asked.
@@ -339,17 +341,26 @@ export function QuestionCardView({
     <div
       data-question={question?.state ?? "record"}
       data-signal="asking"
-      className="border-b border-border bg-warn/7 px-4 pt-2 pb-3 shadow-[inset_2px_0_0_var(--color-warn)]"
+      className={cn(
+        "relative overflow-hidden rounded-md border border-border bg-warn/7 px-3.5 pt-2.5 pb-3",
+        inBubble ? "my-1.5" : "mx-4 my-1.5 max-md:mx-2",
+      )}
     >
-      <div className="mb-1.5 flex items-center gap-2 font-mono text-[10px] leading-[14px]">
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn" />
+      <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] leading-[14px]">
         {open && question.state === "pending" ? (
-          <span data-signal="warn" className="inline-flex h-4 items-center bg-warn px-1 font-semibold text-on-signal">{t("waiting for your answer")}</span>
+          <span
+            data-signal="warn"
+            className="inline-flex min-h-4 shrink-0 items-center rounded-sm bg-warn px-1.5 py-0.5 leading-none font-semibold whitespace-nowrap text-on-signal"
+          >
+            {t("waiting for your answer")}
+          </span>
         ) : null}
-        <span data-label="" className="label-caps font-semibold text-fg">? {t("QUESTION")}</span>
-        {item.meta && <span className="text-faint">{item.meta}</span>}
-        {open && question.state !== "pending" && <span data-signal="warn" className="text-warn-fg">{t("expired")}</span>}
+        <span data-label="" className="shrink-0 font-sans text-2xs font-medium text-fg">? {t("Question")}</span>
+        {item.meta && <span className="min-w-0 break-words text-faint">{item.meta}</span>}
+        {open && question.state !== "pending" && <span data-signal="warn" className="shrink-0 whitespace-nowrap text-warn-fg">{t("expired")}</span>}
         {item.timestamp && (
-          <span className="ml-auto tabular-nums text-faint">{formatTime(item.timestamp)}</span>
+          <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums text-faint">{formatTime(item.timestamp)}</span>
         )}
       </div>
       {open ? (
@@ -395,7 +406,7 @@ function Mark({ kind, on }: { kind: "checkbox" | "radio"; on: boolean }) {
       aria-hidden="true"
       className={cn(
         "mt-0.5 flex size-3 shrink-0 items-center justify-center border",
-        kind === "radio" ? "rounded-full" : "",
+        kind === "radio" ? "rounded-full" : "rounded-xs",
         on ? (kind === "radio" ? "border-fg text-fg" : "border-fg bg-fg text-bg") : "border-border-strong",
       )}
       data-shape={kind === "radio" ? "radio" : undefined}
@@ -455,13 +466,13 @@ function OpenQuestion({
         return (
           <div key={qi} className="flex min-w-0 flex-col gap-1">
             {entry.header && (
-              <span className="font-mono text-[10px] tracking-wide text-faint uppercase">{entry.header}</span>
+              <span className="font-sans text-2xs font-medium text-faint">{entry.header}</span>
             )}
             <div className="text-xs leading-5 whitespace-pre-wrap">{entry.question}</div>
             <div
               role={tap ? undefined : entry.multiSelect ? "group" : "radiogroup"}
               aria-label={tap ? undefined : entry.question}
-              className="flex flex-col"
+              className="flex flex-col gap-1.5"
             >
               {entry.options.map((opt, oi) => {
                 const on = picked.includes(oi);
@@ -478,8 +489,8 @@ function OpenQuestion({
                       if (tap) send(next);
                     }}
                     className={cn(
-                      "-mt-px flex items-start gap-2 border bg-bg px-2.5 py-1.5 text-left text-xs first:mt-0 disabled:cursor-not-allowed disabled:opacity-50",
-                      on ? "relative z-[1] border-fg" : "border-border hover:bg-hover",
+                      "flex items-start gap-2 rounded-sm border bg-bg px-2.5 py-1.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-10 pointer-coarse:py-2",
+                      on ? "border-fg bg-selected" : "border-border hover:bg-hover",
                     )}
                   >
                     {!tap && <Mark kind={kind} on={on} />}
@@ -490,7 +501,7 @@ function OpenQuestion({
                   </button>
                 );
               })}
-              <div className="flex min-w-0 items-center gap-1">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <input
                   type="text"
                   value={other}
@@ -505,7 +516,7 @@ function OpenQuestion({
                     e.preventDefault();
                     send(draft);
                   }}
-                  className="h-7 min-w-0 flex-1 border border-border bg-bg px-2 text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none disabled:opacity-50"
+                  className="h-7 min-w-0 flex-1 rounded-sm border border-border-field bg-bg px-2 text-xs text-fg placeholder:text-faint hover:border-border-strong focus:border-fg focus:outline-none disabled:opacity-50 max-md:h-9 pointer-coarse:h-10"
                 />
                 {tap && (
                   <button
@@ -514,7 +525,7 @@ function OpenQuestion({
                     title={t("send answer")}
                     aria-label={t("send answer")}
                     onClick={() => send(draft)}
-                    data-variant="primary" className="flex size-7 shrink-0 items-center justify-center bg-fg text-bg hover:bg-fg/85 disabled:opacity-40"
+                    data-variant="primary" className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-fg text-bg hover:bg-fg/85 disabled:opacity-40 max-md:size-9 pointer-coarse:size-10"
                   >
                     <PaperPlaneTiltIcon className="size-3.5" />
                   </button>
@@ -530,7 +541,7 @@ function OpenQuestion({
             type="button"
             disabled={held || body === null}
             onClick={() => send(draft)}
-            data-variant="primary" className="h-7 bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40"
+            data-variant="primary" className="h-7 rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40 pointer-coarse:h-9"
           >
             {t("send answers")}
           </button>
@@ -541,7 +552,7 @@ function OpenQuestion({
             disabled={held}
             onClick={onDismiss}
             title={t("the agent is told you chose not to answer, and carries on with its own judgement")}
-            className="h-7 px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
+            className="h-7 rounded-sm px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40 pointer-coarse:h-9"
           >
             {t("let the agent decide")}
           </button>
@@ -585,7 +596,7 @@ function SettledQuestion({ question, entries }: { question: SessionQuestion; ent
         return (
           <div key={qi} className="min-w-0">
             {entry.header && (
-              <span className="font-mono text-[10px] tracking-wide text-faint uppercase">{entry.header}</span>
+              <span className="font-sans text-2xs font-medium text-faint">{entry.header}</span>
             )}
             <div className="text-xs leading-5 whitespace-pre-wrap">{entry.question}</div>
             {answer && (

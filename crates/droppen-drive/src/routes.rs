@@ -50,8 +50,8 @@ pub(crate) use interactive::{already_settled, build_answer, map_live_question_ou
 #[cfg(test)]
 use interactive::{expired_answer_options, settle_question};
 pub use lifecycle::{
-    archive_session, drop_queued_message, interrupt_session, pin_session, rename_session, steer_queued_message, stop_background_task, ArchiveResult,
-    SessionPin,
+    apply_session_settings, archive_session, drop_queued_message, interrupt_session, pin_session, rename_session, steer_queued_message,
+    stop_background_task, ApplySettingsResult, ArchiveResult, SessionPin, SettingsApplied,
 };
 #[cfg(test)]
 use lifecycle::{queue_result, register_archive_task_done_waiter};
@@ -728,6 +728,7 @@ impl DriveState {
             .post("/api/sessions/{source}/{id}/tasks/{taskId}/stop", stop_background_task)
             .delete("/api/sessions/{source}/{id}/queue/{qid}", drop_queued_message)
             .post("/api/sessions/{source}/{id}/queue/{qid}/steer", steer_queued_message)
+            .post("/api/sessions/{source}/{id}/settings/apply", apply_session_settings)
             .get("/api/sessions/{source}/{id}/questions", session_questions)
             .post("/api/sessions/{source}/{id}/questions/{requestId}/answer", answer_question)
             .post("/api/sessions/{source}/{id}/questions/{requestId}/dismiss", dismiss_question)

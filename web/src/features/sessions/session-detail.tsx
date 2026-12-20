@@ -1445,7 +1445,7 @@ export function SessionDetailInner({
           {!paneActions && <MachineLink
             to={chat ? "/chat" : "/sessions"}
             title={t("back")}
-            className="flex size-9 shrink-0 items-center justify-center text-muted hover:bg-hover md:hidden"
+            className="flex size-9 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover md:hidden"
           >
             <CaretLeftIcon className="size-4" />
           </MachineLink>}
@@ -1455,7 +1455,7 @@ export function SessionDetailInner({
           {data.injection?.state === "failed" && !data.injection.interrupted && (
             <span
               data-signal="failed"
-              className="inline-flex h-4 shrink-0 items-center bg-danger/15 px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap text-danger shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-danger)_50%,transparent)]"
+              className="inline-flex h-4 shrink-0 items-center rounded-sm bg-danger/15 px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap text-danger shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-danger)_50%,transparent)]"
             >
               {t("failed")}
             </span>
@@ -1865,7 +1865,7 @@ export function SessionDetailInner({
             onPointerDown={(e) => handleJumpPointerDown(e, jumpPointerPendingRef, glueToBottom)}
             onClick={(e) => handleJumpClick(e, jumpPointerPendingRef, glueToBottom)}
             className={cn(
-              "ml-auto flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 border border-border-strong bg-bg px-1.5 text-muted hover:bg-hover hover:text-fg",
+              "ml-auto flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-sm border border-border-strong bg-bg px-1.5 text-muted hover:bg-hover hover:text-fg",
               !jumpShown && "invisible",
             )}
           >

@@ -1,6 +1,6 @@
-import { Menu } from "@base-ui/react/menu";
 import { ArchiveIcon, DotsThreeIcon, CircleNotchIcon, PencilSimpleIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 /** Low-frequency actions share one slot; search and pin remain directly accessible. */
 export function SessionActionsMenu({
@@ -14,37 +14,31 @@ export function SessionActionsMenu({
 }) {
   const { t } = useTranslation();
   return (
-    <Menu.Root>
-      <Menu.Trigger
+    <DropdownMenu>
+      <DropdownMenuTrigger
         title={t("session actions")}
         aria-label={t("session actions")}
-        className="flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg"
+        className="flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg pointer-coarse:-mx-1 pointer-coarse:size-9 pointer-coarse:focus-visible:-outline-offset-2"
       >
         {archiving ? <CircleNotchIcon className="size-3.5 animate-spin" /> : <DotsThreeIcon className="size-3.5" />}
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-50 outline-none">
-          <Menu.Popup className="min-w-44 max-w-[calc(100vw-2rem)] border border-border-strong bg-bg py-1 outline-none">
-            <Menu.Item
-              onClick={onRename}
-              className="flex w-full cursor-pointer items-center gap-2 px-3 py-1 text-left font-mono text-2xs text-fg outline-none data-[highlighted]:bg-hover"
-            >
-              <PencilSimpleIcon className="size-3.5 shrink-0" />
-              {t("rename session")}
-            </Menu.Item>
-            {onArchive && (
-              <Menu.Item
-                disabled={archiving}
-                onClick={onArchive}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1 text-left font-mono text-2xs text-danger outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-hover"
-              >
-                <ArchiveIcon className="size-3.5 shrink-0" />
-                {t("archive session")}
-              </Menu.Item>
-            )}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="bottom" align="end" sideOffset={4} className="min-w-44 max-w-[calc(100vw-2rem)]">
+        <DropdownMenuItem onClick={onRename} className="gap-2">
+          <PencilSimpleIcon className="size-3.5" />
+          {t("rename session")}
+        </DropdownMenuItem>
+        {onArchive && (
+          <DropdownMenuItem
+            disabled={archiving}
+            onClick={onArchive}
+            data-signal="failed"
+            className="gap-2 text-danger data-[disabled]:pointer-events-none data-[disabled]:text-danger data-[disabled]:opacity-40"
+          >
+            <ArchiveIcon className="size-3.5" />
+            {t("archive session")}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

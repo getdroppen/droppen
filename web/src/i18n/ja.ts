@@ -877,7 +877,7 @@ export const ja: Record<string, string> = {
   "the device turned this down, and shows it open again": "デバイスはこの決定を受け付けず、まだ未処理と表示しています",
   "the device did not answer, and could not say whether it took the decision": "デバイスが応答せず、この決定を受け取ったか確認できませんでした",
   "the device lists this as decided, but the session has not said so yet": "デバイスではこの項目は決定済みと表示されていますが、セッションはまだそれを確認していません",
-  "PERMISSION": "権限リクエスト",
+  "Permission": "権限リクエスト",
   "decided": "処理済み",
   "cancelled": "キャンセル済み",
   // The activity bar while the agent thinks (turn-status.tsx).
@@ -1163,7 +1163,7 @@ export const ja: Record<string, string> = {
   "no terminals — create one with +": "ターミナルがありません — + で新規作成",
   "select or create a terminal": "ターミナルを選択するか、新しく作成してください",
   "Archive all {{n}} sessions under \"{{dir}}\"?": "「{{dir}}」の {{n}} 件のセッションをすべてアーカイブしますか？",
-  "QUESTION": "質問",
+  "Question": "質問",
   "USER": "ユーザー",
   "AGENT": "エージェント",
   "SYS": "システム",

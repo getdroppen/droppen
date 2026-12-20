@@ -117,7 +117,26 @@ pub(crate) struct Fingerprint {
     pub questions: bool,
 }
 
+/// The mode the CLI runs in when nothing on its command line names one.
+const CLI_DEFAULT_PERMISSION: &str = "default";
+
 impl Fingerprint {
+    /// The permission mode a process started with `self` runs in, as the
+    /// composer's picker names it: `reported`, the mode the CLI said in its
+    /// last `system:init`, else `--permission-mode`, else the CLI's own
+    /// [`CLI_DEFAULT_PERMISSION`] — never nothing, because a process always
+    /// runs in some mode. The picker's ids are the CLI's own names, so there
+    /// is nothing to translate.
+    ///
+    /// `None` for an instant chat, which runs with every tool disabled and has
+    /// no permission mode to speak of.
+    pub(super) fn running_permission(&self, reported: Option<&str>) -> Option<String> {
+        if self.chat {
+            return None;
+        }
+        Some(reported.or(self.permission.as_deref()).unwrap_or(CLI_DEFAULT_PERMISSION).to_owned())
+    }
+
     /// The name the process runs its model under: the one the CLI answered
     /// with, else the one it was asked for. `deepseek-v4.1-flash[1m]` either
     /// way, which is the point: the transcript names that process' model

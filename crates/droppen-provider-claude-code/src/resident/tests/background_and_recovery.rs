@@ -1378,6 +1378,8 @@ async fn deliver_with_cold_uses_cold_recipe_when_exiting_resident_drops_message(
             permission: None,
             model: None,
             turbo: None,
+            permission_mode: None,
+            scheduled: None,
         })),
     };
     {

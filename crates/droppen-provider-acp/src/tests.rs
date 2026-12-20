@@ -8,6 +8,8 @@ use std::process::Stdio;
 
 /// Sessions reopened for a message, whatever becomes of its request.
 mod cold_reopen;
+/// The permission mode the row reports.
+mod permission_mode;
 
 /// The ACP provider and no other, on the base's own injection registry
 /// at a home ([`droppen_provider::testing::injection_registry`]: stand-in
@@ -1676,6 +1678,16 @@ async fn a_probe_and_a_check_start_their_agent_outside_the_gate() {
     );
 }
 
+fn known_offer<'a>(agent: &'a AcpAgent, offered: &'a [ConfigOption], available_models: &'a [String]) -> Offer<'a> {
+    Offer {
+        agent,
+        offered,
+        available_models,
+        modes: None,
+        known: true,
+    }
+}
+
 #[test]
 fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permission() {
     let agent = AcpAgent {
@@ -1724,20 +1736,21 @@ fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permiss
     .expect("offered");
 
     // 1. Valid persisted picks fill open fields without overriding explicit ones.
+    let offer = known_offer(&agent, &offered, &[]);
     let picks = droppen_provider::Picks {
         model: Some("fast-m".into()),
         effort: Some("high".into()),
         permission: Some("auto".into()),
     };
     let mut msg = message("hello", &SendOptions::default());
-    apply_cold_picks(&agent, &offered, &[], None, true, &picks, false, &mut msg);
+    offer.apply_cold_picks(&picks, false, &mut msg);
     assert_eq!(msg.model.as_deref(), Some("fast-m"));
     assert_eq!(msg.effort.as_deref(), Some("high"));
     assert_eq!(msg.permission.as_deref(), Some("auto"));
 
     // 2. Chats never adopt a persisted permission mode.
     let mut chat_msg = message("hello", &SendOptions::default());
-    apply_cold_picks(&agent, &offered, &[], None, true, &picks, true, &mut chat_msg);
+    offer.apply_cold_picks(&picks, true, &mut chat_msg);
     assert_eq!(chat_msg.model.as_deref(), Some("fast-m"));
     assert_eq!(chat_msg.effort.as_deref(), Some("high"));
     assert_eq!(chat_msg.permission, None);
@@ -1749,26 +1762,22 @@ fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permiss
         permission: Some("removed-mode".into()),
     };
     let mut stale_msg = message("hello", &SendOptions::default());
-    apply_cold_picks(&agent, &offered, &[], None, true, &stale, false, &mut stale_msg);
+    offer.apply_cold_picks(&stale, false, &mut stale_msg);
     assert_eq!(stale_msg.model, None);
     assert_eq!(stale_msg.effort, None);
     assert_eq!(stale_msg.permission, None);
 
     // 3b. Per-model effort ladders: effort unique to target model is restored,
     //     while effort absent from target model's ladder is skipped (never clamped).
-    let available = vec![
-        "default-m-medium".to_string(),
-        "default-m-high".to_string(),
-        "fast-m-high".to_string(),
-        "fast-m-max".to_string(),
-    ];
+    let available = ["default-m-medium", "default-m-high", "fast-m-high", "fast-m-max"].map(str::to_string);
+    let offer_with_ladders = known_offer(&agent, &offered, &available);
     let wide_picks = droppen_provider::Picks {
         model: Some("fast-m".into()),
         effort: Some("max".into()),
         permission: None,
     };
     let mut wide_msg = message("hello", &SendOptions::default());
-    apply_cold_picks(&agent, &offered, &available, None, true, &wide_picks, false, &mut wide_msg);
+    offer_with_ladders.apply_cold_picks(&wide_picks, false, &mut wide_msg);
     assert_eq!(wide_msg.model.as_deref(), Some("fast-m"));
     assert_eq!(wide_msg.effort.as_deref(), Some("max"));
 
@@ -1778,7 +1787,7 @@ fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permiss
         permission: None,
     };
     let mut bad_effort_msg = message("hello", &SendOptions::default());
-    apply_cold_picks(&agent, &offered, &available, None, true, &bad_effort_picks, false, &mut bad_effort_msg);
+    offer_with_ladders.apply_cold_picks(&bad_effort_picks, false, &mut bad_effort_msg);
     assert_eq!(bad_effort_msg.model.as_deref(), Some("fast-m"));
     assert_eq!(
         bad_effort_msg.effort, None,
@@ -1788,7 +1797,7 @@ fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permiss
     // 3c. An agent known to offer nothing skips all stored picks so
     //     `check_picks` does not reject a flag-less cold follow-up.
     let mut empty_agent_msg = message("hello", &SendOptions::default());
-    apply_cold_picks(&agent, &[], &[], None, true, &picks, false, &mut empty_agent_msg);
+    known_offer(&agent, &[], &[]).apply_cold_picks(&picks, false, &mut empty_agent_msg);
     assert_eq!(empty_agent_msg.model, None);
     assert_eq!(empty_agent_msg.effort, None);
     assert_eq!(empty_agent_msg.permission, None);
@@ -1811,6 +1820,7 @@ fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permiss
         }))
         .expect("yolo mode"),
     );
+    let yolo_offer = known_offer(&agent, &offered_with_yolo, &[]);
     for (stored, expected) in [("turbo", None), ("TURBO", None), ("yolo", Some("yolo")), ("YOLO", None)] {
         let dangerous_picks = droppen_provider::Picks {
             model: Some("fast-m".into()),
@@ -1818,7 +1828,7 @@ fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permiss
             permission: Some(stored.into()),
         };
         let mut msg = message("hello", &SendOptions::default());
-        let notices = apply_cold_picks(&agent, &offered_with_yolo, &[], None, true, &dangerous_picks, false, &mut msg).notices;
+        let notices = yolo_offer.apply_cold_picks(&dangerous_picks, false, &mut msg).notices;
         assert_eq!(msg.model.as_deref(), Some("fast-m"), "safe model still restored for {stored}");
         assert_eq!(msg.effort.as_deref(), Some("high"), "safe effort still restored for {stored}");
         assert_eq!(msg.permission.as_deref(), expected, "cold reopen permission for {stored}");
@@ -2208,13 +2218,14 @@ fn apply_cold_picks_skips_removed_dangerous_modes_and_turbo_with_notices() {
     .expect("mode option")];
 
     // 1. Removed `yolo` mode -> skipped with visible notice.
+    let offer = known_offer(&plain_agent, &offered_safe_only, &[]);
     let mut msg = message("hi", &SendOptions::default());
     let picks = droppen_provider::Picks {
         model: None,
         effort: None,
         permission: Some("yolo".into()),
     };
-    let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+    let out = offer.apply_cold_picks(&picks, false, &mut msg);
     assert_eq!(msg.permission, None, "removed yolo must be skipped");
     assert!(out.skipped_permission);
     assert_eq!(out.notices.len(), 1);
@@ -2227,7 +2238,7 @@ fn apply_cold_picks_skips_removed_dangerous_modes_and_turbo_with_notices() {
         effort: None,
         permission: Some("allow-all".into()),
     };
-    let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+    let out = offer.apply_cold_picks(&picks, false, &mut msg);
     assert_eq!(msg.permission, None, "removed custom dangerous mode must be skipped");
     assert!(out.skipped_permission);
     assert_eq!(out.notices.len(), 1);
@@ -2244,7 +2255,7 @@ fn apply_cold_picks_skips_removed_dangerous_modes_and_turbo_with_notices() {
         effort: None,
         permission: Some("turbo".into()),
     };
-    let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+    let out = offer.apply_cold_picks(&picks, false, &mut msg);
     assert_eq!(msg.permission, None, "unsupported turbo must be skipped");
     assert!(out.skipped_permission);
     assert_eq!(out.notices.len(), 1);
