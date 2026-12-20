@@ -226,54 +226,41 @@ async fn check_http(
     timeout: Duration,
     redact: &(dyn Fn(&str) -> String + Send + Sync),
 ) -> McpServerCheck {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let init_call = match post_http_jsonrpc(http, server, &initialize_request(), 1, None, None, deadline, redact).await
-    {
+    let mut session = HttpSession {
+        http,
+        server,
+        deadline: tokio::time::Instant::now() + timeout,
+        redact,
+        session_id: None,
+        protocol_version: None,
+    };
+    let init_call = match session.call(&initialize_request(), 1).await {
         Ok(call) => call,
         Err(check) => return check,
     };
+    session.session_id = init_call.session_id;
 
     let init = match parse_initialize_response(&init_call.body, redact) {
         Ok(summary) => summary,
         Err(check) => {
-            close_http_session(http, server, init_call.session_id.as_deref()).await;
+            session.close().await;
             return check;
         }
     };
-    let session_id = init_call.session_id;
-    let protocol_version = init.protocol_version.clone();
+    session.protocol_version = init.protocol_version.clone();
 
     // Best-effort `notifications/initialized` per MCP Streamable HTTP spec.
-    let _ = post_http_notification(
-        http,
-        server,
-        &initialized_notification(),
-        session_id.as_deref(),
-        protocol_version.as_deref(),
-        deadline,
-    )
-    .await;
+    let _ = session.notify(&initialized_notification()).await;
 
-    let tools_call = match post_http_jsonrpc(
-        http,
-        server,
-        &tools_list_request(),
-        2,
-        session_id.as_deref(),
-        protocol_version.as_deref(),
-        deadline,
-        redact,
-    )
-    .await
-    {
+    let tools_call = match session.call(&tools_list_request(), 2).await {
         Ok(call) => call,
         Err(check) => {
-            close_http_session(http, server, session_id.as_deref()).await;
+            session.close().await;
             return check;
         }
     };
 
-    close_http_session(http, server, session_id.as_deref()).await;
+    session.close().await;
 
     match parse_tools_response(&tools_call.body, redact) {
         Ok((count, names)) => ready_check(init, count, names),
@@ -286,168 +273,196 @@ struct HttpJsonRpcAnswer {
     session_id: Option<String>,
 }
 
-fn attach_server_headers(
-    mut req: reqwest::RequestBuilder,
-    server: &McpServer,
-    session_id: Option<&str>,
-    protocol_version: Option<&str>,
-) -> reqwest::RequestBuilder {
-    req = req
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream");
-    if let Some(sid) = session_id {
-        req = req.header("mcp-session-id", sid);
-    }
-    if let Some(ver) = protocol_version {
-        req = req.header("mcp-protocol-version", ver);
-    }
-    for header in &server.headers {
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(header.name.as_bytes()),
-            HeaderValue::from_str(&header.value),
-        ) {
-            req = req.header(name, value);
+/// Active Streamable HTTP session for a single [`check_http`] run.
+///
+/// Carries the shared check context together with the session identifier and
+/// negotiated protocol version learned from `initialize`.
+struct HttpSession<'a> {
+    /// Caller-provided HTTP client for this server's endpoint (proxy and
+    /// redirect policy already configured).
+    http: &'a reqwest::Client,
+    /// Configured MCP server being checked (endpoint URL and custom headers).
+    server: &'a McpServer,
+    /// Overall deadline for the check; each POST request and its response read
+    /// use the time remaining until this instant, while [`Self::close`] uses
+    /// [`DELETE_SESSION_TIMEOUT`] instead.
+    deadline: tokio::time::Instant,
+    /// Caller-supplied redactor applied to upstream text (transport errors,
+    /// HTTP error snippets, and unexpected `Content-Type` values) before it is
+    /// returned.
+    redact: &'a (dyn Fn(&str) -> String + Send + Sync),
+    /// Server-assigned `mcp-session-id` response header from the `initialize`
+    /// HTTP call; `None` until that call returns a non-empty header. Sent on
+    /// post-init POSTs and on [`Self::close`]; any `mcp-session-id` returned by
+    /// `tools/list` is ignored.
+    session_id: Option<String>,
+    /// Negotiated `protocolVersion` parsed from the `initialize` JSON-RPC
+    /// result (not an HTTP response header); `None` until
+    /// [`parse_initialize_response`] extracts a non-empty value. Sent on
+    /// post-init POSTs and omitted by [`Self::close`].
+    protocol_version: Option<String>,
+}
+
+impl HttpSession<'_> {
+    /// Attach the JSON-RPC content/accept headers, active session headers, and
+    /// configured server headers (skipping any invalid header name or value) in
+    /// that order.
+    fn attach_headers(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        req = req
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        if let Some(sid) = self.session_id.as_deref() {
+            req = req.header("mcp-session-id", sid);
         }
-    }
-    req
-}
-
-async fn post_http_notification(
-    http: &reqwest::Client,
-    server: &McpServer,
-    payload: &Value,
-    session_id: Option<&str>,
-    protocol_version: Option<&str>,
-    deadline: tokio::time::Instant,
-) -> Result<(), ()> {
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if remaining.is_zero() {
-        return Err(());
-    }
-    let req = attach_server_headers(http.post(&server.url), server, session_id, protocol_version)
-        .timeout(remaining)
-        .json(payload);
-    req.send().await.map(|_| ()).map_err(|_| ())
-}
-
-async fn close_http_session(http: &reqwest::Client, server: &McpServer, session_id: Option<&str>) {
-    let Some(sid) = session_id else { return };
-    let req = attach_server_headers(http.delete(&server.url), server, Some(sid), None).timeout(DELETE_SESSION_TIMEOUT);
-    let _ = req.send().await;
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn post_http_jsonrpc(
-    http: &reqwest::Client,
-    server: &McpServer,
-    payload: &Value,
-    expected_id: i64,
-    session_id: Option<&str>,
-    protocol_version: Option<&str>,
-    deadline: tokio::time::Instant,
-    redact: &(dyn Fn(&str) -> String + Send + Sync),
-) -> Result<HttpJsonRpcAnswer, McpServerCheck> {
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if remaining.is_zero() {
-        return Err(McpServerCheck::ended(
-            McpServerCheckState::Unreachable,
-            Some("MCP server check timed out".into()),
-        ));
+        if let Some(ver) = self.protocol_version.as_deref() {
+            req = req.header("mcp-protocol-version", ver);
+        }
+        for header in &self.server.headers {
+            if let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(header.name.as_bytes()),
+                HeaderValue::from_str(&header.value),
+            ) {
+                req = req.header(name, value);
+            }
+        }
+        req
     }
 
-    let req = attach_server_headers(http.post(&server.url), server, session_id, protocol_version)
-        .timeout(remaining)
-        .json(payload);
-
-    let response = req.send().await.map_err(|error| {
-        let safe_url = sanitize_url_for_log(&server.url);
-        let safe_err = error.without_url();
-        let message = redact(&format!("cannot reach MCP server ({safe_url}): {safe_err}"));
-        McpServerCheck::ended(McpServerCheckState::Unreachable, Some(message))
-    })?;
-
-    let status = response.status();
-    let returned_session_id = response
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        let snippet = read_error_snippet(response, deadline, redact).await;
-        let detail = if snippet.is_empty() {
-            format!("authentication failed (HTTP {})", status.as_u16())
-        } else {
-            format!("authentication failed (HTTP {}): {snippet}", status.as_u16())
-        };
-        return Err(McpServerCheck::ended(McpServerCheckState::AuthError, Some(detail)));
+    /// Send a best-effort JSON-RPC notification over HTTP POST using the time
+    /// remaining until `self.deadline`.
+    async fn notify(&self, payload: &Value) -> Result<(), ()> {
+        let remaining = self.deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(());
+        }
+        let req = self
+            .attach_headers(self.http.post(&self.server.url))
+            .timeout(remaining)
+            .json(payload);
+        req.send().await.map(|_| ()).map_err(|_| ())
     }
 
-    if status.is_redirection() {
-        return Err(McpServerCheck::ended(
-            McpServerCheckState::ProtocolError,
-            Some(format!(
-                "MCP endpoint returned HTTP {} redirect; configure the final endpoint URL directly",
-                status.as_u16()
-            )),
-        ));
+    /// Best-effort `DELETE` to close the session assigned by `initialize`, if
+    /// any. Sends `mcp-session-id` without `mcp-protocol-version` and uses
+    /// [`DELETE_SESSION_TIMEOUT`] rather than `self.deadline`.
+    async fn close(mut self) {
+        if self.session_id.is_none() {
+            return;
+        }
+        // Session teardown sends `mcp-session-id` without `mcp-protocol-version`.
+        self.protocol_version = None;
+        let req = self
+            .attach_headers(self.http.delete(&self.server.url))
+            .timeout(DELETE_SESSION_TIMEOUT);
+        let _ = req.send().await;
     }
 
-    if !status.is_success() {
-        let snippet = read_error_snippet(response, deadline, redact).await;
-        let detail = if snippet.is_empty() {
-            format!("MCP endpoint returned HTTP {}", status.as_u16())
-        } else {
-            format!("MCP endpoint returned HTTP {}: {snippet}", status.as_u16())
-        };
-        return Err(McpServerCheck::ended(McpServerCheckState::Failed, Some(detail)));
-    }
-
-    let body = if crate::mcp_io::is_event_stream(&content_type) {
-        read_sse_jsonrpc(response, expected_id, deadline).await?
-    } else if content_type.starts_with("application/json") {
-        let (bytes, truncated) = read_bounded_bytes(response, MAX_RESPONSE_BYTES, deadline).await?;
-        if truncated {
+    /// Send a JSON-RPC request over HTTP POST and read the JSON or SSE response
+    /// matching `expected_id`, redacting upstream diagnostics via `self.redact`.
+    async fn call(&self, payload: &Value, expected_id: i64) -> Result<HttpJsonRpcAnswer, McpServerCheck> {
+        let remaining = self.deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
             return Err(McpServerCheck::ended(
-                McpServerCheckState::ProtocolError,
-                Some("MCP endpoint response exceeded 1 MiB limit".into()),
+                McpServerCheckState::Unreachable,
+                Some("MCP server check timed out".into()),
             ));
         }
-        let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| {
-            McpServerCheck::ended(
-                McpServerCheckState::ProtocolError,
-                Some("MCP endpoint returned invalid JSON".into()),
-            )
-        })?;
-        extract_jsonrpc_by_id(parsed, expected_id).ok_or_else(|| {
-            McpServerCheck::ended(
-                McpServerCheckState::ProtocolError,
-                Some("MCP JSON response did not include the expected JSON-RPC id".into()),
-            )
-        })?
-    } else {
-        return Err(McpServerCheck::ended(
-            McpServerCheckState::ProtocolError,
-            Some(redact(&format!(
-                "unexpected Content-Type from MCP endpoint (expected application/json or text/event-stream, got {:?})",
-                content_type
-            ))),
-        ));
-    };
 
-    Ok(HttpJsonRpcAnswer {
-        body,
-        session_id: returned_session_id,
-    })
+        let req = self
+            .attach_headers(self.http.post(&self.server.url))
+            .timeout(remaining)
+            .json(payload);
+
+        let response = req.send().await.map_err(|error| {
+            let safe_url = sanitize_url_for_log(&self.server.url);
+            let safe_err = error.without_url();
+            let message = (self.redact)(&format!("cannot reach MCP server ({safe_url}): {safe_err}"));
+            McpServerCheck::ended(McpServerCheckState::Unreachable, Some(message))
+        })?;
+
+        let status = response.status();
+        let returned_session_id = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            let snippet = read_error_snippet(response, self.deadline, self.redact).await;
+            let detail = if snippet.is_empty() {
+                format!("authentication failed (HTTP {})", status.as_u16())
+            } else {
+                format!("authentication failed (HTTP {}): {snippet}", status.as_u16())
+            };
+            return Err(McpServerCheck::ended(McpServerCheckState::AuthError, Some(detail)));
+        }
+
+        if status.is_redirection() {
+            return Err(McpServerCheck::ended(
+                McpServerCheckState::ProtocolError,
+                Some(format!(
+                    "MCP endpoint returned HTTP {} redirect; configure the final endpoint URL directly",
+                    status.as_u16()
+                )),
+            ));
+        }
+
+        if !status.is_success() {
+            let snippet = read_error_snippet(response, self.deadline, self.redact).await;
+            let detail = if snippet.is_empty() {
+                format!("MCP endpoint returned HTTP {}", status.as_u16())
+            } else {
+                format!("MCP endpoint returned HTTP {}: {snippet}", status.as_u16())
+            };
+            return Err(McpServerCheck::ended(McpServerCheckState::Failed, Some(detail)));
+        }
+
+        let body = if crate::mcp_io::is_event_stream(&content_type) {
+            read_sse_jsonrpc(response, expected_id, self.deadline).await?
+        } else if content_type.starts_with("application/json") {
+            let (bytes, truncated) = read_bounded_bytes(response, MAX_RESPONSE_BYTES, self.deadline).await?;
+            if truncated {
+                return Err(McpServerCheck::ended(
+                    McpServerCheckState::ProtocolError,
+                    Some("MCP endpoint response exceeded 1 MiB limit".into()),
+                ));
+            }
+            let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                McpServerCheck::ended(
+                    McpServerCheckState::ProtocolError,
+                    Some("MCP endpoint returned invalid JSON".into()),
+                )
+            })?;
+            extract_jsonrpc_by_id(parsed, expected_id).ok_or_else(|| {
+                McpServerCheck::ended(
+                    McpServerCheckState::ProtocolError,
+                    Some("MCP JSON response did not include the expected JSON-RPC id".into()),
+                )
+            })?
+        } else {
+            return Err(McpServerCheck::ended(
+                McpServerCheckState::ProtocolError,
+                Some((self.redact)(&format!(
+                    "unexpected Content-Type from MCP endpoint (expected application/json or text/event-stream, got {:?})",
+                    content_type
+                ))),
+            ));
+        };
+
+        Ok(HttpJsonRpcAnswer {
+            body,
+            session_id: returned_session_id,
+        })
+    }
 }
 
 async fn read_error_snippet(
