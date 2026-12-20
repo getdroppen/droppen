@@ -152,6 +152,9 @@ test("a clear that fails is reported, not swallowed", async () => {
       delete: async () => {
         throw new Error("the key store is gone");
       },
+      update: async () => {
+        throw new Error("the key store is gone");
+      },
     };
     const failures = await clearDeviceCopies(failing);
     assert.equal(failures.length, 2);
