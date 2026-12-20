@@ -812,20 +812,22 @@ async fn run(
     }
 }
 
-/// Borrowed context fixed across reconnects for one relay connection task ([`run`]), passed into each [`RelayLink::session`].
+/// Borrowed context fixed across reconnects for one relay task ([`run`]).
 #[derive(Clone, Copy)]
 struct RelayLink<'a> {
-    /// Agent-wide state shared with the hub link and channel handlers ([`Shared`]: identity, chain version, clock-skew state, hub sender).
+    /// Agent-wide state shared with the hub link and channel handlers.
     shared: &'a Arc<Shared>,
-    /// Relay identifier from the hub's `relay_set` (e.g. `sin-1`), used in logs, clock-skew tracking, and [`Event`] tags.
+    /// Relay id from `relay_set`, used in logs, skew state, and [`Event`].
     id: &'a str,
-    /// Generation assigned by [`Manager::reconcile`] for this connection task, echoed in [`Event::Attached`] and [`Event::Revoked`].
+    /// Generation from [`Manager::reconcile`], echoed in [`Event::Attached`]
+    /// and [`Event::Revoked`].
     generation: u64,
-    /// Dial target ([`Target::origin`] and loopback-testing [`Target::insecure`] flag) fixed for this connection generation.
+    /// Relay dial target fixed for this connection generation.
     target: &'a Target,
-    /// Current open channel count on this relay, updated by [`Self::session`] and read by [`Manager::reconcile`] before leaving.
+    /// Open channel count; updated by [`Self::session`], reset to 0 by [`run`]
+    /// when a session ends, and read by [`Manager::reconcile`] before leaving.
     channels: &'a Arc<AtomicUsize>,
-    /// Event mailbox back to [`Manager`]; [`Self::session`] reports [`Event::Attached`] on sign-in, while [`run`] reports close and [`Event::Revoked`].
+    /// Mailbox to [`Manager`] for [`Event::Attached`] and [`Event::Revoked`].
     events: &'a mpsc::UnboundedSender<Event>,
 }
 
@@ -940,7 +942,10 @@ impl RelayLink<'_> {
                             let Ok(v) = serde_json::from_str::<Value>(crate::aggregator::traffic::relay_in(text.as_str())) else { continue };
                             match v["t"].as_str() {
                                 Some("goaway") => tracing::info!(relay = %id, reason = %v["reason"], "the relay is draining"),
-                                Some("error") => tracing::warn!(relay = %id, code = %v["code"], message = %v["message"], "the relay reported an error"),
+                                Some("error") => tracing::warn!(
+                                    relay = %id, code = %v["code"], message = %v["message"],
+                                    "the relay reported an error"
+                                ),
                                 _ => {}
                             }
                         }
