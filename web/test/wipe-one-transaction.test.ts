@@ -136,6 +136,34 @@ for (const { name, make } of keyStoreBrowsers) {
     assert.deepEqual(await c.vault.epochs(), [0]);
   });
 
+  test(`${name}: a late wipe whose transaction fails, the browser signed in to the account again since, forgets nothing of the new sign-in and says what it found`, async () => {
+    const browser = make();
+    const { a, storage, open, signIn } = await signedIn(browser);
+    // b's page: its key store refuses the wipe's transaction when told to (the store read alone still answers).
+    let refuse = false;
+    const inner = browser.page();
+    const store = new Proxy(inner, {
+      get: (target, key) => {
+        if (key === "update" && refuse) return () => Promise.reject(new Error("the store refused"));
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const b = await open({ ...a.session }, store);
+    setHubShell(null);
+    await signOut(a, undefined, { dropPush: async () => undefined, finish: () => undefined });
+    const c = await signIn();
+    const [disk, notes] = [sorted(browser.disk), storage.snapshot()];
+    refuse = true;
+    const failed = await b.wipe().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    assert.deepEqual([sorted(browser.disk), storage.snapshot()], [disk, notes], "nothing deleted, in the key store or in the notes");
+    assert.ok(failed instanceof WipeError && failed.end === "again", "it fails, saying it found a later sign-in");
+    assert.deepEqual(await c.vault.epochs(), [0]);
+  });
+
   test(`${name}: a plain sign-out keeps what the next sign-in opens: the same device, its user key`, async () => {
     const browser = make();
     const { a, signIn } = await signedIn(browser);
