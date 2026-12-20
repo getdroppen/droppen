@@ -1159,3 +1159,100 @@ test("API-stored default renders default on the trigger with no pending bar or d
   assert.equal(document.querySelector("[data-permission-pending-dot]"), null, "no pending dot");
   assert.equal(document.querySelector("[data-permission-pending-bar]"), null, "no pending bar");
 });
+
+test("a Claude process taken over in another mode than picked is pending with Apply now, not unavailable", async (t) => {
+  t.after(() => resetPermissionApplyStore());
+  let applyCalls = 0;
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "PUT" && url.pathname === "/api/composer-prefs/claude/s-taken-over") {
+        const body = (await request.json()) as { permission?: string };
+        const permission = body.permission ?? "plan";
+        return Response.json({
+          defaults: { claude: { permission } },
+          sessions: { "claude/s-taken-over": { permission, updatedAt: new Date().toISOString() } },
+        });
+      }
+      if (request.method === "POST" && /\/settings\/apply$/.test(url.pathname)) {
+        applyCalls += 1;
+        return Response.json({ applied: "retired" });
+      }
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  // What the server publishes for a process whose own word it cannot vouch
+  // for: the mode the process says it runs in, and no mode as asked for.
+  const takenOver: PermissionResident = {
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 0,
+    scheduled: 0,
+    asking: false,
+    awaitingBackground: false,
+  };
+  let setResident!: (r: PermissionResident | null) => void;
+  function Stateful() {
+    const [res, setRes] = React.useState<PermissionResident | null>(takenOver);
+    setResident = setRes;
+    return <HarnessView id="s-taken-over" resident={res} />;
+  }
+  const page = await harness.mountTree(<Stateful />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "acceptEdits" } },
+        sessions: { "claude/s-taken-over": { permission: "acceptEdits" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  const dot = () => document.querySelector("[data-permission-pending-dot]");
+  const applyBtn = () => document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  const bar = () => document.querySelector<HTMLElement>("[data-permission-pending-bar]");
+  const options = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
+      text: o.textContent ?? "",
+      hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+    }));
+
+  await until("the trigger shows acceptEdits", () => trigger()?.textContent === "acceptEdits");
+  assert.equal(bar(), null, "nothing pending while the pick is the mode in force");
+
+  const planOption = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => (o.textContent ?? "").startsWith("plan"));
+  await press(trigger()!);
+  await until("options open", () => options().length > 0);
+  assert.ok(planOption(), "plan option exists");
+  await press(planOption()!);
+
+  await until("the pending bar for plan", () => bar()?.getAttribute("data-permission-notice-kind") === "claude-idle");
+  assert.match(bar()!.textContent ?? "", /Selected plan, process still running acceptEdits; restarts on the next message\./);
+  assert.doesNotMatch(bar()!.textContent ?? "", /not supported by the current model/);
+  assert.ok(dot() !== null, "the pick is marked pending");
+  await press(trigger()!);
+  await until("options reopened", () => options().length > 0);
+  assert.ok(options().some((o) => o.text.startsWith("acceptEdits") && o.hint === "In effect"), JSON.stringify(options()));
+  assert.ok(options().some((o) => o.text.startsWith("plan") && o.hint === "Pending"), JSON.stringify(options()));
+  assert.ok(options().every((o) => o.hint !== "Unavailable"), JSON.stringify(options()));
+  await press(planOption()!);
+
+  // Naming plan as asked for is how the server marks the CLI's own downgrade,
+  // which a restart cannot cure: that pair still reads as unavailable.
+  await act(async () => setResident({ ...takenOver, requestedPermissionMode: "plan" }));
+  await until("the unavailable bar", () => bar()?.getAttribute("data-permission-notice-kind") === "claude-unavailable");
+  assert.equal(applyBtn(), null, "no Apply now for a downgrade");
+  await act(async () => setResident(takenOver));
+  await until("pending again", () => bar()?.getAttribute("data-permission-notice-kind") === "claude-idle");
+
+  assert.ok(applyBtn() !== null && !applyBtn()!.disabled, "Apply now is offered and enabled");
+  await press(applyBtn()!);
+  await until("Apply now posts the apply", () => applyCalls === 1);
+});
