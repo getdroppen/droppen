@@ -772,7 +772,7 @@ const ItemRow = memo(function ItemRow({
       {inBubble ? (
         model &&
         !modelSaidAbove && (
-          <div className="mb-0.5 min-w-0 font-mono text-[10px] break-words text-muted" title={model}>
+          <div className="mb-0.5 min-w-0 font-mono text-3xs break-words text-muted" title={model}>
             {model}
           </div>
         )
