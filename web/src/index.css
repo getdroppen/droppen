@@ -191,8 +191,11 @@
      `//` stay the characters that were typed, not JetBrains Mono's ligatures. */
   --font-mono--font-feature-settings: "calt" 0;
 
+  --text-3xs: 0.625rem;
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
+  --text-transcript: 0.8125rem;
+  --leading-transcript: 1.3125rem;
   --text-ui: 0.8125rem;
   --text-ui--line-height: 1.125rem;
   --text-ui--font-weight: 400;
@@ -449,7 +452,7 @@ body {
   @apply bg-bg text-fg antialiased;
   position: fixed;
   inset: 0;
-  font-size: 0.8125rem;
+  font-size: var(--text-transcript);
   /* viewport-fit=cover lets the page paint under the status bar, the notch and
      the home indicator. The shell insets itself from the first three; the
      bottom-most chrome pads itself out of the last (`.pb-safe`). The body
@@ -563,7 +566,9 @@ body {
   padding: 0 4px;
   background: var(--color-fg);
   color: var(--color-bg);
-  font: 0.625rem/1rem var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+  line-height: 1rem;
   white-space: nowrap;
   pointer-events: none;
 }

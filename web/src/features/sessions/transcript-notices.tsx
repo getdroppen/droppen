@@ -238,7 +238,7 @@ export function SyntheticNotice({ item, rowClass }: { item: TranscriptItem; rowC
   return (
     <div data-signal="warn" className={cn("relative overflow-hidden bg-warn/5", rowClass)}>
       <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn/60" />
-      <div className="mb-0.5 flex items-center gap-1.5 font-mono text-[0.625rem] text-warn-fg">
+      <div className="mb-0.5 flex items-center gap-1.5 font-mono text-3xs text-warn-fg">
         <WarningIcon className="size-3 shrink-0" />
         <span>{t("from the CLI, not from the model")}</span>
       </div>

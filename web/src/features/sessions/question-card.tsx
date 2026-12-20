@@ -347,7 +347,7 @@ export function QuestionCardView({
       )}
     >
       <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn" />
-      <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[0.625rem] leading-3.5">
+      <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-3xs leading-3.5">
         {open && question.state === "pending" ? (
           <span
             data-signal="warn"
@@ -614,7 +614,7 @@ function SettledQuestion({ question, entries }: { question: SessionQuestion; ent
         </div>
       )}
       <div
-        className={cn("font-mono text-[0.625rem]", look.tone)}
+        className={cn("font-mono text-3xs", look.tone)}
         title={formatExactTime(question.answeredAt) || undefined}
         data-settled={question.state}
       >
