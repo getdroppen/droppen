@@ -47,7 +47,12 @@ export function wipeFailures(error: unknown): string[] {
  * earlier one did, and what failed is thrown at the end ({@link WipeError}).
  * First the sign-in ends: `life`'s, the one the page opened into, if the
  * browser is still in it; with none (a page that could not open the
- * account), whichever the browser is in.
+ * account), whichever the browser is in. A page whose sign-in a later one
+ * replaced forgets nothing more when that is the same account's: the keys,
+ * records and notes are the new sign-in's now. When it is another account's,
+ * the browser's device keys and wrap key are that sign-in's, and stay; what
+ * is `account`'s alone (its sealed keys, keyring copy, notes, seen record)
+ * goes all the same.
  */
 export async function forgetBrowser(input: {
   store: KeyStore;
@@ -61,17 +66,25 @@ export async function forgetBrowser(input: {
   const { store, storage, account, deviceId } = input;
   const [vault, hostKeys, renewalStash, keyring] = input.vaults;
   const failures: string[] = [];
-  const step = async (what: string, work: () => Promise<unknown> | unknown) => {
+  const step = async <T>(what: string, work: () => Promise<T> | T): Promise<T | undefined> => {
     try {
-      await work();
+      return await work();
     } catch (error) {
       failures.push(`${what}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200));
+      return undefined;
     }
   };
-  await step("sign-in", () => (input.life ? input.life.end() : endLife(store, "any", storage)));
-  // The keys that sign as this device and open what it was sealed, first.
-  await step("device keys", () => forgetDeviceKeys(store));
-  await step("local wrap key", () => forgetLocalWrapKey(store));
+  const ended = await step("sign-in", () => (input.life ? input.life.end() : endLife(store, "any", storage)));
+  if (ended === "again") {
+    console.info(`cloud account: ${account} was signed in again in this browser since this page opened: its wipe leaves that sign-in's keys as they are`);
+    return;
+  }
+  // The keys that sign as this device and open what it was sealed, first: the browser's, so not when another
+  // account's sign-in holds them now. What is this account's alone goes all the same.
+  if (ended !== "other") {
+    await step("device keys", () => forgetDeviceKeys(store));
+    await step("local wrap key", () => forgetLocalWrapKey(store));
+  }
   await step("user keys", () => vault.wipe());
   await step("host keys", () => hostKeys.wipe());
   await step("renewals", () => renewalStash.wipe());

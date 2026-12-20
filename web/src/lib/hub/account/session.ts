@@ -26,7 +26,7 @@ import type { Keyring } from "../keyring";
 import type { AccountBasics, AccountNote } from "./basics";
 import { type Refusal, refusalOf, type Standing } from "./devices";
 import { AccountError, KeysUnreadableError } from "./errors";
-import { AccountLife, resumeLife, startLife } from "./life";
+import { AccountLife, mayResumeLife, resumeLife, startLife } from "./life";
 import { RENEW_MARGIN_MS, RENEW_RETRY_MS, SECOND_REFUSAL_MS } from "./limits";
 
 /** What device session management reads of the account beyond its basics. */
@@ -243,6 +243,10 @@ export async function openAccount<T extends OpenableAccount>(
 ): Promise<T> {
   const storage = opts.storage ?? defaultStorage();
   const loginToken = session.device ? null : session.token;
+  // A kept session of a browser signed out or wiped since, or signed in to another account, goes no further:
+  // no device id is noted, no key read or made, nothing said lost for it (`life.ts`).
+  const signedOut = () => new AccountError("refused", "sign in again: this browser was signed out after it kept that session");
+  if (!loginToken && !(await mayResumeLife(store, session.account, storage))) throw signedOut();
   let id = readFrom(storage, deviceKey(session.account));
   if (!id && session.device) {
     id = session.device;
@@ -280,13 +284,13 @@ export async function openAccount<T extends OpenableAccount>(
     writeTo(storage, deviceKey(session.account), id);
     writeTo(storage, deviceSignKey(session.account), signKey);
   }
-  // The sign-in this page opens into (`life.ts`), for good: a password sign-in's, made or joined; or the one a kept
+  // The sign-in this page opens into (`life.ts`), for good: a new one for a password sign-in; or the one a kept
   // session was kept under — made now only in a browser that never had one (an upgrade), and only when the session
   // names this device, whose keys opened (new keys made just now registered a new device above, which takes a password).
   const lifeId = loginToken ? await startLife(store, session.account, storage) : await resumeLife(store, session.account, storage, session.device === id);
-  if (lifeId === null) throw new AccountError("refused", "sign in again: this browser was signed out after it kept that session");
+  if (lifeId === null) throw signedOut();
   const own: HubSession = session.device === id ? { ...session } : { account: session.account, token: "", expiresMs: 0, device: id };
-  const { account, session: sessionFlow } = create(own, id, keys, storage, new AccountLife(lifeId, store, storage));
+  const { account, session: sessionFlow } = create(own, id, keys, storage, new AccountLife(lifeId, session.account, store, storage));
   account.lostDevice = readFrom(storage, lostDeviceKey(session.account));
   account.lostWhy = account.lostDevice ? readFrom(storage, lostWhyKey(session.account)) : null;
   api.renew = account.renewer;

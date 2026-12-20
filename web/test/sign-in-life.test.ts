@@ -1,5 +1,5 @@
 // The sign-in this browser is in (`life/v1`, `lib/hub/account/life.ts`): made
-// or joined by a password sign-in, ended by a sign-out or a wipe, each in one
+// anew by every password sign-in, ended by a sign-out or a wipe, each in one
 // key store transaction; a page's account keeps the one it opened into, and
 // writes through a key store bound to it, which writes nothing once that
 // sign-in ended. A browser signed in before the record existed gets it on
@@ -16,7 +16,7 @@ import { endLife, LIFE, LifeEnded, lifeBoundStore, resumeLife, startLife } from 
 import { LIFE_IN_IDB } from "../src/lib/hub/account-storage.js";
 import { setHubShell } from "../src/features/machines/shells.js";
 import { signOut } from "../src/features/cloud/sign-out.js";
-import { browserOf, createV2Genesis, FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
+import { browserSeen, browserStorage, createV2Genesis, FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
 import { type KeyStoreBrowser, keyStoreBrowsers } from "./fake-indexeddb.js";
 import { MemoryStorage } from "./storage.js";
 
@@ -25,6 +25,8 @@ g.sessionStorage = new MemoryStorage();
 g.location = { replace: () => undefined };
 
 const ended = (e: unknown) => e instanceof LifeEnded;
+/** What a map holds, to compare before and after: its entries by name, values as they are (a `CryptoKey` is the same object). */
+const snapshot = (map: Map<string, unknown>) => new Map([...map.entries()].sort(([x], [y]) => x.localeCompare(y)));
 const idOf = (disk: Map<string, unknown>) => (disk.get(LIFE) as { id?: string } | undefined)?.id;
 
 /** A browser signed in with a password on its first page (`a`), and how more of its pages open the account. */
@@ -32,7 +34,7 @@ async function signedIn(browser: KeyStoreBrowser) {
   const hub = new FakeKeysHub();
   const first = browser.page();
   const a = await hub.device("tok", first);
-  const { storage, seen } = browserOf(first);
+  const [storage, seen] = [browserStorage(first), browserSeen(first)];
   const opts = { origin: HUB_ORIGIN, storage, seen, keyReadRetryMs: [0] };
   /** Another page of the browser opening the account with `session` (its kept device session by default). */
   const open = (session = { ...a.session }, store: KeyStore = browser.page()) => CloudAccount.open(hub.api(), session, store, opts);
@@ -62,7 +64,7 @@ for (const { name, make } of keyStoreBrowsers) {
     assert.equal(await bound.get("x"), 2);
 
     // Another page signs the browser out: every write of the old sign-in is refused, whole.
-    assert.equal(await endLife(b, { id }, storage), true);
+    assert.equal(await endLife(b, { id, account: "a-1" }, storage), "ended");
     await assert.rejects(bound.put("y", 1), ended);
     await assert.rejects(bound.delete("x"), ended);
     await assert.rejects(
@@ -86,28 +88,30 @@ for (const { name, make } of keyStoreBrowsers) {
     const storage = new MemoryStorage();
     const first = await startLife(a, "a-1", storage);
     // The write asked first lands first: written, then the sign-in ends.
-    const [wrote, endedFirst] = await Promise.all([lifeBoundStore(a, first).update({}, () => ({ put: [["x", 1]] })), endLife(b, { id: first }, storage)]);
-    assert.deepEqual([wrote, endedFirst], [true, true]);
+    const [wrote, endedFirst] = await Promise.all([lifeBoundStore(a, first).update({}, () => ({ put: [["x", 1]] })), endLife(b, { id: first, account: "a-1" }, storage)]);
+    assert.deepEqual([wrote, endedFirst], [true, "ended"]);
     assert.equal(browser.disk.get("x"), 1);
     assert.equal(browser.disk.has(LIFE), false);
     // The end asked first lands first: the write after it is refused.
     const second = await startLife(a, "a-1", storage);
-    const [endedSecond, refused] = await Promise.allSettled([endLife(b, { id: second }, storage), lifeBoundStore(a, second).update({}, () => ({ put: [["x", 2]] }))]);
-    assert.deepEqual(endedSecond, { status: "fulfilled", value: true });
+    const [endedSecond, refused] = await Promise.allSettled([endLife(b, { id: second, account: "a-1" }, storage), lifeBoundStore(a, second).update({}, () => ({ put: [["x", 2]] }))]);
+    assert.deepEqual(endedSecond, { status: "fulfilled", value: "ended" });
     assert.ok(refused.status === "rejected" && ended(refused.reason));
     assert.equal(browser.disk.get("x"), 1);
   });
 
-  test(`${name}: a password sign-in makes the record, or joins its account's; another account's is replaced`, async () => {
+  test(`${name}: every password sign-in makes a new record, in place of whatever was there — its own account's too`, async () => {
     const browser = make();
     const [a, b] = [browser.page(), browser.page()];
     const storage = new MemoryStorage();
     const id = await startLife(a, "a-1", storage);
     assert.deepEqual(browser.disk.get(LIFE), { v: 1, id, account: "a-1" });
     assert.equal(storage.getItem(LIFE_IN_IDB), "1");
-    assert.equal(await startLife(b, "a-1", storage), id, "a second page signing in to the account joins it");
+    const again = await startLife(b, "a-1", storage);
+    assert.notEqual(again, id, "a second sign-in to the account is a new one");
+    assert.deepEqual(browser.disk.get(LIFE), { v: 1, id: again, account: "a-1" });
     const other = await startLife(b, "a-2", storage);
-    assert.notEqual(other, id);
+    assert.ok(other !== id && other !== again);
     assert.deepEqual(browser.disk.get(LIFE), { v: 1, id: other, account: "a-2" });
   });
 
@@ -126,7 +130,7 @@ for (const { name, make } of keyStoreBrowsers) {
     assert.equal(await resumeLife(browser.page(), "a-2", storage, true), null, "another account's session is not signed in");
     assert.equal(idOf(browser.disk), made);
     // Signed out since: nothing is made again, whatever the session.
-    await endLife(page, { id: made! }, storage);
+    await endLife(page, { id: made!, account: "a-1" }, storage);
     assert.equal(await resumeLife(page, "a-1", storage, true), null);
     assert.equal(browser.disk.has(LIFE), false);
   });
@@ -140,19 +144,21 @@ for (const { name, make } of keyStoreBrowsers) {
     assert.equal(idOf(browser.disk), ids[0]);
   });
 
-  test(`${name}: ending deletes only the sign-in named, and notes that the browser keeps one either way`, async () => {
+  test(`${name}: ending deletes only the sign-in named, says what it found, and notes that the browser keeps one either way`, async () => {
     const browser = make();
     const page = browser.page();
     const storage = new MemoryStorage();
-    assert.equal(await endLife(page, "any", storage), false, "nothing to end");
+    assert.equal(await endLife(page, "any", storage), "none", "nothing to end");
     assert.equal(storage.getItem(LIFE_IN_IDB), "1");
     const id = await startLife(page, "a-1", storage);
-    assert.equal(await endLife(page, { id: "another" }, storage), false);
-    assert.equal(await endLife(page, { account: "a-2" }, storage), false);
+    assert.equal(await endLife(page, { id: "earlier", account: "a-1" }, storage), "again", "a later sign-in of the account");
+    assert.equal(await endLife(page, { id: "earlier", account: "a-2" }, storage), "other");
+    assert.equal(await endLife(page, { account: "a-2" }, storage), "other");
     assert.equal(idOf(browser.disk), id);
-    assert.equal(await endLife(page, { account: "a-1" }, storage), true);
+    assert.equal(await endLife(page, { account: "a-1" }, storage), "ended");
+    assert.equal(await endLife(page, { id, account: "a-1" }, storage), "none");
     await startLife(page, "a-2", storage);
-    assert.equal(await endLife(page, "any", storage), true);
+    assert.equal(await endLife(page, "any", storage), "ended");
     assert.equal(browser.disk.has(LIFE), false);
   });
 
@@ -168,15 +174,17 @@ for (const { name, make } of keyStoreBrowsers) {
 
   test(`${name}: a sign-out ends the sign-in: its other pages write nothing more, and a session written back after it does not sign the browser in again`, async () => {
     const browser = make();
-    const { a, open, signIn } = await signedIn(browser);
+    const { a, storage, open, signIn } = await signedIn(browser);
     const b = await open();
     setHubShell(null);
     await signOut(a, undefined, { dropPush: async () => undefined, finish: () => undefined });
     assert.equal(browser.disk.has(LIFE), false);
     await assert.rejects(b.life.store.put("x", 1), ended);
-    // Page b's session, kept after the sign-out (as a page still open writes it back): the browser stays signed out.
+    // Page b's session, kept after the sign-out (as a page still open writes it back): the browser stays signed
+    // out, and nothing is read, made or noted for that session.
+    const [disk, notes] = [snapshot(browser.disk), snapshot(storage.values)];
     await assert.rejects(open({ ...b.session }), (e: unknown) => e instanceof AccountError && e.kind === "refused" && /signed out/.test(e.message));
-    assert.equal(browser.disk.has(LIFE), false);
+    assert.deepEqual([snapshot(browser.disk), snapshot(storage.values)], [disk, notes]);
     // Signing in again is a new sign-in, which the old pages are not in.
     const c = await signIn();
     assert.equal(c.deviceId, a.deviceId, "the same device: a sign-out keeps its keys");
@@ -194,16 +202,66 @@ for (const { name, make } of keyStoreBrowsers) {
     await assert.rejects(a.life.store.put("x", 1), ended);
   });
 
-  test(`${name}: a wipe ends the sign-in first, and a session left behind makes no record again`, async () => {
+  test(`${name}: a wipe ends the sign-in first, and a session left behind makes no key, record or note again`, async () => {
     const browser = make();
     const { a, storage, open } = await signedIn(browser);
     const kept = { ...a.session };
     await a.wipe();
-    assert.equal(browser.disk.has(LIFE), false);
+    assert.equal(browser.disk.size, 0, "the key store is empty");
     assert.equal(storage.getItem(LIFE_IN_IDB), "1");
     await assert.rejects(a.life.store.put("x", 1), ended);
-    await assert.rejects(open(kept), (e: unknown) => e instanceof AccountError && e.kind === "refused");
-    assert.equal(browser.disk.has(LIFE), false);
+    const notes = snapshot(storage.values);
+    await assert.rejects(open(kept), (e: unknown) => e instanceof AccountError && e.kind === "refused" && /signed out/.test(e.message));
+    assert.equal(browser.disk.size, 0, "no device key or seal key made again");
+    assert.deepEqual(snapshot(storage.values), notes, "no device id noted, nothing said lost");
+    assert.equal(storage.getItem(`rh.hub.lost.${a.account}`), null);
+  });
+
+  test(`${name}: a session kept while the browser is signed in to another account is refused before anything is read, made or noted`, async () => {
+    const browser = make();
+    const { a, storage, open } = await signedIn(browser);
+    await startLife(browser.page(), "a-other", storage);
+    const [disk, notes] = [snapshot(browser.disk), snapshot(storage.values)];
+    await assert.rejects(open(), (e: unknown) => e instanceof AccountError && e.kind === "refused" && /signed out/.test(e.message));
+    assert.deepEqual([snapshot(browser.disk), snapshot(storage.values)], [disk, notes]);
+    assert.notEqual(idOf(browser.disk), a.life.id);
+  });
+
+  test(`${name}: a late wipe from a page under an earlier sign-in deletes none of what a new sign-in holds`, async () => {
+    const browser = make();
+    const { a, storage, open, signIn } = await signedIn(browser);
+    // Page b opened under the first sign-in, and is late (frozen in the background, or waiting on the hub to remove this browser).
+    const b = await open();
+    // Meanwhile the browser is signed in again with the password: a new sign-in, the same device.
+    const c = await signIn();
+    assert.notEqual(c.life.id, a.life.id);
+    const [disk, notes] = [snapshot(browser.disk), snapshot(storage.values)];
+    // Page b's wipe lands now.
+    await b.wipe();
+    assert.equal(idOf(browser.disk), c.life.id, "the new sign-in stands");
+    assert.deepEqual([snapshot(browser.disk), snapshot(storage.values)], [disk, notes], "its keys and notes are all there");
+    const reloaded = await open({ ...c.session });
+    assert.equal(reloaded.deviceId, c.deviceId);
+    assert.equal(reloaded.life.id, c.life.id);
+    await reloaded.life.store.put("x", 1);
+  });
+
+  test(`${name}: a late wipe from a page under an earlier sign-in, the browser in another account's now, forgets what is its account's alone and leaves the browser's keys`, async () => {
+    const browser = make();
+    const { a, storage, open } = await signedIn(browser);
+    const b = await open();
+    // Meanwhile the browser is signed in to another account, on the same device keys.
+    const other = await startLife(browser.page(), "a-other", storage);
+    await browser.page().put(`keyring/${a.account}`, { cached: 1 });
+    await browser.page().put("keyring/a-other", { cached: 2 });
+    const before = snapshot(browser.disk);
+    await b.wipe();
+    assert.equal(idOf(browser.disk), other, "the other account's sign-in stands");
+    const kept = new Map([...before].filter(([key]) => key !== `keyring/${a.account}`));
+    assert.deepEqual(snapshot(browser.disk), kept, "the device keys, the record and the other account's copy stay; this account's copy goes");
+    assert.ok(browser.disk.has("device-keys/v2"));
+    assert.equal(storage.getItem(`rh.hub.device.${a.account}`), null, "this account's notes go");
+    assert.equal(storage.getItem(`rh.hub.devicekey.${a.account}`), null);
   });
 
   test(`${name}: a wipe from a page that could not open the account ends whatever sign-in the browser is in`, async () => {
