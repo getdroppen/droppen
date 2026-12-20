@@ -478,17 +478,17 @@ test("Turbo is offered last in an ACP session's permission picker, says what it 
   assert.equal(trigger().getAttribute("data-signal"), "danger");
 
   // The pick left Turbo but the session's process still runs with the flag
-  // until the turn ends: still drawn as Turbo's danger, and said so.
+  // until the next message after the turn ends: still drawn as Turbo's danger, and said so.
   await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "default", turboStillOn: true }} />);
   const leaving = trigger();
   assert.equal(leaving.textContent, "Default");
   assert.equal(leaving.getAttribute("data-signal"), "danger");
-  assert.equal(leaving.getAttribute("title"), "permission: Turbo stays on until the current turn ends");
+  assert.equal(leaving.getAttribute("title"), "permission: Turbo still on — switches to Default and restarts agent on the next message after this turn ends.");
 
   // Picked, but the process has not restarted with the flag yet.
   await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "turbo", turboPending: true }} />);
   assert.equal(trigger().getAttribute("data-signal"), "danger");
-  assert.equal(trigger().getAttribute("title"), "permission: Turbo applies after the current turn");
+  assert.equal(trigger().getAttribute("title"), "permission: Turbo pending — restarts agent on the next message after this turn ends.");
 
   // The agent would not start with its flag: said, and not as Turbo's danger.
   await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "default", turboUnavailable: true }} />);

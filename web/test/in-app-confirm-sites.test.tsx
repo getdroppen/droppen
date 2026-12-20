@@ -18,6 +18,7 @@ globalThis.AbortController = window.AbortController;
 globalThis.AbortSignal = window.AbortSignal;
 const { act } = await import("react");
 const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
+const { PermissionPendingBar } = await import("../src/features/sessions/permission-pending-bar.js");
 const { TerminalsView } = await import("../src/features/terminals/terminals-view.js");
 const { ServerQueue } = await import("../src/features/sessions/server-queue.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
@@ -132,6 +133,56 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   await until("the restart to reach the device", () => sent.length > 0);
   await settle();
   assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ["POST /api/sessions/claude/s-restart/queue/q-1/steer"], "yes: it restarts");
+});
+
+test("applying a pending permission with background or scheduled tasks asks in the app's dialog first", async (t) => {
+  const sent: Sent[] = [];
+  harness.openLocalMachine(device(sent, {}));
+  const resident = {
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    queued: 0,
+    queuedMessages: [],
+    background: 2,
+    scheduled: 1,
+    tasks: [],
+    awaitingBackground: false,
+    stalled: false,
+  } as unknown as ResidentInfo;
+  const choice = {
+    permissionOptions: [{ value: "acceptEdits", label: "acceptEdits" }, { value: "plan", label: "plan" }],
+    activePermission: "plan",
+    permissionSaveError: null,
+    clearPermissionSaveError: () => undefined,
+    turboRestarting: false,
+  };
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <>
+        <PermissionPendingBar source="claude" id="s-apply" choice={choice} resident={resident} onChanged={() => undefined} />
+        <ConfirmHost />
+      </>,
+      { withRouter: false },
+    );
+  });
+  t.after(() => page.unmount());
+  const apply = document.querySelector<HTMLButtonElement>("[data-permission-apply-button]");
+  assert.ok(apply, "the apply-now press");
+
+  await act(async () => void click(apply));
+  await until("the confirm dialog opens in the app", () => dialog() !== null);
+  assert.match(dialog()!.textContent ?? "", /2 background tasks and 1 scheduled task/, "names both counts");
+  await act(async () => void click(dialogButton("cancel")!));
+  await settle();
+  assert.deepEqual(sent, [], "cancel: settings are not applied");
+
+  await act(async () => void click(apply));
+  await until("the confirm dialog opens again", () => dialogButton("Apply now") !== null);
+  await act(async () => void click(dialogButton("Apply now")!));
+  await until("settings/apply reaches the device", () => sent.length > 0);
+  await settle();
+  assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ["POST /api/sessions/claude/s-apply/settings/apply"]);
 });
 
 test("a parked restart dialog names real resident.scheduled count when present, and omits it when zero", async (t) => {
