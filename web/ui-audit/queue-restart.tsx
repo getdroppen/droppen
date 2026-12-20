@@ -126,6 +126,7 @@ export async function mountQueueRestart(query: URLSearchParams): Promise<void> {
 
   const zeroBackground = stateParam === "parked-zero";
   const background = zeroBackground ? 0 : 2;
+  const scheduled = stateParam === "confirm" ? 1 : 0;
   const tasks: components["schemas"]["BackgroundTask"][] = zeroBackground
     ? []
     : [
@@ -167,6 +168,8 @@ export async function mountQueueRestart(query: URLSearchParams): Promise<void> {
         queued: queuedMessages.length,
         queuedMessages,
         background,
+        scheduled,
+        permissionMode: "acceptEdits",
         tasks,
         awaitingBackground: true,
         stalled: false,
@@ -179,18 +182,31 @@ export async function mountQueueRestart(query: URLSearchParams): Promise<void> {
   state.sessions = new Map();
   const record = createSessionRecord(
     mainSummary,
-    [
-      createTranscriptItem({
-        role: "user",
-        text: "Start the integration tests and release build in the background while we prepare the migration review.",
-        timestamp: clock.minutesAgo(5),
-      }),
-      createTranscriptItem({
-        role: "assistant",
-        text: "Both background tasks are running. Switch to plan mode whenever you are ready to review the migration script.",
-        timestamp: clock.minutesAgo(3),
-      }),
-    ],
+    zeroBackground
+      ? [
+          createTranscriptItem({
+            role: "user",
+            text: "Run the background migration check, then we will switch to plan mode to review.",
+            timestamp: clock.minutesAgo(5),
+          }),
+          createTranscriptItem({
+            role: "assistant",
+            text: "The background check just finished and is wrapping up. Switch to plan mode whenever you are ready to review the migration script.",
+            timestamp: clock.minutesAgo(3),
+          }),
+        ]
+      : [
+          createTranscriptItem({
+            role: "user",
+            text: "Start the integration tests and release build in the background while we prepare the migration review.",
+            timestamp: clock.minutesAgo(5),
+          }),
+          createTranscriptItem({
+            role: "assistant",
+            text: "Both background tasks are running. Switch to plan mode whenever you are ready to review the migration script.",
+            timestamp: clock.minutesAgo(3),
+          }),
+        ],
     {
       account: { id: ACCOUNT_WORK, label: "Work" },
       contextTokens: 32_000,

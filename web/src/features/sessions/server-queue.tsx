@@ -43,6 +43,10 @@ export interface QueueNotice {
    * confirmation or a restart timeout).
    */
   qid?: string;
+  /** Row id this notice belongs to; rendered directly under that parked row while present. */
+  rowId?: string;
+  /** Render in body sans font rather than monospace (e.g. restart failures). */
+  sans?: boolean;
 }
 
 /** Existing frontend settings snapshot used to explain why a parked head requires a restart. */
@@ -60,6 +64,20 @@ export interface ParkedSettingsSnapshot {
 export function noticeInForce(notice: QueueNotice | null, messages: readonly { id: string }[]): QueueNotice | null {
   if (!notice?.qid) return notice;
   return messages.some((message) => message.id === notice.qid) ? notice : null;
+}
+
+/**
+ * Snapshot of the resident fields relevant to a parked restart. Used to keep
+ * the restart button locked after a 30s timeout until the parked row disappears
+ * or the session's live state actually changes.
+ */
+export function parkedStateSignature(
+  resident: ResidentInfo | null,
+  messages: readonly QueuedMessage[],
+): string {
+  if (!resident) return "none";
+  const queueSig = messages.map((m) => `${m.id}:${m.steered ? 1 : 0}`).join(",");
+  return `${resident.phase}|${resident.awaitingBackground ? 1 : 0}|${resident.background}|${resident.scheduled ?? 0}|${queueSig}`;
 }
 
 /**
@@ -82,23 +100,25 @@ export function queuedRowState(
 type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
 
 /**
- * Best-effort summary of which setting changed between the last turn's CLI
- * choice and the composer's current selection, using only existing client data.
+ * Best-effort summary of which setting changed between the running process
+ * (or last turn's CLI choice) and the composer's current selection.
  */
 export function describeParkedSettingsDiff(
   source: components["schemas"]["Source"],
   settings: ParkedSettingsSnapshot | undefined,
   t: TranslateFn,
+  residentPermission?: string | null,
 ): string | null {
   const cli = settings?.cli;
   const picked = settings?.picked;
-  if (!cli || !picked) return null;
+  if (!picked) return null;
 
   const diffs: string[] = [];
-  if (cli.permission && picked.activePermission && cli.permission !== picked.activePermission) {
-    diffs.push(t("permission {{from}} → {{to}}", { from: cli.permission, to: picked.activePermission }));
+  const runningPermission = residentPermission ?? cli?.permission ?? null;
+  if (runningPermission && picked.activePermission && runningPermission !== picked.activePermission) {
+    diffs.push(t("permission {{from}} → {{to}}", { from: runningPermission, to: picked.activePermission }));
   }
-  if (cli.model && picked.activeModel.id) {
+  if (cli?.model && picked.activeModel.id) {
     if (source === "claude" || source === "codex") {
       const running = picked.models.length
         ? resolveModel(picked.models, cli.model, source).active
@@ -116,7 +136,7 @@ export function describeParkedSettingsDiff(
       diffs.push(t("model {{from}} → {{to}}", { from: cli.model, to: picked.activeModel.label ?? picked.activeModel.id }));
     }
   }
-  if (cli.effort && picked.activeEffort && cli.effort !== picked.activeEffort) {
+  if (cli?.effort && picked.activeEffort && cli.effort !== picked.activeEffort) {
     diffs.push(t("effort {{from}} → {{to}}", { from: cli.effort, to: picked.activeEffort }));
   }
   return diffs.length > 0 ? diffs.join(" · ") : null;
@@ -158,21 +178,60 @@ export function parkedReasonText(background: number, detail: string | null, t: T
   );
 }
 
-/** Confirmation copy naming both background work and session-scoped scheduled tasks. */
-export function restartConfirmMessage(background: number, t: TranslateFn): string {
-  if (background === 1) {
+/**
+ * Confirmation copy naming exact live counts: background tasks and, only when
+ * present (`resident.scheduled > 0`), session-scoped scheduled tasks.
+ */
+export function restartConfirmMessage(background: number, scheduled: number, t: TranslateFn): string {
+  const bg = Math.max(0, background);
+  const sched = Math.max(0, scheduled);
+  if (bg > 0 && sched > 0) {
+    if (bg === 1 && sched === 1) {
+      return t(
+        "This message needs different settings, so the session has to restart. That kills the 1 background task and 1 scheduled task it is still minding. Restart now?",
+      );
+    }
+    if (bg === 1) {
+      return t(
+        "This message needs different settings, so the session has to restart. That kills the 1 background task and {{scheduled}} scheduled tasks it is still minding. Restart now?",
+        { scheduled: sched },
+      );
+    }
+    if (sched === 1) {
+      return t(
+        "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and 1 scheduled task it is still minding. Restart now?",
+        { n: bg },
+      );
+    }
     return t(
-      "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding, and stops any scheduled tasks (such as /loop or wakeups) in this session. Restart now?",
+      "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and {{scheduled}} scheduled tasks it is still minding. Restart now?",
+      { n: bg, scheduled: sched },
     );
   }
-  if (background > 1) {
+  if (bg > 0) {
+    if (bg === 1) {
+      return t(
+        "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding. Restart now?",
+      );
+    }
     return t(
-      "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding, and stops any scheduled tasks (such as /loop or wakeups) in this session. Restart now?",
-      { n: background },
+      "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding. Restart now?",
+      { n: bg },
+    );
+  }
+  if (sched > 0) {
+    if (sched === 1) {
+      return t(
+        "This message needs different settings, so the session has to restart. That stops the finishing subtask and 1 scheduled task it is still minding. Restart now?",
+      );
+    }
+    return t(
+      "This message needs different settings, so the session has to restart. That stops the finishing subtask and {{scheduled}} scheduled tasks it is still minding. Restart now?",
+      { scheduled: sched },
     );
   }
   return t(
-    "This message needs different settings, so the session has to restart. That stops whatever finishing subtask it is still minding, as well as any scheduled tasks (such as /loop or wakeups) in this session. Restart now?",
+    "This message needs different settings, so the session has to restart. That stops the finishing subtask it is still minding. Restart now?",
   );
 }
 
@@ -266,7 +325,7 @@ export function ServerQueueList({
   messages: readonly QueuedMessage[];
   /** The session's receipts, which say where each named row is. */
   receipts?: readonly MessageReceipt[];
-  /** The message whose route call is in flight; its buttons go dead. */
+  /** The message whose route call is in flight (or locked after restart timeout); its buttons go dead. */
   pendingId: string | null;
   /**
    * The message whose action would *restart* the session rather than deliver it.
@@ -285,6 +344,11 @@ export function ServerQueueList({
 }) {
   const { t } = useTranslation();
   if (messages.length === 0 && !notice) return null;
+  const noticeAttachedToParked =
+    !!notice?.rowId &&
+    messages.some((message) => message.id === notice.rowId && restartId === message.id && !message.steered);
+  const bottomNotice = noticeAttachedToParked ? null : notice;
+
   return (
     <div data-server-queue="" className="border-b border-border">
       {messages.length > 0 && (
@@ -296,6 +360,7 @@ export function ServerQueueList({
         const busy = pendingId === message.id;
         const restarts = restartId === message.id;
         if (restarts && !message.steered) {
+          const rowNotice = notice?.rowId === message.id ? notice : null;
           return (
             <div key={message.id} data-queue-row="parked" className="px-3 py-1.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -304,14 +369,16 @@ export function ServerQueueList({
                   <QueuedMessageText text={message.text} />
                 </div>
                 <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
-                  <span
-                    data-parked-status=""
-                    data-signal="waiting"
-                    className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-warn-fg"
-                  >
-                    <ClockIcon className="size-3 shrink-0" />
-                    {t("waiting on background")}
-                  </span>
+                  {!busy && (
+                    <span
+                      data-parked-status=""
+                      data-signal="waiting"
+                      className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-warn-fg"
+                    >
+                      <ClockIcon className="size-3 shrink-0" />
+                      {t("waiting on background")}
+                    </span>
+                  )}
                   {source !== "acp" && source !== "agy" && (
                     <button
                       type="button"
@@ -356,6 +423,24 @@ export function ServerQueueList({
                   className="mt-1.5 pl-2.5 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]"
                 >
                   {parkedReason}
+                </div>
+              )}
+              {rowNotice && (
+                <div
+                  role="status"
+                  data-queue-notice-banner={rowNotice.tone}
+                  data-signal={rowNotice.tone === "danger" ? "failed" : rowNotice.tone === "ok" ? "ok" : "warn"}
+                  className={cn(
+                    "mt-1 leading-4",
+                    rowNotice.sans ? "font-sans text-xs" : "font-mono text-2xs",
+                    rowNotice.tone === "danger"
+                      ? "text-danger"
+                      : rowNotice.tone === "ok"
+                        ? "text-ok"
+                        : "text-warn-fg",
+                  )}
+                >
+                  {rowNotice.text}
                 </div>
               )}
             </div>
@@ -414,23 +499,24 @@ export function ServerQueueList({
           </div>
         );
       })}
-      {notice && (
+      {bottomNotice && (
         <div
           role="status"
-          data-queue-notice-banner={notice.tone}
-          data-signal={notice.tone === "danger" ? "failed" : notice.tone === "ok" ? "ok" : "warn"}
+          data-queue-notice-banner={bottomNotice.tone}
+          data-signal={bottomNotice.tone === "danger" ? "failed" : bottomNotice.tone === "ok" ? "ok" : "warn"}
           className={cn(
-            "flex items-center gap-1.5 px-3 font-mono text-2xs leading-4",
+            "flex items-center gap-1.5 px-3 leading-4",
+            bottomNotice.sans ? "font-sans text-xs" : "font-mono text-2xs",
             messages.length === 0 ? "py-1.5" : "pb-1.5",
-            notice.tone === "danger"
+            bottomNotice.tone === "danger"
               ? "text-danger"
-              : notice.tone === "ok"
+              : bottomNotice.tone === "ok"
                 ? "text-ok"
                 : "text-warn-fg",
           )}
         >
-          {notice.tone === "ok" && <CheckIcon className="size-3 shrink-0" />}
-          <span>{notice.text}</span>
+          {bottomNotice.tone === "ok" && <CheckIcon className="size-3 shrink-0" />}
+          <span>{bottomNotice.text}</span>
         </div>
       )}
     </div>
@@ -458,12 +544,28 @@ export class QueueRestartTimeout extends Error {
  * it here is how the UI ends up disagreeing with the server about why
  * something did not happen.
  */
-export function queueFailureNotice(error: unknown, t: (key: string) => string): QueueNotice {
+export function queueFailureNotice(
+  error: unknown,
+  t: TranslateFn,
+  opts?: { restart?: boolean; rowId?: string },
+): QueueNotice {
   if (error instanceof QueueRefusal && error.status === 404) {
     return { tone: "info", text: t("that message has already started — it is out of the queue") };
   }
   if (error instanceof QueueRestartTimeout) {
-    return { tone: "warn", text: t("Still restarting — check the session status") };
+    return {
+      tone: "warn",
+      rowId: opts?.rowId,
+      text: t("Still restarting — check the session status"),
+    };
+  }
+  if (opts?.restart) {
+    return {
+      tone: "danger",
+      rowId: opts.rowId,
+      sans: true,
+      text: t("Restart failed: {{reason}}", { reason: errorText(error) }),
+    };
   }
   return { tone: "danger", text: errorText(error) };
 }
@@ -528,10 +630,14 @@ export function ServerQueue({
   const { t } = useTranslation();
   const messages = queuedMessagesOf(resident);
   const restartId = parkedHead(resident, messages);
+  const stateSig = parkedStateSignature(resident, messages);
+  const latestSigRef = useRef(stateSig);
+  latestSigRef.current = stateSig;
+
   const parkedReason = restartId
     ? parkedReasonText(
         resident?.background ?? 0,
-        describeParkedSettingsDiff(source, settings, t),
+        describeParkedSettingsDiff(source, settings, t, resident?.permissionMode),
         t,
       )
     : null;
@@ -540,6 +646,11 @@ export function ServerQueue({
   // anywhere else.
   const session = sessionKey({ machine: useMachine(), source, id });
   const [held, setHeld] = useState<{ session: string; notice: QueueNotice } | null>(null);
+  const [timedOutLock, setTimedOutLock] = useState<{
+    session: string;
+    qid: string;
+    signature: string;
+  } | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearNoticeTimer = useCallback(() => {
     if (noticeTimerRef.current !== null) {
@@ -548,6 +659,25 @@ export function ServerQueue({
     }
   }, []);
   useEffect(() => clearNoticeTimer, [clearNoticeTimer]);
+
+  const lockActive =
+    timedOutLock !== null &&
+    timedOutLock.session === session &&
+    timedOutLock.qid === restartId &&
+    timedOutLock.signature === stateSig;
+
+  // Release the post-timeout lock (and its "still restarting" notice) once the
+  // parked row leaves or the session's live state changes.
+  useEffect(() => {
+    if (!timedOutLock || timedOutLock.session !== session || lockActive) return;
+    const lockedQid = timedOutLock.qid;
+    setTimedOutLock(null);
+    setHeld((current) =>
+      current && current.session === session && current.notice.tone === "warn" && current.notice.rowId === lockedQid
+        ? null
+        : current,
+    );
+  }, [lockActive, session, timedOutLock]);
 
   const notice = held?.session === session ? noticeInForce(held.notice, messages) : null;
   const setNotice = (next: QueueNotice | null, at: string = session, autoClearMs?: number) => {
@@ -584,6 +714,7 @@ export function ServerQueue({
       if (res.error) throw new QueueRefusal(res.response.status, res.error);
     },
     onSuccess: (_data, { qid, steer, restart, session: at }) => {
+      if (restart) setTimedOutLock((current) => (current?.session === at && current.qid === qid ? null : current));
       if (!steer) {
         onDropped?.(qid);
         setNotice(null, at);
@@ -607,29 +738,42 @@ export function ServerQueue({
               t("delivered — it runs next; Stop ends the current turn but will not hold it back"),
       }, at);
     },
-    onError: (error, { session: at }) => setNotice(queueFailureNotice(error, t), at),
+    onError: (error, { qid, restart, session: at }) => {
+      if (restart && error instanceof QueueRestartTimeout) {
+        setTimedOutLock({ session: at, qid, signature: latestSigRef.current });
+      }
+      setNotice(queueFailureNotice(error, t, { restart, rowId: restart ? qid : undefined }), at);
+    },
     // Whichever way it went, the queue this client is drawing is now at least
     // one event out of date — a 404 or timeout says so outright.
     onSettled: () => onChanged(),
   });
+
+  const activePendingId =
+    act.isPending && act.variables?.session === session
+      ? act.variables.qid
+      : lockActive
+        ? timedOutLock.qid
+        : null;
 
   if (messages.length === 0 && !notice) return null;
   return (
     <ServerQueueList
       source={source}
       messages={messages}
-      pendingId={act.isPending && act.variables?.session === session ? act.variables.qid : null}
+      pendingId={activePendingId}
       restartId={restartId}
       parkedReason={parkedReason}
       notice={notice}
       receipts={receipts}
       onSteer={async (qid) => {
+        if (activePendingId === qid) return;
         const restart = qid === restartId;
         // The one press in this panel that destroys something. The server will
         // do it without arguing — that is the fix for a park with no way out —
         // so the question has to be asked here, and it has to name the cost.
         if (restart) {
-          const ask = restartConfirmMessage(resident?.background ?? 0, t);
+          const ask = restartConfirmMessage(resident?.background ?? 0, resident?.scheduled ?? 0, t);
           // In the app's own dialog: the macOS app's webview answers `window.confirm` with no, unseen.
           if (!(await requestConfirm(ask, { title: t("Restart & send"), confirmLabel: t("restart"), danger: true }))) return;
         }
@@ -637,6 +781,7 @@ export function ServerQueue({
         act.mutate({ qid, steer: true, restart, session });
       }}
       onDrop={(qid) => {
+        if (activePendingId === qid) return;
         setNotice(null);
         act.mutate({ qid, steer: false, session });
       }}

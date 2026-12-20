@@ -2520,6 +2520,7 @@ async function auditQueueRestart(theme, view, context) {
       const status = queue?.querySelector("[data-parked-status]") ?? null;
       const reason = queue?.querySelector("[data-parked-reason]") ?? null;
       const notice = queue?.querySelector("[data-queue-notice-banner]") ?? null;
+      const parkedRow = queue?.querySelector('[data-queue-row="parked"]') ?? null;
       const rect = (el) => {
         if (!el) return null;
         const r = el.getBoundingClientRect();
@@ -2548,6 +2549,8 @@ async function auditQueueRestart(theme, view, context) {
           ? {
               tone: notice.getAttribute("data-queue-notice-banner"),
               text: (notice.textContent ?? "").trim(),
+              insideParkedRow: !!parkedRow?.contains(notice),
+              fontFamily: getComputedStyle(notice).fontFamily,
               rect: rect(notice),
             }
           : null,
@@ -2600,14 +2603,25 @@ async function auditQueueRestart(theme, view, context) {
   }
   await snap(page, { path: `${out}/queue-restart-parked-${theme}-${view.name}.png` });
 
-  // Open confirm dialog and verify scheduled-task warning
+  // Open confirm dialog on parked (0 scheduled tasks: must NOT mention scheduled tasks)
+  await page.locator("[data-queue-restart]").click();
+  await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const confirmNoSchedText = await page.evaluate(() => (document.querySelector('[role="dialog"]')?.textContent ?? "").trim());
+  snapState.confirmNoSchedText = confirmNoSchedText;
+  if (!confirmNoSchedText.includes("2 background tasks") || /scheduled task/i.test(confirmNoSchedText)) {
+    fail("queue-restart.confirm.no-scheduled", confirmNoSchedText, "confirm dialog names 2 background tasks and omits scheduled tasks when scheduled === 0");
+  }
+
+  // Open confirm dialog on confirm state (2 background tasks + 1 scheduled task)
+  await openState("confirm");
   await page.locator("[data-queue-restart]").click();
   await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
   await page.waitForTimeout(80);
   const confirmText = await page.evaluate(() => (document.querySelector('[role="dialog"]')?.textContent ?? "").trim());
   snapState.confirmText = confirmText;
-  if (!confirmText.includes("2 background tasks") || !confirmText.includes("/loop")) {
-    fail("queue-restart.confirm.text", confirmText, "confirm dialog names 2 background tasks and /loop scheduled tasks");
+  if (!confirmText.includes("2 background tasks") || !confirmText.includes("1 scheduled task")) {
+    fail("queue-restart.confirm.text", confirmText, "confirm dialog names 2 background tasks and 1 scheduled task");
   }
   await snap(page, { path: `${out}/queue-restart-confirm-${theme}-${view.name}.png` });
 
@@ -2634,9 +2648,10 @@ async function auditQueueRestart(theme, view, context) {
     !restarting.restartBtn.text.includes("Restarting…") ||
     !restarting.restartBtn.disabled ||
     !restarting.restartBtn.hasLiveDot ||
-    restarting.hasSpinInParkedRow
+    restarting.hasSpinInParkedRow ||
+    restarting.statusText !== null
   ) {
-    fail("queue-restart.restarting.state", restarting, "disabled Restarting… button with LiveDot and no spinning SVG");
+    fail("queue-restart.restarting.state", restarting, "disabled Restarting… button with LiveDot, no spinning SVG, and waiting badge hidden");
   }
   if (!restarting.dropBtn?.disabled) {
     fail("queue-restart.restarting.drop-disabled", restarting.dropBtn, "remove button disabled while restarting");
@@ -2657,7 +2672,7 @@ async function auditQueueRestart(theme, view, context) {
   }
   await snap(page, { path: `${out}/queue-restart-success-${theme}-${view.name}.png` });
 
-  // 5. Failed (server error in red, button clickable again for retry)
+  // 5. Failed (localized prefix + server error in body sans font directly under parked row, button retryable)
   await openState("failed");
   await confirmRestart();
   await page.waitForSelector('[data-queue-notice-banner="danger"]', { timeout: 5_000 });
@@ -2668,15 +2683,17 @@ async function auditQueueRestart(theme, view, context) {
   if (
     !failed.notice ||
     failed.notice.tone !== "danger" ||
-    !failed.notice.text.includes("session process did not exit within 15s") ||
+    !failed.notice.insideParkedRow ||
+    /mono/i.test(failed.notice.fontFamily) ||
+    !failed.notice.text.includes("Restart failed: session process did not exit within 15s") ||
     !failed.restartBtn ||
     failed.restartBtn.disabled
   ) {
-    fail("queue-restart.failed.state", failed, "danger server error shown and Restart & send re-enabled");
+    fail("queue-restart.failed.state", failed, "body-font Restart failed: error under parked row and Restart & send re-enabled");
   }
   await snap(page, { path: `${out}/queue-restart-failed-${theme}-${view.name}.png` });
 
-  // 6. 30s timeout (amber notice + session state re-read, not marked failed)
+  // 6. 30s timeout (amber notice under parked row, button stays Restarting… & × disabled, session state re-read)
   await openState("timeout");
   const readsBefore = await page.evaluate(() => window.__queueRestartStateReads ?? 0);
   await confirmRestart();
@@ -2688,10 +2705,14 @@ async function auditQueueRestart(theme, view, context) {
   if (
     !timedOut.notice ||
     timedOut.notice.tone !== "warn" ||
+    !timedOut.notice.insideParkedRow ||
     !timedOut.notice.text.includes("Still restarting — check the session status") ||
+    !timedOut.restartBtn?.disabled ||
+    !timedOut.restartBtn?.text.includes("Restarting…") ||
+    !timedOut.dropBtn?.disabled ||
     timedOut.stateReads <= readsBefore
   ) {
-    fail("queue-restart.timeout.state", { timedOut, readsBefore }, "amber timeout notice and state re-read triggered");
+    fail("queue-restart.timeout.state", { timedOut, readsBefore }, "amber timeout notice under parked row, buttons remain locked as Restarting…, and state re-read triggered");
   }
   await snap(page, { path: `${out}/queue-restart-timeout-${theme}-${view.name}.png` });
 

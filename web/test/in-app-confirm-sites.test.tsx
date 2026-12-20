@@ -121,7 +121,7 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   await act(async () => void click(restart));
   await until("the question, asked in the app, not by a browser confirm WKWebView answers no to unseen", () => dialog() !== null);
   assert.match(dialog()!.textContent ?? "", /kills the 2 background tasks/, "naming the cost");
-  assert.match(dialog()!.textContent ?? "", /scheduled tasks.*\/loop/, "naming session-scoped scheduled tasks");
+  assert.doesNotMatch(dialog()!.textContent ?? "", /scheduled task/i, "omits scheduled tasks when count is zero");
   await act(async () => void click(dialogButton("cancel")!));
   await settle();
   assert.deepEqual(sent, [], "no: nothing restarts");
@@ -134,14 +134,15 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ["POST /api/sessions/claude/s-restart/queue/q-1/steer"], "yes: it restarts");
 });
 
-test("a parked restart with zero running background tasks still asks in the app's dialog and warns about scheduled tasks", async (t) => {
+test("a parked restart dialog names real resident.scheduled count when present, and omits it when zero", async (t) => {
   const sent: Sent[] = [];
   harness.openLocalMachine(device(sent, {}));
   const resident = {
     phase: "idle",
     queued: 1,
-    queuedMessages: [{ id: "q-zero", text: "switch to plan mode", steered: false }],
-    background: 0,
+    queuedMessages: [{ id: "q-sched", text: "switch to plan mode", steered: false }],
+    background: 2,
+    scheduled: 1,
     tasks: [],
     awaitingBackground: true,
     stalled: false,
@@ -150,7 +151,7 @@ test("a parked restart with zero running background tasks still asks in the app'
   await act(async () => {
     page = await harness.mountTree(
       <>
-        <ServerQueue source="claude" id="s-restart-zero" resident={resident} onChanged={() => undefined} />
+        <ServerQueue source="claude" id="s-restart-sched" resident={resident} onChanged={() => undefined} />
         <ConfirmHost />
       </>,
       { withRouter: false },
@@ -163,9 +164,7 @@ test("a parked restart with zero running background tasks still asks in the app'
   await act(async () => void click(restart));
   await until("the in-app confirm dialog opens", () => dialog() !== null);
   const text = dialog()!.textContent ?? "";
-  assert.match(text, /finishing subtask/, "zero-task wording");
-  assert.match(text, /scheduled tasks.*\/loop/, "scheduled tasks warning");
-  assert.doesNotMatch(text, /0 background/, "never says 0 background tasks");
+  assert.match(text, /2 background tasks and 1 scheduled task/, "names exact background and scheduled counts");
   await act(async () => void click(dialogButton("cancel")!));
   await settle();
   assert.deepEqual(sent, [], "no: nothing restarts");

@@ -517,7 +517,7 @@ export const zhCN: Record<string, string> = {
   /* the ▶ on a message parked behind background work: it restarts the session */
   "restart the session now and send this message": "立即重启会话进程并发送这条消息",
   "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding. Restart now?":
-    "这条消息换了设置，必须重启会话进程；它还在照看的 {{n}} 个后台任务会被一并终止。现在就重启吗？",
+    "这条消息换了设置，必须重启会话进程；会终止 {{n}} 个后台任务。现在就重启吗？",
   "This message needs different settings, so the session has to restart. That kills whatever work it is still minding. Restart now?":
     "这条消息换了设置，必须重启会话进程；它还在照看的活儿会被一并终止。现在就重启吗？",
   "restarting — the session is coming back under the settings this message asked for":
@@ -539,12 +539,23 @@ export const zhCN: Record<string, string> = {
     "这条消息的设置变了，需要重启会话；正在等 {{n}} 个后台任务结束，超时后会自动重启。",
   "This message uses different settings, so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
     "这条消息的设置变了，需要重启会话；正在等刚结束的子任务收尾，超时后会自动重启。",
-  "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding, and stops any scheduled tasks (such as /loop or wakeups) in this session. Restart now?":
-    "这条消息换了设置，必须重启会话进程；它还在照看的 1 个后台任务会被一并终止，会话里的定时任务（如 /loop、定时唤醒）也会随进程一起停掉。现在就重启吗？",
-  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding, and stops any scheduled tasks (such as /loop or wakeups) in this session. Restart now?":
-    "这条消息换了设置，必须重启会话进程；它还在照看的 {{n}} 个后台任务会被一并终止，会话里的定时任务（如 /loop、定时唤醒）也会随进程一起停掉。现在就重启吗？",
-  "This message needs different settings, so the session has to restart. That stops whatever finishing subtask it is still minding, as well as any scheduled tasks (such as /loop or wakeups) in this session. Restart now?":
-    "这条消息换了设置，必须重启会话进程；正在收尾的子任务以及会话里的定时任务（如 /loop、定时唤醒）都会随进程一起停掉。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and 1 scheduled task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 1 个后台任务和 1 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 1 个后台任务和 {{scheduled}} 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and 1 scheduled task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 {{n}} 个后台任务和 1 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 {{n}} 个后台任务和 {{scheduled}} 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 1 个后台任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and 1 scheduled task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止正在收尾的子任务和 1 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止正在收尾的子任务和 {{scheduled}} 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止正在收尾的子任务。现在就重启吗？",
+  "Restart failed: {{reason}}": "重启失败：{{reason}}",
   "Restarted — message sent": "已重启，消息已发出",
   "Still restarting — check the session status": "还在重启，以会话状态为准",
   /* the running turn */
