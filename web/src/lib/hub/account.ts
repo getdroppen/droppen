@@ -128,7 +128,7 @@ export type {
   RenewalNote,
   RotateAnswer,
 } from "./chain-policy";
-import { type AckRecord, genesisKey, pageSeenStore, parseStored, seenKey, type SeenStore } from "./seen-store";
+import { type AckRecord, genesisKey, pageSeenStore, seenKey, type SeenStore } from "./seen-store";
 import {
   type AccountLocks,
   type AccountStorage,
@@ -139,7 +139,6 @@ import {
   defaultLocks,
   defaultSeenWatch,
   defaultStorage,
-  deviceKey,
   deviceSignKey,
   forgetIn,
   hostKeyRequestKey,
@@ -165,6 +164,7 @@ import { HostEnrollment } from "./account/enrollment";
 import { AccountError, notUpgraded } from "./account/errors";
 import { ActivationHold } from "./account/held-back";
 import { HostKeys } from "./account/host-keys";
+import type { AccountLife } from "./account/life";
 import { HOST_KEYS_WAIT } from "./account/limits";
 import { AccountMembership } from "./account/membership";
 import { ReEnrollWarnings } from "./account/re-enroll";
@@ -175,13 +175,14 @@ import { RenewalNotes } from "./account/renewal-notes";
 import { AccountSession, openAccount } from "./account/session";
 import { AccountUserKeys } from "./account/user-keys";
 import type { ChainAlert, FreshUserKey, HeldBack, HeldChange, RotationReport, VetoPlan } from "./account/views";
-import { forgetBrowser } from "./account/wipe";
+import { forgetBrowser, forgetUnopened } from "./account/wipe";
 
 export { deviceFingerprint, hasRunAi, joinAction, limitedDevice } from "./account/devices";
 export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./account/devices";
 export { requestedFirst } from "./account/enrollment";
 export { AccountError, hostAdminRefused, KeysUnreadableError, v3NotWritableError } from "./account/errors";
 export type { AccountErrorKind } from "./account/errors";
+export { AccountLife, endLife, LIFE, LifeEnded } from "./account/life";
 export { CHAIN_V3_WAIT, HOST_KEYS_WAIT, KEY_REQUEST_EVERY_MS, MAX_APPEND_ENTRIES, MAX_HOST_KEY_MAILS, RENEW_MARGIN_MS } from "./account/limits";
 export { CODE_WAIT_MS, RenewalError } from "./account/renewal";
 export type { RenewalFailure, RenewalReport, RenewOptions } from "./account/renewal";
@@ -290,6 +291,8 @@ export class CloudAccount {
     readonly keys: DeviceKeys,
     private state: ChainState | null,
     readonly store: KeyStore,
+    /** The sign-in this page opened into, for good, and the key store bound to it (`account/life.ts`). */
+    readonly life: AccountLife,
     opts: AccountOptions,
   ) {
     const origin = opts.origin ?? hubOrigin() ?? "";
@@ -555,8 +558,8 @@ export class CloudAccount {
    * active device that pinned the account, its keys settled.
    */
   static open(api: HubApi, session: HubSession, store: KeyStore, opts: AccountOptions = {}): Promise<CloudAccount> {
-    return openAccount(api, session, store, opts, (own, id, keys, storage) => {
-      const account = new CloudAccount(api, own, id, keys, null, store, { ...opts, storage });
+    return openAccount(api, session, store, opts, (own, id, keys, storage, life) => {
+      const account = new CloudAccount(api, own, id, keys, null, store, life, { ...opts, storage });
       return { account, session: account.sessionFlow };
     });
   }
@@ -1390,9 +1393,10 @@ export class CloudAccount {
   }
 
   /**
-   * This device was removed from the account (or signs out for good): forget
-   * everything it holds for it. Every step is tried, whatever an earlier one
-   * did; what failed is thrown at the end ({@link WipeError}).
+   * This device was removed from the account (or signs out for good): end
+   * its sign-in ({@link life}) and forget everything it holds for it. Every
+   * step is tried, whatever an earlier one did; what failed is thrown at the
+   * end ({@link WipeError}).
    */
   async wipe(): Promise<void> {
     this.stopSession();
@@ -1402,31 +1406,16 @@ export class CloudAccount {
       storage: this.storage,
       account: this.account,
       deviceId: this.deviceId,
+      life: this.life,
       vaults: [this.vault, this.hostKeys, this.renewalStash, this.keyring],
       forgetSeen: () => this.trust.forgetSeen(),
     });
   }
 
-  /** {@link wipe} for a page that could not open the account. */
+  /** {@link wipe} for a page that could not open the account (`forgetUnopened`). */
   static async wipeLocal(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<void> {
     const storage = opts.storage ?? defaultStorage();
-    const deviceId = readFrom(storage, deviceKey(account));
-    const seen = opts.seen ?? pageSeenStore(storage);
-    const keyring = new Keyring({ list: async () => [], put: async () => undefined }, store, account, deviceId ?? "");
-    await forgetBrowser({
-      store,
-      storage,
-      account,
-      deviceId,
-      vaults: [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring],
-      forgetSeen: async () => {
-        await seen.update(account, (raw) => {
-          const stored = parseStored(raw);
-          return stored.seen === null ? undefined : { ...stored, seen: null };
-        });
-        forgetIn(storage, seenKey(account));
-      },
-    });
+    await forgetUnopened(store, account, storage, opts.seen ?? pageSeenStore(storage));
   }
 
   /** This device's signed statement of the chain head it sees now. */

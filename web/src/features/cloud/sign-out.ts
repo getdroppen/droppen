@@ -1,5 +1,5 @@
 import type { KeyStore } from "@/lib/e2e";
-import { CloudAccount, type SelfRemoval, wipeFailures } from "@/lib/hub/account";
+import { CloudAccount, endLife, type SelfRemoval, wipeFailures } from "@/lib/hub/account";
 import { clearSession, type HubApi, type Proof } from "@/lib/hub/api";
 import { deviceMirrorStore, forgetMirrorKey } from "@/lib/hub/mirror";
 import { forgetPasskeySignIn } from "@/lib/hub/passkey-join";
@@ -157,6 +157,13 @@ export interface SignOutResult {
   stillListed: StillListed | null;
 }
 
+/** End the sign-in `account` opened into or, a screen that opened none, whichever of `held`'s account the browser is in. */
+function endSignIn(account: CloudAccount | undefined, held: HeldSession | undefined): Promise<unknown> {
+  if (account?.life) return account.life.end();
+  if (held?.store && held.account) return endLife(held.store, { account: held.account });
+  return Promise.resolve();
+}
+
 /**
  * End the hub session. Either way this browser's notifications stop and the
  * offline copies on it go — cleared and sealed, so a save still scheduled
@@ -208,6 +215,9 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
     stillListed = "unopened";
   }
   account?.stopSession?.();
+  // The browser's sign-in ends (`life/v1`): no page that opened under it writes for it any more, and a
+  // session one of them keeps cannot sign the browser in again.
+  await endSignIn(account, held).catch((error: unknown) => failures.push(failure("sign-in", error)));
   // Which passkey this tab signed in with is the signed-in person's: not kept past them.
   forgetPasskeySignIn();
   // Sealed at once: nothing scheduled can write a copy back from here on.
