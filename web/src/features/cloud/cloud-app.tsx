@@ -99,8 +99,8 @@ type Phase =
   | { kind: "removed"; failures?: string[] }
   /** The hub says the account itself was deleted (from another device, or by its operator): keys and copies wiped. */
   | { kind: "deleted"; failures?: string[] }
-  /** The hub refuses this device, but the chain this browser can check does not show it removed: keys kept. */
-  | { kind: "refused"; reason: "removed" | "denied" }
+  /** The hub refuses this device, but the chain this browser can check does not show it removed: keys kept. `account`: whose sign-in the screen's sign-out ends. */
+  | { kind: "refused"; reason: "removed" | "denied"; account: CloudAccount }
   /** Past sign-in and setup: the account's machines (`hub-shell.ts`), the list or the app on one of them. */
   | { kind: "shell"; account: CloudAccount; link: HubLink; shell: HubShell }
   /** The account's chain as served conflicts with what this browser verified (`CloudAccount.forked`): everything stopped. */
@@ -219,7 +219,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       }
       clearSession();
       endHubShell();
-      setPhase({ kind: "refused", reason: refusal ?? "denied" });
+      setPhase({ kind: "refused", reason: refusal ?? "denied", account });
     },
     [store, teardownActive],
   );
@@ -531,7 +531,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     case "deleted":
       return <AccountDeletedScreen failures={phase.failures} />;
     case "refused":
-      return <RefusedScreen reason={phase.reason} />;
+      return <RefusedScreen reason={phase.reason} account={phase.account} />;
     case "shell":
       if (onLink) return wrapScreen(<LinkFlow account={phase.account} link={phase.link} />);
       return (
@@ -884,10 +884,11 @@ export function AccountDeletedScreen({ failures }: { failures?: string[] }) {
 /**
  * The hub refuses this device, but the chain this browser could check does
  * not show it removed (the hub's word alone): nothing is wiped. Signing in
- * again with the password reads the chain, which decides.
+ * again with the password reads the chain, which decides. Its sign-out ends
+ * `account`'s sign-in in this browser, as any sign-out does.
  * Exported so the screen can be previewed on its own.
  */
-export function RefusedScreen({ reason }: { reason: "removed" | "denied" }) {
+export function RefusedScreen({ reason, account }: { reason: "removed" | "denied"; account?: CloudAccount }) {
   const { t } = useTranslation();
   return (
     <StatusScreen
@@ -895,7 +896,7 @@ export function RefusedScreen({ reason }: { reason: "removed" | "denied" }) {
       primaryLabel={t("sign in again")}
       onPrimary={goSignIn}
       secondary={
-        <button type="button" className={quiet} onClick={() => void signOut()}>
+        <button type="button" data-testid="refused-sign-out" className={quiet} onClick={() => void signOut(account)}>
           {t("sign out")}
         </button>
       }

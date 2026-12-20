@@ -23,16 +23,60 @@
  * is trusted delivery of the page (docs/web-integrity.md), not WebCrypto.
  *
  * The store is an interface so tests and the node runner can use memory.
+ *
+ * Every page of the browser shares the store. What has to be one step across
+ * them — read a record, compare, write — is one `update`: a single readwrite
+ * transaction, which IndexedDB runs one after another across every page of
+ * the origin, each seeing what the one before it committed
+ * (`lib/hub/seen-store.ts` keeps the seen record the same way). A write
+ * counts once its transaction commits, not when its request succeeds: a
+ * transaction can still abort after that (a full disk), and then nothing it
+ * wrote is kept.
  */
 import { openIdb } from "@/lib/idb";
 import { type Bytes, utf8 } from "./bytes";
 import type { DeviceKeys } from "./keys";
 import { isAlgorithmUnsupported, unsupportedFrom } from "./support";
 
+/** What an {@link KeyStore.update} reads before its change decides: records by name, and the names stored under each prefix. */
+export interface KeyStoreRead {
+  names?: readonly string[];
+  prefixes?: readonly string[];
+}
+
+/** What the change of an {@link KeyStore.update} is handed: what the update read, as its transaction read it. */
+export interface KeyStoreView {
+  /** Record `name` (`undefined`: none is stored). Only a name the update read. */
+  get(name: string): unknown;
+  /** The names stored under `prefix`, sorted. Only a prefix the update read. */
+  list(prefix: string): string[];
+}
+
+/** What the change of an {@link KeyStore.update} writes, in this order: `clear` (every record of the store goes), `delete`, `put`. */
+export interface KeyStoreChange {
+  clear?: boolean;
+  delete?: readonly string[];
+  put?: readonly (readonly [name: string, value: unknown])[];
+}
+
 export interface KeyStore {
   get(name: string): Promise<unknown>;
+  /** Keep `value` as `name`: resolved once that is committed, rejected when it was not. */
   put(name: string, value: unknown): Promise<void>;
+  /** Forget `name`: resolved once that is committed, rejected when it was not. */
   delete(name: string): Promise<void>;
+  /**
+   * One step across every page of the browser: `read` is read in one
+   * readwrite transaction, `change` is handed what it read and returns what
+   * to write (`undefined`: nothing), and that is written in the same
+   * transaction. `change` runs synchronously inside it, and must not wait on
+   * anything (WebKit commits a transaction once the page yields with no
+   * request of it pending); no other page's write lands between its read and
+   * its write. Resolved once the transaction commits — `true` when the change
+   * wrote something; rejected, with nothing written, when `change` throws
+   * (with what it threw) or the transaction does not commit.
+   */
+  update(read: KeyStoreRead, change: (view: KeyStoreView) => KeyStoreChange | undefined): Promise<boolean>;
   /** Let go of a connection that may have gone bad (IndexedDB): the next call opens the store afresh. */
   reopen?(): void;
   /** Whether this page found the store missing and created it empty (IndexedDB: a database made just now). */
@@ -41,8 +85,38 @@ export interface KeyStore {
   list?(prefix: string): Promise<string[]>;
 }
 
+/** What `change` handed back, read in full before anything is written: a change that throws while it is read has written nothing. */
+function planOf(change: KeyStoreChange | undefined): Required<KeyStoreChange> | null {
+  if (!change) return null;
+  const plan = { clear: change.clear === true, delete: [...(change.delete ?? [])], put: (change.put ?? []).map(([name, value]) => [name, value] as const) };
+  return plan.clear || plan.delete.length || plan.put.length ? plan : null;
+}
+
+/** What an update read, handed to its change: asking for anything else is a mistake, said at once. */
+function viewOf(values: Map<string, unknown>, names: Map<string, string[]>): KeyStoreView {
+  return {
+    get(name) {
+      if (!values.has(name)) throw new Error(`key store: ${name} was not read in this update`);
+      return values.get(name);
+    },
+    list(prefix) {
+      const listed = names.get(prefix);
+      if (!listed) throw new Error(`key store: the names under ${prefix} were not read in this update`);
+      return [...listed];
+    },
+  };
+}
+
+const under = (names: Iterable<unknown>, prefix: string) => [...names].filter((k): k is string => typeof k === "string" && k.startsWith(prefix)).sort();
+
+/**
+ * A key store in memory: tests, and a browser without IndexedDB. Stores
+ * made over one `values` are the pages of one browser. An update reads,
+ * changes and writes with nothing to wait on in between, so no other write
+ * lands inside it, and nothing is written until its change has decided.
+ */
 export class MemoryKeyStore implements KeyStore {
-  private readonly values = new Map<string, unknown>();
+  constructor(private readonly values: Map<string, unknown> = new Map()) {}
   async get(name: string): Promise<unknown> {
     return this.values.get(name);
   }
@@ -51,6 +125,16 @@ export class MemoryKeyStore implements KeyStore {
   }
   async delete(name: string): Promise<void> {
     this.values.delete(name);
+  }
+  async update(read: KeyStoreRead, change: (view: KeyStoreView) => KeyStoreChange | undefined): Promise<boolean> {
+    const values = new Map((read.names ?? []).map((name) => [name, this.values.get(name)]));
+    const names = new Map((read.prefixes ?? []).map((prefix) => [prefix, under(this.values.keys(), prefix)]));
+    const plan = planOf(change(viewOf(values, names)));
+    if (!plan) return false;
+    if (plan.clear) this.values.clear();
+    for (const name of plan.delete) this.values.delete(name);
+    for (const [name, value] of plan.put) this.values.set(name, value);
+    return true;
   }
   async list(prefix: string): Promise<string[]> {
     return [...this.values.keys()].filter((name) => name.startsWith(prefix));
@@ -67,6 +151,11 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+/** The names under `prefix`, asked of `store` (a range where the runtime has `IDBKeyRange`; every name, filtered, where it does not). */
+function namesUnder(store: IDBObjectStore, prefix: string): IDBRequest<IDBValidKey[]> {
+  return typeof IDBKeyRange === "undefined" ? store.getAllKeys() : store.getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
 }
 
 /** How long opening the key store may take before that open counts as failed (the next call tries again). */
@@ -92,24 +181,105 @@ export function indexedDbKeyStore(factory: IDBFactory = indexedDB, dbName = KEY_
       afresh = true;
     },
   });
-  const tx = async (mode: IDBTransactionMode) => (await idb.open()).transaction(STORE, mode).objectStore(STORE);
+  /**
+   * `run` on a new transaction of the store, handed it the moment it is made:
+   * `run` asks for its first request before it awaits anything, so the
+   * transaction is never idle (WebKit commits an idle one). A connection the
+   * browser is closing is let go of and opened afresh, once.
+   */
+  const inTransaction = async <T>(mode: IDBTransactionMode, run: (tx: IDBTransaction) => Promise<T>): Promise<T> => {
+    for (let tries = 0; ; tries++) {
+      const conn = await idb.open();
+      let tx: IDBTransaction;
+      try {
+        tx = conn.transaction(STORE, mode);
+      } catch (error) {
+        idb.reopen();
+        if (tries > 0) throw error;
+        continue;
+      }
+      return run(tx);
+    }
+  };
+  const update: KeyStore["update"] = (read, change) =>
+    inTransaction(
+      "readwrite",
+      (tx) =>
+        new Promise<boolean>((resolve, reject) => {
+          // Everything from the reads to the writes happens in callbacks of this
+          // one transaction, without a wait: the reads, `change`, the writes.
+          const store = tx.objectStore(STORE);
+          const names = [...new Set(read.names ?? [])];
+          const prefixes = [...new Set(read.prefixes ?? [])];
+          const values = new Map<string, unknown>();
+          const listed = new Map<string, string[]>();
+          let left = names.length + prefixes.length;
+          let failed: { error: unknown } | null = null;
+          let wrote = false;
+          // Heard before anything can end the transaction, whenever its events come.
+          tx.oncomplete = () => (failed ? reject(failed.error) : resolve(wrote));
+          tx.onabort = () => {
+            if (failed) return reject(failed.error);
+            // Not its change: maybe the connection (a dropped one fails every transaction after).
+            idb.reopen();
+            reject(tx.error ?? new Error("the browser did not keep what was written to its key store"));
+          };
+          const decide = () => {
+            try {
+              const plan = planOf(change(viewOf(values, listed)));
+              if (!plan) return;
+              if (plan.clear) store.clear();
+              for (const name of plan.delete) store.delete(name);
+              for (const [name, value] of plan.put) store.put(value, name);
+              wrote = true;
+            } catch (error) {
+              failed = { error };
+              try {
+                tx.abort();
+              } catch {
+                // over already
+              }
+            }
+          };
+          const answered = () => {
+            if (--left === 0) decide();
+          };
+          for (const name of names) {
+            const req = store.get(name);
+            req.onsuccess = () => {
+              values.set(name, req.result);
+              answered();
+            };
+          }
+          for (const prefix of prefixes) {
+            const req = namesUnder(store, prefix);
+            req.onsuccess = () => {
+              listed.set(prefix, under(req.result, prefix));
+              answered();
+            };
+          }
+          if (left === 0) decide();
+        }),
+    );
+  /** One request of a readonly transaction, made the moment the transaction is. */
+  const readOnly = <T>(ask: (store: IDBObjectStore) => IDBRequest<T>) => inTransaction("readonly", (tx) => request(ask(tx.objectStore(STORE))));
   return {
-    async get(name) {
-      return request((await tx("readonly")).get(name));
+    get(name) {
+      return readOnly((store) => store.get(name));
     },
     async put(name, value) {
-      await request((await tx("readwrite")).put(value, name));
+      await update({}, () => ({ put: [[name, value]] }));
     },
     async delete(name) {
-      await request((await tx("readwrite")).delete(name));
+      await update({}, () => ({ delete: [name] }));
     },
+    update,
     reopen() {
       idb.reopen();
     },
     createdAfresh: () => afresh,
     async list(prefix) {
-      const keys = await request((await tx("readonly")).getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`)));
-      return keys.filter((k): k is string => typeof k === "string" && k.startsWith(prefix));
+      return under(await readOnly((store) => namesUnder(store, prefix)), prefix);
     },
   };
 }

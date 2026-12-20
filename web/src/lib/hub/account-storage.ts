@@ -16,6 +16,13 @@ export const deviceSignKey = (account: string) => `${DEVICE_KEY_NOTE_PREFIX}${ac
 export const lostDeviceKey = (account: string) => `rh.hub.lost.${account}`;
 /** What the key store held instead of that device's keys, in a few words (shown with the notice). */
 export const lostWhyKey = (account: string) => `rh.hub.lost-why.${account}`;
+/**
+ * Set once this browser keeps its sign-in in the key store (`life/v1`,
+ * `account/life.ts`), never removed: from then on a kept session with no
+ * such record is one written back after a sign-out or a wipe, not one from
+ * before the record existed.
+ */
+export const LIFE_IN_IDB = "rh.hub.life-in-idb";
 /** The device id whose pairing screen asked to sign in again: the next sign-in registers this browser afresh if the chain still does not name it. */
 export const afreshKey = (account: string) => `rh.hub.afresh.${account}`;
 /** A sign-in this close to the end of its device's code-pairing window registers the browser afresh too. */

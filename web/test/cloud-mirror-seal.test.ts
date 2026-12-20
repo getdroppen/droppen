@@ -306,6 +306,9 @@ test("the key is made once per store however many seals ask at once, and nothing
       throw new Error("no key store");
     },
     delete: async () => undefined,
+    update: async () => {
+      throw new Error("no key store");
+    },
   };
   const machine = await makeMachine();
   const kv = new FakeKv();

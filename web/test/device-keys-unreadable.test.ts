@@ -26,7 +26,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { hex, type KeyStore } from "../src/lib/e2e/index.js";
-import { DeviceKeysUnreadable, forgetDeviceKeys, indexedDbKeyStore, keepStorage, loadDeviceKeys, readDeviceKeys, storeKeepsCryptoKeys } from "../src/lib/e2e/keystore.js";
+import {
+  DeviceKeysUnreadable,
+  forgetDeviceKeys,
+  indexedDbKeyStore,
+  keepStorage,
+  type KeyStoreChange,
+  type KeyStoreRead,
+  type KeyStoreView,
+  loadDeviceKeys,
+  MemoryKeyStore,
+  readDeviceKeys,
+  storeKeepsCryptoKeys,
+} from "../src/lib/e2e/keystore.js";
 import { CloudAccount, KeysUnreadableError } from "../src/lib/hub/account.js";
 import { HostKeyVault, UserKeyVault } from "../src/lib/hub/keyring.js";
 import { browserOf, browserSeen, browserStorage, FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
@@ -44,7 +56,8 @@ const QUICK = [0, 0, 0];
  * one named in `passThenNull` reads fine that many more times, then as `null`;
  * one named in `script` reads as the values listed, in turn, before the
  * record itself; one named in `failPut` cannot be stored; `throws` reads fail
- * outright first.
+ * outright first. An `update` (the sign-in record) is the memory store's, on
+ * the same disk.
  */
 class PageStore implements KeyStore {
   readonly nulls = new Map<string, number>();
@@ -82,6 +95,9 @@ class PageStore implements KeyStore {
   }
   async delete(name: string): Promise<void> {
     this.disk.delete(name);
+  }
+  update(read: KeyStoreRead, change: (view: KeyStoreView) => KeyStoreChange | undefined): Promise<boolean> {
+    return new MemoryKeyStore(this.disk).update(read, change);
   }
   reopen(): void {
     this.reopened++;
@@ -434,14 +450,19 @@ test("a user-key seal key read as missing and then as nothing under the lock is 
   assert.deepEqual(disk.get("uk-epochs/a-1"), [0], "nothing it sealed is forgotten");
 });
 
-/** An `IDBFactory` with one object store in memory: `failOpens` opens fail first; `opened` and the last connection are kept. */
+/**
+ * An `IDBFactory` with one object store in memory: `failOpens` opens fail
+ * first; `opened` and the last connection are kept. A transaction completes
+ * a task after its requests are answered.
+ */
 function fakeIndexedDb(failOpens = 0) {
   const data = new Map<string, unknown>();
   let exists = false;
   const state = { opened: 0, last: null as null | { onclose: (() => void) | null; closed: boolean } };
-  const answer = <T>(result: T) => {
+  const answer = <T>(tx: { oncomplete: (() => void) | null }, result: T) => {
     const req = { result, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
     queueMicrotask(() => req.onsuccess?.());
+    setTimeout(() => tx.oncomplete?.(), 0);
     return req;
   };
   const factory = {
@@ -462,13 +483,18 @@ function fakeIndexedDb(failOpens = 0) {
           close() {
             conn.closed = true;
           },
-          transaction: () => ({
-            objectStore: () => ({
-              get: (k: string) => answer(data.get(k)),
-              put: (v: unknown, k: string) => answer(void data.set(k, v)),
-              delete: (k: string) => answer(void data.delete(k)),
-            }),
-          }),
+          transaction: () => {
+            const tx = {
+              oncomplete: null as (() => void) | null,
+              onabort: null as (() => void) | null,
+              objectStore: () => ({
+                get: (k: string) => answer(tx, data.get(k)),
+                put: (v: unknown, k: string) => answer(tx, void data.set(k, v)),
+                delete: (k: string) => answer(tx, void data.delete(k)),
+              }),
+            };
+            return tx;
+          },
         };
         req.result = conn;
         if (!exists) req.onupgradeneeded?.({ oldVersion: 0 });
