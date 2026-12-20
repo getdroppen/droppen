@@ -1,4 +1,7 @@
 {
+  "beforeCommit": "096bb0b2ded6ac08adfaa6deb88ead60400d6f98",
+  "afterCommit": "ed7f41907a874ed0414c1245f18c567230d5e1a1",
+  "fixture": "ui-audit/index.html?fixture=session-font-scale&view=shot&fontSize=default",
   "totalDiffPixels": 0,
   "totalPixels": 7759320,
   "pairs": [
