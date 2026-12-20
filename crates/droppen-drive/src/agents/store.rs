@@ -98,39 +98,66 @@ pub fn all_meta(paths: &Paths) -> HashMap<String, AgentSessionMeta> {
     db(paths).kv_scope_json(AGENT_META).into_iter().collect()
 }
 
+/// One agent-bus write action passed to [`record_audit`].
+///
+/// Unlike [`NewAgentAudit`], which carries the persistence layer's timestamp and
+/// precomputed digest, callers pass raw `content` here and [`record_audit`]
+/// stamps `created_ms`, hashes `content` into `content_sha256`, writes the row,
+/// and emits the structured trace.
+#[derive(Debug, Clone, Copy)]
+pub struct AuditAction<'a> {
+    /// Canonical `<source>/<id>` ref of the calling session performing the write,
+    /// or [`super::status::STATUS_SENDER`] (`"droppen"`) for server-emitted status actions.
+    pub caller_ref: &'a str,
+    /// Stable snake_case operation name matching the agent-bus route or status
+    /// handler that emitted it (for example `start_session`, `send_message`,
+    /// `answer_permission`, `answer_question`, `status_receipt`).
+    pub action: &'a str,
+    /// Canonical `<source>/<id>` ref of the session acted on (or receiving a
+    /// status receipt), or `None` when the action is not scoped to a single
+    /// session (logged as `"-"` in the trace and excluded from `target_ref`
+    /// filtering in [`list_audit`]).
+    pub target_ref: Option<&'a str>,
+    /// Correlation id for the operation when one exists: the message `qid`
+    /// (`send_message`, `cancel_queued_message`, `status_receipt`) or pending
+    /// permission/question request id (`answer_permission`, `answer_question`);
+    /// `None` otherwise (logged as `"-"` in the trace).
+    pub request_id: Option<&'a str>,
+    /// Short human-readable summary written to `agent_audit_log` and kept out
+    /// of the server trace, because summaries may quote agent-authored text
+    /// (such as a question or permission prompt title).
+    pub summary: &'a str,
+    /// Caller-supplied justification for the action, when provided; persisted
+    /// in `agent_audit_log` and omitted from the trace.
+    pub reason: Option<&'a str>,
+    /// Raw action payload hashed with SHA-256 into `content_sha256` before
+    /// persistence; only the hex digest is stored and logged, never the raw text.
+    pub content: &'a str,
+}
+
 /// Record one agent-bus write action in `agent_audit_log` and emit a structured trace.
 ///
 /// The summary stays in the table and out of the trace: some summaries quote
 /// what an agent wrote (a question, a permission prompt's title), and the
 /// server log is a file people paste into bug reports.
-#[allow(clippy::too_many_arguments)]
-pub fn record_audit(
-    paths: &Paths,
-    caller_ref: &str,
-    action: &str,
-    target_ref: Option<&str>,
-    request_id: Option<&str>,
-    summary: &str,
-    reason: Option<&str>,
-    content: &str,
-) {
-    let digest = sha256_hex(content.as_bytes());
+pub fn record_audit(paths: &Paths, entry: &AuditAction<'_>) {
+    let digest = sha256_hex(entry.content.as_bytes());
     let created_ms = now_ms();
     db(paths).record_agent_audit(&NewAgentAudit {
         created_ms,
-        caller_ref,
-        action,
-        target_ref,
-        request_id,
-        summary,
-        reason,
+        caller_ref: entry.caller_ref,
+        action: entry.action,
+        target_ref: entry.target_ref,
+        request_id: entry.request_id,
+        summary: entry.summary,
+        reason: entry.reason,
         content_sha256: &digest,
     });
     tracing::info!(
-        caller = %caller_ref,
-        action = %action,
-        target = target_ref.unwrap_or("-"),
-        request_id = request_id.unwrap_or("-"),
+        caller = %entry.caller_ref,
+        action = %entry.action,
+        target = entry.target_ref.unwrap_or("-"),
+        request_id = entry.request_id.unwrap_or("-"),
         sha256 = %digest,
         "agents: audit"
     );
@@ -169,13 +196,15 @@ mod tests {
 
         record_audit(
             &paths,
-            "claude/boss",
-            "start_session",
-            Some("claude/w1"),
-            None,
-            "started claude session",
-            None,
-            "hello worker",
+            &AuditAction {
+                caller_ref: "claude/boss",
+                action: "start_session",
+                target_ref: Some("claude/w1"),
+                request_id: None,
+                summary: "started claude session",
+                reason: None,
+                content: "hello worker",
+            },
         );
         let entries = list_audit(&paths, Some("claude/w1"), 10);
         assert_eq!(entries.len(), 1);
@@ -227,13 +256,15 @@ mod tests {
 
         record_audit(
             &paths,
-            "claude/boss",
-            "answer_question",
-            Some("claude/w1"),
-            Some("q-1"),
-            "answered question 'a synthetic question about the deploy'",
-            Some("a synthetic reason"),
-            "a synthetic answer",
+            &AuditAction {
+                caller_ref: "claude/boss",
+                action: "answer_question",
+                target_ref: Some("claude/w1"),
+                request_id: Some("q-1"),
+                summary: "answered question 'a synthetic question about the deploy'",
+                reason: Some("a synthetic reason"),
+                content: "a synthetic answer",
+            },
         );
 
         let text = logged.lock().unwrap().clone();
