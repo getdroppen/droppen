@@ -34,14 +34,14 @@
 | 面板页头图标操作 | 20×20px / `size-5`，图标 14px；共享弹窗关闭键触屏 36px | 折叠、展开、新建、共享弹窗关闭 |
 | 文件浏览工具栏 | 32×32px / `size-8`，图标 16px | 前后、刷新、隐藏文件；排序框高 32px |
 | rail 导航 | 桌面 32×32px，手机 36×36px，`rounded-sm`；悬停 `hover` 底，当前项 `selected` 底、图标 `fg` | 保留现有 desktop rail / mobile nav 布局 |
-| transcript composer 工具 | 嵌套双层：外层托盘 `tray` 底、`border-tray`、`rounded-xl`（8px），顶条 38px 放「在哪跑」（设备、目录、分支）与右侧运行状态（额度、上下文、清单、中继延迟；容器 `<40rem` 时收成一个汇总芯片 + 扁平弹层，不横向滚动、不套娃）；内卡 `card` 底、`border-card`、`rounded-card`（5px = 8 − 3），底栏控件高 30px / `h-7.5`、`rounded-sm`，模型与深度各自为独立原生 Base UI Select 芯片（深度芯片带中性墨色 4 格深度条，窄屏显示短标）；发送键 30×30px `rounded-send`（5px）墨色实心 | `ComposerBox`、`ComposerTrayTop`、`TraySummaryChip`、`ComposerModelChip`、`ComposerEffortChip`、`ComposerPermissionChip`；新建会话共用同一个双层 composer，顶条左侧放设备与目录、右侧放账号 |
+| transcript composer 工具 | 嵌套双层：外层托盘 `tray` 底、`border-tray`、`rounded-xl`（8px），已有会话的顶条 38px 仅在右侧放运行状态（额度、上下文、清单；容器 `<40rem` 时收成一个汇总芯片 + 扁平弹层，不横向滚动、不套娃），三项均无时不渲染顶条与外层托盘壳；新建会话的顶条 38px 左侧放设备、紧跟其后的连接状态（中继 · 延迟，`<40rem` 时收入汇总芯片）与目录，右侧放账号；内卡 `card` 底、`border-card`、`rounded-card`（5px = 8 − 3），底栏控件高 30px / `h-7.5`、`rounded-sm`，模型与深度各自为独立原生 Base UI Select 芯片（深度芯片带中性墨色 4 格深度条，窄屏显示短标）；发送键 30×30px `rounded-send`（5px）墨色实心 | `ComposerBox`、`ComposerTrayTop`、`TraySummaryChip`、`ComposerModelChip`、`ComposerEffortChip`、`ComposerPermissionChip`；新建会话与已有会话共用同一个双层 composer |
 | 云端页面 | 主操作与输入 36px，顶栏 56px；「我的设备」的行操作 28px（触屏 36px） | 只用于 cloud 登录 / 「我的设备」 |
 
 选择框的弹出列表与按钮下拉菜单（会话操作、语言、新建…）同一张浮层：`pop` 底 + 1px `border-pop`、`rounded-md`、`shadow-popover`、四边 1px 内边距，所以每一行（含首尾行）离浮层外缘在两轴上都是 2px，行本身 `rounded-sm`，按下面的同心规则：浮层 6 = 行 4 + 内缩 2；高亮行与选中行的底色就是这张 4px 圆角小卡片。行桌面 32px、触屏 44px，行内左右 11px，文字距浮层外缘 13px（1 + 1 + 11，与表单字段的 1 + 12 对齐），字体随触发器（表单字段 sans 13px，composer chip 为 mono 11px，路径建议为 mono 12px）；高亮行（指针与键盘同一种）`hover` 底；选中行 `selected` 底、右侧 14px 墨色 ✓、字重 500，没有蓝色；分组标题 10–11px mono uppercase muted，分隔线 1px；空列表显示一句 13px muted。宽度不小于触发器与 10rem 中的较大者，不超过 20rem 和视口；列表贴着触发器：间隔 4px、与触发器左边对齐（右侧放不下时改为右边对齐），默认在下方，下方放不下时翻到上方，不盖住触发器，以该侧可用高度为限（最高 20rem）在列表内滚动、不出视口；滚动箭头占据列表内的一行，不覆盖首尾行。开合 120–150ms ease-out（opacity + 2px 位移），`prefers-reduced-motion` 下只保留 opacity。composer 里的 ghost chip 也一样：composer 在窗格底部时列表在 chip 正上方打开、盖在输入框上，不跳到整个 composer 卡片之外。
 
 其余浮层与菜单用同一张表面（`overlays` 夹具机检）：
 - 表面：右键菜单、行的 ⋯ 菜单、列表弹层、悬停或点按出现的卡片、弹窗、录音弹窗、底部 sheet、下载进度与屏幕同步提示都是 `pop` 底、1px `border-pop`、`rounded-md`、`shadow-popover`；底部 sheet 只圆上两角，并让开底部安全区（`pb-safe`）。首次引导的提示条保持墨底（`bg-fg`、1px `fg` 线）以示区别，同样 `rounded-md` + `shadow-popover`。屏幕被别的设备同步覆盖的提示不是状态信号，图标用 `muted`。不再有 `bg` 底、`border-strong` 线、直角、无投影的手写浮层。
-- 菜单行：按钮下拉菜单、右键菜单、行的 ⋯ 菜单与云条的切换设备弹层都是浮层四边 1px 内距、行 `rounded-sm`、桌面 32px（触屏 44px）、行内左右 11px，与选择框列表一致；带说明或禁用原因的行可以更高；破坏性操作 `danger` 字色，带 `data-signal="failed"`。
+- 菜单行：按钮下拉菜单、右键菜单、行的 ⋯ 菜单与云条的切换设备弹层、连接路径弹层都是浮层四边 1px 内距、行 `rounded-sm`、桌面 32px（触屏 44px）、行内左右 11px，与选择框列表一致；带说明或禁用原因的行可以更高；破坏性操作 `danger` 字色，带 `data-signal="failed"`。
 - 列表弹层（输入列表、会话内搜索结果）：浮层四边 1px 内距，行 `rounded-sm` 圆角填充，行与行之间不画分隔线；读者所在的行或当前匹配用 `selected` 底，悬停 `hover` 底（在 `pop` 上 `raised` 看不出来，不用它标当前行）。行贴着滚动容器的两侧，所以键盘焦点环内收 2px（`-outline-offset-2`），不被滚动容器裁掉。
 - 卡片类浮层（跨会话消息的会话卡片、输入轨的输入卡片）内距 12px，内容离外框不小于浮层圆角，不共用一段弧；卡片里的按钮 `rounded-sm`。
 - 会话页头的置顶、搜索、输入列表与 ⋯ 四个图标键桌面 24px，触屏 36px（与返回键同大），四个在触屏上紧挨着、不留间隙，好让标题在长状态旁仍留出至少两个字的宽度；既然没有间隙，触屏上它们的键盘焦点环内收 2px，画在各自键内。触屏时（任何宽度，平板也是）页头首行 44px，四个键不越出首行、不压它的底线。共享弹窗与安全页目录 sheet 的关闭键触屏 36px 时顶到上沿，焦点环同样内收。

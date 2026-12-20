@@ -25,7 +25,7 @@ after(() => {
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
-const { barState, ConnectionLabel, secondsUntil } = await import("../src/features/cloud/cloud-bar.js");
+const { barState, ConnectionLabel, PathIndicator, secondsUntil } = await import("../src/features/cloud/cloud-bar.js");
 const { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } = await import("../src/i18n/cloud-devices.js");
 const { ja } = await import("../src/i18n/ja.js");
 const { zhCN } = await import("../src/i18n/zh-CN.js");
@@ -209,4 +209,43 @@ test("\"retry now\" tries at once: the hub link's wake while the hub cannot be r
   await mount(<ConnectionLabel label="deviceRetry" retryAt={Date.now() + 8_000} link={link} controller={controller} />);
   await click();
   assert.deepEqual(calls, ["wake", "poke"]);
+});
+
+test("PathIndicator path-card renders a divider and 2C menu rows that preserve relay and log actions", async () => {
+  void i18n.changeLanguage("en");
+  const clicks: string[] = [];
+  await mount(
+    <PathIndicator
+      paths={{ direct: false, relayRttMs: 38.4, directRttMs: null, relayProbeAgeMs: null, relayQuietMs: null, ups: 0, downs: 0, resent: 0, duplicates: 0 }}
+      route={{ kind: "relay", relay: { id: "relay-1", city: "tokyo", region: "nrt", origin: "wss://relay-1.example", state: "up", load: 0.1 }, mode: "auto" }}
+      onChangeRelay={() => void clicks.push("relay")}
+      onConnectionLog={() => void clicks.push("log")}
+    />,
+  );
+  const trigger = container.querySelector<HTMLButtonElement>('[data-path="relay"]');
+  assert.ok(trigger, "path indicator trigger renders");
+  await act(async () => void trigger.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
+  const card = window.document.querySelector<HTMLElement>('[data-testid="path-card"]');
+  assert.ok(card, "path-card popover opens on click");
+  assert.match(card.parentElement?.className ?? "", /\bp-px\b/, "popover overrides padding to p-px for concentric rows");
+  assert.ok(card.querySelector('[role="separator"]'), "separator divides description lines from action menu rows");
+  const buttons = [...card.querySelectorAll<HTMLButtonElement>("button")];
+  assert.equal(buttons.length, 2, "Change relay and Connection log rows render");
+  for (const btn of buttons) {
+    assert.ok(btn.classList.contains("min-h-8"), "desktop menu row height is 32px");
+    assert.ok(btn.classList.contains("pointer-coarse:min-h-11"), "touch menu row height is 44px");
+    assert.ok(btn.classList.contains("rounded-sm"), "menu row uses concentric 4px radius");
+    assert.ok(btn.classList.contains("px-[11px]"), "menu row uses 11px horizontal padding");
+    assert.ok(btn.classList.contains("hover:bg-hover"), "menu row uses bg-hover on hover");
+    assert.ok(btn.classList.contains("focus-visible:outline-2"), "menu row keeps 2px focus-visible ring");
+  }
+  await act(async () => void buttons[0]!.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
+  assert.deepEqual(clicks, ["relay"]);
+
+  // Reopen and click Connection log…
+  await act(async () => void trigger.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
+  const logBtn = window.document.querySelector<HTMLButtonElement>('[data-testid="path-card-connection-log"]');
+  assert.ok(logBtn, "Connection log button renders after reopen");
+  await act(async () => void logBtn.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
+  assert.deepEqual(clicks, ["relay", "log"]);
 });

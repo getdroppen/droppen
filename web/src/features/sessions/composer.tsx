@@ -979,7 +979,7 @@ export const Composer = memo(function Composer({
                     ? withSendHint(sendsAnswer ? t("type your answer…") : t("send a message to this session…"), sendHint)
                     : `${detail.sendBlockReason ?? t("session is busy")} — ${t("messages are queued")}`
           }
-          tray={<SessionComposerTray source={source} id={id} detail={detail} chat={chat} toolTick={toolTick} stateIn={stateIn} />}
+          tray={<SessionComposerTray source={source} id={id} detail={detail} toolTick={toolTick} stateIn={stateIn} />}
           chips={stateIn && <ComposerChoiceChips source={source} choice={choice} permission={false} />}
           rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} />}
           sendBase={{

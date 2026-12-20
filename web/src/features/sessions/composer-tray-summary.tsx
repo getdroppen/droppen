@@ -85,22 +85,18 @@ function ConnectionSection({ info }: { info: MachineInfo }) {
   );
 }
 
-/** Narrow summary chip for an existing session: quota + context + checklist + connection. */
+/** Narrow summary chip for an existing session: quota + context + checklist. */
 function SessionTraySummaryChip({
-  info,
   data,
 }: {
-  info: MachineInfo;
   data: SessionSummaryProps;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const { quota: activeQuota, checklist } = data;
   const pct = contextPct(data.contextTokens, data.contextWindow);
-  const offline = info.state === "offline";
-  const hasConnection = offline || Boolean(info.path && (info.path.rttMs !== null || info.path.relay));
 
-  if (!activeQuota && pct === null && !checklist && !hasConnection) return null;
+  if (!activeQuota && pct === null && !checklist) return null;
 
   const tightest = activeQuota ? tightestWindow(activeQuota.gaugeWindows) : null;
   const windowDoubt = tightest ? (activeQuota?.gaugeDoubt ?? null) : null;
@@ -110,28 +106,24 @@ function SessionTraySummaryChip({
       ? "warn"
       : null;
   const ctxAlert: AlertLevel = pct !== null ? contextSignal(pct) : null;
-  const alert: AlertLevel = worseAlert(offline ? "failed" : null, worseAlert(quotaAlert, ctxAlert));
+  const alert: AlertLevel = worseAlert(quotaAlert, ctxAlert);
 
   const formatQuotaPct = (p: number) =>
     `${Math.round(p)}%${windowDoubt ? "~" : ""}${activeQuota?.isBlocked ? "!" : ""}`;
 
-  const chipText = offline
-    ? t("offline")
-    : quotaAlert && tightest
-      ? formatQuotaPct(tightest.remainingPercent)
-      : activeQuota?.isBlocked
-        ? t("blocked")
-        : ctxAlert && pct !== null
-          ? `${Math.round(pct)}%`
-          : tightest
-            ? formatQuotaPct(tightest.remainingPercent)
-            : pct !== null
-              ? `${Math.round(pct)}%`
-              : checklist
-                ? `${checklist.done}/${checklist.total}`
-                : info.path?.rttMs !== null && info.path?.rttMs !== undefined
-                  ? `${Math.round(info.path.rttMs)} ms`
-                  : info.path?.relay ?? "";
+  const chipText = quotaAlert && tightest
+    ? formatQuotaPct(tightest.remainingPercent)
+    : activeQuota?.isBlocked
+      ? t("blocked")
+      : ctxAlert && pct !== null
+        ? `${Math.round(pct)}%`
+        : tightest
+          ? formatQuotaPct(tightest.remainingPercent)
+          : pct !== null
+            ? `${Math.round(pct)}%`
+            : checklist
+              ? `${checklist.done}/${checklist.total}`
+              : "";
 
   return (
     <SummaryPopoverShell
@@ -141,7 +133,6 @@ function SessionTraySummaryChip({
       label={chipText}
       title={windowDoubt ?? undefined}
     >
-      <ConnectionSection info={info} />
       {pct !== null && data.contextTokens !== null && data.contextTokens !== undefined && (
         <div data-summary-section="context" className="flex flex-col gap-1">
           <div className="text-xs font-medium text-faint first-letter:uppercase">{t("context")}</div>
@@ -339,7 +330,7 @@ export function TraySummaryChip({
   summary: TraySummaryData;
 }) {
   return summary.kind === "session" ? (
-    <SessionTraySummaryChip info={info} data={summary} />
+    <SessionTraySummaryChip data={summary} />
   ) : (
     <NewSessionTraySummaryChip info={info} data={summary} />
   );
