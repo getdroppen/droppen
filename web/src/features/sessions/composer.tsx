@@ -90,7 +90,7 @@ import type { DraftStore } from "@/features/sessions/stream-draft";
 import { useInfoOf, useMachine, useMachineRuntime, useSessionRef } from "@/lib/machines/context";
 import { sessionKey, type SessionRef } from "@/lib/machines/key";
 import { machineStorageKey, readMachineItem } from "@/lib/machines/storage";
-import { ActivityBar, AwaitingBackgroundNotice } from "@/features/sessions/activity-bar";
+import { ActivityBar } from "@/features/sessions/activity-bar";
 import type { Source } from "@/features/sessions/use-session-feed";
 import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 
@@ -860,7 +860,6 @@ export const Composer = memo(function Composer({
       />
       <AnswerNotice show={answering} blocked={questionPending} />
       <DroppedAnswerNotice show={pressedSend.dropped} />
-      <AwaitingBackgroundNotice resident={residentOf(detail.summary)} />
       <RotationNotice source={source} id={id} rotation={detail.rotation} />
       {interrupted && (
         <div className="border-t border-border px-4 py-1 font-mono text-2xs text-muted">
@@ -921,6 +920,7 @@ export const Composer = memo(function Composer({
         id={id}
         resident={residentOf(detail.summary)}
         receipts={detail.receipts}
+        settings={{ cli: detail.cliChoice, picked: choice }}
         onChanged={onQueueChanged}
         onDropped={(queueId) => delivery.change({ type: "drop", queueId })}
       />

@@ -111,6 +111,7 @@ import { clearLocalStorageSafely, createAuditAcpData, mountMockMachine, NO_ATTAC
 import { mountAcpPermission } from "./acp-permission";
 import { mountPermissionPending } from "./permission-pending";
 import { mountComposerAudit } from "./composer";
+import { mountQueueRestart } from "./queue-restart";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
 import { mountAccounts } from "./accounts";
@@ -1008,6 +1009,8 @@ if (fixture === "new-chat") {
   await mountPermissionPending(query);
 } else if (fixture === "composer") {
   await mountComposerAudit(query);
+} else if (fixture === "queue-restart") {
+  await mountQueueRestart(query);
 } else if (fixture === "session-list") {
   await mountSessionList();
 } else if (fixture === "search-lazy-fold") {

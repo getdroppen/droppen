@@ -471,10 +471,6 @@ export const ja: Record<string, string> = {
   "1 background task still running": "バックグラウンドタスクが 1 件実行中",
   "{{n}} background tasks still running": "バックグラウンドタスクが {{n}} 件実行中",
   "no output for a while": "しばらく出力がありません",
-  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
-    "このメッセージは設定が変わったためセッションプロセスの再起動が必要で、1 件のバックグラウンドタスクの完了を待っています。完了後は自動で送信され、タイムアウト時も自動で続行します",
-  "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
-    "このメッセージは設定が変わったためセッションプロセスの再起動が必要で、{{n}} 件のバックグラウンドタスクの完了を待っています。完了後は自動で送信され、タイムアウト時も自動で続行します",
   /* the panel floating over the transcript, and the sidebar roll-up */
   "{{n}} background tasks running": "バックグラウンドタスクが {{n}} 件実行中",
   "show what this task is running": "このタスクが何を実行中か表示",
@@ -517,11 +513,45 @@ export const ja: Record<string, string> = {
   /* the ▶ on a message parked behind background work: it restarts the session */
   "restart the session now and send this message": "いますぐセッションを再起動してこのメッセージを送る",
   "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding. Restart now?":
-    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。まだ実行中のバックグラウンドタスク {{n}} 件も終了します。いま再起動しますか？",
-  "This message needs different settings, so the session has to restart. That kills whatever work it is still minding. Restart now?":
-    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。まだ抱えている作業も終了します。いま再起動しますか？",
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。実行中のバックグラウンドタスク {{n}} 件が終了します。いま再起動しますか？",
   "restarting — the session is coming back under the settings this message asked for":
     "再起動中。このメッセージが求めた設定でセッションプロセスが立ち上がり直します",
+  "Restart & send": "再起動して送信",
+  "waiting on background": "バックグラウンド待機",
+  "permission {{from}} → {{to}}": "権限 {{from}} → {{to}}",
+  "model {{from}} → {{to}}": "モデル {{from}} → {{to}}",
+  "effort {{from}} → {{to}}": "推論強度 {{from}} → {{to}}",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "このメッセージは現在のプロセスと設定が異なるため（{{detail}}）、セッションの再起動が必要です。1 件のバックグラウンドタスクの完了を待っており、タイムアウト後に自動で再起動します。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "このメッセージは現在のプロセスと設定が異なるため（{{detail}}）、セッションの再起動が必要です。{{n}} 件のバックグラウンドタスクの完了を待っており、タイムアウト後に自動で再起動します。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "このメッセージは現在のプロセスと設定が異なるため（{{detail}}）、セッションの再起動が必要です。完了直後のサブタスクの後処理を待っており、タイムアウト後に自動で再起動します。",
+  "This message uses different settings, so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "このメッセージは設定が変わったため、セッションの再起動が必要です。1 件のバックグラウンドタスクの完了を待っており、タイムアウト後に自動で再起動します。",
+  "This message uses different settings, so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "このメッセージは設定が変わったため、セッションの再起動が必要です。{{n}} 件のバックグラウンドタスクの完了を待っており、タイムアウト後に自動で再起動します。",
+  "This message uses different settings, so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "このメッセージは設定が変わったため、セッションの再起動が必要です。完了直後のサブタスクの後処理を待っており、タイムアウト後に自動で再起動します。",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and 1 scheduled task it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。実行中のバックグラウンドタスク 1 件とスケジュールタスク 1 件が終了します。いま再起動しますか？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。実行中のバックグラウンドタスク 1 件とスケジュールタスク {{scheduled}} 件が終了します。いま再起動しますか？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and 1 scheduled task it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。実行中のバックグラウンドタスク {{n}} 件とスケジュールタスク 1 件が終了します。いま再起動しますか？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。実行中のバックグラウンドタスク {{n}} 件とスケジュールタスク {{scheduled}} 件が終了します。いま再起動しますか？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。実行中のバックグラウンドタスク 1 件が終了します。いま再起動しますか？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and 1 scheduled task it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。終了処理中のサブタスクとスケジュールタスク 1 件が終了します。いま再起動しますか？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。終了処理中のサブタスクとスケジュールタスク {{scheduled}} 件が終了します。いま再起動しますか？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask it is still minding. Restart now?":
+    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。終了処理中のサブタスクが終了します。いま再起動しますか？",
+  "Restart failed: {{reason}}": "再起動に失敗しました：{{reason}}",
+  "Restarted — message sent": "再起動してメッセージを送信しました",
+  "Still restarting — check the session status": "まだ再起動中です。セッションの状態を確認してください",
   /* the running turn */
   "{{n}} messages": "{{n}} 件のメッセージ",
   "last activity {{ago}} ago": "最終アクティビティ {{ago}} 前",
