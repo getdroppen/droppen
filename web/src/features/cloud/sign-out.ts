@@ -1,5 +1,5 @@
 import type { KeyStore } from "@/lib/e2e";
-import { CloudAccount, endLife, type LifeEnd, type SelfRemoval, WipeError, wipeFailures } from "@/lib/hub/account";
+import { CloudAccount, endLife, LIFE, type LifeEnd, lifeEnd, type SelfRemoval, WipeError, wipeFailures } from "@/lib/hub/account";
 import { clearSession, type HubApi, loadSession, type Proof } from "@/lib/hub/api";
 import { deviceMirrorStore, forgetMirrorKey } from "@/lib/hub/mirror";
 import { forgetPasskeySignIn } from "@/lib/hub/passkey-join";
@@ -83,7 +83,7 @@ export async function wipeAccountHere(account: { wipe(): Promise<LifeEnd | void>
     failures.push(failure("keys", error));
     end = error instanceof WipeError ? error.end : undefined;
   }
-  if (end !== "again") {
+  if (sharedToClear(end).copies) {
     const copies = await clearDeviceCopies(store).catch((error: unknown) => [failure("offline copies", error)]);
     failures.push(...copies);
   }
@@ -176,24 +176,62 @@ function endSignIn(account: CloudAccount | undefined, held: HeldSession | undefi
   return Promise.resolve(undefined);
 }
 
+/** Which sign-in the browser is in, as ending the page's would find it ({@link endSignIn}; `ended`: still that one), read without ending it (`undefined`: not known). */
+async function signInNow(account: CloudAccount | undefined, held: HeldSession | undefined): Promise<LifeEnd | undefined> {
+  const store = account?.life ? account.store : held?.store;
+  const of = account?.life ? { id: account.life.id, account: account.account } : held?.account ? { account: held.account } : null;
+  if (!store || !of) return undefined;
+  return store.get(LIFE).then(
+    (value) => lifeEnd(value, of),
+    () => undefined,
+  );
+}
+
+/**
+ * What a page that lets go of its sign-in clears of what the browser's tabs
+ * share, by what ending or wiping it found (`found`; `undefined`: not known,
+ * and all of it goes, as it always did). The browser in a later sign-in of
+ * the account (`again`) keeps all of it: the notifications, the account's
+ * host names (whose seal reaches every tab) and the offline copies with
+ * their key are that sign-in's. In another account's (`other`) the
+ * notifications are that one's; the host names are this account's, and go;
+ * the copies go too, as they always did (they are kept together, and this
+ * account's must not outlive it). The kept session is read again just before
+ * it goes ({@link ownsKeptSession}); the account's notes go with its keys
+ * (`forgetBrowser`).
+ */
+export function sharedToClear(found: LifeEnd | null | undefined | void): { push: boolean; hostNames: boolean; copies: boolean } {
+  return { push: found !== "again" && found !== "other", hostNames: found !== "again", copies: found !== "again" };
+}
+
 /**
  * Whether the browser's kept session (`rh.hub.session`, which every tab of
- * it shares) is this page's to clear as it lets go of a sign-in, by what
- * ending or wiping it found (`end`) and the session the page held
- * (`token`): yes when the page ended its sign-in; no when the browser is in
- * a later sign-in of the account (`again`) or another account's (`other`),
- * whose session that is; else (signed out since, or not known) when the kept
- * session is still the page's own, or the page held none to tell by.
+ * it shares) is this page's to clear as it lets go of a sign-in, read just
+ * before it is cleared: yes when it is the one the page held (`token`; an
+ * empty one is none), or belongs to no sign-in — the browser is in none
+ * (`life/v1` in `store`, which a sign-in writes before it keeps a session);
+ * no while the browser is in a sign-in whose session it may be. A store that
+ * does not answer leaves it to what the page found (`end`): its own sign-in
+ * ended, or the page holds nothing to tell by.
  */
-export function ownsKeptSession(end: LifeEnd | null | undefined, token: string | null | undefined): boolean {
-  if (end === "again" || end === "other") return false;
-  return end === "ended" || !token || loadSession()?.token === token;
+export async function ownsKeptSession(store: KeyStore | undefined, end: LifeEnd | null | undefined, token: string | null | undefined): Promise<boolean> {
+  const kept = loadSession();
+  if (!kept || (token && kept.token === token)) return true;
+  // Whether the browser is in none (`undefined`: the store did not answer, or the page has none to ask).
+  const inNone = await store?.get(LIFE).then(
+    (value) => value === undefined,
+    () => undefined,
+  );
+  return inNone ?? (end === "ended" || (end === undefined && token === undefined));
 }
 
 /**
  * End the hub session. Either way this browser's notifications stop and the
  * offline copies on it go — cleared and sealed, so a save still scheduled
- * cannot put any of it back, and their key forgotten. The device keys stay
+ * cannot put any of it back, and their key forgotten — unless the browser is
+ * in another sign-in by now, whose they are ({@link sharedToClear}). The kept
+ * session goes before the hub is waited on, and only if no sign-in is there
+ * by then ({@link ownsKeptSession}). The device keys stay
  * (they are this browser's: signing in again opens it as before), unless
  * `removeBrowser` ({@link SignOutOptions}). The page is replaced only once all
  * of that has landed; whatever could not be cleared is kept for the sign-in
@@ -211,14 +249,22 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
   const failures: string[] = [];
   // Before all else, nothing more is taken from the account's mailbox (its follower, a read, an acknowledgement).
   account?.life?.mail.stop();
+  // What the browser shares is left to the sign-in it is in, if that is not this page's any more (`sharedToClear`).
+  const now = sharedToClear(await signInNow(account, held));
   // Then, while the devices are still reached: the subscription goes (its device's row, then the browser's own).
-  await capped((opts.dropPush ?? (() => disablePushOnSignOut()))(), SIGN_OUT_PUSH_CAP_MS, "the push subscription").catch(() => undefined);
+  if (now.push) await capped((opts.dropPush ?? (() => disablePushOnSignOut()))(), SIGN_OUT_PUSH_CAP_MS, "the push subscription").catch(() => undefined);
   // Every machine's copy stops following (nothing is saved after this), its channel goes, and renewals stop.
   endHubShell();
   // Seal and drop remembered host names at once so mounted screens (e.g. DevicesPanel) cannot write them back before navigation.
   const accountId = account?.account ?? held?.account;
-  if (accountId) forgetRememberedHostNames(accountId);
+  if (accountId && now.hostNames) forgetRememberedHostNames(accountId);
   let stillListed: StillListed | null = null;
+  // What a wipe found, if it wiped (a failed one says, as it can).
+  let wiped: LifeEnd | undefined;
+  const wipeFailed = (error: unknown) => {
+    failures.push(...wipeFailures(error).map((f) => `device keys: ${f}`));
+    return error instanceof WipeError ? error.end : undefined;
+  };
   if (remove && account) {
     // Off the account's devices, while its session is still renewed: signed by itself, its last entry. The
     // link goes first, so the hub closing it for the removal is not taken for a removal by another device.
@@ -235,11 +281,11 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
     } finally {
       // Right after the attempt, whatever came of it, and before anything else waits on the hub: a page
       // closed from here on leaves no key behind.
-      await account.wipe().catch((error: unknown) => failures.push(...wipeFailures(error).map((f) => `device keys: ${f}`)));
+      wiped = await account.wipe().catch(wipeFailed);
     }
   } else if (remove && held?.account && held.store) {
     // A screen that could not open the account: its keys, as this browser noted them, go all the same.
-    await CloudAccount.wipeLocal(held.store, held.account).catch((error: unknown) => failures.push(...wipeFailures(error).map((f) => `device keys: ${f}`)));
+    wiped = await CloudAccount.wipeLocal(held.store, held.account).catch(wipeFailed);
     stillListed = "unopened";
   }
   account?.stopSession?.();
@@ -249,12 +295,16 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
     failures.push(failure("sign-in", error));
     return undefined;
   });
+  // What it found, as one: what its own wipe found (which ended the sign-in, if it was there), unless a sign-in is there by now.
+  const found = ended && ended !== "none" ? ended : (wiped ?? ended);
   // Which passkey this tab signed in with is the signed-in person's: not kept past them.
   forgetPasskeySignIn();
   // Sealed at once: nothing scheduled can write a copy back from here on.
-  const clearing = clearDeviceCopies(account?.store ?? (remove ? held?.store : undefined));
+  const clearing = sharedToClear(found).copies ? clearDeviceCopies(account?.store ?? (remove ? held?.store : undefined)) : Promise.resolve([]);
   // A screen with no account open (it could not open one) still holds the session it was opening with.
   const token = account ? account.session.token : held?.token;
+  // The kept session, before anything waits on the hub: a sign-in made meanwhile keeps its own (`ownsKeptSession`).
+  if (await ownsKeptSession(account?.store ?? held?.store, found, token)) clearSession();
   try {
     const api = shell?.api ?? account?.api ?? held?.api;
     if (api && token) await capped(api.logout(token), hubMs, "the hub");
@@ -262,8 +312,6 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
     // signed out locally either way (a browser that removed itself has no session left to end)
   }
   shell?.link.stop();
-  // The kept session, unless the browser is in a later sign-in by now (its own wipe ended the sign-in, if it wiped).
-  if (ownsKeptSession(account?.wipedIn === "ended" ? "ended" : ended, token)) clearSession();
   failures.unshift(...(await clearing));
   if (opts.finish) {
     if (failures.length) console.warn("cloud: sign-out could not clear:", failures);
@@ -338,14 +386,14 @@ export async function deleteAccount(
 export async function leaveDeletedAccount(account: CloudAccount, email: string | null): Promise<void> {
   const shell = hubShell();
   endHubShell();
-  forgetRememberedHostNames(account.account);
   account.stopSession();
   shell?.link.stop();
   forgetPasskeySignIn();
   if (email) await account.api.forgetKnownClient(email);
+  // Its keys, notes and host names, and the offline copies: not a later sign-in's of the account (`forgetBrowser`, `sharedToClear`).
   const failures = await wipeAccountHere(account, account.store);
-  // Its session, ended at the hub, unless the browser is in a later sign-in by now (`ownsKeptSession`).
-  if (ownsKeptSession(account.wipedIn, account.session.token)) clearSession();
+  // Its session, ended at the hub, unless a sign-in is there by now (`ownsKeptSession`).
+  if (await ownsKeptSession(account.store, account.wipedIn, account.session.token)) clearSession();
   if (failures.length) {
     console.warn("cloud: the deleted account could not be cleared from this browser:", failures);
     rememberFailures(failures);

@@ -183,7 +183,7 @@ export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./a
 export { requestedFirst } from "./account/enrollment";
 export { AccountError, hostAdminRefused, KeysUnreadableError, v3NotWritableError } from "./account/errors";
 export type { AccountErrorKind } from "./account/errors";
-export { AccountLife, endLife, LIFE, LifeEnded } from "./account/life";
+export { AccountLife, endLife, LIFE, LifeEnded, lifeEnd } from "./account/life";
 export type { LifeEnd } from "./account/life";
 export { CHAIN_V3_WAIT, HOST_KEYS_WAIT, KEY_REQUEST_EVERY_MS, MAX_APPEND_ENTRIES, MAX_HOST_KEY_MAILS, RENEW_MARGIN_MS } from "./account/limits";
 export { CODE_WAIT_MS, RenewalError } from "./account/renewal";

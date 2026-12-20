@@ -223,7 +223,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       // Its sign-in ends with its session, the keys kept: the browser's other pages in it stop too (`life/v1`). A
       // sign-in made in this browser since keeps the session it saved (`ownsKeptSession`).
       const ended = await account.life.end().catch(() => null);
-      if (ownsKeptSession(ended, account.session.token)) clearSession();
+      if (await ownsKeptSession(store, ended, account.session.token)) clearSession();
       endHubShell();
       setPhase({ kind: "refused", reason: refusal ?? "denied", account });
     },
@@ -371,7 +371,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           // The sign-in this page opened (if it is still the browser's) ends with the session it clears; one made in
           // this browser since keeps its own (`ownsKeptSession`).
           const ended = await opened.current?.life.end().catch(() => null);
-          if (ownsKeptSession(ended, held.token)) clearSession();
+          if (await ownsKeptSession(store, ended, held.token)) clearSession();
           // Someone who was signed in here: the sign-in form, not the landing page.
           if (publicPage(location.pathname) === "landing") goPublic(SIGN_IN_PATH, { replace: true });
           return setPhase({ kind: "auth", error: undefined });
@@ -834,13 +834,11 @@ export function ErrorScreen({ message, held }: { message: string; held?: HeldSes
 }
 
 /**
- * This device was removed from the account (the chain says so): forget its
- * keys (user keys, the cached keyring, its device keys) and every offline
- * copy and the key that sealed them, and stop talking to the hub as it.
- * Every clear is waited for; what failed comes back, to be shown. The kept
- * session goes too when it is this sign-in's (`ownsKeptSession`); found in
- * a later sign-in of the account, the page goes to the sign-in page, as when
- * another page ends its sign-in. Exported for tests.
+ * This device was removed from the account (the chain says so): forget its keys (user keys, the cached keyring,
+ * its device keys) and every offline copy and the key that sealed them, and stop talking to the hub as it. Every
+ * clear is waited for; what failed comes back, to be shown. The kept session goes too when it is this sign-in's
+ * (`ownsKeptSession`). Found in a later sign-in of the account, the page goes to the sign-in page, as when another
+ * page ends its sign-in, and nothing comes back: it shows nothing before it goes. Exported for tests.
  */
 export async function wipeRemoved(account: CloudAccount, link: HubLink | null, store: KeyStore): Promise<string[]> {
   account.stopSession();
@@ -848,9 +846,10 @@ export async function wipeRemoved(account: CloudAccount, link: HubLink | null, s
   endHubShell();
   const failures = await wipeAccountHere(account, store);
   if (failures.length) console.warn("cloud: the removed device could not clear:", failures);
-  if (ownsKeptSession(account.wipedIn, account.session.token)) clearSession();
-  if (account.wipedIn === "again") location.replace(SIGN_IN_PATH);
-  return failures;
+  if (await ownsKeptSession(store, account.wipedIn, account.session.token)) clearSession();
+  if (account.wipedIn !== "again") return failures;
+  location.replace(SIGN_IN_PATH);
+  return new Promise<never>(() => undefined);
 }
 
 /** Exported so the screen can be previewed on its own. */

@@ -79,16 +79,21 @@ async function signedIn() {
   return { browser, a, b, signIn };
 }
 
-test("which kept session is the page's to clear", () => {
+test("which kept session is the page's to clear", async () => {
   localStorage.clear();
   saveSession({ account: "a-1", token: "mine", expiresMs: 1, device: "d-1" });
-  assert.equal(ownsKeptSession("ended", "a renewed one"), true, "its sign-in ended: whatever it kept since");
-  assert.equal(ownsKeptSession("again", "mine"), false, "a later sign-in of the account");
-  assert.equal(ownsKeptSession("other", "mine"), false, "another account's sign-in");
-  assert.equal(ownsKeptSession("none", "mine"), true, "signed out since, the session still its own");
-  assert.equal(ownsKeptSession("none", "not mine"), false);
-  assert.equal(ownsKeptSession(null, "mine"), true, "not known: by the session");
-  assert.equal(ownsKeptSession(undefined, undefined), true, "nothing to tell by: as ever");
+  const none = new MemoryKeyStore();
+  const signedIn = new MemoryKeyStore();
+  await signedIn.put(LIFE, { v: 1, id: "a-later-sign-in", account: "a-1" });
+  const unanswering = { get: () => Promise.reject(new Error("the store does not answer")) } as never;
+  assert.equal(await ownsKeptSession(signedIn, "again", "mine"), true, "the one it held: its own, whatever the browser is in");
+  assert.equal(await ownsKeptSession(none, "again", "not mine"), true, "the browser in no sign-in: it belongs to none");
+  assert.equal(await ownsKeptSession(signedIn, "ended", "not mine"), false, "the browser in a sign-in: maybe that one's");
+  assert.equal(await ownsKeptSession(signedIn, null, ""), false, "a page that held no session of its own tells by the browser");
+  assert.equal(await ownsKeptSession(unanswering, "ended", "not mine"), true, "the store not answering: its sign-in ended");
+  assert.equal(await ownsKeptSession(unanswering, "none", "not mine"), false);
+  assert.equal(await ownsKeptSession(unanswering, null, ""), false);
+  assert.equal(await ownsKeptSession(unanswering, undefined, undefined), true, "nothing to tell by: as ever");
 });
 
 test("a late removal wipe, the account signed in again since: the new sign-in's session stays, and the page goes to the sign-in page", async () => {
@@ -96,7 +101,9 @@ test("a late removal wipe, the account signed in again since: the new sign-in's 
   await signOut(a, undefined, quiet);
   const c = await signIn();
   replaced.length = 0;
-  await wipeRemoved(b, null, b.store);
+  // It hands back nothing (the page is leaving): it is done once the page goes.
+  void wipeRemoved(b, null, b.store);
+  for (const end = Date.now() + 5_000; !replaced.length && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(loadSession()?.token, c.session.token, "the new sign-in's session stays");
   assert.deepEqual(replaced, ["/signin"], "the page goes to the sign-in page");
   assert.deepEqual(await c.vault.epochs(), [0], "and its keys open");
