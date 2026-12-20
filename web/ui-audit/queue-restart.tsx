@@ -3,7 +3,8 @@
  * queue head ("Restart & send") across all lifecycle states:
  *   - `state=parked`      (default: 2 background tasks, permission acceptEdits → plan)
  *   - `state=parked-zero` (0 background tasks: finishing subtask wrap-up)
- *   - `state=confirm`     (same as parked, ready to click Restart & send for dialog)
+ *   - `state=confirm`     (2 background tasks + 1 scheduled task, ready to open dialog)
+ *   - `state=dropping`    (DELETE request held in flight on parked head)
  *   - `state=restarting`  (steer request held in flight)
  *   - `state=success`     (steer succeeds, row disappears, 4s success notice remains)
  *   - `state=failed`      (steer returns 409 with server error sentence)
@@ -33,7 +34,7 @@ import { createDefaultMockState, createMockServer, sessionRecordKey } from "../f
 import { clearLocalStorageSafely, noop, renderAuditApp } from "./harness";
 
 type ModelList = components["schemas"]["ModelList"];
-type QueueRestartState = "parked" | "parked-zero" | "confirm" | "restarting" | "success" | "failed" | "timeout";
+type QueueRestartState = "parked" | "parked-zero" | "confirm" | "dropping" | "restarting" | "success" | "failed" | "timeout";
 
 const SESSION_ID = "d1a2b3c4-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const ACCOUNT_WORK = "a2000000-0000-4000-8000-000000000001";
@@ -236,6 +237,14 @@ export async function mountQueueRestart(query: URLSearchParams): Promise<void> {
 
       if (method === "GET" && /\/api\/sessions\/[^/]+\/[^/]+(?:\?|$)/.test(url)) {
         window.__queueRestartStateReads = (window.__queueRestartStateReads ?? 0) + 1;
+      }
+
+      if (
+        stateParam === "dropping" &&
+        method === "DELETE" &&
+        /\/api\/sessions\/[^/]+\/[^/]+\/queue\/[^/]+(?:\?|$)/.test(url)
+      ) {
+        return new Promise<Response>(() => undefined);
       }
 
       if (method === "POST" && /\/api\/sessions\/[^/]+\/[^/]+\/queue\/[^/]+\/steer(?:\?|$)/.test(url)) {

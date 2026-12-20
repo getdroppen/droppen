@@ -1,7 +1,8 @@
 // Parked queue-head restart action ("Restart & send"), visible reason line,
-// and full lifecycle states: confirm -> restarting (LiveDot) -> timed success,
-// server refusal with localized sans-serif prefix under the parked row, and
-// 30s timeout keeping buttons locked against duplicate restarts until state changes.
+// and full lifecycle states: confirm -> restarting (LiveDot + restarting reason)
+// -> timed success, drop-in-flight without mislabeling as restart, server
+// refusal bound to qid with full retry flow, 30s timeout lock against duplicate
+// restarts, and unmount / session-switch cleanup.
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -53,6 +54,20 @@ const enI18n = makeI18n({
   nsSeparator: false,
 });
 
+const zhTwI18n = makeI18n({
+  lng: "zh-TW",
+  resources: { "zh-TW": { translation: zhTW } },
+  keySeparator: false,
+  nsSeparator: false,
+});
+
+const jaI18n = makeI18n({
+  lng: "ja",
+  resources: { ja: { translation: ja } },
+  keySeparator: false,
+  nsSeparator: false,
+});
+
 const noop = () => {};
 
 test("describeParkedSettingsDiff names permission, model, and effort changes when known", () => {
@@ -99,22 +114,32 @@ test("describeParkedSettingsDiff names permission, model, and effort changes whe
   assert.equal(describeParkedSettingsDiff("claude", undefined, t), null);
 });
 
-test("parkedReasonText never says 0 background tasks in any supported language", () => {
+test("parkedReasonText covers singular, plural, and zero background tasks across all four languages", () => {
+  const enT = enI18n.t.bind(enI18n);
+  assert.match(parkedReasonText(1, null, enT), /waiting for 1 background task to finish/);
+  assert.match(parkedReasonText(2, null, enT), /waiting for 2 background tasks to finish/);
+  assert.match(parkedReasonText(1, "permission acceptEdits → plan", enT), /waiting for 1 background task to finish/);
+  assert.match(parkedReasonText(2, "permission acceptEdits → plan", enT), /waiting for 2 background tasks to finish/);
+
+  for (const [lang, i18n] of [
+    ["zh-CN", zhI18n],
+    ["zh-TW", zhTwI18n],
+    ["ja", jaI18n],
+  ] as const) {
+    const t = i18n.t.bind(i18n);
+    assert.equal(parkedReasonText(1, null, t), parkedReasonText(2, null, t).replace("2", "1"), `${lang} without diff`);
+    assert.equal(
+      parkedReasonText(1, "permission acceptEdits → plan", t),
+      parkedReasonText(2, "permission acceptEdits → plan", t).replace("2", "1"),
+      `${lang} with diff`,
+    );
+  }
+
   const locales = [
     { lang: "en", i18n: enI18n, zeroNeedle: /finishing subtask/, zeroForbidden: /0 background/ },
     { lang: "zh-CN", i18n: zhI18n, zeroNeedle: /正在等刚结束的子任务收尾/, zeroForbidden: /0 个后台任务/ },
-    {
-      lang: "zh-TW",
-      i18n: makeI18n({ lng: "zh-TW", resources: { "zh-TW": { translation: zhTW } }, keySeparator: false, nsSeparator: false }),
-      zeroNeedle: /正在等剛結束的子工作收尾/,
-      zeroForbidden: /0 個背景工作/,
-    },
-    {
-      lang: "ja",
-      i18n: makeI18n({ lng: "ja", resources: { ja: { translation: ja } }, keySeparator: false, nsSeparator: false }),
-      zeroNeedle: /完了直後のサブタスク/,
-      zeroForbidden: /0 件のバックグラウンドタスク/,
-    },
+    { lang: "zh-TW", i18n: zhTwI18n, zeroNeedle: /正在等剛結束的子工作收尾/, zeroForbidden: /0 個背景工作/ },
+    { lang: "ja", i18n: jaI18n, zeroNeedle: /完了直後のサブタスク/, zeroForbidden: /0 件のバックグラウンドタスク/ },
   ];
   for (const { lang, i18n, zeroNeedle, zeroForbidden } of locales) {
     const t = i18n.t.bind(i18n);
@@ -144,7 +169,26 @@ test("restartConfirmMessage uses exact background and resident.scheduled counts 
   assert.doesNotMatch(restartConfirmMessage(0, 0, enT), /scheduled task/);
 });
 
-test("ServerQueueList draws labeled Restart & send, hides waiting badge while restarting, and anchors restart failure in sans font under the parked row", () => {
+test("ServerQueueList draws amber parked reason only when parked, switches reason while restarting, and keeps Restart & send during drop", () => {
+  // Not parked: no parked reason drawn
+  const normalHtml = renderToStaticMarkup(
+    <I18nextProvider i18n={enI18n}>
+      <ServerQueueList
+        source="claude"
+        messages={[{ id: "q1", text: "ordinary queued message", steered: false }]}
+        pendingId={null}
+        restartId={null}
+        parkedReason={null}
+        notice={null}
+        onSteer={noop}
+        onDrop={noop}
+      />
+    </I18nextProvider>,
+  );
+  assert.doesNotMatch(normalHtml, /data-parked-reason/);
+  assert.doesNotMatch(normalHtml, /data-queue-restart/);
+
+  // Parked: amber text-warn reason line, labeled button, waiting badge
   const parkedHtml = renderToStaticMarkup(
     <I18nextProvider i18n={zhI18n}>
       <ServerQueueList
@@ -162,16 +206,42 @@ test("ServerQueueList draws labeled Restart & send, hides waiting badge while re
   assert.match(parkedHtml, /重启并发送/);
   assert.match(parkedHtml, /等待后台任务/);
   assert.doesNotMatch(parkedHtml, /已送达/);
+  assert.match(parkedHtml, /data-parked-reason=""[^>]*text-warn/);
   assert.match(parkedHtml, /权限 acceptEdits → plan/);
   assert.match(parkedHtml, /2 个后台任务/);
   assert.match(parkedHtml, /超时后会自动重启/);
 
+  // Dropping (DELETE in flight): buttons disabled, does NOT mislabel as restarting
+  const droppingHtml = renderToStaticMarkup(
+    <I18nextProvider i18n={zhI18n}>
+      <ServerQueueList
+        source="claude"
+        messages={[{ id: "q1", text: "切到 plan 模式审查", steered: false }]}
+        pendingId="q1"
+        pendingAction="drop"
+        restartId="q1"
+        parkedReason={parkedReasonText(2, "权限 acceptEdits → plan", zhI18n.t.bind(zhI18n))}
+        notice={null}
+        onSteer={noop}
+        onDrop={noop}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(droppingHtml, /重启并发送/, "drop keeps Restart & send label");
+  assert.doesNotMatch(droppingHtml, /正在重启…/, "drop never shows Restarting…");
+  assert.doesNotMatch(droppingHtml, /data-live=""/, "drop never shows LiveDot");
+  assert.match(droppingHtml, /等待后台任务/, "drop keeps waiting badge visible");
+  assert.match(droppingHtml, /2 个后台任务/, "drop keeps parked reason text");
+  assert.equal(droppingHtml.match(/disabled=""/g)?.length, 2, "both buttons disabled during drop");
+
+  // Restarting: LiveDot + Restarting…, hides waiting badge, switches reason line to restarting copy
   const restartingHtml = renderToStaticMarkup(
     <I18nextProvider i18n={zhI18n}>
       <ServerQueueList
         source="claude"
         messages={[{ id: "q1", text: "切到 plan 模式审查", steered: false }]}
         pendingId="q1"
+        pendingAction="restart"
         restartId="q1"
         parkedReason={parkedReasonText(2, null, zhI18n.t.bind(zhI18n))}
         notice={null}
@@ -182,17 +252,22 @@ test("ServerQueueList draws labeled Restart & send, hides waiting badge while re
   );
   assert.match(restartingHtml, /正在重启…/);
   assert.doesNotMatch(restartingHtml, /等待后台任务/, "hides waiting badge once restart is active");
+  assert.match(restartingHtml, /正在重启，会话进程会用这条消息要的设置重新起来/, "switches reason line while restarting");
+  assert.doesNotMatch(restartingHtml, /2 个后台任务/, "no longer claims to wait on background tasks while restarting");
   assert.match(restartingHtml, /data-live=""/, "uses LiveDot instead of spinning SVG");
   assert.doesNotMatch(restartingHtml, /animate-spin/, "no spinning SVG while restarting");
   assert.equal(restartingHtml.match(/disabled=""/g)?.length, 2, "both Restarting and remove buttons are disabled");
 
+  // Failure notice: bound to qid + rowId, sans font, anchored directly under parked row
   const failedNotice = queueFailureNotice(new Error("process exit timeout"), zhI18n.t.bind(zhI18n), {
     restart: true,
     rowId: "q1",
   });
   assert.equal(failedNotice.sans, true);
+  assert.equal(failedNotice.qid, "q1", "bound to qid so it clears when the row leaves");
   assert.equal(failedNotice.rowId, "q1");
   assert.equal(failedNotice.text, "重启失败：process exit timeout");
+  assert.equal(noticeInForce(failedNotice, [{ id: "q2" }]), null, "clears once q1 leaves the queue");
 
   const failedHtml = renderToStaticMarkup(
     <I18nextProvider i18n={zhI18n}>
@@ -227,11 +302,14 @@ test("queueFailureNotice maps QueueRestartTimeout to amber warning, not danger",
   assert.deepEqual(noticeInForce(notice, []), notice, "survives queue emptying");
 });
 
-test("ServerQueue shows restarting state, timed success confirmation, failure retry, and locks out duplicate restarts after 30s timeout until state changes", async (t) => {
+test("ServerQueue handles drop vs restart, failure retry to success, row-exit failure cleanup, 30s timeout lock, and session switch", async (t) => {
   let mode: "ok" | "fail" | "timeout" = "ok";
+  let holdDrop = false;
   let changed = 0;
   let steerCalls = 0;
+  let dropCalls = 0;
   let releaseOk: (() => void) | null = null;
+  let releaseDrop: (() => void) | null = null;
   const origTimeout = AbortSignal.timeout;
   t.after(() => {
     AbortSignal.timeout = origTimeout;
@@ -239,6 +317,15 @@ test("ServerQueue shows restarting state, timed success confirmation, failure re
 
   const transport: Transport = {
     fetch: async (request: Request) => {
+      if (request.method === "DELETE") {
+        dropCalls += 1;
+        if (holdDrop) {
+          await new Promise<void>((resolve) => {
+            releaseDrop = resolve;
+          });
+        }
+        return Response.json({});
+      }
       steerCalls += 1;
       if (mode === "ok") {
         await new Promise<void>((resolve) => {
@@ -283,12 +370,15 @@ test("ServerQueue shows restarting state, timed success confirmation, failure re
   } as unknown as ResidentInfo;
 
   let setResident!: (r: ResidentInfo) => void;
+  let setSessionId!: (id: string) => void;
   function Wrapper() {
     const [res, setRes] = React.useState<ResidentInfo>(parkedResident);
+    const [sid, setSid] = React.useState("s-lifecycle");
     setResident = setRes;
+    setSessionId = setSid;
     return (
       <I18nextProvider i18n={enI18n}>
-        <ServerQueue source="claude" id="s-lifecycle" resident={res} onChanged={() => { changed += 1; }} />
+        <ServerQueue source="claude" id={sid} resident={res} onChanged={() => { changed += 1; }} />
         <ConfirmHost />
       </I18nextProvider>
     );
@@ -304,18 +394,72 @@ test("ServerQueue shows restarting state, timed success confirmation, failure re
   const restartBtn = () => document.querySelector<HTMLButtonElement>("[data-queue-restart]");
   const dropBtn = () => parkedRow()?.querySelector<HTMLButtonElement>('button[title="remove from queue"]') ?? null;
 
-  // 1. Click Restart & send -> confirm -> in-flight LiveDot state -> success persists after row leaves
+  // 0. L1: Dropping parked row disables buttons without showing Restarting… or hiding waiting badge
+  holdDrop = true;
+  await act(async () => void click(dropBtn()!));
+  await until("drop in flight disables buttons", () => restartBtn()?.disabled === true);
+  assert.equal(dropCalls, 1);
+  assert.match(restartBtn()!.textContent ?? "", /Restart & send/, "drop keeps Restart & send text");
+  assert.equal(restartBtn()!.querySelector('[data-live]'), null, "drop does not show LiveDot");
+  assert.ok(parkedRow()?.querySelector("[data-parked-status]"), "drop keeps waiting badge");
+  assert.match(parkedRow()?.querySelector("[data-parked-reason]")?.textContent ?? "", /2 background tasks/);
+  await act(async () => {
+    releaseDrop?.();
+    await sleep(20);
+  });
+  await until("drop finishes and buttons re-enable", () => restartBtn()?.disabled === false);
+  holdDrop = false;
+
+  // 1. Failure -> verify localized sans-serif notice -> L2: row leaves clears failure banner
+  mode = "fail";
   await act(async () => void click(restartBtn()!));
-  await until("confirm dialog", () => dialogButton("restart") !== null);
+  await until("confirm dialog for fail", () => dialogButton("restart") !== null);
   assert.match(dialog()!.textContent ?? "", /2 background tasks and 1 scheduled task/);
   await act(async () => void click(dialogButton("restart")!));
-  await until("restarting state", () => restartBtn()?.getAttribute("aria-busy") === "true");
+  await until("danger notice under parked row", () => parkedRow()?.querySelector('[data-queue-notice-banner="danger"]') !== null);
+  const dangerBanner = parkedRow()!.querySelector('[data-queue-notice-banner="danger"]')!;
+  assert.match(dangerBanner.textContent ?? "", /Restart failed: session process did not exit within 15s/);
+  assert.match(dangerBanner.className, /\bfont-sans\b/, "failure uses body sans font");
+  assert.equal(restartBtn()!.disabled, false, "button is clickable again for retry");
+
+  // L2: When q-1 leaves the queue on its own, the failure banner disappears instead of falling to the bottom
+  await act(async () => {
+    setResident({
+      ...parkedResident,
+      queued: 1,
+      queuedMessages: [{ id: "q-2", text: "second queued follow-up", steered: false }],
+      awaitingBackground: false,
+    } as unknown as ResidentInfo);
+  });
+  await until("failure banner clears when parked row leaves", () => document.querySelector('[data-queue-notice-banner="danger"]') === null);
+
+  // 2. L6b: Failure followed by actual second click retry -> second POST -> restarting (L4 reason) -> success
+  await act(async () => setResident(parkedResident));
+  await until("parked row restored", () => restartBtn() !== null);
+  const callsBeforeFailRetry = steerCalls;
+  await act(async () => void click(restartBtn()!));
+  await until("confirm fail attempt", () => dialogButton("restart") !== null);
+  await act(async () => void click(dialogButton("restart")!));
+  await until("fail banner shown before retry", () => parkedRow()?.querySelector('[data-queue-notice-banner="danger"]') !== null);
+  assert.equal(steerCalls, callsBeforeFailRetry + 1);
+
+  // Retry: click Restart & send a second time and succeed
+  mode = "ok";
+  await act(async () => void click(restartBtn()!));
+  await until("confirm dialog for retry", () => dialogButton("restart") !== null);
+  await act(async () => void click(dialogButton("restart")!));
+  await until("restarting state on retry", () => restartBtn()?.getAttribute("aria-busy") === "true");
+  assert.equal(steerCalls, callsBeforeFailRetry + 2, "second POST .../steer sent on retry");
   assert.match(restartBtn()!.textContent ?? "", /Restarting…/);
   assert.equal(parkedRow()?.querySelector("[data-parked-status]"), null, "waiting badge hidden while restarting");
+  assert.match(
+    parkedRow()?.querySelector("[data-parked-reason]")?.textContent ?? "",
+    /restarting — the session is coming back/,
+    "L4: reason line switches to restarting copy",
+  );
   assert.ok(restartBtn()!.querySelector('[data-live][data-shape="dot"]'), "LiveDot shown");
   assert.equal(document.querySelector('[data-queue-row="parked"] .animate-spin'), null, "no spinning SVG");
 
-  // Resolve restart and remove the queue
   await act(async () => {
     releaseOk?.();
     await sleep(20);
@@ -325,20 +469,16 @@ test("ServerQueue shows restarting state, timed success confirmation, failure re
   assert.match(document.querySelector('[data-queue-notice-banner="ok"]')!.textContent ?? "", /Restarted — message sent/);
   assert.equal(parkedRow(), null);
 
-  // 2. Restore parked row and test failure -> localized prefix directly under parked row + retryable
-  mode = "fail";
-  await act(async () => setResident(parkedResident));
-  await until("parked row restored", () => restartBtn() !== null);
-  await act(async () => void click(restartBtn()!));
-  await until("confirm dialog for fail", () => dialogButton("restart") !== null);
-  await act(async () => void click(dialogButton("restart")!));
-  await until("danger notice under parked row", () => parkedRow()?.querySelector('[data-queue-notice-banner="danger"]') !== null);
-  const dangerBanner = parkedRow()!.querySelector('[data-queue-notice-banner="danger"]')!;
-  assert.match(dangerBanner.textContent ?? "", /Restart failed: session process did not exit within 15s/);
-  assert.match(dangerBanner.className, /\bfont-sans\b/, "failure uses body sans font");
-  assert.equal(restartBtn()!.disabled, false, "button is clickable again for retry");
+  // Session switch hides notice belonging to the previous session
+  await act(async () => setSessionId("s-other"));
+  await until("notice hidden on another session", () => document.querySelector('[data-queue-notice-banner="ok"]') === null);
 
-  // 3. Test 30s timeout -> amber notice under parked row + button locked as Restarting… + cannot trigger second restart
+  // 3. Test 30s timeout -> amber notice under parked row + L4 restarting reason + locked against duplicate restarts
+  await act(async () => {
+    setSessionId("s-lifecycle");
+    setResident(parkedResident);
+  });
+  await until("parked row back for timeout test", () => restartBtn() !== null);
   mode = "timeout";
   AbortSignal.timeout = () => {
     const controller = new AbortController();
@@ -352,15 +492,16 @@ test("ServerQueue shows restarting state, timed success confirmation, failure re
   await act(async () => void click(dialogButton("restart")!));
   await until("amber timeout notice under parked row", () => parkedRow()?.querySelector('[data-queue-notice-banner="warn"]') !== null);
   assert.match(parkedRow()!.querySelector('[data-queue-notice-banner="warn"]')!.textContent ?? "", /Still restarting/);
+  assert.match(
+    parkedRow()!.querySelector("[data-parked-reason]")?.textContent ?? "",
+    /restarting — the session is coming back/,
+    "L4: reason line stays on restarting copy during 30s lock",
+  );
   assert.ok(changed > readsBefore, "session state re-read triggered on timeout");
   assert.equal(steerCalls, callsBeforeTimeout + 1, "exactly one steer call sent");
-
-  // Button and remove remain disabled after timeout so user cannot trigger a second restart
   assert.equal(restartBtn()!.disabled, true, "Restarting… button remains disabled after 30s timeout");
-  assert.match(restartBtn()!.textContent ?? "", /Restarting…/);
   assert.equal(dropBtn()!.disabled, true, "remove button remains disabled after 30s timeout");
 
-  // Attempting to click again cannot open confirm or fire a second restart
   await act(async () => {
     click(restartBtn()!);
     await sleep(30);
@@ -368,10 +509,76 @@ test("ServerQueue shows restarting state, timed success confirmation, failure re
   assert.equal(dialog(), null, "no confirm dialog opens while locked after timeout");
   assert.equal(steerCalls, callsBeforeTimeout + 1, "no duplicate restart request sent after 30s timeout");
 
-  // Once session state changes (e.g. background task count changes or row leaves), lock clears
+  // Once session state changes, lock clears and reason line restores to waiting copy
   await act(async () => {
     setResident({ ...parkedResident, background: 1 } as unknown as ResidentInfo);
   });
   await until("lock clears when session state changes", () => restartBtn()?.disabled === false);
   assert.equal(parkedRow()?.querySelector('[data-queue-notice-banner="warn"]'), null, "stale timeout notice clears on state change");
+  assert.match(parkedRow()?.querySelector("[data-parked-reason]")?.textContent ?? "", /1 background task/);
+});
+
+test("ServerQueue does not schedule timers or setState when unmounted while a restart request is in flight", async (t) => {
+  let release!: () => void;
+  let changed = 0;
+  const origSetTimeout = globalThis.setTimeout;
+  const scheduledAfterUnmount: number[] = [];
+  let unmounted = false;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+  });
+
+  const transport: Transport = {
+    fetch: async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return Response.json({});
+    },
+    socketUrl: async (path) => path,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const resident = {
+    phase: "idle",
+    queued: 1,
+    queuedMessages: [{ id: "q-unmount", text: "switch permission", steered: false }],
+    background: 1,
+    scheduled: 0,
+    tasks: [],
+    awaitingBackground: true,
+    stalled: false,
+  } as unknown as ResidentInfo;
+
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <I18nextProvider i18n={enI18n}>
+        <ServerQueue source="claude" id="s-unmount" resident={resident} onChanged={() => { changed += 1; }} />
+        <ConfirmHost />
+      </I18nextProvider>,
+      { withRouter: false },
+    );
+  });
+
+  await act(async () => void click(document.querySelector("[data-queue-restart]")!));
+  await until("confirm dialog opens", () => dialogButton("restart") !== null);
+  await act(async () => void click(dialogButton("restart")!));
+  await until("restart in flight", () => document.querySelector('[data-queue-restart][aria-busy="true"]') !== null);
+
+  // Unmount while mutation is still in flight, then intercept 4000ms timer registrations
+  await act(async () => page.unmount());
+  unmounted = true;
+  globalThis.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+    if (unmounted && ms === 4_000) scheduledAfterUnmount.push(ms);
+    return origSetTimeout(fn, ms, ...args);
+  }) as typeof setTimeout;
+
+  await act(async () => {
+    release();
+    await sleep(40);
+  });
+  assert.deepEqual(scheduledAfterUnmount, [], "no 4s success timer scheduled after unmount");
+  assert.equal(changed, 0, "onChanged not called after unmount");
 });

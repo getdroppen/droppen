@@ -2635,7 +2635,28 @@ async function auditQueueRestart(theme, view, context) {
   }
   await snap(page, { path: `${out}/queue-restart-parked-zero-${theme}-${view.name}.png` });
 
-  // 3. Restarting (in flight: LiveDot + Restarting… + disabled remove, no animate-spin)
+  // 3. Dropping (DELETE in flight: buttons disabled, keeps Restart & send + waiting badge + parked reason)
+  await openState("dropping");
+  await page.locator('[data-queue-row="parked"] button[title="remove from queue"]').click();
+  await page.waitForSelector('[data-queue-restart][disabled]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const dropping = await measureQueue();
+  snapState.dropping = dropping;
+  await checkCommon("dropping", dropping);
+  if (
+    !dropping.restartBtn ||
+    !dropping.restartBtn.text.includes("Restart & send") ||
+    !dropping.restartBtn.disabled ||
+    dropping.restartBtn.hasLiveDot ||
+    !dropping.dropBtn?.disabled ||
+    !dropping.statusText?.includes("waiting on background") ||
+    !dropping.reasonText?.includes("2 background tasks")
+  ) {
+    fail("queue-restart.dropping.state", dropping, "DELETE in flight disables buttons without showing Restarting… or hiding waiting status");
+  }
+  await snap(page, { path: `${out}/queue-restart-dropping-${theme}-${view.name}.png` });
+
+  // 4. Restarting (in flight: LiveDot + Restarting… + disabled remove + restarting reason line, no animate-spin)
   await openState("restarting");
   await confirmRestart();
   await page.waitForSelector('[data-queue-restart][aria-busy="true"]', { timeout: 5_000 });
@@ -2649,9 +2670,10 @@ async function auditQueueRestart(theme, view, context) {
     !restarting.restartBtn.disabled ||
     !restarting.restartBtn.hasLiveDot ||
     restarting.hasSpinInParkedRow ||
-    restarting.statusText !== null
+    restarting.statusText !== null ||
+    !restarting.reasonText?.includes("restarting — the session is coming back")
   ) {
-    fail("queue-restart.restarting.state", restarting, "disabled Restarting… button with LiveDot, no spinning SVG, and waiting badge hidden");
+    fail("queue-restart.restarting.state", restarting, "disabled Restarting… button with LiveDot, restarting reason line, no spinning SVG, and waiting badge hidden");
   }
   if (!restarting.dropBtn?.disabled) {
     fail("queue-restart.restarting.drop-disabled", restarting.dropBtn, "remove button disabled while restarting");
@@ -2710,9 +2732,10 @@ async function auditQueueRestart(theme, view, context) {
     !timedOut.restartBtn?.disabled ||
     !timedOut.restartBtn?.text.includes("Restarting…") ||
     !timedOut.dropBtn?.disabled ||
+    !timedOut.reasonText?.includes("restarting — the session is coming back") ||
     timedOut.stateReads <= readsBefore
   ) {
-    fail("queue-restart.timeout.state", { timedOut, readsBefore }, "amber timeout notice under parked row, buttons remain locked as Restarting…, and state re-read triggered");
+    fail("queue-restart.timeout.state", { timedOut, readsBefore }, "amber timeout notice under parked row, restarting reason line, buttons remain locked as Restarting…, and state re-read triggered");
   }
   await snap(page, { path: `${out}/queue-restart-timeout-${theme}-${view.name}.png` });
 

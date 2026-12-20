@@ -1,7 +1,7 @@
 import type { components } from "@/api/schema";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowClockwiseIcon, CheckIcon, CircleNotchIcon, ClockIcon, LightningIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { requestConfirm } from "@/components/confirm-dialog";
@@ -314,6 +314,7 @@ export function ServerQueueList({
   source = "claude",
   messages,
   pendingId,
+  pendingAction,
   restartId,
   parkedReason,
   notice,
@@ -327,6 +328,8 @@ export function ServerQueueList({
   receipts?: readonly MessageReceipt[];
   /** The message whose route call is in flight (or locked after restart timeout); its buttons go dead. */
   pendingId: string | null;
+  /** Which route action is in flight for `pendingId` so a drop does not render as a restart. */
+  pendingAction?: "restart" | "steer" | "drop" | null;
   /**
    * The message whose action would *restart* the session rather than deliver it.
    *
@@ -360,7 +363,11 @@ export function ServerQueueList({
         const busy = pendingId === message.id;
         const restarts = restartId === message.id;
         if (restarts && !message.steered) {
+          const restarting = busy && pendingAction !== "drop";
           const rowNotice = notice?.rowId === message.id ? notice : null;
+          const activeReason = restarting
+            ? t("restarting — the session is coming back under the settings this message asked for")
+            : parkedReason;
           return (
             <div key={message.id} data-queue-row="parked" className="px-3 py-1.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -369,7 +376,7 @@ export function ServerQueueList({
                   <QueuedMessageText text={message.text} />
                 </div>
                 <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
-                  {!busy && (
+                  {!restarting && (
                     <span
                       data-parked-status=""
                       data-signal="waiting"
@@ -383,14 +390,14 @@ export function ServerQueueList({
                     <button
                       type="button"
                       disabled={busy}
-                      aria-busy={busy || undefined}
+                      aria-busy={restarting || undefined}
                       data-queue-restart=""
                       data-signal="warn"
                       title={t("restart the session now and send this message")}
                       onClick={() => onSteer(message.id)}
                       className="flex h-6 shrink-0 items-center gap-1.5 rounded-sm border border-border-strong bg-bg px-2 font-sans text-2xs font-medium text-warn-fg hover:bg-hover disabled:opacity-60 pointer-coarse:h-9 pointer-coarse:px-2.5"
                     >
-                      {busy ? (
+                      {restarting ? (
                         <>
                           <LiveDot />
                           {t("Restarting…")}
@@ -416,13 +423,13 @@ export function ServerQueueList({
                   </button>
                 </div>
               </div>
-              {parkedReason && (
+              {activeReason && (
                 <div
                   data-parked-reason=""
                   data-signal="waiting"
                   className="mt-1.5 pl-2.5 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]"
                 >
-                  {parkedReason}
+                  {activeReason}
                 </div>
               )}
               {rowNotice && (
@@ -562,6 +569,9 @@ export function queueFailureNotice(
   if (opts?.restart) {
     return {
       tone: "danger",
+      // Bound to the parked row's qid so it clears automatically if the row
+      // later leaves the queue (e.g. background tasks finish or server restarts).
+      qid: opts.rowId,
       rowId: opts.rowId,
       sans: true,
       text: t("Restart failed: {{reason}}", { reason: errorText(error) }),
@@ -645,20 +655,28 @@ export function ServerQueue({
   // notice remembers whose it is — on which device too — and is not shown
   // anywhere else.
   const session = sessionKey({ machine: useMachine(), source, id });
-  const [held, setHeld] = useState<{ session: string; notice: QueueNotice } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const [held, setHeld] = useState<{ session: string; notice: QueueNotice; autoClearMs?: number } | null>(null);
   const [timedOutLock, setTimedOutLock] = useState<{
     session: string;
     qid: string;
     signature: string;
   } | null>(null);
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clearNoticeTimer = useCallback(() => {
-    if (noticeTimerRef.current !== null) {
-      clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = null;
-    }
-  }, []);
-  useEffect(() => clearNoticeTimer, [clearNoticeTimer]);
+
+  useEffect(() => {
+    if (!held?.autoClearMs || held.autoClearMs <= 0) return;
+    const timer = setTimeout(() => {
+      setHeld((current) => (current === held ? null : current));
+    }, held.autoClearMs);
+    return () => clearTimeout(timer);
+  }, [held]);
 
   const lockActive =
     timedOutLock !== null &&
@@ -681,15 +699,8 @@ export function ServerQueue({
 
   const notice = held?.session === session ? noticeInForce(held.notice, messages) : null;
   const setNotice = (next: QueueNotice | null, at: string = session, autoClearMs?: number) => {
-    clearNoticeTimer();
-    const entry = next ? { session: at, notice: next } : null;
-    setHeld(entry);
-    if (entry && autoClearMs && autoClearMs > 0) {
-      noticeTimerRef.current = setTimeout(() => {
-        noticeTimerRef.current = null;
-        setHeld((current) => (current === entry ? null : current));
-      }, autoClearMs);
-    }
+    if (!mountedRef.current) return;
+    setHeld(next ? { session: at, notice: next, autoClearMs } : null);
   };
 
   const act = useMutation({
@@ -714,6 +725,7 @@ export function ServerQueue({
       if (res.error) throw new QueueRefusal(res.response.status, res.error);
     },
     onSuccess: (_data, { qid, steer, restart, session: at }) => {
+      if (!mountedRef.current) return;
       if (restart) setTimedOutLock((current) => (current?.session === at && current.qid === qid ? null : current));
       if (!steer) {
         onDropped?.(qid);
@@ -739,6 +751,7 @@ export function ServerQueue({
       }, at);
     },
     onError: (error, { qid, restart, session: at }) => {
+      if (!mountedRef.current) return;
       if (restart && error instanceof QueueRestartTimeout) {
         setTimedOutLock({ session: at, qid, signature: latestSigRef.current });
       }
@@ -746,7 +759,9 @@ export function ServerQueue({
     },
     // Whichever way it went, the queue this client is drawing is now at least
     // one event out of date — a 404 or timeout says so outright.
-    onSettled: () => onChanged(),
+    onSettled: () => {
+      if (mountedRef.current) onChanged();
+    },
   });
 
   const activePendingId =
@@ -755,6 +770,16 @@ export function ServerQueue({
       : lockActive
         ? timedOutLock.qid
         : null;
+  const activePendingAction: "restart" | "steer" | "drop" | null =
+    act.isPending && act.variables?.session === session
+      ? act.variables.steer
+        ? act.variables.restart
+          ? "restart"
+          : "steer"
+        : "drop"
+      : lockActive
+        ? "restart"
+        : null;
 
   if (messages.length === 0 && !notice) return null;
   return (
@@ -762,6 +787,7 @@ export function ServerQueue({
       source={source}
       messages={messages}
       pendingId={activePendingId}
+      pendingAction={activePendingAction}
       restartId={restartId}
       parkedReason={parkedReason}
       notice={notice}

@@ -471,10 +471,6 @@ export const ja: Record<string, string> = {
   "1 background task still running": "バックグラウンドタスクが 1 件実行中",
   "{{n}} background tasks still running": "バックグラウンドタスクが {{n}} 件実行中",
   "no output for a while": "しばらく出力がありません",
-  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
-    "このメッセージは設定が変わったためセッションプロセスの再起動が必要で、1 件のバックグラウンドタスクの完了を待っています。完了後は自動で送信され、タイムアウト時も自動で続行します",
-  "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
-    "このメッセージは設定が変わったためセッションプロセスの再起動が必要で、{{n}} 件のバックグラウンドタスクの完了を待っています。完了後は自動で送信され、タイムアウト時も自動で続行します",
   /* the panel floating over the transcript, and the sidebar roll-up */
   "{{n}} background tasks running": "バックグラウンドタスクが {{n}} 件実行中",
   "show what this task is running": "このタスクが何を実行中か表示",
@@ -518,8 +514,6 @@ export const ja: Record<string, string> = {
   "restart the session now and send this message": "いますぐセッションを再起動してこのメッセージを送る",
   "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding. Restart now?":
     "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。実行中のバックグラウンドタスク {{n}} 件が終了します。いま再起動しますか？",
-  "This message needs different settings, so the session has to restart. That kills whatever work it is still minding. Restart now?":
-    "このメッセージは設定が異なるため、セッションプロセスの再起動が必要です。まだ抱えている作業も終了します。いま再起動しますか？",
   "restarting — the session is coming back under the settings this message asked for":
     "再起動中。このメッセージが求めた設定でセッションプロセスが立ち上がり直します",
   "Restart & send": "再起動して送信",
