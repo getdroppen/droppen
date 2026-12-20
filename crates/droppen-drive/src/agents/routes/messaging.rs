@@ -19,7 +19,7 @@ use crate::feed;
 use crate::routes::DriveState;
 
 use super::super::bus::{wrap_cross_session_message, ThrottleError};
-use super::super::store;
+use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
 use super::keyed::fingerprint;
 use super::resolve::{
@@ -375,18 +375,20 @@ pub async fn send_agent_message(
 
         store::record_audit(
             &drive.paths,
-            &caller_ref,
-            "send_message",
-            Some(&target_ref),
-            Some(&qid),
-            &format!(
-                "sent cross-session message (delivery={}, queue={}, status={}, hop={hop}, interrupted={interrupted})",
-                body.delivery.as_str(),
-                queue_end.as_str(),
-                delivery_status.as_str(),
-            ),
-            reason.as_deref(),
-            message,
+            &AuditAction {
+                caller_ref: &caller_ref,
+                action: "send_message",
+                target_ref: Some(&target_ref),
+                request_id: Some(&qid),
+                summary: &format!(
+                    "sent cross-session message (delivery={}, queue={}, status={}, hop={hop}, interrupted={interrupted})",
+                    body.delivery.as_str(),
+                    queue_end.as_str(),
+                    delivery_status.as_str(),
+                ),
+                reason: reason.as_deref(),
+                content: message,
+            },
         );
         state.global.request_refresh(Some((target_source, &target_id)));
         tracing::info!(
@@ -482,13 +484,15 @@ pub async fn cancel_agent_queued_message(
 
     store::record_audit(
         &drive.paths,
-        &caller_ref,
-        "cancel_queued_message",
-        Some(&target_ref),
-        Some(qid),
-        "cancelled queued cross-session message",
-        reason.as_deref(),
-        qid,
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "cancel_queued_message",
+            target_ref: Some(&target_ref),
+            request_id: Some(qid),
+            summary: "cancelled queued cross-session message",
+            reason: reason.as_deref(),
+            content: qid,
+        },
     );
     state.global.request_refresh(Some((target_source, &target_id)));
     tracing::info!(

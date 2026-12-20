@@ -527,7 +527,8 @@ export const GroupHeader = memo(function GroupHeader({
       aria-expanded={isOpen}
       data-ctx-row={ctxRowKey}
       data-popup-open={menuOpen ? "" : undefined}
-      className="relative mx-2 mb-px flex h-6.25 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-3 text-left hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset"
+      data-allow-color=""
+      className="relative mx-2 mb-1 flex h-7 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-sm bg-group-bg pr-2 pl-3 text-left shadow-[inset_0_0_0_1px_var(--color-group-border)] hover:bg-group-bg-hover data-[popup-open]:bg-group-bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset"
     >
       {/* The heading's own edge: the strongest state inside while folded;
           open, its rows speak for themselves and the heading stays quiet. */}
@@ -538,14 +539,10 @@ export const GroupHeader = memo(function GroupHeader({
           className={cn("pointer-events-none absolute inset-y-1 left-0 w-[2px]", EDGE_CLASS[inside.strongest])}
         />
       )}
-      <CaretRightIcon
-        className={`size-3 shrink-0 text-muted transition-transform ${isOpen ? "rotate-90" : ""}`}
-      />
-      <FolderIcon className="size-3.5 shrink-0 text-muted" />
-      <span data-label="" className="truncate text-xs font-medium text-muted" title={dir}>
-        {realDir ? basename(dir) : dir}
-      </span>
-      {device && <span data-group-device="" className="max-w-[40%] shrink-0 truncate font-mono text-2xs text-muted">{device}</span>}
+      <CaretRightIcon className={`size-3 shrink-0 text-group-muted transition-transform ${isOpen ? "rotate-90" : ""}`} />
+      <FolderIcon weight="fill" className="size-3.5 shrink-0 text-group-icon" />
+      <span data-label="" className="truncate text-xs font-semibold text-group-fg" title={dir}>{realDir ? basename(dir) : dir}</span>
+      {device && <span data-group-device="" className="max-w-[40%] shrink-0 truncate font-mono text-2xs text-group-muted">{device}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {inside.asking > 0 && (
           <span
@@ -566,7 +563,7 @@ export const GroupHeader = memo(function GroupHeader({
         )}
         {background > 0 && <BackgroundCount unit="sessions" count={background} />}
         <UnreadPill count={inside.unread} />
-        <span className="min-w-4 px-1 text-center font-mono text-2xs tabular-nums text-faint">{list.length}</span>
+        <span className="min-w-4 px-1 text-center font-mono text-2xs tabular-nums text-group-muted">{list.length}</span>
       </span>
     </button>
   );
@@ -595,8 +592,9 @@ function findMenuRow(rows: readonly SessionListRow[], machine: MachineKey, key: 
 }
 
 function rowEstimateSize(row: SessionListRow | undefined): number {
-  return row?.type === "session" ? 53 : row?.type === "child" ? 28 : 26;
+  return row?.type === "session" ? 53 : row?.type === "child" ? 28 : 32;
 }
+export const SESSION_LIST_SCROLLER_CLASS = "min-h-0 flex-1 overflow-y-auto pt-1";
 
 const EMPTY_ROWS: SessionListRow[] = [];
 
@@ -751,7 +749,7 @@ const SessionVirtualList = memo(function SessionVirtualList({
         ref={listRef}
         onContextMenuCapture={handleContextMenuCapture}
         onTouchStartCapture={handleTouchStartCapture}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className={SESSION_LIST_SCROLLER_CLASS}
       />
     ),
     [handleContextMenuCapture, handleTouchStartCapture],

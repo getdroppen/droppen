@@ -30,6 +30,7 @@ export const DEFAULT_PHOSPHOR_WEIGHTS: readonly PhosphorWeight[] = ["regular"];
  * `WindowsLogo` for `WindowsLogoIcon`).
  */
 export const EXTRA_PHOSPHOR_WEIGHTS: Readonly<Record<string, readonly PhosphorWeight[]>> = {
+  Folder: ["fill"],
   WindowsLogo: ["fill"],
 };
 
