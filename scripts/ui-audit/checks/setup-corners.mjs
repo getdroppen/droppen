@@ -375,15 +375,22 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
           if (rectsOverlap(before.toast, before.dock) || rectsOverlap(before.transfers, before.dock) || rectsOverlap(before.toast, before.transfers)) {
             fail("dynamic.no-overlap", before, "no overlap between long toast, 4 downloads, and tall bottom dock");
           }
-          // Soft keyboard viewport shrink (844 -> 520)
-          await page.setViewportSize({ width: 390, height: 520 });
-          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-          const kb = await readNoticesGeom();
-          if (!kb.toast || !kb.transfers || !kb.dock) {
-            fail("dynamic-kb.mounted", kb, "dock, toast and downloads remain mounted under keyboard");
-          } else {
-            if (kb.transfers.top < -0.5 || kb.toast.bottom > kb.dock.top + 0.5 || rectsOverlap(kb.toast, kb.transfers) || rectsOverlap(kb.toast, kb.dock) || rectsOverlap(kb.transfers, kb.dock)) {
-              fail("dynamic-kb.bounds", kb, "clamped inside 520px viewport with zero overlap");
+          // Soft keyboard viewport shrink (844 -> 580 realistic keyboard, and 520 extreme)
+          for (const kbHeight of [580, 520]) {
+            await page.setViewportSize({ width: 390, height: kbHeight });
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+            const kb = await readNoticesGeom();
+            if (!kb.toast || !kb.transfers || !kb.dock) {
+              fail(`dynamic-kb-${kbHeight}.mounted`, kb, "dock, toast and downloads remain mounted under keyboard");
+            } else if (
+              kb.transfers.top < -0.5 ||
+              kb.toast.top < -0.5 ||
+              kb.toast.bottom > kb.dock.top + 0.5 ||
+              rectsOverlap(kb.toast, kb.transfers) ||
+              rectsOverlap(kb.toast, kb.dock) ||
+              rectsOverlap(kb.transfers, kb.dock)
+            ) {
+              fail(`dynamic-kb-${kbHeight}.bounds`, kb, `clamped inside ${kbHeight}px viewport with zero overlap`);
             }
           }
           // Restore 844px and dismiss toast -> downloads drop back down right above dock

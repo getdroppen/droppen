@@ -75,13 +75,27 @@ test("mobile clamps maxHeight cleanly when soft keyboard shrinks viewport", () =
     active: true,
     clearance: 360,
     visibleTop: 0,
-    viewportHeight: 520,
+    viewportHeight: 580,
     toastHeight: 68,
     stackAboveToast: true,
   });
   assert.ok(res);
-  assert.equal(res.availablePx, 520 - 368 - 76 - 8);
-  assert.equal(res.maxHeight, `${520 - 368 - 76 - 8}px`);
+  assert.equal(res.availablePx, 580 - 368 - 76 - 8);
+  assert.equal(res.maxHeight, `${580 - 368 - 76 - 8}px`);
+
+  // Under extreme keyboard compression, maxHeight never pushes the box above the top edge.
+  const tight = computeFloatingBottomStyle({
+    mobile: true,
+    active: true,
+    clearance: 406,
+    visibleTop: 0,
+    viewportHeight: 520,
+    toastHeight: 72,
+    stackAboveToast: true,
+  });
+  assert.ok(tight);
+  assert.equal(tight.availablePx, 520 - 414 - 80 - 8);
+  assert.equal(tight.maxHeight, "18px");
 });
 
 test("bottom chrome selector includes full bottom dock wrappers and bars above composer", () => {

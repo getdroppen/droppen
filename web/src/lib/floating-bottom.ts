@@ -152,7 +152,7 @@ export function computeFloatingBottomStyle({
 
   const available =
     viewportHeight > 0
-      ? Math.max(48, viewportHeight - visibleTop - basePx - stackOffset - VIEWPORT_TOP_MARGIN)
+      ? Math.max(0, viewportHeight - visibleTop - basePx - stackOffset - VIEWPORT_TOP_MARGIN)
       : null;
 
   return available !== null ? { bottom, maxHeight: `${available}px`, availablePx: available } : { bottom };
