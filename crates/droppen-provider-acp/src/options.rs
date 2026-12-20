@@ -13,7 +13,7 @@ use droppen_sessions::Source;
 use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
 use crate::driver::{Handle, Message};
 use crate::models;
-use crate::picks::{check_pick_values, has_cold_picks};
+use crate::picks::{has_cold_picks, Offer};
 use crate::protocol::{category, option_for, ConfigOption, InitializeResponse, SessionModes};
 use crate::spawn;
 use crate::{scratch, AcpRuns, ScratchDir, CHECK_TIMEOUT, RUNNING_ON_WAIT, START_TIMEOUT};
@@ -142,38 +142,19 @@ impl AcpRuns {
         }
     }
 
-    /// Refuse `message`'s picks that the agent does not offer
-    /// ([`crate::picks::check_choice`], [`crate::picks::check_switched_effort`]), saying what it does as
-    /// the model list shows it ([`AcpRuns::acp_id_shown`]): with anything that
+    /// Refuse `message`'s picks that `offer` does not advertise
+    /// ([`Offer::check_values`], [`crate::picks::check_choice`],
+    /// [`crate::picks::check_switched_effort`]), saying what it does as the
+    /// model list shows it ([`AcpRuns::acp_id_shown`]): with anything that
     /// looks like a credential taken out, but not the agent's own variables'
     /// values, which often name its model.
-    ///
-    /// `known` says what it offers was asked: then offering nothing is no
-    /// longer "not known yet", which [`crate::picks::check_choice`] lets through, and every
-    /// pick is refused.
-    pub(super) fn check_picks(
-        &self,
-        agent: &AcpAgent,
-        offered: &[ConfigOption],
-        available_models: &[String],
-        modes: Option<&SessionModes>,
-        known: bool,
-        message: &Message,
-    ) -> Result<(), InjectError> {
-        check_pick_values(
-            agent,
-            offered,
-            available_models,
-            modes,
-            known,
-            message.model.as_deref(),
-            message.effort.as_deref(),
-            message.permission.as_deref(),
-        )
-        .map_err(|refused| {
-            let said = self.host.redact(&refused.to_string());
-            InjectError::message(droppen_base::text::clip(&said, crate::agents::MAX_CHECK_ERROR))
-        })
+    pub(super) fn check_picks(&self, offer: Offer<'_>, message: &Message) -> Result<(), InjectError> {
+        offer
+            .check_values(message.model.as_deref(), message.effort.as_deref(), message.permission.as_deref())
+            .map_err(|refused| {
+                let said = self.host.redact(&refused.to_string());
+                InjectError::message(droppen_base::text::clip(&said, crate::agents::MAX_CHECK_ERROR))
+            })
     }
 
     /// The model and effort the new session `id` of `agent`, started with
