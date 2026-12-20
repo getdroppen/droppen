@@ -114,6 +114,7 @@ import { mountAcpPermission } from "./acp-permission";
 import { mountPermissionPending } from "./permission-pending";
 import { mountComposerAudit } from "./composer";
 import { mountQueueRestart } from "./queue-restart";
+import { mountQueuedList } from "./queued-list";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
 import { mountAccounts } from "./accounts";
@@ -1016,6 +1017,8 @@ if (fixture === "new-chat") {
   await mountComposerAudit(query);
 } else if (fixture === "queue-restart") {
   await mountQueueRestart(query);
+} else if (fixture === "queued-list") {
+  await mountQueuedList(query);
 } else if (fixture === "session-list") {
   await mountSessionList();
 } else if (fixture === "search-lazy-fold") {
