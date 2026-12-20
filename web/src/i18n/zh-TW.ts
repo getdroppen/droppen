@@ -1500,6 +1500,7 @@ export const zhTW: Record<string, string> = {
   "In effect": "生效中",
   "Pending": "待生效",
   "Unavailable": "目前無法使用",
+  "running commands finish": "已在執行的命令會繼續跑完",
   "1 background task": "1 個背景工作",
   "1 scheduled task": "1 個排程工作",
   "{{n}} scheduled tasks": "{{n}} 個排程工作",

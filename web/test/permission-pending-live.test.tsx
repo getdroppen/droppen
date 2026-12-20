@@ -920,3 +920,62 @@ test("Claude unavailable mode hides pending dot and Apply now, marks dropdown hi
   assert.ok(dot() !== null, "pending dot appears once repicked to a different mode");
   assert.ok(applyBtn() !== null && !applyBtn()!.disabled, "Apply now appears and is enabled");
 });
+
+test("with background tasks running, the Claude dropdown says running commands finish on every other mode", async (t) => {
+  t.after(() => resetPermissionApplyStore());
+
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const idle: PermissionResident = {
+    phase: "idle",
+    permissionMode: "acceptEdits",
+    background: 1,
+    scheduled: 0,
+    asking: false,
+    awaitingBackground: false,
+  };
+  let setResident!: (r: PermissionResident | null) => void;
+  function Stateful() {
+    const [res, setRes] = React.useState<PermissionResident | null>(idle);
+    setResident = setRes;
+    return <HarnessView id="s-running" resident={res} />;
+  }
+  const page = await harness.mountTree(<Stateful />, {
+    withRouter: false,
+    flushMs: 40,
+    seed: (q) =>
+      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
+        defaults: { claude: { permission: "acceptEdits" } },
+        sessions: { "claude/s-running": { permission: "acceptEdits" } },
+      }),
+  });
+  t.after(() => page.unmount());
+
+  const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  const hints = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
+      text: o.textContent ?? "",
+      hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+    }));
+  await until("permission trigger", () => trigger()?.textContent === "acceptEdits");
+  await press(trigger()!);
+  await until("options open", () => hints().length > 1);
+
+  const note = "running commands finish";
+  const options = hints();
+  assert.ok(options.some((o) => o.text.startsWith("plan") && o.hint === note), JSON.stringify(options));
+  assert.ok(options.some((o) => o.text.startsWith("dontAsk") && o.hint === note), JSON.stringify(options));
+  assert.ok(options.some((o) => o.text.startsWith("acceptEdits") && o.hint === null), JSON.stringify(options));
+
+  await act(async () => setResident({ ...idle, background: 0 }));
+  await until("no note once nothing runs", () => hints().length > 1 && hints().every((o) => o.hint === null));
+});

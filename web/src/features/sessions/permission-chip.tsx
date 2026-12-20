@@ -272,6 +272,18 @@ export function ComposerPermissionChip({
         })
       : baseOptions;
 
+  // Picking another Claude mode leaves commands already running alone, in
+  // place or behind a restart that waits for them: said while there are some.
+  const current = status.effective ?? choice.activePermission;
+  const runningNote = source === "claude" && (resident?.background ?? 0) > 0 ? t("running commands finish") : null;
+  const shownOptions = runningNote
+    ? permissionOptions.map((option) => {
+        if (option.value === current) return option;
+        const existingHint = "hint" in option && typeof option.hint === "string" ? option.hint : undefined;
+        return { ...option, hint: existingHint ? `${existingHint} · ${runningNote}` : runningNote };
+      })
+    : permissionOptions;
+
   const labels = new Map(baseOptions.map((o) => [o.value, o.label]));
 
   const note = status.turboUnavailable
@@ -305,7 +317,7 @@ export function ComposerPermissionChip({
       indicator={indicator}
       label={t("permission")}
       value={choice.activePermission}
-      options={permissionOptions}
+      options={shownOptions}
       onChange={choice.setPermission}
       danger={permissionDanger}
       className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5"

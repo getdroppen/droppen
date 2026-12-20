@@ -1500,6 +1500,7 @@ export const zhCN: Record<string, string> = {
   "In effect": "生效中",
   "Pending": "待生效",
   "Unavailable": "当前不可用",
+  "running commands finish": "已在跑的命令会继续跑完",
   "1 background task": "1 个后台任务",
   "1 scheduled task": "1 个定时任务",
   "{{n}} scheduled tasks": "{{n}} 个定时任务",

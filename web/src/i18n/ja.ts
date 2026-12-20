@@ -1501,6 +1501,7 @@ export const ja: Record<string, string> = {
   "In effect": "適用中",
   "Pending": "適用待ち",
   "Unavailable": "現在利用不可",
+  "running commands finish": "実行中のコマンドは続行",
   "1 background task": "バックグラウンドタスク 1 件",
   "1 scheduled task": "スケジュールタスク 1 件",
   "{{n}} scheduled tasks": "スケジュールタスク {{n}} 件",
