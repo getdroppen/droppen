@@ -2487,14 +2487,754 @@ async function auditSessionMobile(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Permission picker dual-state and pending bar (`?fixture=permission-pending`):
+ * verifies closed pending dot, open dropdown "In effect"/"Pending" hints,
+ * every engine pending bar state, Apply-now interactive states (confirm,
+ * applying, applied, failed, timeout) and save-failure rollback, enforcing
+ * visible text, strict scrollWidth <= clientWidth, mobile >= 36px touch
+ * targets, and V1–V5 visual invariants.
+ */
+async function auditPermissionPending(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "permission-pending", id, actual, expected });
+  const isMobile = view.name === "mobile";
+  const foot = { x: 0, y: view.height - 420, width: view.width, height: 420 };
+
+  const load = async (scenario) => {
+    await page.goto(`${base}ui-audit/index.html?fixture=permission-pending&scenario=${scenario}&theme=${theme}&lang=en`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.locator('[role="combobox"][aria-label="permission"]').first().waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(150);
+  };
+
+  const checkBarAndVisuals = async (tag, opts = {}) => {
+    const visuals = await inspectVisualInvariants(page);
+    const metrics = await page.evaluate(() => {
+      const bar = document.querySelector("[data-permission-pending-bar]");
+      const btn = document.querySelector("[data-permission-apply-button]");
+      const saveErr = document.querySelector("[data-permission-save-error]");
+      const dot = document.querySelector("[data-permission-pending-dot]");
+      const barRect = bar?.getBoundingClientRect() ?? null;
+      const btnRect = btn?.getBoundingClientRect() ?? null;
+      return {
+        hasBar: bar !== null,
+        barText: bar?.textContent?.trim() ?? "",
+        barState: bar?.getAttribute("data-apply-state") ?? null,
+        barOverflow: bar ? bar.scrollWidth > bar.clientWidth : false,
+        barHeight: barRect?.height ?? 0,
+        hasBtn: btn !== null,
+        btnDisabled: btn ? btn.hasAttribute("disabled") : null,
+        btnHeight: btnRect?.height ?? 0,
+        btnOverflow: btn ? btn.scrollWidth > btn.clientWidth : false,
+        hasDot: dot !== null,
+        hasSaveErr: saveErr !== null,
+        saveErrText: saveErr?.textContent?.trim() ?? "",
+        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    results.push({ mode: `permission-pending-${tag}`, theme, viewport: view.name, ...metrics });
+    if (metrics.docOverflow) fail(`permission-pending.${tag}.doc-overflow`, metrics, "scrollWidth <= innerWidth");
+    if (metrics.barOverflow) fail(`permission-pending.${tag}.bar-overflow`, metrics, "bar scrollWidth <= clientWidth");
+    if (metrics.btnOverflow) fail(`permission-pending.${tag}.btn-overflow`, metrics, "button scrollWidth <= clientWidth");
+    if (opts.expectBar !== false && (!metrics.hasBar || !metrics.barText || metrics.barHeight <= 0)) {
+      fail(`permission-pending.${tag}.bar-visible`, metrics, "visible non-empty pending bar text");
+    }
+    if (opts.expectBtn === true && !metrics.hasBtn) {
+      fail(`permission-pending.${tag}.btn-present`, metrics, "Apply now button present");
+    }
+    if (opts.expectBtn === false && metrics.hasBtn) {
+      fail(`permission-pending.${tag}.btn-absent`, metrics, "no Apply now button");
+    }
+    if (opts.expectBtnDisabled !== undefined && metrics.btnDisabled !== opts.expectBtnDisabled) {
+      fail(`permission-pending.${tag}.btn-disabled`, metrics.btnDisabled, String(opts.expectBtnDisabled));
+    }
+    if (isMobile && metrics.hasBtn && metrics.btnHeight < 36) {
+      fail(`permission-pending.${tag}.touch-target`, metrics.btnHeight, ">= 36px on mobile");
+    }
+    if (visuals.invalidRadiusShadow.length) fail(`permission-pending.${tag}.radius-shadow`, visuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+    if (visuals.invalidBorderW.length) fail(`permission-pending.${tag}.border-width`, visuals.invalidBorderW.slice(0, 5), "V3");
+    if (visuals.invalidColor.length) fail(`permission-pending.${tag}.color`, visuals.invalidColor.slice(0, 5), "V4/V5");
+    return metrics;
+  };
+
+  // 1. Claude idle: picker closed (pending dot) + open (In effect / Pending hints) + pending bar.
+  await load("claude-idle");
+  const idleMetrics = await checkBarAndVisuals("claude-idle", { expectBtn: true, expectBtnDisabled: false });
+  if (!idleMetrics.hasDot) fail("permission-pending.claude-idle.dot", idleMetrics, "pending dot visible on closed trigger");
+  await snap(page, { path: `${out}/permission-pending-claude-idle-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.waitForTimeout(150);
+  const openHints = await page.evaluate(() => {
+    const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+    const options = [...(list?.querySelectorAll('[role="option"]') ?? [])];
+    return options.map((o) => ({
+      text: o.textContent ?? "",
+      hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+    }));
+  });
+  const openVisuals = await inspectVisualInvariants(page);
+  if (openHints.length === 0) fail("permission-pending.open.options", openHints, "option rows present");
+  if (!openHints.some((o) => o.text.includes("acceptEdits") && o.hint === "In effect")) {
+    fail("permission-pending.open.in-effect-hint", openHints, 'acceptEdits marked "In effect"');
+  }
+  if (!openHints.some((o) => o.text.includes("plan") && o.hint === "Pending")) {
+    fail("permission-pending.open.pending-hint", openHints, 'plan marked "Pending"');
+  }
+  if (openVisuals.invalidRadiusShadow.length) fail("permission-pending.open.radius-shadow", openVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+  if (openVisuals.invalidColor.length) fail("permission-pending.open.color", openVisuals.invalidColor.slice(0, 5), "V4/V5");
+  await snap(page, { path: `${out}/permission-pending-picker-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  await page.keyboard.press("Escape");
+
+  // 2. Claude with 2 background + 1 scheduled tasks + confirm dialog.
+  await load("claude-tasks");
+  const tasksMetrics = await checkBarAndVisuals("claude-tasks", { expectBtn: true, expectBtnDisabled: false });
+  if (!tasksMetrics.barText.includes("2 background tasks") || !tasksMetrics.barText.includes("1 scheduled task")) {
+    fail("permission-pending.claude-tasks.counts", tasksMetrics.barText, "mentions 2 background tasks and 1 scheduled task");
+  }
+  await snap(page, { path: `${out}/permission-pending-claude-tasks-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+  const dialogText = (await page.locator('[role="dialog"]').textContent()) ?? "";
+  if (!dialogText.includes("2 background tasks") || !dialogText.includes("1 scheduled task")) {
+    fail("permission-pending.claude-tasks.dialog", dialogText, "confirm dialog names both counts");
+  }
+  await snap(page, { path: `${out}/permission-pending-apply-confirm-${theme}-${view.name}.png`, animations: "disabled" });
+
+  // 3. Claude parked queue head: pending bar stays hidden while picker keeps dot & dropdown labels.
+  await load("claude-parked");
+  const parkedMetrics = await checkBarAndVisuals("claude-parked", { expectBar: false, expectBtn: false });
+  if (parkedMetrics.hasBar) fail("permission-pending.claude-parked.no-dup-bar", parkedMetrics, "no duplicate pending bar when queue head is parked");
+  if (!parkedMetrics.hasDot) fail("permission-pending.claude-parked.dot", parkedMetrics, "pending dot stays visible on closed trigger");
+  await snap(page, { path: `${out}/permission-pending-claude-parked-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 4. Claude busy (button disabled with visible reason).
+  await load("claude-busy");
+  await checkBarAndVisuals("claude-busy", { expectBtn: true, expectBtnDisabled: true });
+  const busyReason = await page.locator("[data-permission-disabled-reason]").textContent();
+  if (!busyReason?.trim()) fail("permission-pending.claude-busy.reason", busyReason, "visible disabled reason");
+  await snap(page, { path: `${out}/permission-pending-claude-busy-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 5. Codex next-turn (no Apply now button).
+  await load("codex-next-turn");
+  await checkBarAndVisuals("codex-next-turn", { expectBtn: false });
+  await snap(page, { path: `${out}/permission-pending-codex-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 6. agy Turbo pending on/off (mid-turn and idle) + local idle toggle restarting (LiveDot, no conflicting ActivityBar).
+  for (const turboScenario of [
+    "agy-turbo-pending-on-busy",
+    "agy-turbo-pending-off-busy",
+    "agy-turbo-pending-on-idle",
+    "agy-turbo-pending-off-idle",
+  ]) {
+    await load(turboScenario);
+    await checkBarAndVisuals(turboScenario, { expectBtn: false });
+    await snap(page, { path: `${out}/permission-pending-${turboScenario}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  }
+
+  await load("agy-turbo-restarting");
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"] [role="option"]', { hasText: "Turbo" }).click();
+  await page.waitForSelector('[data-permission-pending-bar][data-permission-notice-kind="turbo-restarting"]', {
+    timeout: 5_000,
+  });
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.waitForTimeout(300);
+  await checkBarAndVisuals("agy-turbo-restarting", { expectBtn: false });
+  const hasActivityDuringRestart = (await page.locator("[data-activity-bar]").count()) > 0;
+  if (hasActivityDuringRestart) {
+    fail("permission-pending.agy-turbo-restarting.no-activity-bar", hasActivityDuringRestart, "no conflicting activity bar while idle-restarting for Turbo");
+  }
+  await snap(page, { path: `${out}/permission-pending-agy-turbo-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  // 7. Apply-now interactive states (loading, applied, failed, timeout) + save rollback.
+  await load("claude-apply-hang");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="applying"]', { timeout: 5_000 });
+  await checkBarAndVisuals("apply-loading", { expectBtn: true, expectBtnDisabled: true });
+  await snap(page, { path: `${out}/permission-pending-apply-loading-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-apply-ok");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="applied"]', { timeout: 5_000 });
+  await checkBarAndVisuals("apply-done", { expectBtn: false });
+  await snap(page, { path: `${out}/permission-pending-apply-done-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-apply-fail");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="failed"]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => (document.querySelector('[data-permission-pending-bar][data-apply-state="failed"]')?.textContent ?? "").includes("Turn in progress"),
+    { timeout: 5_000 },
+  );
+  const failMetrics = await checkBarAndVisuals("apply-failed", { expectBtn: true });
+  await snap(page, { path: `${out}/permission-pending-apply-failed-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-apply-timeout");
+  await page.locator("[data-permission-apply-button]").click();
+  await page.waitForSelector('[data-permission-pending-bar][data-apply-state="timed-out"]', { timeout: 5_000 });
+  await checkBarAndVisuals("apply-timeout", { expectBtn: true, expectBtnDisabled: true });
+  await snap(page, { path: `${out}/permission-pending-apply-timeout-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await load("claude-save-fail");
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"] [role="option"]', { hasText: "plan" }).click();
+  await page.waitForSelector("[data-permission-save-error]", { timeout: 5_000 });
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.waitForTimeout(300);
+  const saveFailMetrics = await checkBarAndVisuals("save-failed", { expectBar: false, expectBtn: false });
+  if (saveFailMetrics.hasDot || saveFailMetrics.hasBar || !saveFailMetrics.saveErrText.includes("reverted to acceptEdits")) {
+    fail("permission-pending.save-failed.rollback", saveFailMetrics, "rolled back to acceptEdits with no pending dot/bar");
+  }
+  await snap(page, { path: `${out}/permission-pending-save-failed-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await page.close();
+}
+
+/**
+ * Grouped sidebar directory headers (`?fixture=sidebar-groups`): measures real
+ * WCAG contrast on label, folder icon, and session count in both light and dark
+ * themes, checks visual separation from both ordinary and selected session rows,
+ * verifies hover and keyboard `:focus-visible` states, and enforces V1–V5.
+ */
+async function auditSidebarGroups(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "sidebar-groups", id, actual, expected });
+  await page.goto(`${base}ui-audit/index.html?fixture=sidebar-groups&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector('[data-audit-row="sidebar-groups"] button[aria-expanded] [data-label]', { timeout: 5_000 });
+  await page.waitForTimeout(120);
+
+  const measureState = () =>
+    page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
+      const toRgba = (color) => {
+        if (!color) return [0, 0, 0, 0];
+        ctx2d.clearRect(0, 0, 1, 1);
+        ctx2d.fillStyle = color;
+        ctx2d.fillRect(0, 0, 1, 1);
+        const [r, g, b, a] = ctx2d.getImageData(0, 0, 1, 1).data;
+        return [r, g, b, +(a / 255).toFixed(4)];
+      };
+      const composite = (fg, bg) => {
+        const a = fg[3];
+        return [
+          Math.round(fg[0] * a + bg[0] * (1 - a)),
+          Math.round(fg[1] * a + bg[1] * (1 - a)),
+          Math.round(fg[2] * a + bg[2] * (1 - a)),
+          1,
+        ];
+      };
+      const lin = (v) => {
+        const n = v / 255;
+        return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+      };
+      const lum = ([r, g, b]) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+      const cr = (c1, c2) => {
+        const [l1, l2] = [lum(c1), lum(c2)].sort((a, b) => b - a);
+        return +((l1 + 0.05) / (l2 + 0.05)).toFixed(2);
+      };
+      const toLab = ([r, g, b]) => {
+        const R = lin(r);
+        const G = lin(g);
+        const B = lin(b);
+        const x = (0.4124564 * R + 0.3575761 * G + 0.1804375 * B) / 0.95047;
+        const y = 0.2126729 * R + 0.7151522 * G + 0.072175 * B;
+        const z = (0.0193339 * R + 0.119192 * G + 0.9503041 * B) / 1.08883;
+        const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+        const fx = f(x);
+        const fy = f(y);
+        const fz = f(z);
+        return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+      };
+      const maxDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+      const root = document.querySelector("[data-fixture-root]");
+      const rootBg = toRgba(root ? getComputedStyle(root).backgroundColor : "#f1f2f4");
+      const fgColor = toRgba(getComputedStyle(document.body).color);
+      const list = document.querySelector('[data-audit-row="sidebar-groups"]');
+      const listRectRaw = list?.getBoundingClientRect();
+      const scrollerRect = listRectRaw
+        ? { top: +listRectRaw.top.toFixed(1), left: +listRectRaw.left.toFixed(1), right: +listRectRaw.right.toFixed(1), bottom: +listRectRaw.bottom.toFixed(1) }
+        : null;
+      const headers = [...(list?.querySelectorAll("button[aria-expanded]") ?? [])].map((btn) => {
+        const bs = getComputedStyle(btn);
+        const bg = composite(toRgba(bs.backgroundColor), rootBg);
+        const label = btn.querySelector("[data-label]");
+        const ls = label ? getComputedStyle(label) : null;
+        const labelRgba = composite(toRgba(ls?.color), bg);
+        const svgs = [...btn.querySelectorAll("svg")];
+        const folderSvg = svgs[1] ?? svgs[0];
+        const folderRgba = composite(toRgba(folderSvg ? getComputedStyle(folderSvg).color : null), bg);
+        const countEl = btn.querySelector("span.ml-auto > span:last-child");
+        const countRgba = composite(toRgba(countEl ? getComputedStyle(countEl).color : null), bg);
+        const br = btn.getBoundingClientRect();
+        return {
+          name: label?.textContent?.trim() ?? "",
+          expanded: btn.getAttribute("aria-expanded"),
+          allowColor: btn.hasAttribute("data-allow-color"),
+          edge: btn.querySelector("[data-edge]")?.getAttribute("data-edge") ?? null,
+          working: btn.querySelector('[data-activity="working"]')?.textContent?.trim() ?? null,
+          unread: btn.querySelector("[data-unread]")?.getAttribute("data-unread") ?? null,
+          h: Math.round(br.height),
+          rect: { top: +br.top.toFixed(1), left: +br.left.toFixed(1), right: +br.right.toFixed(1), bottom: +br.bottom.toFixed(1) },
+          scrollW: btn.scrollWidth,
+          clientW: btn.clientWidth,
+          bg,
+          bgLab: toLab(bg),
+          labelRgba,
+          labelWeight: Number(ls?.fontWeight ?? 0),
+          labelContrast: cr(labelRgba, bg),
+          folderContrast: cr(folderRgba, bg),
+          countContrast: cr(countRgba, bg),
+          bgVsAppDiff: maxDiff(bg, rootBg),
+          focusVisible: btn.matches(":focus-visible"),
+          outlineWidth: bs.outlineWidth,
+          outlineStyle: bs.outlineStyle,
+          outlineOffset: bs.outlineOffset,
+          outlineColor: toRgba(bs.outlineColor),
+        };
+      });
+      const idleRow = list?.querySelector('a[href$="/sg-dp-6"]');
+      const selectedRow = list?.querySelector('a[aria-current="page"]');
+      const idleBg = idleRow ? composite(toRgba(getComputedStyle(idleRow).backgroundColor), rootBg) : rootBg;
+      const selectedBg = selectedRow ? composite(toRgba(getComputedStyle(selectedRow).backgroundColor), rootBg) : rootBg;
+      const idleTitle = idleRow?.querySelector("span.truncate");
+      const idleTitleRgba = idleTitle ? composite(toRgba(getComputedStyle(idleTitle).color), idleBg) : fgColor;
+      const idleTitleWeight = idleTitle ? Number(getComputedStyle(idleTitle).fontWeight) : 0;
+      const firstHeader = headers[0] ?? null;
+      return {
+        rootBg,
+        fgColor,
+        scrollerRect,
+        headers,
+        idleBg,
+        idleBgLab: toLab(idleBg),
+        selectedBg,
+        idleTitleWeight,
+        headerVsIdleBgDiff: firstHeader ? maxDiff(firstHeader.bg, idleBg) : 0,
+        headerVsSelectedBgDiff: firstHeader ? maxDiff(firstHeader.bg, selectedBg) : 0,
+        headerVsIdleLabelDiff: firstHeader ? maxDiff(firstHeader.labelRgba, idleTitleRgba) : 0,
+        overflow: { doc: document.documentElement.scrollWidth, client: document.documentElement.clientWidth },
+      };
+    });
+  const deltaE = (lab1, lab2) => +Math.hypot(lab1[0] - lab2[0], lab1[1] - lab2[1], lab1[2] - lab2[2]).toFixed(2);
+
+  await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-${theme}-${view.name}.png`, animations: "disabled" });
+  const resting = await measureState();
+  const restingVisuals = await inspectVisualInvariants(page);
+
+  // Measure ordinary session row hover ΔE on the same page as the hover baseline (desktop).
+  let rowHoverDeltaE = 0;
+  if (view.name === "desktop") {
+    await page.locator('[data-audit-row="sidebar-groups"] a[href$="/sg-dp-6"]').hover();
+    await page.waitForTimeout(80);
+    const rowHovered = await measureState();
+    rowHoverDeltaE = deltaE(resting.idleBgLab, rowHovered.idleBgLab);
+  }
+
+  // Hover state on the collapsed working group header (`demo-repo`).
+  const demoHeader = page.locator('[data-audit-row="sidebar-groups"] button[aria-expanded]', { hasText: "demo-repo" }).first();
+  await demoHeader.hover();
+  await page.waitForTimeout(80);
+  const hovered = await measureState();
+  const hoveredVisuals = await inspectVisualInvariants(page);
+  await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-hover-${theme}-${view.name}.png`, animations: "disabled" });
+
+  // Keyboard focus-visible state via Tab onto the first group header (with pinned row above).
+  await page.mouse.move(0, 0);
+  await page.locator('[data-fixture-root] input').focus();
+  let focusedHeader = null;
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    const snapNow = await measureState();
+    const hit = snapNow.headers.find((h) => h.focusVisible);
+    if (hit) {
+      focusedHeader = { header: hit, fgColor: snapNow.fgColor, scrollerRect: snapNow.scrollerRect };
+      break;
+    }
+  }
+  const focusedVisuals = await inspectVisualInvariants(page);
+  await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-focus-${theme}-${view.name}.png`, animations: "disabled" });
+
+  // First-row GroupHeader focus case (no pinned session above): verify top 3px of focus halo is not clipped by scroller.
+  await page.goto(`${base}ui-audit/index.html?fixture=sidebar-groups&pins=0&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector('[data-audit-row="sidebar-groups"] button[aria-expanded] [data-label]', { timeout: 5_000 });
+  await page.locator('[data-fixture-root] input').focus();
+  let firstRowFocus = null;
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press("Tab");
+    const snapNow = await measureState();
+    const first = snapNow.headers[0];
+    if (first?.focusVisible) {
+      firstRowFocus = { header: first, fgColor: snapNow.fgColor, scrollerRect: snapNow.scrollerRect };
+      break;
+    }
+  }
+  const firstRowVisuals = await inspectVisualInvariants(page);
+  await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-focus-first-${theme}-${view.name}.png`, animations: "disabled" });
+
+  const demoRest = resting.headers.find((h) => h.name === "demo-repo");
+  const demoHover = hovered.headers.find((h) => h.name === "demo-repo");
+  const groupHoverDeltaE = demoRest && demoHover ? deltaE(demoRest.bgLab, demoHover.bgLab) : 0;
+
+  results.push({
+    mode: "sidebar-groups",
+    theme,
+    viewport: view.name,
+    resting,
+    rowHoverDeltaE,
+    groupHoverDeltaE,
+    hoveredDemo: demoHover,
+    focusedHeader,
+    firstRowFocus,
+  });
+
+  const expectedNames = ["data-pipe", "demo-repo", "web-app", "mobile-kit", "ops-tools"];
+  if (resting.headers.map((h) => h.name).join(",") !== expectedNames.join(",")) {
+    fail("sidebar-groups.headers", resting.headers.map((h) => h.name), expectedNames);
+  }
+  for (const h of resting.headers) {
+    if (!h.allowColor) fail("sidebar-groups.allow-color", { name: h.name }, "group header carries data-allow-color");
+    if (h.labelContrast < 4.5) fail("sidebar-groups.label-contrast", { name: h.name, contrast: h.labelContrast }, ">= 4.5:1");
+    if (h.folderContrast < 4.5) fail("sidebar-groups.icon-contrast", { name: h.name, contrast: h.folderContrast }, ">= 4.5:1");
+    if (h.countContrast < 4.5) fail("sidebar-groups.count-contrast", { name: h.name, contrast: h.countContrast }, ">= 4.5:1");
+    if (h.bgVsAppDiff < 6) fail("sidebar-groups.bg-vs-app", { name: h.name, diff: h.bgVsAppDiff }, "distinct surface from sidebar app bg");
+    if (h.labelWeight < 600) fail("sidebar-groups.label-weight", { name: h.name, weight: h.labelWeight }, ">= 600 semibold");
+    if (h.scrollW > h.clientW) fail("sidebar-groups.header-overflow", { name: h.name, scrollW: h.scrollW, clientW: h.clientW }, "scrollWidth <= clientWidth");
+  }
+  const webAppRest = resting.headers.find((h) => h.name === "web-app");
+  if (!demoRest || demoRest.expanded !== "false" || demoRest.edge !== "working" || demoRest.working !== "1") {
+    fail("sidebar-groups.collapsed-working", demoRest, "collapsed demo-repo keeps working edge and badge");
+  }
+  if (!webAppRest || webAppRest.expanded !== "false" || webAppRest.edge !== "unread" || webAppRest.unread !== "4") {
+    fail("sidebar-groups.collapsed-unread", webAppRest, "collapsed web-app keeps unread edge and count");
+  }
+  if (resting.headerVsIdleBgDiff < 6) fail("sidebar-groups.vs-idle-row-bg", resting.headerVsIdleBgDiff, "group header bg distinct from idle session row");
+  if (resting.headerVsSelectedBgDiff < 6) fail("sidebar-groups.vs-selected-row-bg", resting.headerVsSelectedBgDiff, "group header bg distinct from selected session row");
+  if (resting.headerVsIdleLabelDiff < 12) fail("sidebar-groups.vs-idle-label-color", resting.headerVsIdleLabelDiff, "group header label color distinct from session row title");
+  if (resting.idleTitleWeight !== 400) fail("sidebar-groups.idle-title-weight", resting.idleTitleWeight, "400 regular on idle session title");
+
+  if (view.name === "desktop") {
+    if (rowHoverDeltaE <= 0 || groupHoverDeltaE < rowHoverDeltaE) {
+      fail("sidebar-groups.hover-delta-e", { groupHoverDeltaE, rowHoverDeltaE }, "group header hover ΔE >= session row hover ΔE");
+    }
+    if (!demoHover || demoHover.labelContrast < 4.5 || demoHover.folderContrast < 4.5 || demoHover.countContrast < 4.5) {
+      fail("sidebar-groups.hover-contrast", { label: demoHover?.labelContrast, icon: demoHover?.folderContrast, count: demoHover?.countContrast }, "all >= 4.5:1 while hovered");
+    }
+  }
+
+  const checkFocusRing = (idPrefix, entry) => {
+    if (!entry) {
+      fail(`${idPrefix}.visible`, null, "Tab reaches the group header with :focus-visible");
+      return;
+    }
+    const { header: fh, fgColor, scrollerRect } = entry;
+    const outlineDiff = Math.max(Math.abs(fh.outlineColor[0] - fgColor[0]), Math.abs(fh.outlineColor[1] - fgColor[1]), Math.abs(fh.outlineColor[2] - fgColor[2]));
+    if (fh.outlineWidth !== "2px" || fh.outlineStyle !== "solid" || fh.outlineOffset !== "1px" || outlineDiff > 2) {
+      fail(`${idPrefix}.ring`, fh, "2px solid fg outline with 1px offset");
+    }
+    const halo = parseFloat(fh.outlineWidth) + parseFloat(fh.outlineOffset);
+    if (scrollerRect && (fh.rect.top - halo < scrollerRect.top - 0.5 || fh.rect.left - halo < scrollerRect.left - 0.5 || fh.rect.right + halo > scrollerRect.right + 0.5)) {
+      fail(`${idPrefix}.unclipped`, { rect: fh.rect, halo, scrollerRect }, "full 3px focus halo fits inside scroll container without clipping");
+    }
+  };
+  checkFocusRing("sidebar-groups.focus", focusedHeader);
+  checkFocusRing("sidebar-groups.focus-first", firstRowFocus);
+
+  if (resting.overflow.doc > resting.overflow.client) fail("sidebar-groups.overflow", resting.overflow, "strict scrollWidth <= clientWidth");
+  for (const [phase, visuals] of [
+    ["resting", restingVisuals],
+    ["hover", hoveredVisuals],
+    ["focus", focusedVisuals],
+    ["focus-first", firstRowVisuals],
+  ]) {
+    if (visuals.invalidRadiusShadow.length) fail(`sidebar-groups.${phase}.radius-shadow`, visuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+    if (visuals.invalidBorderW.length) fail(`sidebar-groups.${phase}.border-width`, visuals.invalidBorderW.slice(0, 5), "V3");
+    if (visuals.invalidColor.length) fail(`sidebar-groups.${phase}.color`, visuals.invalidColor.slice(0, 5), "V4/V5");
+  }
+
+  await page.close();
+}
+
+/**
+ * Parked queue head ("Restart & send") across all lifecycle states:
+ * parked (2 background tasks + 0 background tasks), confirm dialog,
+ * restarting (LiveDot + disabled remove), success (timed notice after row
+ * leaves), failed (server error + retryable), and 30s timeout (amber notice +
+ * session state re-read).
+ */
+async function auditQueueRestart(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "queue-restart", id, actual, expected });
+
+  const openState = async (state, lang = "en") => {
+    await page.goto(`${base}ui-audit/index.html?fixture=queue-restart&state=${state}&lang=${lang}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector('[data-server-queue] [data-queue-restart]', { timeout: 5_000 });
+    await page.waitForTimeout(80);
+  };
+
+  const confirmRestart = async () => {
+    await page.locator('[data-queue-restart]').click();
+    await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+    await page.locator('[role="dialog"] button[type="submit"]').click();
+  };
+
+  const measureQueue = () =>
+    page.evaluate(() => {
+      const queue = document.querySelector("[data-server-queue]");
+      const directRows = queue ? [...queue.querySelectorAll(":scope > [data-queue-row]")] : [];
+      const btn = queue?.querySelector("[data-queue-restart]") ?? null;
+      const dropBtn = queue?.querySelector('[data-queue-row="parked"] button[title="remove from queue"]') ?? null;
+      const status = queue?.querySelector("[data-parked-status]") ?? null;
+      const reason = queue?.querySelector("[data-parked-reason]") ?? null;
+      const notice = queue?.querySelector("[data-queue-notice-banner]") ?? null;
+      const parkedRow = queue?.querySelector('[data-queue-row="parked"]') ?? null;
+      const rect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), left: +r.left.toFixed(1), right: +r.right.toFixed(1) };
+      };
+      return {
+        hasQueue: !!queue,
+        directRowCount: directRows.length,
+        restartBtn: btn
+          ? {
+              text: (btn.textContent ?? "").trim(),
+              disabled: btn.disabled,
+              busy: btn.getAttribute("aria-busy"),
+              hasLiveDot: !!btn.querySelector('[data-live][data-shape="dot"]'),
+              hasSpinner: !!btn.querySelector(".animate-spin"),
+              radius: getComputedStyle(btn).borderTopLeftRadius,
+              rect: rect(btn),
+            }
+          : null,
+        dropBtn: dropBtn ? { disabled: dropBtn.disabled, rect: rect(dropBtn) } : null,
+        statusText: status ? (status.textContent ?? "").trim() : null,
+        reasonText: reason ? (reason.textContent ?? "").trim() : null,
+        hasSpinInParkedRow: !!queue?.querySelector('[data-queue-row="parked"] .animate-spin'),
+        outerAwaitingNotices: [...document.querySelectorAll('[data-signal="waiting"]')].filter((el) => !queue?.contains(el)).length,
+        notice: notice
+          ? {
+              tone: notice.getAttribute("data-queue-notice-banner"),
+              text: (notice.textContent ?? "").trim(),
+              insideParkedRow: !!parkedRow?.contains(notice),
+              fontFamily: getComputedStyle(notice).fontFamily,
+              rect: rect(notice),
+            }
+          : null,
+        queueOverflow: queue ? { scrollWidth: queue.scrollWidth, clientWidth: queue.clientWidth } : null,
+        docOverflow: { scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth },
+        stateReads: window.__queueRestartStateReads ?? 0,
+      };
+    });
+
+  const checkCommon = async (tag, m) => {
+    if (m.docOverflow.scrollWidth > m.docOverflow.clientWidth) {
+      fail(`queue-restart.${tag}.doc-overflow`, m.docOverflow, "strict scrollWidth <= clientWidth");
+    }
+    if (m.queueOverflow && m.queueOverflow.scrollWidth > m.queueOverflow.clientWidth) {
+      fail(`queue-restart.${tag}.queue-overflow`, m.queueOverflow, "strict queue scrollWidth <= clientWidth");
+    }
+    const visuals = await inspectVisualInvariants(page, { only: "[data-server-queue], [data-server-queue] *" });
+    if (visuals.invalidRadiusShadow.length) fail(`queue-restart.${tag}.radius-shadow`, visuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+    if (visuals.invalidBorderW.length) fail(`queue-restart.${tag}.border-width`, visuals.invalidBorderW.slice(0, 5), "V3");
+    if (visuals.invalidColor.length) fail(`queue-restart.${tag}.color`, visuals.invalidColor.slice(0, 5), "V4/V5");
+  };
+
+  const snapState = {};
+
+  // 1. Parked (2 background tasks) + confirm dialog check
+  await openState("parked");
+  const parked = await measureQueue();
+  snapState.parked = parked;
+  await checkCommon("parked", parked);
+  if (parked.directRowCount <= 0) fail("queue-restart.parked.scope-count", parked.directRowCount, "> 0 :scope > [data-queue-row]");
+  if (parked.outerAwaitingNotices !== 0) fail("queue-restart.parked.no-duplicate-notice", parked.outerAwaitingNotices, "0 outer awaiting-background notices");
+  if (!parked.restartBtn || !parked.restartBtn.text.includes("Restart & send")) {
+    fail("queue-restart.parked.button-text", parked.restartBtn, "Restart & send visible label");
+  }
+  if (parked.restartBtn && parked.restartBtn.radius !== "4px") {
+    fail("queue-restart.parked.button-radius", parked.restartBtn.radius, "4px (rounded-sm)");
+  }
+  const minBtnH = view.name === "mobile" ? 35.5 : 23.5;
+  if (parked.restartBtn && parked.restartBtn.rect.h < minBtnH) {
+    fail("queue-restart.parked.button-height", parked.restartBtn.rect, `>= ${minBtnH}px`);
+  }
+  if (parked.dropBtn && view.name === "mobile" && (parked.dropBtn.rect.h < 35.5 || parked.dropBtn.rect.w < 35.5)) {
+    fail("queue-restart.parked.drop-touch-size", parked.dropBtn.rect, ">= 36x36px on touch");
+  }
+  if (!parked.statusText || !parked.statusText.includes("waiting on background") || parked.statusText.includes("delivered")) {
+    fail("queue-restart.parked.status", parked.statusText, "waiting on background (not delivered)");
+  }
+  if (!parked.reasonText || !parked.reasonText.includes("permission acceptEdits → plan") || !parked.reasonText.includes("2 background tasks")) {
+    fail("queue-restart.parked.reason", parked.reasonText, "visible reason naming permission diff and 2 background tasks");
+  }
+  await snap(page, { path: `${out}/queue-restart-parked-${theme}-${view.name}.png` });
+
+  // Open confirm dialog on parked (0 scheduled tasks: must NOT mention scheduled tasks)
+  await page.locator("[data-queue-restart]").click();
+  await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const confirmNoSchedText = await page.evaluate(() => (document.querySelector('[role="dialog"]')?.textContent ?? "").trim());
+  snapState.confirmNoSchedText = confirmNoSchedText;
+  if (!confirmNoSchedText.includes("2 background tasks") || /scheduled task/i.test(confirmNoSchedText)) {
+    fail("queue-restart.confirm.no-scheduled", confirmNoSchedText, "confirm dialog names 2 background tasks and omits scheduled tasks when scheduled === 0");
+  }
+
+  // Open confirm dialog on confirm state (2 background tasks + 1 scheduled task)
+  await openState("confirm");
+  await page.locator("[data-queue-restart]").click();
+  await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const confirmText = await page.evaluate(() => (document.querySelector('[role="dialog"]')?.textContent ?? "").trim());
+  snapState.confirmText = confirmText;
+  if (!confirmText.includes("2 background tasks") || !confirmText.includes("1 scheduled task")) {
+    fail("queue-restart.confirm.text", confirmText, "confirm dialog names 2 background tasks and 1 scheduled task");
+  }
+  await snap(page, { path: `${out}/queue-restart-confirm-${theme}-${view.name}.png` });
+
+  // 2. Parked with 0 background tasks
+  await openState("parked-zero");
+  const parkedZero = await measureQueue();
+  snapState.parkedZero = parkedZero;
+  await checkCommon("parked-zero", parkedZero);
+  if (!parkedZero.reasonText || !parkedZero.reasonText.includes("finishing subtask") || /0 background/.test(parkedZero.reasonText)) {
+    fail("queue-restart.parked-zero.reason", parkedZero.reasonText, "finishing subtask wrap-up wording without '0 background'");
+  }
+  await snap(page, { path: `${out}/queue-restart-parked-zero-${theme}-${view.name}.png` });
+
+  // 3. Dropping (DELETE in flight: buttons disabled, keeps Restart & send + waiting badge + parked reason)
+  await openState("dropping");
+  await page.locator('[data-queue-row="parked"] button[title="remove from queue"]').click();
+  await page.waitForSelector('[data-queue-restart][disabled]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const dropping = await measureQueue();
+  snapState.dropping = dropping;
+  await checkCommon("dropping", dropping);
+  if (
+    !dropping.restartBtn ||
+    !dropping.restartBtn.text.includes("Restart & send") ||
+    !dropping.restartBtn.disabled ||
+    dropping.restartBtn.hasLiveDot ||
+    !dropping.dropBtn?.disabled ||
+    !dropping.statusText?.includes("waiting on background") ||
+    !dropping.reasonText?.includes("2 background tasks")
+  ) {
+    fail("queue-restart.dropping.state", dropping, "DELETE in flight disables buttons without showing Restarting… or hiding waiting status");
+  }
+  await snap(page, { path: `${out}/queue-restart-dropping-${theme}-${view.name}.png` });
+
+  // 4. Restarting (in flight: LiveDot + Restarting… + disabled remove + restarting reason line, no animate-spin)
+  await openState("restarting");
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-restart][aria-busy="true"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const restarting = await measureQueue();
+  snapState.restarting = restarting;
+  await checkCommon("restarting", restarting);
+  if (
+    !restarting.restartBtn ||
+    !restarting.restartBtn.text.includes("Restarting…") ||
+    !restarting.restartBtn.disabled ||
+    !restarting.restartBtn.hasLiveDot ||
+    restarting.hasSpinInParkedRow ||
+    restarting.statusText !== null ||
+    !restarting.reasonText?.includes("restarting — the session is coming back")
+  ) {
+    fail("queue-restart.restarting.state", restarting, "disabled Restarting… button with LiveDot, restarting reason line, no spinning SVG, and waiting badge hidden");
+  }
+  if (!restarting.dropBtn?.disabled) {
+    fail("queue-restart.restarting.drop-disabled", restarting.dropBtn, "remove button disabled while restarting");
+  }
+  await snap(page, { path: `${out}/queue-restart-restarting-${theme}-${view.name}.png` });
+
+  // 4. Success (row disappears, timed confirmation stays in place)
+  await openState("success");
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-notice-banner="ok"]', { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-queue-row="parked"]').length === 0, undefined, { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const success = await measureQueue();
+  snapState.success = success;
+  await checkCommon("success", success);
+  if (success.directRowCount !== 0 || !success.notice || success.notice.tone !== "ok" || !success.notice.text.includes("Restarted — message sent")) {
+    fail("queue-restart.success.state", success, "parked row gone and ok notice visible");
+  }
+  await snap(page, { path: `${out}/queue-restart-success-${theme}-${view.name}.png` });
+
+  // 5. Failed (localized prefix + server error in body sans font directly under parked row, button retryable)
+  await openState("failed");
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-notice-banner="danger"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const failed = await measureQueue();
+  snapState.failed = failed;
+  await checkCommon("failed", failed);
+  if (
+    !failed.notice ||
+    failed.notice.tone !== "danger" ||
+    !failed.notice.insideParkedRow ||
+    /mono/i.test(failed.notice.fontFamily) ||
+    !failed.notice.text.includes("Restart failed: session process did not exit within 15s") ||
+    !failed.restartBtn ||
+    failed.restartBtn.disabled
+  ) {
+    fail("queue-restart.failed.state", failed, "body-font Restart failed: error under parked row and Restart & send re-enabled");
+  }
+  await snap(page, { path: `${out}/queue-restart-failed-${theme}-${view.name}.png` });
+
+  // 6. 30s timeout (amber notice under parked row, button stays Restarting… & × disabled, session state re-read)
+  await openState("timeout");
+  const readsBefore = await page.evaluate(() => window.__queueRestartStateReads ?? 0);
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-notice-banner="warn"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const timedOut = await measureQueue();
+  snapState.timeout = { ...timedOut, readsBefore };
+  await checkCommon("timeout", timedOut);
+  if (
+    !timedOut.notice ||
+    timedOut.notice.tone !== "warn" ||
+    !timedOut.notice.insideParkedRow ||
+    !timedOut.notice.text.includes("Still restarting — check the session status") ||
+    !timedOut.restartBtn?.disabled ||
+    !timedOut.restartBtn?.text.includes("Restarting…") ||
+    !timedOut.dropBtn?.disabled ||
+    !timedOut.reasonText?.includes("restarting — the session is coming back") ||
+    timedOut.stateReads <= readsBefore
+  ) {
+    fail("queue-restart.timeout.state", { timedOut, readsBefore }, "amber timeout notice under parked row, restarting reason line, buttons remain locked as Restarting…, and state re-read triggered");
+  }
+  await snap(page, { path: `${out}/queue-restart-timeout-${theme}-${view.name}.png` });
+
+  results.push({ mode: "queue-restart", theme, viewport: view.name, ...snapState });
+  await page.close();
+}
+
   return {
     auditNewChat,
     auditSessionOpening,
     auditNoCopy,
     auditSessionFromCopy,
     auditSessionList,
+    auditSidebarGroups,
     auditSearchLazyFold,
     auditAcpPermission,
+    auditPermissionPending,
     auditToolUse,
     auditCrossSession,
     auditMcpNotice,
@@ -2502,5 +3242,6 @@ async function auditSessionMobile(theme, view, context) {
     auditComposerLayout,
     auditTranscriptCards,
     auditSessionMobile,
+    auditQueueRestart,
   };
 }

@@ -3,7 +3,6 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { XIcon } from "@phosphor-icons/react";
-import { CapsLabel } from "@/components/ui/caps-label";
 import { cn } from "@/lib/cn";
 import { isCloud } from "@/lib/hub/config";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -74,10 +73,10 @@ function FirstRunCard({ className }: { className?: string }) {
     toSettings();
   };
   return (
-    <section data-testid="droppen-first-run" className={cn("flex flex-col gap-2.5 border border-border-strong bg-bg p-3", className)}>
+    <section data-testid="droppen-first-run" className={cn("flex flex-col gap-2.5 rounded-md border border-border-card bg-card p-3 shadow-card", className)}>
       <div className="flex items-center justify-between gap-2">
-        <CapsLabel>Droppen</CapsLabel>
-        <button type="button" aria-label={t("not now")} title={t("not now")} onClick={dismiss} className="flex size-5 items-center justify-center text-muted hover:bg-hover hover:text-fg">
+        <span data-label="" className="text-xs font-medium text-muted">Droppen</span>
+        <button type="button" aria-label={t("not now")} title={t("not now")} onClick={dismiss} className="flex size-5 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg">
           <XIcon className="size-3" />
         </button>
       </div>
@@ -88,11 +87,11 @@ function FirstRunCard({ className }: { className?: string }) {
           data-variant="primary"
           data-testid="droppen-first-run-sign-in"
           onClick={signIn}
-          className="flex h-7 items-center justify-center bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
+          className="flex h-7 items-center justify-center rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
         >
           {t("Sign in to Droppen")}
         </button>
-        <button type="button" onClick={dismiss} className="flex h-7 items-center px-2 font-mono text-2xs text-muted hover:bg-hover hover:text-fg">
+        <button type="button" onClick={dismiss} className="flex h-7 items-center rounded-sm px-2 font-mono text-2xs text-muted hover:bg-hover hover:text-fg">
           {t("not now")}
         </button>
       </div>

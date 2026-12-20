@@ -471,10 +471,6 @@ export const zhCN: Record<string, string> = {
   "1 background task still running": "1 个后台任务仍在运行",
   "{{n}} background tasks still running": "{{n}} 个后台任务仍在运行",
   "no output for a while": "已经一段时间没有新输出",
-  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
-    "这条消息换了设置，需要重启会话进程，正在等 1 个后台任务结束——结束后会自动发出去，超时也会自动继续",
-  "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
-    "这条消息换了设置，需要重启会话进程，正在等 {{n}} 个后台任务结束——结束后会自动发出去，超时也会自动继续",
   /* the panel floating over the transcript, and the sidebar roll-up */
   "{{n}} background tasks running": "{{n}} 个后台任务运行中",
   "show what this task is running": "看看这个任务在跑什么",
@@ -517,11 +513,45 @@ export const zhCN: Record<string, string> = {
   /* the ▶ on a message parked behind background work: it restarts the session */
   "restart the session now and send this message": "立即重启会话进程并发送这条消息",
   "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding. Restart now?":
-    "这条消息换了设置，必须重启会话进程；它还在照看的 {{n}} 个后台任务会被一并终止。现在就重启吗？",
-  "This message needs different settings, so the session has to restart. That kills whatever work it is still minding. Restart now?":
-    "这条消息换了设置，必须重启会话进程；它还在照看的活儿会被一并终止。现在就重启吗？",
+    "这条消息换了设置，必须重启会话进程；会终止 {{n}} 个后台任务。现在就重启吗？",
   "restarting — the session is coming back under the settings this message asked for":
     "正在重启，会话进程会用这条消息要的设置重新起来",
+  "Restart & send": "重启并发送",
+  "waiting on background": "等待后台任务",
+  "permission {{from}} → {{to}}": "权限 {{from}} → {{to}}",
+  "model {{from}} → {{to}}": "模型 {{from}} → {{to}}",
+  "effort {{from}} → {{to}}": "推理强度 {{from}} → {{to}}",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "这条消息用的设置与当前进程不同（{{detail}}），需要重启会话；正在等 1 个后台任务结束，超时后会自动重启。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "这条消息用的设置与当前进程不同（{{detail}}），需要重启会话；正在等 {{n}} 个后台任务结束，超时后会自动重启。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "这条消息用的设置与当前进程不同（{{detail}}），需要重启会话；正在等刚结束的子任务收尾，超时后会自动重启。",
+  "This message uses different settings, so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "这条消息的设置变了，需要重启会话；正在等 1 个后台任务结束，超时后会自动重启。",
+  "This message uses different settings, so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "这条消息的设置变了，需要重启会话；正在等 {{n}} 个后台任务结束，超时后会自动重启。",
+  "This message uses different settings, so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "这条消息的设置变了，需要重启会话；正在等刚结束的子任务收尾，超时后会自动重启。",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and 1 scheduled task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 1 个后台任务和 1 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 1 个后台任务和 {{scheduled}} 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and 1 scheduled task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 {{n}} 个后台任务和 1 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 {{n}} 个后台任务和 {{scheduled}} 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止 1 个后台任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and 1 scheduled task it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止正在收尾的子任务和 1 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止正在收尾的子任务和 {{scheduled}} 个定时任务。现在就重启吗？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask it is still minding. Restart now?":
+    "这条消息换了设置，必须重启会话进程；会终止正在收尾的子任务。现在就重启吗？",
+  "Restart failed: {{reason}}": "重启失败：{{reason}}",
+  "Restarted — message sent": "已重启，消息已发出",
+  "Still restarting — check the session status": "还在重启，以会话状态为准",
   /* the running turn */
   "{{n}} messages": "{{n}} 条消息",
   "last activity {{ago}} ago": "最近活动 {{ago}} 前",
@@ -1466,4 +1496,39 @@ export const zhCN: Record<string, string> = {
   "Maximum number of extra MCP servers reached on this device.": "这台设备上的额外 MCP 服务器数量已达上限。",
   "An internal error occurred while saving this MCP server.": "保存该 MCP 服务器时发生内部错误。",
   "Could not import this server.": "无法导入该服务器。",
+  /* Permission pending bar and picker dual-state hints (permission-status.ts, permission-chip.tsx, permission-pending-bar.tsx) */
+  "In effect": "生效中",
+  "Pending": "待生效",
+  "1 background task": "1 个后台任务",
+  "1 scheduled task": "1 个定时任务",
+  "{{n}} scheduled tasks": "{{n}} 个定时任务",
+  "{{bg}} and {{sched}}": "{{bg}}和 {{sched}}",
+  "Selected {{picked}}, process still running {{effective}}; restarts on the next message.": "已选 {{picked}}，进程仍按 {{effective}} 运行；下一条消息时重启生效",
+  "Selected {{picked}}, process still running {{effective}}; next message waits for {{bgLabel}}; applying now stops {{bgLabel}} and {{schedLabel}}.": "已选 {{picked}}，进程仍按 {{effective}} 运行；下一条消息会等 {{bgLabel}}结束；立即应用会终止 {{bgLabel}}和 {{schedLabel}}",
+  "Selected {{picked}}, process still running {{effective}}; next message waits for 1 background task to finish; applying now stops it.": "已选 {{picked}}，进程仍按 {{effective}} 运行；下一条消息会等 1 个后台任务结束；立即应用会终止它",
+  "Selected {{picked}}, process still running {{effective}}; next message waits for {{bg}} background tasks to finish; applying now stops them.": "已选 {{picked}}，进程仍按 {{effective}} 运行；下一条消息会等 {{bg}} 个后台任务结束；立即应用会终止它们",
+  "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops 1 scheduled task.": "已选 {{picked}}，进程仍按 {{effective}} 运行；下一条消息时重启生效；立即应用会终止 1 个定时任务",
+  "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops {{sched}} scheduled tasks.": "已选 {{picked}}，进程仍按 {{effective}} 运行；下一条消息时重启生效；立即应用会终止 {{sched}} 个定时任务",
+  "Selected {{picked}}, process still running {{effective}}; takes effect on the next message after this turn ends.": "已选 {{picked}}，进程仍按 {{effective}} 运行；本回合结束后，随下一条消息生效",
+  "Selected {{picked}}, running {{effective}}; takes effect on the next turn.": "已选 {{picked}}，当前按 {{effective}} 运行；下回合生效",
+  "Restarting agent…": "正在重启智能体…",
+  "Turbo pending — restarts agent on the next message after this turn ends.": "Turbo 待开启：本回合结束后的下一条消息时重启智能体",
+  "Turbo still on — switches to {{picked}} and restarts agent on the next message after this turn ends.": "Turbo 仍在运行，待关闭：本回合结束后的下一条消息时重启智能体切换为 {{picked}}",
+  "Turbo pending — restarts agent on the next message.": "Turbo 待开启：下一条消息时重启智能体",
+  "Turbo still on — switches to {{picked}} and restarts agent on the next message.": "Turbo 仍在运行，待关闭：下一条消息时重启智能体切换为 {{picked}}",
+  "Pending approval": "有待批请求",
+  "Turn in progress": "回合进行中",
+  "Applying {{picked}} now replaces the running process and stops {{tasks}}. Continue?": "立即应用 {{picked}} 会替换当前进程并终止 {{tasks}}。确定继续吗？",
+  "Apply now": "立即应用",
+  "Applying…": "正在应用…",
+  "Applied": "已应用",
+  "Apply failed: {{reason}}": "应用失败：{{reason}}",
+  "Answer the pending question or permission request first.": "先处理待处理的提问或权限请求",
+  "Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.": "回合进行中：本回合结束后随下一条消息生效，或先停止回合",
+  "Could not apply just now; you can retry now.": "刚才没能应用，现在可以重试",
+  "No reply received; you can retry.": "没有收到答复，可以重试",
+  "Retry": "重试",
+  "Still applying — check session status for the latest state.": "还在应用，以会话状态为准",
+  "Could not save permission, reverted to {{mode}}: {{reason}}": "保存权限选择失败，已改回 {{mode}}：{{reason}}",
+  "Could not save permission: {{reason}}": "保存权限选择失败：{{reason}}",
 };

@@ -471,10 +471,6 @@ export const zhTW: Record<string, string> = {
   "1 background task still running": "1 個背景工作仍在執行",
   "{{n}} background tasks still running": "{{n}} 個背景工作仍在執行",
   "no output for a while": "已經一段時間沒有新輸出",
-  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
-    "這則訊息換了設定，需要重啟工作階段行程，正在等 1 個背景工作結束——結束後會自動送出，逾時也會自動繼續",
-  "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
-    "這則訊息換了設定，需要重啟工作階段行程，正在等 {{n}} 個背景工作結束——結束後會自動送出，逾時也會自動繼續",
   /* the panel floating over the transcript, and the sidebar roll-up */
   "{{n}} background tasks running": "{{n}} 個背景工作執行中",
   "show what this task is running": "看看這個工作在跑什麼",
@@ -517,11 +513,45 @@ export const zhTW: Record<string, string> = {
   /* the ▶ on a message parked behind background work: it restarts the session */
   "restart the session now and send this message": "立刻重啟工作階段行程並送出這則訊息",
   "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding. Restart now?":
-    "這則訊息換了設定，必須重啟工作階段行程；它還在照看的 {{n}} 個背景工作會被一併終止。現在就重啟嗎？",
-  "This message needs different settings, so the session has to restart. That kills whatever work it is still minding. Restart now?":
-    "這則訊息換了設定，必須重啟工作階段行程；它還在照看的工作會被一併終止。現在就重啟嗎？",
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 {{n}} 個背景工作。現在就重啟嗎？",
   "restarting — the session is coming back under the settings this message asked for":
     "正在重啟，工作階段行程會用這則訊息要的設定重新起來",
+  "Restart & send": "重啟並送出",
+  "waiting on background": "等待背景工作",
+  "permission {{from}} → {{to}}": "權限 {{from}} → {{to}}",
+  "model {{from}} → {{to}}": "模型 {{from}} → {{to}}",
+  "effort {{from}} → {{to}}": "推理強度 {{from}} → {{to}}",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "這則訊息使用的設定與目前行程不同（{{detail}}），需要重啟工作階段；正在等 1 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "這則訊息使用的設定與目前行程不同（{{detail}}），需要重啟工作階段；正在等 {{n}} 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "這則訊息使用的設定與目前行程不同（{{detail}}），需要重啟工作階段；正在等剛結束的子工作收尾，逾時後會自動重啟。",
+  "This message uses different settings, so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "這則訊息的設定變了，需要重啟工作階段；正在等 1 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings, so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "這則訊息的設定變了，需要重啟工作階段；正在等 {{n}} 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings, so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "這則訊息的設定變了，需要重啟工作階段；正在等剛結束的子工作收尾，逾時後會自動重啟。",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and 1 scheduled task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 1 個背景工作和 1 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 1 個背景工作和 {{scheduled}} 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and 1 scheduled task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 {{n}} 個背景工作和 1 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 {{n}} 個背景工作和 {{scheduled}} 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 1 個背景工作。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and 1 scheduled task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止正在收尾的子工作和 1 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止正在收尾的子工作和 {{scheduled}} 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止正在收尾的子工作。現在就重啟嗎？",
+  "Restart failed: {{reason}}": "重啟失敗：{{reason}}",
+  "Restarted — message sent": "已重啟，訊息已送出",
+  "Still restarting — check the session status": "仍在重啟，以工作階段狀態為準",
   /* the running turn */
   "{{n}} messages": "{{n}} 則訊息",
   "last activity {{ago}} ago": "最近活動 {{ago}} 前",
@@ -1466,4 +1496,39 @@ export const zhTW: Record<string, string> = {
   "Maximum number of extra MCP servers reached on this device.": "這台裝置上的額外 MCP 伺服器數量已達上限。",
   "An internal error occurred while saving this MCP server.": "儲存該 MCP 伺服器時發生內部錯誤。",
   "Could not import this server.": "無法匯入該伺服器。",
+  /* Permission pending bar and picker dual-state hints (permission-status.ts, permission-chip.tsx, permission-pending-bar.tsx) */
+  "In effect": "生效中",
+  "Pending": "待生效",
+  "1 background task": "1 個背景工作",
+  "1 scheduled task": "1 個排程工作",
+  "{{n}} scheduled tasks": "{{n}} 個排程工作",
+  "{{bg}} and {{sched}}": "{{bg}}與 {{sched}}",
+  "Selected {{picked}}, process still running {{effective}}; restarts on the next message.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息時重新啟動生效",
+  "Selected {{picked}}, process still running {{effective}}; next message waits for {{bgLabel}}; applying now stops {{bgLabel}} and {{schedLabel}}.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息會等 {{bgLabel}}結束；立即套用會終止 {{bgLabel}}與 {{schedLabel}}",
+  "Selected {{picked}}, process still running {{effective}}; next message waits for 1 background task to finish; applying now stops it.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息會等 1 個背景工作結束；立即套用會終止它",
+  "Selected {{picked}}, process still running {{effective}}; next message waits for {{bg}} background tasks to finish; applying now stops them.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息會等 {{bg}} 個背景工作結束；立即套用會終止它們",
+  "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops 1 scheduled task.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息時重新啟動生效；立即套用會終止 1 個排程工作",
+  "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops {{sched}} scheduled tasks.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息時重新啟動生效；立即套用會終止 {{sched}} 個排程工作",
+  "Selected {{picked}}, process still running {{effective}}; takes effect on the next message after this turn ends.": "已選 {{picked}}，程序仍按 {{effective}} 執行；本回合結束後，隨下一則訊息生效",
+  "Selected {{picked}}, running {{effective}}; takes effect on the next turn.": "已選 {{picked}}，目前按 {{effective}} 執行；下回合生效",
+  "Restarting agent…": "正在重新啟動代理…",
+  "Turbo pending — restarts agent on the next message after this turn ends.": "Turbo 待開啟：本回合結束後的下一則訊息時重新啟動代理",
+  "Turbo still on — switches to {{picked}} and restarts agent on the next message after this turn ends.": "Turbo 仍在執行，待關閉：本回合結束後的下一則訊息時重新啟動代理並切換為 {{picked}}",
+  "Turbo pending — restarts agent on the next message.": "Turbo 待開啟：下一則訊息時重新啟動代理",
+  "Turbo still on — switches to {{picked}} and restarts agent on the next message.": "Turbo 仍在執行，待關閉：下一則訊息時重新啟動代理並切換為 {{picked}}",
+  "Pending approval": "有待核准請求",
+  "Turn in progress": "回合進行中",
+  "Applying {{picked}} now replaces the running process and stops {{tasks}}. Continue?": "立即套用 {{picked}} 會替換目前程序並終止 {{tasks}}。確定繼續嗎？",
+  "Apply now": "立即套用",
+  "Applying…": "正在套用…",
+  "Applied": "已套用",
+  "Apply failed: {{reason}}": "套用失敗：{{reason}}",
+  "Answer the pending question or permission request first.": "先處理待處理的提問或權限請求",
+  "Turn in progress: takes effect on the next message after this turn ends, or stop the turn first.": "回合進行中：本回合結束後隨下一則訊息生效，或先停止回合",
+  "Could not apply just now; you can retry now.": "剛才沒能套用，現在可以重試",
+  "No reply received; you can retry.": "沒有收到回覆，可以重試",
+  "Retry": "重試",
+  "Still applying — check session status for the latest state.": "仍在套用，以工作階段狀態為準",
+  "Could not save permission, reverted to {{mode}}: {{reason}}": "儲存權限選擇失敗，已改回 {{mode}}：{{reason}}",
+  "Could not save permission: {{reason}}": "儲存權限選擇失敗：{{reason}}",
 };

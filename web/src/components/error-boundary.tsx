@@ -19,7 +19,7 @@ function ErrorFallbackView({ error, onRetry }: { error: unknown; onRetry?: () =>
       data-signal="failed"
       className="flex min-h-full w-full flex-1 flex-col items-center justify-center gap-3 bg-bg p-6 text-fg"
     >
-      <div className="flex w-full max-w-md flex-col gap-3 border border-border bg-panel p-4">
+      <div className="flex w-full max-w-md flex-col gap-3 rounded-md border border-border-card bg-card p-4 shadow-card">
         <div className="font-mono text-xs font-medium text-danger">{i18next.t("something went wrong")}</div>
         <div className="font-mono text-2xs break-words text-muted">{messageOf(error)}</div>
         <div className="flex gap-2">
@@ -27,7 +27,7 @@ function ErrorFallbackView({ error, onRetry }: { error: unknown; onRetry?: () =>
             <button
               type="button"
               onClick={onRetry}
-              className="border border-border bg-bg px-3 py-1.5 font-mono text-2xs text-fg hover:bg-hover"
+              className="rounded-sm border border-border-strong bg-bg px-3 py-1.5 font-mono text-2xs text-fg hover:bg-hover"
             >
               {i18next.t("retry")}
             </button>
@@ -36,7 +36,7 @@ function ErrorFallbackView({ error, onRetry }: { error: unknown; onRetry?: () =>
             type="button"
             data-variant="primary"
             onClick={() => location.reload()}
-            className="bg-fg px-3 py-1.5 font-mono text-2xs text-bg hover:bg-fg/85"
+            className="rounded-sm bg-fg px-3 py-1.5 font-mono text-2xs text-bg hover:bg-fg/85"
           >
             {i18next.t("reload")}
           </button>

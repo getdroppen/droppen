@@ -110,8 +110,8 @@ export function useGuideSignIn(): GuideSignIn {
 }
 
 const quiet =
-  "flex h-7 shrink-0 items-center justify-center gap-1.5 rounded border border-border px-3 font-mono text-2xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40";
-const box = "mt-4 max-w-[720px] border border-border p-4";
+  "flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-border px-3 font-mono text-2xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40";
+const box = "mt-4 max-w-[720px] rounded-md border border-border p-4";
 
 /**
  * Under step 02's choices, read out politely as it changes: with
