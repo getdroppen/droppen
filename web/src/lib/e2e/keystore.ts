@@ -216,6 +216,14 @@ export function indexedDbKeyStore(factory: IDBFactory = indexedDB, dbName = KEY_
           let left = names.length + prefixes.length;
           let failed: { error: unknown } | null = null;
           let wrote = false;
+          // Heard before anything can end the transaction, whenever its events come.
+          tx.oncomplete = () => (failed ? reject(failed.error) : resolve(wrote));
+          tx.onabort = () => {
+            if (failed) return reject(failed.error);
+            // Not its change: maybe the connection (a dropped one fails every transaction after).
+            idb.reopen();
+            reject(tx.error ?? new Error("the browser did not keep what was written to its key store"));
+          };
           const decide = () => {
             try {
               const plan = planOf(change(viewOf(values, listed)));
@@ -251,13 +259,6 @@ export function indexedDbKeyStore(factory: IDBFactory = indexedDB, dbName = KEY_
             };
           }
           if (left === 0) decide();
-          tx.oncomplete = () => resolve(wrote);
-          tx.onabort = () => {
-            if (failed) return reject(failed.error);
-            // Not its change: maybe the connection (a dropped one fails every transaction after).
-            idb.reopen();
-            reject(tx.error ?? new Error("the browser did not keep what was written to its key store"));
-          };
         }),
     );
   /** One request of a readonly transaction, made the moment the transaction is. */

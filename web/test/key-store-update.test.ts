@@ -60,6 +60,19 @@ for (const { name, make } of keyStoreBrowsers) {
     assert.deepEqual([...disk.entries()], [["a", 1]]);
   });
 
+  test(`${name}: a change that throws before anything was read writes nothing, and update rejects with what it threw`, async () => {
+    const { page, disk } = make();
+    const store = page();
+    const refused = new Error("not ours");
+    await assert.rejects(
+      store.update({}, () => {
+        throw refused;
+      }),
+      (e: unknown) => e === refused,
+    );
+    assert.equal(disk.size, 0);
+  });
+
   test(`${name}: change sees only what the update read`, async () => {
     const { page } = make();
     const store = page();
@@ -144,6 +157,20 @@ for (const activeUntil of ["task", "microtask"] as const) {
     await store.put("uk/a-1/1", { v: 2 });
     await store.delete("uk/a-1/0");
     assert.deepEqual([...data.entries()], [["uk/a-1/1", { v: 2 }]]);
+  });
+}
+
+for (const abort of ["at once", "refused"] as const) {
+  test(`IndexedDB (an abort ${abort === "at once" ? "said inside the call" : "refused"}): a change that throws is still reported, and nothing is written`, { timeout: 5_000 }, async () => {
+    const { factory, data } = fakeIndexedDb([], { abort });
+    const store = indexedDbKeyStore(factory, "rh-e2e-test");
+    const refused = new Error("not ours");
+    const throws = () => {
+      throw refused;
+    };
+    await assert.rejects(store.update({}, throws), (e: unknown) => e === refused, "with nothing read");
+    await assert.rejects(store.update({ names: ["a"] }, throws), (e: unknown) => e === refused, "after a read");
+    assert.equal(data.size, 0);
   });
 }
 

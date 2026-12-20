@@ -25,8 +25,13 @@ const task = (fn: () => void) => void setTimeout(fn, 0);
  * `activeUntil: "task"`: a transaction being made takes requests until the
  * task that made it ends, its microtasks included, as the specification and
  * today's browsers have it, rather than only until the first microtask.
+ * `abort`: how `abort()` goes — its `abort` event a task later, as the
+ * specification has it (`"task"`, the default); the event at once, inside
+ * the call (`"at once"`); or refused with `InvalidStateError`, the
+ * transaction going on to commit (`"refused"`). The last two are no
+ * browser's, kept for code that must not depend on the first.
  */
-export function fakeIndexedDb(failOpens: string[] = [], opts: { activeUntil?: "microtask" | "task" } = {}) {
+export function fakeIndexedDb(failOpens: string[] = [], opts: { activeUntil?: "microtask" | "task"; abort?: "task" | "at once" | "refused" } = {}) {
   const data = new Map<string, unknown>();
   let exists = false;
   let last: Promise<void> = Promise.resolve();
@@ -56,11 +61,14 @@ export function fakeIndexedDb(failOpens: string[] = [], opts: { activeUntil?: "m
       objectStore: () => store,
       abort() {
         if (finished) throw new DOMException("the transaction is over", "InvalidStateError");
+        if (opts.abort === "refused") throw new DOMException("the transaction is committing", "InvalidStateError");
         finished = true;
-        task(() => {
+        const aborted = () => {
           tx.onabort?.();
           finish();
-        });
+        };
+        if (opts.abort === "at once") aborted();
+        else task(aborted);
       },
     };
     const commit = () => {
