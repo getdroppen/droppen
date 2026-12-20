@@ -151,6 +151,16 @@ test("V2: a drop shadow is one of the elevation tokens; strokes and empty layers
   assert.equal(RULES.shadowProblem(`${card}, rgba(0, 0, 0, 0.5) 0px 2px 6px -2px`, tokens), "shadow-not-token", "a token plus a layer of its own");
 });
 
+test("V2: the desktop canvas's ring is a stroke and its shadow is the panel token", () => {
+  const panel = "rgba(0, 0, 0, 0.5) 0px 1px 3px 0px";
+  const empty = "rgba(0, 0, 0, 0) 0px 0px 0px 0px";
+  const canvas = `${empty}, ${empty}, ${empty}, rgb(98, 101, 110) 0px 0px 0px 1px, ${panel}`;
+  const cardAndPopover = [RULES.elevation("rgba(0, 0, 0, 0.65) 0px 14px 32px -14px"), RULES.elevation("rgba(0, 0, 0, 0.75) 0px 28px 64px -16px")];
+  assert.equal(RULES.elevation(canvas), RULES.elevation(panel), "the ring is not elevation");
+  assert.equal(RULES.shadowProblem(canvas, [...cardAndPopover, RULES.elevation(panel)]), null, "Tailwind's `ring-1 shadow-panel`");
+  assert.equal(RULES.shadowProblem(canvas, cardAndPopover), "shadow-not-token", "not without the panel token");
+});
+
 test("nesting: a box in another's corner is concentric; one clear of the curve is free", () => {
   const outer = { x: 0, y: 0, w: 400, h: 120 };
   const at = (inset) => ({ x: inset, y: inset, w: 100, h: 40 });

@@ -170,13 +170,14 @@ export function shapeRules(ladder, tolerance, roundMax) {
     return { dx: fix(dx), dy: fix(dy), ro: [fix(rox), fix(roy)], ri: [fix(rix), fix(riy)], nested, concentric, want };
   };
   /**
-   * In a page: the elevation of each shadow token, as `elevation()` writes it.
+   * In a page: the elevation of each shadow token, as `elevation()` writes it
+   * (`card`, `popover`, then the desktop canvas's `panel`).
    * Tailwind inlines `--shadow-card` / `--shadow-popover` into their utilities
    * and emits no variable for them, so the app's values are read from the
    * per-theme `--elevation-*` they point at.
    */
   const tokensInPage = () =>
-    ["card", "popover"].map((name) => {
+    ["card", "popover", "panel"].map((name) => {
       const probe = document.body.appendChild(document.createElement("span"));
       probe.style.boxShadow = `var(--shadow-${name}, var(--elevation-${name}))`;
       const value = elevation(getComputedStyle(probe).boxShadow);
