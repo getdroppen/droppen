@@ -136,6 +136,7 @@ import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
 import { mountOverlays } from "./overlays";
 import { mountCanvas } from "./canvas";
+import { mountSessionFontScale } from "./session-font-scale";
 import { mountSetupCorners } from "./setup-corners";
 
 const query = new URLSearchParams(location.search);
@@ -1065,6 +1066,8 @@ if (fixture === "new-chat") {
   await mountOverlays(query);
 } else if (fixture === "canvas") {
   await mountCanvas(query);
+} else if (fixture === "session-font-scale") {
+  await mountSessionFontScale(query);
 } else if (fixture === "setup-corners") {
   await mountSetupCorners(query);
 } else if (fixture === "sidebar-groups") {

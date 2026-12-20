@@ -260,7 +260,7 @@ for (const [name, diagrams] of [
     const [mermaidBlock, rustBlock] = [...container.querySelectorAll("pre")].map((pre) => pre.outerHTML);
     assert.ok(mermaidBlock && rustBlock);
     assert.equal(mermaidBlock.replaceAll("language-mermaid", "language-rust"), rustBlock, "only the info string differs");
-    assert.match(mermaidBlock, /^<pre class="px-3 py-2\.5 whitespace-pre-wrap break-words \[overflow-wrap:anywhere\]"><code class="block font-mono text-2xs leading-\[18px\] language-mermaid">/);
+    assert.match(mermaidBlock, /^<pre class="px-3 py-2\.5 whitespace-pre-wrap break-words \[overflow-wrap:anywhere\]"><code class="block font-mono text-2xs leading-4\.5 language-mermaid">/);
     assert.match(mermaidBlock, /flowchart TD/);
     assert.equal(container.querySelector("[data-mermaid-diagram]"), null);
   });
