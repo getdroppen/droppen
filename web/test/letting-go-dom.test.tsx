@@ -57,7 +57,7 @@ const { isRememberedHostNamesSealed, readRememberedHostNames, rememberHostName, 
 const { MIRROR_KEY_NAME } = await import("../src/lib/hub/mirror.js");
 const { MemorySeenStore } = await import("../src/lib/hub/seen-store.js");
 const { setHubShell } = await import("../src/features/machines/shells.js");
-const { leaveDeletedAccount, signOut } = await import("../src/features/cloud/sign-out.js");
+const { leaveDeletedAccount, SIGN_OUT_STILL_LISTED_KEY, signOut } = await import("../src/features/cloud/sign-out.js");
 const { CloudApp, wipeRemoved } = await import("../src/features/cloud/cloud-app.js");
 const { createV2Genesis, FakeKeysHub, HUB_ORIGIN } = await import("./fake-keys-hub.js");
 const { keyStoreBrowsers } = await import("./fake-indexeddb.js");
@@ -106,6 +106,24 @@ test("a sign-out on a page of an earlier sign-in, the account signed in again si
   assert.equal(isRememberedHostNamesSealed(c.account), false, "and its pages may name devices");
   assert.equal(await browser.page().get(MIRROR_KEY_NAME), "the new sign-in's copy key", "its offline copy key stays");
   assert.equal(loadSession()?.token, c.session.token);
+});
+
+test("'sign out and remove this browser' on a page of an earlier sign-in, the account signed in again since: nothing is removed, and the page goes to the sign-in page", async () => {
+  const { a, b, signIn } = await signedIn();
+  await signOut(a, undefined, quietly().opts);
+  const c = await signIn();
+  sessionStorage.clear();
+  replaced.length = 0;
+  // A device the account may take off: its removal would go to the hub.
+  const removals: number[] = [];
+  b.selfRemoval = () => "removable";
+  b.removeSelf = async () => void removals.push(1);
+  await signOut(b, undefined, { removeBrowser: true, dropPush: async () => undefined });
+  assert.deepEqual(removals, [], "the device is the new sign-in's: no removal is asked for");
+  assert.deepEqual(replaced, ["/signin"], "the page goes to the sign-in page");
+  assert.equal(sessionStorage.getItem(SIGN_OUT_STILL_LISTED_KEY), null, "and says nothing of a browser removed");
+  assert.equal(loadSession()?.token, c.session.token, "the new sign-in's session stays");
+  assert.deepEqual(await c.vault.epochs(), [0], "and its keys open");
 });
 
 test("a sign-out on a page of an earlier sign-in, another account signed in since: that account's notifications stay, this account's host names go", async () => {

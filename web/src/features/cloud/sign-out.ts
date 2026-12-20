@@ -269,6 +269,13 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
     // Off the account's devices, while its session is still renewed: signed by itself, its last entry. The
     // link goes first, so the hub closing it for the removal is not taken for a removal by another device.
     shell?.link.stop();
+    // Read again just before the removal: in a later sign-in of the account, the device is that sign-in's, and
+    // stays on the account with its keys. This page stops and goes to the sign-in page, as when another page
+    // ends its sign-in.
+    if ((await signInNow(account, held)) === "again") {
+      account.stopSession?.();
+      return opts.finish ? opts.finish({ failures, stillListed: null }) : location.replace(SIGN_IN_PATH);
+    }
     try {
       const why = account.selfRemoval();
       if (why === "removable") {
