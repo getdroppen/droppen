@@ -62,14 +62,15 @@ const ownNames = (account: string) => [`uk-epochs/${account}`, `hk-index/${accou
  *   record, the device keys, the local wrap key and its id, the mirror key,
  *   every account's sealed keys with their lists, the keyring copies. The
  *   wrap key is the browser's, so nothing sealed under it outlives it.
- * - `other` — another account's sign-in: the device keys and the wrap key
- *   are that sign-in's, and stay; what is `account`'s alone goes, every
- *   record under its prefixes, listed or not.
- * - `again` — a later sign-in of `account` — or `none` — signed out since:
- *   nothing, here or anywhere else. What is kept then is a later sign-in's,
- *   or what a sign-out keeps for the next.
- * Then, for `ended` and `other`, the account's notes, its pending
- * re-encryptions, its host names and seen record. A step that fails does not
+ * - `other` — another account's sign-in — or `none` — signed out since
+ *   (or ended by a refusal): the device keys and the wrap key are the
+ *   browser's, for that sign-in or the next, and stay; what is `account`'s
+ *   alone goes, every record under its prefixes, listed or not. No sign-in
+ *   uses them: a later one of `account` finds `again`.
+ * - `again` — a later sign-in of `account`: nothing, here or anywhere else.
+ *   What is kept is that sign-in's.
+ * Then, unless `again`, the account's notes, its pending re-encryptions, its
+ * host names and seen record. A step that fails does not
  * stop the next: what failed is thrown at the end ({@link WipeError}), with
  * what was found. A key store that would not answer at all is read again on
  * its own for that.
@@ -104,7 +105,7 @@ export async function forgetBrowser(input: {
     await store.update({ names: [LIFE], prefixes: ownPrefixes(account) }, (view) => {
       const end = (read.end = decide(view.get(LIFE)));
       if (end === "ended") return { clear: true };
-      if (end === "other") return { delete: [...ownPrefixes(account).flatMap((prefix) => view.list(prefix)), ...ownNames(account)] };
+      if (end === "other" || end === "none") return { delete: [...ownPrefixes(account).flatMap((prefix) => view.list(prefix)), ...ownNames(account)] };
       return undefined;
     });
     if (read.end === "ended") tellOtherPages();
@@ -112,8 +113,8 @@ export async function forgetBrowser(input: {
   // A transaction that did not commit: what it would have found, read on its own. A store that answers nothing
   // leaves the rest to go as it always did.
   const found: LifeEnd = failures.length ? await store.get(LIFE).then(decide, () => "ended" as const) : (read.end ?? "none");
-  if (found === "again" || found === "none") {
-    console.info(`cloud account: this browser is ${found === "again" ? "in a later sign-in to the account" : "signed out of the account"} since this page opened: its wipe leaves what is kept as it is`);
+  if (found === "again") {
+    console.info("cloud account: this browser is in a later sign-in to the account since this page opened: its wipe leaves what is kept as it is");
     if (failures.length) throw new WipeError(failures, found);
     return found;
   }

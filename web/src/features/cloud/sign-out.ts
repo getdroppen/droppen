@@ -67,10 +67,10 @@ export function takeSignOutFailures(storage: Storage | undefined = globalThis.se
  * (`CloudAccount.wipe`: user keys, the cached keyring, the device keys) and
  * then every offline copy with the key that sealed them
  * (`clearDeviceCopies`) — not when the wipe found the browser in a later
- * sign-in of the account, whose copies they are now, or signed out since
- * (its sign-out cleared them). Found in another account's sign-in, they go
- * all the same: the copies are kept together, and this account's must not
- * outlive it (the other account's are fetched again). Every clear is waited
+ * sign-in of the account, whose copies they are now. Found in another
+ * account's sign-in, they go all the same: the copies are kept together, and
+ * this account's must not outlive it (the other account's are fetched
+ * again). Every clear is waited
  * for; what failed comes back, to be shown. What a removed device does, and
  * a device whose account was deleted.
  */
@@ -83,7 +83,7 @@ export async function wipeAccountHere(account: { wipe(): Promise<LifeEnd | void>
     failures.push(failure("keys", error));
     end = error instanceof WipeError ? error.end : undefined;
   }
-  if (end !== "again" && end !== "none") {
+  if (end !== "again") {
     const copies = await clearDeviceCopies(store).catch((error: unknown) => [failure("offline copies", error)]);
     failures.push(...copies);
   }
