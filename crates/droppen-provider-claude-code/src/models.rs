@@ -207,7 +207,9 @@ fn probe_dir(accounts: &droppen_accounts::store::AccountsStore, account: &Accoun
 /// cost of naming them here is that a mode a newer claude adds cannot be
 /// scheduled until this list catches up; the benefit is that a typo in an
 /// unattended task is caught by the person who typed it rather than by a CLI at
-/// three in the morning. The same five the composer offers.
+/// three in the morning. The composer also offers `default`, which this list
+/// deliberately omits: an unattended scheduled task has nobody to answer
+/// interactive prompts.
 const CLAUDE_PERMISSIONS: [&str; 5] = ["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"];
 
 /// Claude Code's models, for [`Models`]: each login's list, asked of its
