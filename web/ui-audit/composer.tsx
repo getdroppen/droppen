@@ -178,6 +178,9 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
   const primaryKey: MachineKey = singleDevice ? LOCAL : offlinePrimary ? "m-laptop" : "m-workstation";
 
   const recentDirs = [
+    ...(scenario === "long-paths"
+      ? [{ cwd, title: "Fix UTF-8 streaming chunker boundary handling", mins: 1 }]
+      : []),
     { cwd: "/home/dev/work/tokenizer", title: "Fix CRLF split across stream chunks", mins: 2 },
     { cwd: "/home/dev/work/docs-site", title: "Draft v3 configuration migration", mins: 6 },
     { cwd: "/home/dev/work/ingest", title: "Backfill parquet partitions", mins: 9 },
@@ -365,12 +368,15 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
       "m-workstation",
       {
         key: "m-workstation",
-        name: "Workstation",
+        name: scenario === "long-paths" ? "engineering-workstation-01" : "Workstation",
         state: "online",
         since: 0,
         canManage: true,
         live: scenario === "disabled" ? "copy" : "live",
-        path: { kind: "relay", relay: "nrt-1", rttMs: 18 },
+        path:
+          scenario === "long-paths"
+            ? { kind: "relay", relay: "relay-region-east-01", rttMs: 148 }
+            : { kind: "relay", relay: "nrt-1", rttMs: 18 },
       },
       setupState,
       { holdSend: scenario === "busy", offlineCopy: scenario === "disabled" },

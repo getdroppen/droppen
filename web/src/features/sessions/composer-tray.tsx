@@ -75,13 +75,18 @@ function TrayConnectionStatus({ info, className }: { info: MachineInfo; classNam
   const parts: string[] = [];
   if (path.relay) parts.push(path.relay);
   if (path.rttMs !== null) parts.push(`${Math.round(path.rttMs)} ms`);
+  const label = parts.join(" · ");
   return (
     <span
       data-tray-latency=""
-      className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 px-1.5 font-mono text-2xs text-faint tabular-nums", className)}
+      title={label}
+      className={cn(
+        "inline-flex h-8 min-w-0 max-w-48 shrink-[0.5] items-center gap-1.5 overflow-hidden px-1.5 font-mono text-2xs text-faint tabular-nums",
+        className,
+      )}
     >
       <span data-shape="dot" data-signal="online" className="size-1.5 shrink-0 rounded-full bg-ok" />
-      <span>{parts.join(" · ")}</span>
+      <span className="min-w-0 truncate">{label}</span>
     </span>
   );
 }

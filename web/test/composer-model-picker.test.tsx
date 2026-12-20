@@ -885,3 +885,118 @@ test("SessionComposerTray lifts shared checklist/quota queries once and gates qu
   assert.equal(hits.filter((p) => p === "/api/stats/quota").length, 1, "stateIn=true enables shared quota query once");
   assert.ok(hits.some((p) => p === "/api/accounts/start"), "live claude with unknown account protocol exercises /api/accounts/start probe");
 });
+
+test("SessionComposerTray omits device/dir/branch/connection and renders nothing when quota, context, and checklist are all absent", async () => {
+  const { ComposerTrayTop, SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  const { ComposerBox } = await import("../src/features/sessions/composer-box.js");
+  const emptyTransport = {
+    fetch: async () => new Response(null, { status: 404 }),
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  const infoWithRelay = {
+    key: LOCAL,
+    name: "Workstation",
+    state: "online" as const,
+    since: 0,
+    canManage: true,
+    live: "live" as const,
+    path: { kind: "relay" as const, relay: "relay-1", rttMs: 18 },
+  };
+  registry.openMachine(LOCAL, emptyTransport, {
+    info: constantStore(infoWithRelay),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+
+  // 1. Existing session with context: tray top renders, but device/dir/branch/connection are absent.
+  const activeDetail = {
+    summary: { id: "s-active", source: "claude", title: "Active", cwd: "/work/app", gitBranch: "feat/demo" },
+    account: { id: "acc-1", label: "Work" },
+    contextTokens: 40_000,
+    contextWindow: 200_000,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+  const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qc1}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-active" detail={activeDetail} chat={false} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "active session renders tray top for context readout");
+  assert.equal(container.querySelector("[data-tray-device]"), null, "existing session omits device badge");
+  assert.equal(container.querySelector("[data-tray-dir]"), null, "existing session omits directory badge");
+  assert.equal(container.querySelector("[data-tray-branch]"), null, "existing session omits git branch badge");
+  assert.equal(container.querySelector("[data-tray-latency]"), null, "existing session omits relay/latency readout");
+  assert.ok(container.querySelector("[data-tray-extra]"), "existing session keeps wide run-context slot");
+  assert.ok(container.querySelector("[data-tray-summary]"), "existing session keeps narrow summary chip for context");
+
+  // 2. Existing session with no quota, no context, no checklist (e.g. instant chat without quota):
+  //    renders no tray top bar and ComposerBox keeps tray chrome conditional on [data-composer-tray-top].
+  const emptyDetail = {
+    summary: { id: "s-empty", source: "acp", title: "Empty", cwd: "/work/app", gitBranch: "main" },
+    account: null,
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+  const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qc2}>
+      <MachineProvider machine={LOCAL}>
+        <ComposerBox
+          tray={<SessionComposerTray source="acp" id="s-empty" detail={emptyDetail} chat toolTick={0} stateIn />}
+          attachments={{ attachments: [], refused: [], heldBack: 0, anyFailed: false, addFiles: () => undefined, remove: () => undefined }}
+          text=""
+          onText={() => undefined}
+          disabled={false}
+          onSubmit={() => undefined}
+          placeholder="Message"
+          send={{ disabled: true, label: "Send", busy: false }}
+        />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "empty session tray renders no top bar");
+  assert.equal(container.querySelector("[data-tray-summary]"), null, "empty session tray renders no summary chip");
+  const trayShell = container.querySelector<HTMLElement>("[data-composer-tray]");
+  assert.ok(trayShell, "ComposerBox renders tray wrapper");
+  assert.match(trayShell.className, /has-\[\[data-composer-tray-top\]\]:border/, "tray chrome applies only when [data-composer-tray-top] exists");
+  assert.doesNotMatch(trayShell.className, /(?:^|\s)border(?:\s|$)/, "empty tray shell carries no unconditional border");
+
+  // 3. Narrow SessionTraySummaryChip omits connection even when device is offline with relay info.
+  const offlineInfo = { ...infoWithRelay, state: "offline" as const };
+  await render(
+    <TraySummaryChip
+      info={offlineInfo}
+      summary={{ kind: "session", quota: null, checklist: null, contextTokens: null, contextWindow: 0 }}
+    />,
+  );
+  assert.equal(container.querySelector("[data-tray-summary]"), null, "session summary chip returns null when only connection state exists");
+
+  // 4. New-session ComposerTrayTop places connection status immediately after the device control and before directory.
+  await render(
+    <QueryClientProvider client={qc2}>
+      <MachineProvider machine={LOCAL}>
+        <ComposerTrayTop
+          deviceControl={<button type="button" data-testid="mock-device">Workstation</button>}
+          directoryControl={<button type="button" data-chip="directory">docs-site</button>}
+          extra={<span>Account</span>}
+          summary={{ kind: "new" }}
+        />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  const leftGroup = container.querySelector("[data-composer-tray-top] > div");
+  assert.ok(leftGroup, "new-session tray renders left group");
+  const children = [...leftGroup.children];
+  const devIdx = children.findIndex((el) => el.getAttribute("data-testid") === "mock-device");
+  const latIdx = children.findIndex((el) => el.hasAttribute("data-tray-latency"));
+  const dirIdx = children.findIndex((el) => el.getAttribute("data-chip") === "directory");
+  assert.equal(devIdx, 0, "device control comes first");
+  assert.equal(latIdx, 1, "connection status immediately follows device control");
+  assert.equal(dirIdx, 2, "directory control follows connection status");
+});
