@@ -37,10 +37,25 @@
 //! could run there in a looser mode than it asked for, and the next one
 //! restarts it in exactly its own mode. See [`Driver::takes`].
 //!
+//! Once a switch has superseded another, nothing said about the earlier one
+//! is waited for, so no failure after it is taken to have moved nothing: a
+//! refusal, an answer naming another mode, a contradicting report or a
+//! timeout each leave the process adrift ([`Earlier::Superseded`]). Nor is a
+//! process switched back to a mode a superseded request asked for while that
+//! request's report may still come, because the two reports would read the
+//! same.
+//!
 //! Until a switch commits, the mirror goes on saying the mode the process
 //! reported before it went out, whatever the process reports meanwhile; on an
 //! adrift process it says that mode until the process is replaced. See
 //! [`Driver::shown_permission`].
+//!
+//! None of this is journalled. A server that takes a process over cannot tell
+//! one an earlier server switched, or left adrift, from one it never touched,
+//! so a process it did not switch is trusted only while what it reports agrees
+//! with the mode the journal names ([`PermissionSwitch::vouches`]); and one
+//! whose output was partly lost, only once it reports its mode again
+//! ([`SwitchState::Unheard`]).
 
 use super::*;
 
@@ -68,6 +83,20 @@ const SWITCH_TARGETS: [&str; 4] = ["acceptEdits", "auto", "plan", "dontAsk"];
 /// `default` was not, and neither was anything a later CLI adds.
 const SWITCH_ORIGINS: [&str; 5] = ["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"];
 
+/// The one mode a process was measured reporting, of its own accord, in place
+/// of the one it was started in: `auto`, under a model that has no auto mode,
+/// runs as `default`.
+const LAUNCH_DOWNGRADE: (&str, &str) = ("auto", "default");
+
+/// What every switch's `request_id` starts with: how its answer is told from
+/// an interrupt's when it is read back.
+const SWITCH_REQUEST: &str = "mode-";
+
+/// Whether `answer` answers a permission switch rather than an interrupt.
+pub(super) fn answers_a_switch(answer: &ControlAnswer) -> bool {
+    answer.request_id.starts_with(SWITCH_REQUEST)
+}
+
 /// Why a permission mode is not switched in place, for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
@@ -81,6 +110,9 @@ pub(super) enum Refusal {
     Chat,
     /// An earlier switch left the process' mode unknown.
     Adrift,
+    /// Output that may have said the process' mode was lost, and it has not
+    /// said it since.
+    Unheard,
     /// The process has not named its CLI version since this server took it
     /// over, or named one outside [`SWITCH_VERSIONS`].
     Version,
@@ -95,6 +127,9 @@ pub(super) enum Refusal {
     BypassToPlan,
     /// This process has already failed to switch to the target.
     FailedBefore,
+    /// A switch the outstanding one superseded asked for the target, and its
+    /// report may still come: one would read as this switch's own.
+    AskedBefore,
 }
 
 /// Where switching one process' permission mode in place stands.
@@ -103,20 +138,63 @@ pub(super) enum Refusal {
 /// switch went out: what the mirror goes on showing until one commits.
 #[derive(Debug, Default)]
 enum SwitchState {
-    /// Never asked to switch: its mode is what it was started in, or what it
-    /// has said since — a downgrade of its own included.
+    /// Never asked to switch by this driver: its mode is what it was started
+    /// in, or what it has said since. A process taken over from an earlier
+    /// server may have been switched by that one, which did not write it down.
     #[default]
     Untouched,
     /// Asked before, and every switch settled with its mode known: `live`
     /// names that mode, as long as the process does not say otherwise.
     Known,
+    /// Part of the process' output was lost, and what it said of its mode may
+    /// have been in it; it has reported none since. Left at its next report.
+    Unheard,
     /// Sent as `request_id`; its answer not read yet.
-    AwaitingAnswer { request_id: String, target: String, before: String },
+    AwaitingAnswer {
+        request_id: String,
+        target: String,
+        before: String,
+        earlier: Earlier,
+    },
     /// Answered `success` with `target`; the report of it not read yet.
-    AwaitingReport { request_id: String, target: String, before: String },
+    AwaitingReport {
+        request_id: String,
+        target: String,
+        before: String,
+        earlier: Earlier,
+    },
     /// A switch failed in a way that leaves the process' mode unknown. Nothing
     /// is switched on it again, and no message that names a mode goes to it.
     Adrift { before: String },
+}
+
+/// What went out before the switch outstanding and was not seen through.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Earlier {
+    /// Nothing: the process' mode was known when the switch went out.
+    #[default]
+    Clear,
+    /// Switches it superseded, to these modes, whose answers are not read:
+    /// any of them may have taken, and its report may still come.
+    Superseded(Vec<String>),
+}
+
+impl Earlier {
+    /// This, and a switch to `target` superseded on top of it.
+    fn and(self, target: String) -> Self {
+        match self {
+            Earlier::Clear => Earlier::Superseded(vec![target]),
+            Earlier::Superseded(mut targets) => {
+                targets.push(target);
+                Earlier::Superseded(targets)
+            }
+        }
+    }
+
+    /// Whether a superseded switch asked for `target`.
+    fn asked(&self, target: &str) -> bool {
+        matches!(self, Earlier::Superseded(targets) if targets.iter().any(|asked| asked == target))
+    }
 }
 
 /// What a session picked beside a permission mode: the model and effort its
@@ -192,22 +270,70 @@ impl PermissionSwitch {
             SwitchState::AwaitingAnswer { before, .. }
             | SwitchState::AwaitingReport { before, .. }
             | SwitchState::Adrift { before } => Some(before),
-            SwitchState::Untouched | SwitchState::Known => None,
+            SwitchState::Untouched | SwitchState::Known | SwitchState::Unheard => None,
+        }
+    }
+
+    /// What the switch outstanding superseded; `None` when nothing is
+    /// outstanding.
+    fn earlier(&self) -> Option<&Earlier> {
+        match &self.state {
+            SwitchState::AwaitingAnswer { earlier, .. } | SwitchState::AwaitingReport { earlier, .. } => Some(earlier),
+            _ => None,
         }
     }
 
     /// Whether `live` — the mode the process was started in or last switched
     /// to — names the mode it runs in, given what it last reported.
     ///
-    /// Always for a process never switched: what it says of itself is the
-    /// CLI's own doing, a downgrade at launch included, and is not second-
-    /// guessed here. For one that was, only while its word agrees with `live`.
-    /// Never while a switch is outstanding, nor once one left it adrift.
+    /// For a process this driver never switched, while its word agrees with
+    /// `live`: it is the same mode, or the one downgrade the CLI was measured
+    /// making of its own accord — `auto`, for a model without it, reported as
+    /// `default`, which asks about more — or nothing has been said either
+    /// way. Any other word may be a switch an earlier server made and never
+    /// wrote down. For one this driver switched, only while its word is
+    /// `live`'s. Never while a switch is outstanding, once one left the process
+    /// adrift, or while its output lost its latest word.
     pub(super) fn vouches(&self, reported: Option<&str>, live: Option<&str>) -> bool {
         match self.state {
-            SwitchState::Untouched => true,
+            SwitchState::Untouched => match (reported, live) {
+                (Some(reported), Some(live)) => reported == live || (live, reported) == LAUNCH_DOWNGRADE,
+                _ => true,
+            },
             SwitchState::Known => reported == live,
-            SwitchState::AwaitingAnswer { .. } | SwitchState::AwaitingReport { .. } | SwitchState::Adrift { .. } => false,
+            SwitchState::Unheard | SwitchState::AwaitingAnswer { .. } | SwitchState::AwaitingReport { .. } | SwitchState::Adrift { .. } => false,
+        }
+    }
+
+    /// Why `live` does not vouch for the process' mode, for the person whose
+    /// message wanted `wanted` while it last reported `reported`.
+    pub(super) fn doubt(&self, wanted: &str, reported: Option<&str>) -> String {
+        match (&self.state, reported) {
+            (SwitchState::Untouched | SwitchState::Known, Some(reported)) => {
+                format!("permission mode {wanted}, while this process reports {reported}")
+            }
+            (SwitchState::Untouched | SwitchState::Known | SwitchState::Unheard, _) => {
+                format!("permission mode {wanted}, which this process has not reported since part of its output was lost")
+            }
+            _ => format!("permission mode {wanted}, which a switch that did not settle may have taken this process out of"),
+        }
+    }
+
+    /// Part of the process' output was lost. Whatever it said of its mode in
+    /// there is not known, so its word is not taken until it speaks again; a
+    /// switch outstanding is settled by its own timer, and an adrift process
+    /// stays adrift.
+    pub(super) fn lost_output(&mut self) {
+        if matches!(self.state, SwitchState::Untouched | SwitchState::Known) {
+            self.state = SwitchState::Unheard;
+        }
+    }
+
+    /// The process reported its mode, which after lost output is its latest
+    /// word again.
+    pub(super) fn heard(&mut self) {
+        if matches!(self.state, SwitchState::Unheard) {
+            self.state = SwitchState::Untouched;
         }
     }
 
@@ -216,10 +342,13 @@ impl PermissionSwitch {
     ///
     /// `running` is the mode the process reports itself in. The CLI takes
     /// requests in order, so a switch sent while another is outstanding starts
-    /// from either mode, and both have to be a measured starting point.
+    /// from either mode, and both have to be a measured starting point. (A
+    /// mode a superseded switch asked for is a measured target, and so one.)
     pub(super) fn refusal(&self, running: Option<&str>, target: &str) -> Option<Refusal> {
-        if self.is_adrift() {
-            return Some(Refusal::Adrift);
+        match self.state {
+            SwitchState::Adrift { .. } => return Some(Refusal::Adrift),
+            SwitchState::Unheard => return Some(Refusal::Unheard),
+            _ => {}
         }
         if !self.version.as_deref().is_some_and(version_measured) {
             return Some(Refusal::Version);
@@ -229,6 +358,9 @@ impl PermissionSwitch {
         }
         if self.failed.iter().any(|failed| failed == target) {
             return Some(Refusal::FailedBefore);
+        }
+        if self.earlier().is_some_and(|earlier| earlier.asked(target)) {
+            return Some(Refusal::AskedBefore);
         }
         let Some(running) = running else {
             return Some(Refusal::Origin);
@@ -249,10 +381,20 @@ impl PermissionSwitch {
     /// not be read. Only after [`PermissionSwitch::refusal`] said `None`.
     pub(super) fn begin(&mut self, request_id: String, target: &str, running: &str) {
         let before = self.shown().unwrap_or(running).to_owned();
+        let earlier = match std::mem::take(&mut self.state) {
+            SwitchState::AwaitingAnswer {
+                target: superseded, earlier, ..
+            }
+            | SwitchState::AwaitingReport {
+                target: superseded, earlier, ..
+            } => earlier.and(superseded),
+            _ => Earlier::Clear,
+        };
         self.state = SwitchState::AwaitingAnswer {
             request_id,
             target: target.to_owned(),
             before,
+            earlier,
         };
     }
 
@@ -262,19 +404,26 @@ impl PermissionSwitch {
     /// interrupt — never does, and a good answer does not either: that waits
     /// for the report after it.
     pub(super) fn answer(&mut self, answer: &ControlAnswer, reported: Option<&str>) -> Option<Settled> {
-        let SwitchState::AwaitingAnswer { request_id, target, before } = &self.state else {
+        let SwitchState::AwaitingAnswer {
+            request_id,
+            target,
+            before,
+            earlier,
+        } = &self.state
+        else {
             return None;
         };
         if *request_id != answer.request_id {
             return None;
         }
-        let (target, before) = (target.clone(), before.clone());
+        let (target, before, earlier) = (target.clone(), before.clone(), earlier.clone());
         match &answer.outcome {
             ControlOutcome::Success { mode } if mode.as_deref() == Some(target.as_str()) => {
                 self.state = SwitchState::AwaitingReport {
                     request_id: answer.request_id.clone(),
                     target,
                     before,
+                    earlier,
                 };
                 None
             }
@@ -288,13 +437,13 @@ impl PermissionSwitch {
                     code.as_deref().unwrap_or("none"),
                     message.as_deref().unwrap_or("no detail")
                 );
-                // A refusal moves nothing, but a request it superseded may
-                // have, and that one's report is in by now: the CLI answers
-                // in order, each switch's report right behind its answer.
-                let then = if reported == Some(before.as_str()) {
-                    SwitchState::Known
-                } else {
-                    SwitchState::Adrift { before }
+                // A refusal moves nothing, and leaves the mode known when
+                // nothing else can have: no request it superseded, whose
+                // report may come after this answer, and the process still
+                // saying the mode it said before.
+                let then = match earlier {
+                    Earlier::Clear if reported == Some(before.as_str()) => SwitchState::Known,
+                    _ => SwitchState::Adrift { before },
                 };
                 self.fail(target, why, then)
             }
@@ -326,8 +475,18 @@ impl PermissionSwitch {
     /// it is adrift.
     pub(super) fn timed_out(&mut self, request_id: &str) -> Option<Settled> {
         let (target, before, what) = match &self.state {
-            SwitchState::AwaitingAnswer { request_id: sent, target, before } if sent == request_id => (target, before, "the answer"),
-            SwitchState::AwaitingReport { request_id: sent, target, before } if sent == request_id => (target, before, "the report"),
+            SwitchState::AwaitingAnswer {
+                request_id: sent,
+                target,
+                before,
+                ..
+            } if sent == request_id => (target, before, "the answer"),
+            SwitchState::AwaitingReport {
+                request_id: sent,
+                target,
+                before,
+                ..
+            } if sent == request_id => (target, before, "the report"),
             _ => return None,
         };
         let (target, before) = (target.clone(), before.clone());
@@ -407,6 +566,20 @@ impl Driver {
         wanted.permission.is_none() || self.switch.vouches(self.cli_permission.as_deref(), live)
     }
 
+    /// What keeps a message wanting `wanted` from the live process, in words
+    /// the person who sent it will recognise: the settings that differ, or —
+    /// where none does — the doubt about the process' mode (see
+    /// [`Driver::takes`]). Only for a message the process does not take.
+    pub(super) fn differences_from_live(&self, wanted: &Fingerprint) -> String {
+        match &self.live {
+            Some(live) if wanted.satisfied_by(live) => self
+                .switch
+                .doubt(wanted.permission.as_deref().unwrap_or("none"), self.cli_permission.as_deref()),
+            Some(live) => wanted.differences(live),
+            None => "different settings".to_string(),
+        }
+    }
+
     /// Whether the message wanting `wanted` waits for an in-place switch
     /// rather than a restart: it differs from the process in its permission
     /// mode alone, and the switch to it was allowed and sent.
@@ -432,7 +605,7 @@ impl Driver {
                 return false;
             }
         };
-        let request_id = format!("mode-{}", new_uuid());
+        let request_id = format!("{SWITCH_REQUEST}{}", new_uuid());
         let line = StdinLine::ControlRequest {
             request_id: request_id.clone(),
             request: ControlRequest::SetPermissionMode { mode: target },

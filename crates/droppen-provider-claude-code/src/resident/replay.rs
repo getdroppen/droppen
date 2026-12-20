@@ -133,6 +133,14 @@ impl Driver {
             // across restarts on idle/archived sessions whose transcript ended
             // on an interrupted entry).
             Event::Housekeeping | Event::RateLimit { .. } | Event::UsageReading { .. } => {}
+            // Nor is a permission switch's answer, unlike an interrupt's: a
+            // switch is asked for idle as often as mid-turn, and one answered
+            // after the last `result` is not a turn that never ended.
+            Event::ControlResponse
+                if value
+                    .as_ref()
+                    .and_then(ControlAnswer::parse)
+                    .is_some_and(|answer| super::permission_switch::answers_a_switch(&answer)) => {}
             Event::ControlResponse | Event::Other | Event::Unparseable => {
                 self.replay_open = true
             }

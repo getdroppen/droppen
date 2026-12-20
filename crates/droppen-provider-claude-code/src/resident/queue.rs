@@ -401,19 +401,7 @@ impl Driver {
     /// Both carry what differs, because a refusal that does not name the
     /// setting in the way is a mystery rather than a message.
     pub(super) async fn restart_for_steer(&mut self, at: usize) -> QueueOutcome {
-        // `live` is `Some` by construction: an unknown fingerprint accepts every
-        // message, so nothing reaches here without two of them to compare. Two
-        // that agree mean the process' mode is what is in doubt: see
-        // [`Driver::takes`].
-        let wanted = &self.queue[at].fingerprint;
-        let differences = match &self.live {
-            Some(live) if wanted.satisfied_by(live) => format!(
-                "permission mode {}, which a switch that did not settle may have taken this process out of",
-                wanted.permission.as_deref().unwrap_or("none")
-            ),
-            Some(live) => wanted.differences(live),
-            None => "different settings".to_string(),
-        };
+        let differences = self.differences_from_live(&self.queue[at].fingerprint);
         if self.turn.is_some() {
             return QueueOutcome::NeedsRestart { differences };
         }

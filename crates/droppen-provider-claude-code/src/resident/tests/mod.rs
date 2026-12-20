@@ -5,6 +5,8 @@ mod background_and_recovery;
 mod mcp_tests;
 mod permission_status_tests;
 mod permission_switch_drift_tests;
+mod permission_switch_superseded_tests;
+mod permission_switch_takeover_tests;
 mod permission_switch_tests;
 mod question_tests;
 mod retire_tests;

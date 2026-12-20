@@ -236,8 +236,10 @@ impl Driver {
     /// A report that names none leaves the last word standing, and a report
     /// that does not change the mode shown — one that repeats it, or one read
     /// while a switch holds the mirror — does not republish or poke the feed.
+    /// Any report is the process' latest word, a repeated one included.
     pub(in super::super) fn note_cli_permission(&mut self, reported: Option<String>) {
         let Some(reported) = reported else { return };
+        self.switch.heard();
         if self.cli_permission.as_deref() == Some(reported.as_str()) {
             return;
         }

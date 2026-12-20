@@ -67,8 +67,8 @@ fn a_refusal_that_moved_nothing_leaves_the_mode_known() {
     assert_eq!(switch.refusal(Some("plan"), "dontAsk"), None);
 }
 
-/// `live` vouches for a process never switched whatever it reports — a
-/// downgrade at launch is the CLI's own — and for one switched only while
+/// `live` vouches for a process never switched while it reports `live`'s
+/// mode or the CLI's own downgrade at launch, and for one switched only while
 /// the two agree; never while a switch is outstanding, when the row holds
 /// the mode from before the first of them.
 #[test]
@@ -106,7 +106,7 @@ async fn shown_during(harness: &Harness, window: Duration) -> Vec<Option<String>
 
 /// A process in `plan`, which a message wanting `plan` must not reach once
 /// it may have left it.
-async fn in_plan(body: &str) -> Harness {
+pub(super) async fn in_plan(body: &str) -> Harness {
     switch_harness(
         &init(Some("2.1.353"), "plan"),
         body,
@@ -119,7 +119,7 @@ async fn in_plan(body: &str) -> Harness {
 }
 
 /// `needs plan` went to a replacement and never to the first process.
-async fn restarted_for_plan(harness: &Harness) {
+pub(super) async fn restarted_for_plan(harness: &Harness) {
     harness.send_with("needs plan", harness.recipe(in_mode(Some("plan"))));
     until("the restart", || harness.spawns().len() == 1).await;
     until("the message in the replacement", || harness.after().iter().any(|line| line.contains("needs plan"))).await;

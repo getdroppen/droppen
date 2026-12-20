@@ -78,6 +78,9 @@ impl Driver {
                     // for the process' own exit or the user's Stop to end.
                     tracing::warn!(session = %self.id, from, to, "the session shim's replay buffer overflowed");
                     self.touch();
+                    // It may also have held the process' latest word on its
+                    // permission mode, which is not taken until it speaks again.
+                    self.switch.lost_output();
                     if self.replaying {
                         // A gap in the *history* is the one thing that can leave
                         // the reconstruction genuinely uncertain, so it is
