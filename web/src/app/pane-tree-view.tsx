@@ -213,8 +213,9 @@ export function PaneFailed({
     <div data-pane-failed="" role="alert" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center p-4">
       <div
         data-signal="failed"
-        className="flex w-full max-w-md flex-col gap-3 border border-border border-l-2 border-l-danger bg-panel p-4 text-left"
+        className="relative flex w-full max-w-md flex-col gap-3 overflow-hidden rounded-md border border-border-card bg-card p-4 text-left shadow-card"
       >
+        <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-danger" />
         <div className="font-mono text-xs font-medium text-danger">{t("this pane could not be drawn")}</div>
         <div className="font-mono text-2xs break-words text-muted">{error instanceof Error ? error.message : String(error)}</div>
         <div className="flex flex-wrap items-center gap-2">
@@ -222,7 +223,7 @@ export function PaneFailed({
             type="button"
             data-variant="primary"
             onClick={onReload}
-            className="inline-flex h-7 items-center justify-center bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
+            className="inline-flex h-7 items-center justify-center rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
           >
             {t("reload")}
           </button>
@@ -230,7 +231,7 @@ export function PaneFailed({
             <button
               type="button"
               onClick={onReset}
-              className="inline-flex h-7 items-center justify-center border border-border-strong bg-bg px-3 text-xs font-medium text-fg hover:bg-hover"
+              className="inline-flex h-7 items-center justify-center rounded-sm border border-border-strong bg-bg px-3 text-xs font-medium text-fg hover:bg-hover"
             >
               {t("pick new content")}
             </button>
@@ -239,7 +240,7 @@ export function PaneFailed({
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex h-7 items-center justify-center border border-border-strong bg-bg px-3 text-xs font-medium text-muted hover:bg-hover hover:text-fg"
+              className="inline-flex h-7 items-center justify-center rounded-sm border border-border-strong bg-bg px-3 text-xs font-medium text-muted hover:bg-hover hover:text-fg"
             >
               {t("close pane")}
             </button>
