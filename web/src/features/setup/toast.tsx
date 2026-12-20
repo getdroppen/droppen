@@ -7,9 +7,10 @@
  * out politely, gone after a few seconds or on its ×.
  */
 import { XIcon } from "@phosphor-icons/react";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useTimeout } from "usehooks-ts";
+import { useMobileFloatingBottom, useObserveFloatingToast } from "@/lib/floating-bottom";
 
 export interface SetupToast {
   id: number;
@@ -64,11 +65,19 @@ function ToastLifetime({ toast }: { toast: SetupToast }) {
 export function SetupToasts() {
   const { t } = useTranslation();
   const toast = useSyncExternalStore(subscribe, setupToastNow, () => null);
+  const toastRef = useRef<HTMLDivElement>(null);
+  const mobileStyle = useMobileFloatingBottom(toast !== null);
+  useObserveFloatingToast(toastRef, toast !== null && mobileStyle !== null);
   return (
-    <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-16 z-50 flex justify-center px-4">
+    <div
+      aria-live="polite"
+      className="pointer-events-none fixed inset-x-0 bottom-16 z-50 flex justify-center px-4"
+      style={mobileStyle ? { bottom: mobileStyle.bottom } : undefined}
+    >
       {toast && <ToastLifetime key={toast.id} toast={toast} />}
       {toast && (
         <div
+          ref={toastRef}
           role="status"
           data-testid="setup-toast"
           className="pointer-events-auto flex max-w-[34rem] items-center gap-3 rounded-md border border-fg bg-fg py-2 pr-2 pl-3.5 text-xs leading-[18px] text-bg shadow-popover"
@@ -79,7 +88,7 @@ export function SetupToasts() {
             aria-label={t("Close")}
             title={t("Close")}
             onClick={() => dismissSetupToast(toast.id)}
-            className="flex size-5 shrink-0 items-center justify-center text-bg/70 hover:text-bg"
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm text-bg/70 hover:text-bg"
           >
             <XIcon className="size-3" />
           </button>
