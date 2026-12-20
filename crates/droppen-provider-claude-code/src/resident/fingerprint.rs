@@ -122,11 +122,11 @@ const CLI_DEFAULT_PERMISSION: &str = "default";
 
 impl Fingerprint {
     /// The permission mode a process started with `self` runs in, as the
-    /// composer's picker names it: `reported`, the mode the CLI said in its
-    /// last `system:init`, else `--permission-mode`, else the CLI's own
-    /// [`CLI_DEFAULT_PERMISSION`] — never nothing, because a process always
-    /// runs in some mode. The picker's ids are the CLI's own names, so there
-    /// is nothing to translate.
+    /// composer's picker names it: `reported`, the mode the CLI last said in
+    /// `system:init` or `system:status`, else `--permission-mode`, else the
+    /// CLI's own [`CLI_DEFAULT_PERMISSION`] — never nothing, because a process
+    /// always runs in some mode. The picker's ids are the CLI's own names, so
+    /// there is nothing to translate.
     ///
     /// `None` for an instant chat, which runs with every tool disabled and has
     /// no permission mode to speak of.
@@ -135,6 +135,14 @@ impl Fingerprint {
             return None;
         }
         Some(reported.or(self.permission.as_deref()).unwrap_or(CLI_DEFAULT_PERMISSION).to_owned())
+    }
+
+    /// The permission mode a process started with `self` was asked to run in:
+    /// its `--permission-mode`, else [`CLI_DEFAULT_PERMISSION`].
+    ///
+    /// `None` for an instant chat, which has no permission mode.
+    pub(super) fn requested_permission(&self) -> Option<String> {
+        self.running_permission(None)
     }
 
     /// The name the process runs its model under: the one the CLI answered

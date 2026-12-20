@@ -49,6 +49,12 @@ impl Driver {
                     }
                 }
             }
+            Event::PermissionMode { mode } => {
+                // The process' own word on its mode, as of the last `status`
+                // it wrote. Like every other `system` line it is not work and
+                // must not open a turn in the replay.
+                self.note_cli_permission(Some(mode));
+            }
             Event::Result { .. } => {
                 self.replay_open = false;
                 self.replay_marked = false;

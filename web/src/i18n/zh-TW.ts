@@ -1499,6 +1499,7 @@ export const zhTW: Record<string, string> = {
   /* Permission pending bar and picker dual-state hints (permission-status.ts, permission-chip.tsx, permission-pending-bar.tsx) */
   "In effect": "生效中",
   "Pending": "待生效",
+  "Unavailable": "目前無法使用",
   "1 background task": "1 個背景工作",
   "1 scheduled task": "1 個排程工作",
   "{{n}} scheduled tasks": "{{n}} 個排程工作",
@@ -1510,6 +1511,7 @@ export const zhTW: Record<string, string> = {
   "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops 1 scheduled task.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息時重新啟動生效；立即套用會終止 1 個排程工作",
   "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops {{sched}} scheduled tasks.": "已選 {{picked}}，程序仍按 {{effective}} 執行；下一則訊息時重新啟動生效；立即套用會終止 {{sched}} 個排程工作",
   "Selected {{picked}}, process still running {{effective}}; takes effect on the next message after this turn ends.": "已選 {{picked}}，程序仍按 {{effective}} 執行；本回合結束後，隨下一則訊息生效",
+  "{{picked}} is not supported by the current model; process is running {{effective}}. Switch models or choose another mode.": "目前模型不支援 {{picked}}，程序按 {{effective}} 執行；換個模型或選別的模式",
   "Selected {{picked}}, running {{effective}}; takes effect on the next turn.": "已選 {{picked}}，目前按 {{effective}} 執行；下回合生效",
   "Restarting agent…": "正在重新啟動代理…",
   "Turbo pending — restarts agent on the next message after this turn ends.": "Turbo 待開啟：本回合結束後的下一則訊息時重新啟動代理",

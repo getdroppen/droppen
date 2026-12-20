@@ -52,6 +52,7 @@ impl ClaudeCodeRuns {
             model: live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned),
             turbo: None,
             permission_mode: live.as_ref().and_then(|live| live.running_permission(None)),
+            requested_permission_mode: live.as_ref().and_then(Fingerprint::requested_permission),
             scheduled: Some(0),
         }));
         let (tx, rx) = mpsc::unbounded_channel();

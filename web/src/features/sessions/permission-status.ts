@@ -35,12 +35,13 @@ export type PermissionResident = Pick<
   ResidentInfo,
   "phase" | "permissionMode" | "background" | "scheduled" | "asking" | "turbo" | "awaitingBackground"
 > &
-  Partial<Pick<ResidentInfo, "queued" | "queuedMessages" | "turnStartedAt">>;
+  Partial<Pick<ResidentInfo, "requestedPermissionMode" | "queued" | "queuedMessages" | "turnStartedAt">>;
 
 export type PermissionNoticeKind =
   | "claude-idle"
   | "claude-idle-tasks"
   | "claude-busy"
+  | "claude-unavailable"
   | "next-turn"
   | "turbo-restarting"
   | "turbo-pending-on"
@@ -82,8 +83,15 @@ export interface PermissionStatus {
   effective: string | null;
   /** The currently selected mode id. */
   picked: string;
-  /** True when a live process is running a known mode different from `picked`. */
+  /** True when a live process is running a known mode different from `picked` and waiting to take `picked`. */
   pending: boolean;
+  /**
+   * True when a Claude process was already launched with `picked`
+   * (`requestedPermissionMode === picked`), yet the CLI downgraded itself to
+   * another `effective` mode (e.g. `auto` on an unsupported model falling back
+   * to `default`), so restarting would only downgrade again.
+   */
+  unavailable: boolean;
   /** Which explanation bar (if any) to display above the composer. */
   noticeKind: PermissionNoticeKind | null;
   /** True when `pending` is true but the parked queue head owns the banner & action. */
@@ -117,6 +125,7 @@ const NONE_STATUS = (
   effective: null,
   picked,
   pending: false,
+  unavailable: false,
   noticeKind: null,
   suppressedByParkedHead: false,
   showApply: false,
@@ -222,6 +231,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
       effective,
       picked,
       pending: true,
+      unavailable: false,
       noticeKind,
       suppressedByParkedHead: false,
       showApply: false,
@@ -243,8 +253,34 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
         effective,
         picked,
         pending: true,
+        unavailable: false,
         noticeKind: null,
         suppressedByParkedHead: true,
+        showApply: false,
+        canApply: false,
+        applyDisabledReason: null,
+        needsConfirm: false,
+        backgroundCount,
+        scheduledCount,
+        turboStillOn: false,
+        turboPending: false,
+        turboUnavailable: false,
+        restartingAgent: false,
+      };
+    }
+
+    const requested =
+      typeof resident.requestedPermissionMode === "string" && resident.requestedPermissionMode.trim() !== ""
+        ? resident.requestedPermissionMode.trim()
+        : null;
+    if (requested !== null && requested === picked && effective !== requested) {
+      return {
+        effective,
+        picked,
+        pending: false,
+        unavailable: true,
+        noticeKind: "claude-unavailable",
+        suppressedByParkedHead: false,
         showApply: false,
         canApply: false,
         applyDisabledReason: null,
@@ -263,6 +299,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
         effective,
         picked,
         pending: true,
+        unavailable: false,
         noticeKind: "claude-busy",
         suppressedByParkedHead: false,
         showApply: true,
@@ -283,6 +320,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
       effective,
       picked,
       pending: true,
+      unavailable: false,
       noticeKind: needsConfirm ? "claude-idle-tasks" : "claude-idle",
       suppressedByParkedHead: false,
       showApply: true,
@@ -302,6 +340,7 @@ export function permissionStatus(input: PermissionStatusInput): PermissionStatus
     effective,
     picked,
     pending: true,
+    unavailable: false,
     noticeKind: "next-turn",
     suppressedByParkedHead: false,
     showApply: false,
@@ -401,6 +440,11 @@ export function formatPermissionNotice(
         picked,
         effective,
       });
+    case "claude-unavailable":
+      return t(
+        "{{picked}} is not supported by the current model; process is running {{effective}}. Switch models or choose another mode.",
+        { picked, effective },
+      );
     case "next-turn":
       return t("Selected {{picked}}, running {{effective}}; takes effect on the next turn.", {
         picked,

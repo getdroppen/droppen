@@ -402,7 +402,7 @@ export function PermissionPendingBar({
       : null;
 
   const showSaveError = Boolean(saveErrorText);
-  const showBar = activeApply !== null || (status.pending && noticeText !== null);
+  const showBar = activeApply !== null || ((status.pending || status.unavailable) && noticeText !== null);
 
   if (!showSaveError && !showBar) return null;
 
@@ -527,12 +527,12 @@ export function PermissionPendingBar({
         </div>
       )}
 
-      {showBar && activeApply === null && status.pending && noticeText !== null && (
+      {showBar && activeApply === null && (status.pending || status.unavailable) && noticeText !== null && (
         <div
           data-permission-pending-bar=""
           data-apply-state="idle"
           data-permission-notice-kind={status.noticeKind ?? undefined}
-          data-signal="waiting"
+          data-signal={status.unavailable ? "warn" : "waiting"}
           className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-4 py-1.5 font-sans text-xs leading-4 tabular-nums text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-3"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">

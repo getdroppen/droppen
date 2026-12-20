@@ -221,6 +221,7 @@ impl ClaudeCodeRuns {
             model: recipe.fingerprint.running_name().map(str::to_owned),
             turbo: None,
             permission_mode: recipe.fingerprint.running_permission(None),
+            requested_permission_mode: recipe.fingerprint.requested_permission(),
             scheduled: Some(0),
         }));
         let (tx, rx) = mpsc::unbounded_channel();

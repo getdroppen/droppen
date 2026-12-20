@@ -2910,6 +2910,73 @@ async function auditPermissionPending(theme, view, context) {
   }
   await snap(page, { path: `${out}/permission-pending-save-failed-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
+  // 8. Claude unavailable (CLI downgraded requested auto -> default): no pending dot, no Apply now button, "Unavailable" hint in dropdown.
+  await load("claude-unavailable");
+  const unavailMetrics = await checkBarAndVisuals("claude-unavailable", { expectBar: true, expectBtn: false });
+  if (unavailMetrics.hasDot) {
+    fail("permission-pending.claude-unavailable.no-dot", unavailMetrics, "no pending dot on closed trigger when mode is unavailable");
+  }
+  const unavailDom = await page.evaluate(() => {
+    const bar = document.querySelector('[data-permission-pending-bar][data-permission-notice-kind="claude-unavailable"]');
+    const children = bar ? [...bar.querySelectorAll(":scope > *")] : [];
+    const childOverflow = children.some((el) => el.scrollWidth > el.clientWidth);
+    return {
+      found: bar !== null,
+      signal: bar?.getAttribute("data-signal") ?? null,
+      childCount: children.length,
+      childOverflow,
+      text: bar?.textContent?.trim() ?? "",
+    };
+  });
+  if (!unavailDom.found || unavailDom.childCount === 0) {
+    fail("permission-pending.claude-unavailable.dom", unavailDom, "unavailable bar present with direct children > 0");
+  }
+  if (unavailDom.signal !== "warn") {
+    fail("permission-pending.claude-unavailable.signal", unavailDom.signal, "warn");
+  }
+  if (unavailDom.childOverflow) {
+    fail("permission-pending.claude-unavailable.child-overflow", unavailDom, "direct children scrollWidth <= clientWidth");
+  }
+  if (!unavailDom.text.includes("auto") || !unavailDom.text.includes("default")) {
+    fail("permission-pending.claude-unavailable.copy", unavailDom.text, "mentions auto and default");
+  }
+  await snap(page, { path: `${out}/permission-pending-claude-unavailable-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+
+  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.waitForTimeout(150);
+  const unavailOptions = await page.evaluate(() => {
+    const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+    const options = [...(list?.querySelectorAll(':scope > [role="option"]') ?? [])];
+    const fallback = options.length > 0 ? options : [...(list?.querySelectorAll('[role="option"]') ?? [])];
+    return {
+      count: fallback.length,
+      overflow: fallback.some((o) => o.scrollWidth > o.clientWidth),
+      rows: fallback.map((o) => ({
+        text: o.textContent ?? "",
+        hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
+      })),
+    };
+  });
+  const unavailOpenVisuals = await inspectVisualInvariants(page);
+  if (unavailOptions.count === 0) {
+    fail("permission-pending.claude-unavailable.options", unavailOptions, "option rows count > 0");
+  }
+  if (unavailOptions.overflow) {
+    fail("permission-pending.claude-unavailable.option-overflow", unavailOptions, "options scrollWidth <= clientWidth");
+  }
+  if (!unavailOptions.rows.some((o) => o.text.includes("auto") && o.hint === "Unavailable")) {
+    fail("permission-pending.claude-unavailable.hint", unavailOptions.rows, 'auto marked "Unavailable"');
+  }
+  if (unavailOpenVisuals.invalidRadiusShadow.length) {
+    fail("permission-pending.claude-unavailable.open.radius-shadow", unavailOpenVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+  }
+  if (unavailOpenVisuals.invalidColor.length) {
+    fail("permission-pending.claude-unavailable.open.color", unavailOpenVisuals.invalidColor.slice(0, 5), "V4/V5");
+  }
+  await snap(page, { path: `${out}/permission-pending-claude-unavailable-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  await page.keyboard.press("Escape");
+
   await page.close();
 }
 
