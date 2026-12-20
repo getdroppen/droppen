@@ -19,7 +19,7 @@ use crate::idempotent::{self, Begun, Key};
 use crate::routes::{from_answer, spawn_refusal, to_answer, validate_flags, DriveState};
 
 use super::super::bus::{wrap_initial_agent_prompt, ThrottleError};
-use super::super::store::{self, AgentAccount, AgentSessionMeta, LOCAL_ACCOUNT};
+use super::super::store::{self, AgentAccount, AgentSessionMeta, AuditAction, LOCAL_ACCOUNT};
 use super::super::token::AgentsCaller;
 use super::resolve::{
     account_pick, is_chat_path, preferred_agent_name, sender_display_name, validate_caller, validate_idempotency_key, AccountPick, AgentRequestCtx,
@@ -535,16 +535,18 @@ async fn execute_start_session(ctx: StartSessionCtx, qid: Option<String>) -> Res
     );
     store::record_audit(
         &drive.paths,
-        &caller_ref,
-        "start_session",
-        Some(&session_ref),
-        None,
-        &format!(
-            "started {} session in {} (permission={perm_label}, permission_source={perm_source}{account_note})",
-            ctx.source, ctx.resolved_cwd
-        ),
-        None,
-        &audit_payload,
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "start_session",
+            target_ref: Some(&session_ref),
+            request_id: None,
+            summary: &format!(
+                "started {} session in {} (permission={perm_label}, permission_source={perm_source}{account_note})",
+                ctx.source, ctx.resolved_cwd
+            ),
+            reason: None,
+            content: &audit_payload,
+        },
     );
     ctx.state.global.request_refresh(Some((ctx.source, &id)));
     drive.agent_status.invalidate();

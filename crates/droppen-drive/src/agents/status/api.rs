@@ -22,7 +22,7 @@ use crate::routes::DriveState;
 use crate::Drive;
 
 use super::super::routes::{is_chat, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
-use super::super::store;
+use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
 use super::delivery::{dispatch, send_receipts, Facts, Sending, Slot, SEND_PREFIX};
 use super::poll::{busy_after, queued_of, tick, turn_ended_as, turn_notice};
@@ -311,13 +311,15 @@ pub async fn subscribe_agent_status(
     let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
     store::record_audit(
         &drive.paths,
-        &caller_ref,
-        "subscribe_status",
-        Some(&target),
-        None,
-        &format!("status events: [{}]", names.join(", ")),
-        None,
-        &names.join(","),
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "subscribe_status",
+            target_ref: Some(&target),
+            request_id: None,
+            summary: &format!("status events: [{}]", names.join(", ")),
+            reason: None,
+            content: &names.join(","),
+        },
     );
     Ok(Json(SubscribeStatusResponse {
         target,
@@ -341,13 +343,15 @@ pub async fn set_agent_status_receipts(
     drive.agent_status.invalidate();
     store::record_audit(
         &drive.paths,
-        &caller_ref,
-        "set_status_receipts",
-        Some(&caller_ref),
-        None,
-        &format!("reportTo receipts enabled={}", body.enabled),
-        None,
-        if body.enabled { "on" } else { "off" },
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "set_status_receipts",
+            target_ref: Some(&caller_ref),
+            request_id: None,
+            summary: &format!("reportTo receipts enabled={}", body.enabled),
+            reason: None,
+            content: if body.enabled { "on" } else { "off" },
+        },
     );
     Ok(Json(StatusReceiptsResponse { enabled: body.enabled }))
 }
