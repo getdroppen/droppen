@@ -196,3 +196,15 @@ test("the device cache is reached only by an account's gated copies, the local a
   assert.deepEqual(problems, [], "write an account's copies through accountTransact (lib/hub/account/gate.ts), or list it in CACHE_INVENTORY with its reason");
   assert.equal(cacheCensus("deviceTransact; cacheWipe(); x.cacheSet(); // cacheClear()\nexport const deviceTransact = 1;"), 2, "a use and a call; not a method, a comment or the declaration");
 });
+
+test("the page builds what works for its account over the account's gates", () => {
+  const app = readFileSync(join(SRC, "features/cloud/cloud-app.tsx"), "utf8");
+  const shell = app.slice(app.indexOf("new HubShell({"), app.indexOf("});", app.indexOf("new HubShell({")));
+  for (const wired of ["api: account.api", "store: gatedStore(store, account.life)", "transact: accountTransact(account)"]) assert.ok(shell.includes(wired), `the shell: ${wired}`);
+  assert.match(app, /new RelayPool\(\{ api: account\.api, account, signal: account\.life\.signal \}\)/, "the relays");
+  const link = app.slice(app.indexOf("function startLink("), app.indexOf("link.start();"));
+  assert.ok(link.includes("signal: account.life.signal"), "the hub connection");
+  for (const page of ["features/cloud/devices.tsx", "features/cloud/plan.tsx"]) {
+    assert.ok(readFileSync(join(SRC, page), "utf8").includes("useMachineStatuses(account, link, accountMirrorStore(account),"), `${page}: the mirror key's store, gated`);
+  }
+});
