@@ -26,7 +26,7 @@
  */
 import { hex, type KeyStore } from "@/lib/e2e";
 import { type AccountStorage, defaultStorage, LIFE_IN_IDB, readFrom, writeTo } from "../account-storage";
-import { AccountStopped, type Gate } from "./gate";
+import { type Gate, Halt } from "./gate";
 
 /** The key store's record of the sign-in this browser is in. */
 export const LIFE = "life/v1";
@@ -116,8 +116,14 @@ export async function endLife(
 export class AccountLife implements Gate {
   /** {@link lifeBoundStore}: the key store bound to {@link id}. */
   readonly store: KeyStore;
-  private readonly stopping = new AbortController();
-  private halted = false;
+  private readonly halt = new Halt();
+  /**
+   * What the account takes from its mailbox — the chain follower, a read of
+   * the mailbox, an acknowledgement — as a gate of its own: a sign-out stops
+   * it first, while the account lets go of its push subscription, and
+   * {@link stop} stops it with the rest.
+   */
+  readonly mail = new Halt();
   constructor(
     readonly id: string,
     /** Whose sign-in it is. */
@@ -130,23 +136,23 @@ export class AccountLife implements Gate {
 
   /** Whether the account stopped on this page ({@link stop}): for good. */
   get stopped(): boolean {
-    return this.halted;
+    return this.halt.stopped;
   }
 
-  /** Aborted, with {@link AccountStopped}, as the account stops — just after {@link stopped} is set: what is under way for it is cut short. */
+  /** Aborted, with `AccountStopped`, as the account stops — just after {@link stopped} is set: what is under way for it is cut short. */
   get signal(): AbortSignal {
-    return this.stopping.signal;
+    return this.halt.signal;
   }
 
   /**
-   * Stop the account on this page, at once and for good: the flag first,
-   * then the signal. From here on it sends nothing and writes nothing
-   * (`gate.ts`). The browser's sign-in is left as it is: {@link end} ends it.
+   * Stop the account on this page, at once and for good: its mail (if a
+   * sign-out did not first), then the rest — each flag set before its signal.
+   * From here on it sends nothing and writes nothing (`gate.ts`). The
+   * browser's sign-in is left as it is: {@link end} ends it.
    */
   stop(): void {
-    if (this.halted) return;
-    this.halted = true;
-    this.stopping.abort(new AccountStopped());
+    this.mail.stop();
+    this.halt.stop();
   }
 
   /** Sign the browser out of this sign-in (a sign-out, a wipe), the account stopped first: {@link endLife} for {@link id}. */

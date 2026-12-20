@@ -183,7 +183,9 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
   const remove = opts.removeBrowser === true;
   const hubMs = opts.hubWithinMs ?? SIGN_OUT_HUB_MS;
   const failures: string[] = [];
-  // First, while the devices are still reached: the subscription goes (its device's row, then the browser's own).
+  // Before all else, nothing more is taken from the account's mailbox (its follower, a read, an acknowledgement).
+  account?.life?.mail.stop();
+  // Then, while the devices are still reached: the subscription goes (its device's row, then the browser's own).
   await capped((opts.dropPush ?? (() => disablePushOnSignOut()))(), SIGN_OUT_PUSH_CAP_MS, "the push subscription").catch(() => undefined);
   // Every machine's copy stops following (nothing is saved after this), its channel goes, and renewals stop.
   endHubShell();

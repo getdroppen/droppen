@@ -22,9 +22,10 @@
  *   An account suspended (`account_suspended`) is a refusal like any other:
  *   nothing is wiped for it.
  *
- * It stops with the account (`CloudAccount.stopSession`, `gate.ts`): a
- * sign-out still waiting on the hub takes no mail, acknowledges none and
- * vouches for nothing.
+ * It stops as the account stops taking mail (`AccountLife.mail`, `gate.ts`):
+ * the first thing a sign-out does, before it lets go of the push
+ * subscription and waits on the hub; and with the account. A sign-out under
+ * way takes no mail, acknowledges none and vouches for nothing.
  */
 import { Serial } from "@/lib/e2e";
 import { AccountError, type CloudAccount } from "./account";
@@ -69,11 +70,12 @@ export class ChainFollower {
 
   start(): void {
     const { link, account } = this.opts;
-    // The account stopped already (a sign-out, a wipe, a refusal): nothing is followed for it.
-    if (account.life?.stopped) return this.stop();
+    // The account stopped taking mail already (a sign-out, a wipe, a refusal): nothing is followed for it.
+    const mail = account.life?.mail;
+    if (mail?.stopped) return this.stop();
     const stopped = () => this.stop();
-    account.life?.signal.addEventListener("abort", stopped, { once: true });
-    this.offs.push(() => account.life?.signal.removeEventListener("abort", stopped));
+    mail?.signal.addEventListener("abort", stopped, { once: true });
+    this.offs.push(() => mail?.signal.removeEventListener("abort", stopped));
     this.offs.push(
       link.onState((state) => {
         if (state === "open") this.onOpen();

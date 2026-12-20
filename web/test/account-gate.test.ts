@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateDeviceKeys, type KeyStore, MemoryKeyStore } from "../src/lib/e2e/index.js";
-import { AccountStopped, type Gate, gatedFetch, gatedStorage, gatedStore } from "../src/lib/hub/account/gate.js";
+import { AccountStopped, type Gate, gatedFetch, gatedStorage, gatedStore, takesMail } from "../src/lib/hub/account/gate.js";
 import { AccountLife } from "../src/lib/hub/account/life.js";
 import { AccountSession } from "../src/lib/hub/account/session.js";
 import { HubApi, type HubSession } from "../src/lib/hub/api.js";
@@ -204,4 +204,26 @@ test("the relays stop with the account: nothing pinged, opened or kept after", a
   assert.deepEqual([...storage.values.keys()], [], "nothing kept");
   await assert.rejects(pool.link({ id: "r-1", origin: "wss://r1.test", city: null, state: "up" } as never), stopped);
   assert.deepEqual(pinged, []);
+});
+
+test("what takes from the mailbox stops first: a read and an acknowledgement, not a mail sent nor anything else", async () => {
+  assert.equal(takesMail("https://hub.test/v1/mailbox?after=0&limit=50"), true);
+  assert.equal(takesMail("/v1/mailbox/42", "delete"), true);
+  assert.equal(takesMail("https://hub.test/v1/mailbox", "POST"), false, "sending mail");
+  assert.equal(takesMail("https://hub.test/v1/mailboxes"), false);
+  assert.equal(takesMail("https://hub.test/v1/me"), false);
+  const sent: string[] = [];
+  const page = new HubApi("https://hub.test", async (input, init) => (sent.push(`${init?.method ?? "GET"} ${new URL(input).pathname}`), init?.method === "POST" ? new Response(JSON.stringify({ id: 1 }), { status: 200, headers: { "content-type": "application/json" } }) : new Response("[]", { status: 200, headers: { "content-type": "application/json" } })));
+  const l = life();
+  const api = page.gated(l, l.mail);
+  l.mail.stop();
+  assert.equal(l.stopped, false, "the account itself goes on");
+  await assert.rejects(api.mailbox("tok"), stopped);
+  await assert.rejects(api.ackMail("tok", "7"), stopped);
+  await api.mail("tok", { recipient: "d-2", sender: "d-1", purpose: 1, epoch: 0, sealed: new Uint8Array(0) }).catch(() => undefined);
+  await api.me("tok").catch(() => undefined);
+  assert.deepEqual(sent, ["POST /v1/mailbox", "GET /v1/me"]);
+  const whole = life();
+  whole.stop();
+  assert.equal(whole.mail.stopped, true, "the account's stop stops its mail too");
 });

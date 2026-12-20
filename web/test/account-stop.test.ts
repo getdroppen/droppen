@@ -179,3 +179,42 @@ test("a sign-out waiting on the hub takes no mail: the follower stops with the a
   assert.equal(mailFor(), 1, "its mail is not acknowledged");
   assert.equal(link.listening, 0, "the follower let go of the link");
 });
+
+test("a sign-out takes no mail while it lets go of the push subscription: nothing read or acknowledged, the account still reachable for it", async (t) => {
+  const { hub, a, b } = await account();
+  const link = new FakeLink();
+  const follower = new ChainFollower({ link: link as unknown as FollowLink, account: a, onRemoved: () => undefined });
+  t.after(() => follower.stop());
+  follower.start();
+  await b.requestHostKeys(true);
+  const mailFor = () => hub.mail.filter((m) => m.recipient === a.deviceId).length;
+  assert.equal(mailFor(), 1);
+  const sent: string[] = [];
+  hub.gate = async (request) => void sent.push(request);
+  // The push subscription is let go of slowly (a device slow to drop its row); the hub tells of mail meanwhile.
+  let release!: () => void;
+  const dropping = new Promise<void>((resolve) => (release = resolve));
+  let reached: unknown = null;
+  setHubShell(null);
+  const out = signOut(a, undefined, {
+    dropPush: async () => {
+      reached = await a.api.me(a.session.token).then(
+        () => "reached",
+        (error: unknown) => error,
+      );
+      await dropping;
+    },
+    hubWithinMs: 10_000,
+    finish: () => undefined,
+  });
+  await until(() => reached !== null, "the sign-out lets go of the push subscription");
+  link.control({ t: "mail" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const during = sent.filter((r) => r.includes("/v1/mailbox"));
+  release();
+  await out;
+  assert.equal(reached, "reached", "the account still reaches the hub while it lets go of the subscription");
+  assert.deepEqual(during, [], "its mailbox is neither read nor acknowledged");
+  assert.equal(mailFor(), 1, "its mail is left in the mailbox");
+  assert.equal(link.listening, 0, "the follower let go of the link");
+});

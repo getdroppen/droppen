@@ -299,7 +299,7 @@ export class CloudAccount {
     readonly life: AccountLife,
     opts: AccountOptions,
   ) {
-    const api = (this.api = pageApi.gated(life));
+    const api = (this.api = pageApi.gated(life, life.mail));
     api.renew = this.renewer;
     const origin = opts.origin ?? hubOrigin() ?? "";
     this.storage = opts.storage ?? defaultStorage();

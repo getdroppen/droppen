@@ -22,7 +22,7 @@ import type { components } from "@/api/hub-schema";
 import { type Bytes, fromHex, hex, MAX_PAGE_LEN, RecordError, sha256, utf8 } from "@/lib/e2e";
 import { safeLocalStorage } from "@/lib/storage";
 import { isClockSkewError } from "./clock-skew";
-import { type Gate, gatedFetch } from "./account/gate";
+import { type Gate, gatedFetch, takesMail } from "./account/gate";
 import { hubHttpOrigin } from "./config";
 import { type Fetch, loggedFetch } from "./logged-fetch";
 import type { PageFetch } from "./streams";
@@ -261,9 +261,13 @@ export class HubApi {
    * through `gate` (`gatedFetch`) — none once the account stopped, one under
    * way aborted with it, an answer after it dropped — but its logout, which
    * only ever ends a session (a sign-out's last request, the account stopped).
+   * What takes from its mailbox ({@link takesMail}) goes through `mail` too,
+   * which a sign-out stops first.
    */
-  gated(gate: Gate): HubApi {
-    const api = new HubApi(this.base, gatedFetch(this.plainFetch, gate), this.storage);
+  gated(gate: Gate, mail?: Gate): HubApi {
+    const own = gatedFetch(this.plainFetch, gate);
+    const taking = mail && gatedFetch(own, mail);
+    const api = new HubApi(this.base, taking ? (input, init) => (takesMail(input, init?.method) ? taking : own)(input, init) : own, this.storage);
     api.ungated = this;
     return api;
   }

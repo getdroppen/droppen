@@ -21,6 +21,11 @@
  *   `follow.ts`); the seen record, the re-encryptions asked for again and the
  *   host names ask the flag (`chain-trust.ts`, `deliver.ts`, `host-names.ts`).
  *
+ * What it takes from its mailbox has a gate of its own (`AccountLife.mail`):
+ * a sign-out stops it first — the chain follower, a read of the mailbox, an
+ * acknowledgement ({@link takesMail}) — while the account still lets go of
+ * its push subscription, and stops the rest after.
+ *
  * The signal cuts short what is under way; what has already come back and is
  * about to write is held by the gates, which read the flag as late as they
  * can (inside the key store's transaction, at the write itself). What ends
@@ -41,6 +46,26 @@ export class AccountStopped extends Error {
   constructor() {
     super("this page's account stopped (signed out, wiped or let go of): nothing more is sent or written for it");
     this.name = "AccountStopped";
+  }
+}
+
+/** A gate that stops once and for good ({@link stop}): its flag set first, then its signal aborted. */
+export class Halt implements Gate {
+  private readonly aborting = new AbortController();
+  private halted = false;
+
+  get stopped(): boolean {
+    return this.halted;
+  }
+
+  get signal(): AbortSignal {
+    return this.aborting.signal;
+  }
+
+  stop(): void {
+    if (this.halted) return;
+    this.halted = true;
+    this.aborting.abort(new AccountStopped());
   }
 }
 
@@ -128,6 +153,18 @@ function gateWrites(store: KeyStore, gate: Gate): KeyStore {
     createdAfresh: () => store.createdAfresh?.() ?? false,
     list: store.list && ((prefix) => store.list!(prefix)),
   };
+}
+
+/**
+ * Whether `method` `url` takes from the account's mailbox — reads it
+ * (`GET /v1/mailbox`) or acknowledges a mail (`DELETE /v1/mailbox/{id}`) —
+ * rather than sends to one: what the account's mail gate holds
+ * (`AccountLife.mail`, `HubApi.gated`).
+ */
+export function takesMail(url: string, method = "GET"): boolean {
+  const path = new URL(url, "http://hub.invalid").pathname;
+  const verb = method.toUpperCase();
+  return (verb === "GET" && path === "/v1/mailbox") || (verb === "DELETE" && path.startsWith("/v1/mailbox/"));
 }
 
 /** `storage` as an account keeps its notes there: once it stopped, nothing is written or removed. Reads are the storage's own. */
