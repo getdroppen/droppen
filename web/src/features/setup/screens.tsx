@@ -83,7 +83,7 @@ export function WelcomeScreen({ tools, onStart, onSkipAll }: { tools: ToolsRepor
     <div data-testid="welcome" className="min-h-0 overflow-y-auto">
       <div className="grid min-h-full grid-cols-[minmax(0,1fr)_360px] max-[960px]:grid-cols-[minmax(0,1fr)]">
         <div className="pt-[72px] pr-10 pb-10 pl-12 max-[960px]:px-5 max-[960px]:pt-10 max-[960px]:pb-8">
-          <span data-label="" className="label-caps text-2xs text-muted">
+          <span data-label="" className="text-xs font-medium text-muted">
             {desktopSystem() === "linux" ? t("Droppen for Linux") : t("Droppen for Mac")}
           </span>
           <h1 className="mt-3.5 mb-4 max-w-[18em] text-[40px] leading-[1.02] font-semibold tracking-[-0.045em] max-[960px]:text-[30px] [:lang(ja)_&]:tracking-[-0.03em] [:lang(zh)_&]:tracking-[-0.03em]">
@@ -102,7 +102,7 @@ export function WelcomeScreen({ tools, onStart, onSkipAll }: { tools: ToolsRepor
           </div>
         </div>
         <aside className="flex flex-col border-l border-border max-[960px]:border-t max-[960px]:border-l-0">
-          <h2 data-label="" className="label-caps flex h-9 shrink-0 items-center border-b border-border px-5 text-2xs text-muted">
+          <h2 data-label="" className="flex h-9 shrink-0 items-center border-b border-border px-5 text-xs font-medium text-muted">
             {t("Get started with Droppen")}
           </h2>
           <ol>
@@ -172,9 +172,9 @@ function WhereCard({
       data-choice={choice}
       onClick={onPick}
       className={cn(
-        "-mt-px grid grid-cols-[13px_minmax(0,1fr)_auto] items-start gap-x-3.5 gap-y-1 border p-4 text-left first:mt-0",
-        checked ? "relative z-[1] border-fg" : "border-border hover:bg-hover",
-        disabled && "cursor-not-allowed hover:bg-transparent",
+        "grid grid-cols-[13px_minmax(0,1fr)_auto] items-start gap-x-3.5 gap-y-1 rounded-md border bg-card p-4 text-left shadow-card",
+        checked ? "border-fg" : "border-border-card hover:border-border-strong",
+        disabled && "cursor-not-allowed hover:border-border-card",
       )}
     >
       <span
@@ -186,7 +186,7 @@ function WhereCard({
       </span>
       <span className={cn("flex min-w-0 flex-wrap items-center gap-2 text-[14px] leading-5 font-semibold", disabled && "opacity-45")}>
         {title}
-        {recommended && <Badge className="tracking-[0.06em] text-fg uppercase shadow-[inset_0_0_0_1px_var(--color-fg)]">{t("Recommended")}</Badge>}
+        {recommended && <Badge className="font-medium text-fg shadow-[inset_0_0_0_1px_var(--color-fg)]">{t("Recommended")}</Badge>}
       </span>
       <span className={cn("inline-flex items-center gap-1 font-mono text-2xs leading-5 font-medium whitespace-nowrap text-fg", disabled && "opacity-45")}>
         {action}
@@ -232,7 +232,7 @@ export function WhereStep({ progress, online, onChange, signIn }: StepProps) {
   };
   return (
     <>
-      <div ref={group} role="radiogroup" aria-label={t("Where will you use Droppen?")} onKeyDown={onKeyDown} className="flex max-w-[720px] flex-col">
+      <div ref={group} role="radiogroup" aria-label={t("Where will you use Droppen?")} onKeyDown={onKeyDown} className="flex max-w-[720px] flex-col gap-2.5">
         <WhereCard
           choice="droppen"
           checked={chosen === "droppen"}
@@ -338,7 +338,7 @@ export function WrapStep({ progress, tools, signIn }: StepProps) {
   const cwd = progress.steps.first === "done" ? progress.first.cwd : null;
   return (
     <>
-      <div className="max-w-[760px] border border-border">
+      <div className="max-w-[760px] overflow-hidden rounded-md border border-border">
         {startAtLoginOffered() && (
           <WrapRow
             testId="wrap-login"
@@ -374,7 +374,7 @@ export function WrapStep({ progress, tools, signIn }: StepProps) {
         />
       </div>
       <div className="mt-5 max-w-[760px]">
-        <h2 data-label="" className="label-caps mb-2 text-2xs text-muted">
+        <h2 data-label="" className="mb-2 text-xs font-medium text-muted">
           {t("What's set")}
         </h2>
         <table data-testid="wrap-summary" className="w-full border-collapse text-xs">

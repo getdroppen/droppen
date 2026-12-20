@@ -240,7 +240,7 @@ export function ApiKeyForm({ primary, online, onSubmit, onCancel }: { primary: b
     onSubmit(value);
   };
   return (
-    <div data-testid="apikey-form" className="mt-1 border border-fg p-3">
+    <div data-testid="apikey-form" className="mt-1 rounded-md border border-border-strong bg-bg p-3">
       <label className="flex max-w-[28rem] flex-col gap-1">
         <span className="text-xs font-semibold">{t("OpenAI API key")}</span>
         <Input
@@ -275,7 +275,7 @@ function ChoosePathForm({ id, primary, onUse, onCancel, busy }: { id: ToolId; pr
   const { t } = useTranslation();
   const [path, setPath] = useState("");
   return (
-    <div data-testid="choose-path" className="mt-1 border border-fg p-3">
+    <div data-testid="choose-path" className="mt-1 rounded-md border border-border-strong bg-bg p-3">
       <label className="flex flex-col gap-1">
         <span className="text-xs font-semibold">{t("Where is it?")}</span>
         <Input
@@ -329,7 +329,7 @@ function ConfirmBox({
   const { unavailable } = methodChoices(commands, tool.id, ui.kind);
   const docs = docsFor(commands, tool.id);
   return (
-    <div data-testid="confirm-box" className="border border-fg p-3.5">
+    <div data-testid="confirm-box" className="rounded-md border border-border-strong bg-bg p-3.5">
       {offered.length > 1 && (
         <div className="mb-3 flex flex-wrap items-center gap-3">
           <span className="text-xs font-semibold">{t("How to install")}</span>
@@ -442,7 +442,7 @@ function CardBody({
   const shellKey =
     tool.shellKey && !tool.ready ? (
       <div data-testid="shell-key" className="mt-3 grid grid-cols-[14px_minmax(0,1fr)] items-start gap-2 border-t border-border pt-3 text-xs leading-[18px] text-muted">
-        <KeyIcon className="mt-0.5 size-3.5 text-warn-fg" aria-hidden="true" />
+        <KeyIcon data-signal="warn" className="mt-0.5 size-3.5 text-warn-fg" aria-hidden="true" />
         <div>
           <span>{t(SHELL_KEY[id])}</span>{" "}
           <LinkButton onClick={() => acts.openAdvanced(id === "claude" ? "env" : "codex")}>{t("Add it to Droppen")}</LinkButton>
@@ -513,7 +513,7 @@ function CardBody({
                 </Button>
               </Actions>
               {ui.noBrowser && (
-                <div data-testid="no-browser" className="mt-2.5 border border-fg p-3">
+                <div data-testid="no-browser" className="mt-2.5 rounded-md border border-border-strong bg-bg p-3">
                   <p className="text-xs leading-[18px]">{t(NO_BROWSER[id])}</p>
                   {id === "codex" && (
                     <Actions>
@@ -751,7 +751,7 @@ function MoreMenu({ onSso, disabled }: { onSso: () => void; disabled: boolean })
   const { t } = useTranslation();
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger disabled={disabled} aria-label={t("More")} title={t("More")} className="flex h-7 items-center gap-1 px-1.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40">
+      <DropdownMenuTrigger disabled={disabled} aria-label={t("More")} title={t("More")} className="flex h-7 items-center gap-1 rounded-sm px-1.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40">
         <DotsThreeIcon className="size-3.5" />
         {t("More")}
       </DropdownMenuTrigger>
@@ -770,7 +770,7 @@ export function ToolCard(props: Parameters<typeof CardBody>[0] & { homeDir: stri
   const installed = tool?.found && !["notInstalled", "notFound"].includes(state);
   const meta = installed ? [tool.version, shortenHome(tool.found!.path, homeDir)].filter(Boolean).join(" · ") : "";
   return (
-    <section data-tool={id} data-state={state} aria-labelledby={`setup-tool-${id}`} className="mt-4 border border-border first:mt-0">
+    <section data-tool={id} data-state={state} aria-labelledby={`setup-tool-${id}`} className="mt-4 rounded-md border border-border-card bg-card shadow-card first:mt-0">
       <header className="flex min-h-10 items-center gap-2.5 border-b border-border px-3.5 py-2">
         <span id={`setup-tool-${id}`} className="text-[13px] leading-[18px] font-semibold">
           {TOOL_NAME[id]}
