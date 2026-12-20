@@ -16,7 +16,7 @@ import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { StatusBadge } from "../src/features/sessions/sessions-layout.js";
-import { ActivityBar, AwaitingBackgroundNotice } from "../src/features/sessions/activity-bar.js";
+import { ActivityBar } from "../src/features/sessions/activity-bar.js";
 import { BackgroundTaskPanel } from "../src/features/sessions/background-panel.js";
 import { createDraftStore, thinkingOf } from "../src/features/sessions/stream-draft.js";
 import {
@@ -320,20 +320,6 @@ test("the strip names the child work that is still out there", () => {
   assert.match(html, /subagent/);
   assert.match(html, /review the diff/);
   assert.match(html, /code-review/, "the caption the CLI recorded, as a tooltip");
-});
-
-/* ── the parked-settings notice ─────────────────────────────────────────── */
-
-test("a message parked behind background work says so", () => {
-  const html = draw(<AwaitingBackgroundNotice resident={resident({ queued: 1, background: 2, awaitingBackground: true })} />);
-  assert.match(html, /needs a fresh session process/);
-  assert.match(html, /2 background tasks/);
-  assert.match(html, /text-warn/, "it is a wait the user did not ask for: amber, not green");
-});
-
-test("nothing is parked, so nothing is said", () => {
-  assert.equal(draw(<AwaitingBackgroundNotice resident={resident({ queued: 1 })} />), "");
-  assert.equal(draw(<AwaitingBackgroundNotice resident={null} />), "");
 });
 
 /* ── the floating list of live children ─────────────────────────────────── */

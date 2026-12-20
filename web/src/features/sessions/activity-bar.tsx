@@ -1,11 +1,10 @@
 /*
- * The live lines above the composer: what the session is doing now, and why
- * the message at the head of the queue is waiting.
+ * The live line above the composer: what the session is doing now.
  */
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { LiveDot } from "@/components/live-dot";
-import type { ActivityBanner, LiveSubtask, ResidentInfo, TurnProgress } from "@/features/sessions/session-activity";
+import type { ActivityBanner, LiveSubtask, TurnProgress } from "@/features/sessions/session-activity";
 import type { DraftStore } from "@/features/sessions/stream-draft";
 import { TurnStatus } from "@/features/sessions/turn-status";
 import { useTicker } from "@/lib/ticker";
@@ -116,29 +115,6 @@ export function ActivityBar({
           <span className="shrink-0">↳ {subtask.background ? t("bg") : t("subagent")}</span>
           <span className="min-w-0 flex-1 truncate">{subtask.text}</span>
         </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * Why the message at the head of the queue has not gone in.
- *
- * A settings change needs a new process, and starting one would kill the
- * background work the current process is minding — so the message parks. It is
- * the one wait with no visible cause, and silence here is indistinguishable
- * from a message that was simply dropped.
- */
-export function AwaitingBackgroundNotice({ resident }: { resident: ResidentInfo | null }) {
-  const { t } = useTranslation();
-  if (!resident?.awaitingBackground) return null;
-  return (
-    <div data-signal="waiting" className="border-t border-border px-4 py-1 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]">
-      {t(
-        resident.background === 1
-          ? "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless"
-          : "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless",
-        { n: resident.background },
       )}
     </div>
   );
