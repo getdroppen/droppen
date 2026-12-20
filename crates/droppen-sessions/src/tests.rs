@@ -159,6 +159,8 @@ fn resident(phase: ResidentPhase, queued: u32, background: u32) -> ResidentInfo 
         turn_started_at: Nullable(None),
         asking: false,
         turbo: None,
+        permission_mode: None,
+        scheduled: None,
     }
 }
 
@@ -373,4 +375,27 @@ fn a_scope_filter_admits_exactly_what_it_names() {
     assert!(ScopeFilter::External.admits(SessionScope::External));
     assert!(!ScopeFilter::External.admits(SessionScope::Owned));
     assert!(ScopeFilter::All.admits(SessionScope::Owned) && ScopeFilter::All.admits(SessionScope::External));
+}
+
+/// The two fields the composer reads to tell a setting waiting to apply from
+/// one in force are spelled as a client reads them, and are absent — not
+/// `null` — from a row with nothing to say, so the bytes of every row from an
+/// engine that says nothing stay what they were.
+#[test]
+fn the_running_mode_and_scheduled_work_are_on_the_row_only_when_known() {
+    let mut known = resident(ResidentPhase::Idle, 0, 0);
+    known.permission_mode = Some("plan".into());
+    known.scheduled = Some(2);
+    let wire = serde_json::to_value(&known).unwrap();
+    assert_eq!(wire["permissionMode"], "plan");
+    assert_eq!(wire["scheduled"], 2);
+    assert_eq!(serde_json::from_value::<ResidentInfo>(wire).unwrap(), known);
+
+    let unknown = serde_json::to_value(resident(ResidentPhase::Idle, 0, 0)).unwrap();
+    assert!(unknown.get("permissionMode").is_none(), "{unknown}");
+    assert!(unknown.get("scheduled").is_none(), "{unknown}");
+    assert_eq!(
+        serde_json::from_value::<ResidentInfo>(unknown).unwrap(),
+        resident(ResidentPhase::Idle, 0, 0)
+    );
 }

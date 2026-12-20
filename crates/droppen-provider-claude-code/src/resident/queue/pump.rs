@@ -397,27 +397,32 @@ impl Driver {
 
     /// Replace the running process with one started under `recipe`.
     ///
-    /// Only ever from idle, so the polite shutdown is the whole of it: stdin
-    /// closes, claude exits zero, and the kill below is for a CLI that will
-    /// not. A replacement that cannot be started leaves the closed link in
-    /// place on purpose — the driver's own `recv` sees the end immediately and
-    /// winds the session up through the one path that does that properly.
+    /// Only ever from idle, so the polite shutdown is most of it: stdin
+    /// closes and claude exits zero. A CLI that will not — one minding
+    /// background work — is stopped the way a retirement stops it, `SIGTERM`
+    /// and then `SIGKILL` ([`Driver::escalate_stop`]), so that it can end the
+    /// background tasks it started in sessions of their own before anything
+    /// harder is tried. A replacement that cannot be started leaves the closed
+    /// link in place on purpose — the driver's own `recv` sees the end
+    /// immediately and winds the session up through the one path that does
+    /// that properly.
     pub(in super::super) async fn respawn(&mut self, recipe: &Recipe) {
         tracing::info!(session = %self.id, "the session's settings changed; restarting claude");
-        if self.link.close_stdin().await.is_err() {
-            self.link.kill_claude(libc::SIGTERM);
-        }
-        let deadline = tokio::time::Instant::now() + CLOSE_GRACE;
-        loop {
-            match tokio::time::timeout_at(deadline, self.link.recv()).await {
-                Ok(Some(_)) => continue,
-                Ok(None) => break,
-                Err(_) => {
-                    tracing::warn!(session = %self.id, "claude did not exit when its stdin closed; killing it");
-                    self.link.kill_claude(libc::SIGKILL);
-                    break;
-                }
-            }
+        let tasks = self.background.len();
+        let (stage, exited) = self.stop_for_replacement().await;
+        // What happened to the background tasks is what the way it ended
+        // allows: `SIGTERM` or an exit of its own let claude end them, and a
+        // `SIGKILL` reaches its process group only.
+        if !exited {
+            tracing::error!(session = %self.id, tasks, "claude did not exit even after SIGKILL; starting its replacement anyway");
+        } else if stage == RetireStage::Killed && tasks > 0 {
+            tracing::warn!(
+                session = %self.id,
+                tasks,
+                "claude had to be killed; background tasks it ran in sessions of their own may still be running"
+            );
+        } else {
+            tracing::info!(session = %self.id, tasks, ?stage, "the replaced claude exited");
         }
         // Always a resume from here: the process being replaced has written the
         // transcript this one has to continue, whatever selector started it.
@@ -426,6 +431,27 @@ impl Driver {
             Err(error) => {
                 tracing::error!(session = %self.id, %error, "cannot restart claude under the new settings");
                 self.fatal = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Stop the process [`Driver::respawn`] replaces, climbing the stop ladder
+    /// a retirement for settings does ([`Driver::begin_stopping`]), and wait
+    /// for it to exit. The last rung reached, and whether the exit was seen.
+    async fn stop_for_replacement(&mut self) -> (RetireStage, bool) {
+        let mut stage = self.begin_stopping().await;
+        loop {
+            let deadline = tokio::time::Instant::now() + self.stop_grace(stage);
+            loop {
+                match tokio::time::timeout_at(deadline, self.link.recv()).await {
+                    Ok(Some(_)) => continue,
+                    Ok(None) => return (stage, true),
+                    Err(_) => break,
+                }
+            }
+            match self.escalate_stop(stage, true) {
+                Some(next) => stage = next,
+                None => return (stage, false),
             }
         }
     }
@@ -488,8 +514,10 @@ impl Driver {
             self.runs.host.journal.mark_hold(&self.record, self.hold.clone());
         }
         // Known again, whatever it was before: this driver started the process
-        // itself, and the record it just wrote says the same thing.
+        // itself, and the record it just wrote says the same thing. What mode
+        // it runs in is its own word again, once its `init` says.
         self.live = Some(recipe.fingerprint.clone());
+        self.cli_permission = None;
         if recipe.workdir.is_some() {
             self.cwd = recipe.workdir.clone();
         }
@@ -508,16 +536,17 @@ impl Driver {
         // Session-only cron jobs and scheduled wakeups live only in the old
         // process's memory and die with it.
         self.scheduled.clear();
-        // The background tasks belonged to the process that is gone, and they
-        // went with it — claude does not hand a subagent to its successor. A
-        // fresh process only announces the list when it *changes*, so a set
-        // carried across would never be contradicted and would hold every later
-        // settings change hostage to work that stopped existing here.
+        // The background tasks belonged to the process that is gone, and
+        // claude does not hand them to its successor: whatever became of them
+        // (see `respawn`), they are no longer this session's. A fresh process
+        // only announces the list when it *changes*, so a set carried across
+        // would never be contradicted and would hold every later settings
+        // change hostage to work this session no longer has.
         if !self.background.is_empty() {
             tracing::info!(
                 session = %self.id,
                 tasks = self.background.len(),
-                "the replaced process took its background tasks with it"
+                "the replaced process's background tasks are no longer this session's"
             );
             self.background.clear();
         }

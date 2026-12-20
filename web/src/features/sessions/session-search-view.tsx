@@ -1048,7 +1048,7 @@ export function SearchButton({ onClick }: { onClick: () => void }) {
       title={t("search in this session")}
       aria-label={t("search in this session")}
       onClick={onClick}
-      className={ICON_BUTTON}
+      className={cn(ICON_BUTTON, "pointer-coarse:-mx-1 pointer-coarse:size-9 pointer-coarse:focus-visible:-outline-offset-2")}
     >
       <MagnifyingGlassIcon className="size-3.5" />
     </button>
@@ -1200,7 +1200,7 @@ export function SessionSearchBar({ search }: { search: SessionSearch }) {
           ref={listRef}
           role="listbox"
           aria-label={t("list of matches")}
-          className="absolute inset-x-0 top-full z-40 max-h-[min(18rem,50vh)] overflow-y-auto border-b border-border-strong bg-bg"
+          className="absolute inset-x-2 top-full z-40 mt-1 max-h-[min(18rem,50vh)] overflow-y-auto rounded-md border border-border-pop bg-pop p-px shadow-popover"
         >
           {result!.ordered.map((match, at) => (
             <li key={match.index} role="option" aria-selected={at === position}>
@@ -1211,8 +1211,8 @@ export function SessionSearchBar({ search }: { search: SessionSearch }) {
                   search.jumpTo(at);
                 }}
                 className={cn(
-                  "flex w-full min-w-0 items-start gap-1.5 border-b border-border px-2 py-1 text-left hover:bg-hover",
-                  at === position && "bg-accent/10",
+                  "flex w-full min-w-0 items-start gap-1.5 rounded-sm px-2 py-1 text-left hover:bg-hover focus-visible:-outline-offset-2",
+                  at === position && "bg-selected",
                 )}
               >
                 <MatchIcon match={match} />

@@ -200,6 +200,40 @@ pub(super) fn apply_turn_ack_settings(state: &mut State, sent_params: &Value, is
 }
 
 impl Driver {
+    /// Keep [`State::permission`] naming the policy a turn just started
+    /// under: the name it already has while that still names the policy —
+    /// a pick may have chosen it after this message was sent — else the one
+    /// the message asked for. A message that named none left the policy as
+    /// it was, and the name with it.
+    pub(super) fn name_running_policy(&mut self, asked: Option<String>) {
+        let running = &self.state.settings["sandboxPolicy"];
+        if self
+            .state
+            .permission
+            .as_deref()
+            .is_some_and(|kept| super::protocol::names_policy(running, kept))
+        {
+            return;
+        }
+        if asked.is_some() {
+            self.state.permission = asked;
+        }
+    }
+
+    /// [`Cmd::PermissionPicked`]: a pick that runs the policy the session's
+    /// turns already run under — `bypass-all` over `full-access`, or back —
+    /// changes nothing in the process, so it is what the process runs from
+    /// now on. A pick of another policy waits for the turn that carries it.
+    pub(super) fn on_permission_picked(&mut self, permission: String) {
+        if self.state.permission.as_deref() == Some(permission.as_str())
+            || !super::protocol::names_policy(&self.state.settings["sandboxPolicy"], &permission)
+        {
+            return;
+        }
+        self.state.permission = Some(permission);
+        self.checkpoint();
+    }
+
     /// Write a `turn/start` or `turn/steer` request to Codex, resolving
     /// `approvalPolicy` and `approvalsReviewer` against
     /// `self.state.granular_supported` and the turn's effective sandbox policy.
@@ -270,7 +304,7 @@ impl Driver {
                         "Codex connection lost; restart the server to reattach",
                     )));
                 }
-                Ok(Some(Cmd::RefreshMcp)) => {}
+                Ok(Some(Cmd::RefreshMcp | Cmd::PermissionPicked(_))) => {}
                 Ok(Some(Cmd::RespondPermission { respond, .. })) => {
                     let _ = respond.send(PermissionOutcome::Unreachable);
                 }

@@ -135,15 +135,20 @@ impl Driver {
         if self.retiring {
             return self.retire_deadline.map(|at| (at, DeadlineKind::RetireEscalate));
         }
-        if self.is_busy_for_idle() {
-            return None;
-        }
+        // Scheduled work runs out on its own clock, whatever else the process
+        // is busy with, and the row counts it: a wakeup that passes while a
+        // background task runs must stop being counted then, not when the
+        // task ends. Its expiry only prunes and publishes, so it is safe in
+        // any state but a replay, which is still finding out what is scheduled.
         let now = Instant::now();
-        if self.scheduled.has_active(now) {
+        if !self.replaying && self.scheduled.has_active(now) {
             return self
                 .scheduled
                 .next_expiry(now)
                 .map(|at| (tokio::time::Instant::from_std(at), DeadlineKind::ScheduledExpiry));
+        }
+        if self.is_busy_for_idle() {
+            return None;
         }
         let since = self.idle_since?;
         self.idle_guard
@@ -312,58 +317,111 @@ impl Driver {
         if let Some(alerts) = self.runs.host.alerts.get() {
             alerts.retired(Source::Claude, &self.id);
         }
+        self.retire_stage = self.begin_stopping().await;
+        self.retire_deadline = Some(tokio::time::Instant::now() + self.stop_grace(self.retire_stage));
+    }
+
+    /// The first rung of stopping the process: its stdin closed, or `SIGTERM`
+    /// at once when that write fails.
+    ///
+    /// The ladder — this, then [`Driver::escalate_stop`] after each
+    /// [`Driver::stop_grace`] — is the one way this driver stops a process,
+    /// whether it is retiring it ([`Driver::on_retire_escalate`]) or replacing
+    /// it for new settings ([`Driver::respawn`]). `SIGTERM` comes before any
+    /// `SIGKILL` because it is what lets claude end the background tasks it
+    /// started in sessions of their own, which a kill of its process group
+    /// does not reach.
+    pub(in super::super) async fn begin_stopping(&mut self) -> RetireStage {
         if self.link.close_stdin().await.is_ok() {
-            self.retire_stage = RetireStage::StdinClosed;
-            self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.close_grace);
+            RetireStage::StdinClosed
         } else {
             self.link.kill_claude(libc::SIGTERM);
-            self.retire_stage = RetireStage::SigtermSent;
-            self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
+            RetireStage::SigtermSent
         }
+    }
+
+    /// How long the process gets at `stage` of being stopped before the next
+    /// rung: `close_grace` to exit on its stdin closing, `retire_term_grace`
+    /// after a signal.
+    pub(in super::super) fn stop_grace(&self, stage: RetireStage) -> Duration {
+        match stage {
+            RetireStage::StdinClosed => self.runs.close_grace,
+            RetireStage::None | RetireStage::SigtermSent | RetireStage::Killed | RetireStage::TimedOut => self.runs.retire_term_grace,
+        }
+    }
+
+    /// Climb one rung from `stage`, a process that has not exited in its
+    /// grace: `SIGTERM` after stdin, then `SIGKILL` after `SIGTERM` when
+    /// `may_kill`. The stage reached, or `None` when there is no rung left.
+    pub(in super::super) fn escalate_stop(&mut self, stage: RetireStage, may_kill: bool) -> Option<RetireStage> {
+        let (signal, name, next) = match stage {
+            RetireStage::StdinClosed => (libc::SIGTERM, "SIGTERM", RetireStage::SigtermSent),
+            RetireStage::SigtermSent if may_kill => (libc::SIGKILL, "SIGKILL", RetireStage::Killed),
+            RetireStage::None | RetireStage::SigtermSent | RetireStage::Killed | RetireStage::TimedOut => return None,
+        };
+        tracing::warn!(session = %self.id, pid = self.link.claude_pid(), signal = name, ?stage, "claude did not exit in its grace; signalling it");
+        self.link.kill_claude(signal);
+        Some(next)
     }
 
     /// Escalate an in-progress graceful retirement when its deadline expires.
     ///
-    /// Escalates from stdin EOF to `SIGTERM`, and after `retire_term_grace`
-    /// without exit transitions to [`RetireStage::TimedOut`]: releases the boot
-    /// semaphore permit, fails parked deliveries and archive waiters with a
-    /// bounded error naming the wedged PID, and emits an alert — never sends
-    /// `SIGKILL`.
+    /// Climbs the stop ladder ([`Driver::escalate_stop`]) from stdin EOF to
+    /// `SIGTERM`, and after `retire_term_grace` without exit transitions to
+    /// [`RetireStage::TimedOut`]: releases the boot semaphore permit, fails
+    /// parked deliveries and archive waiters with a bounded error naming the
+    /// wedged PID, and emits an alert — never sends `SIGKILL`, with one
+    /// exception. A retirement that applies settings
+    /// ([`RetireReason::ApplySettings`]) is a restart somebody asked for and
+    /// confirmed, so it ends the way a settings respawn does: `SIGKILL` once
+    /// `SIGTERM` has had its grace, and only then the time-out.
     pub(in super::super) fn on_retire_escalate(&mut self) {
-        let pid = self.link.claude_pid();
-        match self.retire_stage {
-            RetireStage::StdinClosed => {
-                tracing::warn!(session = %self.id, pid, "claude did not exit after stdin closed; sending SIGTERM");
-                self.link.kill_claude(libc::SIGTERM);
-                self.retire_stage = RetireStage::SigtermSent;
-                self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
-            }
-            RetireStage::SigtermSent => {
-                let msg = format!("Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits");
-                tracing::error!(
-                    session = %self.id,
-                    pid,
-                    "claude has not exited after SIGTERM during graceful retirement; releasing boot permit and failing parked sends without SIGKILL"
-                );
-                self.retire_stage = RetireStage::TimedOut;
-                self.retire_deadline = None;
-                // Release the boot semaphore slot so a wedged process never
-                // starves other archived residents waiting to retire.
-                self.retire_permit = None;
-                if let Some(alerts) = self.runs.host.alerts.get() {
-                    alerts.retire_timeout(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), msg.clone());
-                }
-                for tx in self.parked_deliveries.drain(..) {
-                    let _ = tx.send(LandOutcome::Rejected(msg.clone()));
-                }
-                for tx in self.retire_waiters.drain(..) {
-                    let _ = tx.send(Err(droppen_provider::ArchiveRefusal::Other(msg.clone())));
-                }
-            }
-            RetireStage::None | RetireStage::TimedOut => {
-                self.retire_deadline = None;
-            }
+        if matches!(self.retire_stage, RetireStage::None | RetireStage::TimedOut) {
+            self.retire_deadline = None;
+            return;
         }
+        let may_kill = self.retire_reason == Some(RetireReason::ApplySettings);
+        if let Some(next) = self.escalate_stop(self.retire_stage, may_kill) {
+            self.retire_stage = next;
+            self.retire_deadline = Some(tokio::time::Instant::now() + self.stop_grace(next));
+            return;
+        }
+        // No rung left: the last signal's grace is over.
+        let msg = self.retire_timeout_message();
+        tracing::error!(
+            session = %self.id,
+            pid = self.link.claude_pid(),
+            killed = self.retire_stage == RetireStage::Killed,
+            "claude has not exited after its last signal during graceful retirement; releasing boot permit and failing parked sends"
+        );
+        self.retire_stage = RetireStage::TimedOut;
+        self.retire_deadline = None;
+        // Release the boot semaphore slot so a wedged process never
+        // starves other archived residents waiting to retire.
+        self.retire_permit = None;
+        if let Some(alerts) = self.runs.host.alerts.get() {
+            alerts.retire_timeout(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), msg.clone());
+        }
+        for tx in self.parked_deliveries.drain(..) {
+            let _ = tx.send(LandOutcome::Rejected(msg.clone()));
+        }
+        for tx in self.retire_waiters.drain(..) {
+            let _ = tx.send(Err(droppen_provider::ArchiveRefusal::Other(msg.clone())));
+        }
+    }
+
+    /// What a retirement that has timed out says to everybody still waiting
+    /// on it: the pid, and the last signal it did not stop after — `SIGKILL`
+    /// for a retirement applying settings, which is the only one that sends
+    /// it ([`RetireReason::ApplySettings`]), `SIGTERM` for the others.
+    pub(in super::super) fn retire_timeout_message(&self) -> String {
+        let pid = self.link.claude_pid();
+        let signal = if self.retire_reason == Some(RetireReason::ApplySettings) {
+            "SIGKILL"
+        } else {
+            "SIGTERM"
+        };
+        format!("Claude session (pid {pid}) did not stop after {signal}; end pid {pid} manually or retry once it exits")
     }
 
     /// Evaluate an adopted session that was already archived at boot once its

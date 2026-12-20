@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
  *
  * The title row is the shared 32px header line (docs/ui-spec.md §3): its bottom
  * hairline continues the rail's and the list's, which is where the shell's
- * registration marks sit. The metadata row below is mono and muted.
+ * registration marks sit. Under a finger it is 44px at any width, so its 36px
+ * buttons stay inside it. The metadata row below is mono and muted.
  */
 export function SessionHeader({
   titleRow,
@@ -18,7 +19,7 @@ export function SessionHeader({
 }) {
   return (
     <header className="min-w-0 shrink-0 bg-bg">
-      <div className="flex h-8 min-w-0 items-center gap-2 border-b border-border pr-1.5 pl-4 max-md:h-11 max-md:pl-1">
+      <div className="flex h-8 min-w-0 items-center gap-2 border-b border-border pr-1.5 pl-4 max-md:h-11 max-md:pl-1 pointer-coarse:h-11">
         {titleRow}
         {paneActions && <div className="flex shrink-0 items-center gap-1">{paneActions}</div>}
       </div>

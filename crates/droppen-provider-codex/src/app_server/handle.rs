@@ -39,6 +39,12 @@ pub(crate) struct State {
     pub(super) active_message: Option<String>,
     pub(super) queue: Vec<Message>,
     pub(super) settings: Value,
+    /// The permission id the session last asked for: by the last message to
+    /// start a turn that named one, or by a pick that runs the same policy as
+    /// the running turn ([`Cmd::PermissionPicked`]). Read only to name the
+    /// policy in `settings` ([`super::protocol::permission_mode`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) permission: Option<String>,
     /// Settings captured before an MCP respawn or crash-recovery restart so the
     /// next `turn/start` backfills omitted fields instead of reverting to CLI defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +84,11 @@ pub(super) struct DeliveryRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Message {
     pub(super) id: String,
+    /// The permission id this message asked for, when it named one: what
+    /// its `sandboxPolicy` was built from, kept because two ids build the
+    /// same policy ([`super::protocol::permission_mode`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) permission: Option<String>,
     pub(super) text: String,
     pub(super) params: Value,
     // Persisted BEFORE writing. An unanswered request is never blindly retried.
@@ -333,6 +344,9 @@ impl Handle {
             // Codex states each turn's window itself.
             model: None,
             turbo: None,
+            permission_mode: super::protocol::permission_mode(&state.settings["sandboxPolicy"], state.permission.as_deref()),
+            // Codex schedules nothing this server can see.
+            scheduled: None,
         }
     }
     pub(crate) fn info(&self) -> droppen_sessions::ResidentInfo {
@@ -364,6 +378,11 @@ impl Handle {
         };
         self.tx.send(Cmd::Interrupt(stop)).is_ok()
     }
+    /// The session's permission was picked as `permission`; see
+    /// [`Cmd::PermissionPicked`].
+    pub(crate) fn permission_picked(&self, permission: &str) {
+        let _ = self.tx.send(Cmd::PermissionPicked(permission.to_owned()));
+    }
     pub(crate) async fn queue_action(&self, id: &str, steer: bool) -> QueueOutcome {
         let (reply, rx) = oneshot::channel();
         if self.tx.send(Cmd::Queue { id: id.into(), steer, reply }).is_err() {
@@ -388,6 +407,10 @@ pub(super) enum Cmd {
     /// The instance's extra MCP servers changed: retire now if idle, else
     /// respawn between turns.
     RefreshMcp,
+    /// The session's permission was picked as this id: recorded as the name
+    /// of the running policy when it maps to the same one, as `full-access`
+    /// and `bypass-all` both do. See [`State::permission`].
+    PermissionPicked(String),
     /// Answer a pending MCP tool-call approval prompt.
     RespondPermission {
         request_id: String,

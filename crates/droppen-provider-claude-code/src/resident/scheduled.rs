@@ -372,6 +372,14 @@ impl ScheduledTasks {
             .filter(|job| job.expires_at.is_none_or(|until| now < until))
             .count()
     }
+
+    /// How many scheduled tasks are live at `now`: each cron job, and the
+    /// pending wakeup as one. What `ResidentInfo::scheduled` reports, and
+    /// what replacing or retiring the process would end.
+    pub(super) fn active_count(&self, now: Instant) -> usize {
+        let crons = self.crons.values().filter(|job| job.expires_at.is_none_or(|until| now < until)).count();
+        crons + usize::from(self.wakeup_until.is_some_and(|until| now < until))
+    }
 }
 
 /// Compute the next local wall-clock firing time strictly after `after` for a

@@ -4,12 +4,12 @@
  * for each state, and the card's header. `tools-step.tsx` owns the live step:
  * polling, the actions and the view around these cards.
  */
-import { Menu } from "@base-ui/react/menu";
 import { DotsThreeIcon, KeyIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LiveDot } from "@/components/live-dot";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import type { Quota, QuotaWindow } from "@/features/accounts/use-accounts";
 import { type DesktopSystem, desktopSystemOf } from "@/lib/desktop-app";
@@ -750,21 +750,15 @@ function CardBody({
 function MoreMenu({ onSso, disabled }: { onSso: () => void; disabled: boolean }) {
   const { t } = useTranslation();
   return (
-    <Menu.Root>
-      <Menu.Trigger disabled={disabled} aria-label={t("More")} title={t("More")} className="flex h-7 items-center gap-1 px-1.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40">
+    <DropdownMenu>
+      <DropdownMenuTrigger disabled={disabled} aria-label={t("More")} title={t("More")} className="flex h-7 items-center gap-1 px-1.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40">
         <DotsThreeIcon className="size-3.5" />
         {t("More")}
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner side="bottom" align="start" sideOffset={4} className="z-50 outline-none">
-          <Menu.Popup className="min-w-44 border border-border-strong bg-bg py-1 outline-none">
-            <Menu.Item onClick={onSso} className="flex w-full cursor-pointer items-center px-3 py-1 text-left text-xs text-fg outline-none data-[highlighted]:bg-hover">
-              {t("Sign in with single sign-on (SSO)")}
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="bottom" align="start" sideOffset={4} className="min-w-44">
+        <DropdownMenuItem onClick={onSso}>{t("Sign in with single sign-on (SSO)")}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

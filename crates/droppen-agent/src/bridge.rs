@@ -241,6 +241,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("POST", "/api/sessions/{source}/{id}/tasks/{taskId}/stop", Use),
         ("DELETE", "/api/sessions/{source}/{id}/queue/{qid}", Use),
         ("POST", "/api/sessions/{source}/{id}/queue/{qid}/steer", Use),
+        // Restarts or retires the session's process, as a steer from idle
+        // does: using the computer, like the queue routes beside it.
+        ("POST", "/api/sessions/{source}/{id}/settings/apply", Use),
         ("GET", "/api/sessions/{source}/{id}/questions", Use),
         ("POST", "/api/sessions/{source}/{id}/questions/{requestId}/answer", Use),
         ("POST", "/api/sessions/{source}/{id}/questions/{requestId}/dismiss", Use),

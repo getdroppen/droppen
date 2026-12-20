@@ -1,5 +1,6 @@
 //! Unit and harness tests for the Claude Code resident driver.
 
+mod apply_tests;
 mod background_and_recovery;
 mod mcp_tests;
 mod question_tests;
@@ -635,12 +636,39 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
         classify(r#"{"type":"system","subtype":"init","session_id":"abc","model":"claude-haiku-4-5-20251001","tools":[]}"#),
         Event::Init {
             session: Some("abc".into()),
+            permission_mode: None,
             model: Some("claude-haiku-4-5-20251001".into())
         }
     );
     assert_eq!(
+        classify(r#"{"type":"system","subtype":"init","session_id":"abc","permissionMode":"plan"}"#),
+        Event::Init {
+            session: Some("abc".into()),
+            model: None,
+            permission_mode: Some("plan".into()),
+        },
+        "the mode the CLI says it runs in"
+    );
+    for blank in ["", "  "] {
+        assert_eq!(
+            classify(&format!(
+                r#"{{"type":"system","subtype":"init","session_id":"abc","permissionMode":"{blank}"}}"#
+            )),
+            Event::Init {
+                session: Some("abc".into()),
+                model: None,
+                permission_mode: None,
+            },
+            "a blank mode says nothing: {blank:?}"
+        );
+    }
+    assert_eq!(
         classify(r#"{"type":"system","subtype":"init"}"#),
-        Event::Init { session: None, model: None },
+        Event::Init {
+            session: None,
+            model: None,
+            permission_mode: None,
+        },
         "an init with no id still means the process is listening"
     );
     assert_eq!(
@@ -807,6 +835,8 @@ async fn the_registry_reads_claude_code_s_runs_for_the_list_and_the_boot_pass() 
         permission: None,
         model: None,
         turbo: None,
+        permission_mode: None,
+        scheduled: None,
     }));
     claude.residents.lock().expect("residents").insert(HELD.to_string(), Handle { tx, shared });
 

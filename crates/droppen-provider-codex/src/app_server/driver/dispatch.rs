@@ -237,6 +237,7 @@ impl Driver {
                 }
             }
             Cmd::RefreshMcp => self.on_refresh_mcp(),
+            Cmd::PermissionPicked(permission) => self.on_permission_picked(permission),
             Cmd::RespondPermission {
                 request_id,
                 reply,
@@ -344,6 +345,7 @@ impl Driver {
                         }
                     }
                     super::super::driver_io::apply_turn_ack_settings(&mut self.state, &sent.params, self.record.payload.chat == Some(true));
+                    self.name_running_policy(sent.permission);
                 }
                 QueueOutcome::Done
             };

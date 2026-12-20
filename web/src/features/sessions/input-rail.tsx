@@ -28,7 +28,7 @@ export { InputListButton } from "./input-list";
 export { useInputRail } from "./use-input-rail";
 
 /** The cards' surface (`peer-message.tsx`'s). */
-const CARD_POPUP = "popup-motion w-72 max-w-[calc(100vw-2rem)] border border-border-strong bg-bg p-3 outline-none";
+const CARD_POPUP = "popup-motion w-72 max-w-[calc(100vw-2rem)] rounded-md border border-border-pop bg-pop p-3 shadow-popover outline-none";
 
 /**
  * The gutter, when the rail is to be drawn. `flush`: nothing is to its left to

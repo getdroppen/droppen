@@ -2535,6 +2535,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{source}/{id}/settings/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a session's settings now
+         * @description Have a session's live process take the session's settings now.
+         *
+         *     A Claude Code process takes its model, effort and permission mode on its
+         *     command line, so a changed setting otherwise waits for the next message —
+         *     and for any background work the process is minding. This is the explicit
+         *     "apply now": a message parked for the new settings is restarted for, and
+         *     an idle process is retired so the next message starts one under them.
+         *     Either ends the process' background and session-only scheduled tasks
+         *     (`resident.background`, `resident.scheduled`); asking the user first is
+         *     the client's part. Answered once done: the replacement has the message, or
+         *     the retired process has exited.
+         */
+        post: operations["apply_session_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{source}/{id}/tasks/{taskId}/stop": {
         parameters: {
             query?: never;
@@ -3680,6 +3710,11 @@ export interface components {
          * @enum {string}
          */
         AppType: "vscode";
+        /** @description The answer to `POST /api/sessions/{source}/{id}/settings/apply`. */
+        ApplySettingsResult: {
+            /** @description What was done. */
+            applied: components["schemas"]["SettingsApplied"];
+        };
         /** @description Result of archiving a session. */
         ArchiveResult: {
             /** @description Always `true` on HTTP 200. */
@@ -5797,6 +5832,26 @@ export interface components {
              *     the first hundred there.
              */
             background: number;
+            /**
+             * @description The permission mode the process runs in now, as the id the composer's
+             *     permission picker offers for it — not the session's pick, which can be
+             *     ahead of it: a Claude Code process takes a new mode only when it is
+             *     replaced (`POST /api/sessions/{source}/{id}/settings/apply`), the
+             *     others with the next turn.
+             *
+             *     Claude Code: the mode the CLI itself reported in `system:init`, else
+             *     the `--permission-mode` it was started with, else the CLI's own
+             *     `default`. Codex: read off the sandbox policy the app server runs
+             *     turns in; `full-access` and `bypass-all` run the same policy, so it
+             *     names whichever of the two the session asked for, and is absent when
+             *     it cannot tell them apart. An ACP agent: its current mode, or `turbo`
+             *     while an Antigravity session runs with its skip-all flag.
+             *
+             *     Absent when the process does not say — a Claude Code instant chat has
+             *     no permission mode, while a Codex one runs `read-only` and says so —
+             *     and from an older server: a client then knows only the pick.
+             */
+            permissionMode?: string;
             /** @description Where the process is in its cycle. */
             phase: components["schemas"]["ResidentPhase"];
             /**
@@ -5821,6 +5876,16 @@ export interface components {
              *     of the rest.
              */
             queuedMessages: components["schemas"]["QueuedMessage"][];
+            /**
+             * @description How many session-only scheduled tasks the process holds: live cron
+             *     jobs, plus one for a pending scheduled wakeup. They live in the
+             *     process' memory, so replacing or retiring it ends them, like the
+             *     background tasks in `background`.
+             *
+             *     Claude Code only; absent for the other CLIs, which this server does
+             *     not see schedule anything.
+             */
+            scheduled?: number;
             /**
              * @description Whether the turn in flight has produced nothing for a long time.
              *
@@ -6968,6 +7033,11 @@ export interface components {
              */
             tempDirs: string[];
         };
+        /**
+         * @description What applying a session's settings to its live process did.
+         * @enum {string}
+         */
+        SettingsApplied: "restarted" | "retired" | "notNeeded";
         /** @description One whitelisted command, as the guide shows it. */
         SetupCommand: {
             /** @description Whether it can run on this device now. */
@@ -12775,6 +12845,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SeenResult"];
+                };
+            };
+        };
+    };
+    apply_session_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which CLI a session belongs to. */
+                source: components["schemas"]["Source"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done: restarted for the parked message, retired the idle process, or nothing needed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplySettingsResult"];
+                };
+            };
+            /** @description Not now: a turn is running, a question or permission prompt is waiting, or the process could not be replaced; the error says which */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };

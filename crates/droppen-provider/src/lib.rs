@@ -38,7 +38,7 @@ mod traits;
 
 pub use adoption::{signal_name, Adopted};
 pub use budget::{agent_open_budget, AGENT_OPEN_BUDGET, AGENT_OPEN_TRIES, AGENT_RESTART_SLACK, AGENT_START_TIMEOUT};
-pub use common::{AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
+pub use common::{AnswerOutcome, ApplyOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
 pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, ProviderRuns, RunEntry, RunHost, RunState};
