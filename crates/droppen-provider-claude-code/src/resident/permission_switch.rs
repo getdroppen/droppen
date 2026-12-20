@@ -12,8 +12,8 @@
 //!
 //! The answer is never waited for. [`Driver::run`] is one `select!`, and
 //! holding it on an answer would hold the `result`, the cards and the
-//! background-task events behind it. So a switch sent is a state,
-//! [`PendingSwitch`], and the queue delivers nothing while one is outstanding
+//! background-task events behind it. So a switch sent is a state
+//! ([`SwitchState`]), and the queue delivers nothing while one is outstanding
 //! (see [`Driver::pump`]). It ends one of three ways:
 //!
 //! * **committed** — the answer to the latest request says `success` with the
@@ -29,6 +29,18 @@
 //!   always took.
 //! * **superseded** — a newer switch replaced it, and its answer is ignored
 //!   when it comes: only the latest request's answer is read.
+//!
+//! A failure can leave the process in a mode `live` does not name: a request
+//! answered late, or one superseded by a request that was then refused, may
+//! have taken after all. Such a process is *adrift* ([`SwitchState::Adrift`]):
+//! no message that names a permission mode goes to it any more, because it
+//! could run there in a looser mode than it asked for, and the next one
+//! restarts it in exactly its own mode. See [`Driver::takes`].
+//!
+//! Until a switch commits, the mirror goes on saying the mode the process
+//! reported before it went out, whatever the process reports meanwhile; on an
+//! adrift process it says that mode until the process is replaced. See
+//! [`Driver::shown_permission`].
 
 use super::*;
 
@@ -67,13 +79,15 @@ pub(super) enum Refusal {
     UnknownProcess,
     /// An instant chat, which runs with no permission mode at all.
     Chat,
+    /// An earlier switch left the process' mode unknown.
+    Adrift,
     /// The process has not named its CLI version since this server took it
     /// over, or named one outside [`SWITCH_VERSIONS`].
     Version,
     /// A target outside [`SWITCH_TARGETS`].
     Target,
     /// The process runs in, or is being switched to, a mode outside
-    /// [`SWITCH_ORIGINS`].
+    /// [`SWITCH_ORIGINS`], or has not reported one.
     Origin,
     /// `bypassPermissions` to `plan`: answered `success`, but the process then
     /// asks about every tool where a cold start in `plan` hands them to the
@@ -83,16 +97,34 @@ pub(super) enum Refusal {
     FailedBefore,
 }
 
-/// A switch sent and not yet settled.
-#[derive(Debug)]
-struct PendingSwitch {
-    /// The `request_id` it went out under: the only answer read.
-    request_id: String,
-    /// The mode asked for.
-    target: String,
-    /// Whether the answer said `success` with `target`, so that the next
-    /// report of the mode in force decides it.
-    answered: bool,
+/// Where switching one process' permission mode in place stands.
+///
+/// `before`, wherever it appears, is the mode the process reported before the
+/// switch went out: what the mirror goes on showing until one commits.
+#[derive(Debug, Default)]
+enum SwitchState {
+    /// Never asked to switch: its mode is what it was started in, or what it
+    /// has said since — a downgrade of its own included.
+    #[default]
+    Untouched,
+    /// Asked before, and every switch settled with its mode known: `live`
+    /// names that mode, as long as the process does not say otherwise.
+    Known,
+    /// Sent as `request_id`; its answer not read yet.
+    AwaitingAnswer { request_id: String, target: String, before: String },
+    /// Answered `success` with `target`; the report of it not read yet.
+    AwaitingReport { request_id: String, target: String, before: String },
+    /// A switch failed in a way that leaves the process' mode unknown. Nothing
+    /// is switched on it again, and no message that names a mode goes to it.
+    Adrift { before: String },
+}
+
+/// What a session picked beside a permission mode: the model and effort its
+/// next message will carry, `None` where it has no opinion.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct PickedBeside {
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
 }
 
 /// How a switch ended.
@@ -119,8 +151,8 @@ pub(super) struct PermissionSwitch {
     /// Not journalled, so a driver that took over a running process learns it
     /// at the process' next `init` and switches nothing in place until then.
     version: Option<String>,
-    /// The switch outstanding, if any.
-    pending: Option<PendingSwitch>,
+    /// The switch outstanding, or what the last one left behind.
+    state: SwitchState,
     /// Targets this process failed to switch to.
     failed: Vec<String>,
 }
@@ -136,12 +168,47 @@ impl PermissionSwitch {
 
     /// The mode the outstanding switch asks for.
     pub(super) fn pending_target(&self) -> Option<&str> {
-        self.pending.as_ref().map(|pending| pending.target.as_str())
+        match &self.state {
+            SwitchState::AwaitingAnswer { target, .. } | SwitchState::AwaitingReport { target, .. } => Some(target),
+            _ => None,
+        }
     }
 
     /// Whether a switch is outstanding, during which nothing is delivered.
     pub(super) fn is_pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending_target().is_some()
+    }
+
+    /// Whether a failed switch left the process' mode unknown.
+    pub(super) fn is_adrift(&self) -> bool {
+        matches!(self.state, SwitchState::Adrift { .. })
+    }
+
+    /// The mode the mirror shows in place of the process' latest word: the
+    /// one from before the switch outstanding, or before the one that left
+    /// the process adrift. `None` when the process' own word stands.
+    pub(super) fn shown(&self) -> Option<&str> {
+        match &self.state {
+            SwitchState::AwaitingAnswer { before, .. }
+            | SwitchState::AwaitingReport { before, .. }
+            | SwitchState::Adrift { before } => Some(before),
+            SwitchState::Untouched | SwitchState::Known => None,
+        }
+    }
+
+    /// Whether `live` — the mode the process was started in or last switched
+    /// to — names the mode it runs in, given what it last reported.
+    ///
+    /// Always for a process never switched: what it says of itself is the
+    /// CLI's own doing, a downgrade at launch included, and is not second-
+    /// guessed here. For one that was, only while its word agrees with `live`.
+    /// Never while a switch is outstanding, nor once one left it adrift.
+    pub(super) fn vouches(&self, reported: Option<&str>, live: Option<&str>) -> bool {
+        match self.state {
+            SwitchState::Untouched => true,
+            SwitchState::Known => reported == live,
+            SwitchState::AwaitingAnswer { .. } | SwitchState::AwaitingReport { .. } | SwitchState::Adrift { .. } => false,
+        }
     }
 
     /// Why this process may not be switched from `running` to `target` in
@@ -151,6 +218,9 @@ impl PermissionSwitch {
     /// requests in order, so a switch sent while another is outstanding starts
     /// from either mode, and both have to be a measured starting point.
     pub(super) fn refusal(&self, running: Option<&str>, target: &str) -> Option<Refusal> {
+        if self.is_adrift() {
+            return Some(Refusal::Adrift);
+        }
         if !self.version.as_deref().is_some_and(version_measured) {
             return Some(Refusal::Version);
         }
@@ -174,57 +244,99 @@ impl PermissionSwitch {
         None
     }
 
-    /// A switch to `target` went out as `request_id`; any earlier one is
-    /// superseded, and its answer will not be read.
-    pub(super) fn begin(&mut self, request_id: String, target: &str) {
-        self.pending = Some(PendingSwitch {
+    /// A switch to `target` went out as `request_id`, from a process that
+    /// reported `running`; any earlier one is superseded, and its answer will
+    /// not be read. Only after [`PermissionSwitch::refusal`] said `None`.
+    pub(super) fn begin(&mut self, request_id: String, target: &str, running: &str) {
+        let before = self.shown().unwrap_or(running).to_owned();
+        self.state = SwitchState::AwaitingAnswer {
             request_id,
             target: target.to_owned(),
-            answered: false,
-        });
+            before,
+        };
     }
 
-    /// Read claude's answer to a control request: `None` unless it settles the
-    /// outstanding switch, which an answer to any other request — an older
-    /// switch, an interrupt — never does, and a good answer does not either:
-    /// that waits for the report after it.
-    pub(super) fn answer(&mut self, answer: &ControlAnswer) -> Option<Settled> {
-        let pending = self.pending.as_mut().filter(|pending| pending.request_id == answer.request_id)?;
-        if !answer.success {
-            let code = answer.error_code.as_deref().unwrap_or("none");
-            let detail = answer.error.as_deref().unwrap_or("no detail");
-            return self.fail(format!("claude refused it ({code}): {detail}"));
+    /// Read claude's answer to a control request, `reported` being the mode
+    /// the process last reported: `None` unless it settles the outstanding
+    /// switch, which an answer to any other request — an older switch, an
+    /// interrupt — never does, and a good answer does not either: that waits
+    /// for the report after it.
+    pub(super) fn answer(&mut self, answer: &ControlAnswer, reported: Option<&str>) -> Option<Settled> {
+        let SwitchState::AwaitingAnswer { request_id, target, before } = &self.state else {
+            return None;
+        };
+        if *request_id != answer.request_id {
+            return None;
         }
-        if answer.mode.as_deref() != Some(pending.target.as_str()) {
-            let named = answer.mode.as_deref().unwrap_or("none");
-            return self.fail(format!("claude answered with mode {named}"));
+        let (target, before) = (target.clone(), before.clone());
+        match &answer.outcome {
+            ControlOutcome::Success { mode } if mode.as_deref() == Some(target.as_str()) => {
+                self.state = SwitchState::AwaitingReport {
+                    request_id: answer.request_id.clone(),
+                    target,
+                    before,
+                };
+                None
+            }
+            ControlOutcome::Success { mode } => {
+                let named = mode.as_deref().unwrap_or("none");
+                self.fail(target, format!("claude answered with mode {named}"), SwitchState::Adrift { before })
+            }
+            ControlOutcome::Error { code, message } => {
+                let why = format!(
+                    "claude refused it ({}): {}",
+                    code.as_deref().unwrap_or("none"),
+                    message.as_deref().unwrap_or("no detail")
+                );
+                // A refusal moves nothing, but a request it superseded may
+                // have, and that one's report is in by now: the CLI answers
+                // in order, each switch's report right behind its answer.
+                let then = if reported == Some(before.as_str()) {
+                    SwitchState::Known
+                } else {
+                    SwitchState::Adrift { before }
+                };
+                self.fail(target, why, then)
+            }
         }
-        pending.answered = true;
-        None
     }
 
     /// Read a mode the process reported itself in (`system:status` or
     /// `system:init`). Before the answer it decides nothing: it may be an
     /// older switch's report. After it, it is the second signal.
     pub(super) fn report(&mut self, mode: &str) -> Option<Settled> {
-        let pending = self.pending.as_ref().filter(|pending| pending.answered)?;
-        if mode != pending.target {
-            return self.fail(format!("claude reported mode {mode} after accepting it"));
+        let SwitchState::AwaitingReport { target, before, .. } = &self.state else {
+            return None;
+        };
+        let (target, before) = (target.clone(), before.clone());
+        if mode != target {
+            return self.fail(
+                target,
+                format!("claude reported mode {mode} after accepting it"),
+                SwitchState::Adrift { before },
+            );
         }
-        let target = self.pending.take()?.target;
+        self.state = SwitchState::Known;
         Some(Settled::Committed(target))
     }
 
     /// The timer armed for `request_id` ran out: a failure if that switch is
     /// still the outstanding one, nothing if it was settled or superseded.
+    /// Whatever the process does with the request later is not known now, so
+    /// it is adrift.
     pub(super) fn timed_out(&mut self, request_id: &str) -> Option<Settled> {
-        let pending = self.pending.as_ref().filter(|pending| pending.request_id == request_id)?;
-        let what = if pending.answered { "the report" } else { "the answer" };
-        self.fail(format!("{what} did not arrive within {SWITCH_TIMEOUT:?}"))
+        let (target, before, what) = match &self.state {
+            SwitchState::AwaitingAnswer { request_id: sent, target, before } if sent == request_id => (target, before, "the answer"),
+            SwitchState::AwaitingReport { request_id: sent, target, before } if sent == request_id => (target, before, "the report"),
+            _ => return None,
+        };
+        let (target, before) = (target.clone(), before.clone());
+        self.fail(target, format!("{what} did not arrive within {SWITCH_TIMEOUT:?}"), SwitchState::Adrift { before })
     }
 
-    fn fail(&mut self, why: String) -> Option<Settled> {
-        let target = self.pending.take()?.target;
+    /// The switch to `target` failed for `why`, leaving the process `then`.
+    fn fail(&mut self, target: String, why: String, then: SwitchState) -> Option<Settled> {
+        self.state = then;
         self.failed.push(target.clone());
         Some(Settled::Failed { target, why })
     }
@@ -243,18 +355,56 @@ fn version_measured(version: &str) -> bool {
 }
 
 impl Driver {
-    /// The session's permission mode was picked as `target`: switch the
-    /// process to it now, when that is allowed. Otherwise nothing happens
-    /// here, and the next message carries the mode down the restart path.
-    pub(super) async fn on_permission_picked(&mut self, target: &str) {
+    /// The session's permission mode was picked as `target`, `beside` the
+    /// model and effort it has picked: switch the process to it now, when
+    /// that is allowed. Otherwise nothing happens here, and the next message
+    /// carries the mode down the restart path.
+    pub(super) async fn on_permission_picked(&mut self, target: &str, beside: &PickedBeside) {
         let in_force = self.live.as_ref().is_some_and(|live| live.permission.as_deref() == Some(target))
-            && self.running_permission().as_deref() == Some(target);
+            && self.cli_permission.as_deref() == Some(target);
         match self.switch.pending_target() {
             Some(pending) if pending == target => return,
             None if in_force => return,
             _ => {}
         }
+        if !self.runs_as_picked(beside) {
+            tracing::info!(session = %self.id, to = target, ?beside, "not switching claude's permission mode in place: the session's next message wants another model or effort, and restarts it anyway");
+            return;
+        }
         self.try_switch(target).await;
+    }
+
+    /// Whether the process runs the model and effort picked `beside` a mode,
+    /// so that the mode is all the session's next message would change.
+    fn runs_as_picked(&self, beside: &PickedBeside) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            Fingerprint {
+                model: beside.model.clone(),
+                effort: beside.effort.clone(),
+                ..live.clone()
+            }
+            .satisfied_by(live)
+        })
+    }
+
+    /// Whether a message wanting `wanted` can go to the live process as it
+    /// runs: [`Fingerprint::accepted_by`], where `live` still names the mode
+    /// the process is in.
+    ///
+    /// A message that names a permission mode is not given to a process whose
+    /// mode `live` no longer vouches for — see [`PermissionSwitch::vouches`] —
+    /// because the process may be in a looser one. It takes the restart
+    /// instead, which starts a process in exactly its mode.
+    pub(super) fn takes(&self, wanted: &Fingerprint) -> bool {
+        wanted.accepted_by(self.live.as_ref()) && self.vouched_for(wanted)
+    }
+
+    /// Whether the process' mode is known well enough for a message wanting
+    /// `wanted`: always for one that names no mode, which asks for the
+    /// session as it stands.
+    pub(super) fn vouched_for(&self, wanted: &Fingerprint) -> bool {
+        let live = self.live.as_ref().and_then(|live| live.permission.as_deref());
+        wanted.permission.is_none() || self.switch.vouches(self.cli_permission.as_deref(), live)
     }
 
     /// Whether the message wanting `wanted` waits for an in-place switch
@@ -269,12 +419,19 @@ impl Driver {
     }
 
     /// Send a switch to `target` if it is allowed: whether it went out.
+    ///
+    /// From the mode the process reported, and only that: what it was started
+    /// with is not where it is, and a process that has not said is not
+    /// switched.
     async fn try_switch(&mut self, target: &str) -> bool {
-        let running = self.running_permission();
-        if let Some(why) = self.switch_refusal(running.as_deref(), target) {
-            tracing::info!(session = %self.id, from = ?running, to = target, ?why, "not switching claude's permission mode in place");
-            return false;
-        }
+        let running = self.cli_permission.clone();
+        let from = match (self.switch_refusal(running.as_deref(), target), running) {
+            (None, Some(from)) => from,
+            (why, running) => {
+                tracing::info!(session = %self.id, from = ?running, to = target, ?why, "not switching claude's permission mode in place");
+                return false;
+            }
+        };
         let request_id = format!("mode-{}", new_uuid());
         let line = StdinLine::ControlRequest {
             request_id: request_id.clone(),
@@ -285,8 +442,8 @@ impl Driver {
             tracing::warn!(session = %self.id, %error, "cannot ask claude to switch its permission mode");
             return false;
         }
-        tracing::info!(session = %self.id, from = ?running, to = target, "switching claude's permission mode in place");
-        self.switch.begin(request_id.clone(), target);
+        tracing::info!(session = %self.id, from = %from, to = target, "switching claude's permission mode in place");
+        self.switch.begin(request_id.clone(), target, &from);
         let tx = self.tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(SWITCH_TIMEOUT).await;
@@ -309,7 +466,7 @@ impl Driver {
 
     /// Read claude's answer to one of this driver's control requests.
     pub(super) async fn on_control_answer(&mut self, answer: &ControlAnswer) {
-        if let Some(settled) = self.switch.answer(answer) {
+        if let Some(settled) = self.switch.answer(answer, self.cli_permission.as_deref()) {
             self.settle_switch(settled).await;
         }
     }
@@ -335,16 +492,17 @@ impl Driver {
         match settled {
             Settled::Committed(target) => self.commit_switch(target),
             Settled::Failed { target, why } => {
-                tracing::warn!(session = %self.id, to = %target, %why, "claude's permission mode was not switched in place; it takes a restart instead");
+                let adrift = self.switch.is_adrift();
+                tracing::warn!(session = %self.id, to = %target, %why, adrift, "claude's permission mode was not switched in place; it takes a restart instead");
             }
         }
         self.pump().await;
     }
 
-    /// Say everywhere that the process now runs in `target`: what it is
-    /// compared against, the recipe a recovery respawns from — which would
+    /// Say everywhere at once that the process now runs in `target`: what it
+    /// is compared against, the recipe a recovery respawns from — which would
     /// otherwise start it in the old mode — the journal the next server reads,
-    /// and the mirror.
+    /// and the mirror, which has gone on saying the old mode until now.
     fn commit_switch(&mut self, target: String) {
         tracing::info!(session = %self.id, to = %target, "claude switched its permission mode in place");
         if let Some(recipe) = &self.recipe {
@@ -355,18 +513,23 @@ impl Driver {
         }
         self.note_fingerprint();
         self.publish();
+        self.runs.host.poke_feed(Source::Claude, &self.id);
     }
 }
 
 impl ClaudeCodeRuns {
-    /// Tell session `id`'s resident its permission mode was picked as
-    /// `permission`; see [`Driver::on_permission_picked`]. Nothing when no
+    /// Tell session `id`'s resident its permission mode was picked, as
+    /// `choice` says; see [`Driver::on_permission_picked`]. Nothing when no
     /// resident holds the session: the next message starts one in the mode
     /// it carries.
-    pub(crate) fn permission_picked(&self, id: &str, permission: &str) {
+    pub(crate) fn permission_picked(&self, id: &str, choice: droppen_provider::PickedChoice<'_>) {
         if let Some(handle) = self.residents.lock().expect("residents poisoned").get(id) {
             let _ = handle.tx.send(Cmd::PermissionPicked {
-                permission: permission.to_owned(),
+                permission: choice.permission.to_owned(),
+                beside: PickedBeside {
+                    model: choice.model.map(str::to_owned),
+                    effort: choice.effort.map(str::to_owned),
+                },
             });
         }
     }

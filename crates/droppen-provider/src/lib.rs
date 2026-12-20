@@ -47,7 +47,8 @@ pub use options::{
     attachment_suffix, claude_prompt, require_provider, AccountChoice, AccountFrom, InjectError, Picks, Placement, QueueAt, SendOptions,
 };
 pub use registry::{
-    has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt,
+    has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, PickedChoice, Provider, ProviderRegistry, Run, SendTo,
+    StartAt,
 };
 pub use traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, StalePicks, WrittenAt};
 

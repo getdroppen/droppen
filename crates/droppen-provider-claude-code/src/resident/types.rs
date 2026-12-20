@@ -266,7 +266,11 @@ pub(super) enum Cmd {
     },
     /// The session's permission mode was picked: switch the process to it in
     /// place, when that is allowed. See [`Driver::on_permission_picked`].
-    PermissionPicked { permission: String },
+    PermissionPicked {
+        permission: String,
+        /// The model and effort picked beside it.
+        beside: super::permission_switch::PickedBeside,
+    },
     /// An in-place permission switch has waited its whole
     /// [`super::permission_switch::SWITCH_TIMEOUT`].
     SwitchTimedOut {

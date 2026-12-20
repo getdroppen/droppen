@@ -141,14 +141,26 @@ pub(super) enum ControlRequest<'a> {
 pub(super) struct ControlAnswer {
     /// The `request_id` the request went out under, echoed.
     pub(super) request_id: String,
-    /// `subtype` is `success`; anything else is a refusal.
-    pub(super) success: bool,
-    /// `response.mode`: the permission mode in force, on a switch's answer.
-    pub(super) mode: Option<String>,
-    /// `error_code`, on a refusal.
-    pub(super) error_code: Option<String>,
-    /// `error`, the CLI's one sentence about a refusal.
-    pub(super) error: Option<String>,
+    /// What the CLI made of the request.
+    pub(super) outcome: ControlOutcome,
+}
+
+/// Whether claude did what a control request asked: `subtype` is `success`,
+/// or it is anything else, which is a refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ControlOutcome {
+    /// Done.
+    Success {
+        /// `response.mode`: the permission mode in force, on a switch's answer.
+        mode: Option<String>,
+    },
+    /// Refused.
+    Error {
+        /// `error_code`: `auto_mode_model`, `bypass_not_launched`, …
+        code: Option<String>,
+        /// `error`: the CLI's one sentence about it.
+        message: Option<String>,
+    },
 }
 
 impl ControlAnswer {
@@ -157,12 +169,19 @@ impl ControlAnswer {
     pub(super) fn parse(value: &Value) -> Option<ControlAnswer> {
         let response = value.get("response")?;
         let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        let outcome = if response.get("subtype").and_then(Value::as_str) == Some("success") {
+            ControlOutcome::Success {
+                mode: text(response.pointer("/response/mode")),
+            }
+        } else {
+            ControlOutcome::Error {
+                code: text(response.get("error_code")),
+                message: text(response.get("error")),
+            }
+        };
         Some(ControlAnswer {
             request_id: text(response.get("request_id"))?,
-            success: response.get("subtype").and_then(Value::as_str) == Some("success"),
-            mode: text(response.pointer("/response/mode")),
-            error_code: text(response.get("error_code")),
-            error: text(response.get("error")),
+            outcome,
         })
     }
 }

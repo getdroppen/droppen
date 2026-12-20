@@ -107,7 +107,7 @@ impl Driver {
             let Some(again) = self.queue.pop_front() else { return };
             next = again;
         }
-        if !next.fingerprint.accepted_by(self.live.as_ref()) {
+        if !self.takes(&next.fingerprint) {
             // The permission mode alone, where the process can be switched to
             // it in place: no restart, so no wait behind background work
             // either. The message goes in once the switch is confirmed.
@@ -284,9 +284,12 @@ impl Driver {
     /// message runs where the session is; the new window arrives with the
     /// first message after the work is done, or with the next replacement the
     /// process gets for a reason of its own. See
-    /// [`Fingerprint::fits_but_for_compact_window`].
+    /// [`Fingerprint::fits_but_for_compact_window`]. Never to a process whose
+    /// permission mode a failed switch put in doubt ([`Driver::vouched_for`]).
     pub(super) async fn window_waits_for_background(&self, wanted: &Fingerprint) -> bool {
-        self.live.as_ref().is_some_and(|live| wanted.fits_but_for_compact_window(live)) && self.minding_background().await
+        self.live.as_ref().is_some_and(|live| wanted.fits_but_for_compact_window(live))
+            && self.vouched_for(wanted)
+            && self.minding_background().await
     }
 
     /// Whether anything claude's background work writes to was written to just now.

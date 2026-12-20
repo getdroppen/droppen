@@ -8,29 +8,28 @@ use crate::resident::permission_switch::{PermissionSwitch, Refusal, Settled};
 // ------------------------------------------------------------ pure parts
 
 /// A switch state for a process that named `version` in its `init`.
-fn named(version: Option<&str>) -> PermissionSwitch {
+pub(super) fn named(version: Option<&str>) -> PermissionSwitch {
     let mut switch = PermissionSwitch::default();
     switch.note_version(version.map(str::to_owned));
     switch
 }
 
-fn answer(request_id: &str, mode: Option<&str>) -> ControlAnswer {
+pub(super) fn answer(request_id: &str, mode: Option<&str>) -> ControlAnswer {
     ControlAnswer {
         request_id: request_id.to_owned(),
-        success: true,
-        mode: mode.map(str::to_owned),
-        error_code: None,
-        error: None,
+        outcome: ControlOutcome::Success {
+            mode: mode.map(str::to_owned),
+        },
     }
 }
 
-fn refused(request_id: &str, code: &str) -> ControlAnswer {
+pub(super) fn refused(request_id: &str, code: &str) -> ControlAnswer {
     ControlAnswer {
         request_id: request_id.to_owned(),
-        success: false,
-        mode: None,
-        error_code: Some(code.to_owned()),
-        error: Some("auto mode unavailable for this model".to_owned()),
+        outcome: ControlOutcome::Error {
+            code: Some(code.to_owned()),
+            message: Some("auto mode unavailable for this model".to_owned()),
+        },
     }
 }
 
@@ -82,7 +81,7 @@ fn the_allow_rules_cover_targets_origins_and_bypass_to_plan() {
 #[test]
 fn a_switch_behind_an_outstanding_one_is_judged_from_both_modes() {
     let mut switch = named(Some("2.1.353"));
-    switch.begin("first".to_owned(), "acceptEdits");
+    switch.begin("first".to_owned(), "acceptEdits", "dontAsk");
     assert_eq!(switch.refusal(Some("bypassPermissions"), "plan"), Some(Refusal::BypassToPlan));
     assert_eq!(switch.refusal(Some("bypassPermissions"), "dontAsk"), None);
 }
@@ -92,21 +91,21 @@ fn a_switch_behind_an_outstanding_one_is_judged_from_both_modes() {
 #[test]
 fn a_switch_commits_only_on_its_answer_and_a_report_after_it() {
     let mut switch = named(Some("2.1.353"));
-    switch.begin("r1".to_owned(), "plan");
+    switch.begin("r1".to_owned(), "plan", "acceptEdits");
     assert_eq!(switch.report("plan"), None, "a report before the answer decides nothing");
     assert!(switch.is_pending());
-    assert_eq!(switch.answer(&answer("r1", Some("plan"))), None, "the answer alone commits nothing");
+    assert_eq!(switch.answer(&answer("r1", Some("plan")), Some("plan")), None, "the answer alone commits nothing");
     assert!(switch.is_pending());
     assert_eq!(switch.report("plan"), Some(Settled::Committed("plan".to_owned())));
     assert!(!switch.is_pending());
     assert_eq!(switch.refusal(Some("plan"), "plan"), None, "a committed target is not marked failed");
 
     // The answer, and no report in time.
-    switch.begin("r2".to_owned(), "dontAsk");
-    assert_eq!(switch.answer(&answer("r2", Some("dontAsk"))), None);
+    switch.begin("r2".to_owned(), "dontAsk", "plan");
+    assert_eq!(switch.answer(&answer("r2", Some("dontAsk")), Some("plan")), None);
     assert!(matches!(switch.timed_out("r2"), Some(Settled::Failed { target, .. }) if target == "dontAsk"));
     // A report, and no answer in time.
-    switch.begin("r3".to_owned(), "auto");
+    switch.begin("r3".to_owned(), "auto", "plan");
     assert_eq!(switch.report("auto"), None);
     assert!(matches!(switch.timed_out("r3"), Some(Settled::Failed { target, .. }) if target == "auto"));
 }
@@ -116,8 +115,8 @@ fn a_switch_commits_only_on_its_answer_and_a_report_after_it() {
 #[test]
 fn a_refusal_a_wrong_mode_or_a_contradicting_report_fails_the_switch() {
     let mut switch = named(Some("2.1.353"));
-    switch.begin("r1".to_owned(), "auto");
-    match switch.answer(&refused("r1", "auto_mode_model")) {
+    switch.begin("r1".to_owned(), "auto", "acceptEdits");
+    match switch.answer(&refused("r1", "auto_mode_model"), Some("acceptEdits")) {
         Some(Settled::Failed { target, why }) => {
             assert_eq!(target, "auto");
             assert!(why.contains("auto_mode_model"), "{why}");
@@ -126,20 +125,20 @@ fn a_refusal_a_wrong_mode_or_a_contradicting_report_fails_the_switch() {
     }
     assert_eq!(switch.refusal(Some("acceptEdits"), "auto"), Some(Refusal::FailedBefore));
 
-    switch.begin("r2".to_owned(), "plan");
+    switch.begin("r2".to_owned(), "plan", "acceptEdits");
     assert!(
-        matches!(switch.answer(&answer("r2", Some("default"))), Some(Settled::Failed { target, .. }) if target == "plan"),
+        matches!(switch.answer(&answer("r2", Some("default")), Some("acceptEdits")), Some(Settled::Failed { target, .. }) if target == "plan"),
         "success naming another mode is a failure"
     );
-    switch.begin("r3".to_owned(), "dontAsk");
+    switch.begin("r3".to_owned(), "dontAsk", "acceptEdits");
     assert!(
-        matches!(switch.answer(&answer("r3", None)), Some(Settled::Failed { .. })),
+        matches!(switch.answer(&answer("r3", None), Some("acceptEdits")), Some(Settled::Failed { .. })),
         "success naming no mode is a failure"
     );
 
     let mut switch = named(Some("2.1.353"));
-    switch.begin("r4".to_owned(), "plan");
-    assert_eq!(switch.answer(&answer("r4", Some("plan"))), None);
+    switch.begin("r4".to_owned(), "plan", "acceptEdits");
+    assert_eq!(switch.answer(&answer("r4", Some("plan")), Some("acceptEdits")), None);
     assert!(matches!(switch.report("acceptEdits"), Some(Settled::Failed { .. })));
     assert!(!switch.is_pending());
 }
@@ -149,15 +148,15 @@ fn a_refusal_a_wrong_mode_or_a_contradicting_report_fails_the_switch() {
 #[test]
 fn a_superseded_switch_is_ignored() {
     let mut switch = named(Some("2.1.353"));
-    switch.begin("old".to_owned(), "plan");
-    switch.begin("new".to_owned(), "dontAsk");
+    switch.begin("old".to_owned(), "plan", "acceptEdits");
+    switch.begin("new".to_owned(), "dontAsk", "plan");
     assert_eq!(switch.pending_target(), Some("dontAsk"));
-    assert_eq!(switch.answer(&refused("old", "invalid_mode")), None);
-    assert_eq!(switch.answer(&answer("old", Some("plan"))), None);
+    assert_eq!(switch.answer(&refused("old", "invalid_mode"), Some("acceptEdits")), None);
+    assert_eq!(switch.answer(&answer("old", Some("plan")), Some("acceptEdits")), None);
     assert_eq!(switch.timed_out("old"), None);
-    assert_eq!(switch.answer(&answer("interrupt", None)), None, "another request's answer");
+    assert_eq!(switch.answer(&answer("interrupt", None), Some("plan")), None, "another request's answer");
     assert!(switch.is_pending());
-    assert_eq!(switch.answer(&answer("new", Some("dontAsk"))), None);
+    assert_eq!(switch.answer(&answer("new", Some("dontAsk")), Some("plan")), None);
     assert_eq!(switch.report("dontAsk"), Some(Settled::Committed("dontAsk".to_owned())));
     assert_eq!(switch.timed_out("new"), None, "a timer after its switch settled");
 }
@@ -269,32 +268,32 @@ fn with_permission_mode_replaces_or_inserts_the_flag() {
 
 /// `set_permission_mode` answered as the measured CLIs answer it: `success`
 /// naming the mode, then a `system:status` reporting it.
-const ANSWERS: &str = r#"printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"%s"}}}\n' "$rid" "$mode"
+pub(super) const ANSWERS: &str = r#"printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"%s"}}}\n' "$rid" "$mode"
     printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s"}\n' "$mode""#;
 
 /// The answer alone, with no report after it.
-const ANSWER_ONLY: &str = r#"printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"%s"}}}\n' "$rid" "$mode""#;
+pub(super) const ANSWER_ONLY: &str = r#"printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"%s"}}}\n' "$rid" "$mode""#;
 
 /// The report alone, with no answer before it.
-const REPORT_ONLY: &str = r#"printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s"}\n' "$mode""#;
+pub(super) const REPORT_ONLY: &str = r#"printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s"}\n' "$mode""#;
 
 /// Refused, as `auto` is for a model that has no auto mode.
-const REFUSES: &str = r#"printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"auto mode unavailable for this model","error_code":"auto_mode_model"}}\n' "$rid""#;
+pub(super) const REFUSES: &str = r#"printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"auto mode unavailable for this model","error_code":"auto_mode_model"}}\n' "$rid""#;
 
 /// `success` naming a mode other than the one asked for, then a report of
 /// the one asked for.
-const WRONG_MODE: &str = r#"printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"default"}}}\n' "$rid"
+pub(super) const WRONG_MODE: &str = r#"printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"default"}}}\n' "$rid"
     printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s"}\n' "$mode""#;
 
 /// A fake claude that logs every line, does `on_switch` with `$rid` and
 /// `$mode` for each `set_permission_mode`, and runs every message as a turn
 /// that ends at once.
-fn switching(on_switch: &str) -> String {
+pub(super) fn switching(on_switch: &str) -> String {
     switching_with(on_switch, r#"printf '%s\n' '{"type":"assistant","message":{}}'
     printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'"#)
 }
 
-fn switching_with(on_switch: &str, on_message: &str) -> String {
+pub(super) fn switching_with(on_switch: &str, on_message: &str) -> String {
     format!(
         r#"
 while IFS= read -r line; do
@@ -315,10 +314,10 @@ done
 
 /// The model every `init` here names, which is how a test knows the `init`
 /// was read: nothing else puts it on the row.
-const INIT_MODEL: &str = "claude-under-test";
+pub(super) const INIT_MODEL: &str = "claude-under-test";
 
 /// The `init` a measured CLI writes, naming `version` (or none) and `mode`.
-fn init(version: Option<&str>, mode: &str) -> String {
+pub(super) fn init(version: Option<&str>, mode: &str) -> String {
     let version = version.map(|version| format!(r#","claude_code_version":"{version}""#)).unwrap_or_default();
     format!(
         r#"printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"{INIT_MODEL}","permissionMode":"{mode}"{version}}}'"#
@@ -327,7 +326,7 @@ fn init(version: Option<&str>, mode: &str) -> String {
 
 /// Wait for the `init` to be read: the driver handles its inbox after the
 /// line that put the model on the row, so a command sent after this sees it.
-async fn initialized(harness: &Harness) {
+pub(super) async fn initialized(harness: &Harness) {
     until("the init", || {
         let state = harness.state();
         state.model.as_deref() == Some(INIT_MODEL) && state.phase == Phase::Idle
@@ -335,7 +334,7 @@ async fn initialized(harness: &Harness) {
     .await;
 }
 
-fn in_mode(permission: Option<&str>) -> Fingerprint {
+pub(super) fn in_mode(permission: Option<&str>) -> Fingerprint {
     Fingerprint {
         permission: permission.map(str::to_owned),
         ..Fingerprint::default()
@@ -344,7 +343,7 @@ fn in_mode(permission: Option<&str>) -> Fingerprint {
 
 /// A driver over `body`, its process started in `live`'s mode and saying
 /// `handshake` first.
-async fn switch_harness(handshake: &str, body: &str, adoption: Adoption) -> Harness {
+pub(super) async fn switch_harness(handshake: &str, body: &str, adoption: Adoption) -> Harness {
     let harness = Harness::build(
         handshake,
         body,
@@ -360,7 +359,7 @@ async fn switch_harness(handshake: &str, body: &str, adoption: Adoption) -> Harn
 }
 
 /// The ordinary case: a 2.1.353 process in `acceptEdits`.
-async fn measured(body: &str) -> Harness {
+pub(super) async fn measured(body: &str) -> Harness {
     switch_harness(
         &init(Some("2.1.353"), "acceptEdits"),
         body,
@@ -372,11 +371,11 @@ async fn measured(body: &str) -> Harness {
     .await
 }
 
-fn switches(harness: &Harness) -> Vec<String> {
+pub(super) fn switches(harness: &Harness) -> Vec<String> {
     harness.seen().into_iter().filter(|line| line.contains("set_permission_mode")).collect()
 }
 
-fn position(seen: &[String], needle: &str) -> usize {
+pub(super) fn position(seen: &[String], needle: &str) -> usize {
     seen.iter()
         .position(|line| line.contains(needle))
         .unwrap_or_else(|| panic!("{needle} never reached claude: {seen:?}"))
@@ -385,7 +384,7 @@ fn position(seen: &[String], needle: &str) -> usize {
 /// Every command sent before this has been handled: the driver reads its
 /// inbox in order, and a steer of a message that is not there answers at
 /// once.
-async fn handled(harness: &Harness) {
+pub(super) async fn handled(harness: &Harness) {
     assert_eq!(harness.steer("no-such-message").await, QueueOutcome::Unknown);
 }
 

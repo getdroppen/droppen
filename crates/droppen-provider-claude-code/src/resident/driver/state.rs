@@ -188,7 +188,7 @@ impl Driver {
             shared.question = self.asked.first().map(|question| question.request_id.clone());
             shared.permission = self.pending_permissions.first().map(|perm| perm.request_id.clone());
             shared.model = self.live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned);
-            shared.permission_mode = self.running_permission();
+            shared.permission_mode = self.shown_permission();
             shared.requested_permission_mode = self.requested_permission();
             shared.scheduled = Some(self.scheduled.active_count(Instant::now()));
         }
@@ -211,6 +211,17 @@ impl Driver {
         }
     }
 
+    /// The permission mode the mirror says the live process runs in: its own
+    /// word ([`Driver::running_permission`]), except while a switch of it is
+    /// outstanding or left it adrift, when it is the mode from before that
+    /// switch. See [`super::super::permission_switch`].
+    pub(in super::super) fn shown_permission(&self) -> Option<String> {
+        match self.switch.shown() {
+            Some(before) => Some(before.to_owned()),
+            None => self.running_permission(),
+        }
+    }
+
     /// The permission mode the live process was asked to run in on its command
     /// line (`--permission-mode`, else `default`); `None` for instant chats,
     /// and initially `None` for adopted pre-upgrade processes whose launch
@@ -223,16 +234,16 @@ impl Driver {
 
     /// Take the permission mode a `system:init` or `system:status` reported.
     /// A report that names none leaves the last word standing, and a report
-    /// that repeats the mode already published does not republish or poke the
-    /// feed.
+    /// that does not change the mode shown — one that repeats it, or one read
+    /// while a switch holds the mirror — does not republish or poke the feed.
     pub(in super::super) fn note_cli_permission(&mut self, reported: Option<String>) {
         let Some(reported) = reported else { return };
         if self.cli_permission.as_deref() == Some(reported.as_str()) {
             return;
         }
-        let before = self.running_permission();
+        let before = self.shown_permission();
         self.cli_permission = Some(reported);
-        let after = self.running_permission();
+        let after = self.shown_permission();
         if after != before {
             tracing::debug!(session = %self.id, from = ?before, to = ?after, "claude reported a permission mode change");
             self.publish();

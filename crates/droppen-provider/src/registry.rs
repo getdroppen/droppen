@@ -149,6 +149,18 @@ pub struct StartAt<'a> {
     pub options: &'a SendOptions,
 }
 
+/// A permission mode picked in a session's composer, with what the session
+/// has picked beside it: what its next message will carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickedChoice<'a> {
+    /// The mode just picked.
+    pub permission: &'a str,
+    /// The model picked for the session, if any.
+    pub model: Option<&'a str>,
+    /// The effort picked for the session, if any.
+    pub effort: Option<&'a str>,
+}
+
 /// What a provider says about the sessions it runs, each named by its id.
 pub trait Run: Send + Sync {
     /// Hand a message to the CLI that owns an existing session, starting one
@@ -239,6 +251,14 @@ pub trait Run: Send + Sync {
     /// process with or without the agent's skip-all flag — going into Turbo or
     /// out of it — once no turn is in flight.
     fn permission_picked(&self, _id: &str, _permission: &str) {}
+
+    /// [`Run::permission_picked`], told what else the session has picked: for
+    /// a CLI that changes a live process' mode in place only when the mode is
+    /// all its next message would change. The default passes the mode on
+    /// alone.
+    fn choice_picked(&self, id: &str, choice: PickedChoice<'_>) {
+        self.permission_picked(id, choice.permission);
+    }
 
     /// Have the session's live process take the session's settings now,
     /// rather than with its next message.
@@ -681,6 +701,13 @@ impl ProviderRegistry {
     pub fn permission_picked(&self, source: Source, id: &str, permission: &str) {
         if let Some(run) = self.run(source) {
             run.permission_picked(id, permission);
+        }
+    }
+
+    /// See [`Run::choice_picked`]. Nothing for a source no provider runs.
+    pub fn choice_picked(&self, source: Source, id: &str, choice: PickedChoice<'_>) {
+        if let Some(run) = self.run(source) {
+            run.choice_picked(id, choice);
         }
     }
 

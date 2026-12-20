@@ -154,7 +154,7 @@ use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
 use wire::classify;
 use wire::{
     answered_in, classify_value, clip, clip_to, init_version, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks,
-    ControlAnswer, ControlRequest, DeadlineKind, Event, StdinLine, Wake,
+    ControlAnswer, ControlOutcome, ControlRequest, DeadlineKind, Event, StdinLine, Wake,
 };
 
 /// Claude Code, as the provider registry knows it.
@@ -687,10 +687,23 @@ impl Run for ClaudeCode {
         Box::pin(self.runs.steer_queued(id, qid))
     }
 
-    /// Switched in place when the process can take it; see
-    /// `Driver::on_permission_picked`.
+    /// The mode alone, with no opinion on the rest; see
+    /// [`Run::choice_picked`].
     fn permission_picked(&self, id: &str, permission: &str) {
-        self.runs.permission_picked(id, permission);
+        self.choice_picked(
+            id,
+            droppen_provider::PickedChoice {
+                permission,
+                model: None,
+                effort: None,
+            },
+        );
+    }
+
+    /// Switched in place when the process can take it and runs what the
+    /// session picked beside it; see `Driver::on_permission_picked`.
+    fn choice_picked(&self, id: &str, choice: droppen_provider::PickedChoice<'_>) {
+        self.runs.permission_picked(id, choice);
     }
 
     /// The one CLI here that takes a setting by replacing its process; see

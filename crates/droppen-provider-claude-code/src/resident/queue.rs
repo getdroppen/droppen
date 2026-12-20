@@ -245,7 +245,7 @@ impl Driver {
             }
             Cmd::RefreshMcp => self.on_refresh_mcp().await,
             Cmd::ApplySettings { reply } => self.apply_settings(reply).await,
-            Cmd::PermissionPicked { permission } => self.on_permission_picked(&permission).await,
+            Cmd::PermissionPicked { permission, beside } => self.on_permission_picked(&permission, &beside).await,
             Cmd::SwitchTimedOut { request_id } => self.on_switch_timeout(&request_id).await,
         }
     }
@@ -304,7 +304,7 @@ impl Driver {
         if let Some(hold) = self.take_hold() {
             self.release_hold(hold, None, "a held message was steered");
         }
-        if !self.queue[at].fingerprint.accepted_by(self.live.as_ref()) && !self.window_waits_for_background(&self.queue[at].fingerprint).await {
+        if !self.takes(&self.queue[at].fingerprint) && !self.window_waits_for_background(&self.queue[at].fingerprint).await {
             return self.restart_for_steer(at).await;
         }
         // Before the write, so the fold this message may become cannot land in
@@ -402,12 +402,18 @@ impl Driver {
     /// setting in the way is a mystery rather than a message.
     pub(super) async fn restart_for_steer(&mut self, at: usize) -> QueueOutcome {
         // `live` is `Some` by construction: an unknown fingerprint accepts every
-        // message, so nothing reaches here without two of them to compare.
-        let differences = self
-            .live
-            .as_ref()
-            .map(|live| self.queue[at].fingerprint.differences(live))
-            .unwrap_or_else(|| "different settings".to_string());
+        // message, so nothing reaches here without two of them to compare. Two
+        // that agree mean the process' mode is what is in doubt: see
+        // [`Driver::takes`].
+        let wanted = &self.queue[at].fingerprint;
+        let differences = match &self.live {
+            Some(live) if wanted.satisfied_by(live) => format!(
+                "permission mode {}, which a switch that did not settle may have taken this process out of",
+                wanted.permission.as_deref().unwrap_or("none")
+            ),
+            Some(live) => wanted.differences(live),
+            None => "different settings".to_string(),
+        };
         if self.turn.is_some() {
             return QueueOutcome::NeedsRestart { differences };
         }
