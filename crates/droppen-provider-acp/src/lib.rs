@@ -96,7 +96,7 @@ use driver::State;
 #[cfg(test)]
 use droppen_provider::{AccountChoice, Placement, SendOptions};
 #[cfg(test)]
-use picks::{apply_cold_picks, check_choice, check_options, check_switched_effort, message};
+use picks::{check_choice, check_options, check_switched_effort, message, Offer};
 
 /// How long an agent may take to start and open a session
 /// ([`droppen_provider::AGENT_START_TIMEOUT`]).

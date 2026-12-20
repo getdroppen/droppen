@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::agents::{AcpAgent, AcpAgentRegistry};
 use crate::driver::{Delivery, Driver, Handle, Message, State};
-use crate::picks::{apply_cold_picks, check_options, has_cold_picks, message, ColdPickOutcome};
+use crate::picks::{check_options, has_cold_picks, message, ColdPickOutcome, Offer};
 use crate::sessions::{read_header, store as acp_store, Record, Translator};
 use crate::spawn;
 use crate::{AcpRuns, Open, Recorded, Starting};
@@ -58,7 +58,14 @@ impl AcpRuns {
             modes,
             ..
         } = last.unwrap_or_default();
-        self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
+        let offer = Offer {
+            agent: &agent,
+            offered: &offered,
+            available_models: &available,
+            modes: modes.as_ref(),
+            known,
+        };
+        self.check_picks(offer, &message)?;
         let name = agent.name.clone();
         let id = new_uuid();
         let (starting, delivery) = self.acp_starting(&agent, &id, message);
@@ -127,9 +134,16 @@ impl AcpRuns {
                     (last.options, last.available_models, last.modes, known)
                 }
             };
+            let offer = Offer {
+                agent: &agent,
+                offered: &offered,
+                available_models: &available,
+                modes: modes.as_ref(),
+                known,
+            };
             let name = agent.name.clone();
             if let Some(handle) = running {
-                self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
+                self.check_picks(offer, &message)?;
                 let delivery = handle.deliver(message, options.placement());
                 permit.ungate();
                 match (delivery.taken_raw().await, handle.failure()) {
@@ -165,16 +179,7 @@ impl AcpRuns {
             // user-visible transcript notice (#770 N7).
             let mut outcome = ColdPickOutcome::default();
             if apply_stored {
-                outcome = apply_cold_picks(
-                    &agent,
-                    &offered,
-                    &available,
-                    modes.as_ref(),
-                    known,
-                    &options.picks,
-                    options.chat,
-                    &mut message,
-                );
+                outcome = offer.apply_cold_picks(&options.picks, options.chat, &mut message);
             } else {
                 // Probe failed on a stored-only send: surface a notice for the
                 // unverified stored picks and start with the agent's defaults.
@@ -185,7 +190,7 @@ impl AcpRuns {
                     ));
                 }
             }
-            self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
+            self.check_picks(offer, &message)?;
             let (starting, delivery) = self.acp_starting(&agent, id, message);
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Acp, Some(id));
