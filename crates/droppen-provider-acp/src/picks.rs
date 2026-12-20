@@ -197,14 +197,14 @@ pub(super) struct Offer<'a> {
     /// session modes.
     pub(super) modes: Option<&'a SessionModes>,
     /// Whether what the agent offers has already been queried (from a live
-    /// session handle or a completed probe). When `true` and both `offered` and
-    /// `modes` are empty, offering nothing is confirmed rather than "not known
-    /// yet", so every requested pick is refused instead of passed through by
-    /// [`check_choice`].
+    /// session handle or a completed probe). When `true`, `offered` is empty
+    /// and `modes` is `None`, offering nothing is confirmed rather than "not
+    /// known yet", so every requested pick is refused instead of passed through
+    /// by [`check_choice`].
     pub(super) known: bool,
 }
 
-impl<'a> Offer<'a> {
+impl Offer<'_> {
     /// Validate `(model, effort, permission)` against what `self.agent` offers,
     /// including per-model effort ladders ([`check_switched_effort`]) and the
     /// `known && empty` refusal when a probe proved the agent offers nothing.
