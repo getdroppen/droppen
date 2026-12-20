@@ -5404,7 +5404,7 @@
             "type": "array"
           },
           "requestedPermissionMode": {
-            "description": "The permission mode this process was asked to run in, as the picker id\n— for Claude Code, the `--permission-mode` it was started with, else\nthe CLI's own `default`.\n\nLets a client tell a pick still waiting to apply\n(`requestedPermissionMode != pick`) from a mode the CLI itself\ndowngraded after launch (`requestedPermissionMode == pick`, while\n`permissionMode` differs — for instance `auto` on a model that does not\nsupport it, which falls back to `default`), where restarting the\nprocess would only downgrade again.\n\nClaude Code only; absent for instant chats, pre-upgrade processes whose\nlaunch flags are unknown, and the other engines.",
+            "description": "The permission mode this process was asked to run in, as the picker id\n— for Claude Code, the `--permission-mode` it was started with, else\nthe CLI's own `default`.\n\nLets a client tell a pick still waiting to apply\n(`requestedPermissionMode != pick`) from a mode the CLI itself\ndowngraded after launch (`requestedPermissionMode == pick`, while\n`permissionMode` differs — for instance `auto` on a model that does not\nsupport it, which falls back to `default`), where restarting the\nprocess would only downgrade again.\n\nClaude Code only; absent for instant chats, other engines, and\npre-upgrade adopted processes whose launch flags were not recorded\n(once such a process takes a message carrying settings, this field\nadopts that message's mode even though the running process may have\nbeen launched under a different flag).",
             "type": "string"
           },
           "scheduled": {

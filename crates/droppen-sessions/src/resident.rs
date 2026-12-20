@@ -235,8 +235,11 @@ pub struct ResidentInfo {
     /// support it, which falls back to `default`), where restarting the
     /// process would only downgrade again.
     ///
-    /// Claude Code only; absent for instant chats, pre-upgrade processes whose
-    /// launch flags are unknown, and the other engines.
+    /// Claude Code only; absent for instant chats, other engines, and
+    /// pre-upgrade adopted processes whose launch flags were not recorded
+    /// (once such a process takes a message carrying settings, this field
+    /// adopts that message's mode even though the running process may have
+    /// been launched under a different flag).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_permission_mode: Option<String>,
     /// How many session-only scheduled tasks the process holds: live cron

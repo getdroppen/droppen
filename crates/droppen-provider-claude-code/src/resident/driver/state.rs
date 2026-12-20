@@ -212,8 +212,11 @@ impl Driver {
     }
 
     /// The permission mode the live process was asked to run in on its command
-    /// line (`--permission-mode`, else `default`); `None` for instant chats or
-    /// adopted pre-upgrade processes whose launch flags are unknown.
+    /// line (`--permission-mode`, else `default`); `None` for instant chats,
+    /// and initially `None` for adopted pre-upgrade processes whose launch
+    /// flags were not recorded (after `take_settings` adopts the first
+    /// message's fingerprint, this reports that message's mode even though the
+    /// process may have been launched under another flag).
     pub(in super::super) fn requested_permission(&self) -> Option<String> {
         self.live.as_ref().and_then(Fingerprint::requested_permission)
     }

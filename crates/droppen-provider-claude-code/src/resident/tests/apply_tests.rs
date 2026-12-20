@@ -61,6 +61,11 @@ async fn applying_restarts_for_a_parked_permission_change_under_the_new_mode() {
         Some("default"),
         "a process started with no --permission-mode runs in the CLI's default"
     );
+    assert_eq!(
+        harness.state().requested_permission_mode.as_deref(),
+        Some("default"),
+        "and requested the CLI's default before replacement"
+    );
 
     harness.send_with("now in plan mode", under_plan(&harness));
     until("the change to park", || harness.state().awaiting_background).await;
@@ -75,6 +80,11 @@ async fn applying_restarts_for_a_parked_permission_change_under_the_new_mode() {
     })
     .await;
     assert_eq!(harness.state().permission_mode.as_deref(), Some("plan"), "and the row says so");
+    assert_eq!(
+        harness.state().requested_permission_mode.as_deref(),
+        Some("plan"),
+        "requestedPermissionMode follows the replacement process"
+    );
     assert!(!harness.state().awaiting_background);
     assert_eq!(
         harness.state().background,

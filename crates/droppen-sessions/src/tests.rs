@@ -385,11 +385,11 @@ fn a_scope_filter_admits_exactly_what_it_names() {
 #[test]
 fn the_running_mode_and_scheduled_work_are_on_the_row_only_when_known() {
     let mut known = resident(ResidentPhase::Idle, 0, 0);
-    known.permission_mode = Some("default".into());
+    known.permission_mode = Some("plan".into());
     known.requested_permission_mode = Some("auto".into());
     known.scheduled = Some(2);
     let wire = serde_json::to_value(&known).unwrap();
-    assert_eq!(wire["permissionMode"], "default");
+    assert_eq!(wire["permissionMode"], "plan");
     assert_eq!(wire["requestedPermissionMode"], "auto");
     assert_eq!(wire["scheduled"], 2);
     assert_eq!(serde_json::from_value::<ResidentInfo>(wire).unwrap(), known);
