@@ -15,7 +15,7 @@ use crate::Drive;
 
 use super::super::bus::{escape_attr, neutralize_receipt_text};
 use super::super::routes::{bus_send_options, can_receive};
-use super::super::store::{self, AgentSessionMeta};
+use super::super::store::{self, AgentSessionMeta, AuditAction};
 use super::super::token::AgentsCaller;
 use super::store::{update_last, Watcher};
 use super::{Drove, ErrorKind, InputKind, StatusEvent, DEPTH_FADES_AFTER, LAST_LINE_CHARS, STATUS_SENDER};
@@ -117,13 +117,15 @@ async fn loop_limit(drive: &Arc<Drive>, about: &Notice, receiver: &str, max: u32
     }
     store::record_audit(
         &drive.paths,
-        STATUS_SENDER,
-        "status_loop_limit",
-        Some(receiver),
-        None,
-        &format!("stopped passing {} receipts about {} at depth {max}", about.event.as_str(), about.subject),
-        None,
-        &about.subject,
+        &AuditAction {
+            caller_ref: STATUS_SENDER,
+            action: "status_loop_limit",
+            target_ref: Some(receiver),
+            request_id: None,
+            summary: &format!("stopped passing {} receipts about {} at depth {max}", about.event.as_str(), about.subject),
+            reason: None,
+            content: &about.subject,
+        },
     );
     let notice = Notice {
         event: StatusEvent::LoopLimit,
@@ -330,13 +332,15 @@ async fn deliver(drive: &Drive, receiver: &str, notice: &Notice) -> Result<Strin
     }
     store::record_audit(
         &drive.paths,
-        STATUS_SENDER,
-        "status_receipt",
-        Some(receiver),
-        Some(&qid),
-        &format!("{} receipt about {} (depth {})", notice.event.as_str(), notice.subject, notice.depth),
-        None,
-        &text,
+        &AuditAction {
+            caller_ref: STATUS_SENDER,
+            action: "status_receipt",
+            target_ref: Some(receiver),
+            request_id: Some(&qid),
+            summary: &format!("{} receipt about {} (depth {})", notice.event.as_str(), notice.subject, notice.depth),
+            reason: None,
+            content: &text,
+        },
     );
     Ok(qid)
 }
