@@ -14,7 +14,7 @@ import {
   HINTS,
   hintKey,
   hostKeyRequestKey,
-  hostKeysSentKey,
+  hostKeysSentPrefix,
   joinedKey,
   keptDisputesKey,
   keyRequestKey,
@@ -128,8 +128,8 @@ export async function forgetBrowser(input: {
   // The browser's notes (forgetting one never throws).
   const notes = [deviceKey(account), deviceSignKey(account), lostDeviceKey(account), lostWhyKey(account), afreshKey(account)];
   if (deviceId) notes.push(hostKeyRequestKey(account, deviceId), keyRequestKey(account, deviceId), joinedKey(account, deviceId), ackKey(account, deviceId));
-  // What it sealed each device lately, one note per device (`hostKeysSentKey`).
-  if (deviceId) notes.push(...keysIn(storage, hostKeysSentKey(account, deviceId, "")));
+  // What it sealed each device lately, one note per device (`hostKeysSentKey`): as this device, or one it was before.
+  notes.push(...keysIn(storage, hostKeysSentPrefix(account)));
   notes.push(reEnrollDismissedKey(account), reEnrollConnectedKey(account), keptDisputesKey(account), localAssuredKey(account));
   // What its pages remember of it: the device in view and the main device, the account view's notes, the hints put away.
   notes.push(selectedMachineKey(account), mainMachineKey(account), signInChangesKey(account), registeredDismissedKey(account), ...HINTS.map((hint) => hintKey(hint, account)));

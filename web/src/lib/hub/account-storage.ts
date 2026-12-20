@@ -39,6 +39,8 @@ export const hostKeyRequestKey = (account: string, device: string) => `rh.hub.ho
  * its requests is throttled by it (security review of S1-4, S4/N7).
  */
 export const hostKeysSentKey = (account: string, device: string, to: string) => `rh.hub.hostkeysent.${account}.${device}.${to}`;
+/** Where every {@link hostKeysSentKey} of `account` starts, whichever of its devices this browser was. */
+export const hostKeysSentPrefix = (account: string) => `rh.hub.hostkeysent.${account}.`;
 
 /** What this admin sealed one device lately ({@link hostKeysSentKey}). */
 export interface HostKeysSent {
@@ -232,9 +234,10 @@ export function forgetIn(storage: AccountStorage, key: string): void {
   }
 }
 
-/** Forget this browser's device id `id` for `account`, with what it noted under it: the next sign-in registers it anew. */
+/** Forget this browser's device id `id` for `account`, with what it noted under it (what it sealed each device lately too): the next sign-in registers it anew. */
 export function forgetDeviceIdIn(storage: AccountStorage, account: string, id: string): void {
-  for (const key of [deviceKey(account), deviceSignKey(account), afreshKey(account), joinedKey(account, id), keyRequestKey(account, id), hostKeyRequestKey(account, id), ackKey(account, id)]) {
+  const sent = keysIn(storage, hostKeysSentKey(account, id, ""));
+  for (const key of [deviceKey(account), deviceSignKey(account), afreshKey(account), joinedKey(account, id), keyRequestKey(account, id), hostKeyRequestKey(account, id), ackKey(account, id), ...sent]) {
     forgetIn(storage, key);
   }
 }
