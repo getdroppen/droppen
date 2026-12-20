@@ -821,7 +821,7 @@ test("expanded ToolLine detail and SubagentTool flatten nested borders and clamp
   assert.ok(detailMatch, "rendered detail markup extracted");
   const detailMarkup = detailMatch[0]!;
   assert.doesNotMatch(detailMarkup, /\bborder(?:-[trbl])?\b/, "expanded non-diff ToolLine detail has zero border/border-t/border-b/border-l/border-r classes on any descendant");
-  assert.doesNotMatch(detailMarkup, /divide-y/, "expanded ToolLine detail has no horizontal divide-y lines");
+  assert.doesNotMatch(groupedHtml, /divide-y/, "expanded ToolLine has no horizontal divide-y lines");
   assert.doesNotMatch(groupedHtml, /-ml-\[24px\]/, "expanded ToolLine detail does not jut left past the step row");
   assert.match(detailMarkup, /data-step-well=""[^>]*bg-bg/, "grouped ToolLine code well uses bg surface over raised group");
   assert.match(detailMarkup, /aria-label="copy"[^>]*h-6/, "copy button keeps a 24px (h-6) hit target");
@@ -846,12 +846,33 @@ test("expanded ToolLine detail and SubagentTool flatten nested borders and clamp
         result={answer({ resultOf: "sub-step-1", text: "export const ok = true;" })}
         defaultOpen
       />
-      <ToolLine item={call({ toolName: "Bash", toolUseId: "sub-step-2", text: "pnpm test" })} live />
     </InRaisedSurfaceContext.Provider>,
   );
   assert.match(subagentStepHtml, /data-step-well=""[^>]*bg-bg/, "ToolLine inside a raised subagent card switches its code well to bg-bg");
   assert.doesNotMatch(subagentStepHtml, /data-step-well=""[^>]*bg-raised/, "ToolLine inside a raised subagent card never paints bg-raised on bg-raised");
-  assert.match(subagentStepHtml, /bg-hover/, "running ToolLine inside a raised subagent card uses bg-hover highlight");
+  assert.doesNotMatch(subagentStepHtml, /<(?:div|summary)[^>]*class="[^"]*\sbg-hover(?=["\s])/, "completed ToolLine inside a raised subagent card has no bare bg-hover running highlight");
+
+  const subagentRunningHtml = draw(
+    <InRaisedSurfaceContext.Provider value={true}>
+      <ToolLine item={call({ toolName: "Bash", toolUseId: "sub-step-2", text: "pnpm test" })} live />
+    </InRaisedSurfaceContext.Provider>,
+  );
+  assert.match(
+    subagentRunningHtml,
+    /<div data-step-row="tool"[^>]*><div class="[^"]*\sbg-hover(?=["\s])/,
+    "running ToolLine inside a raised subagent card applies bare bg-hover highlight on its row surface",
+  );
+
+  const subagentRunningSummaryHtml = draw(
+    <InRaisedSurfaceContext.Provider value={true}>
+      <ToolLine item={call({ toolName: "Bash", toolUseId: "sub-step-3", text: "pnpm test", detail: "pnpm test" })} live />
+    </InRaisedSurfaceContext.Provider>,
+  );
+  assert.match(
+    subagentRunningSummaryHtml,
+    /<summary[^>]*class="[^"]*\sbg-hover(?=["\s])/,
+    "expandable running ToolLine inside a raised subagent card applies bare bg-hover highlight on summary",
+  );
 
   const subagentHtml = draw(<SubagentTool item={agentCall()} session={session} taskStatus="completed" />);
   assert.match(subagentHtml, /data-subagent-card=""[^>]*bg-raised/, "SubagentTool uses soft bg-raised fill");
