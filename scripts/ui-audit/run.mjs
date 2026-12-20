@@ -42,6 +42,7 @@ import { createOverlaysCheck } from "./checks/overlays.mjs";
 import { createCanvasCheck } from "./checks/canvas.mjs";
 import { createSessionFontScaleCheck } from "./checks/session-font-scale.mjs";
 import { createSetupCornersCheck } from "./checks/setup-corners.mjs";
+import { createQueuedListCheck } from "./checks/queued-list.mjs";
 import { runPool } from "./lib/invariants.mjs";
 
 const repo = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -348,6 +349,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "message-images", run: sessionChecks.auditMessageImages },
       { name: "composer", run: sessionChecks.auditComposerLayout },
       { name: "queue-restart", run: sessionChecks.auditQueueRestart },
+      { name: "queued-list", run: createQueuedListCheck(ctx) },
       { name: "transcript-cards", run: sessionChecks.auditTranscriptCards },
       { name: "session-mobile", run: sessionChecks.auditSessionMobile },
       {

@@ -1437,7 +1437,7 @@ export function SessionDetailInner({
         if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) return;
         search.close();
       }}
-      className="flex min-h-0 flex-1 flex-col"
+      className="session-pane-container flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <SessionHeader
         paneActions={paneActions}

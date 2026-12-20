@@ -9,6 +9,12 @@ import { LiveDot } from "@/components/live-dot";
 import { resolveModel } from "@/features/sessions/composer-controls";
 import { userTextKind } from "@/features/sessions/cross-session";
 import { QueuedPeerLine, QueuedReceiptLine } from "@/features/sessions/peer-message";
+import {
+  QUEUE_LIST_FADE_CLASS,
+  QUEUE_LIST_HEADER_CLASS,
+  QUEUE_LIST_SCROLLER_CLASS,
+  useVerticalScrollCue,
+} from "@/features/sessions/queue-scroll";
 import { ReceiptBadge } from "@/features/sessions/receipt-badge";
 import {
   SEND_TIMEOUT_MS,
@@ -346,67 +352,189 @@ export function ServerQueueList({
   onDrop: (qid: string) => void;
 }) {
   const { t } = useTranslation();
-  if (messages.length === 0 && !notice) return null;
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const active = messages.length > 0 || !!notice;
+  const scrollCue = useVerticalScrollCue(scrollerRef, active);
   const noticeAttachedToParked =
     !!notice?.rowId &&
     messages.some((message) => message.id === notice.rowId && restartId === message.id && !message.steered);
   const bottomNotice = noticeAttachedToParked ? null : notice;
+  const hasStickyNotice = !!bottomNotice && messages.length > 0;
+
+  // Keep keyboard-focused and scrolled rows clear of the sticky bottom notice,
+  // including when a longer notice wraps past the `scroll-pb-8` baseline.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    const noticeEl = noticeRef.current;
+    if (!scroller || !hasStickyNotice || !noticeEl) {
+      if (scroller) scroller.style.scrollPaddingBottom = "";
+      return;
+    }
+    const sync = () => {
+      const h = noticeEl.offsetHeight;
+      scroller.style.scrollPaddingBottom = h > 0 ? `${h}px` : "";
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        scroller.style.scrollPaddingBottom = "";
+      };
+    }
+    const observer = new ResizeObserver(sync);
+    observer.observe(noticeEl);
+    return () => {
+      observer.disconnect();
+      scroller.style.scrollPaddingBottom = "";
+    };
+  }, [hasStickyNotice]);
+
+  if (!active) return null;
 
   return (
-    <div data-server-queue="" className="border-b border-border">
-      {messages.length > 0 && (
-        <div className="px-3 pt-1 font-mono text-2xs text-faint">
-          {t("queued in the session ({{n}})", { n: messages.length })}
-        </div>
-      )}
-      {messages.map((message, i) => {
-        const busy = pendingId === message.id;
-        const restarts = restartId === message.id;
-        if (restarts && !message.steered) {
-          const restarting = busy && pendingAction !== "drop";
-          const rowNotice = notice?.rowId === message.id ? notice : null;
-          const activeReason = restarting
-            ? t("restarting — the session is coming back under the settings this message asked for")
-            : parkedReason;
-          return (
-            <div key={message.id} data-queue-row="parked" className="px-3 py-1.5">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                <div className="flex min-w-[10rem] flex-1 items-center gap-1.5">
-                  <span className="shrink-0 font-mono text-2xs text-faint">#{i + 1}</span>
-                  <QueuedMessageText text={message.text} />
-                </div>
-                <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
-                  {!restarting && (
-                    <span
-                      data-parked-status=""
-                      data-signal="waiting"
-                      className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-warn-fg"
+    <div className="relative border-b border-border">
+      <div
+        ref={scrollerRef}
+        data-server-queue=""
+        className={cn(QUEUE_LIST_SCROLLER_CLASS, hasStickyNotice && "scroll-pb-8")}
+      >
+        {messages.length > 0 && (
+          <div
+            data-server-queue-header=""
+            className={cn(QUEUE_LIST_HEADER_CLASS, scrollCue.top ? "border-border" : "border-transparent")}
+          >
+            {t("queued in the session ({{n}})", { n: messages.length })}
+          </div>
+        )}
+        {messages.map((message, i) => {
+          const busy = pendingId === message.id;
+          const restarts = restartId === message.id;
+          if (restarts && !message.steered) {
+            const restarting = busy && pendingAction !== "drop";
+            const rowNotice = notice?.rowId === message.id ? notice : null;
+            const activeReason = restarting
+              ? t("restarting — the session is coming back under the settings this message asked for")
+              : parkedReason;
+            return (
+              <div key={message.id} data-queue-row="parked" className="px-3 py-1.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                  <div className="flex min-w-[10rem] flex-1 items-center gap-1.5">
+                    <span className="shrink-0 font-mono text-2xs text-faint">#{i + 1}</span>
+                    <QueuedMessageText text={message.text} />
+                  </div>
+                  <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+                    {!restarting && (
+                      <span
+                        data-parked-status=""
+                        data-signal="waiting"
+                        className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-warn-fg"
+                      >
+                        <ClockIcon className="size-3 shrink-0" />
+                        {t("waiting on background")}
+                      </span>
+                    )}
+                    {source !== "acp" && source !== "agy" && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-busy={restarting || undefined}
+                        data-queue-restart=""
+                        data-signal="warn"
+                        title={t("restart the session now and send this message")}
+                        onClick={() => onSteer(message.id)}
+                        className="flex h-6 shrink-0 items-center gap-1.5 rounded-sm border border-border-strong bg-bg px-2 font-sans text-2xs font-medium text-warn-fg hover:bg-hover disabled:opacity-60 pointer-coarse:h-9 pointer-coarse:px-2.5"
+                      >
+                        {restarting ? (
+                          <>
+                            <LiveDot />
+                            {t("Restarting…")}
+                          </>
+                        ) : (
+                          <>
+                            <ArrowClockwiseIcon className="size-3 shrink-0" />
+                            {t("Restart & send")}
+                          </>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title={t("remove from queue")}
+                      aria-label={t("remove from queue")}
+                      onClick={() => onDrop(message.id)}
+                      data-signal="failed"
+                      className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-danger disabled:opacity-40 pointer-coarse:size-9"
                     >
-                      <ClockIcon className="size-3 shrink-0" />
-                      {t("waiting on background")}
-                    </span>
-                  )}
+                      <XIcon className="size-3" />
+                    </button>
+                  </div>
+                </div>
+                {activeReason && (
+                  <div
+                    data-parked-reason=""
+                    data-signal="waiting"
+                    className="mt-1.5 pl-2.5 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]"
+                  >
+                    {activeReason}
+                  </div>
+                )}
+                {rowNotice && (
+                  <div
+                    role="status"
+                    data-queue-notice-banner={rowNotice.tone}
+                    data-signal={rowNotice.tone === "danger" ? "failed" : rowNotice.tone === "ok" ? "ok" : "warn"}
+                    className={cn(
+                      "mt-1 leading-4",
+                      rowNotice.sans ? "font-sans text-xs" : "font-mono text-2xs",
+                      rowNotice.tone === "danger"
+                        ? "text-danger"
+                        : rowNotice.tone === "ok"
+                          ? "text-ok"
+                          : "text-warn-fg",
+                    )}
+                  >
+                    {rowNotice.text}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <div key={message.id} data-queue-row="queued" className="flex items-center gap-1.5 px-3 py-1">
+              <span className="shrink-0 font-mono text-2xs text-faint">#{i + 1}</span>
+              <QueuedMessageText text={message.text} />
+              <ReceiptBadge state={queuedRowState(message, receipts, source)} />
+              {message.steered ? (
+                // Past the point of being taken back: it is in claude's stdin,
+                // and both routes answer 409 for it. Saying so beats offering
+                // two buttons whose only outcome is an error.
+                <span
+                  className="shrink-0 px-1.5 py-0.5 font-mono text-2xs text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]"
+                  title={source === "codex" ? t("awaiting Codex acknowledgement") : t("already handed to the CLI; it runs as the next turn")}
+                >
+                  {source === "codex" ? t("awaiting Codex acknowledgement") : t("delivered — waiting to start")}
+                </span>
+              ) : (
+                <>
+                  {/* ACP agents (including Antigravity) take the next message only when the turn in flight ends. */}
                   {source !== "acp" && source !== "agy" && (
                     <button
                       type="button"
                       disabled={busy}
-                      aria-busy={restarting || undefined}
-                      data-queue-restart=""
-                      data-signal="warn"
-                      title={t("restart the session now and send this message")}
+                      title={
+                        source === "codex"
+                          ? t("steer into the active Codex turn")
+                          : t("deliver now, ahead of the turn in flight")
+                      }
                       onClick={() => onSteer(message.id)}
-                      className="flex h-6 shrink-0 items-center gap-1.5 rounded-sm border border-border-strong bg-bg px-2 font-sans text-2xs font-medium text-warn-fg hover:bg-hover disabled:opacity-60 pointer-coarse:h-9 pointer-coarse:px-2.5"
+                      className="flex size-5 shrink-0 items-center justify-center rounded-sm text-accent hover:bg-hover disabled:opacity-40"
                     >
-                      {restarting ? (
-                        <>
-                          <LiveDot />
-                          {t("Restarting…")}
-                        </>
+                      {busy ? (
+                        <CircleNotchIcon className="size-3 animate-spin" />
                       ) : (
-                        <>
-                          <ArrowClockwiseIcon className="size-3 shrink-0" />
-                          {t("Restart & send")}
-                        </>
+                        <LightningIcon className="size-3" />
                       )}
                     </button>
                   )}
@@ -414,117 +542,42 @@ export function ServerQueueList({
                     type="button"
                     disabled={busy}
                     title={t("remove from queue")}
-                    aria-label={t("remove from queue")}
                     onClick={() => onDrop(message.id)}
                     data-signal="failed"
-                    className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-danger disabled:opacity-40 pointer-coarse:size-9"
+                    className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-danger disabled:opacity-40"
                   >
                     <XIcon className="size-3" />
                   </button>
-                </div>
-              </div>
-              {activeReason && (
-                <div
-                  data-parked-reason=""
-                  data-signal="waiting"
-                  className="mt-1.5 pl-2.5 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]"
-                >
-                  {activeReason}
-                </div>
-              )}
-              {rowNotice && (
-                <div
-                  role="status"
-                  data-queue-notice-banner={rowNotice.tone}
-                  data-signal={rowNotice.tone === "danger" ? "failed" : rowNotice.tone === "ok" ? "ok" : "warn"}
-                  className={cn(
-                    "mt-1 leading-4",
-                    rowNotice.sans ? "font-sans text-xs" : "font-mono text-2xs",
-                    rowNotice.tone === "danger"
-                      ? "text-danger"
-                      : rowNotice.tone === "ok"
-                        ? "text-ok"
-                        : "text-warn-fg",
-                  )}
-                >
-                  {rowNotice.text}
-                </div>
+                </>
               )}
             </div>
           );
-        }
-
-        return (
-          <div key={message.id} className="flex items-center gap-1.5 px-3 py-1">
-            <span className="shrink-0 font-mono text-2xs text-faint">#{i + 1}</span>
-            <QueuedMessageText text={message.text} />
-            <ReceiptBadge state={queuedRowState(message, receipts, source)} />
-            {message.steered ? (
-              // Past the point of being taken back: it is in claude's stdin,
-              // and both routes answer 409 for it. Saying so beats offering
-              // two buttons whose only outcome is an error.
-              <span
-                className="shrink-0 px-1.5 py-0.5 font-mono text-2xs text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]"
-                title={source === "codex" ? t("awaiting Codex acknowledgement") : t("already handed to the CLI; it runs as the next turn")}
-              >
-                {source === "codex" ? t("awaiting Codex acknowledgement") : t("delivered — waiting to start")}
-              </span>
-            ) : (
-              <>
-                {/* ACP agents (including Antigravity) take the next message only when the turn in flight ends. */}
-                {source !== "acp" && source !== "agy" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    title={
-                      source === "codex"
-                        ? t("steer into the active Codex turn")
-                        : t("deliver now, ahead of the turn in flight")
-                    }
-                    onClick={() => onSteer(message.id)}
-                    className="flex size-5 shrink-0 items-center justify-center rounded-sm text-accent hover:bg-hover disabled:opacity-40"
-                  >
-                    {busy ? (
-                      <CircleNotchIcon className="size-3 animate-spin" />
-                    ) : (
-                      <LightningIcon className="size-3" />
-                    )}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  title={t("remove from queue")}
-                  onClick={() => onDrop(message.id)}
-                  data-signal="failed"
-                  className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-danger disabled:opacity-40"
-                >
-                  <XIcon className="size-3" />
-                </button>
-              </>
+        })}
+        {bottomNotice && (
+          <div
+            ref={noticeRef}
+            role="status"
+            data-queue-notice-banner={bottomNotice.tone}
+            data-signal={bottomNotice.tone === "danger" ? "failed" : bottomNotice.tone === "ok" ? "ok" : "warn"}
+            className={cn(
+              "flex items-center gap-1.5 bg-panel px-3 leading-4",
+              bottomNotice.sans ? "font-sans text-xs" : "font-mono text-2xs",
+              messages.length === 0 ? "py-1.5" : "sticky bottom-0 z-10 border-t py-1.5",
+              messages.length > 0 && (scrollCue.bottom ? "border-border" : "border-transparent"),
+              bottomNotice.tone === "danger"
+                ? "text-danger"
+                : bottomNotice.tone === "ok"
+                  ? "text-ok"
+                  : "text-warn-fg",
             )}
+          >
+            {bottomNotice.tone === "ok" && <CheckIcon className="size-3 shrink-0" />}
+            <span>{bottomNotice.text}</span>
           </div>
-        );
-      })}
-      {bottomNotice && (
-        <div
-          role="status"
-          data-queue-notice-banner={bottomNotice.tone}
-          data-signal={bottomNotice.tone === "danger" ? "failed" : bottomNotice.tone === "ok" ? "ok" : "warn"}
-          className={cn(
-            "flex items-center gap-1.5 px-3 leading-4",
-            bottomNotice.sans ? "font-sans text-xs" : "font-mono text-2xs",
-            messages.length === 0 ? "py-1.5" : "pb-1.5",
-            bottomNotice.tone === "danger"
-              ? "text-danger"
-              : bottomNotice.tone === "ok"
-                ? "text-ok"
-                : "text-warn-fg",
-          )}
-        >
-          {bottomNotice.tone === "ok" && <CheckIcon className="size-3 shrink-0" />}
-          <span>{bottomNotice.text}</span>
-        </div>
+        )}
+      </div>
+      {scrollCue.bottom && !bottomNotice && (
+        <span aria-hidden="true" data-server-queue-fade="" className={QUEUE_LIST_FADE_CLASS} />
       )}
     </div>
   );
