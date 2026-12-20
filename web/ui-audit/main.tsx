@@ -111,12 +111,14 @@ import { createAccount, createQuotaWindow } from "../fixtures/datasets/settings"
 import { sessionPrefixFingerprint, sessionRecordKey } from "../fixtures/mock-transport";
 import { clearLocalStorageSafely, createAuditAcpData, mountMockMachine, NO_ATTACHMENTS, noop, renderAuditApp } from "./harness";
 import { mountAcpPermission } from "./acp-permission";
+import { mountPermissionPending } from "./permission-pending";
 import { mountComposerAudit } from "./composer";
 import { mountQueueRestart } from "./queue-restart";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
 import { mountAccounts } from "./accounts";
 import { mountSessionList } from "./session-list";
+import { mountSidebarGroups } from "./sidebar-groups";
 import { mountSearchLazyFold } from "./search-lazy-fold";
 import { mountCrossSession } from "./cross-session";
 import { mountMcpNotice } from "./mcp-notice";
@@ -1007,6 +1009,8 @@ if (fixture === "new-chat") {
   await mountNewChat();
 } else if (fixture === "acp-permission") {
   await mountAcpPermission(query);
+} else if (fixture === "permission-pending") {
+  await mountPermissionPending(query);
 } else if (fixture === "composer") {
   await mountComposerAudit(query);
 } else if (fixture === "queue-restart") {
@@ -1063,6 +1067,8 @@ if (fixture === "new-chat") {
   await mountCanvas(query);
 } else if (fixture === "setup-corners") {
   await mountSetupCorners(query);
+} else if (fixture === "sidebar-groups") {
+  await mountSidebarGroups();
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

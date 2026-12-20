@@ -342,6 +342,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "session-list", run: sessionChecks.auditSessionList },
       { name: "updates", run: shellChecks.auditUpdates },
       { name: "acp-permission", run: sessionChecks.auditAcpPermission },
+      { name: "permission-pending", run: sessionChecks.auditPermissionPending },
       { name: "tool-use", run: sessionChecks.auditToolUse },
       { name: "message-images", run: sessionChecks.auditMessageImages },
       { name: "composer", run: sessionChecks.auditComposerLayout },
@@ -366,6 +367,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "overlays", run: createOverlaysCheck(ctx) },
       { name: "canvas", run: createCanvasCheck(ctx) },
       { name: "setup-corners", run: createSetupCornersCheck(ctx) },
+      { name: "sidebar-groups", run: sessionChecks.auditSidebarGroups },
     ];
 
     const { exitCode } = await runAudit({
