@@ -280,7 +280,7 @@ export function ComposerPermissionChip({
       <span
         aria-hidden="true"
         data-permission-saving-dot=""
-        data-signal="waiting"
+        data-signal="warn"
         className="flex shrink-0 text-warn-fg"
       >
         <LiveDot />
@@ -290,7 +290,7 @@ export function ComposerPermissionChip({
         aria-hidden="true"
         data-permission-pending-dot=""
         data-shape="dot"
-        data-signal="waiting"
+        data-signal="warn"
         className="size-1.5 shrink-0 rounded-full bg-warn"
       />
     ) : undefined;
