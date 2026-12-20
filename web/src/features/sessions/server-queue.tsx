@@ -9,6 +9,12 @@ import { LiveDot } from "@/components/live-dot";
 import { resolveModel } from "@/features/sessions/composer-controls";
 import { userTextKind } from "@/features/sessions/cross-session";
 import { QueuedPeerLine, QueuedReceiptLine } from "@/features/sessions/peer-message";
+import {
+  QUEUE_LIST_FADE_CLASS,
+  QUEUE_LIST_HEADER_CLASS,
+  QUEUE_LIST_SCROLLER_CLASS,
+  useVerticalScrollCue,
+} from "@/features/sessions/queue-scroll";
 import { ReceiptBadge } from "@/features/sessions/receipt-badge";
 import {
   SEND_TIMEOUT_MS,
@@ -346,6 +352,11 @@ export function ServerQueueList({
   onDrop: (qid: string) => void;
 }) {
   const { t } = useTranslation();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const scrollCue = useVerticalScrollCue(
+    scrollerRef,
+    `${messages.length}:${restartId ?? ""}:${notice?.text ?? ""}`,
+  );
   if (messages.length === 0 && !notice) return null;
   const noticeAttachedToParked =
     !!notice?.rowId &&
@@ -353,12 +364,16 @@ export function ServerQueueList({
   const bottomNotice = noticeAttachedToParked ? null : notice;
 
   return (
-    <div data-server-queue="" className="border-b border-border">
-      {messages.length > 0 && (
-        <div className="px-3 pt-1 font-mono text-2xs text-faint">
-          {t("queued in the session ({{n}})", { n: messages.length })}
-        </div>
-      )}
+    <div className="relative border-b border-border">
+      <div ref={scrollerRef} data-server-queue="" className={QUEUE_LIST_SCROLLER_CLASS}>
+        {messages.length > 0 && (
+          <div
+            data-server-queue-header=""
+            className={cn(QUEUE_LIST_HEADER_CLASS, scrollCue.top ? "border-border" : "border-transparent")}
+          >
+            {t("queued in the session ({{n}})", { n: messages.length })}
+          </div>
+        )}
       {messages.map((message, i) => {
         const busy = pendingId === message.id;
         const restarts = restartId === message.id;
@@ -455,7 +470,7 @@ export function ServerQueueList({
         }
 
         return (
-          <div key={message.id} className="flex items-center gap-1.5 px-3 py-1">
+          <div key={message.id} data-queue-row="queued" className="flex items-center gap-1.5 px-3 py-1">
             <span className="shrink-0 font-mono text-2xs text-faint">#{i + 1}</span>
             <QueuedMessageText text={message.text} />
             <ReceiptBadge state={queuedRowState(message, receipts, source)} />
@@ -512,9 +527,10 @@ export function ServerQueueList({
           data-queue-notice-banner={bottomNotice.tone}
           data-signal={bottomNotice.tone === "danger" ? "failed" : bottomNotice.tone === "ok" ? "ok" : "warn"}
           className={cn(
-            "flex items-center gap-1.5 px-3 leading-4",
+            "flex items-center gap-1.5 bg-panel px-3 leading-4",
             bottomNotice.sans ? "font-sans text-xs" : "font-mono text-2xs",
-            messages.length === 0 ? "py-1.5" : "pb-1.5",
+            messages.length === 0 ? "py-1.5" : "sticky bottom-0 z-10 border-t py-1.5",
+            messages.length > 0 && (scrollCue.bottom ? "border-border" : "border-transparent"),
             bottomNotice.tone === "danger"
               ? "text-danger"
               : bottomNotice.tone === "ok"
@@ -525,6 +541,10 @@ export function ServerQueueList({
           {bottomNotice.tone === "ok" && <CheckIcon className="size-3 shrink-0" />}
           <span>{bottomNotice.text}</span>
         </div>
+      )}
+      </div>
+      {scrollCue.bottom && !bottomNotice && (
+        <span aria-hidden="true" data-server-queue-fade="" className={QUEUE_LIST_FADE_CLASS} />
       )}
     </div>
   );

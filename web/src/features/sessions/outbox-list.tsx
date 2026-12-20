@@ -1,5 +1,12 @@
 import { CircleNotchIcon, PlayIcon, ArrowClockwiseIcon, XIcon, LightningIcon } from "@phosphor-icons/react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { cn } from "@/lib/cn";
+import {
+  QUEUE_LIST_FADE_CLASS,
+  QUEUE_LIST_SCROLLER_CLASS,
+  useVerticalScrollCue,
+} from "./queue-scroll";
 import { ReceiptBadge } from "./receipt-badge";
 import { outboxState, type OutgoingMessage } from "./send-receipts";
 
@@ -49,30 +56,42 @@ export function OutboxList({
   onRemove: (message: OutgoingMessage) => void;
 }) {
   const { t } = useTranslation();
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const visible = queue.filter((message) => outboxState(message) !== "sending");
-  if (visible.length === 0) return null;
   const head = queue[0];
   const blockedByUnknown = head !== undefined && outboxState(head) === "unknown";
+  const scrollCue = useVerticalScrollCue(
+    scrollerRef,
+    `${visible.length}:${paused ? 1 : 0}:${blockedByUnknown ? 1 : 0}:${steering ? 1 : 0}`,
+  );
+  if (visible.length === 0) return null;
   return (
-    <div className="border-b border-border">
-      <div className="px-3 pt-1 font-mono text-2xs text-faint">
-        {t("waiting to send ({{n}})", { n: visible.length })}
-      </div>
-      {paused && (
-        <div data-signal="warn" className="px-3 pt-1 font-mono text-2xs text-warn-fg">
-          {t("queue paused after the failure above — resume with ▶")}
+    <div className="relative border-b border-border">
+      <div ref={scrollerRef} data-outbox-list="" className={QUEUE_LIST_SCROLLER_CLASS}>
+        <div
+          data-outbox-header=""
+          className={cn(
+            "sticky top-0 z-10 border-b bg-panel px-3 py-1 font-mono text-2xs text-faint",
+            scrollCue.top ? "border-border" : "border-transparent",
+          )}
+        >
+          <div>{t("waiting to send ({{n}})", { n: visible.length })}</div>
+          {paused && (
+            <div data-signal="warn" className="pt-0.5 text-warn-fg">
+              {t("queue paused after the failure above — resume with ▶")}
+            </div>
+          )}
+          {blockedByUnknown && (
+            <div data-signal="warn" className="pt-0.5 text-warn-fg">
+              {t("checking with the server whether the unknown message arrived — nothing after it is sent until then")}
+            </div>
+          )}
+          {steering && (
+            <div className="pt-0.5 text-accent">
+              {t("steering — stopping the current turn, then this message will run")}
+            </div>
+          )}
         </div>
-      )}
-      {blockedByUnknown && (
-        <div data-signal="warn" className="px-3 pt-1 font-mono text-2xs text-warn-fg">
-          {t("checking with the server whether the unknown message arrived — nothing after it is sent until then")}
-        </div>
-      )}
-      {steering && (
-        <div className="px-3 pt-1 font-mono text-2xs text-accent">
-          {t("steering — stopping the current turn, then this message will run")}
-        </div>
-      )}
       {visible.map((message, i) => {
         const state = outboxState(message);
         const isHead = message === head;
@@ -137,6 +156,8 @@ export function OutboxList({
           </div>
         );
       })}
+      </div>
+      {scrollCue.bottom && <span aria-hidden="true" data-outbox-fade="" className={QUEUE_LIST_FADE_CLASS} />}
     </div>
   );
 }
