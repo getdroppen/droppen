@@ -176,7 +176,7 @@ import { RenewalNotes } from "./account/renewal-notes";
 import { AccountSession, openAccount, type OpenAccountOptions } from "./account/session";
 import { AccountUserKeys } from "./account/user-keys";
 import type { ChainAlert, FreshUserKey, HeldBack, HeldChange, RotationReport, VetoPlan } from "./account/views";
-import { forgetBrowser, forgetUnopened } from "./account/wipe";
+import { forgetBrowser, forgetUnopened, WipeError } from "./account/wipe";
 
 export { deviceFingerprint, hasRunAi, joinAction, limitedDevice } from "./account/devices";
 export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./account/devices";
@@ -229,6 +229,8 @@ export class CloudAccount {
   lostDevice: string | null = null;
   /** With {@link lostDevice}: what this browser's key store held instead of its keys, in a few words. */
   lostWhy: string | null = null;
+  /** What this page's {@link wipe} found of the browser's sign-in (`null`: not wiped, or not known): whose the kept session is now. */
+  wipedIn: LifeEnd | null = null;
   /** While a pairing screen waits for its delivery: pairing mail is left for it. */
   pairing = false;
   /** The chain's newest user key epoch when this device does not hold it ("missing key"); kept by `checkUserKey`. */
@@ -1405,8 +1407,13 @@ export class CloudAccount {
   async wipe(): Promise<LifeEnd> {
     this.stopSession();
     this.unkeptAck = null;
-    // Over the store itself: the account wrote nothing more once it stopped, and it stopped above.
-    return forgetBrowser({ store: this.store, storage: this.storage, account: this.account, deviceId: this.deviceId, life: this.life, forgetSeen: () => this.trust.forgetSeen() });
+    try {
+      // Over the store itself: the account wrote nothing more once it stopped, and it stopped above.
+      return (this.wipedIn = await forgetBrowser({ store: this.store, storage: this.storage, account: this.account, deviceId: this.deviceId, life: this.life, forgetSeen: () => this.trust.forgetSeen() }));
+    } catch (error) {
+      if (error instanceof WipeError) this.wipedIn = error.end ?? null;
+      throw error;
+    }
   }
 
   /** {@link wipe} for a page that could not open the account: only the user's "sign out and remove this browser" there (`forgetUnopened`). */

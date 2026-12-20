@@ -161,6 +161,7 @@ for (const { name, make } of keyStoreBrowsers) {
     );
     assert.deepEqual([sorted(browser.disk), storage.snapshot()], [disk, notes], "nothing deleted, in the key store or in the notes");
     assert.ok(failed instanceof WipeError && failed.end === "again", "it fails, saying it found a later sign-in");
+    assert.equal(b.wipedIn, "again", "and the page keeps what it found, so it leaves the new sign-in's session (`ownsKeptSession`)");
     assert.deepEqual(await c.vault.epochs(), [0]);
   });
 
