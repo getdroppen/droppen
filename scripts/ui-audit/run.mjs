@@ -39,6 +39,7 @@ import { createSettingsAndAccountsChecks } from "./checks/settings-and-accounts.
 import { createShellAndCloudChecks } from "./checks/shell-and-cloud.mjs";
 import { createVoiceRecordingCheck } from "./checks/voice-recording.mjs";
 import { createOverlaysCheck } from "./checks/overlays.mjs";
+import { createSetupCornersCheck } from "./checks/setup-corners.mjs";
 import { runPool } from "./lib/invariants.mjs";
 
 const repo = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -361,6 +362,7 @@ async function main(argv = process.argv.slice(2)) {
       // A hover hint belongs to the desktop rail; a phone has no hover.
       { name: "rail-hint", when: (theme, view) => view.name === "desktop", run: createRailHintCheck(ctx) },
       { name: "overlays", run: createOverlaysCheck(ctx) },
+      { name: "setup-corners", run: createSetupCornersCheck(ctx) },
       { name: "sidebar-groups", run: sessionChecks.auditSidebarGroups },
     ];
 

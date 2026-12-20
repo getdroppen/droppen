@@ -74,7 +74,7 @@ function LanguagePicker() {
       <DropdownMenuTrigger
         aria-label={t("Language")}
         title={t("Language")}
-        className="flex h-6 shrink-0 items-center gap-1 px-2 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+        className="flex h-6 shrink-0 items-center gap-1 rounded-sm px-2 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
       >
         <GlobeIcon className="size-3" />
         <span lang={active.id}>{active.label}</span>
@@ -94,7 +94,7 @@ export function GuideTopBar({ onLater, online }: { onLater: (() => void) | null;
         Droppen
       </span>
       <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border" />
-      <span data-label="" data-testid="guide-title" className="label-caps min-w-0 truncate text-2xs text-muted">
+      <span data-label="" data-testid="guide-title" className="min-w-0 truncate text-xs font-medium text-muted">
         {t(GUIDE_TITLE)}
       </span>
       {!online && (
@@ -105,7 +105,7 @@ export function GuideTopBar({ onLater, online }: { onLater: (() => void) | null;
           title={t("Offline. Installing, signing in and Droppen need the internet; everything else works.")}
           className="ml-1 flex shrink-0 items-center gap-1 font-mono text-2xs text-danger"
         >
-          <span className="size-1.5 bg-danger" />
+          <span data-shape="dot" className="size-1.5 rounded-full bg-danger" />
           {t("offline")}
         </span>
       )}
@@ -145,7 +145,7 @@ export function StepRail({ current, progress, onGoto }: { current: StepId; progr
       data-testid="step-rail"
       className="flex min-h-0 flex-col border-r border-border max-[960px]:border-r-0 max-[960px]:border-b"
     >
-      <h2 data-label="" className="label-caps flex h-9 shrink-0 items-center border-b border-border px-4 text-2xs text-muted max-[960px]:hidden">
+      <h2 data-label="" className="flex h-9 shrink-0 items-center border-b border-border px-4 text-xs font-medium text-muted max-[960px]:hidden">
         {t(GUIDE_TITLE)}
       </h2>
       <ol className="max-[960px]:grid max-[960px]:grid-cols-4">
@@ -264,7 +264,7 @@ export function ActionBar({ step, onSkip, onBack, action }: { step: StepId; onSk
 export const StepHeader = forwardRef<HTMLHeadingElement, { kicker: string; title: string; body?: string }>(function StepHeader({ kicker, title, body }, ref) {
   return (
     <>
-      <span data-label="" className="label-caps mb-2 block text-2xs text-muted">
+      <span data-label="" className="mb-2 block text-xs font-medium text-muted">
         {kicker}
       </span>
       <h1 ref={ref} tabIndex={-1} data-step-heading="" className="mb-1.5 text-[20px] leading-[26px] font-semibold tracking-[-0.02em] outline-none">

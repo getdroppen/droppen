@@ -131,6 +131,7 @@ import { mountLazyBoundary } from "./lazy-boundary";
 import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
 import { mountOverlays } from "./overlays";
+import { mountSetupCorners } from "./setup-corners";
 
 const query = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
@@ -1053,6 +1054,8 @@ if (fixture === "new-chat") {
   mountRailHint();
 } else if (fixture === "overlays") {
   await mountOverlays(query);
+} else if (fixture === "setup-corners") {
+  await mountSetupCorners(query);
 } else if (fixture === "sidebar-groups") {
   await mountSidebarGroups();
 } else {
