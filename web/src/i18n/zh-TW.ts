@@ -471,10 +471,6 @@ export const zhTW: Record<string, string> = {
   "1 background task still running": "1 個背景工作仍在執行",
   "{{n}} background tasks still running": "{{n}} 個背景工作仍在執行",
   "no output for a while": "已經一段時間沒有新輸出",
-  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
-    "這則訊息換了設定，需要重啟工作階段行程，正在等 1 個背景工作結束——結束後會自動送出，逾時也會自動繼續",
-  "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
-    "這則訊息換了設定，需要重啟工作階段行程，正在等 {{n}} 個背景工作結束——結束後會自動送出，逾時也會自動繼續",
   /* the panel floating over the transcript, and the sidebar roll-up */
   "{{n}} background tasks running": "{{n}} 個背景工作執行中",
   "show what this task is running": "看看這個工作在跑什麼",
@@ -517,11 +513,45 @@ export const zhTW: Record<string, string> = {
   /* the ▶ on a message parked behind background work: it restarts the session */
   "restart the session now and send this message": "立刻重啟工作階段行程並送出這則訊息",
   "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks it is still minding. Restart now?":
-    "這則訊息換了設定，必須重啟工作階段行程；它還在照看的 {{n}} 個背景工作會被一併終止。現在就重啟嗎？",
-  "This message needs different settings, so the session has to restart. That kills whatever work it is still minding. Restart now?":
-    "這則訊息換了設定，必須重啟工作階段行程；它還在照看的工作會被一併終止。現在就重啟嗎？",
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 {{n}} 個背景工作。現在就重啟嗎？",
   "restarting — the session is coming back under the settings this message asked for":
     "正在重啟，工作階段行程會用這則訊息要的設定重新起來",
+  "Restart & send": "重啟並送出",
+  "waiting on background": "等待背景工作",
+  "permission {{from}} → {{to}}": "權限 {{from}} → {{to}}",
+  "model {{from}} → {{to}}": "模型 {{from}} → {{to}}",
+  "effort {{from}} → {{to}}": "推理強度 {{from}} → {{to}}",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "這則訊息使用的設定與目前行程不同（{{detail}}），需要重啟工作階段；正在等 1 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "這則訊息使用的設定與目前行程不同（{{detail}}），需要重啟工作階段；正在等 {{n}} 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings ({{detail}}), so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "這則訊息使用的設定與目前行程不同（{{detail}}），需要重啟工作階段；正在等剛結束的子工作收尾，逾時後會自動重啟。",
+  "This message uses different settings, so the session needs a restart; waiting for 1 background task to finish — restarts automatically after a timeout.":
+    "這則訊息的設定變了，需要重啟工作階段；正在等 1 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings, so the session needs a restart; waiting for {{n}} background tasks to finish — restarts automatically after a timeout.":
+    "這則訊息的設定變了，需要重啟工作階段；正在等 {{n}} 個背景工作結束，逾時後會自動重啟。",
+  "This message uses different settings, so the session needs a restart; waiting for a finishing subtask to wrap up — restarts automatically after a timeout.":
+    "這則訊息的設定變了，需要重啟工作階段；正在等剛結束的子工作收尾，逾時後會自動重啟。",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and 1 scheduled task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 1 個背景工作和 1 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 1 個背景工作和 {{scheduled}} 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and 1 scheduled task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 {{n}} 個背景工作和 1 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the {{n}} background tasks and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 {{n}} 個背景工作和 {{scheduled}} 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That kills the 1 background task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止 1 個背景工作。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and 1 scheduled task it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止正在收尾的子工作和 1 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask and {{scheduled}} scheduled tasks it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止正在收尾的子工作和 {{scheduled}} 個排程任務。現在就重啟嗎？",
+  "This message needs different settings, so the session has to restart. That stops the finishing subtask it is still minding. Restart now?":
+    "這則訊息換了設定，必須重啟工作階段行程；會終止正在收尾的子工作。現在就重啟嗎？",
+  "Restart failed: {{reason}}": "重啟失敗：{{reason}}",
+  "Restarted — message sent": "已重啟，訊息已送出",
+  "Still restarting — check the session status": "仍在重啟，以工作階段狀態為準",
   /* the running turn */
   "{{n}} messages": "{{n}} 則訊息",
   "last activity {{ago}} ago": "最近活動 {{ago}} 前",
