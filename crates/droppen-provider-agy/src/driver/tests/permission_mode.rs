@@ -40,6 +40,7 @@ fn the_row_reports_turbo_or_the_mode_agy_runs_in() {
     let legacy = session_modes(&json!({"modes": {"currentModeId": "plan", "availableModes": [{"id": "plan", "name": "Plan"}]}}));
     *shared.lock().unwrap() = State::opened(Vec::new(), legacy, Vec::new(), false, None);
     assert_eq!(handle.state().permission_mode.as_deref(), Some("plan"), "legacy modes");
+    assert_eq!(handle.state().requested_permission_mode, None, "agy does not set requestedPermissionMode");
     assert_eq!(handle.state().scheduled, None, "agy schedules nothing this server sees");
 }
 

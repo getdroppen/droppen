@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ja } from "../src/i18n/ja.js";
+import { zhCN } from "../src/i18n/zh-CN.js";
+import { zhTW } from "../src/i18n/zh-TW.js";
 import {
   effectiveActivityBanner,
   formatApplyConfirmMessage,
@@ -427,4 +430,135 @@ test("formatApplyFailureReason localizes 409 by refreshed session state and hand
     formatApplyFailureReason({ ...base, statusCode: null, serverReason: "Failed to fetch", transportFailure: "network" }, t),
     "No reply received; you can retry.",
   );
+});
+
+test("Claude CLI downgrade reports unavailable instead of pending and never offers Apply now", () => {
+  for (const phase of ["idle", "working", "starting"] as const) {
+    const s = permissionStatus({
+      source: "claude",
+      picked: "auto",
+      resident: makeResident({
+        phase,
+        permissionMode: "default",
+        requestedPermissionMode: "auto",
+        background: 2,
+        scheduled: 1,
+      }),
+    });
+    assert.equal(s.effective, "default");
+    assert.equal(s.picked, "auto");
+    assert.equal(s.unavailable, true, `phase=${phase}`);
+    assert.equal(s.pending, false, `phase=${phase}`);
+    assert.equal(s.noticeKind, "claude-unavailable");
+    assert.equal(s.showApply, false);
+    assert.equal(s.canApply, false);
+    assert.equal(s.needsConfirm, false);
+  }
+
+  // Switching the pick away from the downgraded mode returns to normal pending with Apply now.
+  const repicked = permissionStatus({
+    source: "claude",
+    picked: "acceptEdits",
+    resident: makeResident({
+      phase: "idle",
+      permissionMode: "default",
+      requestedPermissionMode: "auto",
+    }),
+  });
+  assert.equal(repicked.unavailable, false);
+  assert.equal(repicked.pending, true);
+  assert.equal(repicked.noticeKind, "claude-idle");
+  assert.equal(repicked.showApply, true);
+  assert.equal(repicked.canApply, true);
+
+  // Without requestedPermissionMode (older server), keeps existing pending semantics.
+  const olderServer = permissionStatus({
+    source: "claude",
+    picked: "auto",
+    resident: makeResident({
+      phase: "idle",
+      permissionMode: "default",
+    }),
+  });
+  assert.equal(olderServer.unavailable, false);
+  assert.equal(olderServer.pending, true);
+  assert.equal(olderServer.noticeKind, "claude-idle");
+  assert.equal(olderServer.showApply, true);
+
+  // Non-Claude engines never enter claude-unavailable.
+  for (const source of ["codex", "acp", "agy"] as const) {
+    const other = permissionStatus({
+      source,
+      picked: "auto",
+      resident: makeResident({
+        phase: "idle",
+        permissionMode: "default",
+        requestedPermissionMode: "auto",
+      }),
+    });
+    assert.equal(other.unavailable, false, `source=${source}`);
+    assert.equal(other.pending, true, `source=${source}`);
+    assert.equal(other.noticeKind, "next-turn", `source=${source}`);
+  }
+});
+
+test("unavailable permission copy is translated in all four languages", () => {
+  const s = permissionStatus({
+    source: "claude",
+    picked: "auto",
+    resident: makeResident({
+      phase: "idle",
+      permissionMode: "default",
+      requestedPermissionMode: "auto",
+    }),
+  });
+  const translate = (dict: Record<string, string>) => (key: string, opts?: Record<string, unknown>) =>
+    t(dict[key] ?? key, opts);
+
+  assert.equal(
+    formatPermissionNotice(s, t),
+    "auto is not supported by the current model; process is running default. Switch models or choose another mode.",
+  );
+  assert.equal(
+    formatPermissionNotice(s, translate(zhCN)),
+    "当前模型不支持 auto，进程按 default 运行；换个模型或选别的模式",
+  );
+  assert.equal(
+    formatPermissionNotice(s, translate(zhTW)),
+    "目前模型不支援 auto，程序按 default 執行；換個模型或選別的模式",
+  );
+  assert.equal(
+    formatPermissionNotice(s, translate(ja)),
+    "現在のモデルは auto に対応していません。プロセスは default で実行中です。モデルを切り替えるか、別のモードを選択してください。",
+  );
+  assert.equal(zhCN.Unavailable, "当前不可用");
+  assert.equal(zhTW.Unavailable, "目前無法使用");
+  assert.equal(ja.Unavailable, "現在利用不可");
+});
+
+test("parked queue head suppresses the unavailable bar when a downgraded session has a queued message waiting on background tasks", () => {
+  const parkedDowngraded = makeResident({
+    phase: "idle",
+    permissionMode: "default",
+    requestedPermissionMode: "auto",
+    background: 1,
+    awaitingBackground: true,
+    queued: 1,
+    queuedMessages: [{ id: "q-1", text: "retry after switching model", steered: false }],
+  });
+  assert.equal(hasParkedHeadOf(parkedDowngraded), true);
+
+  const st = permissionStatus({
+    source: "claude",
+    picked: "auto",
+    resident: parkedDowngraded,
+    hasParkedQueueHead: true,
+  });
+  assert.equal(st.suppressedByParkedHead, true);
+  assert.equal(st.noticeKind, null, "unavailable bar stays hidden when parked queue head owns the notice");
+  assert.equal(formatPermissionNotice(st, t), null);
+  assert.equal(st.unavailable, false);
+  assert.equal(st.pending, true);
+  assert.equal(st.showApply, false);
+  assert.equal(st.canApply, false);
 });

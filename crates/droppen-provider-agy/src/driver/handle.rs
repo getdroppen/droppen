@@ -187,6 +187,7 @@ impl Handle {
             // `turbo` while the agent runs with its skip-all flag, which is
             // the picker's id for it, else the agent's own mode.
             permission_mode: guard.current_permission(),
+            requested_permission_mode: None,
             scheduled: None,
         }
     }

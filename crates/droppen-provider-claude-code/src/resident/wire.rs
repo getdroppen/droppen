@@ -178,6 +178,12 @@ pub(super) enum Event {
         model: Option<String>,
         permission_mode: Option<String>,
     },
+    /// `system:status` carrying a non-blank `permissionMode` — the CLI
+    /// announcing the permission mode it is actually running in (for instance,
+    /// downgrading `auto` to `default` when the model does not support `auto`).
+    /// A `system:status` line without a non-blank `permissionMode` stays
+    /// [`Event::Housekeeping`].
+    PermissionMode { mode: String },
     /// The turn is over.
     Result {
         is_error: bool,
@@ -312,6 +318,19 @@ pub(super) fn classify(line: &str) -> Event {
     classify_value(&value)
 }
 
+/// Read `permissionMode` off a `system:init` or `system:status` line.
+///
+/// A missing, non-string, or blank value says nothing, and must not stand in
+/// for the mode the command line or an earlier report named.
+fn parse_permission_mode(value: &Value) -> Option<String> {
+    value
+        .get("permissionMode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_owned)
+}
+
 /// Classify one parsed JSON line from Claude's `stream-json` stdout.
 pub(super) fn classify_value(value: &Value) -> Event {
     let subtype = value.get("subtype").and_then(Value::as_str);
@@ -321,14 +340,11 @@ pub(super) fn classify_value(value: &Value) -> Event {
             // listening either way, and the id we asked for stays in force.
             session: value.get("session_id").and_then(Value::as_str).map(str::to_owned),
             model: value.get("model").and_then(Value::as_str).map(str::to_owned),
-            // A blank mode says nothing, and must not stand in for the one
-            // the command line named.
-            permission_mode: value
-                .get("permissionMode")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|mode| !mode.is_empty())
-                .map(str::to_owned),
+            permission_mode: parse_permission_mode(value),
+        },
+        Some("system") if subtype == Some("status") => match parse_permission_mode(value) {
+            Some(mode) => Event::PermissionMode { mode },
+            None => Event::Housekeeping,
         },
         // The authoritative one. Every change to what claude is running in the
         // background republishes the whole list, so this needs no history to be

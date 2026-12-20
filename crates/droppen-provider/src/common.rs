@@ -149,6 +149,10 @@ pub struct ResidentState {
     /// ([`droppen_sessions::ResidentInfo::permission_mode`]); `None` when the
     /// driver cannot say.
     pub permission_mode: Option<String>,
+    /// The permission mode the process was asked to run in, as the picker id
+    /// ([`droppen_sessions::ResidentInfo::requested_permission_mode`]); Claude
+    /// Code only, `None` for the other drivers and when unknown.
+    pub requested_permission_mode: Option<String>,
     /// Session-only scheduled tasks the process holds
     /// ([`droppen_sessions::ResidentInfo::scheduled`]); `None` for a driver
     /// that does not track them.
@@ -183,6 +187,7 @@ impl From<ResidentState> for droppen_sessions::ResidentInfo {
             asking: state.question.is_some() || state.permission.is_some(),
             turbo: state.turbo,
             permission_mode: state.permission_mode,
+            requested_permission_mode: state.requested_permission_mode,
             scheduled: state.scheduled.map(|count| count.try_into().unwrap_or(u32::MAX)),
         }
     }

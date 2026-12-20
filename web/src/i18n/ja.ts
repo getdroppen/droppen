@@ -1500,6 +1500,7 @@ export const ja: Record<string, string> = {
   /* Permission pending bar and picker dual-state hints (permission-status.ts, permission-chip.tsx, permission-pending-bar.tsx) */
   "In effect": "適用中",
   "Pending": "適用待ち",
+  "Unavailable": "現在利用不可",
   "1 background task": "バックグラウンドタスク 1 件",
   "1 scheduled task": "スケジュールタスク 1 件",
   "{{n}} scheduled tasks": "スケジュールタスク {{n}} 件",
@@ -1511,6 +1512,7 @@ export const ja: Record<string, string> = {
   "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops 1 scheduled task.": "{{picked}} を選択中（{{effective}} で実行中）。次のメッセージで再起動して適用されます。今すぐ適用するとスケジュールタスク 1 件が停止します。",
   "Selected {{picked}}, process still running {{effective}}; restarts on the next message; applying now stops {{sched}} scheduled tasks.": "{{picked}} を選択中（{{effective}} で実行中）。次のメッセージで再起動して適用されます。今すぐ適用するとスケジュールタスク {{sched}} 件が停止します。",
   "Selected {{picked}}, process still running {{effective}}; takes effect on the next message after this turn ends.": "{{picked}} を選択中（{{effective}} で実行中）。このターン終了後の次のメッセージで適用されます。",
+  "{{picked}} is not supported by the current model; process is running {{effective}}. Switch models or choose another mode.": "現在のモデルは {{picked}} に対応していません。プロセスは {{effective}} で実行中です。モデルを切り替えるか、別のモードを選択してください。",
   "Selected {{picked}}, running {{effective}}; takes effect on the next turn.": "{{picked}} を選択中（現在は {{effective}} で実行中）。次のターンから適用されます。",
   "Restarting agent…": "エージェントを再起動中…",
   "Turbo pending — restarts agent on the next message after this turn ends.": "Turbo 適用待ち：このターン終了後の次のメッセージでエージェントを再起動します。",
