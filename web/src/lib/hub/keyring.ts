@@ -444,7 +444,9 @@ export class RenewalStash {
   /**
    * Forget what is kept for `host` — when `nonceHash` is given, only if it is
    * that attempt (or does not open here). Only the very record read goes, in
-   * one transaction: one another page kept for the host since stays.
+   * one transaction — or, when what was read is no sealed record at all,
+   * whatever there still is not one (no page writes such a thing): one another
+   * page kept for the host since stays.
    */
   async drop(host: string, nonceHash?: string): Promise<void> {
     const name = rnRecord(this.account, host);
@@ -454,7 +456,11 @@ export class RenewalStash {
       const kept = await this.opened(host, read);
       if (kept && kept.nonceHash !== nonceHash) return;
     }
-    await this.store.update({ names: [name] }, (view) => (sameSealed(view.get(name), read) ? { delete: [name] } : undefined));
+    await this.store.update({ names: [name] }, (view) => {
+      const now = view.get(name);
+      const spoiled = !isStoredUserKey(read) && now !== undefined && !isStoredUserKey(now);
+      return spoiled || sameSealed(now, read) ? { delete: [name] } : undefined;
+    });
   }
 
   /** Forget every renewal kept for this account (a removed device's wipe), in one transaction. */

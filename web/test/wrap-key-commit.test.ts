@@ -10,7 +10,7 @@
 // What these pin, each on main's key store and on IndexedDB's rules:
 // - a page whose wrap key another page deleted or replaced acknowledges
 //   nothing until it has kept the key under the one kept, and then a page
-//   after it opens it;
+//   after it opens it — a pairing page's delivery too, kept on its next round;
 // - two WebKit pages replacing a wrap key that never opens again, or two
 //   pages making the first one, at once, both seal under the one kept;
 // - a cold page's key from the mail, held where it reads or makes the wrap
@@ -20,13 +20,16 @@
 //   that fails keeps neither the record nor its list;
 // - a page whose commit failed stores the key on its next try;
 // - a browser left by an older build keeps its wrap key: it is given an id by
-//   the next key stored, and what it sealed opens as before.
+//   the next key stored, and what it sealed opens as before;
+// - a renewal's drop forgets a record that is no sealed record at all, but not
+//   an attempt another page kept since.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { hex, type KeyStore, type KeyStoreChange, type KeyStoreRead, type KeyStoreView, sealTo } from "../src/lib/e2e/index.js";
 import { CloudAccount } from "../src/lib/hub/account.js";
-import { MAIL_USER_KEY } from "../src/lib/hub/api.js";
+import { MAIL_PAIRING, MAIL_USER_KEY } from "../src/lib/hub/api.js";
 import { HostKeyVault, type KeptRenewal, RenewalStash, UserKeyVault } from "../src/lib/hub/keyring.js";
+import { candidateFromOffer, completePairing, PairingResponder } from "../src/lib/hub/pairing.js";
 import { type KeyStoreBrowser, keyStoreBrowsers } from "./fake-indexeddb.js";
 import { browserOf, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
 import { until } from "./stream-fixtures.js";
@@ -203,6 +206,61 @@ test("a page whose wrap key another page deleted or replaced acknowledges no key
   assert.deepEqual(wrong, []);
 });
 
+test("a pairing page whose wrap key another page deleted or replaced as it kept the delivered keys acknowledges nothing, and pairs on its next round: a page after it opens them", QUICK, async (t) => {
+  withoutWebLocks(t);
+  const sealing = holdingWrapKey(t, "sealing");
+  const wrong: string[] = [];
+  for (const { name, make } of keyStoreBrowsers) {
+    for (const change of ["deleted", "replaced"] as const) {
+      const browser = make();
+      const hub = new FakeKeysHub();
+      const a = await hub.device("tok");
+      await createV2Genesis(a, true);
+      const key = await a.vault.withRaw(0, async (k) => hex(k));
+      const b = await hub.device("tok", browser.page());
+      const r = new PairingResponder({
+        api: b.api,
+        token: b.session.token,
+        account: b.account,
+        device: b.deviceId,
+        signPublic: b.keys.signPublic,
+        noise: b.noiseKeys,
+        chain: async () => (await b.sync(), b.chain),
+        storeUserKeys: (keys) => b.storeUserKeys(keys),
+        pollMs: 1,
+      });
+      // No timer loop: the test runs the rounds.
+      (r as unknown as { running: boolean }).running = true;
+      try {
+        const c = await candidateFromOffer(await r.startOffer(), a.chain!);
+        await completePairing(
+          { api: a.api, token: a.session.token, device: a.deviceId, signPublic: a.keys.signPublic, noise: a.noiseKeys, chain: () => a.chain!, append: (action) => a.append(action), withUserKeys: (use) => a.withUserKeys(use) },
+          c,
+        );
+        const delivered = () => hub.mail.filter((m) => m.recipient === b.deviceId && m.purpose === MAIL_PAIRING).length;
+        assert.equal(delivered(), 1, "the keys, delivered");
+        const held = sealing.arm();
+        // A round that throws ends the pairing (the responder's loop fails it).
+        const round = r.tick().then(
+          () => "ends",
+          (error: Error) => `throws ${error.name}`,
+        );
+        await until(() => held.held, "the page seals the delivered key");
+        await wrapKeyTaken(browser, change);
+        held.release();
+        const first = { round: await round, state: r.state.kind, acknowledged: delivered() === 0 };
+        for (let i = 0; i < 3 && r.state.kind === "verifying"; i++) await r.tick();
+        const got = { first, state: r.state.kind, left: delivered(), opens: (await opensLater(browser, b.account, 0)) === key };
+        const want = { first: { round: "ends", state: "verifying", acknowledged: false }, state: "paired", left: 0, opens: true };
+        if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${name}, the wrap key ${change}: ${JSON.stringify(got)}`);
+      } finally {
+        r.stop();
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
 /** Two pages of `browser` storing a user key each, at once, the second held where it writes the wrap key until the first stored its own: the keys they store, and what a page after them opens. */
 async function storingAtOnce(browser: KeyStoreBrowser, page: (store: KeyStore) => KeyStore) {
   const second = holding(page(browser.page()), writes(WRAP));
@@ -242,26 +300,37 @@ test("two pages making the first wrap key of an empty store, at once and without
 });
 
 /**
- * The next wrap key made in this test — an AES key that may unwrap keys —
- * once `arm()`ed, waits for `release()` before it is made: what makes it has
- * read the key store and found none to use.
+ * The next wrap key in this test — an AES key that may unwrap keys — `made`,
+ * or `sealing` a record, once `arm()`ed, waits for `release()` before it is:
+ * what makes it has read the key store and found none to use; what seals
+ * under it holds it, with its id, as it read them.
  */
-function holdingWrapKeyMade(t: TestContext) {
+function holdingWrapKey(t: TestContext, at: "made" | "sealing") {
   const subtle = crypto.subtle;
-  const generate = subtle.generateKey.bind(subtle) as (algorithm: AlgorithmIdentifier, extractable: boolean, usages: KeyUsage[]) => Promise<CryptoKey | CryptoKeyPair>;
   let hold: ReturnType<typeof holdOnce> | null = null;
   const holdOnce = () => {
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     return { released, release, held: false };
   };
-  t.mock.method(subtle, "generateKey", async (algorithm: AlgorithmIdentifier, extractable: boolean, usages: KeyUsage[]) => {
-    if (hold && !hold.held && (algorithm as { name?: string }).name === "AES-GCM" && usages.includes("unwrapKey")) {
-      hold.held = true;
-      await hold.released;
-    }
-    return generate(algorithm, extractable, usages);
-  });
+  const wait = async (algorithm: { name?: string }, usages: readonly KeyUsage[]) => {
+    if (!hold || hold.held || algorithm.name !== "AES-GCM" || !usages.includes("unwrapKey")) return;
+    hold.held = true;
+    await hold.released;
+  };
+  if (at === "made") {
+    const generate = subtle.generateKey.bind(subtle) as (algorithm: AlgorithmIdentifier, extractable: boolean, usages: KeyUsage[]) => Promise<CryptoKey | CryptoKeyPair>;
+    t.mock.method(subtle, "generateKey", async (algorithm: AlgorithmIdentifier, extractable: boolean, usages: KeyUsage[]) => {
+      await wait(algorithm as { name?: string }, usages);
+      return generate(algorithm, extractable, usages);
+    });
+  } else {
+    const encrypt = subtle.encrypt.bind(subtle);
+    t.mock.method(subtle, "encrypt", async (algorithm: AlgorithmIdentifier, key: CryptoKey, data: BufferSource) => {
+      await wait(key.algorithm, key.usages);
+      return encrypt(algorithm, key, data);
+    });
+  }
   return {
     arm: () => {
       const next = holdOnce();
@@ -278,7 +347,7 @@ function holdingWrapKeyMade(t: TestContext) {
 
 test("a cold page's key from the mail, held where it reads or makes the wrap key while it stops, the browser signs out or another page wipes it, keeps nothing and acknowledges nothing", QUICK, async (t) => {
   withoutWebLocks(t);
-  const making = holdingWrapKeyMade(t);
+  const making = holdingWrapKey(t, "made");
   const wrong: string[] = [];
   for (const { name, make } of keyStoreBrowsers) {
     for (const at of ["reads", "makes"] as const) {
@@ -484,5 +553,27 @@ test("a renewal forgotten by its attempt leaves the attempt another page kept fo
     dropper.release();
     await dropping;
     assert.equal((await new RenewalStash(browser.page(), "a-1").get("m-1"))?.nonceHash, "bb".repeat(32), `${name}: the later attempt stays`);
+  }
+});
+
+test("a renewal kept as no sealed record at all is forgotten by a drop, but not an attempt another page kept for the host since it was read", QUICK, async () => {
+  const renewal: KeptRenewal = { host: "m-1", device: "d-1", nonceHash: "bb".repeat(32), assurance: 0, askedMs: 1 };
+  const record = "rn/a-1/m-1";
+  for (const { name, make } of keyStoreBrowsers) {
+    for (const nonceHash of ["aa".repeat(32), undefined]) {
+      const by = `${name}, ${nonceHash ? "by its attempt" : "any"}`;
+      const browser = make();
+      await browser.page().put(record, { v: 1, spoiled: true });
+      await new RenewalStash(browser.page(), "a-1").drop("m-1", nonceHash);
+      assert.equal(browser.disk.has(record), false, `${by}: the spoiled record goes`);
+      await browser.page().put(record, "spoiled");
+      const dropper = holding(browser.page(), writes(record));
+      const dropping = new RenewalStash(dropper.page, "a-1").drop("m-1", nonceHash);
+      await until(() => dropper.held, "the page forgets the spoiled record it read");
+      await new RenewalStash(browser.page(), "a-1").put(renewal);
+      dropper.release();
+      await dropping;
+      assert.equal((await new RenewalStash(browser.page(), "a-1").get("m-1"))?.nonceHash, renewal.nonceHash, `${by}: the attempt kept since stays`);
+    }
   }
 });
