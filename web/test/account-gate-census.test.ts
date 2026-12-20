@@ -1,16 +1,18 @@
 // Every way `web/src/lib/hub` writes to this browser or sends out of it, counted
 // in each file's parsed code: a `localStorage`-style write (`setItem`,
 // `removeItem`, and the `writeTo`/`forgetIn` helpers), a key or seen store
-// made (`indexedDbKeyStore`, `new MemoryKeyStore`, the seen stores), and a
-// request or connection (`fetch` and the names it is handed under, `new
-// WebSocket`, `sendBeacon`, …). Each is one of the gates an account stopped on
+// made or a database opened (`indexedDbKeyStore`, `new MemoryKeyStore`, the
+// seen stores, `openIdb`), and a request, a connection or a word to the other
+// tabs (`fetch` and the names it is handed under, `new WebSocket`,
+// `sendBeacon`, `new BroadcastChannel`, …). Each is one of the gates an account stopped on
 // this page goes through (`lib/hub/account/gate.ts`), the hub request shell, or
 // a place listed here with why it needs none. One more anywhere turns this red:
 // send or write it through the gate, or list it here with its reason.
 // The device cache that holds the offline copies (`lib/local-cache.ts`) is
 // counted across `web/src` the same way: every call into it and every use of
 // the copies' ungated `deviceTransact` is an account's gated copy
-// (`accountTransact`), the local app's own, or a clearing.
+// (`accountTransact`), the local app's own, or a clearing; and so is the key
+// store the copies' key is kept in (`deviceMirrorStore`, `defaultMirrorSeal`).
 // It is a census, not a proof: a primitive held in another name, or reached
 // through a helper outside `lib/hub`, is not counted.
 import assert from "node:assert/strict";
@@ -30,6 +32,7 @@ const KINDS = new Map<string, Kind>([
   ["new MemoryKeyStore", "store"],
   ["indexedDbSeenStore", "store"],
   ["localStorageSeenStore", "store"],
+  ["openIdb", "store"],
   ["fetch", "send"],
   ["fetchImpl", "send"],
   ["fetchFn", "send"],
@@ -38,6 +41,7 @@ const KINDS = new Map<string, Kind>([
   ["new WebSocket", "send"],
   ["new EventSource", "send"],
   ["new XMLHttpRequest", "send"],
+  ["new BroadcastChannel", "send"],
 ]);
 
 type Counts = Partial<Record<Kind, number>>;
@@ -69,8 +73,8 @@ const INVENTORY: Record<string, Counts & { why: string }> = {
   "account/gate.ts": { send: 1, write: 2, why: "the gates themselves: gatedFetch, gatedStorage" },
   "api.ts": {
     send: 2,
-    write: 4,
-    why: "the hub request shell (an account's own HubApi sends through gatedFetch: HubApi.gated); the page's hub session (saveSession, clearSession: an account's renewal reaches it through onSession only after the gate) and the known-client token, kept at a sign-in before any account and forgotten for a deleted one",
+    write: 5,
+    why: "the hub request shell (an account's own HubApi sends through gatedFetch: HubApi.gated); the page's hub session (saveSession, clearSession: an account's renewal reaches it through onSession only after the gate); the known-client token, kept at a sign-in before any account and by an account's me() through the storage HubApi.gated hands it (nothing once it stopped), forgotten for a deleted one through the page's own",
   },
   "logged-fetch.ts": { send: 1, why: "the connection log's wrapper under the hub request shell" },
   "account.ts": { write: 2, why: "CloudAccount.write/forget: the account's own notes, gated (nothing once it stopped)" },
@@ -86,9 +90,10 @@ const INVENTORY: Record<string, Counts & { why: string }> = {
   "me.ts": { write: 2, why: "the account view's notes, over gatedStorage for an account (meStore)" },
   "mirror.ts": { store: 2, why: "the device mirror store (deviceMirrorStore); an account's pages write it through accountMirrorStore, gated" },
   "seen-store.ts": {
-    store: 3,
+    store: 4,
     write: 4,
-    why: "the page's seen stores, the record's localStorage fallback and the mark that it is kept in IndexedDB; an account writes the record only through ChainTrust, which asks the flag inside the transaction",
+    send: 2,
+    why: "the page's seen stores (their IndexedDB database), the record's localStorage fallback and the mark that it is kept in IndexedDB, and the word to the other tabs that the record changed; an account writes the record only through ChainTrust, which asks the flag inside the transaction",
   },
   "link.ts": { send: 1, why: "the hub connection: it stops with the account's signal and is not started after" },
   "relays.ts": { send: 2, write: 3, why: "relay pings and the manual choice: none once the account stopped (RelayPool's signal)" },
@@ -104,20 +109,24 @@ const SRC = resolve(import.meta.dirname, "../src");
 const HUB = join(SRC, "lib/hub");
 
 const CACHE_CALLS = new Set(["cacheTransact", "cacheSet", "cacheWipe", "cacheClear", "cacheUnseal"]);
+const MIRROR_CALLS = new Set(["deviceMirrorStore", "defaultMirrorSeal"]);
 
-/** How many times `source` calls into the device cache, or uses `deviceTransact` (its declaration, imports and exports left out). */
-function cacheCensus(source: string, name = "x.ts"): number {
+/** How many times `source` calls one of `calls`, or uses `use` (its declaration, imports and exports left out). */
+function callCensus(source: string, calls: ReadonlySet<string>, use: string | null, name = "x.ts"): number {
   const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, name.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   let n = 0;
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && CACHE_CALLS.has(node.expression.text)) n++;
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && calls.has(node.expression.text)) n++;
     const parent = node.parent;
-    if (ts.isIdentifier(node) && node.text === "deviceTransact" && !ts.isImportSpecifier(parent) && !ts.isExportSpecifier(parent) && !(ts.isVariableDeclaration(parent) && parent.name === node)) n++;
+    if (ts.isIdentifier(node) && node.text === use && !ts.isImportSpecifier(parent) && !ts.isExportSpecifier(parent) && !(ts.isVariableDeclaration(parent) && parent.name === node)) n++;
     ts.forEachChild(node, visit);
   };
   visit(file);
   return n;
 }
+
+/** How many times `source` calls into the device cache, or uses `deviceTransact`. */
+const cacheCensus = (source: string, name?: string) => callCensus(source, CACHE_CALLS, "deviceTransact", name);
 
 /** Each file of `web/src` that reaches the device cache, how many times, and why. */
 const CACHE_INVENTORY: Record<string, { n: number; why: string }> = {
@@ -131,6 +140,16 @@ const CACHE_INVENTORY: Record<string, { n: number; why: string }> = {
   "features/cloud/sign-out.ts": { n: 1, why: "a sign-out clearing the copies (cacheWipe, which seals them): forgetting, around the gates on purpose" },
   "features/sessions/feed-persist.ts": { n: 4, why: "the local app's own copy (never in cloud mode: keptHere), and its clearing of another user's" },
   "lib/auth.ts": { n: 5, why: "the local app's sign-in and sign-out: clearing and unsealing the device cache" },
+};
+
+/** Each file of `web/src` that reaches the key store the copies' key is kept in, how many times, and why. */
+const MIRROR_INVENTORY: Record<string, { n: number; why: string }> = {
+  "lib/hub/mirror.ts": {
+    n: 5,
+    why: "the store itself: accountMirrorStore gating it for an account (a stand-in with no life uses the device's), the default seal over it, forgetMirrorKey's default (forgetting), and MachineMirror's default seal when handed none (the shell hands it the account's store's)",
+  },
+  "lib/hub/machine-status.ts": { n: 1, why: "a status reader's default seal when handed none: the pages hand it one over accountMirrorStore" },
+  "features/cloud/sign-out.ts": { n: 1, why: "a sign-out forgetting the copies' key: around the gates on purpose" },
 };
 
 function sources(dir: string): string[] {
@@ -155,11 +174,13 @@ test("the census counts calls and constructions, not words in comments or string
       "navigator.sendBeacon(url);",
       "new MemoryKeyStore();",
       "indexedDbKeyStore();",
+      "openIdb({ name: db });",
+      "new BroadcastChannel(name);",
       "x.toString();",
       "",
     ].join("\n"),
   );
-  assert.deepEqual(counts, { write: 3, send: 4, store: 2 });
+  assert.deepEqual(counts, { write: 3, send: 5, store: 3 });
 });
 
 test("lib/hub writes and sends only through the gates, the request shell, or a place the inventory lists with its reason", () => {
@@ -197,13 +218,30 @@ test("the device cache is reached only by an account's gated copies, the local a
   assert.equal(cacheCensus("deviceTransact; cacheWipe(); x.cacheSet(); // cacheClear()\nexport const deviceTransact = 1;"), 2, "a use and a call; not a method, a comment or the declaration");
 });
 
+test("the key store the copies' key is kept in is reached only through an account's gate, a default the page does not take, or a forgetting", () => {
+  const found: Record<string, number> = {};
+  for (const path of sources(SRC)) {
+    const n = callCensus(readFileSync(path, "utf8"), MIRROR_CALLS, null, path);
+    if (n) found[relative(SRC, path).split("\\").join("/")] = n;
+  }
+  const problems: string[] = [];
+  for (const file of new Set([...Object.keys(found), ...Object.keys(MIRROR_INVENTORY)])) {
+    const n = found[file] ?? 0;
+    const want = MIRROR_INVENTORY[file]?.n ?? 0;
+    if (n !== want) problems.push(`${file}: reaches the copies' key store ${n} times, the inventory lists ${want}`);
+  }
+  assert.deepEqual(problems, [], "reach it through accountMirrorStore (lib/hub/mirror.ts), or list it in MIRROR_INVENTORY with its reason");
+});
+
 test("the page builds what works for its account over the account's gates", () => {
-  const app = readFileSync(join(SRC, "features/cloud/cloud-app.tsx"), "utf8");
-  const shell = app.slice(app.indexOf("new HubShell({"), app.indexOf("});", app.indexOf("new HubShell({")));
-  for (const wired of ["api: account.api", "store: gatedStore(store, account.life)", "transact: accountTransact(account)"]) assert.ok(shell.includes(wired), `the shell: ${wired}`);
-  assert.match(app, /new RelayPool\(\{ api: account\.api, account, signal: account\.life\.signal \}\)/, "the relays");
-  const link = app.slice(app.indexOf("function startLink("), app.indexOf("link.start();"));
-  assert.ok(link.includes("signal: account.life.signal"), "the hub connection");
+  // Read with no white space, so the layout of the code is no matter.
+  const app = readFileSync(join(SRC, "features/cloud/cloud-app.tsx"), "utf8").replace(/\s+/g, "");
+  const made = (what: string) => app.slice(app.indexOf(what), app.indexOf("})", app.indexOf(what)));
+  for (const wired of ["api:account.api", "store:gatedStore(store,account.life)", "transact:accountTransact(account)"]) assert.ok(made("newHubShell({").includes(wired), `the shell: ${wired}`);
+  for (const wired of ["api:account.api", "signal:account.life.signal"]) assert.ok(made("newRelayPool({").includes(wired), `the relays: ${wired}`);
+  assert.ok(app.includes("followPushRenewals(account)"), "the push renewals, with the account's life");
+  const link = app.slice(app.indexOf("functionstartLink("), app.indexOf("link.start();"));
+  assert.ok(link.includes("signal:account.life.signal"), "the hub connection");
   for (const page of ["features/cloud/devices.tsx", "features/cloud/plan.tsx"]) {
     assert.ok(readFileSync(join(SRC, page), "utf8").includes("useMachineStatuses(account, link, accountMirrorStore(account),"), `${page}: the mirror key's store, gated`);
   }
