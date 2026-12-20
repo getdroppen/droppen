@@ -7,6 +7,10 @@
 // this page goes through (`lib/hub/account/gate.ts`), the hub request shell, or
 // a place listed here with why it needs none. One more anywhere turns this red:
 // send or write it through the gate, or list it here with its reason.
+// The device cache that holds the offline copies (`lib/local-cache.ts`) is
+// counted across `web/src` the same way: every call into it and every use of
+// the copies' ungated `deviceTransact` is an account's gated copy
+// (`accountTransact`), the local app's own, or a clearing.
 // It is a census, not a proof: a primitive held in another name, or reached
 // through a helper outside `lib/hub`, is not counted.
 import assert from "node:assert/strict";
@@ -96,7 +100,38 @@ const INVENTORY: Record<string, Counts & { why: string }> = {
   "waitlist.ts": { send: 1, why: "the waitlist, with no account" },
 };
 
-const HUB = resolve(import.meta.dirname, "../src/lib/hub");
+const SRC = resolve(import.meta.dirname, "../src");
+const HUB = join(SRC, "lib/hub");
+
+const CACHE_CALLS = new Set(["cacheTransact", "cacheSet", "cacheWipe", "cacheClear", "cacheUnseal"]);
+
+/** How many times `source` calls into the device cache, or uses `deviceTransact` (its declaration, imports and exports left out). */
+function cacheCensus(source: string, name = "x.ts"): number {
+  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, name.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  let n = 0;
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && CACHE_CALLS.has(node.expression.text)) n++;
+    const parent = node.parent;
+    if (ts.isIdentifier(node) && node.text === "deviceTransact" && !ts.isImportSpecifier(parent) && !ts.isExportSpecifier(parent) && !(ts.isVariableDeclaration(parent) && parent.name === node)) n++;
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return n;
+}
+
+/** Each file of `web/src` that reaches the device cache, how many times, and why. */
+const CACHE_INVENTORY: Record<string, { n: number; why: string }> = {
+  "lib/local-cache.ts": { n: 3, why: "the device cache itself: cacheGet and cacheSet over cacheTransact, cacheClear over cacheWipe" },
+  "lib/hub/mirror.ts": {
+    n: 4,
+    why: "deviceTransact itself, and accountTransact gating it for an account (a stand-in with no life writes as the device does); MachineMirror's default when handed none (the shell always hands it the account's)",
+  },
+  "lib/hub/machine-status.ts": { n: 1, why: "a status reader's default when handed none: openStatusReader hands it the account's (accountTransact)" },
+  "features/cloud/hub-shell.ts": { n: 1, why: "the sweep's default when the shell is handed none: the page hands it the account's (cloud-app.tsx)" },
+  "features/cloud/sign-out.ts": { n: 1, why: "a sign-out clearing the copies (cacheWipe, which seals them): forgetting, around the gates on purpose" },
+  "features/sessions/feed-persist.ts": { n: 4, why: "the local app's own copy (never in cloud mode: keptHere), and its clearing of another user's" },
+  "lib/auth.ts": { n: 5, why: "the local app's sign-in and sign-out: clearing and unsealing the device cache" },
+};
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -144,4 +179,20 @@ test("lib/hub writes and sends only through the gates, the request shell, or a p
   }
   assert.deepEqual(problems, [], "send or write through the account's gate (lib/hub/account/gate.ts), or list it in INVENTORY with its reason");
   for (const [file, { why }] of Object.entries(INVENTORY)) assert.ok(why.trim().length > 0, `${file}: why`);
+});
+
+test("the device cache is reached only by an account's gated copies, the local app, or a clearing", () => {
+  const found: Record<string, number> = {};
+  for (const path of sources(SRC)) {
+    const n = cacheCensus(readFileSync(path, "utf8"), path);
+    if (n) found[relative(SRC, path).split("\\").join("/")] = n;
+  }
+  const problems: string[] = [];
+  for (const file of new Set([...Object.keys(found), ...Object.keys(CACHE_INVENTORY)])) {
+    const n = found[file] ?? 0;
+    const want = CACHE_INVENTORY[file]?.n ?? 0;
+    if (n !== want) problems.push(`${file}: reaches the device cache ${n} times, the inventory lists ${want}`);
+  }
+  assert.deepEqual(problems, [], "write an account's copies through accountTransact (lib/hub/account/gate.ts), or list it in CACHE_INVENTORY with its reason");
+  assert.equal(cacheCensus("deviceTransact; cacheWipe(); x.cacheSet(); // cacheClear()\nexport const deviceTransact = 1;"), 2, "a use and a call; not a method, a comment or the declaration");
 });

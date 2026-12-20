@@ -15,6 +15,7 @@ import { startConnectionLog } from "@/lib/connection-log";
 import { ChainFollower } from "@/lib/hub/follow";
 import { RelayPool } from "@/lib/hub/relays";
 import { meStore } from "@/lib/hub/me";
+import { accountTransact } from "@/lib/hub/mirror";
 import { RenewalRunner, setRenewalRunner } from "@/lib/hub/renewal";
 import { followPushRenewals } from "@/lib/push";
 import { useStore } from "@/lib/machines/store";
@@ -338,7 +339,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         // Every machine of the account, each on its copy until it is wanted
         // live, and the one this browser last had in view brought back.
         endHubShell();
-        const shell = new HubShell({ api: account.api, account, link, relays, store: gatedStore(store, account.life), queryClient });
+        const shell = new HubShell({ api: account.api, account, link, relays, store: gatedStore(store, account.life), transact: accountTransact(account), queryClient });
         setHubShell(shell);
         // Every admin page renews the identity keys of the devices that run AI a removed device could control
         // (docs/host-identity-rotation.md §4.2); every page shows where they stand.

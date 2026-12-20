@@ -5,13 +5,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateDeviceKeys, type KeyStore, MemoryKeyStore } from "../src/lib/e2e/index.js";
-import { AccountStopped, type Gate, gatedFetch, gatedStorage, gatedStore, takesMail } from "../src/lib/hub/account/gate.js";
+import { AccountStopped, type Gate, gatedFetch, gatedStorage, gatedStore, gatedTransact, takesMail } from "../src/lib/hub/account/gate.js";
 import { AccountLife } from "../src/lib/hub/account/life.js";
 import { AccountSession } from "../src/lib/hub/account/session.js";
 import { HubApi, type HubSession } from "../src/lib/hub/api.js";
 import { HubLink } from "../src/lib/hub/link.js";
 import { MANUAL_KEY, RelayPool } from "../src/lib/hub/relays.js";
 import type { SocketLike } from "../src/lib/hub/socket-link.js";
+import { FakeKv } from "./stream-fixtures.js";
 import { MemoryStorage } from "./storage.js";
 
 const life = () => new AccountLife("life-1", "a-gate", new MemoryKeyStore(), new MemoryStorage());
@@ -226,4 +227,29 @@ test("what takes from the mailbox stops first: a read and an acknowledgement, no
   const whole = life();
   whole.stop();
   assert.equal(whole.mail.stopped, true, "the account's stop stops its mail too");
+});
+
+test("an account's copies are not written once it stopped, a write inside a transaction under way included; reads go on", async () => {
+  const kv = new FakeKv();
+  const gate = flagOnly();
+  const transact = gatedTransact(kv.transact, gate);
+  await transact<void>("readwrite", (store) => void store.put(1, "live"));
+  assert.equal(kv.data.get("live"), 1);
+  // A read-modify-write whose write comes after the stop, in the same transaction.
+  const late = transact<void>("readwrite", (store) => {
+    const read = store.get("live");
+    read.onsuccess = () => {
+      gate.stop();
+      store.put(2, "late");
+      store.delete("live");
+    };
+  });
+  await late;
+  assert.deepEqual([...kv.data.entries()], [["live", 1]]);
+  assert.equal(await transact<void>("readwrite", (store) => void store.put(3, "after")), undefined);
+  assert.equal(kv.data.has("after"), false);
+  assert.equal(await transact<unknown>("readonly", (store, done) => {
+    const read = store.get("live");
+    read.onsuccess = () => done(read.result);
+  }), 1, "reads are the store's own");
 });

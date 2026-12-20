@@ -53,7 +53,7 @@
 import type { components } from "@/api/schema";
 import { type Bytes, bytes, copy, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
 import { cacheSealed, cacheTransact } from "@/lib/local-cache";
-import { type Gate, gatedStore } from "./account/gate";
+import { type Gate, gatedStore, gatedTransact } from "./account/gate";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
 import { metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
@@ -70,6 +70,11 @@ export { type KvRequest, type KvStore, type Transact } from "./mirror-store";
 
 /** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
 export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (store, done) => act(kvOf(store), done), ms);
+
+/** {@link deviceTransact} as `account`'s pages write its copies: nothing once the account stopped (`account/gate.ts`). A stand-in with no life of its own writes as the device does. */
+export function accountTransact(account: { life?: Gate }): Transact {
+  return account.life ? gatedTransact(deviceTransact, account.life) : deviceTransact;
+}
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 

@@ -16,6 +16,8 @@
  *   inside its own transaction;
  * - its notes in `localStorage` ({@link gatedStorage}: `CloudAccount.write`,
  *   and the records kept for it elsewhere), neither written nor removed;
+ * - its offline copies ({@link gatedTransact}: the mirror's, the status
+ *   readers'), not written once stopped;
  * - the hub connection, the relays, the channels to its machines and the
  *   chain follower stop with the signal (`link.ts`, `relays.ts`, `machine.ts`,
  *   `follow.ts`); the seen record, the re-encryptions asked for again and the
@@ -30,10 +32,12 @@
  * about to write is held by the gates, which read the flag as late as they
  * can (inside the key store's transaction, at the write itself). What ends
  * the account goes around them on purpose, as it only ever forgets: a wipe's
- * deletions (`wipe.ts`), and a sign-out's logout (`HubApi.logout`).
+ * deletions (`wipe.ts`), a sign-out's logout (`HubApi.logout`), and the
+ * clearing of the device's copies (`cacheWipe`, which seals them).
  */
 import type { KeyStore } from "@/lib/e2e";
 import type { AccountStorage, CrossTab } from "../account-storage";
+import type { Transact } from "../mirror-store";
 
 /** A page's account as the gates read it: whether it stopped (for good), and the signal aborted just after. */
 export interface Gate {
@@ -165,6 +169,35 @@ export function takesMail(url: string, method = "GET"): boolean {
   const path = new URL(url, "http://hub.invalid").pathname;
   const verb = method.toUpperCase();
   return (verb === "GET" && path === "/v1/mailbox") || (verb === "DELETE" && path.startsWith("/v1/mailbox/"));
+}
+
+/**
+ * `transact` as an account writes its offline copies (the mirror's, the
+ * status readers'): no write once `gate` stopped — asked as the transaction is
+ * asked for, and again at each write inside it — and reads as they were. A
+ * write refused resolves `undefined`, as any write that did not land.
+ */
+export function gatedTransact(transact: Transact, gate: Gate): Transact {
+  return (mode, act, ms) => {
+    if (mode === "readonly") return transact(mode, act, ms);
+    if (gate.stopped) return Promise.resolve(undefined);
+    return transact(
+      mode,
+      (store, done) => {
+        if (gate.stopped) return;
+        act(
+          {
+            get: (key) => store.get(key),
+            getAllKeys: (prefix) => store.getAllKeys(prefix),
+            put: (value, key) => (gate.stopped ? undefined : store.put(value, key)),
+            delete: (key) => (gate.stopped ? undefined : store.delete(key)),
+          },
+          done,
+        );
+      },
+      ms,
+    );
+  };
 }
 
 /** `storage` as an account keeps its notes there: once it stopped, nothing is written or removed. Reads are the storage's own. */
