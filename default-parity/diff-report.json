@@ -1,0 +1,86 @@
+{
+  "totalDiffPixels": 0,
+  "totalPixels": 7759320,
+  "pairs": [
+    {
+      "viewport": "1225x900",
+      "theme": "light",
+      "beforeFile": "default-parity/before-1225-light.png",
+      "afterFile": "default-parity/after-1225-light.png",
+      "beforeSha256": "80f4ef98d4f1f90bf79fe5e5d9a5e451d8a9dae382f98657a09465cb767b60c8",
+      "afterSha256": "80f4ef98d4f1f90bf79fe5e5d9a5e451d8a9dae382f98657a09465cb767b60c8",
+      "diffPixels": 0,
+      "totalPixels": 1102500
+    },
+    {
+      "viewport": "1225x900",
+      "theme": "dark",
+      "beforeFile": "default-parity/before-1225-dark.png",
+      "afterFile": "default-parity/after-1225-dark.png",
+      "beforeSha256": "6df8298052de855b82b1bc9497596df0147eed6f7bb240cc4c89581240963056",
+      "afterSha256": "6df8298052de855b82b1bc9497596df0147eed6f7bb240cc4c89581240963056",
+      "diffPixels": 0,
+      "totalPixels": 1102500
+    },
+    {
+      "viewport": "1280x900",
+      "theme": "light",
+      "beforeFile": "default-parity/before-1280-light.png",
+      "afterFile": "default-parity/after-1280-light.png",
+      "beforeSha256": "7b4c1f4ba5b53e00bdc9ff92427d0f0e390f62285e0a17bb71bd2c195866ea20",
+      "afterSha256": "7b4c1f4ba5b53e00bdc9ff92427d0f0e390f62285e0a17bb71bd2c195866ea20",
+      "diffPixels": 0,
+      "totalPixels": 1152000
+    },
+    {
+      "viewport": "1280x900",
+      "theme": "dark",
+      "beforeFile": "default-parity/before-1280-dark.png",
+      "afterFile": "default-parity/after-1280-dark.png",
+      "beforeSha256": "51b353113a0627cd4d459b28bc3a1237baf6d0028671221def8a2536a064f3c1",
+      "afterSha256": "51b353113a0627cd4d459b28bc3a1237baf6d0028671221def8a2536a064f3c1",
+      "diffPixels": 0,
+      "totalPixels": 1152000
+    },
+    {
+      "viewport": "1440x900",
+      "theme": "light",
+      "beforeFile": "default-parity/before-1440-light.png",
+      "afterFile": "default-parity/after-1440-light.png",
+      "beforeSha256": "f156f29ae8f99784cafcecfe595d2c36b1379a6236cb4187602d4dafc76c68e8",
+      "afterSha256": "f156f29ae8f99784cafcecfe595d2c36b1379a6236cb4187602d4dafc76c68e8",
+      "diffPixels": 0,
+      "totalPixels": 1296000
+    },
+    {
+      "viewport": "1440x900",
+      "theme": "dark",
+      "beforeFile": "default-parity/before-1440-dark.png",
+      "afterFile": "default-parity/after-1440-dark.png",
+      "beforeSha256": "6858565393d4b5be0cbeb39d469e0eccd6c33b951922f50592f3407cbc3361b6",
+      "afterSha256": "6858565393d4b5be0cbeb39d469e0eccd6c33b951922f50592f3407cbc3361b6",
+      "diffPixels": 0,
+      "totalPixels": 1296000
+    },
+    {
+      "viewport": "390x844",
+      "theme": "light",
+      "beforeFile": "default-parity/before-390-light.png",
+      "afterFile": "default-parity/after-390-light.png",
+      "beforeSha256": "3612dd0bd2776c96643662b95b92b6b16bb1c5d017d3a2967b866a97c8b00f37",
+      "afterSha256": "3612dd0bd2776c96643662b95b92b6b16bb1c5d017d3a2967b866a97c8b00f37",
+      "diffPixels": 0,
+      "totalPixels": 329160
+    },
+    {
+      "viewport": "390x844",
+      "theme": "dark",
+      "beforeFile": "default-parity/before-390-dark.png",
+      "afterFile": "default-parity/after-390-dark.png",
+      "beforeSha256": "40e32250d6f76da26b7aa5e32c0edc1f68f4931f37b3001ef7a2de2e337a9cdd",
+      "afterSha256": "40e32250d6f76da26b7aa5e32c0edc1f68f4931f37b3001ef7a2de2e337a9cdd",
+      "diffPixels": 0,
+      "totalPixels": 329160
+    }
+  ]
+}
