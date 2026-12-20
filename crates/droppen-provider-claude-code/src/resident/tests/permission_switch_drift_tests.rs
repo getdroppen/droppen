@@ -278,7 +278,9 @@ async fn an_adrift_process_takes_nothing_beside_background_work() {
 }
 
 /// A process switched in place that then says it is in another mode than
-/// `live` names is not trusted with a message wanting `live`'s.
+/// `live` names is not trusted with a message wanting `live`'s, and the row
+/// no longer names `live`'s as asked for: that would read as the CLI's own
+/// downgrade, which a restart cannot cure.
 #[tokio::test]
 async fn a_switched_process_saying_another_mode_restarts() {
     let on_message = r#"printf '%s\n' '{"type":"system","subtype":"status","status":null,"permissionMode":"acceptEdits"}'
@@ -293,6 +295,7 @@ async fn a_switched_process_saying_another_mode_restarts() {
         state.permission_mode.as_deref() == Some("acceptEdits") && state.phase == Phase::Idle
     })
     .await;
+    assert_eq!(harness.state().requested_permission_mode, None, "plan no longer named as asked for");
     harness.send_with("second in plan", harness.recipe(in_mode(Some("plan"))));
     until("the restart", || harness.spawns().len() == 1).await;
     assert!(!harness.seen().iter().any(|line| line.contains("second in plan")), "{:?}", harness.seen());

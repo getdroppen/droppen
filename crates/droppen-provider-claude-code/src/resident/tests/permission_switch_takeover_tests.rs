@@ -122,8 +122,10 @@ fn plan_recipe(harness: &Harness) -> Recipe {
 /// A process the last server switched out of the mode its journal names
 /// reports, when read back, the mode it is in. A message wanting the
 /// journal's mode restarts it in exactly that mode rather than run where it
-/// is, and until then the row says the mode it runs in and the journal's as
-/// asked for, never the journal's as in force.
+/// is. Until then the row says the mode it runs in, never the journal's as in
+/// force, and names no mode as asked for: a client reads the journal's there
+/// as the CLI's own downgrade, which a restart cannot cure, and offers none.
+/// The replacement, started in the journal's mode, names it again.
 #[tokio::test]
 async fn a_process_taken_over_in_another_mode_restarts_for_the_journal_s() {
     for (case, history) in switched_out_of_plan() {
@@ -139,7 +141,11 @@ async fn a_process_taken_over_in_another_mode_restarts_for_the_journal_s() {
         .await;
         let state = harness.state();
         assert_eq!(state.permission_mode.as_deref(), Some("acceptEdits"), "{case}: the mode it runs in");
-        assert_eq!(state.requested_permission_mode.as_deref(), Some("plan"), "{case}: the mode asked for");
+        assert_eq!(state.requested_permission_mode, None, "{case}: no mode named as asked for");
+        let info: droppen_sessions::ResidentInfo = state.into();
+        let wire = serde_json::to_value(&info).expect("serialize ResidentInfo");
+        assert_eq!(wire["permissionMode"], "acceptEdits", "{case}");
+        assert!(wire.get("requestedPermissionMode").is_none(), "{case}: {wire}");
 
         harness.send_with("needs plan", plan_recipe(&harness));
         until(case, || harness.spawns().len() == 1).await;
@@ -147,6 +153,11 @@ async fn a_process_taken_over_in_another_mode_restarts_for_the_journal_s() {
         assert!(spawned.contains("--permission-mode plan"), "{case}: {spawned}");
         until("the message in the replacement", || {
             harness.after().iter().any(|line| line.contains("needs plan"))
+        })
+        .await;
+        until("the replacement named as asked for plan", || {
+            let state = harness.state();
+            state.permission_mode.as_deref() == Some("plan") && state.requested_permission_mode.as_deref() == Some("plan")
         })
         .await;
         assert!(

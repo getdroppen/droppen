@@ -223,31 +223,43 @@ impl Driver {
     }
 
     /// The permission mode the live process was asked to run in on its command
-    /// line (`--permission-mode`, else `default`); `None` for instant chats,
-    /// and initially `None` for adopted pre-upgrade processes whose launch
-    /// flags were not recorded (after `take_settings` adopts the first
-    /// message's fingerprint, this reports that message's mode even though the
-    /// process may have been launched under another flag).
+    /// line (`--permission-mode`, else `default`) or by the last switch that
+    /// took; `None` for instant chats, and initially `None` for adopted
+    /// pre-upgrade processes whose launch flags were not recorded (after
+    /// `take_settings` adopts the first message's fingerprint, this reports
+    /// that message's mode even though the process may have been launched
+    /// under another flag).
+    ///
+    /// `None` as well while the mode shown differs from it in a way nothing
+    /// vouches for ([`PermissionSwitch::vouches`]): a switch an earlier server
+    /// made may have asked the process for the mode it shows. A client reads a
+    /// requested mode that differs from the one in force as the CLI's own
+    /// downgrade, which a restart cannot cure; this one a restart does.
+    ///
+    /// [`PermissionSwitch::vouches`]: super::super::permission_switch::PermissionSwitch::vouches
     pub(in super::super) fn requested_permission(&self) -> Option<String> {
-        self.live.as_ref().and_then(Fingerprint::requested_permission)
+        let requested = self.live.as_ref().and_then(Fingerprint::requested_permission)?;
+        match self.shown_permission() {
+            Some(shown) if shown != requested && !self.switch.vouches(Some(shown.as_str()), Some(requested.as_str())) => None,
+            _ => Some(requested),
+        }
     }
 
     /// Take the permission mode a `system:init` or `system:status` reported.
     /// A report that names none leaves the last word standing, and a report
-    /// that does not change the mode shown — one that repeats it, or one read
-    /// while a switch holds the mirror — does not republish or poke the feed.
-    /// Any report is the process' latest word, a repeated one included.
+    /// that changes neither the mode shown nor the one published as requested
+    /// — one that repeats them, or one read while a switch holds the mirror —
+    /// does not republish or poke the feed. Any report is the process' latest
+    /// word, a repeated one included: one that ends a doubt can restore the
+    /// requested mode with the mode shown unchanged.
     pub(in super::super) fn note_cli_permission(&mut self, reported: Option<String>) {
         let Some(reported) = reported else { return };
+        let before = (self.shown_permission(), self.requested_permission());
         self.switch.heard();
-        if self.cli_permission.as_deref() == Some(reported.as_str()) {
-            return;
-        }
-        let before = self.shown_permission();
         self.cli_permission = Some(reported);
-        let after = self.shown_permission();
+        let after = (self.shown_permission(), self.requested_permission());
         if after != before {
-            tracing::debug!(session = %self.id, from = ?before, to = ?after, "claude reported a permission mode change");
+            tracing::debug!(session = %self.id, from = ?before.0, to = ?after.0, "claude reported a permission mode change");
             self.publish();
             if !self.replaying {
                 self.runs.host.poke_feed(Source::Claude, &self.id);
