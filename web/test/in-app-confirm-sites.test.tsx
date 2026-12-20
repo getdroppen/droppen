@@ -121,6 +121,7 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   await act(async () => void click(restart));
   await until("the question, asked in the app, not by a browser confirm WKWebView answers no to unseen", () => dialog() !== null);
   assert.match(dialog()!.textContent ?? "", /kills the 2 background tasks/, "naming the cost");
+  assert.doesNotMatch(dialog()!.textContent ?? "", /scheduled task/i, "omits scheduled tasks when count is zero");
   await act(async () => void click(dialogButton("cancel")!));
   await settle();
   assert.deepEqual(sent, [], "no: nothing restarts");
@@ -131,4 +132,55 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   await until("the restart to reach the device", () => sent.length > 0);
   await settle();
   assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ["POST /api/sessions/claude/s-restart/queue/q-1/steer"], "yes: it restarts");
+});
+
+test("a parked restart dialog names real resident.scheduled count when present, and omits it when zero", async (t) => {
+  const sent: Sent[] = [];
+  harness.openLocalMachine(device(sent, {}));
+  const baseResident = {
+    phase: "idle",
+    queued: 1,
+    queuedMessages: [{ id: "q-sched", text: "switch to plan mode", steered: false }],
+    background: 2,
+    scheduled: 1,
+    tasks: [],
+    awaitingBackground: true,
+    stalled: false,
+  } as unknown as ResidentInfo;
+  let setRes!: (next: ResidentInfo) => void;
+  function Harness() {
+    const [res, update] = React.useState<ResidentInfo>(baseResident);
+    setRes = update;
+    return (
+      <>
+        <ServerQueue source="claude" id="s-restart-sched" resident={res} onChanged={() => undefined} />
+        <ConfirmHost />
+      </>
+    );
+  }
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<Harness />, { withRouter: false });
+  });
+  t.after(() => page.unmount());
+  const restart = () => document.querySelector<HTMLButtonElement>("[data-queue-restart]");
+  assert.ok(restart(), "the labeled restart-and-send button");
+
+  // scheduled === 1: dialog names both counts
+  await act(async () => void click(restart()!));
+  await until("the in-app confirm dialog opens", () => dialog() !== null);
+  assert.match(dialog()!.textContent ?? "", /2 background tasks and 1 scheduled task/, "names exact background and scheduled counts");
+  await act(async () => void click(dialogButton("cancel")!));
+  await until("confirm dialog closes", () => dialog() === null);
+
+  // scheduled === 0: dialog omits scheduled tasks completely
+  await act(async () => setRes({ ...baseResident, scheduled: 0 } as unknown as ResidentInfo));
+  await act(async () => void click(restart()!));
+  await until("confirm dialog opens with scheduled === 0", () => dialog() !== null);
+  const zeroText = dialog()!.textContent ?? "";
+  assert.match(zeroText, /2 background tasks/, "still names background tasks");
+  assert.doesNotMatch(zeroText, /scheduled task/i, "omits scheduled tasks when count is zero");
+  await act(async () => void click(dialogButton("cancel")!));
+  await settle();
+  assert.deepEqual(sent, [], "no: nothing restarts");
 });
