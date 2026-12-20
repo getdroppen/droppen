@@ -5385,7 +5385,7 @@
             "type": "integer"
           },
           "permissionMode": {
-            "description": "The permission mode the process runs in now, as the id the composer's\npermission picker offers for it — not the session's pick, which can be\nahead of it: a Claude Code process takes a new mode only when it is\nreplaced (`POST /api/sessions/{source}/{id}/settings/apply`), the\nothers with the next turn.\n\nClaude Code: the mode the CLI itself reported in `system:init`, else\nthe `--permission-mode` it was started with, else the CLI's own\n`default`. Codex: read off the sandbox policy the app server runs\nturns in; `full-access` and `bypass-all` run the same policy, so it\nnames whichever of the two the session asked for, and is absent when\nit cannot tell them apart. An ACP agent: its current mode, or `turbo`\nwhile an Antigravity session runs with its skip-all flag.\n\nAbsent when the process does not say — a Claude Code instant chat has\nno permission mode, while a Codex one runs `read-only` and says so —\nand from an older server: a client then knows only the pick.",
+            "description": "The permission mode the process runs in now, as the id the composer's\npermission picker offers for it — not the session's pick, which can be\nahead of it: a Claude Code process takes a new mode only when it is\nreplaced (`POST /api/sessions/{source}/{id}/settings/apply`), the\nothers with the next turn.\n\nClaude Code: the mode the CLI itself last reported in `system:init` or\n`system:status`, else the `--permission-mode` it was started with, else\nthe CLI's own `default`. Codex: read off the sandbox policy the app\nserver runs turns in; `full-access` and `bypass-all` run the same\npolicy, so it names whichever of the two the session asked for, and is\nabsent when it cannot tell them apart. An ACP agent: its current mode,\nor `turbo` while an Antigravity session runs with its skip-all flag.\n\nAbsent when the process does not say — a Claude Code instant chat has\nno permission mode, while a Codex one runs `read-only` and says so —\nand from an older server: a client then knows only the pick.",
             "type": "string"
           },
           "phase": {
@@ -5402,6 +5402,10 @@
               "$ref": "#/components/schemas/QueuedMessage"
             },
             "type": "array"
+          },
+          "requestedPermissionMode": {
+            "description": "The permission mode this process was asked to run in, as the picker id\n— for Claude Code, the `--permission-mode` it was started with, else\nthe CLI's own `default`.\n\nLets a client tell a pick still waiting to apply\n(`requestedPermissionMode != pick`) from a mode the CLI itself\ndowngraded after launch (`requestedPermissionMode == pick`, while\n`permissionMode` differs — for instance `auto` on a model that does not\nsupport it, which falls back to `default`), where restarting the\nprocess would only downgrade again.\n\nClaude Code only; absent for instant chats, pre-upgrade processes whose\nlaunch flags are unknown, and the other engines.",
+            "type": "string"
           },
           "scheduled": {
             "description": "How many session-only scheduled tasks the process holds: live cron\njobs, plus one for a pending scheduled wakeup. They live in the\nprocess' memory, so replacing or retiring it ends them, like the\nbackground tasks in `background`.\n\nClaude Code only; absent for the other CLIs, which this server does\nnot see schedule anything.",

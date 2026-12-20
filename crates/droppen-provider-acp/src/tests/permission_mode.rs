@@ -33,6 +33,7 @@ fn the_row_reports_the_agent_s_current_mode_by_its_own_id() {
         *handle.shared().lock().unwrap() = driver::State::opened(select(current), modes("plan"), None);
         assert_eq!(handle.state().permission_mode.as_deref(), Some(current), "a mode select, {current}");
     }
+    assert_eq!(handle.state().requested_permission_mode, None, "ACP does not set requestedPermissionMode");
     assert_eq!(handle.state().scheduled, None, "an ACP agent schedules nothing this server sees");
 }
 

@@ -498,6 +498,7 @@ impl Run for MockProvider {
                 model: None,
                 turbo: None,
                 permission_mode: None,
+                requested_permission_mode: None,
                 scheduled: None,
             }
         })

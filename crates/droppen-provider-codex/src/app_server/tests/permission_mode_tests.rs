@@ -95,6 +95,7 @@ async fn full_access_and_bypass_all_never_read_as_a_change_waiting_to_apply() {
     turn_ends(&mut h, "turn-2").await;
     turn_under(&mut h, "auto", "turn-3").await;
     assert_eq!(handle.state().permission_mode.as_deref(), Some("auto"));
+    assert_eq!(handle.state().requested_permission_mode, None, "codex does not set requestedPermissionMode");
     assert_eq!(handle.state().scheduled, None, "codex schedules nothing this server sees");
 }
 

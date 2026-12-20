@@ -189,6 +189,7 @@ impl Driver {
             shared.permission = self.pending_permissions.first().map(|perm| perm.request_id.clone());
             shared.model = self.live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned);
             shared.permission_mode = self.running_permission();
+            shared.requested_permission_mode = self.requested_permission();
             shared.scheduled = Some(self.scheduled.active_count(Instant::now()));
         }
         // Only after a phase change: see `set_phase`. Everything else published
@@ -210,15 +211,32 @@ impl Driver {
         }
     }
 
-    /// Take the permission mode a `system:init` reported. An `init` that
-    /// names none — an older CLI — leaves the last word standing.
+    /// The permission mode the live process was asked to run in on its command
+    /// line (`--permission-mode`, else `default`); `None` for instant chats or
+    /// adopted pre-upgrade processes whose launch flags are unknown.
+    pub(in super::super) fn requested_permission(&self) -> Option<String> {
+        self.live.as_ref().and_then(Fingerprint::requested_permission)
+    }
+
+    /// Take the permission mode a `system:init` or `system:status` reported.
+    /// A report that names none leaves the last word standing, and a report
+    /// that repeats the mode already published does not republish or poke the
+    /// feed.
     pub(in super::super) fn note_cli_permission(&mut self, reported: Option<String>) {
         let Some(reported) = reported else { return };
         if self.cli_permission.as_deref() == Some(reported.as_str()) {
             return;
         }
+        let before = self.running_permission();
         self.cli_permission = Some(reported);
-        self.publish();
+        let after = self.running_permission();
+        if after != before {
+            tracing::debug!(session = %self.id, from = ?before, to = ?after, "claude reported a permission mode change");
+            self.publish();
+            if !self.replaying {
+                self.runs.host.poke_feed(Source::Claude, &self.id);
+            }
+        }
     }
 
     /// Everything outstanding, in the order it will run.

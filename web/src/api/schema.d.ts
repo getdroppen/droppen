@@ -5839,13 +5839,13 @@ export interface components {
              *     replaced (`POST /api/sessions/{source}/{id}/settings/apply`), the
              *     others with the next turn.
              *
-             *     Claude Code: the mode the CLI itself reported in `system:init`, else
-             *     the `--permission-mode` it was started with, else the CLI's own
-             *     `default`. Codex: read off the sandbox policy the app server runs
-             *     turns in; `full-access` and `bypass-all` run the same policy, so it
-             *     names whichever of the two the session asked for, and is absent when
-             *     it cannot tell them apart. An ACP agent: its current mode, or `turbo`
-             *     while an Antigravity session runs with its skip-all flag.
+             *     Claude Code: the mode the CLI itself last reported in `system:init` or
+             *     `system:status`, else the `--permission-mode` it was started with, else
+             *     the CLI's own `default`. Codex: read off the sandbox policy the app
+             *     server runs turns in; `full-access` and `bypass-all` run the same
+             *     policy, so it names whichever of the two the session asked for, and is
+             *     absent when it cannot tell them apart. An ACP agent: its current mode,
+             *     or `turbo` while an Antigravity session runs with its skip-all flag.
              *
              *     Absent when the process does not say — a Claude Code instant chat has
              *     no permission mode, while a Codex one runs `read-only` and says so —
@@ -5876,6 +5876,22 @@ export interface components {
              *     of the rest.
              */
             queuedMessages: components["schemas"]["QueuedMessage"][];
+            /**
+             * @description The permission mode this process was asked to run in, as the picker id
+             *     — for Claude Code, the `--permission-mode` it was started with, else
+             *     the CLI's own `default`.
+             *
+             *     Lets a client tell a pick still waiting to apply
+             *     (`requestedPermissionMode != pick`) from a mode the CLI itself
+             *     downgraded after launch (`requestedPermissionMode == pick`, while
+             *     `permissionMode` differs — for instance `auto` on a model that does not
+             *     support it, which falls back to `default`), where restarting the
+             *     process would only downgrade again.
+             *
+             *     Claude Code only; absent for instant chats, pre-upgrade processes whose
+             *     launch flags are unknown, and the other engines.
+             */
+            requestedPermissionMode?: string;
             /**
              * @description How many session-only scheduled tasks the process holds: live cron
              *     jobs, plus one for a pending scheduled wakeup. They live in the
