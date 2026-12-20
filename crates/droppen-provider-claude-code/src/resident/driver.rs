@@ -163,6 +163,9 @@ impl Driver {
                 self.canonicalize_model(model);
                 self.on_init(session.as_deref()).await
             }
+            Event::PermissionMode { mode } => {
+                self.note_cli_permission(Some(mode));
+            }
             Event::Result {
                 is_error,
                 subtype,

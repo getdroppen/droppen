@@ -345,6 +345,7 @@ impl Handle {
             model: None,
             turbo: None,
             permission_mode: super::protocol::permission_mode(&state.settings["sandboxPolicy"], state.permission.as_deref()),
+            requested_permission_mode: None,
             // Codex schedules nothing this server can see.
             scheduled: None,
         }

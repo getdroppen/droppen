@@ -3,6 +3,7 @@
 mod apply_tests;
 mod background_and_recovery;
 mod mcp_tests;
+mod permission_status_tests;
 mod question_tests;
 mod retire_tests;
 mod rotation_tests;
@@ -836,6 +837,7 @@ async fn the_registry_reads_claude_code_s_runs_for_the_list_and_the_boot_pass() 
         model: None,
         turbo: None,
         permission_mode: None,
+        requested_permission_mode: None,
         scheduled: None,
     }));
     claude.residents.lock().expect("residents").insert(HELD.to_string(), Handle { tx, shared });

@@ -63,11 +63,12 @@ pub(super) struct Driver {
     /// a recipe and heals the record on disk at the same time, so an unknown
     /// survives at most one message rather than every restart from here on.
     pub(super) live: Option<Fingerprint>,
-    /// The permission mode the live process last reported in a
-    /// `system:init`, which is the CLI's own word and so outranks
-    /// `live.permission`: approving a plan moves a process out of plan mode
-    /// without anything on its command line changing. `None` until the
-    /// process' first `init`, and again from every replacement until its own.
+    /// The permission mode the live process last reported in a `system:init`
+    /// or `system:status`, which is the CLI's own word and so outranks
+    /// `live.permission`: the CLI may downgrade an unsupported mode right
+    /// after launch (such as `auto` falling back to `default`), or move modes
+    /// inside a process. `None` until the process' first report, and again
+    /// from every replacement until its own.
     pub(super) cli_permission: Option<String>,
     /// The whole recipe, for a process this server started.
     ///

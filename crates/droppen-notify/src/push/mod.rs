@@ -941,6 +941,7 @@ mod tests {
             asking: false,
             turbo: None,
             permission_mode: None,
+            requested_permission_mode: None,
             scheduled: None,
         }
     }
