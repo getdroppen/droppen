@@ -1083,3 +1083,168 @@ test("SessionComposerTray reserves top bar while quota/checklist are loading, re
   await settle();
   assert.equal(container.querySelector("[data-composer-tray-top]"), null, "unmounts tray top bar once all sources settle empty");
 });
+
+test("SessionComposerTray skips loading reservation on offline read-only copies and reserves on online stateIn=false copies", async () => {
+  const { SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  let resolveChecklist!: (r: Response) => void;
+  let checklistPending = new Promise<Response>((r) => {
+    resolveChecklist = r;
+  });
+  const transport = {
+    fetch: async (req: Request) => {
+      const path = new URL(req.url).pathname;
+      if (path.endsWith("/checklist")) return checklistPending;
+      return new Response(null, { status: 404 });
+    },
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  const detailNoContext = {
+    summary: { id: "s-copy", source: "claude", title: "Copy", cwd: "/work/app", gitBranch: "main" },
+    account: null,
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+
+  // Offline read-only copy: never reserves an empty top bar while checklist is pending.
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "Workstation", state: "offline" as const, since: 0, canManage: true, live: "offline" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  const qcOffline = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcOffline}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-copy-offline" detail={detailNoContext} toolTick={0} stateIn={false} />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "offline read-only copy does not reserve an empty top bar");
+
+  // Online copy (stateIn=false, catching up to live): reserves while checklist loads, then collapses when empty.
+  checklistPending = new Promise<Response>((r) => {
+    resolveChecklist = r;
+  });
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+  const qcOnline = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcOnline}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-copy-online" detail={detailNoContext} toolTick={0} stateIn={false} />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "online stateIn=false copy reserves top bar while checklist is loading");
+  assert.equal(container.querySelector("[data-tray-extra]"), null, "no fake controls while loading");
+  resolveChecklist(new Response(null, { status: 404 }));
+  await settle();
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "collapses once online copy checklist settles empty");
+});
+
+test("SessionComposerTray collapses after quota request throws and keeps waiting while legacy localSupport is pending", async () => {
+  const { SessionComposerTray } = await import("../src/features/sessions/composer-tray.js");
+  const detailNoContext = {
+    summary: { id: "s-edge", source: "claude", title: "Edge", cwd: "/work/app", gitBranch: "main" },
+    account: null,
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionComposerTray>[0]["detail"];
+
+  // 1. Quota fetch rejects -> once settled, top bar unmounts cleanly instead of staying stuck in loading.
+  let rejectQuota!: (err: Error) => void;
+  const quotaFailure = new Promise<Response>((_res, rej) => {
+    rejectQuota = rej;
+  });
+  registry.openMachine(
+    LOCAL,
+    {
+      fetch: async (req: Request) => {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith("/checklist")) return new Response(null, { status: 404 });
+        if (path === "/api/stats/quota") return quotaFailure;
+        if (path === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+        return new Response(null, { status: 404 });
+      },
+      socketUrl: async (p: string) => p,
+      openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    },
+    {
+      info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
+  const qcErr = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcErr}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-quota-err" detail={detailNoContext} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "reserves top bar while quota fetch is in flight");
+  rejectQuota(new Error("network failed"));
+  await settle();
+  assert.equal(container.querySelector("[data-composer-tray-top]"), null, "collapses top bar after quota fetch throws");
+
+  // 2. Legacy quota candidate arrives before localSupport is ready -> keeps reserving until accounts/probe settle, then renders quota.
+  let resolveAccounts!: (r: Response) => void;
+  const accountsPending = new Promise<Response>((r) => {
+    resolveAccounts = r;
+  });
+  registry.openMachine(
+    LOCAL,
+    {
+      fetch: async (req: Request) => {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith("/checklist")) return new Response(null, { status: 404 });
+        if (path === "/api/stats/quota") {
+          return Response.json({
+            accounts: [],
+            claude: {
+              plan: "Pro",
+              updatedAt: new Date().toISOString(),
+              windows: [{ label: "5h", usedPercent: 42, remainingPercent: 58, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
+            },
+            codex: null,
+          });
+        }
+        if (path === "/api/accounts") return accountsPending;
+        if (path === "/api/accounts/start") return new Response(null, { status: 404 });
+        return new Response(null, { status: 404 });
+      },
+      socketUrl: async (p: string) => p,
+      openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    },
+    {
+      info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
+  const qcLegacy = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await render(
+    <QueryClientProvider client={qcLegacy}>
+      <MachineProvider machine={LOCAL}>
+        <SessionComposerTray source="claude" id="s-legacy-wait" detail={detailNoContext} toolTick={0} stateIn />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "keeps top bar reserved while localSupport is pending with legacy quota candidate");
+  assert.equal(container.querySelector("[data-tray-extra]"), null, "does not render legacy quota until localSupport settles");
+
+  resolveAccounts(Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null }));
+  await settle();
+  assert.ok(container.querySelector("[data-composer-tray-top]"), "keeps top bar mounted once legacy quota resolves");
+  assert.ok(container.querySelector("[data-tray-extra]")?.textContent?.includes("58%"), "renders legacy quota readout once localSupport resolves as legacy");
+});

@@ -258,6 +258,7 @@ export function SessionComposerTray({
 }) {
   // Checklist stays in the outer tray so wide and narrow layouts share one
   // refetch timer across stateIn changes; quota hooks mount only when stateIn.
+  const info = useInfoOf(useMachine());
   const checklistState = useChecklistState(source, id, toolTick);
   if (stateIn && source !== "acp") {
     return (
@@ -274,7 +275,7 @@ export function SessionComposerTray({
       detail={detail}
       checklist={checklistState.data}
       quota={null}
-      loading={checklistState.loading}
+      loading={info.state !== "offline" && checklistState.loading}
       stateIn={stateIn}
     />
   );
