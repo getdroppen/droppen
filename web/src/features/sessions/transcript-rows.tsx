@@ -32,6 +32,7 @@ import { classifyToolStatus, formatToolDuration } from "@/features/sessions/tool
 import {
   BubbleModelContext,
   InBubbleContext,
+  InRaisedSurfaceContext,
   InStepGroupContext,
   LiveContext,
   PairingContext,
@@ -180,25 +181,13 @@ export const StepGroup = memo(function StepGroup({
     const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
     return { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge };
   }, [items, groupPairing, externalResults, t]);
-  const statusEdgeStyle =
-    failedCount > 0
-      ? {
-          borderImage:
-            "linear-gradient(to bottom, transparent 4px, var(--color-danger) 4px, var(--color-danger) calc(100% - 4px), transparent calc(100% - 4px)) 1",
-        }
-      : rejectedCount > 0
-        ? {
-            borderImage:
-              "linear-gradient(to bottom, transparent 4px, var(--color-warn-fg) 4px, var(--color-warn-fg) calc(100% - 4px), transparent calc(100% - 4px)) 1",
-          }
-        : undefined;
   return (
     <div className={inBubble ? "my-1.5" : "px-4 py-1.5"}>
       <details
         ref={detailsRef}
         data-step-group=""
         data-ti-group={base}
-        className="group/steps w-fit max-w-full overflow-hidden rounded-sm border border-border bg-raised/40 open:w-full open:rounded-md"
+        className="group/steps w-fit max-w-full rounded-sm bg-raised open:w-full open:rounded-md"
         open={open}
         onToggle={(e) => {
           if (e.target !== e.currentTarget) return;
@@ -212,24 +201,23 @@ export const StepGroup = memo(function StepGroup({
       >
         <summary
           data-signal={summarySignal}
-          style={statusEdgeStyle}
           className={cn(
-            "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
-            inBubble
-              ? hasStatusEdge
-                ? "pl-[6px] pr-2"
-                : "px-2"
-              : hasStatusEdge
-                ? "pl-[10px] pr-3"
-                : "px-3",
-            failedCount > 0
-              ? "border-l-2 border-danger"
-              : rejectedCount > 0
-                ? "border-l-2 border-warn-fg"
-                : null,
+            "relative block cursor-pointer list-none rounded-sm group-open/steps:rounded-md hover:bg-hover [&::-webkit-details-marker]:hidden",
+            inBubble ? "px-2" : "px-3",
           )}
         >
-          <span className={cn("flex min-h-7.5 items-center py-1 font-mono text-2xs", inBubble ? "gap-1" : "gap-1.5")}>
+          {hasStatusEdge && (
+            <span
+              aria-hidden="true"
+              data-step-status-edge=""
+              data-signal={summarySignal}
+              className={cn(
+                "pointer-events-none absolute inset-y-1.5 left-0 w-0.5",
+                failedCount > 0 ? "bg-danger" : "bg-warn-fg",
+              )}
+            />
+          )}
+          <span className="flex min-h-7.5 items-center gap-1.5 py-1 font-mono text-2xs">
             <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
             <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
             <span className={cn("min-w-0 truncate text-muted", !inBubble && "mr-1.5")} title={fullSummary}>{summary}</span>
@@ -253,24 +241,27 @@ export const StepGroup = memo(function StepGroup({
                 <span>{t("{{n}} rejected", { n: rejectedCount })}</span>
               </span>
             )}
+            {live && <LiveDot title={t("still running")} className={cn("bg-ok", !groupDuration && "ml-auto")} />}
             {groupDuration && (
               <span className={cn("ml-auto shrink-0 tabular-nums text-faint", !inBubble && "pl-1.5")}>{groupDuration}</span>
             )}
           </span>
         </summary>
-        <div className="border-t border-border px-[1px] pt-[3px] pb-[1px]">
-          <div data-step-guide="" className="ml-[17px] pl-[11px]">
-            <InStepGroupContext.Provider value={true}>
-              {items.map((item, i) => (
-                <div key={stepRowKey(item, base + i)} data-ti={base + i}>
-                  {open && (
-                    <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
-                      <ItemBlock item={item} />
-                    </StepNumberContext.Provider>
-                  )}
-                </div>
-              ))}
-            </InStepGroupContext.Provider>
+        <div className="px-0.5 pt-0.5 pb-0.5">
+          <div data-step-guide="" className={inBubble ? "ml-[12px] pl-[11px]" : "ml-[16px] pl-[11px]"}>
+            <InRaisedSurfaceContext.Provider value={true}>
+              <InStepGroupContext.Provider value={true}>
+                {items.map((item, i) => (
+                  <div key={stepRowKey(item, base + i)} data-ti={base + i}>
+                    {open && (
+                      <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
+                        <ItemBlock item={item} />
+                      </StepNumberContext.Provider>
+                    )}
+                  </div>
+                ))}
+              </InStepGroupContext.Provider>
+            </InRaisedSurfaceContext.Provider>
           </div>
         </div>
       </details>
@@ -328,7 +319,7 @@ export function AgentTranscriptBody({
   // The subagent's transcript is its own window, so it pairs on its own.
   const subPairing = useMemo(() => pairToolResults(data?.items ?? []), [data?.items]);
   return (
-    <div className={flush ? undefined : "ml-3 border-l border-accent/30"}>
+    <div className={flush ? undefined : "ml-3 border-l border-border pr-1.5 pb-1.5"}>
       {/* A refused drill-down used to spin here for ever, which reads as a
           subagent that is still loading rather than as one that cannot be
           read at all — and the retry is one click, so offer it. */}
@@ -519,12 +510,15 @@ export const SubagentTool = memo(function SubagentTool({
 
   return (
     <div className={inBubble ? "my-1.5" : "px-4 py-1.5"}>
-      <div className="overflow-hidden rounded-md border border-border bg-raised/40">
+      <div data-subagent-card="" className="rounded-md bg-raised">
         {open && needsLive && <SubagentLivePoller onLive={setOpenLive} />}
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="flex w-full cursor-pointer items-center gap-1.5 px-3 py-1.5 text-left font-mono text-2xs hover:bg-hover"
+          className={cn(
+            "flex w-full cursor-pointer items-center gap-1.5 rounded-md py-1.5 text-left font-mono text-2xs hover:bg-hover",
+            inBubble ? "px-2" : "px-3",
+          )}
         >
           <CaretRightIcon className={cn("size-3 shrink-0 text-faint transition-transform", open && "rotate-90")} />
           <span className="shrink-0 text-accent">⚡ {t("subagent")}</span>
@@ -544,8 +538,10 @@ export const SubagentTool = memo(function SubagentTool({
             <LiveDot className="bg-ok" title={t("this subagent is still running")} />
           )}
         </button>
-        {result && <AgentResultLine result={result} defaultOpen={defaultResultOpen} />}
-        {open && <AgentTranscriptBody query={query} session={session} />}
+        <InRaisedSurfaceContext.Provider value={true}>
+          {result && <AgentResultLine result={result} defaultOpen={defaultResultOpen} />}
+          {open && <AgentTranscriptBody query={query} session={session} />}
+        </InRaisedSurfaceContext.Provider>
       </div>
     </div>
   );
@@ -613,11 +609,11 @@ const ThinkingRow = memo(function ThinkingRow({
   const rowClass = inStepGroup ? undefined : inBubble ? "py-0.5" : "px-4 py-0.5";
   const summaryClass = inStepGroup
     ? inBubble
-      ? "-ml-[28px] block cursor-pointer list-none rounded-sm py-1 pr-2 pl-[23px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
-      : "-ml-[28px] block cursor-pointer list-none rounded-sm py-1 pr-2.5 pl-[29px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+      ? "-ml-[23px] block cursor-pointer list-none rounded-sm py-1 pr-2 pl-[24px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+      : "-ml-[27px] block cursor-pointer list-none rounded-sm py-1 pr-2.5 pl-[28px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
     : inBubble
-      ? "-mx-1 block cursor-pointer list-none rounded-sm px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
-      : "block cursor-pointer list-none rounded-sm px-2.5 py-1 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden";
+      ? "block cursor-pointer list-none rounded-sm px-2 py-1 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+      : "block cursor-pointer list-none rounded-sm px-3 py-1 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden";
   return (
     <details
       ref={fold.ref}
@@ -643,7 +639,14 @@ const ThinkingRow = memo(function ThinkingRow({
         </span>
       </summary>
       {fold.open && (
-        <div className="mt-1 mb-1.5 pr-2.5 text-2xs leading-4 whitespace-pre-wrap text-faint italic">{item.text}</div>
+        <div
+          className={cn(
+            "mt-1 mb-1.5 pr-2.5 text-2xs leading-4 whitespace-pre-wrap text-faint italic",
+            inStepGroup ? "ml-px" : inBubble ? "ml-[26px]" : "ml-[30px]",
+          )}
+        >
+          {item.text}
+        </div>
       )}
     </details>
   );

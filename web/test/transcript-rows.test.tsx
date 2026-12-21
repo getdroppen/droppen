@@ -19,7 +19,7 @@ import { BubbleRun } from "../src/features/sessions/bubble-run.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { SystemLine } from "../src/features/sessions/system-line.js";
 import { ToolLine } from "../src/features/sessions/tool-line.js";
-import { InStepGroupContext, PairingContext } from "../src/features/sessions/transcript-context.js";
+import { InRaisedSurfaceContext, InStepGroupContext, PairingContext } from "../src/features/sessions/transcript-context.js";
 import { externalResultsForGroup, pairToolResults } from "../src/features/sessions/transcript-groups.js";
 import { ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
 import {
@@ -731,12 +731,18 @@ test("a thinking row wears the caret a step fold does and emits no native title 
 const step = (i: number) => call({ toolUseId: `t${i}`, text: `step ${i}` });
 const steps = (n: number) => Array.from({ length: n }, (_, i) => step(i));
 
-test("a live step group defaults to collapsed while the active tail step renders outside it", () => {
-  assert.doesNotMatch(draw(<StepGroup items={steps(4)} base={0} live />), /<details[^>]*\bopen=/);
+test("a live step group defaults to collapsed with a running LiveDot while the active tail step renders outside it", () => {
+  const html = draw(<StepGroup items={steps(4)} base={0} live />);
+  assert.doesNotMatch(html, /<details[^>]*\bopen=/);
+  const summary = summaryOf(html);
+  assert.match(summary, /bg-ok/, "collapsed live StepGroup surfaces the running status dot");
+  assert.match(summary, /still running/, "running dot carries accessible title");
 });
 
-test("a run whose turn has ended stays folded", () => {
-  assert.doesNotMatch(draw(<StepGroup items={steps(4)} base={0} />), /<details[^>]*\bopen=/);
+test("a run whose turn has ended stays folded without a running dot", () => {
+  const html = draw(<StepGroup items={steps(4)} base={0} />);
+  assert.doesNotMatch(html, /<details[^>]*\bopen=/);
+  assert.doesNotMatch(summaryOf(html), /bg-ok/, "idle StepGroup shows no running dot");
 });
 
 test("a collapsed StepGroup surfaces overflow tool count, failed/rejected counts, and total duration", () => {
@@ -765,8 +771,112 @@ test("a collapsed StepGroup surfaces overflow tool count, failed/rejected counts
   assert.match(summary, /1 rejected/);
   assert.match(summary, /8\.5s/);
   assert.match(summary, /title="Read ×1 · Grep ×1 · Edit ×1 · Bash ×1 · Write ×1"/, "hover title lists every tool without +N truncation");
-  assert.match(html, /<summary[^>]*border-l-2 border-danger/);
+  assert.match(html, /<summary[^>]*data-signal="failed"/, "summary carries failed signal");
+  assert.match(
+    summary,
+    /<span[^>]*data-step-status-edge=""[^>]*data-signal="failed"[^>]*inset-y-1\.5 left-0 w-0\.5 bg-danger/,
+    "failed StepGroup renders the 2px danger status edge inside summary",
+  );
+  assert.match(html, /<summary[^>]*hover:bg-hover/, "StepGroup summary uses hover:bg-hover so touch taps do not stick");
+  assert.doesNotMatch(html, /<summary[^>]*\[&amp;:hover\]:bg-hover/, "StepGroup summary avoids sticky [&:hover] on touch devices");
   assert.match(html, /<summary[^>]*\[&amp;::-webkit-details-marker\]:hidden/);
+  assert.match(html, /<details[^>]*bg-raised/, "StepGroup uses soft tonal bg-raised fill");
+  assert.doesNotMatch(html, /<details[^>]*\bborder\b/, "StepGroup uses no outer border");
+  assert.doesNotMatch(html, /<details[^>]*overflow-hidden/, "StepGroup avoids overflow-hidden so focus-visible rings stay unclipped");
+  assert.doesNotMatch(html, /border-t border-border/, "StepGroup omits horizontal divider under summary");
+});
+
+test("a rejected-only StepGroup renders an amber status edge with data-signal=rejected", () => {
+  const rejectedItems: TranscriptItem[] = [
+    call({ toolName: "Read", toolUseId: "rj1", text: "docs/a.md" }),
+    answer({ resultOf: "rj1", text: "ok" }),
+    call({ toolName: "Bash", toolUseId: "rj2", text: "push" }),
+    answer({ resultOf: "rj2", text: "The user doesn't want to proceed with this tool use.", isError: true }),
+    call({ toolName: "Read", toolUseId: "rj3", text: "docs/b.md" }),
+    answer({ resultOf: "rj3", text: "ok" }),
+  ];
+  const html = draw(<StepGroup items={rejectedItems} base={0} />);
+  const summary = summaryOf(html);
+  assert.match(html, /<summary[^>]*data-signal="rejected"/);
+  assert.match(
+    summary,
+    /<span[^>]*data-step-status-edge=""[^>]*data-signal="rejected"[^>]*inset-y-1\.5 left-0 w-0\.5 bg-warn-fg/,
+    "rejected StepGroup renders the 2px warn-fg status edge inside summary",
+  );
+});
+
+test("expanded ToolLine detail and SubagentTool flatten nested borders and clamp collapsed long output to whole lines", () => {
+  const longOutput = Array.from({ length: 28 }, (_, i) => `line ${i + 1}: sample output text`).join("\n");
+  const groupedHtml = draw(
+    <InStepGroupContext.Provider value={true}>
+      <ToolLine
+        item={call({ toolName: "Read", toolUseId: "flat-1", text: "src/index.ts", detail: '{"path":"src/index.ts"}' })}
+        result={answer({ resultOf: "flat-1", text: "28 lines", detail: longOutput })}
+        defaultOpen
+      />
+    </InStepGroupContext.Provider>,
+  );
+  assert.match(groupedHtml, /data-step-detail=""/, "expanded ToolLine marks its detail container");
+  const detailMatch = /<div data-step-detail=""[\s\S]*$/.exec(groupedHtml);
+  assert.ok(detailMatch, "rendered detail markup extracted");
+  const detailMarkup = detailMatch[0]!;
+  assert.doesNotMatch(detailMarkup, /\bborder(?:-[trbl])?\b/, "expanded non-diff ToolLine detail has zero border/border-t/border-b/border-l/border-r classes on any descendant");
+  assert.doesNotMatch(groupedHtml, /divide-y/, "expanded ToolLine has no horizontal divide-y lines");
+  assert.doesNotMatch(groupedHtml, /-ml-\[24px\]/, "expanded ToolLine detail does not jut left past the step row");
+  assert.match(detailMarkup, /data-step-well=""[^>]*bg-bg/, "grouped ToolLine code well uses bg surface over raised group");
+  assert.match(detailMarkup, /aria-label="copy"[^>]*h-6/, "copy button keeps a 24px (h-6) hit target");
+  assert.match(detailMarkup, /data-expand-output=""[^>]*h-6 w-full/, "Show all toggle keeps a full-width 24px (h-6) hit target");
+  assert.match(groupedHtml, /data-collapsed-preview=""/, "collapsed long output marks its preview element");
+  assert.match(groupedHtml, /max-height:calc\(14 \* 1\.125rem\)/, "collapsed preview clamps to an exact 14-line multiple");
+  assert.match(groupedHtml, /mask-image:linear-gradient/, "collapsed preview fades softly at the bottom edge");
+
+  const standaloneHtml = draw(
+    <ToolLine
+      item={call({ toolName: "Bash", toolUseId: "flat-2", text: "ls", detail: "ls -la" })}
+      result={answer({ resultOf: "flat-2", text: "README.md" })}
+      defaultOpen
+    />,
+  );
+  assert.match(standaloneHtml, /data-step-well=""[^>]*bg-raised/, "standalone ToolLine code well uses bg-raised over canvas");
+
+  const subagentStepHtml = draw(
+    <InRaisedSurfaceContext.Provider value={true}>
+      <ToolLine
+        item={call({ toolName: "Read", toolUseId: "sub-step-1", text: "src/worker.ts", detail: '{"path":"src/worker.ts"}' })}
+        result={answer({ resultOf: "sub-step-1", text: "export const ok = true;" })}
+        defaultOpen
+      />
+    </InRaisedSurfaceContext.Provider>,
+  );
+  assert.match(subagentStepHtml, /data-step-well=""[^>]*bg-bg/, "ToolLine inside a raised subagent card switches its code well to bg-bg");
+  assert.doesNotMatch(subagentStepHtml, /data-step-well=""[^>]*bg-raised/, "ToolLine inside a raised subagent card never paints bg-raised on bg-raised");
+  assert.doesNotMatch(subagentStepHtml, /<(?:div|summary)[^>]*class="[^"]*\sbg-hover(?=["\s])/, "completed ToolLine inside a raised subagent card has no bare bg-hover running highlight");
+
+  const subagentRunningHtml = draw(
+    <InRaisedSurfaceContext.Provider value={true}>
+      <ToolLine item={call({ toolName: "Bash", toolUseId: "sub-step-2", text: "pnpm test" })} live />
+    </InRaisedSurfaceContext.Provider>,
+  );
+  assert.match(
+    subagentRunningHtml,
+    /<div data-step-row="tool"[^>]*><div class="[^"]*\sbg-hover(?=["\s])/,
+    "running ToolLine inside a raised subagent card applies bare bg-hover highlight on its row surface",
+  );
+
+  const subagentRunningSummaryHtml = draw(
+    <InRaisedSurfaceContext.Provider value={true}>
+      <ToolLine item={call({ toolName: "Bash", toolUseId: "sub-step-3", text: "pnpm test", detail: "pnpm test" })} live />
+    </InRaisedSurfaceContext.Provider>,
+  );
+  assert.match(
+    subagentRunningSummaryHtml,
+    /<summary[^>]*class="[^"]*\sbg-hover(?=["\s])/,
+    "expandable running ToolLine inside a raised subagent card applies bare bg-hover highlight on summary",
+  );
+
+  const subagentHtml = draw(<SubagentTool item={agentCall()} session={session} taskStatus="completed" />);
+  assert.match(subagentHtml, /data-subagent-card=""[^>]*bg-raised/, "SubagentTool uses soft bg-raised fill");
+  assert.doesNotMatch(subagentHtml, /data-subagent-card=""[^>]*\bborder\b/, "SubagentTool drops its outer border");
 });
 
 test("StepGroup surfaces out-of-group tool results passed via externalResults", () => {

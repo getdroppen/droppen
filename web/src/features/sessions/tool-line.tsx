@@ -38,6 +38,7 @@ import {
 } from "@/features/sessions/tool-meta";
 import {
   InBubbleContext,
+  InRaisedSurfaceContext,
   InStepGroupContext,
   LiveContext,
   StepNumberContext,
@@ -53,6 +54,16 @@ const COLLAPSE_LINE_LIMIT = 20;
 const COLLAPSE_CHAR_LIMIT = 1600;
 const PREVIEW_LINES = 14;
 const PREVIEW_CHARS = 1200;
+/**
+ * Collapsed long-output preview clamps cleanly to an exact integer multiple of
+ * `leading-4.5` (1.125rem) so narrow viewports never slice the bottom line in
+ * half, with a soft bottom fade hinting that more output follows.
+ */
+const COLLAPSED_PREVIEW_STYLE = {
+  maxHeight: `calc(${PREVIEW_LINES} * 1.125rem)`,
+  maskImage: "linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent)",
+  WebkitMaskImage: "linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent)",
+} as const;
 
 const CATEGORY_ICON: Record<ToolCategory, IconComponent> = {
   shell: TerminalIcon,
@@ -78,13 +89,18 @@ function detailLineClass(line: string): string | undefined {
 
 export function DetailPre({ item }: { item: TranscriptItem }) {
   const { t } = useTranslation();
+  const inRaisedSurface = useContext(InRaisedSurfaceContext);
   const asDiff =
     item.kind === "tool_use" &&
     (item.toolName === "Edit" || item.toolName === "edit" || item.toolName === "apply_patch");
   return (
     <pre
       data-diff={asDiff ? "" : undefined}
-      className="mt-1 mb-1.5 max-h-96 overflow-auto rounded-md border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words text-fg/85"
+      data-step-well=""
+      className={cn(
+        "mt-1 mb-1.5 max-h-96 overflow-auto rounded-sm px-2.5 py-1.5 font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words text-fg/85",
+        inRaisedSurface ? "bg-bg" : "bg-raised",
+      )}
     >
       {asDiff
         ? item.detail!.split("\n").map((line, i) => (
@@ -115,7 +131,7 @@ function CopyButton({ text }: { text: string | (() => string) }) {
       onClick={() => copy(typeof text === "function" ? text() : text)}
       aria-label={label}
       title={label}
-      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-copy bg-transparent px-2 font-mono text-2xs text-faint hover:bg-hover hover:text-fg"
+      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-transparent px-2 font-mono text-2xs text-faint hover:bg-hover hover:text-fg"
     >
       {copied ? (
         <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
@@ -144,7 +160,7 @@ function SectionHeader({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border py-[3px] pr-[3px] pl-2.5 font-mono text-2xs text-muted">
+    <div className="flex min-w-0 items-center justify-between gap-2 pb-1 font-mono text-2xs text-muted">
       <div className="flex min-w-0 items-center gap-2">
         <span
           data-signal={signal}
@@ -154,7 +170,7 @@ function SectionHeader({
               ? "text-danger"
               : signal === "rejected"
                 ? "text-warn-fg"
-                : "text-fg/85",
+                : "text-muted",
           )}
         >
           {title}
@@ -186,6 +202,7 @@ function CollapsiblePre({
   error = false,
   expanded: controlledExpanded,
   onExpandedChange,
+  surfaceClass,
 }: {
   text: string;
   asDiff?: boolean;
@@ -193,6 +210,7 @@ function CollapsiblePre({
   error?: boolean;
   expanded?: boolean;
   onExpandedChange?: (next: boolean) => void;
+  surfaceClass: string;
 }) {
   const { t } = useTranslation();
   const [localExpanded, setLocalExpanded] = useState(false);
@@ -216,7 +234,8 @@ function CollapsiblePre({
     }
     return { lineCount: lines.length, isLong: long, previewText: preview };
   }, [text]);
-  const shownText = isLong && !expanded ? previewText : text;
+  const collapsedPreview = isLong && !expanded;
+  const shownText = collapsedPreview ? previewText : text;
   const shownDiffLines = useMemo(() => (asDiff ? shownText.split("\n") : null), [asDiff, shownText]);
   const expandLabel =
     lineCount > PREVIEW_LINES
@@ -225,32 +244,37 @@ function CollapsiblePre({
 
   return (
     <div>
-      <pre
-        data-diff={asDiff ? "" : undefined}
-        data-signal={error && !asDiff ? "failed" : undefined}
-        className={cn(
-          "overflow-auto px-2.5 py-1.5 font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words",
-          expanded ? "max-h-96" : "max-h-80",
-          error && !asDiff ? "text-danger" : "text-fg/85",
-        )}
-      >
-        {shownDiffLines
-          ? shownDiffLines.map((line, i) => (
-              <span key={i} className={detailLineClass(line)}>
-                {line}
-                {"\n"}
-              </span>
-            ))
-          : shownText}
-        {truncated && (!isLong || expanded) && (
-          <span data-signal="truncated" className="text-warn-fg"> {t("…[truncated]")}</span>
-        )}
-      </pre>
+      <div data-step-well="" className={cn("rounded-sm px-2.5 py-2", surfaceClass)}>
+        <pre
+          data-diff={asDiff ? "" : undefined}
+          data-signal={error && !asDiff ? "failed" : undefined}
+          data-collapsed-preview={collapsedPreview ? "" : undefined}
+          style={collapsedPreview ? COLLAPSED_PREVIEW_STYLE : undefined}
+          className={cn(
+            "font-mono text-2xs leading-4.5 whitespace-pre-wrap break-words",
+            collapsedPreview ? "overflow-hidden" : "max-h-96 overflow-auto",
+            error && !asDiff ? "text-danger" : "text-fg/85",
+          )}
+        >
+          {shownDiffLines
+            ? shownDiffLines.map((line, i) => (
+                <span key={i} className={detailLineClass(line)}>
+                  {line}
+                  {"\n"}
+                </span>
+              ))
+            : shownText}
+          {truncated && !collapsedPreview && (
+            <span data-signal="truncated" className="text-warn-fg"> {t("…[truncated]")}</span>
+          )}
+        </pre>
+      </div>
       {isLong && (
         <button
           type="button"
+          data-expand-output=""
           onClick={toggleExpanded}
-          className="block w-full cursor-pointer border-t border-border px-2.5 py-1 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+          className="mt-1 flex h-6 w-full cursor-pointer items-center rounded-sm px-2.5 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
         >
           {expanded ? t("Collapse") : expandLabel}
         </button>
@@ -260,14 +284,14 @@ function CollapsiblePre({
 }
 
 /** The rows of a diff card: real line numbers when the CLI recorded hunks. */
-function DiffRows({ rows }: { rows: DiffRow[] }) {
+function DiffRows({ rows, surfaceClass }: { rows: DiffRow[]; surfaceClass: string }) {
   const { t } = useTranslation();
   const shown = rows.slice(0, DIFF_MAX_ROWS);
   const hidden = rows.length - shown.length;
   // A recomputed diff has no file line numbers to show, so the gutter goes.
   const hasLineNumbers = shown.some((r) => r.oldLn !== undefined || r.newLn !== undefined);
   return (
-    <div data-diff="" className="max-h-96 overflow-auto bg-bg font-mono text-2xs leading-4.5">
+    <div data-diff="" data-step-well="" className={cn("max-h-96 overflow-auto rounded-sm py-1 font-mono text-2xs leading-4.5", surfaceClass)}>
       {shown.map((row, i) => (
         <div
           key={i}
@@ -280,7 +304,7 @@ function DiffRows({ rows }: { rows: DiffRow[] }) {
           )}
         >
           {hasLineNumbers && (
-            <span className="w-9 shrink-0 border-r border-border pr-2 text-right tabular-nums opacity-80 select-none">
+            <span data-diff-gutter="" className="w-9 shrink-0 border-r border-border pr-2 text-right tabular-nums opacity-80 select-none">
               {row.newLn ?? row.oldLn ?? ""}
             </span>
           )}
@@ -291,7 +315,7 @@ function DiffRows({ rows }: { rows: DiffRow[] }) {
         </div>
       ))}
       {hidden > 0 && (
-        <div className="border-t border-border px-2 py-0.5 text-faint">{t("…{{n}} more lines", { n: hidden })}</div>
+        <div className="px-2 py-0.5 text-faint">{t("…{{n}} more lines", { n: hidden })}</div>
       )}
     </div>
   );
@@ -336,7 +360,7 @@ function ResultImages({ paths }: { paths: string[] }) {
 function LiveToolRunningDot() {
   const { t } = useTranslation();
   const live = useContext(LiveContext);
-  return live ? <LiveDot title={t("still running")} className="bg-ok" /> : null;
+  return live ? <LiveDot title={t("still running")} className="tool-running-dot bg-ok" /> : null;
 }
 
 /**
@@ -366,6 +390,8 @@ export const ToolLine = memo(function ToolLine({
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
   const inStepGroup = useContext(InStepGroupContext);
+  const inRaisedSurface = useContext(InRaisedSurfaceContext);
+  const onRaisedSurface = inStepGroup || inRaisedSurface;
   const fold = useLazyFold(defaultOpen);
   // Preserve "Show all N lines" across collapsing/re-opening this card.
   const [inputExpanded, setInputExpanded] = useState(false);
@@ -561,12 +587,23 @@ export const ToolLine = memo(function ToolLine({
 
   const lineSurfaceClass = inStepGroup
     ? inBubble
-      ? "-ml-[28px] block list-none rounded-sm py-1 pr-2 pl-[23px] [&::-webkit-details-marker]:hidden"
-      : "-ml-[28px] block list-none rounded-sm py-1 pr-2.5 pl-[29px] [&::-webkit-details-marker]:hidden"
+      ? "-ml-[23px] block list-none rounded-sm py-1 pr-2 pl-[24px] [&::-webkit-details-marker]:hidden"
+      : "-ml-[27px] block list-none rounded-sm py-1 pr-2.5 pl-[28px] [&::-webkit-details-marker]:hidden"
     : inBubble
-      ? "-mx-1 block list-none rounded-sm px-1 py-0.5 [&::-webkit-details-marker]:hidden"
-      : "block list-none rounded-sm px-2.5 py-1 [&::-webkit-details-marker]:hidden";
-  const runningHighlight = status.kind === "running" && "bg-hover";
+      ? "block list-none rounded-sm px-2 py-1 [&::-webkit-details-marker]:hidden"
+      : "block list-none rounded-sm px-3 py-1 [&::-webkit-details-marker]:hidden";
+  const isPendingLive = status.kind === "idle" && isUse && !result && live === undefined;
+  const runningHighlight =
+    status.kind === "running"
+      ? onRaisedSurface
+        ? "bg-hover"
+        : "bg-raised"
+      : isPendingLive
+        ? onRaisedSurface
+          ? "has-[.tool-running-dot]:bg-hover"
+          : "has-[.tool-running-dot]:bg-raised"
+        : false;
+  const detailSurface = onRaisedSurface ? "bg-bg" : "bg-raised";
 
   if (!hasBody) {
     return (
@@ -595,9 +632,10 @@ export const ToolLine = memo(function ToolLine({
       </summary>
       {fold.open && (
         <div
+          data-step-detail=""
           className={cn(
-            "mt-1.5 mb-2 divide-y divide-border overflow-hidden rounded-md border border-border bg-raised",
-            inStepGroup && "-ml-[24px] mr-1",
+            "mt-1 mb-2 space-y-2.5",
+            inStepGroup ? "ml-px mr-1.5" : inBubble ? "ml-[26px]" : "ml-[30px]",
           )}
         >
           {rows !== null && (
@@ -608,7 +646,7 @@ export const ToolLine = memo(function ToolLine({
                 stats={stats}
                 copyText={item.detail ?? (() => diffRowsAsText(rows))}
               />
-              <DiffRows rows={rows} />
+              <DiffRows rows={rows} surfaceClass={detailSurface} />
             </div>
           )}
           {hasInputSection && (
@@ -626,6 +664,7 @@ export const ToolLine = memo(function ToolLine({
                   truncated={item.truncated}
                   expanded={inputExpanded}
                   onExpandedChange={setInputExpanded}
+                  surfaceClass={detailSurface}
                 />
               )}
             </div>
@@ -655,6 +694,7 @@ export const ToolLine = memo(function ToolLine({
                   error={isFailed}
                   expanded={outputExpanded}
                   onExpandedChange={setOutputExpanded}
+                  surfaceClass={detailSurface}
                 />
               )}
             </div>

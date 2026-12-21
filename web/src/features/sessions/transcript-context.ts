@@ -15,6 +15,13 @@ export const StepNumberContext = createContext<number | null>(null);
 /** True while rendering inside a `StepGroup` whose vertical guide already supplies the left indent. */
 export const InStepGroupContext = createContext(false);
 
+/**
+ * True while rendering inside a borderless `bg-raised` surface (a `StepGroup`
+ * or `SubagentTool` card) so nested code wells switch to `bg-bg` and running
+ * row highlights switch to `bg-hover` instead of blending 1:1 into `bg-raised`.
+ */
+export const InRaisedSurfaceContext = createContext(false);
+
 export type TranscriptStyle = "flat" | "bubble";
 
 /**
