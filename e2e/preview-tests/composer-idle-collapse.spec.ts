@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { devices, expect, test, type Page } from "@playwright/test";
 
 // Mobile (< 768px) idle collapse of the existing-session composer:
 // - collapses to a single-row bar (~44px) when unfocused with empty draft,
@@ -12,13 +12,18 @@ import { expect, test, type Page } from "@playwright/test";
 //   button (`+`, camera, model, effort, summary, permission, mic, send) lands
 //   on the first tap without the composer collapsing under the finger;
 // - stays expanded when a draft, attachment, open menu, or voice recording is
-//   present, and preserves transcript scroll anchoring (at-bottom stays at
-//   bottom; mid-transcript reading position does not jump);
+//   present, and dragging/scrolling the transcript never steals focus or
+//   collapses the composer;
+// - preserves transcript scroll anchoring (at-bottom stays at bottom;
+//   mid-transcript reading position does not jump);
 // - desktop viewports and new-session views never collapse.
 
 const composer = (page: Page) => page.locator("[data-composer]").first();
 const textarea = (page: Page) => composer(page).locator("textarea");
 const bar = (page: Page) => composer(page).locator("[data-composer-bar]");
+
+// `test.use()` inside a `test.describe()` cannot override `defaultBrowserType`.
+const { defaultBrowserType: _ignoredBrowserType, ...pixel7Emulation } = devices["Pixel 7"];
 
 async function openScenario(page: Page, scenario: string, path = "/"): Promise<void> {
   await page.goto(`${path}?scenario=${scenario}&theme=light&lang=en&chrome=0`);
@@ -26,20 +31,69 @@ async function openScenario(page: Page, scenario: string, path = "/"): Promise<v
   await expect(page.locator("html")).not.toHaveAttribute("data-preview-busy", /.*/, { timeout: 15_000 });
 }
 
-async function tapTranscriptOutside(page: Page, hasTouch: boolean): Promise<void> {
+async function tapTranscriptOutside(page: Page): Promise<void> {
   const box = await page.locator("header > div").last().boundingBox();
   const x = box ? Math.round(box.x + box.width / 2) : 180;
   const y = box ? Math.round(box.y + box.height / 2) : 60;
-  if (hasTouch) await page.touchscreen.tap(x, y);
-  else await page.mouse.click(x, y);
+  await page.touchscreen.tap(x, y);
 }
 
-test.describe("mobile idle composer collapse", () => {
+/**
+ * Simulates a touch drag/scroll gesture on `.transcript-scroll` without a
+ * trailing `click`: Chromium drives native touch input through CDP so the
+ * browser itself scrolls and dispatches `pointercancel`/`touchend`; WebKit
+ * dispatches the matching touch/pointer scroll sequence directly on the element.
+ */
+async function touchDragTranscript(page: Page, browserName: string): Promise<void> {
+  const scroller = page.locator(".transcript-scroll").first();
+  const box = await scroller.boundingBox();
+  expect(box).toBeTruthy();
+  const x = Math.round(box!.x + box!.width / 2);
+  const startY = Math.round(box!.y + box!.height * 0.35);
+  const endY = Math.round(box!.y + box!.height * 0.7);
+
+  if (browserName === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y: startY, id: 1 }],
+      });
+      for (let i = 1; i <= 6; i += 1) {
+        const y = Math.round(startY + ((endY - startY) * i) / 6);
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y, id: 1 }],
+        });
+        await page.waitForTimeout(16);
+      }
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+    } finally {
+      await cdp.detach();
+    }
+    return;
+  }
+
+  await scroller.evaluate(
+    (el, pts) => {
+      const target = document.elementFromPoint(pts.x, pts.startY) ?? el;
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", clientX: pts.x, clientY: pts.startY }));
+      target.dispatchEvent(new Event("touchstart", { bubbles: true, cancelable: true }));
+      el.scrollTop = Math.max(0, el.scrollTop - 160);
+      target.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerType: "touch", clientX: pts.x, clientY: pts.endY }));
+      target.dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true }));
+    },
+    { x, startY, endY },
+  );
+}
+
+function registerMobileTouchTests(): void {
   test("collapses on mobile, hides toolbar from Tab/a11y tree, and expands on a single tap with native focus", async ({
     page,
-    hasTouch,
   }) => {
-    test.skip(!hasTouch, "mobile touch collapse test");
     await openScenario(page, "voice-idle");
 
     await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
@@ -90,9 +144,7 @@ test.describe("mobile idle composer collapse", () => {
 
   test("every toolbar button hits on first tap while expanded with empty draft and focused textarea", async ({
     page,
-    hasTouch,
   }) => {
-    test.skip(!hasTouch, "mobile touch collapse test");
     await openScenario(page, "voice-idle");
 
     const focusEmpty = async () => {
@@ -160,30 +212,28 @@ test.describe("mobile idle composer collapse", () => {
 
   test("stays expanded with draft, attachment, open menu, or voice recording, and collapses once cleared", async ({
     page,
-    hasTouch,
   }) => {
-    test.skip(!hasTouch, "mobile touch collapse test");
     await openScenario(page, "voice-idle");
 
     // Draft keeps expanded on outside tap; clearing draft + outside tap collapses.
     await textarea(page).tap();
     await textarea(page).fill("keep open");
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
     await expect(bar(page)).toBeVisible();
 
     await textarea(page).tap();
     await textarea(page).fill("");
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
 
     // Open menu keeps expanded on outside tap (first outside tap dismisses menu only).
     await textarea(page).tap();
     await bar(page).locator('[role="combobox"][aria-label="model"]').tap();
     await expect(page.locator('[role="listbox"]:visible')).toBeVisible();
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
 
     // Attachment keeps expanded on outside tap; removing attachment + outside tap collapses.
@@ -194,11 +244,11 @@ test.describe("mobile idle composer collapse", () => {
     ]);
     await chooser.setFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello\n") });
     await expect(composer(page).locator('[data-attachment="file"]')).toBeVisible();
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
     await composer(page).locator('[data-attachment="file"] button[title*="remove"]').tap();
     await expect(composer(page).locator('[data-attachment="file"]')).toHaveCount(0);
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
 
     // Active voice recording keeps expanded.
@@ -209,11 +259,35 @@ test.describe("mobile idle composer collapse", () => {
     await expect(page.locator("[data-voice-dialog]")).toHaveCount(0);
   });
 
-  test("preserves scroll anchoring at bottom and mid-transcript across expand and collapse", async ({
+  test("dragging the transcript never steals focus or collapses the composer (draft and empty)", async ({
     page,
-    hasTouch,
+    browserName,
   }) => {
-    test.skip(!hasTouch, "mobile touch collapse test");
+    await openScenario(page, "session-long-history");
+
+    // 1. With a non-empty draft and focused textarea, touch-dragging the transcript keeps focus on textarea.
+    await textarea(page).tap();
+    await textarea(page).fill("draft kept while scrolling");
+    await expect(textarea(page)).toBeFocused();
+    await touchDragTranscript(page, browserName);
+    await page.waitForTimeout(450);
+    await expect(textarea(page)).toBeFocused();
+    await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
+
+    // 2. With an empty draft and focused textarea, touch-dragging the transcript also keeps focus and stays expanded.
+    await textarea(page).fill("");
+    await expect(textarea(page)).toBeFocused();
+    await touchDragTranscript(page, browserName);
+    await page.waitForTimeout(450);
+    await expect(textarea(page)).toBeFocused();
+    await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
+
+    // Explicit outside tap still collapses cleanly once empty.
+    await tapTranscriptOutside(page);
+    await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
+  });
+
+  test("preserves scroll anchoring at bottom and mid-transcript across expand and collapse", async ({ page }) => {
     await openScenario(page, "session-long-history");
 
     const scroller = page.locator(".transcript-scroll").first();
@@ -239,7 +313,7 @@ test.describe("mobile idle composer collapse", () => {
     await page.waitForTimeout(120);
     expect((await readScroll()).bottomGap).toBeLessThanOrEqual(4);
 
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
     await page.waitForTimeout(120);
     expect((await readScroll()).bottomGap).toBeLessThanOrEqual(4);
@@ -257,27 +331,19 @@ test.describe("mobile idle composer collapse", () => {
     await page.waitForTimeout(120);
     expect(Math.abs((await readScroll()).scrollTop - midBefore)).toBeLessThanOrEqual(2);
 
-    await tapTranscriptOutside(page, hasTouch);
+    await tapTranscriptOutside(page);
     await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
     await page.waitForTimeout(120);
     expect(Math.abs((await readScroll()).scrollTop - midBefore)).toBeLessThanOrEqual(2);
   });
 
-  test("desktop existing session and mobile new session never collapse", async ({ page, hasTouch }) => {
-    if (!hasTouch) {
-      await openScenario(page, "voice-idle");
-      await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
-      await expect(bar(page)).toBeVisible();
-      return;
-    }
-
+  test("mobile new session never collapses", async ({ page }) => {
     await openScenario(page, "session-new");
     await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
     await expect(bar(page)).toBeVisible();
   });
 
-  test("switching sessions expands when a saved draft exists and collapses when empty", async ({ page, hasTouch }) => {
-    test.skip(!hasTouch, "mobile touch collapse test");
+  test("switching sessions expands when a saved draft exists and collapses when empty", async ({ page }) => {
     await openScenario(page, "workspace-default");
 
     // Save a draft on the initial session.
@@ -313,5 +379,26 @@ test.describe("mobile idle composer collapse", () => {
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
     await expect(textarea(page)).toHaveValue("saved mobile draft");
     await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
+  });
+}
+
+test.describe("mobile idle composer collapse (webkit)", () => {
+  test.skip(({ browserName }) => browserName !== "webkit", "runs in mobile-webkit project");
+  registerMobileTouchTests();
+});
+
+test.describe("mobile idle composer collapse (chromium)", () => {
+  test.use({ ...pixel7Emulation });
+  test.skip(({ browserName }) => browserName !== "chromium", "runs in desktop-chromium project with Pixel 7 emulation");
+  registerMobileTouchTests();
+});
+
+test.describe("desktop composer never collapses", () => {
+  test.skip(({ hasTouch }) => hasTouch, "runs in desktop viewport only");
+
+  test("desktop existing session never collapses", async ({ page }) => {
+    await openScenario(page, "voice-idle");
+    await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
+    await expect(bar(page)).toBeVisible();
   });
 });

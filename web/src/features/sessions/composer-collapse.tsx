@@ -11,13 +11,14 @@
 import { ShieldWarningIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type FocusEvent, type RefObject } from "react";
 import { useMediaQuery } from "usehooks-ts";
-import type { components } from "@/api/schema";
 import { DANGER_PERMISSIONS, TURBO_PERMISSION, type PermissionResident } from "@/features/sessions/permission-status";
-
-type Source = components["schemas"]["Source"];
 
 const MOBILE_VIEWPORT_QUERY = "(max-width: 767px)";
 const COMPOSER_PORTAL_SELECTOR = '[role="listbox"], [data-tray-summary-popover], [data-voice-dialog], [data-voice-backdrop]';
+// Fallback window when a touch/pointer gesture inside the composer never emits
+// `click` (e.g. long-press or drag-off); wide enough to cover delayed synthetic
+// blur/click dispatch on busy iOS Safari main threads.
+const POINTER_FALLBACK_MS = 350;
 
 export interface ComposerCollapseInputs {
   collapsible: boolean;
@@ -61,21 +62,20 @@ export function isInsideComposerPortal(node: Node | null, voiceModal: HTMLElemen
  * skip-permissions mode), or `null` when a normal permission mode is active.
  */
 export function collapsedDangerLabel(
-  _source: Source,
   choice: {
     activePermission: string;
     permissionOptions: readonly { value: string; label: string; danger?: boolean }[];
     turboStillOn?: boolean;
   },
   resident: PermissionResident | null | undefined,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: (key: string) => string,
 ): string | null {
   const activeOption = choice.permissionOptions.find((o) => o.value === choice.activePermission);
   const turboOn = choice.activePermission === TURBO_PERMISSION || choice.turboStillOn === true || resident?.turbo?.on === true;
   const danger = turboOn || DANGER_PERMISSIONS.has(choice.activePermission) || activeOption?.danger === true;
   if (!danger) return null;
   const modeLabel = turboOn ? "Turbo" : (activeOption?.label ?? choice.activePermission);
-  return t("permission: {{mode}}", { mode: modeLabel });
+  return `${t("permission")}: ${modeLabel}`;
 }
 
 /**
@@ -140,6 +140,8 @@ export function useComposerCollapse({
   const pendingOutsideRef = useRef(false);
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outsideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleReadyRef = useRef(false);
+  idleReadyRef.current = !disabled && text.trim().length === 0 && !hasAttachmentsOrNotices && !voiceActive;
 
   const activeFeature = collapsible && mobileViewport;
 
@@ -166,7 +168,15 @@ export function useComposerCollapse({
 
   useEffect(() => {
     if (!activeFeature) return;
-    const finishOutsideCollapse = () => {
+    const clearPointerInside = () => {
+      if (releaseTimerRef.current !== null) {
+        clearTimeout(releaseTimerRef.current);
+        releaseTimerRef.current = null;
+      }
+      pointerInsideRef.current = false;
+    };
+
+    const finishOutsideCollapse = (fromClick: boolean) => {
       if (!pendingOutsideRef.current) return;
       pendingOutsideRef.current = false;
       if (outsideTimerRef.current !== null) {
@@ -174,39 +184,48 @@ export function useComposerCollapse({
         outsideTimerRef.current = null;
       }
       const card = cardRef.current;
-      if (hasComposerOverlay(card)) return;
+      // Never blur or disengage when any keep-expanded condition holds (draft,
+      // attachments/notices, active voice, disabled, or open composer overlay).
+      if (!idleReadyRef.current || hasComposerOverlay(card)) return;
       const active = document.activeElement;
-      if (card && active instanceof HTMLElement && card.contains(active)) {
-        active.blur();
+      const focusInside = Boolean(card && active instanceof Node && card.contains(active));
+      if (fromClick) {
+        if (focusInside && active instanceof HTMLElement) {
+          active.blur();
+        }
+        setEngaged(false);
+        return;
       }
-      setEngaged(false);
+      // Gestures without a `click` (e.g. scrolling the transcript) must never
+      // steal focus from the textarea or collapse it; only disengage if focus
+      // already left the composer and its portals.
+      if (!focusInside && !isInsideComposerPortal(active, voiceModalRef.current)) {
+        setEngaged(false);
+      }
     };
 
-    const scheduleGestureRelease = () => {
+    const scheduleGestureRelease = (e: Event) => {
       if (pointerInsideRef.current) {
         if (releaseTimerRef.current !== null) clearTimeout(releaseTimerRef.current);
-        // Defer past WebKit tap -> click and Base UI's `data-popup-open` toggle.
         releaseTimerRef.current = setTimeout(() => {
           pointerInsideRef.current = false;
           releaseTimerRef.current = null;
-        }, 50);
+        }, POINTER_FALLBACK_MS);
       }
-      if (pendingOutsideRef.current) {
-        if (outsideTimerRef.current !== null) clearTimeout(outsideTimerRef.current);
-        // Fallback when a scroll/drag or stopPropagation click never reaches document bubble.
-        outsideTimerRef.current = setTimeout(finishOutsideCollapse, 50);
+      if (!pendingOutsideRef.current) return;
+      if (e.type === "pointercancel" || e.type === "touchcancel") {
+        // A cancelled pointer/touch (such as native scroll takeover) will never
+        // emit `click`; resolve immediately without blurring.
+        finishOutsideCollapse(false);
+        return;
       }
+      if (outsideTimerRef.current !== null) clearTimeout(outsideTimerRef.current);
+      outsideTimerRef.current = setTimeout(() => finishOutsideCollapse(false), POINTER_FALLBACK_MS);
     };
 
     const onDocumentClick = () => {
-      if (pointerInsideRef.current) {
-        if (releaseTimerRef.current !== null) {
-          clearTimeout(releaseTimerRef.current);
-          releaseTimerRef.current = null;
-        }
-        pointerInsideRef.current = false;
-      }
-      finishOutsideCollapse();
+      clearPointerInside();
+      finishOutsideCollapse(true);
     };
 
     window.addEventListener("pointerup", scheduleGestureRelease, true);
@@ -223,20 +242,28 @@ export function useComposerCollapse({
       window.removeEventListener("touchcancel", scheduleGestureRelease, true);
       document.removeEventListener("click", onDocumentClick, false);
     };
-  }, [activeFeature, cardRef, resetKey]);
+  }, [activeFeature, cardRef, voiceModalRef, resetKey]);
 
   useEffect(() => {
-    if (!activeFeature || !engaged) return;
+    if (!activeFeature) return;
     const onOutsideStart = (e: Event) => {
-      if (voiceActive) return;
       const target = e.target as Node | null;
       const card = cardRef.current;
       if (card && target && card.contains(target)) return;
       if (isInsideComposerPortal(target, voiceModalRef.current)) return;
+      // A new pointer/touch starting outside releases any pending inside-tap guard.
+      if (pointerInsideRef.current) {
+        if (releaseTimerRef.current !== null) {
+          clearTimeout(releaseTimerRef.current);
+          releaseTimerRef.current = null;
+        }
+        pointerInsideRef.current = false;
+      }
+      if (!engaged || voiceActive) return;
       // Keep expanded while a menu/popover is open so outside tap only dismisses the menu.
       if (hasComposerOverlay(card)) return;
-      // Defer collapsing until after `click` (or gesture end) so sibling controls
-      // above the composer (e.g. Apply now, Approve, Stop) never shift under a tap.
+      // Defer collapsing until after `click` so sibling controls above the
+      // composer (e.g. Apply now, Approve, Stop) never shift under a tap.
       if (outsideTimerRef.current !== null) {
         clearTimeout(outsideTimerRef.current);
         outsideTimerRef.current = null;

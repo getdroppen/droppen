@@ -141,29 +141,38 @@ test("shouldCollapseComposer requires every idle condition simultaneously", () =
   assert.equal(shouldCollapseComposer({ ...base, disabled: true }), false);
 });
 
-test("collapsedDangerLabel surfaces Turbo and dangerous permissions, returns null for normal modes", () => {
-  const t = (key: string, opts?: Record<string, unknown>) =>
-    key.replace("{{mode}}", String(opts?.mode ?? ""));
+test("collapsedDangerLabel translates the permission prefix across locales and returns null for normal modes", async () => {
+  const t = (key: string) => i18n.t(key);
   assert.equal(
-    collapsedDangerLabel("claude", { activePermission: "auto", permissionOptions: [{ value: "auto", label: "auto" }] }, null, t),
+    collapsedDangerLabel({ activePermission: "auto", permissionOptions: [{ value: "auto", label: "auto" }] }, null, t),
     null,
   );
   assert.equal(
-    collapsedDangerLabel("agy", { activePermission: "turbo", permissionOptions: [{ value: "turbo", label: "Turbo", danger: true }] }, null, t),
+    collapsedDangerLabel({ activePermission: "turbo", permissionOptions: [{ value: "turbo", label: "Turbo", danger: true }] }, null, t),
     "permission: Turbo",
   );
   assert.equal(
-    collapsedDangerLabel("agy", { activePermission: "auto", permissionOptions: [{ value: "auto", label: "Auto" }], turboStillOn: true }, null, t),
+    collapsedDangerLabel({ activePermission: "auto", permissionOptions: [{ value: "auto", label: "Auto" }], turboStillOn: true }, null, t),
     "permission: Turbo",
   );
   assert.equal(
     collapsedDangerLabel(
-      "claude",
       { activePermission: "bypassPermissions", permissionOptions: [{ value: "bypassPermissions", label: "bypassPermissions" }] },
       null,
       t,
     ),
     "permission: bypassPermissions",
+  );
+
+  await i18n.changeLanguage("zh-CN");
+  assert.equal(
+    collapsedDangerLabel({ activePermission: "turbo", permissionOptions: [{ value: "turbo", label: "Turbo", danger: true }] }, null, t),
+    `${i18n.t("permission")}: Turbo`,
+  );
+  assert.notEqual(
+    collapsedDangerLabel({ activePermission: "turbo", permissionOptions: [{ value: "turbo", label: "Turbo", danger: true }] }, null, t),
+    "permission: Turbo",
+    "non-English locale translates the permission prefix",
   );
 });
 
@@ -215,6 +224,7 @@ test("ComposerBox collapses on mobile when idle, preserves textarea identity on 
   const card = container.querySelector<HTMLElement>("[data-composer]")!;
   const ta = container.querySelector<HTMLTextAreaElement>("[data-composer] textarea")!;
   const bar = container.querySelector<HTMLElement>("[data-composer-bar]")!;
+  const outside = container.querySelector<HTMLButtonElement>("[data-outside]")!;
 
   assert.equal(card.hasAttribute("data-composer-collapsed"), true, "starts collapsed when idle on mobile");
   assert.equal(ta.rows, 1, "collapsed textarea uses 1 row");
@@ -230,64 +240,101 @@ test("ComposerBox collapses on mobile when idle, preserves textarea identity on 
     ta.focus();
   });
   assert.equal(card.hasAttribute("data-composer-collapsed"), false, "expands on textarea focus");
-  assert.strictEqual(container.querySelector("[data-composer] textarea"), ta, "textarea DOM node is never remounted");
+  assert.equal(container.querySelector("[data-composer] textarea") === ta, true, "textarea DOM node is never remounted");
   assert.equal(ta.rows, 2, "expanded textarea uses 2 rows");
   assert.equal(bar.hidden, false, "toolbar visible when expanded");
   assert.equal(bar.hasAttribute("inert"), false, "toolbar interactive when expanded");
   assert.equal(container.querySelector("[data-collapsed-danger]"), null, "collapsed danger badge hides while expanded");
 
-  // Pointerdown inside composer followed by blur (WebKit button tap) keeps expanded.
+  // Pointerdown inside composer followed by delayed blur (iOS Safari synthetic
+  // mousedown > 50ms after touchend) keeps expanded until click or fallback >= 300ms.
   const chipBtn = container.querySelector<HTMLButtonElement>("[data-test-chip]")!;
   await act(async () => {
     chipBtn.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    window.dispatchEvent(new window.Event("touchend", { bubbles: true }));
+  });
+  await act(async () => void (await new Promise((r) => setTimeout(r, 120))));
+  await act(async () => {
     ta.blur();
   });
-  assert.equal(card.hasAttribute("data-composer-collapsed"), false, "pointer tap inside toolbar never collapses before click");
+  assert.equal(card.hasAttribute("data-composer-collapsed"), false, "delayed synthetic blur after touchend inside toolbar never collapses before click");
   await act(async () => {
-    window.dispatchEvent(new window.Event("pointerup", { bubbles: true }));
+    chipBtn.click();
   });
-  await settle();
 
-  // Tapping an outside button (e.g. Apply now / Approve / Stop above the composer)
-  // must NOT collapse on pointerdown/blur before click fires, then collapses after click.
-  const outside = container.querySelector<HTMLButtonElement>("[data-outside]")!;
-  let outsideClicked = false;
-  outside.addEventListener("click", () => {
-    outsideClicked = true;
-    assert.equal(card.hasAttribute("data-composer-collapsed"), false, "composer stays steady until outside click handler finishes");
-  });
+  // Scrolling/dragging outside (pointerdown + pointercancel/touchend, no click) must
+  // never steal textarea focus or collapse the composer, whether empty or with a draft.
   await act(async () => {
     ta.focus();
   });
   await act(async () => {
     outside.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
-    ta.blur();
+    outside.dispatchEvent(new window.Event("touchstart", { bubbles: true }));
+    window.dispatchEvent(new window.Event("pointercancel", { bubbles: true }));
+    window.dispatchEvent(new window.Event("touchend", { bubbles: true }));
   });
-  assert.equal(card.hasAttribute("data-composer-collapsed"), false, "outside pointerdown does not shift controls before click");
+  await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+  assert.equal(document.activeElement === ta, true, "scroll gesture outside never steals focus from empty textarea");
+  assert.equal(card.hasAttribute("data-composer-collapsed"), false, "scroll gesture outside never collapses focused empty composer");
+
+  // Re-test with a non-empty draft: scroll/outside gesture must keep focus on textarea.
+  await render(<Harness initial="draft in progress" />);
+  const draftTa = container.querySelector<HTMLTextAreaElement>("[data-composer] textarea")!;
+  const draftOutside = container.querySelector<HTMLButtonElement>("[data-outside]")!;
   await act(async () => {
-    outside.dispatchEvent(new window.Event("pointerup", { bubbles: true }));
-    outside.click();
+    draftTa.focus();
+  });
+  await act(async () => {
+    draftOutside.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    draftOutside.dispatchEvent(new window.Event("touchstart", { bubbles: true }));
+    window.dispatchEvent(new window.Event("pointercancel", { bubbles: true }));
+    window.dispatchEvent(new window.Event("touchend", { bubbles: true }));
+  });
+  await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+  assert.equal(document.activeElement === draftTa, true, "scroll gesture outside never blurs textarea with a draft");
+
+  // Restore empty harness for outside-click and keyboard-blur assertions.
+  await render(<Harness />);
+  const card2 = container.querySelector<HTMLElement>("[data-composer]")!;
+  const ta2 = container.querySelector<HTMLTextAreaElement>("[data-composer] textarea")!;
+  const outside2 = container.querySelector<HTMLButtonElement>("[data-outside]")!;
+  let outsideClicked = false;
+  outside2.addEventListener("click", () => {
+    outsideClicked = true;
+    assert.equal(card2.hasAttribute("data-composer-collapsed"), false, "composer stays steady until outside click handler finishes");
+  });
+  await act(async () => {
+    ta2.focus();
+  });
+  await act(async () => {
+    outside2.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    ta2.blur();
+  });
+  assert.equal(card2.hasAttribute("data-composer-collapsed"), false, "outside pointerdown does not shift controls before click");
+  await act(async () => {
+    outside2.dispatchEvent(new window.Event("pointerup", { bubbles: true }));
+    outside2.click();
   });
   assert.equal(outsideClicked, true, "outside click handler ran");
-  assert.equal(card.hasAttribute("data-composer-collapsed"), true, "composer collapses right after outside click");
+  assert.equal(card2.hasAttribute("data-composer-collapsed"), true, "composer collapses right after outside click");
 
   // Keyboard blur (no pointer gesture) collapses immediately.
   await act(async () => {
-    ta.focus();
+    ta2.focus();
   });
   await act(async () => {
-    outside.focus();
+    outside2.focus();
   });
-  assert.equal(card.hasAttribute("data-composer-collapsed"), true, "focus moving outside collapses idle composer");
+  assert.equal(card2.hasAttribute("data-composer-collapsed"), true, "focus moving outside collapses idle composer");
 
   // Focusing a [data-voice-button] while collapsed must NOT expand before click runs.
   const fakeMic = document.createElement("button");
   fakeMic.setAttribute("data-voice-button", "");
-  card.appendChild(fakeMic);
+  card2.appendChild(fakeMic);
   await act(async () => {
     fakeMic.focus();
   });
-  assert.equal(card.hasAttribute("data-composer-collapsed"), true, "focus on collapsed mic does not unmount it before click");
+  assert.equal(card2.hasAttribute("data-composer-collapsed"), true, "focus on collapsed mic does not unmount it before click");
   fakeMic.remove();
 });
 

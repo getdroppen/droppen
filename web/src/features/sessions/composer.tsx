@@ -985,7 +985,7 @@ export const Composer = memo(function Composer({
             tray={<SessionComposerTray />}
             chips={<>{stateIn && <ComposerChoiceChips source={source} choice={choice} permission={false} />}<SessionNarrowSummaryChip /></>}
             rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} iconOnlyNarrow />}
-            collapsedDanger={stateIn && !chat ? collapsedDangerLabel(source, choice, resident, t) : null}
+            collapsedDanger={stateIn && !chat ? collapsedDangerLabel(choice, resident, t) : null}
             sendBase={{
               disabled: send.isPending || shut || !stateIn || questionPending || anyFailed,
               label: sendsAnswer ? t("send as your answer") : willQueue ? t("add to queue") : t("send"),
