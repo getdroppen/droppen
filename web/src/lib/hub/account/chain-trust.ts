@@ -355,8 +355,10 @@ export class ChainTrust {
       if (done() || !this.pinned) return;
       this.basics.emit();
     }
-    await this.withSeenLock(() =>
-      this.updateHeld((held) => {
+    await this.withSeenLock(async () => {
+      // Gone because another page's wipe ended this sign-in: not put back (asked in the lock a wipe forgets it under).
+      if (this.basics.current && !(await this.basics.current())) return;
+      await this.updateHeld((held) => {
         const state = this.basics.state!;
         const genesis = hex(state.hashAt(0)!);
         if (held.genesis !== null && held.genesis !== genesis) throw this.latchFork("another genesis was pinned for this account under this page");
@@ -368,7 +370,7 @@ export class ChainTrust {
         const what = held.genesis === null ? "the pin and the seen record were gone" : held.record ? `the seen record was lowered to entry ${held.record.seenThrough}` : "the seen record was gone";
         console.error(`cloud account: ALARM: ${what} under this page's ${state.seq}; putting it back`);
         return { genesis, record: this.nextRecord(state, held.genesis === null ? { genesis: null, record: null, apart: null } : held, this.basics.clock) };
-      }),
-    );
+      });
+    });
   }
 }

@@ -14,6 +14,13 @@
  * it, however late its work lands; and its wipe, however late, deletes none
  * of what a later sign-in holds (`forgetBrowser`).
  *
+ * Such a page stops, too, and is told so (`AccountLife.onLeft`: the page goes
+ * to the sign-in page): as soon as it hears that another page changed the
+ * record — every change is told on a `BroadcastChannel`, and the kept session
+ * changes with it (the `storage` event) — and else, at the latest, as it
+ * renews its session, reads its mail or writes (`AccountLife.current`). What
+ * it sent before that is not taken back: the stop is bounded, not at once.
+ *
  * A browser signed in before there was such a record (an upgrade) holds a
  * kept device session and no record. The first page to open the account
  * makes the record then (`resumeLife`), in one transaction: pages opening at
@@ -25,11 +32,70 @@
  * back after that — it does not sign the browser in again.
  */
 import { hex, type KeyStore } from "@/lib/e2e";
+import { onPageResume } from "@/lib/page-resume";
 import { type AccountStorage, defaultStorage, LIFE_IN_IDB, readFrom, writeTo } from "../account-storage";
+import { SESSION_KEY } from "../api";
 import { type Gate, Halt } from "./gate";
 
 /** The key store's record of the sign-in this browser is in. */
 export const LIFE = "life/v1";
+
+/** Where a page tells the others that it changed `life/v1` (a hint: each reads the record itself). */
+const LIFE_CHANNEL = "rh.hub.life";
+let teller: BroadcastChannel | null | undefined;
+
+/** Tell the browser's other pages that the sign-in changed, best effort: each reads `life/v1` again ({@link AccountLife.current}). */
+export function tellOtherPages(): void {
+  try {
+    if (teller === undefined) {
+      teller = typeof BroadcastChannel === "function" ? new BroadcastChannel(LIFE_CHANNEL) : null;
+      (teller as { unref?: () => void } | null)?.unref?.();
+    }
+    teller?.postMessage("life");
+  } catch {
+    // they read it again at their next renewal, mail or write
+  }
+}
+
+/** Where a page hears that another may have changed the sign-in: told whenever it is worth reading `life/v1` again. */
+export interface LifeHints {
+  subscribe(fn: () => void): () => void;
+}
+
+/**
+ * What {@link tellOtherPages} posts, the kept session changing in another tab
+ * (the `storage` event: a sign-out, a wipe and a sign-in all change it), and
+ * the page coming back (a frozen tab): in a browser whose `localStorage` the
+ * account keeps to. Else none: a page then reads the record at its next
+ * renewal, mail or write.
+ */
+export function defaultLifeHints(storage: AccountStorage): LifeHints | null {
+  let local: Storage | undefined;
+  try {
+    local = globalThis.localStorage;
+  } catch {
+    return null;
+  }
+  if (!local || storage !== local) return null;
+  const target = globalThis as unknown as { addEventListener?: (type: string, fn: (e: unknown) => void) => void; removeEventListener?: (type: string, fn: (e: unknown) => void) => void };
+  return {
+    subscribe(fn) {
+      const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(LIFE_CHANNEL) : null;
+      const onStorage = (e: unknown) => {
+        const key = (e as { key?: string | null }).key;
+        if (key === null || key === SESSION_KEY) fn();
+      };
+      channel?.addEventListener("message", fn);
+      target.addEventListener?.("storage", onStorage);
+      const offResume = onPageResume(fn);
+      return () => {
+        channel?.close();
+        target.removeEventListener?.("storage", onStorage);
+        offResume();
+      };
+    },
+  };
+}
 
 interface LifeRecord {
   v: 1;
@@ -56,14 +122,19 @@ export class LifeEnded extends Error {
  * `store` bound to sign-in `id`: every write — `update`, and `put` and
  * `delete` as updates — reads `life/v1` in its own transaction and, unless it
  * is still `id` (gone counts), writes nothing and rejects with
- * {@link LifeEnded}. Reads are the store's own.
+ * {@link LifeEnded}, `ended` told first. Reads are the store's own.
  */
-export function lifeBoundStore(store: KeyStore, id: string): KeyStore {
+export function lifeBoundStore(store: KeyStore, id: string, ended?: () => void): KeyStore {
   const update: KeyStore["update"] = (read, change) =>
-    store.update({ names: [...(read.names ?? []), LIFE], prefixes: read.prefixes }, (seen) => {
-      if (lifeOf(seen.get(LIFE))?.id !== id) throw new LifeEnded();
-      return change(seen);
-    });
+    store
+      .update({ names: [...(read.names ?? []), LIFE], prefixes: read.prefixes }, (seen) => {
+        if (lifeOf(seen.get(LIFE))?.id !== id) throw new LifeEnded();
+        return change(seen);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof LifeEnded) ended?.();
+        throw error;
+      });
   return {
     get: (name) => store.get(name),
     put: async (name, value) => void (await update({}, () => ({ put: [[name, value]] }))),
@@ -83,28 +154,30 @@ export function lifeBoundStore(store: KeyStore, id: string): KeyStore {
  */
 export type LifeEnd = "ended" | "none" | "again" | "other";
 
+/** Which sign-in ending names: the id a page opened into (into a sign-in of `account`), any sign-in of an account, or whatever the browser is in (`"any"`). */
+export type LifeOf = { id: string; account: string } | { account: string } | "any";
+
+/** What ending the sign-in `of` names finds, `life/v1` holding `value` ({@link LifeEnd}). */
+export function lifeEnd(value: unknown, of: LifeOf): LifeEnd {
+  const held = lifeOf(value);
+  const ours = of === "any" ? value !== undefined : held !== null && ("id" in of ? held.id === of.id : held.account === of.account);
+  return ours ? "ended" : value === undefined ? "none" : of !== "any" && held?.account === of.account ? "again" : "other";
+}
+
 /**
  * End the sign-in `of` names, in one transaction: `life/v1` deleted if it is
- * that one — the id a page opened into (into a sign-in of `account`), any
- * sign-in of an account, or whatever the browser is in (`"any"`). From here
- * on no page of the browser
- * writes for it through a bound store, and no kept session makes the record
- * again.
+ * that one. From here on no page of the browser writes for it through a
+ * bound store, and no kept session makes the record again; the pages still
+ * open under it are told ({@link tellOtherPages}).
  */
-export async function endLife(
-  store: KeyStore,
-  of: { id: string; account: string } | { account: string } | "any",
-  storage: AccountStorage = defaultStorage(),
-): Promise<LifeEnd> {
+export async function endLife(store: KeyStore, of: LifeOf, storage: AccountStorage = defaultStorage()): Promise<LifeEnd> {
   writeTo(storage, LIFE_IN_IDB, "1");
   const found: { end: LifeEnd } = { end: "none" };
   await store.update({ names: [LIFE] }, (seen) => {
-    const value = seen.get(LIFE);
-    const held = lifeOf(value);
-    const ours = of === "any" ? value !== undefined : held !== null && ("id" in of ? held.id === of.id : held.account === of.account);
-    found.end = ours ? "ended" : value === undefined ? "none" : of !== "any" && held?.account === of.account ? "again" : "other";
-    return ours ? { delete: [LIFE] } : undefined;
+    found.end = lifeEnd(seen.get(LIFE), of);
+    return found.end === "ended" ? { delete: [LIFE] } : undefined;
   });
+  if (found.end === "ended") tellOtherPages();
   return found.end;
 }
 
@@ -124,14 +197,67 @@ export class AccountLife implements Gate {
    * {@link stop} stops it with the rest.
    */
   readonly mail = new Halt();
+  private readonly left = new Set<() => void>();
+  private readonly bound = new WeakMap<KeyStore, KeyStore>();
   constructor(
     readonly id: string,
     /** Whose sign-in it is. */
     readonly account: string,
     private readonly raw: KeyStore,
     private readonly storage: AccountStorage,
+    /** Where it hears that another page may have ended or replaced the sign-in ({@link current} then reads it). */
+    hints: LifeHints | null = null,
   ) {
-    this.store = lifeBoundStore(raw, id);
+    this.store = this.bind(raw);
+    const off = hints?.subscribe(() => void this.current());
+    if (off) this.halt.signal.addEventListener("abort", off, { once: true });
+  }
+
+  /** `store` — the key store itself, or another connection to it (the mirror key's) — bound to this sign-in as {@link store} is: the same one for the same store. */
+  bind(store: KeyStore): KeyStore {
+    let bound = this.bound.get(store);
+    if (!bound) this.bound.set(store, (bound = lifeBoundStore(store, this.id, () => this.leave())));
+    return bound;
+  }
+
+  /**
+   * Whether the account goes on: the browser is still in this sign-in, read
+   * now (`life/v1`), and the account did not stop. A page that finds the
+   * browser signed out, wiped or signed in again since — another page did it
+   * — stops, and is told so ({@link onLeft}). A store that does not answer is
+   * no end: the writes after it say whether it is.
+   */
+  async current(): Promise<boolean> {
+    if (this.stopped) return false;
+    let value: unknown;
+    try {
+      value = await this.raw.get(LIFE);
+    } catch {
+      return !this.stopped;
+    }
+    if (lifeOf(value)?.id === this.id) return !this.stopped;
+    this.leave();
+    return false;
+  }
+
+  /** Told once, when this page finds the browser no longer in its sign-in, its account still going ({@link current}): it stopped just before. */
+  onLeft(fn: () => void): () => void {
+    this.left.add(fn);
+    return () => this.left.delete(fn);
+  }
+
+  /** Another page ended the sign-in: stop, and tell — not when the account stopped already (its sign-out, its wipe, a refusal), which goes its own way. */
+  private leave(): void {
+    if (this.stopped) return;
+    console.info("cloud account: this browser is no longer in the sign-in this page opened into: the page stops");
+    this.stop();
+    for (const fn of [...this.left]) {
+      try {
+        fn();
+      } catch {
+        // a listener's problem
+      }
+    }
   }
 
   /** Whether the account stopped on this page ({@link stop}): for good. */
@@ -173,25 +299,29 @@ export async function startLife(store: KeyStore, account: string, storage: Accou
   const id = newId();
   await store.update({}, () => ({ put: [[LIFE, { v: 1, id, account }]] }));
   writeTo(storage, LIFE_IN_IDB, "1");
+  tellOtherPages();
   return id;
 }
 
 /**
  * Whether a kept device session of `account` may go on opening, asked before
  * anything is read, made or noted for it: the browser is in a sign-in of
- * `account`, or — a browser from before the record — has never had one. Not
- * when it was signed out or wiped since, or is in another account's sign-in.
- * A store that does not answer is left to the reads after, which say so.
- * {@link resumeLife} decides for good, in one transaction.
+ * `account` (its `id`), or — a browser from before the record — has never had
+ * one (`id` `null`). Not (`null`) when it was signed out or wiped since, or is
+ * in another account's sign-in. A store that does not answer is left to the
+ * reads after, which say so. {@link resumeLife} decides for good, in one
+ * transaction.
  */
-export async function mayResumeLife(store: KeyStore, account: string, storage: AccountStorage): Promise<boolean> {
+export async function mayResumeLife(store: KeyStore, account: string, storage: AccountStorage): Promise<{ id: string | null } | null> {
   let value: unknown;
   try {
     value = await store.get(LIFE);
   } catch {
-    return true;
+    return { id: null };
   }
-  return value === undefined ? readFrom(storage, LIFE_IN_IDB) === null : lifeOf(value)?.account === account;
+  if (value === undefined) return readFrom(storage, LIFE_IN_IDB) === null ? { id: null } : null;
+  const held = lifeOf(value);
+  return held?.account === account ? { id: held.id } : null;
 }
 
 /**

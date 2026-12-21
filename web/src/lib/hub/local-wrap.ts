@@ -29,7 +29,8 @@
  *   meanwhile stays. A read clears it and makes none; a record sealed
  *   installs the new key in the same transaction, so a store that will not
  *   take one clears nothing;
- * - forget, a wipe's ({@link forgetLocalWrapKey}): the key and its id.
+ * - forget: a wipe empties the whole key store, the two with it, in one
+ *   transaction (`account/wipe.ts`).
  */
 import { hex, type KeyStore, type KeyStoreChange, type KeyStoreView, readKept, storeKeepsCryptoKeys } from "@/lib/e2e";
 import { isAesKey } from "./device-key";
@@ -178,14 +179,4 @@ export async function commitSealed(store: KeyStore, wrap: LocalWrap, names: read
     if (held.get(store)?.id === wrap.id) held.delete(store);
     throw error;
   }
-}
-
-/**
- * Forget the local key and its id, in one transaction (a removed device's
- * wipe). `store` is the key store itself: a wipe forgets after its sign-in
- * ended, which a store bound to that sign-in would refuse.
- */
-export async function forgetLocalWrapKey(store: KeyStore): Promise<void> {
-  held.delete(store);
-  await store.update({}, () => ({ delete: [LOCAL_WRAP, LOCAL_WRAP_ID] }));
 }

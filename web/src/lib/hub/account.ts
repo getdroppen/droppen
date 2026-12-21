@@ -165,7 +165,7 @@ import { AccountError, notUpgraded } from "./account/errors";
 import { ActivationHold } from "./account/held-back";
 import { gatedCrossTab, gatedStore } from "./account/gate";
 import { HostKeys } from "./account/host-keys";
-import type { AccountLife } from "./account/life";
+import type { AccountLife, LifeEnd } from "./account/life";
 import { HOST_KEYS_WAIT } from "./account/limits";
 import { AccountMembership } from "./account/membership";
 import { ReEnrollWarnings } from "./account/re-enroll";
@@ -173,42 +173,34 @@ import { AccountRecovery } from "./account/recovery";
 import type { RenewalReport, RenewOptions } from "./account/renewal";
 import { RenewalFlow } from "./account/renewal-flow";
 import { RenewalNotes } from "./account/renewal-notes";
-import { AccountSession, openAccount } from "./account/session";
+import { AccountSession, openAccount, type OpenAccountOptions } from "./account/session";
 import { AccountUserKeys } from "./account/user-keys";
 import type { ChainAlert, FreshUserKey, HeldBack, HeldChange, RotationReport, VetoPlan } from "./account/views";
-import { forgetBrowser, forgetUnopened, vaultsOver } from "./account/wipe";
+import { forgetBrowser, forgetUnopened, WipeError } from "./account/wipe";
 
 export { deviceFingerprint, hasRunAi, joinAction, limitedDevice } from "./account/devices";
 export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./account/devices";
 export { requestedFirst } from "./account/enrollment";
 export { AccountError, hostAdminRefused, KeysUnreadableError, v3NotWritableError } from "./account/errors";
 export type { AccountErrorKind } from "./account/errors";
-export { AccountLife, endLife, LIFE, LifeEnded } from "./account/life";
+export { AccountLife, endLife, LIFE, LifeEnded, lifeEnd } from "./account/life";
+export type { LifeEnd } from "./account/life";
 export { CHAIN_V3_WAIT, HOST_KEYS_WAIT, KEY_REQUEST_EVERY_MS, MAX_APPEND_ENTRIES, MAX_HOST_KEY_MAILS, RENEW_MARGIN_MS } from "./account/limits";
 export { CODE_WAIT_MS, RenewalError } from "./account/renewal";
 export type { RenewalFailure, RenewalReport, RenewOptions } from "./account/renewal";
 export type { ChainAlert, FreshUserKey, HeldBack, HeldChange, RotationReport, VetoPlan, VetoTarget } from "./account/views";
 export { WipeError, wipeFailures } from "./account/wipe";
 
-export interface AccountOptions {
+/** Besides what opening reads (`OpenAccountOptions`: the storage, unreadable keys, the key reads, the sign-in hints). */
+export interface AccountOptions extends OpenAccountOptions {
   /** The hub origin sign-ins name (`wss://hub`, the page's meta tag); defaults to `hubOrigin()`. */
   origin?: string;
   /** Told whenever this device's session changes (to keep it). */
   onSession?: (session: HubSession) => void;
-  /** Where the device id and acknowledgements are kept (`localStorage`), and older pages' pin and seen record (read, never deleted). */
-  storage?: AccountStorage;
   /** Where the pinned genesis and the seen record are kept: what this device trusts and verified of the chain, and when it first saw each entry (`pageSeenStore`: IndexedDB). */
   seen?: SeenStore;
   /** What serialises a pin and the acknowledgements it starts across pages, and everything where the store is `localStorage` (`navigator.locks`; `null`: none). */
   locks?: AccountLocks | null;
-  /**
-   * Device keys that are stored but will not open are replaced, and this
-   * browser signs in as a new device: what a person chooses on the "could not
-   * open its keys" screen. Never on its own.
-   */
-  replaceUnreadableKeys?: boolean;
-  /** The waits between reads of a key store that did not give the device keys (`DEVICE_KEYS_RETRY_MS`; tests). */
-  keyReadRetryMs?: readonly number[];
   /** How this browser's other tabs hear of disputes this one verified ({@link CrossTab}; `null`: none). Defaults to a `BroadcastChannel` with `localStorage`. */
   crossTab?: CrossTab | null;
 }
@@ -237,6 +229,8 @@ export class CloudAccount {
   lostDevice: string | null = null;
   /** With {@link lostDevice}: what this browser's key store held instead of its keys, in a few words. */
   lostWhy: string | null = null;
+  /** What this page's {@link wipe} found of the browser's sign-in (`null`: not wiped, or not known): whose the kept session is now. */
+  wipedIn: LifeEnd | null = null;
   /** While a pairing screen waits for its delivery: pairing mail is left for it. */
   pairing = false;
   /** The chain's newest user key epoch when this device does not hold it ("missing key"); kept by `checkUserKey`. */
@@ -320,6 +314,7 @@ export class CloudAccount {
     this.sessionFlow = new AccountSession(this.basics, {
       api,
       life,
+      signedIn: () => life.current(),
       session,
       keys,
       origin,
@@ -1403,30 +1398,28 @@ export class CloudAccount {
   }
 
   /**
-   * This device was removed from the account (or signs out for good): end
-   * its sign-in ({@link life}) and forget everything it holds for it. Every
-   * step is tried, whatever an earlier one did; what failed is thrown at the
-   * end ({@link WipeError}).
+   * This device was removed from the account (or signs out for good): stop,
+   * and forget everything it holds for it — as far as the browser is still in
+   * the sign-in this page opened into ({@link life}; `forgetBrowser`), which
+   * it ends. Every step is tried, whatever an earlier one did; what failed is
+   * thrown at the end ({@link WipeError}). Resolves with what it found.
    */
-  async wipe(): Promise<void> {
+  async wipe(): Promise<LifeEnd> {
     this.stopSession();
     this.unkeptAck = null;
-    await forgetBrowser({
-      store: this.store,
-      storage: this.storage,
-      account: this.account,
-      deviceId: this.deviceId,
-      life: this.life,
-      // Over the store itself: the account's own vaults write nothing once it stopped, and it stopped above.
-      vaults: vaultsOver(this.store, this.account, this.deviceId),
-      forgetSeen: () => this.trust.forgetSeen(),
-    });
+    try {
+      // Over the store itself: the account wrote nothing more once it stopped, and it stopped above.
+      return (this.wipedIn = await forgetBrowser({ store: this.store, storage: this.storage, account: this.account, deviceId: this.deviceId, life: this.life, forgetSeen: () => this.trust.forgetSeen() }));
+    } catch (error) {
+      if (error instanceof WipeError) this.wipedIn = error.end ?? null;
+      throw error;
+    }
   }
 
-  /** {@link wipe} for a page that could not open the account (`forgetUnopened`). */
-  static async wipeLocal(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<void> {
+  /** {@link wipe} for a page that could not open the account: only the user's "sign out and remove this browser" there (`forgetUnopened`). */
+  static async wipeLocal(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<LifeEnd> {
     const storage = opts.storage ?? defaultStorage();
-    await forgetUnopened(store, account, storage, opts.seen ?? pageSeenStore(storage));
+    return forgetUnopened(store, account, storage, opts.seen ?? pageSeenStore(storage));
   }
 
   /** This device's signed statement of the chain head it sees now. */

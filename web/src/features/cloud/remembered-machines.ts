@@ -6,10 +6,9 @@
  * asks.
  */
 import type { Gate } from "@/lib/hub/account/gate";
-
-const selectedKey = (account: string) => `rh.hub.machine.${account}`;
-/** This browser's copy of the account's main device (the hub keeps the account's own: `HubShell`). */
-const mainKey = (account: string) => `rh.hub.home.${account}`;
+// Where each is kept is the account's: a wipe forgets both (`forgetBrowser`). The main device's is this browser's
+// copy of the account's (the hub keeps the account's own: `HubShell`).
+import { mainMachineKey as mainKey, selectedMachineKey as selectedKey } from "@/lib/hub/account-storage";
 
 /** The machine this browser last had in view, for `account`. */
 export function selectedMachine(account: string): string | null {
