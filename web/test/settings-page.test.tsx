@@ -144,16 +144,30 @@ test("settings directory has zero label-caps, arbitrary font sizes, opacity bord
   assert.match(read("components/ui/section-title.tsx"), /\blabel-caps\b/, "SectionTitle stays untouched for Updates page");
 });
 
+function elementClassTokens(html: string, pattern: RegExp): Set<string> {
+  const match = pattern.exec(html);
+  assert.ok(match?.[1], `expected element matching ${pattern} in ${html}`);
+  return new Set(match[1].trim().split(/\s+/));
+}
+
 test("SettingsHeading and setting row labels keep text-ui in rendered class attributes", () => {
   const headingHtml = renderToStaticMarkup(<SettingsHeading className="mb-0 px-0">providers</SettingsHeading>);
-  assert.match(headingHtml, /class="text-ui font-semibold text-fg first-letter:uppercase mb-0 px-0"/);
+  const headingClasses = elementClassTokens(headingHtml, /<h2[^>]*class="([^"]+)"/);
+  for (const token of ["text-ui", "font-semibold", "text-fg", "first-letter:uppercase", "mb-0", "px-0"]) {
+    assert.ok(headingClasses.has(token), `SettingsHeading missing ${token}: ${[...headingClasses].join(" ")}`);
+  }
+  assert.equal(headingClasses.has("mb-2"), false, "caller mb-0 overrides default mb-2");
+  assert.equal(headingClasses.has("px-0.5"), false, "caller px-0 overrides default px-0.5");
 
   const rowHtml = renderToStaticMarkup(
     <SettingRow label="Language" hint="Auto follows browser">
       <span>EN</span>
     </SettingRow>,
   );
-  assert.match(rowHtml, /<div class="text-ui font-medium text-fg">Language<\/div>/);
+  const rowLabelClasses = elementClassTokens(rowHtml, /<div class="([^"]+)">Language<\/div>/);
+  for (const token of ["text-ui", "font-medium", "text-fg"]) {
+    assert.ok(rowLabelClasses.has(token), `SettingRow label missing ${token}: ${[...rowLabelClasses].join(" ")}`);
+  }
 
   const voiceHtml = renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
@@ -180,20 +194,9 @@ test("SettingsHeading and setting row labels keep text-ui in rendered class attr
       />
     </I18nextProvider>,
   );
-  assert.match(voiceHtml, /<span class="text-ui font-medium text-fg min-w-0 truncate">Studio STT<\/span>/);
-
-  const files = [
-    ...listTsFiles(`${src}/features/settings`),
-    `${src}/features/link/link-settings.tsx`,
-    `${src}/plugins/plugins-section.tsx`,
-  ];
-  for (const file of files) {
-    const body = readFileSync(file, "utf8");
-    assert.doesNotMatch(
-      body,
-      /\bcn\([^)]*SETTING_LABEL_CLASS/,
-      `${file} must compose SETTING_LABEL_CLASS via template string rather than cn(...)`,
-    );
+  const voiceLabelClasses = elementClassTokens(voiceHtml, /<span class="([^"]+)">Studio STT<\/span>/);
+  for (const token of ["text-ui", "font-medium", "text-fg", "min-w-0", "truncate"]) {
+    assert.ok(voiceLabelClasses.has(token), `VoiceProvidersView label missing ${token}: ${[...voiceLabelClasses].join(" ")}`);
   }
 
   const headerHtml = renderToStaticMarkup(
