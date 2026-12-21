@@ -910,7 +910,8 @@ test("SessionComposerTray omits device/dir/branch/connection and renders nothing
     dispose: () => undefined,
   });
 
-  // 1. Existing session with context: tray top renders, but device/dir/branch/connection are absent.
+  // 1. Existing session with context: tray top renders wide-only for desktop context readout, omits device/dir/branch/connection,
+  //    and moves the narrow summary chip out of the top bar (into the bottom toolbar via SessionNarrowSummaryChip).
   const activeDetail = {
     summary: { id: "s-active", source: "claude", title: "Active", cwd: "/work/app", gitBranch: "feat/demo" },
     account: { id: "acc-1", label: "Work" },
@@ -926,13 +927,17 @@ test("SessionComposerTray omits device/dir/branch/connection and renders nothing
     </QueryClientProvider>,
   );
   await settle();
-  assert.ok(container.querySelector("[data-composer-tray-top]"), "active session renders tray top for context readout");
+  const topEl = container.querySelector<HTMLElement>("[data-composer-tray-top]");
+  assert.ok(topEl, "active session renders tray top for wide context readout");
+  assert.equal(topEl.getAttribute("data-composer-tray-top"), "wide", "existing session top bar is wide-only (>= 40rem)");
+  assert.match(topEl.className, /\bhidden\b/, "existing session top bar is hidden below 40rem");
+  assert.match(topEl.className, /@\[40rem\]\/tray:flex/, "existing session top bar shows at >= 40rem");
   assert.equal(container.querySelector("[data-tray-device]"), null, "existing session omits device badge");
   assert.equal(container.querySelector("[data-tray-dir]"), null, "existing session omits directory badge");
   assert.equal(container.querySelector("[data-tray-branch]"), null, "existing session omits git branch badge");
   assert.equal(container.querySelector("[data-tray-latency]"), null, "existing session omits relay/latency readout");
   assert.ok(container.querySelector("[data-tray-extra]"), "existing session keeps wide run-context slot");
-  assert.ok(container.querySelector("[data-tray-summary]"), "existing session keeps narrow summary chip for context");
+  assert.equal(container.querySelector("[data-composer-tray-top] [data-tray-summary]"), null, "existing session top bar no longer renders narrow summary chip");
 
   // 2. Existing session with no quota, no context, no checklist (e.g. ACP session without data sources):
   //    never enters loading state, renders no tray top bar, and ComposerBox keeps tray chrome conditional on [data-composer-tray-top].
@@ -1247,4 +1252,156 @@ test("SessionComposerTray collapses after quota request throws and keeps waiting
   await settle();
   assert.ok(container.querySelector("[data-composer-tray-top]"), "keeps top bar mounted once legacy quota resolves");
   assert.ok(container.querySelector("[data-tray-extra]")?.textContent?.includes("58%"), "renders legacy quota readout once localSupport resolves as legacy");
+});
+
+test("SessionTrayStateProvider mounts narrow summary chip inside [data-composer-bar] after effort, hides top bar below 40rem, and shares one query", async () => {
+  const { SessionComposerTray, SessionNarrowSummaryChip, SessionTrayStateProvider } = await import("../src/features/sessions/composer-tray.js");
+  const hits: string[] = [];
+  let resolveChecklist!: (r: Response) => void;
+  const checklistPending = new Promise<Response>((r) => {
+    resolveChecklist = r;
+  });
+  registry.openMachine(
+    LOCAL,
+    {
+      fetch: async (req: Request) => {
+        const path = new URL(req.url).pathname;
+        hits.push(path);
+        if (path.endsWith("/checklist")) return checklistPending;
+        if (path === "/api/stats/quota") {
+          return Response.json({
+            accounts: [
+              {
+                id: "acc-1",
+                label: "Work",
+                provider: "claude",
+                kind: "oauth_token",
+                usageEnabled: true,
+                updatedAt: new Date().toISOString(),
+                source: "session",
+                windows: [{ label: "5h", usedPercent: 89, remainingPercent: 11, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
+              },
+            ],
+            claude: null,
+            codex: null,
+          });
+        }
+        if (path === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+        if (path === "/api/accounts/start") return Response.json({ methods: [] });
+        return new Response(null, { status: 404 });
+      },
+      socketUrl: async (p: string) => p,
+      openSocket: () => ({ readyState: 0, binaryType: "blob" as const, send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    },
+    {
+      info: constantStore({ key: LOCAL, name: "Workstation", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
+  const detailNoContext = {
+    summary: { id: "s-inline", source: "claude", title: "Inline", cwd: "/work/shop-api", gitBranch: "main" },
+    account: { id: "acc-1", label: "Work" },
+    contextTokens: null,
+    contextWindow: 0,
+  } as unknown as Parameters<typeof SessionTrayStateProvider>[0]["detail"];
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const noopAttach = { attachments: [], refused: [], heldBack: 0, anyFailed: false, addFiles: () => undefined, remove: () => undefined };
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine={LOCAL}>
+        <SessionTrayStateProvider source="claude" id="s-inline" detail={detailNoContext} toolTick={0} stateIn>
+          <ComposerBox
+            tray={<SessionComposerTray />}
+            attachments={noopAttach}
+            text=""
+            onText={() => undefined}
+            disabled={false}
+            onSubmit={() => undefined}
+            placeholder="Message"
+            shrinkLeft
+            chips={
+              <>
+                <ComposerModelChip
+                  source="claude"
+                  models={[{ id: "model-a", label: "Model A Extended Reasoning Preview", efforts: ["low", "high"], defaultEffort: "high" }]}
+                  value="model-a"
+                  customId={null}
+                  onChange={() => undefined}
+                />
+                <ComposerEffortChip value="high" options={["low", "high"]} onChange={() => undefined} />
+                <SessionNarrowSummaryChip />
+              </>
+            }
+            send={{ disabled: true, label: "Send", busy: false }}
+          />
+        </SessionTrayStateProvider>
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+
+  // While loading (before quota/checklist settle): top bar is wide-only (never occupies space < 40rem) and narrow chip is absent.
+  const loadingTop = container.querySelector<HTMLElement>("[data-composer-tray-top]");
+  assert.ok(loadingTop, "reserves wide-only top bar while loading");
+  assert.equal(loadingTop.getAttribute("data-composer-tray-top"), "wide", "loading top bar is wide-only so < 40rem never shows an empty row");
+  assert.match(loadingTop.className, /\bhidden\b.*@\[40rem\]\/tray:flex/, "loading top bar stays display:none below 40rem");
+  assert.equal(container.querySelector("[data-composer-bar] [data-tray-summary]"), null, "no empty narrow summary chip while loading");
+
+  // Resolve checklist and let quota settle -> single query each, narrow chip appears inside [data-composer-bar] immediately after effort.
+  resolveChecklist(Response.json({ done: 1, total: 2, items: [{ id: "1", title: "Step", status: "completed" }] }));
+  await settle();
+  assert.equal(hits.filter((p) => p.endsWith("/checklist")).length, 1, "shared checklist query runs once");
+  assert.equal(hits.filter((p) => p === "/api/stats/quota").length, 1, "shared quota query runs once");
+
+  const trayEl = container.querySelector<HTMLElement>("[data-composer-tray]");
+  assert.ok(trayEl, "tray wrapper exists");
+  assert.ok(trayEl.parentElement?.className.includes("@container/tray"), "outer @container/tray wraps [data-composer-tray] so @[40rem]/tray applies to it");
+  assert.match(trayEl.className, /has-\[\[data-composer-tray-top=always\]\]:border/, "new-session always top bar always gets tray border");
+  assert.match(trayEl.className, /@\[40rem\]\/tray:has-\[\[data-composer-tray-top\]\]:border/, "wide-only top bar gets tray border only at >= 40rem");
+
+  assert.equal(container.querySelector("[data-composer-tray-top] [data-tray-summary]"), null, "summary chip is not inside top bar");
+  const bar = container.querySelector<HTMLElement>("[data-composer-bar]");
+  const leftGroup = bar?.querySelector<HTMLElement>("[data-composer-bar-left]");
+  assert.ok(leftGroup, "shrinkLeft wraps left controls in [data-composer-bar-left]");
+  const effortBtn = leftGroup.querySelector<HTMLElement>('[aria-label="effort"]');
+  const summaryWrap = leftGroup.querySelector<HTMLElement>("[data-composer-narrow-summary]");
+  const summaryBtn = summaryWrap?.querySelector<HTMLElement>("[data-tray-summary]");
+  assert.ok(effortBtn && summaryWrap && summaryBtn, "effort and narrow summary chip both render inside [data-composer-bar-left]");
+  assert.match(summaryWrap.className, /@\[40rem\]\/tray:hidden/, "toolbar summary chip hides at >= 40rem");
+  assert.ok(summaryBtn.textContent?.includes("11%"), "narrow summary chip shows quota percentage");
+  assert.equal(summaryBtn.getAttribute("data-signal"), "warn", "low quota retains warn signal on inline chip");
+  assert.ok(effortBtn.compareDocumentPosition(summaryBtn) & Node.DOCUMENT_POSITION_FOLLOWING, "summary chip follows effort in DOM order");
+  const summaryCaret = summaryBtn.querySelector<SVGElement>("[data-summary-caret]");
+  assert.ok(summaryCaret, "inline summary chip renders caret with container query hiding below 25rem");
+  assert.match(summaryCaret.getAttribute("class") ?? "", /@max-\[25rem\]\/tray:hidden/, "inline summary chip hides caret below 25rem tray width");
+
+  // Permission chip iconOnlyNarrow keeps full mode name in aria-label and title, danger signal for Turbo, and icon-only layout below 25rem.
+  const { ComposerPermissionChip } = await import("../src/features/sessions/permission-chip.js");
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine={LOCAL}>
+        <ComposerPermissionChip
+          source="agy"
+          iconOnlyNarrow
+          choice={{
+            permissionOptions: [
+              { value: "auto", label: "Auto" },
+              { value: "turbo", label: "Turbo", danger: true },
+            ],
+            activePermission: "turbo",
+            setPermission: () => undefined,
+          }}
+        />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  const turboTrigger = container.querySelector<HTMLElement>('[role="combobox"]');
+  assert.ok(turboTrigger, "renders Turbo permission trigger");
+  assert.equal(turboTrigger.getAttribute("data-signal"), "danger", "Turbo retains danger signal");
+  assert.match(turboTrigger.getAttribute("aria-label") ?? "", /Turbo/, "aria-label keeps full mode name");
+  assert.match(turboTrigger.getAttribute("title") ?? "", /Turbo/, "title keeps full mode name");
+  assert.match(turboTrigger.className, /@max-\[25rem\]\/tray:min-w-7\.5/, "trigger collapses to 30px square below 25rem");
+  assert.match(turboTrigger.innerHTML, /@max-\[25rem\]\/tray:sr-only/, "permission text uses sr-only below 25rem so screen readers keep full label");
 });

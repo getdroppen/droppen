@@ -34,7 +34,7 @@ import { createVoiceProviders } from "../fixtures/voice";
 import { clearLocalStorageSafely, noop, renderAuditApp } from "./harness";
 
 type ModelList = components["schemas"]["ModelList"];
-type ComposerScenario = "default" | "attach" | "long-paths" | "no-devices" | "offline-device" | "quota-warn" | "busy" | "disabled";
+type ComposerScenario = "default" | "attach" | "long-paths" | "no-devices" | "offline-device" | "quota-warn" | "busy" | "disabled" | "squeeze";
 
 const SESSION_ID = "c0a1b2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const ACCOUNT_WORK = "a1000000-0000-4000-8000-000000000001";
@@ -98,6 +98,9 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
   const view = query.get("view") === "new" ? "new" : query.get("view") === "passkey" ? "passkey" : "session";
   const scenario = (query.get("scenario") ?? "default") as ComposerScenario;
   const lang = (query.get("lang") as LanguagePref | null) ?? "en";
+  const paneWidthRaw = Number(query.get("paneWidth") ?? "");
+  const paneWidth = Number.isFinite(paneWidthRaw) && paneWidthRaw > 0 ? paneWidthRaw : null;
+  const sessionSource: components["schemas"]["Source"] = scenario === "squeeze" ? "agy" : "claude";
   await applyLanguage(lang);
 
   if (view === "passkey") {
@@ -168,7 +171,9 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
   const cwd =
     scenario === "long-paths"
       ? "/home/dev/workspaces/monorepo-platform/packages/streaming-chunker-core"
-      : "/home/dev/work/tokenizer";
+      : scenario === "squeeze"
+        ? "/home/dev/work/shop-api"
+        : "/home/dev/work/tokenizer";
   const gitBranch =
     scenario === "long-paths"
       ? "feat/very-long-branch-name-for-utf8-streaming-chunker-boundary-fix"
@@ -193,17 +198,33 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
     state.prefs = { ...state.prefs, composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: lang };
     state.settings = { ...state.settings, homeDir: "/home/dev" };
     state.voiceProviders = createVoiceProviders(clock);
+    const squeezeModels: ModelList = {
+      models: [
+        { id: "model-extended", label: "Model A Extended Reasoning Preview", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+        ...SYNTHETIC_MODELS.models,
+      ],
+      permissions: [
+        { id: "auto", label: "Auto" },
+        { id: "turbo", label: "Turbo", dangerous: true },
+      ],
+      defaultPermission: "auto",
+      source: "cache",
+    };
     const modelsForScenario: ModelList =
       scenario === "long-paths"
         ? { ...SYNTHETIC_MODELS, models: [SYNTHETIC_MODELS.models[3]!, ...SYNTHETIC_MODELS.models.slice(0, 3)] }
         : SYNTHETIC_MODELS;
-    state.modelsBySource = { ...state.modelsBySource, claude: modelsForScenario, codex: modelsForScenario };
-    const initialModel = scenario === "long-paths" ? "model-long" : "model-alpha";
+    state.modelsBySource = { ...state.modelsBySource, claude: modelsForScenario, codex: modelsForScenario, agy: squeezeModels };
+    const initialModel = scenario === "squeeze" ? "model-extended" : scenario === "long-paths" ? "model-long" : "model-alpha";
     const initialEffort = scenario === "long-paths" ? "xhigh" : "high";
+    const initialPermission = scenario === "squeeze" ? "turbo" : "auto";
     state.composerPrefs = {
-      defaults: { claude: { model: initialModel, effort: initialEffort, permission: "auto", updatedAt: clock.minutesAgo(5) } },
+      defaults: {
+        claude: { model: initialModel, effort: initialEffort, permission: "auto", updatedAt: clock.minutesAgo(5) },
+        agy: { model: initialModel, effort: initialEffort, permission: "auto", updatedAt: clock.minutesAgo(5) },
+      },
       sessions: {
-        [`claude/${SESSION_ID}`]: { model: initialModel, effort: initialEffort, permission: "auto", updatedAt: clock.minutesAgo(1) },
+        [`${sessionSource}/${SESSION_ID}`]: { model: initialModel, effort: initialEffort, permission: initialPermission, updatedAt: clock.minutesAgo(1) },
       },
     };
     const warnRest =
@@ -222,8 +243,8 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         : [];
     state.accounts = {
       accounts: [
-        createAccount({ id: ACCOUNT_WORK, label: "Work", email: "dev@example.test", rest: warnRest }),
-        createAccount({ id: ACCOUNT_PERSONAL, label: "Personal", email: "personal@example.test" }),
+        createAccount({ id: ACCOUNT_WORK, provider: sessionSource, label: "Work", email: "dev@example.test", rest: warnRest }),
+        createAccount({ id: ACCOUNT_PERSONAL, provider: sessionSource, label: "Personal", email: "personal@example.test" }),
       ],
       defaultAccountId: ACCOUNT_WORK,
       defaultCodexAccountId: null,
@@ -237,7 +258,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         {
           id: ACCOUNT_WORK,
           label: "Work",
-          provider: "claude",
+          provider: sessionSource,
           kind: "oauth_token",
           email: "dev@example.test",
           plan: "Pro",
@@ -250,15 +271,20 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
                   createQuotaWindow("5h", 300, 92, clock.minutesFromNow(42)),
                   createQuotaWindow("weekly", 10080, 78, clock.hoursFromNow(72)),
                 ]
-              : [
-                  createQuotaWindow("5h", 300, 34, clock.hoursFromNow(3)),
-                  createQuotaWindow("weekly", 10080, 46, clock.hoursFromNow(96)),
-                ],
+              : scenario === "squeeze"
+                ? [
+                    createQuotaWindow("5h", 300, 89, clock.minutesFromNow(55)),
+                    createQuotaWindow("weekly", 10080, 62, clock.hoursFromNow(72)),
+                  ]
+                : [
+                    createQuotaWindow("5h", 300, 34, clock.hoursFromNow(3)),
+                    createQuotaWindow("weekly", 10080, 46, clock.hoursFromNow(96)),
+                  ],
         },
         {
           id: ACCOUNT_PERSONAL,
           label: "Personal",
-          provider: "claude",
+          provider: sessionSource,
           kind: "oauth_token",
           email: "personal@example.test",
           plan: "Pro",
@@ -278,15 +304,19 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
     const mainSummary = createSessionSummary(
       {
         id: SESSION_ID,
-        source: "claude",
-        title: "Fix CRLF split across stream chunks",
+        source: sessionSource,
+        title: scenario === "squeeze" ? "Add rate-limit retry middleware to shop-api" : "Fix CRLF split across stream chunks",
         cwd,
         gitBranch,
         ...(scenario === "long-paths" ? { createdAt: clock.minutesAgo(1) } : {}),
         updatedAt: clock.minutesAgo(1),
         activity: "idle",
         status: "idle",
-        resident: createResident({ phase: "idle", turnStartedAt: null }),
+        resident: createResident({
+          phase: "idle",
+          turnStartedAt: null,
+          ...(scenario === "squeeze" ? { turbo: { flag: "--dangerously-skip-permissions", mode: "auto", on: true } } : {}),
+        }),
       },
       clock,
     );
@@ -324,7 +354,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         contextWindow: 200_000,
         canSend: !readOnlyCopy,
         sendBlockReason: scenario === "disabled" ? "read-only preview" : null,
-        cliChoice: readOnlyCopy ? undefined : { model: "model-alpha", effort: "high", permission: "auto", at: clock.minutesAgo(2) },
+        cliChoice: readOnlyCopy ? undefined : { model: initialModel, effort: initialEffort, permission: initialPermission, at: clock.minutesAgo(2) },
         checklist: readOnlyCopy
           ? undefined
           : {
@@ -338,7 +368,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
             },
       },
     );
-    state.sessions.set(sessionRecordKey("claude", SESSION_ID), record);
+    state.sessions.set(sessionRecordKey(sessionSource, SESSION_ID), record);
     for (const summary of recentSummaries) {
       state.sessions.set(
         sessionRecordKey(summary.source, summary.id),
@@ -446,8 +476,12 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
     getParentRoute: () => sessionsRoute,
     path: "$source/$id",
     component: () => (
-      <div data-fixture-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-bg">
-        <SessionDetailInner source="claude" id={SESSION_ID} />
+      <div
+        data-fixture-root=""
+        className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-bg"
+        style={paneWidth ? { width: `${paneWidth}px`, maxWidth: "100%", borderRight: "1px solid var(--color-border)" } : undefined}
+      >
+        <SessionDetailInner source={sessionSource} id={SESSION_ID} />
       </div>
     ),
   });
@@ -455,7 +489,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
   const router = createRouter({
     routeTree: rootRoute.addChildren([sessionsRoute.addChildren([newRoute, detailRoute]), settingsRoute]),
     history: createMemoryHistory({
-      initialEntries: [view === "new" ? "/sessions/new" : `/sessions/claude/${SESSION_ID}`],
+      initialEntries: [view === "new" ? "/sessions/new" : `/sessions/${sessionSource}/${SESSION_ID}`],
     }),
   });
   await router.load();

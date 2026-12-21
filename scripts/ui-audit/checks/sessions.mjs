@@ -2000,6 +2000,43 @@ async function auditComposerLayout(theme, view, context) {
           })
         : [];
       const modelTriggerEl = bar?.querySelector('[role="combobox"][aria-label="model"]') ?? null;
+      const modelTrigRect = modelTriggerEl ? modelTriggerEl.getBoundingClientRect() : null;
+      const modelSvgs = modelTriggerEl
+        ? [...modelTriggerEl.querySelectorAll("svg")].map((svg) => {
+            const r = svg.getBoundingClientRect();
+            return {
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              width: +r.width.toFixed(1),
+              height: +r.height.toFixed(1),
+            };
+          })
+        : [];
+      const modelIconRect = modelSvgs[0] ?? null;
+      const modelCaretRect = modelSvgs.length > 1 ? modelSvgs[modelSvgs.length - 1] : null;
+      const modelIconsInsideTrigger = Boolean(
+        modelTrigRect &&
+          modelSvgs.length > 0 &&
+          modelSvgs.every(
+            (s) =>
+              s.left >= modelTrigRect.left - 0.5 &&
+              s.right <= modelTrigRect.right + 0.5 &&
+              s.top >= modelTrigRect.top - 0.5 &&
+              s.bottom <= modelTrigRect.bottom + 0.5,
+          ),
+      );
+      const modelIconsOverlapSiblings = [];
+      for (const svg of modelSvgs) {
+        for (const ctrl of controls) {
+          if (ctrl.ariaLabel === "model") continue;
+          const sepX = svg.right <= ctrl.left + 1 || ctrl.right <= svg.left + 1;
+          const sepY = svg.bottom <= ctrl.top + 1 || ctrl.bottom <= svg.top + 1;
+          if (!sepX && !sepY) modelIconsOverlapSiblings.push({ svg, ctrl: ctrl.label });
+        }
+      }
+      const modelMinIconCaretWidth = +((modelIconRect?.width ?? 0) + (modelCaretRect?.width ?? 0)).toFixed(1);
       const modelValueEl = modelTriggerEl?.querySelector("span.truncate") ?? modelTriggerEl?.querySelector("span") ?? null;
       const modelValue = modelValueEl
         ? {
@@ -2007,8 +2044,20 @@ async function auditComposerLayout(theme, view, context) {
             scrollWidth: modelValueEl.scrollWidth,
             clientWidth: modelValueEl.clientWidth,
             truncated: modelValueEl.scrollWidth > modelValueEl.clientWidth,
+            iconVisible: Boolean(modelIconRect && modelIconRect.width >= 12 && modelIconRect.height >= 12),
+            triggerWidth: modelTrigRect ? +modelTrigRect.width.toFixed(1) : 0,
+            minIconCaretWidth: modelMinIconCaretWidth,
+            iconsInsideTrigger: modelIconsInsideTrigger,
+            iconsOverlapSiblings: modelIconsOverlapSiblings,
           }
         : null;
+      const permTriggerEl = bar?.querySelector('[role="combobox"][aria-label^="permission"]') ?? null;
+      const permValueEl = permTriggerEl?.querySelector("span.truncate") ?? permTriggerEl?.querySelector("span") ?? null;
+      const permValueRect = permValueEl ? permValueEl.getBoundingClientRect() : null;
+      const summaryTriggerEl = bar?.querySelector("[data-tray-summary]") ?? null;
+      const summaryCaretEl = summaryTriggerEl?.querySelector("[data-summary-caret]") ?? null;
+      const summaryCaretRect = summaryCaretEl ? summaryCaretEl.getBoundingClientRect() : null;
+      const summaryCaretStyle = summaryCaretEl ? getComputedStyle(summaryCaretEl) : null;
       const overlaps = [];
       for (let i = 0; i < controls.length; i++) {
         for (let j = i + 1; j < controls.length; j++) {
@@ -2024,14 +2073,44 @@ async function auditComposerLayout(theme, view, context) {
         : [];
       const modelCtrl = controls.find((c) => c.ariaLabel === "model") ?? null;
       const effortCtrl = controls.find((c) => c.ariaLabel === "effort") ?? null;
-      const permCtrl = controls.find((c) => c.ariaLabel === "permission") ?? null;
+      const summaryCtrl = controls.find((c) => c.ariaLabel === "run details") ?? null;
+      const permCtrl = controls.find((c) => c.ariaLabel === "permission" || c.ariaLabel.startsWith("permission:")) ?? null;
+      const voiceCtrl = controls.find((c) => c.ariaLabel.toLowerCase().includes("voice")) ?? null;
+      const sendCtrl = bar?.querySelector('button[data-variant="primary"]') ? controls.find((c) => c.label === (bar.querySelector('button[data-variant="primary"]')?.getAttribute("aria-label") ?? "")) ?? null : null;
+      const tops = controls.map((c) => c.top);
+      const singleRow = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1.5;
       return {
         barWidth: bar ? +bar.getBoundingClientRect().width.toFixed(1) : null,
+        barHeight: bar ? +bar.getBoundingClientRect().height.toFixed(1) : null,
+        barScrollWidth: bar?.scrollWidth ?? 0,
+        barClientWidth: bar?.clientWidth ?? 0,
+        barOverflow: bar ? bar.scrollWidth > bar.clientWidth : false,
+        singleRow,
         controlsCount: controls.length,
-        controls: controls.map((c) => ({ label: c.label, width: c.width, top: c.top })),
+        controls: controls.map((c) => ({ label: c.label, width: c.width, height: c.height, left: c.left, right: c.right, top: c.top })),
         hasCustomInput: controls.some((c) => c.tag === "INPUT"),
-        chipHeights: { model: modelCtrl?.height ?? null, effort: effortCtrl?.height ?? null, permission: permCtrl?.height ?? null },
+        chipHeights: { model: modelCtrl?.height ?? null, effort: effortCtrl?.height ?? null, summary: summaryCtrl?.height ?? null, permission: permCtrl?.height ?? null, voice: voiceCtrl?.height ?? null, send: sendCtrl?.height ?? null },
+        permMeta: permTriggerEl
+          ? {
+              ariaLabel: permTriggerEl.getAttribute("aria-label") ?? "",
+              title: permTriggerEl.getAttribute("title") ?? "",
+              signal: permTriggerEl.getAttribute("data-signal") ?? null,
+              width: permCtrl?.width ?? 0,
+              labelVisible: Boolean(permValueRect && permValueRect.width > 2 && permValueRect.height > 2),
+            }
+          : null,
+        summaryMeta: summaryTriggerEl
+          ? {
+              hasPopup: summaryTriggerEl.getAttribute("aria-haspopup") ?? null,
+              width: summaryCtrl?.width ?? 0,
+              caretVisible: Boolean(summaryCaretRect && summaryCaretRect.width > 1 && summaryCaretStyle?.display !== "none"),
+            }
+          : null,
         modelEffortSameRow: modelCtrl && effortCtrl ? Math.abs(modelCtrl.top - effortCtrl.top) <= 1.5 : null,
+        effortSummaryOrder:
+          effortCtrl && summaryCtrl
+            ? { sameRow: Math.abs(effortCtrl.top - summaryCtrl.top) <= 1.5, afterEffort: effortCtrl.right <= summaryCtrl.left + 1 }
+            : null,
         modelValue,
         overlaps,
         clipped,
@@ -2039,7 +2118,7 @@ async function auditComposerLayout(theme, view, context) {
       };
     });
 
-  // 1b. Session long-paths: long model name ("Model Alpha Extended 2026") renders untruncated at 1440/1280/390.
+  // 1b. Session long-paths: desktop (1440/1280) keeps full model name untruncated; mobile (390) keeps summary beside effort and truncates model cleanly without overflow.
   await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=long-paths&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
   await page.waitForFunction(
@@ -2051,10 +2130,11 @@ async function auditComposerLayout(theme, view, context) {
   if (
     sessionLongMetrics.overlaps.length > 0 ||
     sessionLongMetrics.clipped.length > 0 ||
+    sessionLongMetrics.barOverflow ||
     !sessionLongMetrics.modelValue ||
-    sessionLongMetrics.modelValue.truncated
+    (view.name === "desktop" && sessionLongMetrics.modelValue.truncated)
   ) {
-    fail("composer.session-long-model.no-truncate", sessionLongMetrics, "session long-paths renders full model name (scrollWidth <= clientWidth) without overlap or clip");
+    fail("composer.session-long-model.no-truncate", sessionLongMetrics, "session long-paths holds zero overlap/clip/bar-overflow (and desktop renders full model name untruncated)");
   }
   let sessionLong1280 = null;
   if (view.name === "desktop") {
@@ -2227,6 +2307,7 @@ async function auditComposerLayout(theme, view, context) {
       const rtt = document.querySelector("[data-composer-tray-top] [data-tray-rtt]");
       const extra = document.querySelector("[data-composer-tray-top] [data-tray-extra]");
       const summary = document.querySelector("[data-composer-tray-top] [data-tray-summary]");
+      const barSummary = document.querySelector("[data-composer-bar] [data-tray-summary]");
       const visibleItems = [dev, latency, dir, branch, extra, summary].filter(isVisible).map((el) => ({
         role: el.getAttribute("data-testid") || el.getAttribute("data-chip") || [...el.attributes].find((a) => a.name.startsWith("data-tray-"))?.name || el.tagName,
         ...rect(el),
@@ -2246,6 +2327,7 @@ async function auditComposerLayout(theme, view, context) {
       const ts = tray ? getComputedStyle(tray) : null;
       return {
         hasTop: Boolean(top),
+        topVisible: isVisible(top),
         trayRect: rect(tray),
         cardRect: rect(card),
         trayBorderTop: ts?.borderTopWidth ?? null,
@@ -2274,6 +2356,7 @@ async function auditComposerLayout(theme, view, context) {
           : null,
         extra: isVisible(extra) ? rect(extra) : null,
         summary: isVisible(summary) ? rect(summary) : null,
+        barSummary: isVisible(barSummary) ? rect(barSummary) : null,
         visibleCount: visibleItems.length,
         overlaps,
         clipped,
@@ -2282,7 +2365,7 @@ async function auditComposerLayout(theme, view, context) {
 
   await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=default&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForSelector("[data-composer-tray-top]", { timeout: 5_000 });
+  await page.waitForSelector("[data-composer] textarea", { timeout: 5_000 });
   await page.waitForTimeout(150);
   const sessionTray = await measureTrayTop();
   if (
@@ -2293,32 +2376,221 @@ async function auditComposerLayout(theme, view, context) {
   ) {
     fail("composer.tray.session-omits-where", sessionTray.counts, "existing session tray omits device, directory, git branch, and connection status");
   }
-  if (sessionTray.visibleCount === 0 || sessionTray.topOverflow || sessionTray.docOverflow || sessionTray.overlaps.length > 0 || sessionTray.clipped.length > 0) {
-    fail("composer.tray.session-geometry", sessionTray, "existing session tray renders run status without overflow, overlap, or clipping");
-  }
   if (view.name === "mobile") {
-    await page.locator("[data-composer-tray-top] [data-tray-summary]").click();
+    const mobileBar = await measureToolbarGeometry();
+    if (
+      sessionTray.topVisible ||
+      !sessionTray.trayRect ||
+      !sessionTray.cardRect ||
+      Math.abs(sessionTray.trayRect.height - sessionTray.cardRect.height) > 0.5 ||
+      sessionTray.trayBorderTop !== "0px" ||
+      sessionTray.trayPadTop !== "0px" ||
+      sessionTray.summary !== null ||
+      !sessionTray.barSummary ||
+      !mobileBar.singleRow ||
+      !mobileBar.effortSummaryOrder?.sameRow ||
+      !mobileBar.effortSummaryOrder?.afterEffort ||
+      mobileBar.barOverflow ||
+      mobileBar.overlaps.length > 0 ||
+      mobileBar.clipped.length > 0
+    ) {
+      fail(
+        "composer.tray.session-narrow-inline-summary",
+        { sessionTray, mobileBar },
+        "below 40rem existing session hides tray top bar (0px border/padding/height) and places summary chip inside [data-composer-bar] right after effort",
+      );
+    }
+    const barSummaryLoc = page.locator("[data-composer-bar] [data-tray-summary]");
+    await barSummaryLoc.click();
     await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3_000 });
     await page.waitForTimeout(100);
-    const sessionSections = await page.evaluate(() =>
-      [...document.querySelectorAll("[data-tray-summary-popover] [data-summary-section]")].map((el) => el.getAttribute("data-summary-section") ?? ""),
-    );
-    if (sessionSections.length === 0 || sessionSections.includes("connection") || !sessionSections.includes("context")) {
-      fail("composer.tray.session-summary-no-connection", sessionSections, "existing session narrow summary popover omits connection section while keeping context/quota/checklist");
+    const popCheck = await page.evaluate(() => {
+      const trig = document.querySelector("[data-composer-bar] [data-tray-summary]");
+      const pop = document.querySelector("[data-tray-summary-popover]");
+      const tr = trig?.getBoundingClientRect() ?? null;
+      const pr = pop?.getBoundingClientRect() ?? null;
+      return {
+        sections: [...document.querySelectorAll("[data-tray-summary-popover] [data-summary-section]")].map((el) => el.getAttribute("data-summary-section") ?? ""),
+        trigger: tr ? { top: +tr.top.toFixed(1), bottom: +tr.bottom.toFixed(1) } : null,
+        popup: pr ? { left: +pr.left.toFixed(1), right: +pr.right.toFixed(1), top: +pr.top.toFixed(1), bottom: +pr.bottom.toFixed(1) } : null,
+        vw: window.innerWidth,
+      };
+    });
+    if (
+      popCheck.sections.length === 0 ||
+      popCheck.sections.includes("connection") ||
+      !popCheck.sections.includes("context") ||
+      !popCheck.popup ||
+      !popCheck.trigger ||
+      popCheck.popup.bottom > popCheck.trigger.top + 1 ||
+      popCheck.popup.left < -0.5 ||
+      popCheck.popup.right > popCheck.vw + 0.5
+    ) {
+      fail("composer.tray.session-summary-no-connection", popCheck, "existing session narrow summary popover opens upward within viewport and omits connection while keeping context/quota/checklist");
     }
     await page.keyboard.press("Escape");
     await page.waitForTimeout(100);
-  } else {
-    for (const width of [1280, 1225]) {
-      await page.setViewportSize({ width, height: 800 });
-      await page.waitForTimeout(50);
-      const m = await measureTrayTop();
-      if (m.topOverflow || m.docOverflow || m.overlaps.length > 0 || m.clipped.length > 0) {
-        fail(`composer.tray.session-geometry-${width}`, m, `existing session tray at ${width}px has zero overflow, overlap, or clipping`);
+
+    // 4b. Narrow squeeze check at 360, 375, and 390 (single row via <25rem icon-only permission + caret-less summary)
+    //     plus 430 (>=25rem tray: full permission text + summary caret kept, still single row).
+    await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    for (const width of [360, 375, 390, 430]) {
+      await page.setViewportSize({ width, height: view.height });
+      await page.waitForTimeout(80);
+      const sqTray = await measureTrayTop();
+      const sqBar = await measureToolbarGeometry();
+      const isCompact = width < 416; // tray container < 25rem (400px)
+      if (
+        sqTray.topVisible ||
+        !sqTray.trayRect ||
+        !sqTray.cardRect ||
+        Math.abs(sqTray.trayRect.height - sqTray.cardRect.height) > 0.5 ||
+        !sqBar.singleRow ||
+        sqBar.barOverflow ||
+        sqBar.overflow.doc > width + 1 ||
+        sqBar.overlaps.length > 0 ||
+        sqBar.clipped.length > 0 ||
+        !sqBar.modelValue?.truncated ||
+        !sqBar.modelValue?.iconVisible ||
+        !sqBar.modelValue?.iconsInsideTrigger ||
+        sqBar.modelValue.iconsOverlapSiblings.length > 0 ||
+        sqBar.modelValue.triggerWidth < sqBar.modelValue.minIconCaretWidth + 8 ||
+        !sqBar.effortSummaryOrder?.sameRow ||
+        !sqBar.effortSummaryOrder?.afterEffort ||
+        (sqBar.chipHeights.permission ?? 0) < 29 ||
+        (sqBar.chipHeights.voice ?? 0) < 29 ||
+        (sqBar.chipHeights.send ?? 0) < 29 ||
+        !sqBar.permMeta?.ariaLabel.includes("Turbo") ||
+        !sqBar.permMeta?.title.includes("Turbo") ||
+        sqBar.permMeta?.signal !== "danger" ||
+        sqBar.permMeta?.labelVisible === isCompact ||
+        !sqBar.summaryMeta?.hasPopup ||
+        sqBar.summaryMeta?.caretVisible === isCompact
+      ) {
+        fail(
+          `composer.squeeze.${width}`,
+          { sqTray, sqBar, isCompact },
+          `at ${width}px squeeze: top bar 0px, single-row toolbar, scrollWidth <= clientWidth, model truncates first with visible icon, summary sits after effort (caret ${isCompact ? "hidden" : "visible"}), permission keeps full Turbo aria-label/title + danger signal (${isCompact ? "icon-only" : "full label"}), and Turbo/Mic/Send keep 30px targets with zero overlap`,
+        );
+      }
+      if (width === 360) {
+        // Verify icon-only permission trigger still opens its listbox on click.
+        await page.locator('[data-composer-bar] [role="combobox"][aria-label^="permission"]').click();
+        await page.waitForSelector('[role="listbox"]:visible [role="option"]', { timeout: 3_000 });
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(60);
+      }
+      if (width <= 390) {
+        await page.locator("[data-composer-bar] [data-tray-summary]").click();
+        await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3_000 });
+        await page.waitForTimeout(80);
+        const sqPop = await page.evaluate(() => {
+          const trig = document.querySelector("[data-composer-bar] [data-tray-summary]")?.getBoundingClientRect() ?? null;
+          const pop = document.querySelector("[data-tray-summary-popover]")?.getBoundingClientRect() ?? null;
+          return {
+            vw: window.innerWidth,
+            triggerTop: trig ? +trig.top.toFixed(1) : null,
+            popup: pop ? { left: +pop.left.toFixed(1), right: +pop.right.toFixed(1), top: +pop.top.toFixed(1), bottom: +pop.bottom.toFixed(1) } : null,
+          };
+        });
+        if (!sqPop.popup || sqPop.triggerTop === null || sqPop.popup.bottom > sqPop.triggerTop + 1 || sqPop.popup.left < -0.5 || sqPop.popup.right > width + 0.5) {
+          fail(`composer.squeeze.popover-${width}`, sqPop, `at ${width}px summary popover opens upward and stays strictly inside viewport`);
+        }
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(60);
       }
     }
     await page.setViewportSize({ width: view.width, height: view.height });
     await page.waitForTimeout(50);
+
+    // 4b-2. Ultra-narrow mobile 50/50 split pane (195px inside 390px phone): left controls wrap cleanly with zero overlap and model icon+caret strictly inside model trigger.
+    await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&paneWidth=195&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    await page.waitForTimeout(80);
+    const pane195Tray = await measureTrayTop();
+    const pane195Bar = await measureToolbarGeometry();
+    if (
+      pane195Tray.topVisible ||
+      pane195Bar.barOverflow ||
+      pane195Bar.overlaps.length > 0 ||
+      pane195Bar.clipped.length > 0 ||
+      !pane195Bar.modelValue?.iconVisible ||
+      !pane195Bar.modelValue?.iconsInsideTrigger ||
+      pane195Bar.modelValue.iconsOverlapSiblings.length > 0 ||
+      pane195Bar.modelValue.triggerWidth < pane195Bar.modelValue.minIconCaretWidth + 8 ||
+      (pane195Bar.chipHeights.permission ?? 0) < 29 ||
+      (pane195Bar.chipHeights.voice ?? 0) < 29 ||
+      (pane195Bar.chipHeights.send ?? 0) < 29
+    ) {
+      fail("composer.squeeze.pane-195", { pane195Tray, pane195Bar }, "at 195px mobile split pane: zero overlap/clip/overflow, model trigger holds icon+caret inside its own bounds without touching siblings");
+    }
+  } else {
+    if (!sessionTray.topVisible || sessionTray.barSummary !== null || sessionTray.visibleCount === 0 || sessionTray.topOverflow || sessionTray.docOverflow || sessionTray.overlaps.length > 0 || sessionTray.clipped.length > 0) {
+      fail("composer.tray.session-geometry", sessionTray, "existing session wide tray renders run status in top bar without overflow, overlap, clipping, or duplicate toolbar summary chip");
+    }
+    for (const width of [1280, 1225]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForTimeout(50);
+      const m = await measureTrayTop();
+      if (!m.topVisible || m.barSummary !== null || m.topOverflow || m.docOverflow || m.overlaps.length > 0 || m.clipped.length > 0) {
+        fail(`composer.tray.session-geometry-${width}`, m, `existing session tray at ${width}px has zero overflow, overlap, or clipping`);
+      }
+    }
+    // 4c. Narrow desktop split pane (< 40rem = 520px inside 1440px viewport): top bar hides and summary moves after effort on one row.
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&paneWidth=520&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    await page.waitForTimeout(100);
+    const paneTray = await measureTrayTop();
+    const paneBar = await measureToolbarGeometry();
+    if (
+      paneTray.topVisible ||
+      !paneTray.trayRect ||
+      !paneTray.cardRect ||
+      Math.abs(paneTray.trayRect.height - paneTray.cardRect.height) > 0.5 ||
+      !paneTray.barSummary ||
+      !paneBar.singleRow ||
+      !paneBar.permMeta?.labelVisible ||
+      !paneBar.summaryMeta?.caretVisible ||
+      !paneBar.effortSummaryOrder?.sameRow ||
+      !paneBar.effortSummaryOrder?.afterEffort ||
+      paneBar.barOverflow ||
+      paneBar.overlaps.length > 0 ||
+      paneBar.clipped.length > 0 ||
+      !paneBar.modelValue?.iconVisible ||
+      !paneBar.modelValue?.iconsInsideTrigger ||
+      paneBar.modelValue.iconsOverlapSiblings.length > 0 ||
+      paneBar.modelValue.triggerWidth < paneBar.modelValue.minIconCaretWidth + 8
+    ) {
+      fail("composer.tray.session-narrow-split-pane", { paneTray, paneBar }, "narrow (< 40rem, >= 25rem) desktop split pane hides tray top bar, moves summary chip after effort on a single row, and keeps permission label + summary caret");
+    }
+
+    // 4d. Ultra-narrow desktop split pane (240px inside 1440px viewport): left controls wrap cleanly with zero overlap and model icon+caret strictly inside model trigger.
+    await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&paneWidth=240&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    await page.waitForTimeout(80);
+    const pane240Tray = await measureTrayTop();
+    const pane240Bar = await measureToolbarGeometry();
+    if (
+      pane240Tray.topVisible ||
+      pane240Bar.barOverflow ||
+      pane240Bar.overlaps.length > 0 ||
+      pane240Bar.clipped.length > 0 ||
+      !pane240Bar.modelValue?.iconVisible ||
+      !pane240Bar.modelValue?.iconsInsideTrigger ||
+      pane240Bar.modelValue.iconsOverlapSiblings.length > 0 ||
+      pane240Bar.modelValue.triggerWidth < pane240Bar.modelValue.minIconCaretWidth + 8 ||
+      (pane240Bar.chipHeights.permission ?? 0) < 29 ||
+      (pane240Bar.chipHeights.voice ?? 0) < 29 ||
+      (pane240Bar.chipHeights.send ?? 0) < 29
+    ) {
+      fail("composer.squeeze.pane-240", { pane240Tray, pane240Bar }, "at 240px desktop split pane: zero overlap/clip/overflow, model trigger holds icon+caret inside its own bounds without touching siblings");
+    }
   }
 
   // 5. Existing session with no quota/context/checklist renders no tray top bar and zero empty shell height.
@@ -3054,7 +3326,7 @@ async function auditPermissionPending(theme, view, context) {
   const load = async (scenario) => {
     await page.goto(`${base}ui-audit/index.html?fixture=permission-pending&scenario=${scenario}&theme=${theme}&lang=en`);
     await page.evaluate(() => document.fonts.ready);
-    await page.locator('[role="combobox"][aria-label="permission"]').first().waitFor({ timeout: 10_000 });
+    await page.locator('[role="combobox"][aria-label^="permission"]').first().waitFor({ timeout: 10_000 });
     await page.waitForTimeout(150);
   };
 
@@ -3065,7 +3337,7 @@ async function auditPermissionPending(theme, view, context) {
       const btn = document.querySelector("[data-permission-apply-button]");
       const saveErr = document.querySelector("[data-permission-save-error]");
       const dot = document.querySelector("[data-permission-pending-dot]");
-      const trigger = document.querySelector('[role="combobox"][aria-label="permission"]');
+      const trigger = document.querySelector('[role="combobox"][aria-label^="permission"]');
       const barRect = bar?.getBoundingClientRect() ?? null;
       const btnRect = btn?.getBoundingClientRect() ?? null;
       return {
@@ -3117,7 +3389,7 @@ async function auditPermissionPending(theme, view, context) {
   if (!idleMetrics.hasDot) fail("permission-pending.claude-idle.dot", idleMetrics, "pending dot visible on closed trigger");
   await snap(page, { path: `${out}/permission-pending-claude-idle-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.waitForTimeout(150);
   const openHints = await page.evaluate(() => {
@@ -3188,7 +3460,7 @@ async function auditPermissionPending(theme, view, context) {
   }
 
   await load("agy-turbo-restarting");
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.locator('[role="listbox"] [role="option"]', { hasText: "Turbo" }).click();
   await page.waitForSelector('[data-permission-pending-bar][data-permission-notice-kind="turbo-restarting"]', {
@@ -3235,7 +3507,7 @@ async function auditPermissionPending(theme, view, context) {
   await snap(page, { path: `${out}/permission-pending-apply-timeout-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
   await load("claude-save-fail");
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.locator('[role="listbox"] [role="option"]', { hasText: "plan" }).click();
   await page.waitForSelector("[data-permission-save-error]", { timeout: 5_000 });
@@ -3281,7 +3553,7 @@ async function auditPermissionPending(theme, view, context) {
   }
   await snap(page, { path: `${out}/permission-pending-claude-unavailable-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.waitForTimeout(150);
   const unavailOptions = await page.evaluate(() => {
