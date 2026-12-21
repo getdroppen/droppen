@@ -3583,6 +3583,69 @@ async function auditSidebarGroups(theme, view, context) {
   const firstRowVisuals = await inspectVisualInvariants(page);
   await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-focus-first-${theme}-${view.name}.png`, animations: "disabled" });
 
+  // Helper to measure whichever focusable list item (SessionRow <a> or GroupHeader <button>) currently has :focus-visible.
+  const measureActiveRowFocus = () =>
+    page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
+      const toRgba = (color) => {
+        if (!color) return [0, 0, 0, 0];
+        ctx2d.clearRect(0, 0, 1, 1);
+        ctx2d.fillStyle = color;
+        ctx2d.fillRect(0, 0, 1, 1);
+        const [r, g, b, a] = ctx2d.getImageData(0, 0, 1, 1).data;
+        return [r, g, b, +(a / 255).toFixed(4)];
+      };
+      const list = document.querySelector('[data-audit-row="sidebar-groups"]');
+      if (!list) return null;
+      const items = [...list.querySelectorAll("button[aria-expanded], a[href]")];
+      const last = items[items.length - 1] ?? null;
+      if (!last) return null;
+      const lr = last.getBoundingClientRect();
+      const sr = list.getBoundingClientRect();
+      const ls = getComputedStyle(last);
+      return {
+        scrollHeight: list.scrollHeight,
+        clientHeight: list.clientHeight,
+        scrollTop: list.scrollTop,
+        fgColor: toRgba(getComputedStyle(document.body).color),
+        scrollerRect: { top: +sr.top.toFixed(1), left: +sr.left.toFixed(1), right: +sr.right.toFixed(1), bottom: +sr.bottom.toFixed(1) },
+        header: {
+          tag: last.tagName.toLowerCase(),
+          text: (last.textContent ?? "").trim().slice(0, 48),
+          focusVisible: last.matches(":focus-visible"),
+          rect: { top: +lr.top.toFixed(1), left: +lr.left.toFixed(1), right: +lr.right.toFixed(1), bottom: +lr.bottom.toFixed(1) },
+          outlineWidth: ls.outlineWidth,
+          outlineStyle: ls.outlineStyle,
+          outlineOffset: ls.outlineOffset,
+          outlineColor: toRgba(ls.outlineColor),
+        },
+      };
+    });
+
+  // Last-row focus cases (scrolled overflowing list): SessionRow and collapsed GroupHeader must keep bottom 3px halo unclipped.
+  const runLastRowFocus = async (expand, expectedTag, shotName) => {
+    await page.goto(`${base}ui-audit/index.html?fixture=sidebar-groups&expand=${expand}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector('[data-audit-row="sidebar-groups"] button[aria-expanded] [data-label]', { timeout: 5_000 });
+    await page.evaluate(() => {
+      const list = document.querySelector('[data-audit-row="sidebar-groups"]');
+      if (list) list.scrollTop = list.scrollHeight;
+    });
+    const prevItem = page.locator('[data-audit-row="sidebar-groups"] button[aria-expanded], [data-audit-row="sidebar-groups"] a[href]').nth(-2);
+    await prevItem.focus();
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(60);
+    const snapLast = await measureActiveRowFocus();
+    const visualsLast = await inspectVisualInvariants(page);
+    await snap(page.locator("[data-fixture-root]"), { path: `${out}/sidebar-groups-${shotName}-${theme}-${view.name}.png`, animations: "disabled" });
+    return { snap: snapLast, visuals: visualsLast, expectedTag };
+  };
+  const lastSessionFocus = await runLastRowFocus("all", "a", "focus-last-session");
+  const lastHeaderFocus = await runLastRowFocus("except-last", "button", "focus-last-header");
+
   const demoRest = resting.headers.find((h) => h.name === "demo-repo");
   const demoHover = hovered.headers.find((h) => h.name === "demo-repo");
   const groupHoverDeltaE = demoRest && demoHover ? deltaE(demoRest.bgLab, demoHover.bgLab) : 0;
@@ -3661,12 +3724,31 @@ async function auditSidebarGroups(theme, view, context) {
       fail(`${idPrefix}.ring`, fh, "2px solid fg outline with 1px offset");
     }
     const halo = parseFloat(fh.outlineWidth) + parseFloat(fh.outlineOffset);
-    if (scrollerRect && (fh.rect.top - halo < scrollerRect.top - 0.5 || fh.rect.left - halo < scrollerRect.left - 0.5 || fh.rect.right + halo > scrollerRect.right + 0.5)) {
+    if (
+      scrollerRect &&
+      (fh.rect.top - halo < scrollerRect.top - 0.5 ||
+        fh.rect.bottom + halo > scrollerRect.bottom + 0.5 ||
+        fh.rect.left - halo < scrollerRect.left - 0.5 ||
+        fh.rect.right + halo > scrollerRect.right + 0.5)
+    ) {
       fail(`${idPrefix}.unclipped`, { rect: fh.rect, halo, scrollerRect }, "full 3px focus halo fits inside scroll container without clipping");
     }
   };
   checkFocusRing("sidebar-groups.focus", focusedHeader);
   checkFocusRing("sidebar-groups.focus-first", firstRowFocus);
+  for (const [idPrefix, run] of [
+    ["sidebar-groups.focus-last-session", lastSessionFocus],
+    ["sidebar-groups.focus-last-header", lastHeaderFocus],
+  ]) {
+    if (!run.snap || run.snap.scrollHeight <= run.snap.clientHeight) {
+      fail(`${idPrefix}.overflows`, run.snap ? { scrollHeight: run.snap.scrollHeight, clientHeight: run.snap.clientHeight } : null, "list overflows scroller so bottom clipping is exercised");
+    }
+    if (!run.snap || run.snap.header.tag !== run.expectedTag || !run.snap.header.focusVisible) {
+      fail(`${idPrefix}.visible`, run.snap?.header ?? null, `Tab reaches last ${run.expectedTag} with :focus-visible`);
+    } else {
+      checkFocusRing(idPrefix, run.snap);
+    }
+  }
 
   if (resting.overflow.doc > resting.overflow.client) fail("sidebar-groups.overflow", resting.overflow, "strict scrollWidth <= clientWidth");
   for (const [phase, visuals] of [
@@ -3674,6 +3756,8 @@ async function auditSidebarGroups(theme, view, context) {
     ["hover", hoveredVisuals],
     ["focus", focusedVisuals],
     ["focus-first", firstRowVisuals],
+    ["focus-last-session", lastSessionFocus.visuals],
+    ["focus-last-header", lastHeaderFocus.visuals],
   ]) {
     if (visuals.invalidRadiusShadow.length) fail(`sidebar-groups.${phase}.radius-shadow`, visuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
     if (visuals.invalidBorderW.length) fail(`sidebar-groups.${phase}.border-width`, visuals.invalidBorderW.slice(0, 5), "V3");

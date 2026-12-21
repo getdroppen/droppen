@@ -6,7 +6,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvid
 import { JSDOM } from "jsdom";
 import * as React from "react";
 import { createResident, createSessionSummary, type SessionSummary } from "../fixtures/datasets/sessions.js";
-import { GroupHeader } from "../src/features/sessions/sessions-layout.js";
+import { GroupHeader, SESSION_LIST_SCROLLER_CLASS } from "../src/features/sessions/sessions-layout.js";
 import { makeI18n, pageDraw } from "./render.js";
 
 const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
@@ -148,4 +148,15 @@ test("GroupHeader preserves left 2px status edge when collapsed and right-side s
 test("index.css does not declare removed --color-group-* tokens", () => {
   const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /--color-group-/);
+});
+
+test("SESSION_LIST_SCROLLER_CLASS reserves 4px top and bottom padding and scroll-padding for 3px focus halos", () => {
+  const tokens = SESSION_LIST_SCROLLER_CLASS.split(/\s+/).filter(Boolean);
+  assert.ok(tokens.includes("overflow-y-auto"), "keeps vertical scrolling");
+  const hasTop = tokens.includes("py-1") || tokens.includes("pt-1");
+  const hasBottom = tokens.includes("py-1") || tokens.includes("pb-1");
+  assert.ok(hasTop, `top padding >= 4px for first-row focus halo (got: ${SESSION_LIST_SCROLLER_CLASS})`);
+  assert.ok(hasBottom, `bottom padding >= 4px for last-row focus halo (got: ${SESSION_LIST_SCROLLER_CLASS})`);
+  const hasScrollBottom = tokens.includes("scroll-py-1") || tokens.includes("scroll-pb-1");
+  assert.ok(hasScrollBottom, `scroll-padding-bottom >= 4px for Tab focus reveal (got: ${SESSION_LIST_SCROLLER_CLASS})`);
 });

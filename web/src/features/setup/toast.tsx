@@ -10,7 +10,7 @@ import { XIcon } from "@phosphor-icons/react";
 import { useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useTimeout } from "usehooks-ts";
-import { useMobileFloatingBottom, useObserveFloatingToast } from "@/lib/floating-bottom";
+import { useFloatingBottom, useObserveFloatingToast } from "@/lib/floating-bottom";
 
 export interface SetupToast {
   id: number;
@@ -66,13 +66,13 @@ export function SetupToasts() {
   const { t } = useTranslation();
   const toast = useSyncExternalStore(subscribe, setupToastNow, () => null);
   const toastRef = useRef<HTMLDivElement>(null);
-  const mobileStyle = useMobileFloatingBottom(toast !== null);
-  useObserveFloatingToast(toastRef, toast !== null && mobileStyle !== null);
+  const floatingStyle = useFloatingBottom(toast !== null);
+  useObserveFloatingToast(toastRef, toast !== null && floatingStyle !== null);
   return (
     <div
       aria-live="polite"
       className="pointer-events-none fixed inset-x-0 bottom-16 z-50 flex justify-center px-4"
-      style={mobileStyle ? { bottom: mobileStyle.bottom } : undefined}
+      style={floatingStyle ? { bottom: floatingStyle.bottom } : undefined}
     >
       {toast && <ToastLifetime key={toast.id} toast={toast} />}
       {toast && (

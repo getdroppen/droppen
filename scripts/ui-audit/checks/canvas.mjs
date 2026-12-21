@@ -112,8 +112,10 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
     const page = await context.newPage();
     const desktop = view.name === "desktop";
     try {
-      for (const part of ["list", "solo", "split"]) {
-        if (part === "split" && !desktop) continue;
+      for (const part of ["list", "list-long", "solo", "split", "split-long"]) {
+        const isSplit = part === "split" || part === "split-long";
+        if (isSplit && !desktop) continue;
+        if (part === "list-long" && desktop) continue;
         for (const width of desktop ? WIDTHS : [view.width]) {
           const scope = { fixture: "canvas", theme, viewport: view.name, part, width };
           const fail = (id, actual, expected) => failures.push({ ...scope, id: `canvas.${part}.${id}`, actual, expected });
@@ -121,7 +123,7 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
           await page.goto(`${base}ui-audit/index.html?fixture=canvas&part=${part}&theme=${theme}`);
           await page.waitForSelector("[data-canvas]");
           if (part !== "solo") await page.waitForSelector("[data-input-cap]");
-          if (part === "split") await page.waitForSelector("[data-pane-state]");
+          if (isSplit) await page.waitForSelector("[data-pane-state]");
           await page.evaluate(() => document.fonts.ready);
           const m = await page.evaluate(measureCanvas);
           const tokens = await elevationTokens(page);
@@ -132,7 +134,7 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
           for (const [rule, errors] of Object.entries(visuals)) {
             if (errors.length) fail(rule, errors.slice(0, 3), "V1–5: no visual violations");
           }
-          const want = { list: 1, solo: 1, split: 3 }[part];
+          const want = { list: 1, "list-long": 1, solo: 1, split: 3, "split-long": 3 }[part];
           if (m.canvases.length !== want) fail("count", m.canvases.map((c) => c.pane ?? c.tag), `${want} canvas(es) measured`);
           const near = (a, b) => Math.abs(a - b) <= 0.5;
           for (const c of m.canvases) {
@@ -143,6 +145,16 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
                 fail("phone-flush", { at, margin: c.margin, radius: c.radius, shadow: c.shadow }, "a phone's view edge to edge: no margin, corner or shadow");
               }
               if (!near(c.box.left, c.parent.left) || !near(c.box.right, c.parent.right)) fail("phone-width", { at, box: c.box, parent: c.parent }, "the full width");
+              if (c.caps.length > 0 && c.cards.length === 0) fail("cards-count", { at, caps: c.caps.map((cap) => cap.text) }, "the rows' user cards beside each count");
+              for (const cap of c.caps) {
+                if (cap.left < c.box.left - 0.5 || cap.right > c.box.right + 0.5) fail("count-edge", { at, count: cap.text, left: cap.left, box: c.box }, "the count inside the canvas bounds");
+                const firstCard = c.cards[0];
+                if (firstCard && firstCard.left - cap.right < 2) {
+                  fail("count-card", { at, count: cap.text, right: cap.right, card: firstCard.left, gap: +(firstCard.left - cap.right).toFixed(2) }, "at least 2px gap between the count's right edge and the first user card");
+                }
+                const hit = c.cards.find((card) => cap.right > card.left - 2 && cap.left < card.right && cap.bottom > card.top && cap.top < card.bottom);
+                if (hit) fail("count-card", { at, count: cap.text, right: cap.right, card: hit.left, gap: +(hit.left - cap.right).toFixed(2) }, "the count at least 2px clear of the rows' cards");
+              }
               continue;
             }
             if (c.margin.some((v) => v !== `${INSET}px`)) fail("inset", { at, margin: c.margin }, `${INSET}px in on every side`);
@@ -166,14 +178,21 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
             for (const cap of c.caps) {
               const inset = cap.left - c.box.left;
               if (inset < CORNER - 0.5 || cap.right > c.box.right) fail("count-edge", { at, count: cap.text, inset }, `the count >= ${CORNER}px inside the canvas's left edge`);
-              const hit = c.cards.find((card) => cap.right > card.left && cap.left < card.right && cap.bottom > card.top && cap.top < card.bottom);
-              if (hit) fail("count-card", { at, count: cap.text, right: cap.right, card: hit.left }, "the count clear of the rows' cards");
+              const firstCard = c.cards[0];
+              if (firstCard && firstCard.left - cap.right < 2) {
+                fail("count-card", { at, count: cap.text, right: cap.right, card: firstCard.left, gap: +(firstCard.left - cap.right).toFixed(2) }, "at least 2px gap between the count's right edge and the first user card");
+              }
+              const hit = c.cards.find((card) => cap.right > card.left - 2 && cap.left < card.right && cap.bottom > card.top && cap.top < card.bottom);
+              if (hit) fail("count-card", { at, count: cap.text, right: cap.right, card: hit.left, gap: +(hit.left - cap.right).toFixed(2) }, "the count at least 2px clear of the rows' cards");
             }
           }
           const caps = m.canvases.flatMap((c) => c.caps.map((cap) => cap.text));
           if (part !== "solo" && desktop) {
-            const widest = part === "split" ? ["+1M", "+99K", "+10K"] : ["+99K"];
+            const widest = part === "split-long" ? ["+100K", "+999K"] : part === "split" ? ["+1M", "+99K", "+10K"] : ["+99K"];
             if (widest.some((text) => !caps.includes(text))) fail("counts", caps, `the widest counts drawn: ${widest.join(", ")}`);
+          }
+          if (part === "list-long" && !desktop) {
+            if (!caps.includes("+100K")) fail("counts", caps, "the 5-char narrow-viewport count drawn: +100K");
           }
           if (part === "solo" && desktop) {
             const c = m.canvases[0];
@@ -187,7 +206,7 @@ export function createCanvasCheck({ base, out, results, failures, snap }) {
               if (!c || g.box.left < g.aside.right || g.box.right > c.box.left) fail("grip-gap", { grip: g.box, list: g.aside.right, canvas: c?.box.left }, "the grip in the gap between the list and the canvas");
             }
           }
-          if (part === "split") {
+          if (isSplit) {
             if (m.states.length < 1 || m.focus.length < 1) fail("frames-count", { states: m.states.length, focus: m.focus.length }, "a working pane's frame and the focused pane's corners");
             for (const [kind, frames] of [["state", m.states], ["focus", m.focus]]) {
               for (const f of frames) {
