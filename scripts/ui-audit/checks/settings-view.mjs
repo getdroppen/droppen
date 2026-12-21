@@ -131,7 +131,7 @@ export function createSettingsViewCheck(ctx) {
           const panelRect = panelEl?.getBoundingClientRect() ?? null;
           const panelHeaderRect = root?.querySelector("aside > div")?.getBoundingClientRect() ?? null;
 
-          // N3: verify inner content headings / page headers / first group box align with column edges (catches stray px-3 insets).
+          // Verify inner content headings / page headers / first group box align with column edges (catches stray px-3 insets).
           const firstContentEl =
             [
               ...(bodyHost?.querySelectorAll(
