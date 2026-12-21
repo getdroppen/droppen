@@ -47,12 +47,47 @@ export interface KeyValueStorage {
   removeItem(key: string): void;
 }
 
+/** The slice of `Storage` a walk over every key needs as well. */
+export interface ListableStorage extends KeyValueStorage {
+  readonly length: number;
+  key(index: number): string | null;
+}
+
 /** The prefix of a machine's browser state. */
 const LEGACY = "rh.";
 
 /** The `localStorage`/`sessionStorage` key of `name` on `machine`: `rh.<name>` locally, `rh.m/<machine>/<name>` otherwise. */
 export function machineStorageKey(machine: MachineKey, name: string): string {
   return machine === LOCAL ? `${LEGACY}${name}` : `${LEGACY}m/${encodeURIComponent(machine)}/${name}`;
+}
+
+/** The name in a key {@link machineStorageKey} built, or `null` for a key it never builds. */
+function nameOf(key: string): string | null {
+  const other = `${LEGACY}m/`;
+  if (key.startsWith(other)) {
+    // The machine is encoded, so the first `/` after it ends it.
+    const end = key.indexOf("/", other.length);
+    return end === -1 ? null : key.slice(end + 1);
+  }
+  return key.startsWith(LEGACY) ? key.slice(LEGACY.length) : null;
+}
+
+/**
+ * Every key in `storage` whose name starts with `prefix`, on any machine:
+ * `rh.<prefix>…` and `rh.m/<machine>/<prefix>…`.
+ *
+ * A list of them as they were, taken whole before the caller does anything
+ * with one: removing what it was given, the caller walks a list that no
+ * longer moves. Removed during a walk of `key(index)`, a key would shift the
+ * ones after it down an index, and the walk would step over one.
+ */
+export function machineKeysNamed(storage: ListableStorage, prefix: string): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (key !== null) keys.push(key);
+  }
+  return keys.filter((key) => nameOf(key)?.startsWith(prefix) === true);
 }
 
 /** Read `name` on `machine`. */
