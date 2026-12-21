@@ -686,13 +686,15 @@ impl super::ClaudeCodeRuns {
             .deliver_with_cold(
                 gate,
                 id,
-                &prompt,
-                images,
-                files,
+                super::Outbound {
+                    text: &prompt,
+                    images,
+                    files,
+                    qid: options.message_id.clone(),
+                    placement: options.placement(),
+                },
                 live_recipe,
                 cold_recipe,
-                options.message_id.clone(),
-                options.placement(),
             )
             .await?;
         Ok(Sent {
@@ -759,12 +761,14 @@ impl super::ClaudeCodeRuns {
         self.deliver(
             gate,
             &id,
-            &prompt,
-            images,
-            files,
+            super::Outbound {
+                text: &prompt,
+                images,
+                files,
+                qid: options.message_id.clone(),
+                placement: Placement::default(),
+            },
             recipe,
-            options.message_id.clone(),
-            Placement::default(),
         )
         .await?;
         Ok(id)

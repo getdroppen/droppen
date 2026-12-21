@@ -29,9 +29,9 @@ impl ClaudeCodeRuns {
     /// missing, unexecutable or refused by the shim is a failure of *this*
     /// request and is reported as one. Everything afterwards is the driver's.
     ///
-    /// `qid` is the queue id to deliver under, when the send path chose one;
-    /// `None` mints one. `placement` is where it waits in a running resident's
-    /// queue; the message that starts one is its first.
+    /// `msg.qid` is the queue id to deliver under, when the send path chose
+    /// one; `None` mints one. `msg.placement` is where it waits in a running
+    /// resident's queue; the message that starts one is its first.
     ///
     /// # Returns only once the message is on disk
     ///
@@ -44,38 +44,28 @@ impl ClaudeCodeRuns {
     /// Posting and returning, as this once did, answered `200` while the message
     /// was still sitting in the driver's inbox, and a `SIGKILL` in that window
     /// lost a message the user had been told was accepted.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn deliver(
-        self: &Arc<Self>,
-        gate: &SpawnGate,
-        id: &str,
-        text: &str,
-        images: Vec<String>,
-        files: Vec<String>,
-        recipe: Recipe,
-        qid: Option<String>,
-        placement: Placement,
-    ) -> Result<Delivery, InjectError> {
-        self.deliver_with_cold(gate, id, text, images, files, recipe.clone(), recipe, qid, placement)
-            .await
+    pub(super) async fn deliver(self: &Arc<Self>, gate: &SpawnGate, id: &str, msg: Outbound<'_>, recipe: Recipe) -> Result<Delivery, InjectError> {
+        self.deliver_with_cold(gate, id, msg, recipe.clone(), recipe).await
     }
 
     /// [`Self::deliver`], carrying a separate `cold_recipe` used whenever no
     /// live resident accepts the message under `gate` (including the retry pass
     /// after an exiting driver drops `recorded` unanswered).
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn deliver_with_cold(
         self: &Arc<Self>,
         gate: &SpawnGate,
         id: &str,
-        text: &str,
-        images: Vec<String>,
-        files: Vec<String>,
+        msg: Outbound<'_>,
         live_recipe: Recipe,
         cold_recipe: Recipe,
-        qid: Option<String>,
-        placement: Placement,
     ) -> Result<Delivery, InjectError> {
+        let Outbound {
+            text,
+            images,
+            files,
+            qid,
+            placement,
+        } = msg;
         let qid = qid.unwrap_or_else(new_uuid);
         let mut cold_recipe = Some(cold_recipe);
         // Up to three passes: if an exiting driver ended before recording this
@@ -605,6 +595,36 @@ impl ClaudeCodeRuns {
             return PermissionOutcome::NoResident;
         }
         answer.await.unwrap_or(PermissionOutcome::NoResident)
+    }
+}
+
+/// The outbound message handed to [`ClaudeCodeRuns::deliver`] and
+/// [`ClaudeCodeRuns::deliver_with_cold`].
+pub(super) struct Outbound<'a> {
+    /// Prompt text to send to the resident.
+    pub(super) text: &'a str,
+    /// Image attachment paths carried beside the prompt.
+    pub(super) images: Vec<String>,
+    /// File attachment paths carried beside the prompt.
+    pub(super) files: Vec<String>,
+    /// Queue id chosen by the send path; `None` mints a fresh one.
+    pub(super) qid: Option<String>,
+    /// Where the message waits in a running resident's queue.
+    pub(super) placement: Placement,
+}
+
+#[cfg(test)]
+impl<'a> Outbound<'a> {
+    /// A plain-text message with no attachments, no preset queue id, and
+    /// default queue placement.
+    pub(super) fn text(text: &'a str) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+            files: Vec::new(),
+            qid: None,
+            placement: Placement::default(),
+        }
     }
 }
 
