@@ -81,10 +81,11 @@ pub(super) async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, 
             Some((found, ended))
         }
     };
+    let poller = StatusPoller(drive);
     if let Some((found, ended)) = found {
-        report_turn(drive, source, id, &subject, &found, ended).await;
+        poller.report_turn(source, id, &subject, &found, ended).await;
     }
-    flush_ancestors(drive, &subject).await;
+    poller.flush_ancestors(&subject).await;
 }
 
 /// Whether a session still has work in hand once its turn closed.
@@ -118,106 +119,9 @@ pub(in crate::agents) async fn adopt(drive: &Arc<Drive>, source: Source, id: &st
         tracker.note_turn_ended(subject.clone(), has_resident, busy_after(&ended), false);
         (found, ended)
     };
-    report_turn(drive, source, id, &subject, &found, ended).await;
-    flush_ancestors(drive, &subject).await;
-}
-
-async fn report_turn(drive: &Arc<Drive>, source: Source, id: &str, subject: &str, found: &[Watcher], ended: TurnEnded) {
-    let queued = ended.resident.as_ref().is_some_and(|r| r.queued > 0);
-    let (event, kind, class) = match ended.outcome {
-        InjectionRunState::Running => return,
-        // Not idle: the turn queued behind this one is about to start, and its
-        // end is the one to report.
-        InjectionRunState::Ok if queued => return,
-        InjectionRunState::Ok => (StatusEvent::TurnEnd, None, None),
-        InjectionRunState::Failed => {
-            // The driver's word first: a cancelled ACP turn and an interrupted
-            // Codex one end with no text to read it from, and a failure with
-            // no text is no interruption.
-            let (kind, class) = if ended.interrupted {
-                (ErrorKind::Interrupted, None)
-            } else {
-                classify_error(ended.error.as_deref().unwrap_or_default())
-            };
-            // A stop that hands the session straight to the message queued
-            // behind it — `send_message`'s `interrupt` — is no stop.
-            if kind == ErrorKind::Interrupted && queued {
-                return;
-            }
-            (StatusEvent::Error, Some(kind), class)
-        }
-    };
-    let background = ended.resident.as_ref().map_or(0, |r| r.background);
-    let mut rotation = None;
-    // A limit the rotation acts on is followed by its decision: a session moved
-    // to another account carries on there and has not stopped.
-    if let Some(class) = class {
-        if rotation_possible(drive, source, id, class).await {
-            match rotation_after(drive, subject, ended.at).await {
-                Some(rotated) if rotated.switched => {
-                    tracing::debug!(session = %subject, "agents: the limit moved the session to another account; no receipt");
-                    return;
-                }
-                Some(rotated) => rotation = Some(one_line(&rotated.text, DETAIL_CHARS)),
-                None => {}
-            }
-        }
-    }
-    let facts = Facts::read(drive, source, id).await;
-    let length = facts
-        .length
-        .map(|n| n.to_string())
-        .or_else(|| drive.providers.injection_for(source, id).and_then(|injection| injection.finished_at.0))
-        .unwrap_or_else(|| format!("@{}", ended.at_ms));
-    let key = format!("{}|{}|{length}", event.as_str(), kind.map(ErrorKind::as_str).unwrap_or("-"));
-    let repeated = read_last(&drive.paths, subject).turn.as_deref() == Some(key.as_str())
-        || drive.agent_status.tracker().held.get(subject).is_some_and(|held| held.key == key);
-    if repeated {
-        tracing::debug!(session = %subject, %key, "agents: status unchanged; no receipt");
-        return;
-    }
-    // A new turn replaces a `turn_end` still held for the reportTo; the hold
-    // cap keeps running from the first.
-    let replaced = drive.agent_status.tracker().held.remove(subject);
-    if ended.drove.loop_limit && !ended.drove.user {
-        tracing::debug!(session = %subject, "agents: a turn the loop limit drove sends no receipts");
-        forget_held(drive, subject);
-        settle(drive, &Slot::Turn(key, ended.at_ms), subject);
-        return;
-    }
-    let mut notice = turn_notice(subject, event, kind, ended.at_ms, ended.error.as_deref(), facts, background);
-    notice.rotation = rotation;
-    let wants = |w: &&Watcher| w.events.contains(&event);
-    let hold = event == StatusEvent::TurnEnd && found.iter().filter(wants).any(|w| w.report_to) && !report_up_ready(drive, subject).await;
-    // A forced `archive_session` interrupted this turn: no news to whoever asked.
-    let archiver = (kind == Some(ErrorKind::Interrupted))
-        .then(|| drive.agent_status.archived_by(subject))
-        .flatten();
-    let mut receivers = Vec::new();
-    for watcher in found.iter().filter(wants) {
-        if (hold && watcher.report_to) || archiver.as_deref() == Some(watcher.receiver.as_str()) {
-            continue;
-        }
-        receivers.push(watcher.receiver.clone());
-    }
-    if hold {
-        let held = Held {
-            key,
-            at_ms: ended.at_ms,
-            since_ms: replaced.map_or(ended.at_ms, |previous| previous.since_ms),
-            drove: ended.drove.clone(),
-            background,
-            restored: false,
-        };
-        tracing::debug!(session = %subject, since = held.since_ms, "agents: holding a turn_end until what the session started settles");
-        persist_held(drive, subject, &held);
-        drive.agent_status.tracker().held.insert(subject.to_string(), held);
-        // The rest of this turn's receipts go now; its key waits for the held one.
-        send_receipts(drive, Slot::Sent(ended.at_ms), notice, receivers, &ended.drove).await;
-        return;
-    }
-    forget_held(drive, subject);
-    send_receipts(drive, Slot::Turn(key, ended.at_ms), notice, receivers, &ended.drove).await;
+    let poller = StatusPoller(drive);
+    poller.report_turn(source, id, &subject, &found, ended).await;
+    poller.flush_ancestors(&subject).await;
 }
 
 pub(super) fn turn_notice(
@@ -238,210 +142,10 @@ pub(super) fn turn_notice(
     }
 }
 
-// ------------------------------------------------------------------ settling
-
-/// [`DEPTH_FADES_AFTER`] in milliseconds.
-fn fade_ms() -> i64 {
-    i64::try_from(DEPTH_FADES_AFTER.as_millis()).unwrap_or(i64::MAX)
-}
-
-/// The sessions `parent` waits for: those reporting to it that it started,
-/// messaged, or heard a receipt from within [`DEPTH_FADES_AFTER`]. One it has
-/// not touched since is stale and does not count.
-fn children_of(drive: &Drive, parent: &str) -> Vec<String> {
-    let linked: Vec<String> = {
-        let mut tracker = drive.agent_status.tracker();
-        let Some(children) = tracker.links.get_mut(parent) else {
-            return Vec::new();
-        };
-        let fresh_since = now_ms().saturating_sub(fade_ms());
-        children.retain(|_, at| *at > fresh_since);
-        children.keys().cloned().collect()
-    };
-    linked
-        .into_iter()
-        .filter(|child| parent_of(&drive.paths, child).as_deref() == Some(parent))
-        .collect()
-}
-
-/// How many of `subject`'s children have not settled.
-async fn busy_children(drive: &Drive, subject: &str) -> usize {
-    let mut busy = 0;
-    for child in children_of(drive, subject) {
-        if !settled(drive, &child).await {
-            busy += 1;
-        }
-    }
-    busy
-}
-
-/// Whether `subject`'s `turn_end` may go to its `reportTo` now: it is idle,
-/// and every session it waits for has settled.
-async fn report_up_ready(drive: &Drive, subject: &str) -> bool {
-    idle(drive, subject) && busy_children(drive, subject).await == 0
-}
-
-/// Out of a turn, nothing queued, no input on its way, and no `turn_end` of
-/// its own held — or blocked on a person, which no amount of waiting by its
-/// parent changes. Background work alone does not count: a dev server or a
-/// background shell may run for ever. An archived session is settled.
-async fn settled(drive: &Drive, subject: &str) -> bool {
-    let Some(parsed) = AgentsCaller::parse(subject) else { return true };
-    if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
-        return true;
-    }
-    if pending_prompt(drive, parsed.source(), parsed.id()) {
-        return true;
-    }
-    idle(drive, subject) && !drive.agent_status.tracker().held.contains_key(subject)
-}
-
-/// Whether `(source, id)` waits on a permission prompt or a question.
-fn pending_prompt(drive: &Drive, source: Source, id: &str) -> bool {
-    let caps = drive.providers.capabilities(source);
-    (caps.permissions && !drive.injections.host.permissions().pending_for(id).is_empty())
-        || (caps.questions && !drive.injections.host.questions().pending_for(id).is_empty())
-}
-
-/// No turn in flight at the session's process, nothing queued but what waits
-/// on background work, and no input on its way to it. Background tasks alone
-/// leave a session idle.
-///
-/// An input a session with no work has not taken within [`STALE_INPUT`] is
-/// taken as consumed: the record is the hint, the process the authority.
-fn idle(drive: &Drive, subject: &str) -> bool {
-    let state = AgentsCaller::parse(subject).and_then(|parsed| drive.providers.resident_state(parsed.source(), parsed.id()));
-    if let Some(state) = &state {
-        if state.awaiting_background {
-            return true;
-        }
-        if state.phase != Phase::Idle || state.queued > 0 {
-            return false;
-        }
-    }
-    let mut tracker = drive.agent_status.tracker();
-    let Some(track) = tracker.sessions.get_mut(subject) else {
-        return true;
-    };
-    let now = Instant::now();
-    track.inputs.retain(|input| now.saturating_duration_since(input.at) < STALE_INPUT);
-    track.inputs.is_empty()
-}
-
-/// `subject` changed: hand on its parent's held `turn_end` if it may go now,
-/// and so on up while each one sent settles the next.
-async fn flush_ancestors(drive: &Arc<Drive>, subject: &str) {
-    let mut current = subject.to_string();
-    for _ in 0..ANCESTORS_MAX {
-        let Some(parent) = parent_of(&drive.paths, &current) else { return };
-        if !drive.agent_status.tracker().held.contains_key(&parent) || !report_up_ready(drive, &parent).await {
-            return;
-        }
-        let Some(held) = drive.agent_status.tracker().held.remove(&parent) else {
-            return;
-        };
-        fire_held(drive, &parent, held, None).await;
-        current = parent;
-    }
-}
-
 /// `subject` was archived: it has settled, so a `turn_end` held for it goes
 /// now rather than at the next look.
 pub(in crate::agents) async fn archived(drive: &Arc<Drive>, subject: &str) {
-    flush_ancestors(drive, subject).await;
-}
-
-/// Every held `turn_end` that may go now, and every one held past the cap.
-async fn flush_held(drive: &Arc<Drive>, now: i64) {
-    let cap_ms = i64::try_from(drive.agent_status.hold_cap().as_millis()).unwrap_or(i64::MAX);
-    for _ in 0..8 {
-        let held: Vec<(String, i64)> = drive
-            .agent_status
-            .tracker()
-            .held
-            .iter()
-            .map(|(subject, held)| (subject.clone(), held.since_ms))
-            .collect();
-        let mut fired = false;
-        for (subject, since_ms) in held {
-            let ready = report_up_ready(drive, &subject).await;
-            let waited = now.saturating_sub(since_ms);
-            if !ready && waited < cap_ms {
-                continue;
-            }
-            let capped = if ready {
-                None
-            } else {
-                Some(HeldFor {
-                    ms: waited,
-                    busy: busy_children(drive, &subject).await,
-                    restored: false,
-                })
-            };
-            let Some(held) = drive.agent_status.tracker().held.remove(&subject) else {
-                continue;
-            };
-            fire_held(drive, &subject, held, capped).await;
-            fired = true;
-        }
-        if !fired {
-            return;
-        }
-    }
-}
-
-/// The held `turn_end` of `subject`, to its `reportTo`; `capped` when the hold
-/// cap sent it while the sessions it waited for were still at work.
-async fn fire_held(drive: &Arc<Drive>, subject: &str, held: Held, capped: Option<HeldFor>) {
-    let Some(parsed) = AgentsCaller::parse(subject) else { return };
-    let receivers: Vec<String> = watchers_of(&drive.paths, subject)
-        .into_iter()
-        .filter(|w| w.report_to && w.events.contains(&StatusEvent::TurnEnd))
-        .map(|w| w.receiver)
-        .collect();
-    let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
-    let mut notice = turn_notice(subject, StatusEvent::TurnEnd, None, held.at_ms, None, facts, held.background);
-    notice.held = if held.restored {
-        Some(HeldFor {
-            ms: now_ms().saturating_sub(held.since_ms),
-            busy: 0,
-            restored: true,
-        })
-    } else {
-        capped
-    };
-    send_receipts(drive, Slot::Turn(held.key.clone(), held.at_ms), notice, receivers, &held.drove).await;
-    forget_held(drive, subject);
-}
-
-/// Whether a limit of `class` on this session's turn may move it to another
-/// account, so that a decision follows: the provider rotates, the class is one
-/// that rotates, and the session is bound to an account in the pool.
-async fn rotation_possible(drive: &Drive, source: Source, id: &str, class: LimitClass) -> bool {
-    if !drive.providers.capabilities(source).rotations || !droppen_accounts::rotation::rotates_on(class) {
-        return false;
-    }
-    let Some(bound) = drive.accounts.session_account_id(id).await else {
-        return false;
-    };
-    drive.accounts.get(&bound).await.is_some_and(|account| account.rotation)
-}
-
-/// The account decision that answered a limit at `since`, waited for up to
-/// the rotation's grace.
-async fn rotation_after(drive: &Drive, subject: &str, since: Instant) -> Option<Rotated> {
-    let deadline = since + drive.agent_status.settings().rotation_grace;
-    loop {
-        let decided = drive.agent_status.tracker().rotations.get(subject).filter(|r| r.at >= since).cloned();
-        if decided.is_some() {
-            return decided;
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        tokio::time::sleep(ROTATION_POLL.min(deadline - now)).await;
-    }
+    StatusPoller(drive).flush_ancestors(subject).await;
 }
 
 // ------------------------------------------------------------------ the look
@@ -533,51 +237,398 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
             })
             .collect()
     };
+    let poller = StatusPoller(drive);
     for subject in exited {
-        report_exit(drive, &subject, &watched[&subject], now).await;
+        poller.report_exit(&subject, &watched[&subject], now).await;
     }
     if let Some(after) = drive.agent_status.settings().waiting_after {
-        report_waits(drive, &watched, &pending, after, now).await;
+        poller.report_waits(&watched, &pending, after, now).await;
     }
-    flush_held(drive, now).await;
+    poller.flush_held(now).await;
 }
 
-/// What drove nothing: a polled state's receipts carry the session's last depth.
-fn polled_drove(drive: &Drive, subject: &str) -> Drove {
-    let depth = drive
-        .agent_status
-        .tracker()
-        .sessions
-        .get(subject)
-        .map_or(0, |track| track.faded_depth(Instant::now()));
-    Drove { depth, ..Drove::default() }
+// ------------------------------------------------------------------ poller
+
+/// Context borrowing a [`Drive`] for status-polling, settling, and receipt-reporting helpers.
+struct StatusPoller<'a>(&'a Arc<Drive>);
+
+impl StatusPoller<'_> {
+    async fn report_turn(&self, source: Source, id: &str, subject: &str, found: &[Watcher], ended: TurnEnded) {
+        let drive = self.0;
+        let queued = ended.resident.as_ref().is_some_and(|r| r.queued > 0);
+        let (event, kind, class) = match ended.outcome {
+            InjectionRunState::Running => return,
+            // Not idle: the turn queued behind this one is about to start, and its
+            // end is the one to report.
+            InjectionRunState::Ok if queued => return,
+            InjectionRunState::Ok => (StatusEvent::TurnEnd, None, None),
+            InjectionRunState::Failed => {
+                // The driver's word first: a cancelled ACP turn and an interrupted
+                // Codex one end with no text to read it from, and a failure with
+                // no text is no interruption.
+                let (kind, class) = if ended.interrupted {
+                    (ErrorKind::Interrupted, None)
+                } else {
+                    classify_error(ended.error.as_deref().unwrap_or_default())
+                };
+                // A stop that hands the session straight to the message queued
+                // behind it — `send_message`'s `interrupt` — is no stop.
+                if kind == ErrorKind::Interrupted && queued {
+                    return;
+                }
+                (StatusEvent::Error, Some(kind), class)
+            }
+        };
+        let background = ended.resident.as_ref().map_or(0, |r| r.background);
+        let mut rotation = None;
+        // A limit the rotation acts on is followed by its decision: a session moved
+        // to another account carries on there and has not stopped.
+        if let Some(class) = class {
+            if self.rotation_possible(source, id, class).await {
+                match self.rotation_after(subject, ended.at).await {
+                    Some(rotated) if rotated.switched => {
+                        tracing::debug!(session = %subject, "agents: the limit moved the session to another account; no receipt");
+                        return;
+                    }
+                    Some(rotated) => rotation = Some(one_line(&rotated.text, DETAIL_CHARS)),
+                    None => {}
+                }
+            }
+        }
+        let facts = Facts::read(drive, source, id).await;
+        let length = facts
+            .length
+            .map(|n| n.to_string())
+            .or_else(|| drive.providers.injection_for(source, id).and_then(|injection| injection.finished_at.0))
+            .unwrap_or_else(|| format!("@{}", ended.at_ms));
+        let key = format!("{}|{}|{length}", event.as_str(), kind.map(ErrorKind::as_str).unwrap_or("-"));
+        let repeated = read_last(&drive.paths, subject).turn.as_deref() == Some(key.as_str())
+            || drive.agent_status.tracker().held.get(subject).is_some_and(|held| held.key == key);
+        if repeated {
+            tracing::debug!(session = %subject, %key, "agents: status unchanged; no receipt");
+            return;
+        }
+        // A new turn replaces a `turn_end` still held for the reportTo; the hold
+        // cap keeps running from the first.
+        let replaced = drive.agent_status.tracker().held.remove(subject);
+        if ended.drove.loop_limit && !ended.drove.user {
+            tracing::debug!(session = %subject, "agents: a turn the loop limit drove sends no receipts");
+            forget_held(drive, subject);
+            settle(drive, &Slot::Turn(key, ended.at_ms), subject);
+            return;
+        }
+        let mut notice = turn_notice(subject, event, kind, ended.at_ms, ended.error.as_deref(), facts, background);
+        notice.rotation = rotation;
+        let wants = |w: &&Watcher| w.events.contains(&event);
+        let hold = event == StatusEvent::TurnEnd && found.iter().filter(wants).any(|w| w.report_to) && !self.report_up_ready(subject).await;
+        // A forced `archive_session` interrupted this turn: no news to whoever asked.
+        let archiver = (kind == Some(ErrorKind::Interrupted))
+            .then(|| drive.agent_status.archived_by(subject))
+            .flatten();
+        let mut receivers = Vec::new();
+        for watcher in found.iter().filter(wants) {
+            if (hold && watcher.report_to) || archiver.as_deref() == Some(watcher.receiver.as_str()) {
+                continue;
+            }
+            receivers.push(watcher.receiver.clone());
+        }
+        if hold {
+            let held = Held {
+                key,
+                at_ms: ended.at_ms,
+                since_ms: replaced.map_or(ended.at_ms, |previous| previous.since_ms),
+                drove: ended.drove.clone(),
+                background,
+                restored: false,
+            };
+            tracing::debug!(session = %subject, since = held.since_ms, "agents: holding a turn_end until what the session started settles");
+            persist_held(drive, subject, &held);
+            drive.agent_status.tracker().held.insert(subject.to_string(), held);
+            // The rest of this turn's receipts go now; its key waits for the held one.
+            send_receipts(drive, Slot::Sent(ended.at_ms), notice, receivers, &ended.drove).await;
+            return;
+        }
+        forget_held(drive, subject);
+        send_receipts(drive, Slot::Turn(key, ended.at_ms), notice, receivers, &ended.drove).await;
+    }
+
+    // -------------------------------------------------------------- settling
+
+    /// The sessions `parent` waits for: those reporting to it that it started,
+    /// messaged, or heard a receipt from within [`DEPTH_FADES_AFTER`]. One it has
+    /// not touched since is stale and does not count.
+    fn children_of(&self, parent: &str) -> Vec<String> {
+        let drive = self.0;
+        let linked: Vec<String> = {
+            let mut tracker = drive.agent_status.tracker();
+            let Some(children) = tracker.links.get_mut(parent) else {
+                return Vec::new();
+            };
+            let fresh_since = now_ms().saturating_sub(fade_ms());
+            children.retain(|_, at| *at > fresh_since);
+            children.keys().cloned().collect()
+        };
+        linked
+            .into_iter()
+            .filter(|child| parent_of(&drive.paths, child).as_deref() == Some(parent))
+            .collect()
+    }
+
+    /// How many of `subject`'s children have not settled.
+    async fn busy_children(&self, subject: &str) -> usize {
+        let mut busy = 0;
+        for child in self.children_of(subject) {
+            if !self.settled(&child).await {
+                busy += 1;
+            }
+        }
+        busy
+    }
+
+    /// Whether `subject`'s `turn_end` may go to its `reportTo` now: it is idle,
+    /// and every session it waits for has settled.
+    async fn report_up_ready(&self, subject: &str) -> bool {
+        self.idle(subject) && self.busy_children(subject).await == 0
+    }
+
+    /// Out of a turn, nothing queued, no input on its way, and no `turn_end` of
+    /// its own held — or blocked on a person, which no amount of waiting by its
+    /// parent changes. Background work alone does not count: a dev server or a
+    /// background shell may run for ever. An archived session is settled.
+    async fn settled(&self, subject: &str) -> bool {
+        let drive = self.0;
+        let Some(parsed) = AgentsCaller::parse(subject) else { return true };
+        if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
+            return true;
+        }
+        if self.pending_prompt(parsed.source(), parsed.id()) {
+            return true;
+        }
+        self.idle(subject) && !drive.agent_status.tracker().held.contains_key(subject)
+    }
+
+    /// Whether `(source, id)` waits on a permission prompt or a question.
+    fn pending_prompt(&self, source: Source, id: &str) -> bool {
+        let drive = self.0;
+        let caps = drive.providers.capabilities(source);
+        (caps.permissions && !drive.injections.host.permissions().pending_for(id).is_empty())
+            || (caps.questions && !drive.injections.host.questions().pending_for(id).is_empty())
+    }
+
+    /// No turn in flight at the session's process, nothing queued but what waits
+    /// on background work, and no input on its way to it. Background tasks alone
+    /// leave a session idle.
+    ///
+    /// An input a session with no work has not taken within [`STALE_INPUT`] is
+    /// taken as consumed: the record is the hint, the process the authority.
+    fn idle(&self, subject: &str) -> bool {
+        let drive = self.0;
+        let state = AgentsCaller::parse(subject).and_then(|parsed| drive.providers.resident_state(parsed.source(), parsed.id()));
+        if let Some(state) = &state {
+            if state.awaiting_background {
+                return true;
+            }
+            if state.phase != Phase::Idle || state.queued > 0 {
+                return false;
+            }
+        }
+        let mut tracker = drive.agent_status.tracker();
+        let Some(track) = tracker.sessions.get_mut(subject) else {
+            return true;
+        };
+        let now = Instant::now();
+        track.inputs.retain(|input| now.saturating_duration_since(input.at) < STALE_INPUT);
+        track.inputs.is_empty()
+    }
+
+    /// `subject` changed: hand on its parent's held `turn_end` if it may go now,
+    /// and so on up while each one sent settles the next.
+    async fn flush_ancestors(&self, subject: &str) {
+        let drive = self.0;
+        let mut current = subject.to_string();
+        for _ in 0..ANCESTORS_MAX {
+            let Some(parent) = parent_of(&drive.paths, &current) else { return };
+            if !drive.agent_status.tracker().held.contains_key(&parent) || !self.report_up_ready(&parent).await {
+                return;
+            }
+            let Some(held) = drive.agent_status.tracker().held.remove(&parent) else {
+                return;
+            };
+            self.fire_held(&parent, held, None).await;
+            current = parent;
+        }
+    }
+
+    /// Every held `turn_end` that may go now, and every one held past the cap.
+    async fn flush_held(&self, now: i64) {
+        let drive = self.0;
+        let cap_ms = i64::try_from(drive.agent_status.hold_cap().as_millis()).unwrap_or(i64::MAX);
+        for _ in 0..8 {
+            let held: Vec<(String, i64)> = drive
+                .agent_status
+                .tracker()
+                .held
+                .iter()
+                .map(|(subject, held)| (subject.clone(), held.since_ms))
+                .collect();
+            let mut fired = false;
+            for (subject, since_ms) in held {
+                let ready = self.report_up_ready(&subject).await;
+                let waited = now.saturating_sub(since_ms);
+                if !ready && waited < cap_ms {
+                    continue;
+                }
+                let capped = if ready {
+                    None
+                } else {
+                    Some(HeldFor {
+                        ms: waited,
+                        busy: self.busy_children(&subject).await,
+                        restored: false,
+                    })
+                };
+                let Some(held) = drive.agent_status.tracker().held.remove(&subject) else {
+                    continue;
+                };
+                self.fire_held(&subject, held, capped).await;
+                fired = true;
+            }
+            if !fired {
+                return;
+            }
+        }
+    }
+
+    /// The held `turn_end` of `subject`, to its `reportTo`; `capped` when the hold
+    /// cap sent it while the sessions it waited for were still at work.
+    async fn fire_held(&self, subject: &str, held: Held, capped: Option<HeldFor>) {
+        let drive = self.0;
+        let Some(parsed) = AgentsCaller::parse(subject) else { return };
+        let receivers: Vec<String> = watchers_of(&drive.paths, subject)
+            .into_iter()
+            .filter(|w| w.report_to && w.events.contains(&StatusEvent::TurnEnd))
+            .map(|w| w.receiver)
+            .collect();
+        let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
+        let mut notice = turn_notice(subject, StatusEvent::TurnEnd, None, held.at_ms, None, facts, held.background);
+        notice.held = if held.restored {
+            Some(HeldFor {
+                ms: now_ms().saturating_sub(held.since_ms),
+                busy: 0,
+                restored: true,
+            })
+        } else {
+            capped
+        };
+        send_receipts(drive, Slot::Turn(held.key.clone(), held.at_ms), notice, receivers, &held.drove).await;
+        forget_held(drive, subject);
+    }
+
+    /// Whether a limit of `class` on this session's turn may move it to another
+    /// account, so that a decision follows: the provider rotates, the class is one
+    /// that rotates, and the session is bound to an account in the pool.
+    async fn rotation_possible(&self, source: Source, id: &str, class: LimitClass) -> bool {
+        let drive = self.0;
+        if !drive.providers.capabilities(source).rotations || !droppen_accounts::rotation::rotates_on(class) {
+            return false;
+        }
+        let Some(bound) = drive.accounts.session_account_id(id).await else {
+            return false;
+        };
+        drive.accounts.get(&bound).await.is_some_and(|account| account.rotation)
+    }
+
+    /// The account decision that answered a limit at `since`, waited for up to
+    /// the rotation's grace.
+    async fn rotation_after(&self, subject: &str, since: Instant) -> Option<Rotated> {
+        let drive = self.0;
+        let deadline = since + drive.agent_status.settings().rotation_grace;
+        loop {
+            let decided = drive.agent_status.tracker().rotations.get(subject).filter(|r| r.at >= since).cloned();
+            if decided.is_some() {
+                return decided;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            tokio::time::sleep(ROTATION_POLL.min(deadline - now)).await;
+        }
+    }
+
+    // -------------------------------------------------------------- the look
+
+    /// What drove nothing: a polled state's receipts carry the session's last depth.
+    fn polled_drove(&self, subject: &str) -> Drove {
+        let drive = self.0;
+        let depth = drive
+            .agent_status
+            .tracker()
+            .sessions
+            .get(subject)
+            .map_or(0, |track| track.faded_depth(Instant::now()));
+        Drove { depth, ..Drove::default() }
+    }
+
+    async fn report_exit(&self, subject: &str, found: &[Watcher], now: i64) {
+        let drive = self.0;
+        let Some(parsed) = AgentsCaller::parse(subject) else { return };
+        let last = read_last(&drive.paths, subject);
+        let reported_death = last.turn.as_deref().is_some_and(|key| key.starts_with("error|process_exit|"));
+        if reported_death && now.saturating_sub(last.turn_at) < EXIT_ECHO_WINDOW_MS {
+            tracing::debug!(session = %subject, "agents: the failed turn already reported this exit");
+            return;
+        }
+        let receivers = receivers_of(found, StatusEvent::Exit);
+        if receivers.is_empty() {
+            return;
+        }
+        // Archiving — `archive_session`, or a person — ends the process on
+        // purpose; a forced archive's interrupted turn has already said so.
+        if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
+            tracing::debug!(session = %subject, "agents: an archived session's process went; no exit receipt");
+            return;
+        }
+        let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
+        let notice = Notice {
+            status: "exited".to_string(),
+            ..Notice::new(StatusEvent::Exit, subject, facts, now, now)
+        };
+        let drove = self.polled_drove(subject);
+        send_receipts(drive, Slot::Exit(now), notice, receivers, &drove).await;
+    }
+
+    async fn report_waits(&self, watched: &Watching, prompts: &Prompts, after: Duration, now: i64) {
+        let drive = self.0;
+        let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
+        for (subject, found) in watched {
+            let Some(parsed) = AgentsCaller::parse(subject) else { continue };
+            let Some(pending) = prompts.oldest(drive, parsed.source(), parsed.id()) else {
+                continue;
+            };
+            if now.saturating_sub(pending.created_ms) < after_ms {
+                continue;
+            }
+            if read_last(&drive.paths, subject).waiting.as_deref() == Some(pending.request_id.as_str()) {
+                continue;
+            }
+            let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
+            let notice = Notice {
+                status: if pending.question { "waiting_question" } else { "waiting_permission" }.to_string(),
+                detail: Some(one_line(&pending.what, DETAIL_CHARS)),
+                request_id: Some(pending.request_id.clone()),
+                ..Notice::new(StatusEvent::Waiting, subject, facts, pending.created_ms, now)
+            };
+            let slot = Slot::Waiting(pending.request_id.clone(), pending.created_ms);
+            let drove = self.polled_drove(subject);
+            send_receipts(drive, slot, notice, receivers_of(found, StatusEvent::Waiting), &drove).await;
+        }
+    }
 }
 
-async fn report_exit(drive: &Arc<Drive>, subject: &str, found: &[Watcher], now: i64) {
-    let Some(parsed) = AgentsCaller::parse(subject) else { return };
-    let last = read_last(&drive.paths, subject);
-    let reported_death = last.turn.as_deref().is_some_and(|key| key.starts_with("error|process_exit|"));
-    if reported_death && now.saturating_sub(last.turn_at) < EXIT_ECHO_WINDOW_MS {
-        tracing::debug!(session = %subject, "agents: the failed turn already reported this exit");
-        return;
-    }
-    let receivers = receivers_of(found, StatusEvent::Exit);
-    if receivers.is_empty() {
-        return;
-    }
-    // Archiving — `archive_session`, or a person — ends the process on
-    // purpose; a forced archive's interrupted turn has already said so.
-    if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
-        tracing::debug!(session = %subject, "agents: an archived session's process went; no exit receipt");
-        return;
-    }
-    let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
-    let notice = Notice {
-        status: "exited".to_string(),
-        ..Notice::new(StatusEvent::Exit, subject, facts, now, now)
-    };
-    let drove = polled_drove(drive, subject);
-    send_receipts(drive, Slot::Exit(now), notice, receivers, &drove).await;
+/// [`DEPTH_FADES_AFTER`] in milliseconds.
+fn fade_ms() -> i64 {
+    i64::try_from(DEPTH_FADES_AFTER.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The oldest prompt a session is waiting on.
@@ -646,31 +697,5 @@ fn keep_oldest(map: &mut HashMap<String, Pending>, session: String, pending: Pen
         _ => {
             map.insert(session, pending);
         }
-    }
-}
-
-async fn report_waits(drive: &Arc<Drive>, watched: &Watching, prompts: &Prompts, after: Duration, now: i64) {
-    let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
-    for (subject, found) in watched {
-        let Some(parsed) = AgentsCaller::parse(subject) else { continue };
-        let Some(pending) = prompts.oldest(drive, parsed.source(), parsed.id()) else {
-            continue;
-        };
-        if now.saturating_sub(pending.created_ms) < after_ms {
-            continue;
-        }
-        if read_last(&drive.paths, subject).waiting.as_deref() == Some(pending.request_id.as_str()) {
-            continue;
-        }
-        let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
-        let notice = Notice {
-            status: if pending.question { "waiting_question" } else { "waiting_permission" }.to_string(),
-            detail: Some(one_line(&pending.what, DETAIL_CHARS)),
-            request_id: Some(pending.request_id.clone()),
-            ..Notice::new(StatusEvent::Waiting, subject, facts, pending.created_ms, now)
-        };
-        let slot = Slot::Waiting(pending.request_id.clone(), pending.created_ms);
-        let drove = polled_drove(drive, subject);
-        send_receipts(drive, slot, notice, receivers_of(found, StatusEvent::Waiting), &drove).await;
     }
 }
