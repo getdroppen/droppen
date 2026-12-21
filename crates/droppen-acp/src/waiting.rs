@@ -63,7 +63,7 @@ struct OpenCommand {
     /// the transcript.
     id: String,
     /// What it runs: the agent's `toolSummary`, else the call's title.
-    summary: Option<String>,
+    summary: Option<Summary>,
     /// When it started running, by this server's clock.
     started_at: String,
     /// When it started running, for its wait: none while it waits to start,
@@ -73,6 +73,25 @@ struct OpenCommand {
     wait: Duration,
     /// Its wait ran out: it is reported.
     shown: bool,
+}
+
+/// What a call runs, and who said it.
+#[derive(Debug, Clone)]
+enum Summary {
+    /// The agent's own `toolSummary`: only a newer one replaces it.
+    Input(String),
+    /// The call's title, which may be a placeholder: a later title or the
+    /// agent's summary replaces it.
+    Title(String),
+}
+
+impl Summary {
+    /// What it says, whoever said it.
+    fn text(&self) -> &str {
+        match self {
+            Summary::Input(text) | Summary::Title(text) => text,
+        }
+    }
 }
 
 impl OpenCommands {
@@ -91,7 +110,9 @@ impl OpenCommands {
                 {
                     self.calls.push(OpenCommand {
                         id: call.tool_call_id.clone(),
-                        summary: tool_summary(call.raw_input.as_ref()).or_else(|| text_of(Some(&call.title))),
+                        summary: tool_summary(call.raw_input.as_ref())
+                            .map(Summary::Input)
+                            .or_else(|| text_of(Some(&call.title)).map(Summary::Title)),
                         started_at: iso8601(SystemTime::now()),
                         since: (call.status != Some(ToolCallStatus::Pending)).then_some(now),
                         wait: wait_of(call.raw_input.as_ref()).unwrap_or(DEFAULT_WAIT),
@@ -124,22 +145,22 @@ impl OpenCommands {
                     _ => {}
                 }
                 // An agent may leave the input to the first update, as it may
-                // for the transcript (`Translator::update`). Its own summary
-                // wins over a title, as when the call came in.
+                // for the transcript (`Translator::update`), and refine a
+                // placeholder title. Its own summary wins over any title.
                 if let Some(wait) = wait_of(update.raw_input.as_ref()) {
                     open.wait = wait;
                 }
                 let summary = match tool_summary(update.raw_input.as_ref()) {
-                    None if open.summary.is_none() => text_of(update.title.as_deref()),
-                    summary => summary,
+                    Some(said) => Some(Summary::Input(said)),
+                    None if matches!(open.summary, Some(Summary::Input(_))) => None,
+                    None => text_of(update.title.as_deref()).map(Summary::Title),
                 };
-                match summary {
-                    Some(summary) if open.summary.as_ref() != Some(&summary) => {
-                        open.summary = Some(summary);
-                        changed || open.shown
-                    }
-                    _ => changed,
-                }
+                let Some(summary) = summary else {
+                    return changed;
+                };
+                let anew = open.summary.as_ref().map(Summary::text) != Some(summary.text());
+                open.summary = Some(summary);
+                changed || (anew && open.shown)
             }
             _ => false,
         }
@@ -181,7 +202,7 @@ impl OpenCommands {
             .map(|open| BackgroundTask {
                 id: open.id.clone(),
                 tool_use_id: Some(open.id.clone()).into(),
-                description: open.summary.clone().into(),
+                description: open.summary.as_ref().map(|summary| summary.text().to_owned()).into(),
                 task_type: Some(TASK_TYPE.to_string()).into(),
                 started_at: Some(open.started_at.clone()).into(),
                 subagent_type: Optional(None),

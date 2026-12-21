@@ -228,3 +228,27 @@ fn the_calls_kept_and_the_tasks_listed_are_bounded() {
     assert_eq!(open.count(), super::MOST_KEPT);
     assert_eq!(open.tasks()[0].id, "c1");
 }
+
+/// An agent may give a call a placeholder title and a better one in a later
+/// update: the later title says what the call runs, until the agent's own
+/// summary does.
+#[test]
+fn a_later_title_replaces_a_title_but_not_the_agents_summary() {
+    let start = Instant::now();
+    let description = |open: &OpenCommands| open.tasks()[0].description.as_ref().cloned();
+    let retitled = |title: &str| update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": title}));
+    let mut open = OpenCommands::default();
+    let placeholder = update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "exec", "kind": "execute"}));
+    open.note(&placeholder, start);
+    open.show_due(start + DEFAULT_WAIT);
+    assert_eq!(description(&open).as_deref(), Some("exec"));
+
+    assert!(open.note(&retitled("cargo test"), start + DEFAULT_WAIT), "a reported call says anew what it runs");
+    assert_eq!(description(&open).as_deref(), Some("cargo test"));
+    assert!(!open.note(&retitled("cargo test"), start + DEFAULT_WAIT), "the same title again changes nothing");
+
+    let summed_up = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": {"toolSummary": "run the tests"}}));
+    assert!(open.note(&summed_up, start + DEFAULT_WAIT));
+    assert!(!open.note(&retitled("cargo test --all"), start + DEFAULT_WAIT), "a title does not replace the agent's summary");
+    assert_eq!(description(&open).as_deref(), Some("run the tests"));
+}
