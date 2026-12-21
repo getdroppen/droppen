@@ -27,7 +27,7 @@ import {
   RunningCallsContext,
 } from "../src/features/sessions/transcript-context.js";
 import { externalResultsForGroup, pairToolResults, runningCallIds } from "../src/features/sessions/transcript-groups.js";
-import { ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
+import { AgentTranscriptBody, ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
 import {
   ModelFallbackNotice,
   modelFallbackOf,
@@ -350,6 +350,37 @@ test("an orphaned call from an earlier turn stays quiet while a newer turn is wo
   );
   assert.doesNotMatch(orphanHtml, /data-live/, "earlier turn's orphan call must not light up");
   assert.match(activeHtml, /data-live/, "current turn's unanswered call shows the running dot");
+});
+
+test("AgentTranscriptBody marks its own active-turn call as running without inheriting parent ids", () => {
+  const orphan = call({ toolUseId: "sub-old", text: "old subagent call" });
+  const active = call({ toolUseId: "sub-live", text: "active subagent call" });
+  const fakeQuery = {
+    data: {
+      items: [
+        item({ role: "user", kind: "text", text: "turn 1" }),
+        orphan,
+        item({ role: "user", kind: "text", text: "turn 2" }),
+        active,
+      ],
+      omittedItems: 0,
+      totalItems: 4,
+    },
+    error: null,
+    isFetching: false,
+    refetch: async () => undefined,
+  } as unknown as Parameters<typeof AgentTranscriptBody>[0]["query"];
+  const html = draw(
+    <RunningCallsContext.Provider value={new Set(["sub-old"])}>
+      <LiveContext.Provider value={true}>
+        <AgentTranscriptBody query={fakeQuery} session={session} />
+      </LiveContext.Provider>
+    </RunningCallsContext.Provider>,
+  );
+  const oldRow = html.slice(html.indexOf("old subagent call"), html.indexOf("turn 2"));
+  const liveRow = html.slice(html.indexOf("active subagent call"));
+  assert.doesNotMatch(oldRow, /data-live/, "earlier subagent turn orphan must not light up even if parent set had its id");
+  assert.match(liveRow, /data-live/, "active subagent turn unanswered call shows running dot");
 });
 
 /* ── boilerplate results, in words ──────────────────────────────────────── */

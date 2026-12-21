@@ -19,7 +19,7 @@ import { CommandChip, CompactDivider, McpNotice, ModelFallbackNotice, modelFallb
 import { userTextKind } from "@/features/sessions/cross-session";
 import { PeerMessageRow, PeerReceiptLine } from "@/features/sessions/peer-message";
 import { FOLD_MOUNTED_EVENT, OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
-import { countSteps, foldClassOf, modelOf, pairToolResults, sameExternalResults } from "@/features/sessions/transcript-groups";
+import { countSteps, foldClassOf, modelOf, pairToolResults, runningCallIds, sameExternalResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
@@ -35,7 +35,6 @@ import {
   InRaisedSurfaceContext,
   InStepGroupContext,
   LiveContext,
-  NO_RUNNING_CALLS,
   PairingContext,
   QuestionsContext,
   RunningCallsContext,
@@ -43,6 +42,7 @@ import {
   StepNumberContext,
   type SubagentCtx,
   type TranscriptItem,
+  useStableIdSet,
 } from "@/features/sessions/transcript-context";
 
 /**
@@ -317,9 +317,17 @@ export function AgentTranscriptBody({
   flush?: boolean;
 }) {
   const { t } = useTranslation();
+  const live = useContext(LiveContext);
   const { data, error, isFetching, refetch } = query;
-  // The subagent's transcript is its own window, so it pairs on its own.
+  // The subagent's transcript is its own window, so it pairs and tracks
+  // in-flight calls on its own (never inheriting the parent session's ids).
   const subPairing = useMemo(() => pairToolResults(data?.items ?? []), [data?.items]);
+  const subRunningCalls = useStableIdSet(
+    useMemo(
+      () => runningCallIds(data?.items ?? [], subPairing, { live, source: session.source }),
+      [data?.items, subPairing, live, session.source],
+    ),
+  );
   return (
     <div className={flush ? undefined : "ml-3 border-l border-border pr-1.5 pb-1.5"}>
       {/* A refused drill-down used to spin here for ever, which reads as a
@@ -346,7 +354,7 @@ export function AgentTranscriptBody({
         </div>
       )}
       <PairingContext.Provider value={subPairing}>
-        <RunningCallsContext.Provider value={NO_RUNNING_CALLS}>
+        <RunningCallsContext.Provider value={subRunningCalls}>
           {/* The card's own header names the *parent's* model; these messages are
               the child's, so nothing above them has said which model wrote them. */}
           <BubbleModelContext.Provider value={null}>
