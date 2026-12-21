@@ -213,11 +213,12 @@ pub(super) struct LinkTask {
     pub(super) entry: Arc<Entry>,
     /// Live unix-socket connection to the terminal's pty shim.
     pub(super) link: Link,
-    /// Outbound input and resize frames queued for the shim.
+    /// Outbound frames queued for the shim via [`Entry::tell`] (input, resize, snapshot, kill).
     pub(super) outbound: mpsc::UnboundedReceiver<Frame>,
     /// Optional raw output scanner invoked before flush coalescing.
     pub(super) on_data: Option<DataHook>,
-    /// Trailing incomplete UTF-8 bytes carried over from [`Entry::adopt_snapshot`].
+    /// Trailing UTF-8 bytes split across frame boundaries, updated by [`Entry::ingest`]
+    /// (seeded from [`Entry::adopt_snapshot`], empty for a newly spawned shim).
     pub(super) carry: Vec<u8>,
 }
 
