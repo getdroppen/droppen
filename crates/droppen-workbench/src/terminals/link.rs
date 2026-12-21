@@ -129,7 +129,18 @@ pub(super) fn start_link(
     carry: Vec<u8>,
 ) {
     let id = entry.sidecars.id().to_string();
-    tokio::spawn(run_link(registry, id, entry, link, outbound, on_data, carry));
+    tokio::spawn(
+        LinkTask {
+            registry,
+            id,
+            entry,
+            link,
+            outbound,
+            on_data,
+            carry,
+        }
+        .run(),
+    );
 }
 
 /// Read the identity of every scanned id, in the order the user's tabs are in.
@@ -192,120 +203,141 @@ impl Entry {
     }
 }
 
-/// One terminal's link: frames in, frames out, and the reconnect in between.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn run_link(
-    registry: Weak<Registry>,
-    id: String,
-    entry: Arc<Entry>,
-    mut link: Link,
-    mut outbound: mpsc::UnboundedReceiver<Frame>,
-    on_data: Option<DataHook>,
-    mut carry: Vec<u8>,
-) {
-    let mut flush_at: Option<Instant> = None;
-    // When output last went out: a chunk after a quiet interval is flushed at
-    // once, a chunk within one waits for the interval's end.
-    let mut flushed_at: Option<Instant> = None;
+/// State owned by one terminal's link task.
+pub(super) struct LinkTask {
+    /// Registry holding this terminal, upgraded on exit to reap the entry.
+    pub(super) registry: Weak<Registry>,
+    /// Terminal identifier used as the key in [`Registry`].
+    pub(super) id: String,
+    /// Shared per-terminal state (replay buffer, listeners, sidecars, detach token).
+    pub(super) entry: Arc<Entry>,
+    /// Live unix-socket connection to the terminal's pty shim.
+    pub(super) link: Link,
+    /// Outbound frames queued for the shim via [`Entry::tell`] (input, resize, snapshot, kill).
+    pub(super) outbound: mpsc::UnboundedReceiver<Frame>,
+    /// Optional raw output scanner invoked before flush coalescing.
+    pub(super) on_data: Option<DataHook>,
+    /// Trailing UTF-8 bytes split across frame boundaries, updated by [`Entry::ingest`]
+    /// (seeded from [`Entry::adopt_snapshot`], empty for a newly spawned shim).
+    pub(super) carry: Vec<u8>,
+}
 
-    let exit_code = 'linked: loop {
-        loop {
-            tokio::select! {
-                biased;
-                () = entry.detach.cancelled() => {
-                    entry.cut();
-                    return;
-                }
-                frame = link.recv() => match frame {
-                    Some(frame) => match entry.ingest( frame, &mut carry, on_data.as_ref()) {
-                        Ingested::Nothing => {}
-                        Ingested::Data => {
-                            let now = Instant::now();
-                            if entry.replay.lock().expect("terminal replay poisoned").pending.len() >= FLUSH_CAP {
-                                entry.flush();
-                                flush_at = None;
-                                flushed_at = Some(now);
-                                // A burst must not go out in one go. Frames
-                                // that piled up while this task waited for the
-                                // CPU are all ready at once, and one poll may
-                                // ingest a hundred of them at up to 256 KiB
-                                // each. That put more than `LISTENER_QUEUE_CAP`
-                                // into every client's queue before any socket
-                                // task had run, and cut off a client that was
-                                // keeping up perfectly well. Yielding after each
-                                // full flush gives every socket a turn, so the
-                                // cap measures the client, not the scheduler.
-                                tokio::task::yield_now().await;
-                            } else if flush_at.is_none() {
-                                match flushed_at {
-                                    Some(last) if now < last + FLUSH_INTERVAL => flush_at = Some(last + FLUSH_INTERVAL),
-                                    _ => {
-                                        entry.flush();
-                                        flushed_at = Some(now);
+impl LinkTask {
+    /// One terminal's link: frames in, frames out, and the reconnect in between.
+    pub(super) async fn run(self) {
+        let Self {
+            registry,
+            id,
+            entry,
+            mut link,
+            mut outbound,
+            on_data,
+            mut carry,
+        } = self;
+        let mut flush_at: Option<Instant> = None;
+        // When output last went out: a chunk after a quiet interval is flushed at
+        // once, a chunk within one waits for the interval's end.
+        let mut flushed_at: Option<Instant> = None;
+
+        let exit_code = 'linked: loop {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = entry.detach.cancelled() => {
+                        entry.cut();
+                        return;
+                    }
+                    frame = link.recv() => match frame {
+                        Some(frame) => match entry.ingest( frame, &mut carry, on_data.as_ref()) {
+                            Ingested::Nothing => {}
+                            Ingested::Data => {
+                                let now = Instant::now();
+                                if entry.replay.lock().expect("terminal replay poisoned").pending.len() >= FLUSH_CAP {
+                                    entry.flush();
+                                    flush_at = None;
+                                    flushed_at = Some(now);
+                                    // A burst must not go out in one go. Frames
+                                    // that piled up while this task waited for the
+                                    // CPU are all ready at once, and one poll may
+                                    // ingest a hundred of them at up to 256 KiB
+                                    // each. That put more than `LISTENER_QUEUE_CAP`
+                                    // into every client's queue before any socket
+                                    // task had run, and cut off a client that was
+                                    // keeping up perfectly well. Yielding after each
+                                    // full flush gives every socket a turn, so the
+                                    // cap measures the client, not the scheduler.
+                                    tokio::task::yield_now().await;
+                                } else if flush_at.is_none() {
+                                    match flushed_at {
+                                        Some(last) if now < last + FLUSH_INTERVAL => flush_at = Some(last + FLUSH_INTERVAL),
+                                        _ => {
+                                            entry.flush();
+                                            flushed_at = Some(now);
+                                        }
                                     }
                                 }
                             }
-                        }
-                        // A repaint is the whole point of reattaching: it goes
-                        // out now rather than in 16 ms.
-                        Ingested::Repaint => {
-                            entry.flush();
-                            flush_at = None;
-                        }
-                        Ingested::Exited(code) => break 'linked code,
+                            // A repaint is the whole point of reattaching: it goes
+                            // out now rather than in 16 ms.
+                            Ingested::Repaint => {
+                                entry.flush();
+                                flush_at = None;
+                            }
+                            Ingested::Exited(code) => break 'linked code,
+                        },
+                        // The shim went away. It may be restarting nothing at all —
+                        // a shim does not restart — so this is either a socket that
+                        // dropped under us or a shell that died while we were not
+                        // looking. `relink` decides which.
+                        None => break,
                     },
-                    // The shim went away. It may be restarting nothing at all —
-                    // a shim does not restart — so this is either a socket that
-                    // dropped under us or a shell that died while we were not
-                    // looking. `relink` decides which.
-                    None => break,
-                },
-                Some(frame) = outbound.recv() => {
-                    if link.send(&frame).await.is_err() {
-                        break;
+                    Some(frame) = outbound.recv() => {
+                        if link.send(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    () = deadline(flush_at) => {
+                        entry.flush();
+                        flush_at = None;
+                        flushed_at = Some(Instant::now());
                     }
                 }
-                () = deadline(flush_at) => {
-                    entry.flush();
-                    flush_at = None;
-                    flushed_at = Some(Instant::now());
+            }
+
+            // Out of the inner loop means there is no link and, until there is one
+            // again, nobody draining `outbound`. Say so *before* the backoff rather
+            // than after it: those seconds are the whole window in which a user
+            // types into a terminal that cannot hear them.
+            entry.set_linked(false);
+            entry.flush();
+            match entry.relink().await {
+                Relinked::Attached(fresh) => {
+                    link = fresh;
+                    entry.set_linked(true);
+                }
+                Relinked::Exited(code) => break 'linked code,
+                Relinked::Detached => {
+                    entry.cut();
+                    return;
                 }
             }
-        }
+        };
 
-        // Out of the inner loop means there is no link and, until there is one
-        // again, nobody draining `outbound`. Say so *before* the backoff rather
-        // than after it: those seconds are the whole window in which a user
-        // types into a terminal that cannot hear them.
+        // Down for good, and for a different reason than a reconnect: the entry
+        // lingers for [`REAP_AFTER`] so attached clients read the exit note, and it
+        // must not spend that time claiming a link it will never have again.
         entry.set_linked(false);
         entry.flush();
-        match entry.relink().await {
-            Relinked::Attached(fresh) => {
-                link = fresh;
-                entry.set_linked(true);
-            }
-            Relinked::Exited(code) => break 'linked code,
-            Relinked::Detached => {
-                entry.cut();
-                return;
-            }
+        entry.note_exit();
+        entry.finish(exit_code);
+        // The shell is gone for good, so nothing here is adoptable any more.
+        entry.sidecars.remove_all();
+
+        // Keep the entry around briefly so attached clients see the exit note.
+        tokio::time::sleep(REAP_AFTER).await;
+        if let Some(registry) = registry.upgrade() {
+            registry.entries.lock().expect("terminal registry poisoned").remove(&id);
         }
-    };
-
-    // Down for good, and for a different reason than a reconnect: the entry
-    // lingers for [`REAP_AFTER`] so attached clients read the exit note, and it
-    // must not spend that time claiming a link it will never have again.
-    entry.set_linked(false);
-    entry.flush();
-    entry.note_exit();
-    entry.finish(exit_code);
-    // The shell is gone for good, so nothing here is adoptable any more.
-    entry.sidecars.remove_all();
-
-    // Keep the entry around briefly so attached clients see the exit note.
-    tokio::time::sleep(REAP_AFTER).await;
-    if let Some(registry) = registry.upgrade() {
-        registry.entries.lock().expect("terminal registry poisoned").remove(&id);
     }
 }
 

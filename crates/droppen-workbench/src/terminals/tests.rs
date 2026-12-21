@@ -203,7 +203,7 @@ async fn a_link_that_goes_down_stops_pretending_keystrokes_arrive() {
     assert!(attachment.write("ls\r"), "a keystroke on a live link is delivered");
     assert!(outbound.try_recv().is_ok(), "and really was queued for the shim");
 
-    // What `run_link` does the moment it falls out of its inner loop, before
+    // What `LinkTask::run` does the moment it falls out of its inner loop, before
     // it starts backing off inside `relink`.
     entry.set_linked(false);
     assert!(!attachment.is_linked());
@@ -328,7 +328,18 @@ async fn a_burst_does_not_cut_off_a_client_that_keeps_up() {
         .map(|_| Frame::raw(proto::OUTPUT, vec![b'y'; 256 * 1024]))
         .collect();
     let (link, _queued) = client::Link::preloaded(frames).expect("a preloaded link");
-    tokio::spawn(run_link(Weak::new(), "unit".into(), entry.clone(), link, outbound, None, Vec::new()));
+    tokio::spawn(
+        LinkTask {
+            registry: Weak::new(),
+            id: "unit".into(),
+            entry: entry.clone(),
+            link,
+            outbound,
+            on_data: None,
+            carry: Vec::new(),
+        }
+        .run(),
+    );
 
     let mut seen = 0;
     while seen < BURST {

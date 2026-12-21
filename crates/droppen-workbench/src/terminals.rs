@@ -21,7 +21,7 @@
 //!
 //! # Shape
 //!
-//! * one tokio task per terminal (`run_link`) owning the link, the 16 ms output
+//! * one tokio task per terminal (`LinkTask::run`) owning the link, the 16 ms output
 //!   coalescing, the exit note and the reaping timer;
 //! * everything touched from more than one place ([`Replay`], the listener set,
 //!   the title) sits behind its own small mutex;
@@ -79,7 +79,7 @@ use entry::{Entry, Listeners, ReplayTextExt, Utf8CarryExt};
 #[cfg(doc)]
 use link::reap_killed;
 #[cfg(test)]
-use link::{run_link, start_link, Ingested};
+use link::{start_link, Ingested, LinkTask};
 pub use registry::Registry;
 #[cfg(test)]
 use registry::{default_title, terminal_env};
