@@ -732,6 +732,28 @@ test("countRunningCalls stays aligned with runningCallIds even when prose follow
   assert.equal(countRunningCalls(group.items, new Set()), 0);
 });
 
+test("countRunningCalls uses runningCallIds rather than counting all unpaired tool_use calls in an ACP group", () => {
+  const items = [
+    text("user", "inspect config then run tests"),
+    call("r-stale", "read"),
+    call("r-done", "read"),
+    answer("r-done"),
+    call("sh-live", "shell"),
+    text("assistant", "Running the test suite now."),
+  ];
+  const pairing = pairToolResults(items);
+  const activeIds = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "acp" });
+  const chunks = chunkItems(items, true);
+  const group = chunks.find((c) => c.kind === "group");
+  assert.ok(group && group.kind === "group", "steps before prose fold into a StepGroup");
+  const unpairedInGroup = group.items.filter(
+    (it) => it.kind === "tool_use" && it.toolUseId && !pairing.resultFor.has(it.toolUseId),
+  );
+  assert.equal(unpairedInGroup.length, 2, "fixture group contains 2 unpaired calls (non-latest read + running shell)");
+  assert.deepEqual([...activeIds], ["sh-live"], "ACP runningCallIds excludes the non-latest unpaired read");
+  assert.equal(countRunningCalls(group.items, activeIds), 1, "capsule count matches runningCallIds (1), not unpaired count (2)");
+});
+
 test("sameRunningCounts compares per-group maps structurally", () => {
   const a = new Map([[0, 2], [4, 1]]);
   const b = new Map([[0, 2], [4, 1]]);

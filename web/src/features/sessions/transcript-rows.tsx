@@ -187,9 +187,17 @@ export const StepGroup = memo(function StepGroup({
     const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
     return { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge };
   }, [items, groupPairing, externalResults, t]);
+  const allowWrap = runningCount > 0;
   const hasAllThreeBadges = failedCount > 0 && rejectedCount > 0 && runningCount > 0;
+  const lead = (
+    <>
+      <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
+      <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
+      <span className={cn("min-w-0 truncate text-muted", !allowWrap && !inBubble && "mr-1.5")} title={fullSummary}>{summary}</span>
+    </>
+  );
   return (
-    <div className={cn("@container/step", inBubble ? "my-1.5" : "px-4 py-1.5")}>
+    <div className={cn(allowWrap && "@container/step", inBubble ? "my-1.5" : "px-4 py-1.5")}>
       <details
         ref={detailsRef}
         data-step-group=""
@@ -225,16 +233,27 @@ export const StepGroup = memo(function StepGroup({
             />
           )}
           <span
-            className={cn(
-              "flex min-h-7.5 flex-wrap items-center gap-x-1.5 gap-y-0.5 py-1 font-mono text-2xs",
-              hasAllThreeBadges ? "@min-[24rem]/step:flex-nowrap" : "@min-[22rem]/step:flex-nowrap",
-            )}
+            className={
+              allowWrap
+                ? cn(
+                    "flex min-h-7.5 flex-wrap items-center gap-x-1.5 gap-y-0.5 py-1 font-mono text-2xs",
+                    hasAllThreeBadges ? "@min-[24rem]/step:flex-nowrap" : "@min-[22rem]/step:flex-nowrap",
+                  )
+                : "flex min-h-7.5 items-center gap-1.5 py-1 font-mono text-2xs"
+            }
           >
-            <span className={cn("flex min-w-0 max-w-full items-center gap-1.5", !inBubble && "@min-[24rem]/step:mr-1.5")}>
-              <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
-              <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
-              <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
-            </span>
+            {allowWrap ? (
+              <span
+                className={cn(
+                  "flex min-w-0 max-w-full items-center gap-1.5",
+                  !inBubble && (hasAllThreeBadges ? "@min-[24rem]/step:mr-1.5" : "@min-[22rem]/step:mr-1.5"),
+                )}
+              >
+                {lead}
+              </span>
+            ) : (
+              lead
+            )}
             {failedCount > 0 && (
               <span
                 data-signal="failed"

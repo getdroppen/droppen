@@ -1301,26 +1301,30 @@ test("StepGroup renders all three running-hint states without adding a left stat
     call({ toolUseId: "sg-3", toolName: "shell", text: "pnpm lint", timestamp: "2026-12-01T10:00:05Z" }),
   ];
 
-  // Case 1: N > 0 -> "● N running" (ok dot + muted text, no left edge)
+  // Case 1: N > 0 -> "● N running" (ok dot + muted text, no left edge, narrow wrap allowed)
   const withCount = draw(<StepGroup items={steps} base={0} live={false} runningCount={2} />);
   assert.match(withCount, /data-step-running=""/, "capsule renders running count container");
   assert.match(withCount, /data-live=""/, "capsule running count carries LiveDot");
   assert.match(withCount, /2 running/, "capsule prints running call count");
   assert.match(withCount, /data-step-running=""[^>]*text-muted/, "count text uses muted colour (colour stays on dot)");
+  assert.match(withCount, /flex-wrap/, "running capsule with N>0 permits narrow-container wrapping");
+  assert.match(withCount, /@container\/step/, "running capsule with N>0 establishes step container query");
   assert.doesNotMatch(withCount, /data-step-status-edge/, "running alone does not add a left status edge");
   assert.doesNotMatch(withCount, /aria-live|role="status"/, "no live region");
 
-  // Case 2: N = 0 and live -> single LiveDot + sr-only status, no count label
+  // Case 2: N = 0 and live -> single LiveDot + sr-only status, single-line truncation preserved
   const liveOnly = draw(<StepGroup items={steps} base={0} live runningCount={0} />);
   assert.match(liveOnly, /data-live=""/, "live group with N=0 keeps LiveDot");
   assert.match(liveOnly, /<span class="sr-only">still running<\/span>/, "dot-only state includes sr-only text");
   assert.doesNotMatch(liveOnly, /data-step-running/, "N=0 does not render running count badge");
+  assert.doesNotMatch(liveOnly, /flex-wrap|@container\/step/, "N=0 live capsule keeps single-line truncation");
 
-  // Case 3: completed (N = 0 and !live) -> neither dot nor count
+  // Case 3: completed (N = 0 and !live) -> neither dot nor count, single-line truncation preserved
   const done = draw(<StepGroup items={steps} base={0} live={false} runningCount={0} />);
   assert.doesNotMatch(done, /data-live/, "completed group omits LiveDot");
   assert.doesNotMatch(done, /data-step-running/, "completed group omits running count");
   assert.doesNotMatch(done, /sr-only/, "completed group omits sr-only status");
+  assert.doesNotMatch(done, /flex-wrap|@container\/step/, "completed capsule keeps single-line truncation");
 });
 
 test("running ToolLine includes sr-only status beside its LiveDot without a live region", () => {

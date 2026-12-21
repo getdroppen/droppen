@@ -502,3 +502,114 @@ test("collapsed StepGroup followed by prose still counts its in-turn running cal
   await until("capsule clears running count when turn finishes", () => document.querySelector("[data-step-running]") === null);
   assert.deepEqual(errors, []);
 });
+
+test("live StepGroup with N=0 single dot gates on stateLive and live tail (clears on disconnect and detached window)", async (t) => {
+  const { unmount, errors, feed, hub, sub } = await open("s-n0-live-dot", "acp");
+  t.after(unmount);
+  const workingResident = {
+    phase: "working", queued: 0, queuedMessages: [], background: 0, awaitingBackground: false, stalled: false,
+    tasks: [], turnStartedAt: "2026-12-01T10:00:00Z",
+  };
+  const mk = (over: Record<string, unknown>) => ({
+    role: "assistant", kind: "tool_use", toolName: "read", toolUseId: null, text: "",
+    detail: null, meta: null, isError: false, question: null, timestamp: "2026-12-01T10:00:01Z", truncated: false,
+    ...over,
+  });
+  // Four completed calls: `liveTailCut` leaves the 4th outside the fold while
+  // the first three fold into a StepGroup (N=0 running calls) tagged `live`.
+  const items = [
+    said,
+    mk({ toolUseId: "n0-1", text: "src/a.ts" }),
+    mk({ role: "user", kind: "tool_result", resultOf: "n0-1", text: "ok" }),
+    mk({ toolUseId: "n0-2", text: "src/b.ts" }),
+    mk({ role: "user", kind: "tool_result", resultOf: "n0-2", text: "ok" }),
+    mk({ toolUseId: "n0-3", text: "src/c.ts" }),
+    mk({ role: "user", kind: "tool_result", resultOf: "n0-3", text: "ok" }),
+    mk({ toolUseId: "n0-4", text: "src/d.ts" }),
+    mk({ role: "user", kind: "tool_result", resultOf: "n0-4", text: "ok" }),
+    mk({ kind: "thinking", toolName: null, text: "Synthesizing the next step." }),
+  ];
+  const workingSummary = row("s-n0-live-dot", { source: "acp", resident: workingResident, activity: "working", status: "running" });
+
+  // 1. Connected + working + at live tail -> N=0 single LiveDot lights up on the StepGroup summary.
+  await feed(items, { summary: workingSummary });
+  await until("N=0 live group shows single LiveDot", () =>
+    document.querySelector("[data-step-group] > summary [data-live]") !== null,
+  );
+  assert.equal(document.querySelector("[data-step-running]") !== null, false, "N=0 shows dot only, not count badge");
+
+  // 2. Feed disconnects (`closed` frame -> stateLive=false) -> single dot clears even though summary still says working.
+  const subsBefore = hub.sent.filter((m) => m.type === "sub").length;
+  await React.act(async () => {
+    hub.frame({ sub, type: "closed" });
+    await sleep(30);
+  });
+  await until("N=0 live group dot clears on disconnect", () =>
+    document.querySelector("[data-step-group] > summary [data-live]") === null,
+  );
+
+  // 3. Reconnect at live tail -> single dot lights back up.
+  await until("reconnected subscription for N=0 live dot", () => hub.sent.filter((m) => m.type === "sub").length > subsBefore, 5000);
+  const subMsg = hub.sent.filter((m) => m.type === "sub").at(-1)!;
+  const sub2 = (subMsg.feeds as { sub: number }[])[0]!.sub;
+  await React.act(async () => {
+    hub.frame({
+      sub: sub2, type: "snapshot", sig: "live:2", startIndex: 0, endIndex: items.length, totalItems: items.length, items,
+      fp: "fp1", prefixFp: "fp0", summary: workingSummary,
+      canSend: true, sendBlockReason: null, injection: null, contextTokens: 1000, contextWindow: 200_000,
+      claudeRoot: null, account: null, rotation: null, receipts: [], questions: [], permissions: [],
+      cliChoice: null,
+    });
+    await sleep(30);
+  });
+  await until("N=0 live group dot restores on reconnect", () =>
+    document.querySelector("[data-step-group] > summary [data-live]") !== null,
+  );
+
+  // 4. Detached history window (endIndex < totalItems -> windowHasMoreAfter=true) -> single dot clears.
+  await React.act(async () => {
+    hub.frame({
+      sub: sub2, type: "snapshot", sig: "live:3", startIndex: 0, endIndex: items.length, totalItems: items.length + 5, items,
+      fp: "fp2", prefixFp: "fp0", summary: workingSummary,
+      canSend: true, sendBlockReason: null, injection: null, contextTokens: 1000, contextWindow: 200_000,
+      claudeRoot: null, account: null, rotation: null, receipts: [], questions: [], permissions: [],
+      cliChoice: null,
+    });
+    await sleep(30);
+  });
+  await until("N=0 live group dot clears when detached from tail", () =>
+    document.querySelector("[data-step-group] > summary [data-live]") === null,
+  );
+  assert.deepEqual(errors, []);
+});
+
+test("ACP capsule count follows runningCallIds and excludes non-latest unpaired non-shell calls", async (t) => {
+  const { unmount, errors, feed } = await open("s-acp-count-filter", "acp");
+  t.after(unmount);
+  const workingResident = {
+    phase: "working", queued: 0, queuedMessages: [], background: 0, awaitingBackground: false, stalled: false,
+    tasks: [], turnStartedAt: "2026-12-01T10:00:00Z",
+  };
+  const mk = (over: Record<string, unknown>) => ({
+    role: "assistant", kind: "tool_use", toolName: "read", toolUseId: null, text: "",
+    detail: null, meta: null, isError: false, question: null, timestamp: "2026-12-01T10:00:01Z", truncated: false,
+    ...over,
+  });
+  // Group holds 2 unpaired tool_use calls: a non-latest unpaired `read` (not in
+  // ACP runningCallIds) and a running `shell` (in runningCallIds). Count must be 1.
+  const items = [
+    said,
+    mk({ toolName: "read", toolUseId: "acp-stale-read", text: "src/config.ts" }),
+    mk({ toolName: "read", toolUseId: "acp-done-read", text: "src/index.ts" }),
+    mk({ role: "user", kind: "tool_result", toolName: "read", resultOf: "acp-done-read", text: "ok" }),
+    mk({ toolName: "shell", toolUseId: "acp-live-shell", text: "pnpm test" }),
+    mk({ kind: "text", toolName: null, text: "Test run is still in progress above." }),
+  ];
+  await feed(items, {
+    summary: row("s-acp-count-filter", { source: "acp", resident: workingResident, activity: "working", status: "running" }),
+  });
+  await until("ACP capsule renders running count badge", () => document.querySelector("[data-step-running]") !== null);
+  const badgeText = document.querySelector("[data-step-running]")?.textContent?.trim() ?? "";
+  assert.equal(badgeText, "1 running", "must count only runningCallIds (1), not all unpaired calls in group (2)");
+  assert.deepEqual(errors, []);
+});

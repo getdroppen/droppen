@@ -358,9 +358,10 @@ function ResultImages({ paths }: { paths: string[] }) {
  *
  * `startedAt` is stamped by the device's clock while `now` comes from the
  * browser's clock (see `turn-status.tsx`), so skew or backwards clock steps can
- * make `now - startMs` negative or smaller than a previous reading. Clamping to
- * `>= 0` and latching the highest elapsed duration seen for the same start time
- * guarantees the readout never goes negative or jumps backwards.
+ * make `now - startMs` negative or smaller than a previous reading. Starting
+ * the high-water latch at `0` and latching the highest elapsed duration seen
+ * for the same start time guarantees the readout is always `>= 0` and never
+ * jumps backwards.
  */
 function LiveToolDuration({ startedAt }: { startedAt: string | null | undefined }) {
   const startMs = startedAt ? Date.parse(startedAt) : Number.NaN;
@@ -371,7 +372,7 @@ function LiveToolDuration({ startedAt }: { startedAt: string | null | undefined 
   if (highWaterRef.current.startMs !== startMs) {
     highWaterRef.current = { startMs, ms: 0 };
   }
-  const elapsedMs = Math.max(highWaterRef.current.ms, Math.max(0, now - startMs));
+  const elapsedMs = Math.max(highWaterRef.current.ms, now - startMs);
   highWaterRef.current.ms = elapsedMs;
   const formatted = formatToolDuration(elapsedMs);
   if (!formatted) return null;
