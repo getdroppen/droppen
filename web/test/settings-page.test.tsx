@@ -1,6 +1,7 @@
-// Shared settings page shell: every settings category renders through
-// `SettingsPage` so future layout changes happen in one place while keeping
-// `components/sheet` untouched for the Updates page.
+// Shared settings page shell and framed-group skeleton: every settings category
+// renders through `SettingsPage` (single 48rem centered column, no drafting
+// Sheet or registration marks), leaving `components/sheet` and
+// `components/ui/section-title` untouched for the Updates page.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -11,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
+import { SettingRow, SettingsHeading, SettingsSection } from "../src/features/settings/layout.js";
 import { SettingsPage } from "../src/features/settings/settings-page.js";
 import { VoiceProvidersView } from "../src/features/settings/voice/voice-section.js";
 import { makeI18n } from "./render.js";
@@ -19,49 +21,45 @@ const src = fileURLToPath(new URL("../src", import.meta.url));
 const read = (rel: string) => readFileSync(`${src}/${rel}`, "utf8");
 const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } } });
 
-test("framed SettingsPage renders the drafting Sheet with optional uniform padding", () => {
-  const plain = renderToStaticMarkup(
+test("SettingsPage renders one centered 48rem column with no drafting Sheet or registration marks", () => {
+  const html = renderToStaticMarkup(
     <SettingsPage>
-      <p>general body</p>
+      <p>settings body</p>
     </SettingsPage>,
   );
-  assert.equal(plain.match(/data-sheet=""/g)?.length, 1);
-  assert.match(plain, /@container\/sheet/);
-  assert.match(plain, /sheet-mark-1000/);
-  assert.match(plain, /<p>general body<\/p>/);
-  assert.doesNotMatch(plain, /data-sheet="" class="[^"]*\bp-3\b/);
-
-  const padded = renderToStaticMarkup(
-    <SettingsPage padding="all">
-      <p>schedule body</p>
-    </SettingsPage>,
-  );
-  assert.equal(padded.match(/data-sheet=""/g)?.length, 1);
-  assert.match(padded, /data-sheet="" class="[^"]*\bp-3\b/);
-  assert.match(padded, /<p>schedule body<\/p>/);
+  assert.equal(html.match(/data-settings-page=""/g)?.length, 1);
+  assert.equal(html.match(/data-settings-column=""/g)?.length, 1);
+  assert.match(html, /overflow-y-auto/);
+  assert.match(html, /mx-auto[^"]*max-w-3xl/);
+  assert.match(html, /<p>settings body<\/p>/);
+  assert.doesNotMatch(html, /data-sheet/);
+  assert.doesNotMatch(html, /data-regmark/);
+  assert.doesNotMatch(html, /sheet-mark/);
 });
 
-test("unframed SettingsPage omits Sheet and adds a wrapper only when padding is requested", () => {
-  const bare = renderToStaticMarkup(
-    <SettingsPage frame="none">
-      <section data-testid="desktop-app-section">desktop body</section>
-    </SettingsPage>,
+test("SettingsSection places a sentence-case sans heading outside a flat framed group box", () => {
+  const html = renderToStaticMarkup(
+    <SettingsSection title="preferences">
+      <SettingRow label="Language" hint="Auto follows browser">
+        <span>EN</span>
+      </SettingRow>
+    </SettingsSection>,
   );
-  assert.doesNotMatch(bare, /data-sheet/);
-  assert.doesNotMatch(bare, /sheet-mark/);
-  assert.equal(bare, '<section data-testid="desktop-app-section">desktop body</section>');
-
-  const padded = renderToStaticMarkup(
-    <SettingsPage frame="none" padding="all">
-      <p>padded body</p>
-    </SettingsPage>,
-  );
-  assert.doesNotMatch(padded, /data-sheet/);
-  assert.doesNotMatch(padded, /sheet-mark/);
-  assert.equal(padded, '<div class="p-3"><p>padded body</p></div>');
+  assert.match(html, /<h2 data-settings-heading="" class="[^"]*text-\[13px\] leading-\[18px\] font-semibold text-fg first-letter:uppercase[^"]*">preferences<\/h2><div data-settings-group-box=""/);
+  assert.match(html, /data-settings-group-box="" class="[^"]*rounded-md border border-border bg-card divide-y divide-border/);
+  assert.doesNotMatch(html, /shadow-card/);
+  assert.doesNotMatch(html, /label-caps/);
+  assert.match(html, /data-setting-row="" class="[^"]*grid-cols-\[minmax\(0,1fr\)_14rem\]/);
+  assert.match(html, /data-setting-control="" class="[^"]*justify-end/);
 });
 
-test("VoiceProvidersView keeps data-voice-section on the outer px-3 pt-3 pb-6 wrapper", () => {
+test("SettingsHeading is a settings-owned heading rather than components/ui/section-title", () => {
+  const html = renderToStaticMarkup(<SettingsHeading>signed-in devices</SettingsHeading>);
+  assert.match(html, /^<h2 data-settings-heading=""/);
+  assert.doesNotMatch(html, /label-caps/);
+});
+
+test("VoiceProvidersView renders inside SettingsPage without duplicate outer page padding", () => {
   const html = renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
       <VoiceProvidersView
@@ -73,11 +71,13 @@ test("VoiceProvidersView keeps data-voice-section on the outer px-3 pt-3 pb-6 wr
       />
     </I18nextProvider>,
   );
+  assert.equal(html.match(/data-settings-page=""/g)?.length, 1);
   assert.doesNotMatch(html, /data-sheet/);
-  assert.match(html, /^<div data-voice-section="" class="px-3 pt-3 pb-6"><div class="w-full max-w-3xl flex flex-col gap-3">/);
+  assert.match(html, /<div data-voice-section=""><div class="w-full max-w-3xl flex flex-col gap-3">/);
+  assert.match(html, /data-voice-empty="" class="[^"]*rounded-md border border-border bg-card/);
 });
 
-test("all eight settings categories render through SettingsPage and do not import Sheet directly", () => {
+test("all eight settings categories render through SettingsPage and never import Sheet directly", () => {
   const categoryFiles = [
     "features/settings/settings-view.tsx",
     "features/settings/agents/agents-section.tsx",
@@ -85,6 +85,7 @@ test("all eight settings categories render through SettingsPage and do not impor
     "features/settings/voice/voice-section.tsx",
     "features/settings/access-section.tsx",
     "features/settings/security-section.tsx",
+    "features/link/link-settings.tsx",
     "plugins/plugins-section.tsx",
     "features/settings/schedule-section.tsx",
     "features/settings/desktop-app-section.tsx",
@@ -94,4 +95,6 @@ test("all eight settings categories render through SettingsPage and do not impor
     assert.match(source, /SettingsPage/, `${file} must render through SettingsPage`);
     assert.doesNotMatch(source, /components\/sheet/, `${file} must not import components/sheet directly`);
   }
+  assert.match(read("features/updates/updates-view.tsx"), /components\/sheet/, "Updates page keeps Sheet untouched");
+  assert.match(read("features/updates/updates-view.tsx"), /components\/ui\/section-title/, "Updates page keeps SectionTitle untouched");
 });

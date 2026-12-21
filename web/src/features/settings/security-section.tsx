@@ -17,6 +17,7 @@ import { cn } from "@/lib/cn";
 import { disablePushOnSignOut } from "@/lib/push";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
+  SETTINGS_GROUP_BOX_CLASS,
   SettingField,
   SettingsColumn,
   SettingsHeading,
@@ -79,7 +80,7 @@ function AccountSection({ user }: { user: string }) {
 
   return (
     <SettingsSection title={t("signed in")}>
-      <SettingsColumn className="flex items-center justify-between gap-4">
+      <SettingsColumn className="flex items-center justify-between gap-4 px-3 py-3 md:px-4">
         <div className="min-w-0">
           <div className="font-mono text-xs">{user}</div>
           <div className="text-xs text-muted">{t("this browser's account")}</div>
@@ -125,7 +126,7 @@ function PasswordSection() {
 
   return (
     <SettingsSection title={t("password")}>
-      <SettingsColumn className="flex flex-col gap-2">
+      <SettingsColumn className="flex flex-col gap-2 p-3 md:p-4">
         <SettingField label={t("current password")}>
           <Input
             type="password"
@@ -239,36 +240,38 @@ function SessionsSection() {
   };
 
   return (
-    <section className="@container/security p-3">
-      <SettingsColumn className="mb-2 flex items-center justify-between gap-4">
-        <SettingsHeading className="mb-0">{t("signed-in devices")}</SettingsHeading>
+    <section className="@container/security flex flex-col">
+      <div className="mb-2 flex items-center justify-between gap-4 px-0.5">
+        <SettingsHeading className="mb-0 px-0">{t("signed-in devices")}</SettingsHeading>
         {others.length > 0 && (
           <Button disabled={revoke.isPending} onClick={() => revoke.mutate(others.map((s) => s.id))}>
             {t("sign out everywhere else")}
           </Button>
         )}
-      </SettingsColumn>
-      {isPending && <Spinner />}
-      {data && data.length === 0 && <SettingsHint>{t("no other logins")}</SettingsHint>}
-      {data && data.length > 0 && (
-        <table className="block w-full max-w-3xl @[36rem]/security:table">
-          <tbody className="block @[36rem]/security:table-row-group">
-            {data.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                busy={revoke.isPending}
-                onRevoke={() => revokeOne(session)}
-              />
-            ))}
-          </tbody>
-        </table>
-      )}
-      {revoke.isError && (
-        <SettingsNote as="p" tone="danger" className="mt-1">
-          {refusal(revoke.error, "")}
-        </SettingsNote>
-      )}
+      </div>
+      <div className={cn(SETTINGS_GROUP_BOX_CLASS, "p-3 md:p-4")}>
+        {isPending && <Spinner />}
+        {data && data.length === 0 && <SettingsHint>{t("no other logins")}</SettingsHint>}
+        {data && data.length > 0 && (
+          <table className="block w-full max-w-3xl @[36rem]/security:table">
+            <tbody className="block @[36rem]/security:table-row-group [&>tr:last-child]:border-b-0">
+              {data.map((session) => (
+                <SessionRow
+                  key={session.id}
+                  session={session}
+                  busy={revoke.isPending}
+                  onRevoke={() => revokeOne(session)}
+                />
+              ))}
+            </tbody>
+          </table>
+        )}
+        {revoke.isError && (
+          <SettingsNote as="p" tone="danger" className="mt-1">
+            {refusal(revoke.error, "")}
+          </SettingsNote>
+        )}
+      </div>
     </section>
   );
 }
@@ -320,18 +323,20 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
 
   if (!status) {
     return (
-      <SettingsSection title={t("login")} className="border-b-0" data-testid="security-status-failed">
-        <SettingsNote as="p" tone="danger" className="max-w-3xl">
-          {t("Could not ask this device's server about its login.")} {error ? refusal(error, "") : null}
-        </SettingsNote>
+      <SettingsSection title={t("login")} data-testid="security-status-failed">
+        <div className="p-3 md:p-4">
+          <SettingsNote as="p" tone="danger" className="max-w-3xl">
+            {t("Could not ask this device's server about its login.")} {error ? refusal(error, "") : null}
+          </SettingsNote>
+        </div>
       </SettingsSection>
     );
   }
 
   if (authIsOff(status)) {
     return (
-      <SettingsSection title={t("login")} className="border-b-0" data-testid="security-auth-off">
-        <SettingsColumn className="text-xs text-muted">
+      <SettingsSection title={t("login")} data-testid="security-auth-off">
+        <SettingsColumn className="p-3 text-xs text-muted md:p-4">
           <div className="mb-1 text-xs text-fg">{t("switched off")}</div>
           {t(
             "Local login is switched off on this device (auth.enabled = false), so its page answers anyone who can reach it. To require a login, remove this setting from the server's configuration and restart the server:",
@@ -351,8 +356,8 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
   // is not one a person signs in with.
   if (isLocalOwner(status.user)) {
     return (
-      <SettingsSection title={t("login")} className="border-b-0" data-testid="security-local-owner">
-        <SettingsColumn className="text-xs text-muted">
+      <SettingsSection title={t("login")} data-testid="security-local-owner">
+        <SettingsColumn className="p-3 text-xs text-muted md:p-4">
           <div className="mb-1 text-xs text-fg">{t("no account yet")}</div>
           <p className="mb-3">{t(OWNER_EXPLANATION)}</p>
           <FirstAccountForm withCode={false} size="settings" />
@@ -371,7 +376,9 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
     return (
       <Page>
         <SettingsSection title={t("signed in")} data-testid="security-desktop-app">
-          <SettingsHint className="max-w-3xl">{t("The Droppen app signs in for you on this device.")}</SettingsHint>
+          <div className="p-3 md:p-4">
+            <SettingsHint className="max-w-3xl">{t("The Droppen app signs in for you on this device.")}</SettingsHint>
+          </div>
         </SettingsSection>
         <SessionsSection />
       </Page>

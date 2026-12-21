@@ -3,7 +3,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SettingField, SettingsColumn } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SettingField, SettingsColumn } from "@/features/settings/layout";
+import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 
@@ -43,8 +44,8 @@ export function ChatProviderSection() {
 
   const dirty = baseUrl !== null || apiKey !== "" || model !== null;
   return (
-    <div data-provider-panel="chat" className="px-3 pt-3 pb-6">
-      <SettingsColumn className="flex flex-col gap-2">
+    <div data-provider-panel="chat" className={cn(SETTINGS_GROUP_BOX_CLASS, "mt-3 p-3 md:p-4")}>
+      <SettingsColumn className="flex flex-col gap-3">
         <SettingField label={t("base url (openai-compatible)")}>
           <Input
             value={baseUrl ?? provider?.baseUrl ?? ""}

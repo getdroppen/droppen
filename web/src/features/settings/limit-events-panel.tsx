@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import {
   formatRestUntil,
   limitEventsKey,
@@ -46,7 +46,7 @@ function LimitEventRow({ event, accountName }: { event: AccountLimitEvent; accou
   const { t } = useTranslation();
   const exact = formatExactTime(event.observedAt) || event.observedAt;
   return (
-    <li className="p-3">
+    <li className="px-3 py-3 md:px-4">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span
           className="max-w-64 truncate text-xs font-semibold text-fg"
@@ -140,66 +140,68 @@ export function LimitEventsPanel({
   const list = events.data?.events ?? [];
 
   return (
-    <div data-limit-log="" className={cn("mt-6 border-t border-border pt-3", className)}>
-      {scope && (
-        <div className="mb-1">
-          <span data-label="" className="label-caps text-2xs text-muted">
-            {scope}
-          </span>
-        </div>
-      )}
-      <div className="flex items-center justify-between gap-2">
-        <Button
-          variant="ghost"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className={cn("-ml-2 h-7 px-2 text-xs font-medium", scope ? "text-fg" : "text-muted hover:text-fg")}
-        >
-          <CaretRightIcon className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
-          {t("limit log")}
-          <span className="font-mono text-2xs tabular-nums text-faint">
-            {events.isPending ? "…" : events.isError ? "?" : list.length}
-          </span>
-        </Button>
-        {open && (
+    <div data-limit-log="" className={cn(SETTINGS_GROUP_BOX_CLASS, "mt-6", className)}>
+      <div className="px-3 py-2.5 md:px-4">
+        {scope && (
+          <div className="mb-1">
+            <span data-label="" className="label-caps text-2xs text-muted">
+              {scope}
+            </span>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2">
           <Button
             variant="ghost"
-            title={t("refresh")}
-            aria-label={t("refresh")}
-            disabled={events.isFetching}
-            onClick={() => void events.refetch()}
-            className="size-7 p-0"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className={cn("-ml-2 h-7 px-2 text-xs font-medium", scope ? "text-fg" : "text-muted hover:text-fg")}
           >
-            <ArrowsClockwiseIcon className={cn("size-3.5", events.isFetching && "animate-spin")} />
+            <CaretRightIcon className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
+            {t("limit log")}
+            <span className="font-mono text-2xs tabular-nums text-faint">
+              {events.isPending ? "…" : events.isError ? "?" : list.length}
+            </span>
           </Button>
-        )}
-      </div>
-      {open && (
-        <div className="mt-2">
-          <SettingsColumn>
-            <SettingsHint>
-              {t("The last {{n}} limit messages CLI turns produced, newest first, as the CLI printed them.", {
-                n: LIMIT_EVENTS_SHOWN,
-              })}
-            </SettingsHint>
-          </SettingsColumn>
-          {events.isPending && <Spinner className="mt-2" />}
-          {events.isError && (
-            <SettingsNote as="p" mono={false} tone="danger" className="mt-2 text-xs">
-              {t("limit log unavailable: {{msg}}", { msg: events.error.message })}
-            </SettingsNote>
-          )}
-          {events.isSuccess && list.length === 0 && (
-            <p className="mt-2 rounded-md border border-border px-3 py-3 text-xs text-muted">{t("no limit messages recorded yet")}</p>
-          )}
-          {list.length > 0 && (
-            <ul className="mt-2 divide-y divide-border overflow-hidden rounded-md border border-border">
-              {list.map((event) => (
-                <LimitEventRow key={event.id} event={event} accountName={nameOf(event.accountId)} />
-              ))}
-            </ul>
+          {open && (
+            <Button
+              variant="ghost"
+              title={t("refresh")}
+              aria-label={t("refresh")}
+              disabled={events.isFetching}
+              onClick={() => void events.refetch()}
+              className="size-7 p-0"
+            >
+              <ArrowsClockwiseIcon className={cn("size-3.5", events.isFetching && "animate-spin")} />
+            </Button>
           )}
         </div>
+        {open && (
+          <div className="mt-2">
+            <SettingsColumn>
+              <SettingsHint>
+                {t("The last {{n}} limit messages CLI turns produced, newest first, as the CLI printed them.", {
+                  n: LIMIT_EVENTS_SHOWN,
+                })}
+              </SettingsHint>
+            </SettingsColumn>
+            {events.isPending && <Spinner className="mt-2" />}
+            {events.isError && (
+              <SettingsNote as="p" mono={false} tone="danger" className="mt-2 text-xs">
+                {t("limit log unavailable: {{msg}}", { msg: events.error.message })}
+              </SettingsNote>
+            )}
+          </div>
+        )}
+      </div>
+      {open && events.isSuccess && list.length === 0 && (
+        <p className="border-t border-border px-3 py-3 text-xs text-muted md:px-4">{t("no limit messages recorded yet")}</p>
+      )}
+      {open && list.length > 0 && (
+        <ul className="divide-y divide-border border-t border-border">
+          {list.map((event) => (
+            <LimitEventRow key={event.id} event={event} accountName={nameOf(event.accountId)} />
+          ))}
+        </ul>
       )}
     </div>
   );

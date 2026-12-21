@@ -420,7 +420,7 @@ test("the bars above the session list", () => {
 
 test("Settings → General → Setup runs the guide again", () => {
   const html = draw(<SetupSectionView onRerun={noop} />);
-  assert.match(html, /data-label=""[^>]*>Setup</);
+  assert.match(html, /<h2 data-settings-heading=""[^>]*>Setup<\/h2>/);
   assert.match(html, /data-testid="setup-rerun"[^>]*>Run setup again</);
   assert.match(draw(<SetupSectionView onRerun={noop} />, "zh-CN"), /设置引导[\s\S]*重新运行/);
 });

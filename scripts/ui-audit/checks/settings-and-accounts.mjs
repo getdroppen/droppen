@@ -203,6 +203,9 @@ async function auditSettings(theme, view, context) {
     const widths = before.rows.filter((r) => r.control).map((r) => r.control.w);
     const spread = Math.max(...widths) - Math.min(...widths);
     if (spread > 1) fail("layout.control-widths", widths, "one control column, spread <= 1px");
+    const rights = before.rows.filter((r) => r.control).map((r) => r.control.x + r.control.w);
+    const rightSpread = Math.max(...rights) - Math.min(...rights);
+    if (rightSpread > 1) fail("layout.control-right-edge", rights, "controls share one right edge, spread <= 1px");
   }
   // A coarse pointer has no hover: the phone's state is open/pressed instead.
   if (desktop && baseBorder === hoverBorder) fail("select.hover", hoverBorder, "a border change on hover");
@@ -701,7 +704,7 @@ async function auditAccounts(theme, view, context) {
   await page.waitForTimeout(150);
   const fitHeight = async () => {
     const tall = await page.evaluate(() => {
-      const sheet = document.querySelector("[data-sheet]");
+      const sheet = document.querySelector("[data-settings-page]") ?? document.querySelector("[data-sheet]");
       const root = document.querySelector("[data-fixture-root]");
       return Math.ceil(
         Math.max(
@@ -720,7 +723,11 @@ async function auditAccounts(theme, view, context) {
     const visuals = await inspectVisualInvariants(page, { skipFormControls: true });
     const details = await page.evaluate(() => {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
-      const rootBox = (root.querySelector("[data-sheet]") ?? root).getBoundingClientRect();
+      const rootBox = (
+        root.querySelector("[data-settings-column]") ??
+        root.querySelector("[data-sheet]") ??
+        root
+      ).getBoundingClientRect();
       const primaries = [...root.querySelectorAll('[data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length;
       const mapRow = (el) => {
         const rb = el.getBoundingClientRect();
