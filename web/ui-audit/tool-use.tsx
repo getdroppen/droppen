@@ -403,7 +403,7 @@ const RUNNING_CALL = item({
   toolUseId: "st-run",
   text: "Run integration test suite",
   detail: "pnpm --filter @example/suite test:integration",
-  timestamp: at(40_000),
+  timestamp: new Date(Date.now() - 12_000).toISOString(),
 });
 
 const BACKGROUND_CALL = item({

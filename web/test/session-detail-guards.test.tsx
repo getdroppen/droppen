@@ -346,3 +346,108 @@ test("running dot lights only for the active turn's unanswered call and clears o
   await until("running dot clears on disconnect", () => document.querySelector('[data-ti="3"] [data-live]') === null);
   assert.deepEqual(errors, []);
 });
+
+test("trailing thinking row highlights only when live, connected, at tail, and last; clears otherwise", async (t) => {
+  const { unmount, errors, feed, hub, sub } = await open("s-thinking-tail", "acp");
+  t.after(unmount);
+  const workingResident = {
+    phase: "working", queued: 0, queuedMessages: [], background: 0, awaitingBackground: false, stalled: false,
+    tasks: [], turnStartedAt: "2026-12-01T10:00:00Z",
+  };
+  const thinking = {
+    role: "assistant", kind: "thinking", text: "Checking retry bounds before answering.",
+    detail: null, meta: null, isError: false, question: null, timestamp: "2026-12-01T10:00:05Z", toolName: null, truncated: false,
+  };
+  const reply = {
+    role: "assistant", kind: "text", text: "All bounds verified.",
+    detail: null, meta: null, isError: false, question: null, timestamp: "2026-12-01T10:00:08Z", toolName: null, truncated: false,
+  };
+
+  // 1. Working + connected + at live tail + last item is thinking -> dot + bg-raised + sr-only
+  await feed([said, thinking], {
+    summary: row("s-thinking-tail", { source: "acp", resident: workingResident, activity: "working", status: "running" }),
+  });
+  await until("trailing thinking row lights up", () => document.querySelector('[data-step-row="thinking"] [data-live]') !== null);
+  const summaryEl = () => document.querySelector<HTMLElement>('[data-step-row="thinking"] > summary')!;
+  assert.ok(summaryEl().className.includes("bg-raised"), "trailing thinking row has raised highlight");
+  assert.equal(summaryEl().querySelector(".sr-only")?.textContent, "still running");
+
+  // 2. Thinking row is no longer the last item (assistant prose follows) -> highlight clears
+  await feed([said, thinking, reply], {
+    summary: row("s-thinking-tail", { source: "acp", resident: workingResident, activity: "working", status: "running" }),
+  });
+  await until("non-tail thinking row clears", () => document.querySelector('[data-step-row="thinking"] [data-live]') === null);
+  assert.equal(summaryEl().className.includes("bg-raised"), false);
+
+  // 3. Window detached from live tail (endIndex < totalItems) -> thinking row does not highlight
+  await feed([said, thinking], {
+    startIndex: 0,
+    endIndex: 2,
+    totalItems: 10,
+    summary: row("s-thinking-tail", { source: "acp", resident: workingResident, activity: "working", status: "running" }),
+  });
+  await settle(40);
+  assert.equal(
+    document.querySelector('[data-step-row="thinking"] [data-live]') !== null,
+    false,
+    "detached history window does not highlight thinking row",
+  );
+
+  // 4. Back at live tail, then turn ends (idle) -> highlight clears
+  await feed([said, thinking], {
+    summary: row("s-thinking-tail", { source: "acp", resident: workingResident, activity: "working", status: "running" }),
+  });
+  await until("trailing thinking row lights up again", () => document.querySelector('[data-step-row="thinking"] [data-live]') !== null);
+  await feed([said, thinking], {
+    summary: row("s-thinking-tail", { source: "acp", resident: { ...workingResident, phase: "idle" }, activity: "idle", status: "idle" }),
+  });
+  await until("idle turn clears thinking row highlight", () => document.querySelector('[data-step-row="thinking"] [data-live]') === null);
+
+  // 5. Working again, then disconnect (`closed` frame -> stateLive=false) -> highlight clears
+  await feed([said, thinking], {
+    summary: row("s-thinking-tail", { source: "acp", resident: workingResident, activity: "working", status: "running" }),
+  });
+  await until("thinking row lights up before disconnect", () => document.querySelector('[data-step-row="thinking"] [data-live]') !== null);
+  await React.act(async () => {
+    hub.frame({ sub, type: "closed" });
+    await sleep(30);
+  });
+  await until("disconnect clears thinking row highlight", () => document.querySelector('[data-step-row="thinking"] [data-live]') === null);
+  assert.deepEqual(errors, []);
+});
+
+test("collapsed StepGroup followed by prose still counts its in-turn running calls", async (t) => {
+  const { unmount, errors, feed } = await open("s-prose-capsule", "acp");
+  t.after(unmount);
+  const workingResident = {
+    phase: "working", queued: 0, queuedMessages: [], background: 0, awaitingBackground: false, stalled: false,
+    tasks: [], turnStartedAt: "2026-12-01T10:00:00Z",
+  };
+  const mk = (over: Record<string, unknown>) => ({
+    role: "assistant", kind: "tool_use", toolName: "shell", toolUseId: null, text: "",
+    detail: null, meta: null, isError: false, question: null, timestamp: "2026-12-01T10:00:01Z", truncated: false,
+    ...over,
+  });
+  const items = [
+    said,
+    mk({ toolName: "read", toolUseId: "pr-1", text: "src/a.ts" }),
+    mk({ role: "user", kind: "tool_result", toolName: "read", resultOf: "pr-1", text: "ok" }),
+    mk({ toolName: "shell", toolUseId: "pr-2", text: "pnpm test" }),
+    mk({ toolName: "shell", toolUseId: "pr-3", text: "pnpm lint" }),
+    mk({ kind: "text", toolName: null, text: "Tests and lint are still running above." }),
+  ];
+  await feed(items, {
+    summary: row("s-prose-capsule", { source: "acp", resident: workingResident, activity: "working", status: "running" }),
+  });
+  await until("capsule shows 2 running even after prose", () =>
+    (document.querySelector("[data-step-running]")?.textContent ?? "").includes("2 running"),
+  );
+  assert.ok(document.querySelector("[data-step-running] [data-live]"), "running badge contains LiveDot");
+
+  // Once the turn finishes, the badge disappears.
+  await feed(items, {
+    summary: row("s-prose-capsule", { source: "acp", resident: { ...workingResident, phase: "idle" }, activity: "idle", status: "idle" }),
+  });
+  await until("capsule clears running count when turn finishes", () => document.querySelector("[data-step-running]") === null);
+  assert.deepEqual(errors, []);
+});

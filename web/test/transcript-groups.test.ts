@@ -4,6 +4,7 @@ import type { components } from "../src/api/schema.js";
 import {
   bubbleRuns,
   chunkItems,
+  countRunningCalls,
   countSteps,
   firstTimestamp,
   foldClassOf,
@@ -13,6 +14,7 @@ import {
   runModelOf,
   runningCallIds,
   runningStepGroup,
+  sameRunningCounts,
 } from "../src/features/sessions/transcript-groups.js";
 import { transcriptItem as item } from "./session-fixtures.js";
 
@@ -692,4 +694,36 @@ test("runningCallIds for agy and acp counts all unanswered shell calls but exclu
       `${source}: truncated pretty-printed MCP payload with ServerName is excluded`,
     );
   }
+});
+
+test("countRunningCalls stays aligned with runningCallIds even when prose follows a collapsed group", () => {
+  const items = [
+    text("user", "run checks in parallel and explain"),
+    call("r1", "read"),
+    answer("r1"),
+    call("e1", "edit"),
+    answer("e1"),
+    call("sh1", "shell"),
+    call("sh2", "shell"),
+    text("assistant", "The integration checks above are still running."),
+  ];
+  const pairing = pairToolResults(items);
+  const activeIds = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "acp" });
+  const chunks = chunkItems(items, true);
+  assert.equal(runningStepGroup(chunks, true), undefined, "prose cuts the live tail group");
+  const group = chunks.find((c) => c.kind === "group");
+  assert.ok(group && group.kind === "group", "steps before prose still fold into a StepGroup");
+  assert.equal(countRunningCalls(group.items, activeIds), 2, "collapsed group before prose still counts its 2 running calls");
+  assert.equal(countRunningCalls(group.items, new Set()), 0);
+});
+
+test("sameRunningCounts compares per-group maps structurally", () => {
+  const a = new Map([[0, 2], [4, 1]]);
+  const b = new Map([[0, 2], [4, 1]]);
+  const c = new Map([[0, 1], [4, 1]]);
+  assert.equal(sameRunningCounts(undefined, undefined), true);
+  assert.equal(sameRunningCounts(a, a), true);
+  assert.equal(sameRunningCounts(a, b), true);
+  assert.equal(sameRunningCounts(a, c), false);
+  assert.equal(sameRunningCounts(a, undefined), false);
 });

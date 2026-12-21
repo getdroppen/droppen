@@ -1251,3 +1251,69 @@ test("cross-session headers and receipts prefer the session list's Droppen title
   );
   assert.match(allowedHtml, /<a [^>]*href="\/sessions\/claude\/ok1"[^>]*data-session-name=""[^>]*>Droppen docs<\/a>/);
 });
+
+/* ── running hints: thinking row, capsule count, screen-reader text ────── */
+
+test("a trailing thinking row shows LiveDot, raised/hover highlight, and sr-only status while streaming", () => {
+  const thought = item({
+    role: "assistant",
+    kind: "thinking",
+    text: "Checking retry backoff bounds before replying.",
+  });
+  const runningCanvas = draw(<ItemBlock item={thought} streaming />);
+  assert.match(runningCanvas, /data-live=""/, "streaming thinking row renders LiveDot");
+  assert.match(runningCanvas, /bg-raised/, "canvas running thinking row uses raised surface");
+  assert.match(runningCanvas, /<span class="sr-only">still running<\/span>/, "sr-only status accompanies the dot");
+  assert.match(runningCanvas, /∴ thinking/, "label stays 'thinking' rather than 'thinking…'");
+  assert.doesNotMatch(runningCanvas, /thinking…|aria-live|role="status"/, "no live region or 'thinking…' label");
+
+  const runningInGroup = draw(
+    <InStepGroupContext.Provider value={true}>
+      <ItemBlock item={thought} streaming />
+    </InStepGroupContext.Provider>,
+  );
+  assert.match(runningInGroup, /bg-hover/, "inside a step group, running thinking row uses hover surface");
+  assert.doesNotMatch(runningInGroup, /bg-raised/, "does not double up raised on raised");
+
+  const settled = draw(<ItemBlock item={thought} />);
+  assert.doesNotMatch(settled, /data-live/, "non-streaming thinking row has no LiveDot");
+  assert.doesNotMatch(settled, /bg-raised/, "non-streaming thinking row has no raised highlight");
+  assert.doesNotMatch(settled, /sr-only/, "non-streaming thinking row has no sr-only running text");
+});
+
+test("StepGroup renders all three running-hint states without adding a left status edge", () => {
+  const steps = [
+    call({ toolUseId: "sg-1", toolName: "read", text: "src/a.ts", timestamp: "2026-12-01T10:00:00Z" }),
+    answer({ resultOf: "sg-1", timestamp: "2026-12-01T10:00:01Z" }),
+    call({ toolUseId: "sg-2", toolName: "shell", text: "pnpm test", timestamp: "2026-12-01T10:00:02Z" }),
+    call({ toolUseId: "sg-3", toolName: "shell", text: "pnpm lint", timestamp: "2026-12-01T10:00:05Z" }),
+  ];
+
+  // Case 1: N > 0 -> "● N running" (ok dot + muted text, no left edge)
+  const withCount = draw(<StepGroup items={steps} base={0} live={false} runningCount={2} />);
+  assert.match(withCount, /data-step-running=""/, "capsule renders running count container");
+  assert.match(withCount, /data-live=""/, "capsule running count carries LiveDot");
+  assert.match(withCount, /2 running/, "capsule prints running call count");
+  assert.match(withCount, /data-step-running=""[^>]*text-muted/, "count text uses muted colour (colour stays on dot)");
+  assert.doesNotMatch(withCount, /data-step-status-edge/, "running alone does not add a left status edge");
+  assert.doesNotMatch(withCount, /aria-live|role="status"/, "no live region");
+
+  // Case 2: N = 0 and live -> single LiveDot + sr-only status, no count label
+  const liveOnly = draw(<StepGroup items={steps} base={0} live runningCount={0} />);
+  assert.match(liveOnly, /data-live=""/, "live group with N=0 keeps LiveDot");
+  assert.match(liveOnly, /<span class="sr-only">still running<\/span>/, "dot-only state includes sr-only text");
+  assert.doesNotMatch(liveOnly, /data-step-running/, "N=0 does not render running count badge");
+
+  // Case 3: completed (N = 0 and !live) -> neither dot nor count
+  const done = draw(<StepGroup items={steps} base={0} live={false} runningCount={0} />);
+  assert.doesNotMatch(done, /data-live/, "completed group omits LiveDot");
+  assert.doesNotMatch(done, /data-step-running/, "completed group omits running count");
+  assert.doesNotMatch(done, /sr-only/, "completed group omits sr-only status");
+});
+
+test("running ToolLine includes sr-only status beside its LiveDot without a live region", () => {
+  const runningHtml = draw(<ToolLine item={call({ toolUseId: "tl-1" })} live />);
+  assert.match(runningHtml, /data-live=""/);
+  assert.match(runningHtml, /<span class="sr-only">still running<\/span>/);
+  assert.doesNotMatch(runningHtml, /aria-live|role="status"/);
+});

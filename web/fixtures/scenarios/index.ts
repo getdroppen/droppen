@@ -10,6 +10,10 @@ import {
   type CloudScenarioPreset,
 } from "../datasets/cloud-rich";
 import { createClock, type Clock } from "../datasets/common";
+import {
+  applyModelABranding,
+  createRunningStepsSessions,
+} from "../datasets/running-steps";
 import { type SessionRecord } from "../datasets/sessions";
 import {
   createApprovalSessions,
@@ -154,6 +158,15 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     };
     return replaceSessions(state, createTurnRunningSessions(clock));
   },
+
+  "session-thinking-tail": (clock) =>
+    applyModelABranding(replaceSessions(createDefaultMockState(clock), createRunningStepsSessions(clock))),
+
+  "session-prose-after-running": (clock) =>
+    applyModelABranding(replaceSessions(createDefaultMockState(clock), createRunningStepsSessions(clock))),
+
+  "session-capsule-mixed": (clock) =>
+    applyModelABranding(replaceSessions(createDefaultMockState(clock), createRunningStepsSessions(clock))),
 
   "session-background": (clock) => replaceSessions(createDefaultMockState(clock), createBackgroundSessions(clock)),
 

@@ -8,6 +8,9 @@ export type PreviewScenarioId =
   | "session-streaming"
   | "session-tools"
   | "session-turn-running"
+  | "session-thinking-tail"
+  | "session-prose-after-running"
+  | "session-capsule-mixed"
   | "session-background"
   | "session-approvals"
   | "session-cross-agent"
@@ -141,6 +144,27 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "Interrupted previous turn with an orphaned call beside a running call in the active turn",
     defaultRoute: "/sessions/acp/sess-turn-running",
+  },
+  {
+    id: "session-thinking-tail",
+    label: "Session · Trailing thinking",
+    group: "sessions",
+    description: "Working ACP session ending on an active thinking row (Model A synthetic fixture)",
+    defaultRoute: "/sessions/acp/sess-thinking-tail",
+  },
+  {
+    id: "session-prose-after-running",
+    label: "Session · Prose after running group",
+    group: "sessions",
+    description: "Collapsed StepGroup with unfinished calls followed by assistant prose (Model A synthetic fixture)",
+    defaultRoute: "/sessions/acp/sess-prose-after-running",
+  },
+  {
+    id: "session-capsule-mixed",
+    label: "Session · Mixed running capsule",
+    group: "sessions",
+    description: "In-progress StepGroup with failed, rejected, and running counts alongside a live tool row",
+    defaultRoute: "/sessions/acp/sess-capsule-mixed",
   },
   {
     id: "session-background",

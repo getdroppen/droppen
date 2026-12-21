@@ -192,7 +192,14 @@ const LIVE_TRAILING_CALL: TranscriptItem = item({
   toolUseId: "rn-live",
   text: "cargo bench -p tokenizer --bench throughput -- --baseline crlf",
   detail: "cargo bench -p tokenizer --bench throughput -- --baseline crlf",
-  timestamp: at(28_000),
+  timestamp: new Date(Date.now() - 12_000).toISOString(),
+});
+
+const LIVE_TRAILING_THINKING: TranscriptItem = createTranscriptItem({
+  role: "assistant",
+  kind: "thinking",
+  text: "Comparing the crlf_heavy throughput run against the ascii baseline before summarizing the numbers.",
+  timestamp: new Date(Date.now() - 4_000).toISOString(),
 });
 
 // 7. Synthetic CLI notice (rate-limit / quota wall written by the CLI).
@@ -294,9 +301,10 @@ function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
                 <LiveContext.Provider value={true}>
                   <div data-audit-case="running-steps">
                     <BubbleRun role="assistant" model="Model A" timestamp={at(25_000)}>
-                      <StepGroup items={RUNNING_STEPS} base={80} live />
+                      <StepGroup items={RUNNING_STEPS} base={80} live runningCount={1} />
                       <StepNumberContext.Provider value={null}>
                         <ToolLine item={LIVE_TRAILING_CALL} live />
+                        <ItemBlock item={LIVE_TRAILING_THINKING} streaming />
                       </StepNumberContext.Provider>
                     </BubbleRun>
                   </div>
@@ -331,9 +339,10 @@ function TranscriptCardsFixture({ bubble }: { bubble: boolean }) {
                 </LiveContext.Provider>
                 <LiveContext.Provider value={true}>
                   <div data-audit-case="running-steps">
-                    <StepGroup items={RUNNING_STEPS} base={80} live />
+                    <StepGroup items={RUNNING_STEPS} base={80} live runningCount={1} />
                     <StepNumberContext.Provider value={null}>
                       <ToolLine item={LIVE_TRAILING_CALL} live />
+                      <ItemBlock item={LIVE_TRAILING_THINKING} streaming />
                     </StepNumberContext.Provider>
                   </div>
                   <div data-audit-case="subagent-steps">
