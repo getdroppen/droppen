@@ -2000,8 +2000,43 @@ async function auditComposerLayout(theme, view, context) {
           })
         : [];
       const modelTriggerEl = bar?.querySelector('[role="combobox"][aria-label="model"]') ?? null;
-      const modelIconEl = modelTriggerEl?.querySelector("svg") ?? null;
-      const modelIconRect = modelIconEl ? modelIconEl.getBoundingClientRect() : null;
+      const modelTrigRect = modelTriggerEl ? modelTriggerEl.getBoundingClientRect() : null;
+      const modelSvgs = modelTriggerEl
+        ? [...modelTriggerEl.querySelectorAll("svg")].map((svg) => {
+            const r = svg.getBoundingClientRect();
+            return {
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              width: +r.width.toFixed(1),
+              height: +r.height.toFixed(1),
+            };
+          })
+        : [];
+      const modelIconRect = modelSvgs[0] ?? null;
+      const modelCaretRect = modelSvgs.length > 1 ? modelSvgs[modelSvgs.length - 1] : null;
+      const modelIconsInsideTrigger = Boolean(
+        modelTrigRect &&
+          modelSvgs.length > 0 &&
+          modelSvgs.every(
+            (s) =>
+              s.left >= modelTrigRect.left - 0.5 &&
+              s.right <= modelTrigRect.right + 0.5 &&
+              s.top >= modelTrigRect.top - 0.5 &&
+              s.bottom <= modelTrigRect.bottom + 0.5,
+          ),
+      );
+      const modelIconsOverlapSiblings = [];
+      for (const svg of modelSvgs) {
+        for (const ctrl of controls) {
+          if (ctrl.ariaLabel === "model") continue;
+          const sepX = svg.right <= ctrl.left + 1 || ctrl.right <= svg.left + 1;
+          const sepY = svg.bottom <= ctrl.top + 1 || ctrl.bottom <= svg.top + 1;
+          if (!sepX && !sepY) modelIconsOverlapSiblings.push({ svg, ctrl: ctrl.label });
+        }
+      }
+      const modelMinIconCaretWidth = +((modelIconRect?.width ?? 0) + (modelCaretRect?.width ?? 0)).toFixed(1);
       const modelValueEl = modelTriggerEl?.querySelector("span.truncate") ?? modelTriggerEl?.querySelector("span") ?? null;
       const modelValue = modelValueEl
         ? {
@@ -2010,6 +2045,10 @@ async function auditComposerLayout(theme, view, context) {
             clientWidth: modelValueEl.clientWidth,
             truncated: modelValueEl.scrollWidth > modelValueEl.clientWidth,
             iconVisible: Boolean(modelIconRect && modelIconRect.width >= 12 && modelIconRect.height >= 12),
+            triggerWidth: modelTrigRect ? +modelTrigRect.width.toFixed(1) : 0,
+            minIconCaretWidth: modelMinIconCaretWidth,
+            iconsInsideTrigger: modelIconsInsideTrigger,
+            iconsOverlapSiblings: modelIconsOverlapSiblings,
           }
         : null;
       const permTriggerEl = bar?.querySelector('[role="combobox"][aria-label^="permission"]') ?? null;
@@ -2415,6 +2454,9 @@ async function auditComposerLayout(theme, view, context) {
         sqBar.clipped.length > 0 ||
         !sqBar.modelValue?.truncated ||
         !sqBar.modelValue?.iconVisible ||
+        !sqBar.modelValue?.iconsInsideTrigger ||
+        sqBar.modelValue.iconsOverlapSiblings.length > 0 ||
+        sqBar.modelValue.triggerWidth < sqBar.modelValue.minIconCaretWidth + 8 ||
         !sqBar.effortSummaryOrder?.sameRow ||
         !sqBar.effortSummaryOrder?.afterEffort ||
         (sqBar.chipHeights.permission ?? 0) < 29 ||
@@ -2462,6 +2504,29 @@ async function auditComposerLayout(theme, view, context) {
     }
     await page.setViewportSize({ width: view.width, height: view.height });
     await page.waitForTimeout(50);
+
+    // 4b-2. Ultra-narrow mobile 50/50 split pane (195px inside 390px phone): left controls wrap cleanly with zero overlap and model icon+caret strictly inside model trigger.
+    await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&paneWidth=195&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    await page.waitForTimeout(80);
+    const pane195Tray = await measureTrayTop();
+    const pane195Bar = await measureToolbarGeometry();
+    if (
+      pane195Tray.topVisible ||
+      pane195Bar.barOverflow ||
+      pane195Bar.overlaps.length > 0 ||
+      pane195Bar.clipped.length > 0 ||
+      !pane195Bar.modelValue?.iconVisible ||
+      !pane195Bar.modelValue?.iconsInsideTrigger ||
+      pane195Bar.modelValue.iconsOverlapSiblings.length > 0 ||
+      pane195Bar.modelValue.triggerWidth < pane195Bar.modelValue.minIconCaretWidth + 8 ||
+      (pane195Bar.chipHeights.permission ?? 0) < 29 ||
+      (pane195Bar.chipHeights.voice ?? 0) < 29 ||
+      (pane195Bar.chipHeights.send ?? 0) < 29
+    ) {
+      fail("composer.squeeze.pane-195", { pane195Tray, pane195Bar }, "at 195px mobile split pane: zero overlap/clip/overflow, model trigger holds icon+caret inside its own bounds without touching siblings");
+    }
   } else {
     if (!sessionTray.topVisible || sessionTray.barSummary !== null || sessionTray.visibleCount === 0 || sessionTray.topOverflow || sessionTray.docOverflow || sessionTray.overlaps.length > 0 || sessionTray.clipped.length > 0) {
       fail("composer.tray.session-geometry", sessionTray, "existing session wide tray renders run status in top bar without overflow, overlap, clipping, or duplicate toolbar summary chip");
@@ -2495,9 +2560,36 @@ async function auditComposerLayout(theme, view, context) {
       !paneBar.effortSummaryOrder?.afterEffort ||
       paneBar.barOverflow ||
       paneBar.overlaps.length > 0 ||
-      paneBar.clipped.length > 0
+      paneBar.clipped.length > 0 ||
+      !paneBar.modelValue?.iconVisible ||
+      !paneBar.modelValue?.iconsInsideTrigger ||
+      paneBar.modelValue.iconsOverlapSiblings.length > 0 ||
+      paneBar.modelValue.triggerWidth < paneBar.modelValue.minIconCaretWidth + 8
     ) {
       fail("composer.tray.session-narrow-split-pane", { paneTray, paneBar }, "narrow (< 40rem, >= 25rem) desktop split pane hides tray top bar, moves summary chip after effort on a single row, and keeps permission label + summary caret");
+    }
+
+    // 4d. Ultra-narrow desktop split pane (240px inside 1440px viewport): left controls wrap cleanly with zero overlap and model icon+caret strictly inside model trigger.
+    await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&paneWidth=240&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    await page.waitForTimeout(80);
+    const pane240Tray = await measureTrayTop();
+    const pane240Bar = await measureToolbarGeometry();
+    if (
+      pane240Tray.topVisible ||
+      pane240Bar.barOverflow ||
+      pane240Bar.overlaps.length > 0 ||
+      pane240Bar.clipped.length > 0 ||
+      !pane240Bar.modelValue?.iconVisible ||
+      !pane240Bar.modelValue?.iconsInsideTrigger ||
+      pane240Bar.modelValue.iconsOverlapSiblings.length > 0 ||
+      pane240Bar.modelValue.triggerWidth < pane240Bar.modelValue.minIconCaretWidth + 8 ||
+      (pane240Bar.chipHeights.permission ?? 0) < 29 ||
+      (pane240Bar.chipHeights.voice ?? 0) < 29 ||
+      (pane240Bar.chipHeights.send ?? 0) < 29
+    ) {
+      fail("composer.squeeze.pane-240", { pane240Tray, pane240Bar }, "at 240px desktop split pane: zero overlap/clip/overflow, model trigger holds icon+caret inside its own bounds without touching siblings");
     }
   }
 

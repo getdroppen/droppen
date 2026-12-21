@@ -638,7 +638,7 @@ export function ComposerBox({
       />
       {allowVoice && voice.visible && <VoiceNotice voice={voice} />}
       {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
-      {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. Wraps cleanly when custom model input or long labels need room. */}
+      {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. With shrinkLeft (existing sessions), the model chip truncates first while the right group wraps as a unit below ~354px, and left controls wrap individually below 18rem. */}
       <div data-composer-bar="" className="flex flex-wrap items-center gap-1 px-[7px] pb-[7px] max-md:gap-0.5">
         {(() => {
           const leftItems = (
@@ -696,7 +696,7 @@ export function ComposerBox({
           );
           if (!shrinkLeft) return leftItems;
           return (
-            <div data-composer-bar-left="" className="flex min-w-[min(100%,14rem)] flex-1 items-center gap-1 max-md:gap-0.5 md:min-w-[min(100%,15rem)]">
+            <div data-composer-bar-left="" className="flex min-w-[min(100%,14rem)] flex-1 items-center gap-1 max-md:gap-0.5 md:min-w-[min(100%,15rem)] @max-[18rem]/tray:flex-wrap">
               {leftItems}
             </div>
           );

@@ -13,7 +13,7 @@
  * in the bottom toolbar so the top bar takes 0px height.
  */
 import { DesktopIcon, FolderIcon, GitBranchIcon } from "@phosphor-icons/react";
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
@@ -211,20 +211,18 @@ function LiveSessionTrayStateProvider({
   children: ReactNode;
 }) {
   const quotaState = useComposerQuotaState(source, detail.account?.id ?? null);
-  return (
-    <SessionTrayContext.Provider
-      value={{
-        info,
-        detail,
-        checklist,
-        quota: quotaState.data,
-        loading: checklistLoading || quotaState.loading,
-        stateIn: true,
-      }}
-    >
-      {children}
-    </SessionTrayContext.Provider>
+  const value = useMemo<SessionTraySnapshot>(
+    () => ({
+      info,
+      detail,
+      checklist,
+      quota: quotaState.data,
+      loading: checklistLoading || quotaState.loading,
+      stateIn: true,
+    }),
+    [info, detail, checklist, quotaState.data, checklistLoading, quotaState.loading],
   );
+  return <SessionTrayContext.Provider value={value}>{children}</SessionTrayContext.Provider>;
 }
 
 /**
@@ -251,6 +249,18 @@ export function SessionTrayStateProvider({
   // refetch timer across stateIn changes; quota hooks mount only when stateIn.
   const info = useInfoOf(useMachine());
   const checklistState = useChecklistState(source, id, toolTick);
+  const loading = info.state !== "offline" && checklistState.loading;
+  const fallbackValue = useMemo<SessionTraySnapshot>(
+    () => ({
+      info,
+      detail,
+      checklist: checklistState.data,
+      quota: null,
+      loading,
+      stateIn,
+    }),
+    [info, detail, checklistState.data, loading, stateIn],
+  );
   if (stateIn && source !== "acp") {
     return (
       <LiveSessionTrayStateProvider
@@ -264,20 +274,7 @@ export function SessionTrayStateProvider({
       </LiveSessionTrayStateProvider>
     );
   }
-  return (
-    <SessionTrayContext.Provider
-      value={{
-        info,
-        detail,
-        checklist: checklistState.data,
-        quota: null,
-        loading: info.state !== "offline" && checklistState.loading,
-        stateIn,
-      }}
-    >
-      {children}
-    </SessionTrayContext.Provider>
-  );
+  return <SessionTrayContext.Provider value={fallbackValue}>{children}</SessionTrayContext.Provider>;
 }
 
 function SessionComposerTrayBody({ detail, checklist, quota, loading, stateIn }: Omit<SessionTraySnapshot, "info">) {

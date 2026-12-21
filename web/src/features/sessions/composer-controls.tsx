@@ -1254,9 +1254,11 @@ const ComposerSelectView = memo(function ComposerSelectView({
       >
         {Icon && <Icon aria-hidden="true" className={cn("size-3.5 shrink-0", danger ? "text-danger" : "text-faint")} />}
         {/* Wide enough for a dated model id (`claude-haiku-4-5-20251001`), which
-            is the longest thing this control has to say. The cap still exists so
-            one freakish value cannot stretch the row, and the toolbar wraps
-            rather than scrolls, so a long name costs a line, not a cut-off. */}
+            is the longest thing this control has to say. The cap keeps one long
+            value from stretching the row: with `shrinkLeft` (existing sessions)
+            the model chip truncates before the right group wraps as a unit,
+            while unwrapped toolbars (new sessions, or `< 18rem` panes) wrap
+            instead of scrolling. */}
         <SelectValue className={cn(ghost && "max-w-48", valueClassName)}>{glyphValue(items)}</SelectValue>
         {indicator}
       </SelectTrigger>
