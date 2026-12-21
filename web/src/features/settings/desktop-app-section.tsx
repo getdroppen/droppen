@@ -57,7 +57,7 @@ export function DesktopAppSection() {
   const offered = startAtLoginOffered();
   const blocked = state ? !state.enabled : true;
   return (
-    <SettingsPage frame="none">
+    <SettingsPage>
       <SettingsSection title={t("Desktop app")} data-testid="desktop-app-section">
         <SettingRow
           data-audit-row="desktop-open"

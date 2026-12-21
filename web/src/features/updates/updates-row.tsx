@@ -44,7 +44,7 @@ export function UpdatesRow({ status }: { status: UpdateStatus | null }) {
         to="/updates"
         aria-label={t("Open the update page")}
         data-testid="settings-updates-row"
-        className="-ml-1.5 flex h-7 max-w-xl items-center justify-between gap-3 rounded-sm pr-1 pl-1.5 hover:bg-hover"
+        className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 hover:bg-hover md:px-4"
       >
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="truncate font-mono text-xs text-fg">{t("Droppen {{version}}", { version: line.version })}</span>

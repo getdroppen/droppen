@@ -108,7 +108,7 @@ function PluginRow({ status }: { status: PluginStatus }) {
   ].filter((note) => note !== null);
   return (
     <div
-      className="mt-3 flex max-w-xl flex-col items-start gap-2 first:mt-0 @min-[36rem]/settings:flex-row @min-[36rem]/settings:items-center @min-[36rem]/settings:justify-between @min-[36rem]/settings:gap-4"
+      className="flex flex-col items-start gap-2 px-3 py-3 md:px-4 @min-[36rem]/settings:flex-row @min-[36rem]/settings:items-center @min-[36rem]/settings:justify-between @min-[36rem]/settings:gap-4"
       data-plugin-row={status.id}
     >
       <div className="min-w-0">
@@ -199,24 +199,30 @@ export function PluginsSection() {
   return (
     <SettingsPage>
       <SettingsSection title={t("plugins")}>
-        {registry.reloadNeeded && <ReloadNotice className="mb-3" />}
-        <p className="mb-3 max-w-xl text-2xs text-faint">
-          {t("Plugins installed on this instance. Turning one off hides it here and keeps its data.")}
-        </p>
-        <div className="mb-3 flex max-w-xl flex-wrap items-center gap-2">
-          <Button disabled={install.isPending} onClick={() => void pickAndInstall()}>
-            {install.isPending ? t("installing…") : t("Install from file…")}
-          </Button>
-          {install.isError && (
-            <SettingsNote tone="danger" mono={false} className="min-w-0 break-words">
-              {install.error.message}
-            </SettingsNote>
-          )}
+        <div className="flex flex-col gap-3 p-3 md:p-4">
+          {registry.reloadNeeded && <ReloadNotice />}
+          <p className="text-2xs text-faint">
+            {t("Plugins installed on this instance. Turning one off hides it here and keeps its data.")}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button disabled={install.isPending} onClick={() => void pickAndInstall()}>
+              {install.isPending ? t("installing…") : t("Install from file…")}
+            </Button>
+            {install.isError && (
+              <SettingsNote tone="danger" mono={false} className="min-w-0 break-words">
+                {install.error.message}
+              </SettingsNote>
+            )}
+          </div>
         </div>
         {statuses === null ? (
-          <Spinner />
+          <div className="p-3 md:p-4">
+            <Spinner />
+          </div>
         ) : statuses.length === 0 ? (
-          <SettingsHint className="max-w-xl text-2xs leading-4 text-faint">{t("No plugins are installed on this instance.")}</SettingsHint>
+          <div className="p-3 md:p-4">
+            <SettingsHint className="text-2xs leading-4 text-faint">{t("No plugins are installed on this instance.")}</SettingsHint>
+          </div>
         ) : (
           statuses.map((status) => <PluginRow key={status.id} status={status} />)
         )}
@@ -226,9 +232,11 @@ export function PluginsSection() {
         const title = localize(block.title, hostLocale());
         return (
           <SettingsSection key={key} title={title} data-plugin={plugin.id}>
-            <PluginBoundary host={plugin.host} name={localize(plugin.status.name, hostLocale())}>
-              <Block />
-            </PluginBoundary>
+            <div className="p-3 md:p-4">
+              <PluginBoundary host={plugin.host} name={localize(plugin.status.name, hostLocale())}>
+                <Block />
+              </PluginBoundary>
+            </div>
           </SettingsSection>
         );
       })}

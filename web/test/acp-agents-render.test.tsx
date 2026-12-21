@@ -413,8 +413,8 @@ test("cold-start deep link cancels re-alignment on keyboard scroll, scrollbar dr
       "/settings?section=accounts&provider=chat",
     );
     await until(`${label}: initial scroll`, () => scrolled.some((s) => s.id === "provider-chat"));
-    const scrollRoot = $("[data-sheet]")?.parentElement as HTMLElement;
-    assert.ok(scrollRoot, `${label}: sheet scroll container exists`);
+    const scrollRoot = $("[data-settings-page]") as HTMLElement;
+    assert.ok(scrollRoot, `${label}: settings page scroll container exists`);
 
     scrolled.length = 0;
     await act(async () => {

@@ -232,7 +232,7 @@ export function AcpTabView({
   const { t } = useTranslation();
   const failing = agents.filter((agent) => checkFailed(agent.lastCheck)).length;
   return (
-    <div data-provider-panel="acp" className={embedded ? "px-3 pt-3 pb-6" : "p-3"}>
+    <div data-provider-panel="acp" className={embedded ? "pt-3" : "p-3"}>
       <SettingsColumn>
         <SettingsHint>
           {t("Any program that speaks the Agent Client Protocol over stdio. It has no accounts: an API key goes in its own environment. New sessions offer each one beside Claude Code and Codex.")}

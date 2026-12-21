@@ -50,6 +50,7 @@ import { cn } from "@/lib/cn";
 import { formatUntil, shortenHome } from "@/lib/format";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
+  SETTINGS_GROUP_BOX_CLASS,
   SettingField,
   SettingsColumn,
   SettingsHint,
@@ -213,7 +214,7 @@ function ScheduleSummary({ expr }: { expr: string }) {
  * is what stops the edit form from quietly falling behind when a field is added
  * — which is the failure mode of every duplicated settings form.
  */
-function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => void }) {
+function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask; framed?: boolean; onDone: () => void }) {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
@@ -375,7 +376,12 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   };
 
   return (
-    <SettingsColumn className="mt-2 flex w-full flex-col gap-2 rounded-md border border-border bg-panel p-2">
+    <SettingsColumn
+      className={cn(
+        "mt-2 flex w-full flex-col gap-2",
+        framed ? "rounded-md border border-border bg-panel p-2" : "border-t border-border pt-3 pb-1",
+      )}
+    >
       <Tabs value={source} onValueChange={(v) => switchSource(v as Source)}>
         <TabsList className="w-full">
           <TabsTab value="claude">claude</TabsTab>
@@ -777,7 +783,7 @@ function TaskRow({ task }: { task: ScheduledTask }) {
       {remove.isError && (
         <SettingsNote tone="danger" className="w-full">{remove.error.message}</SettingsNote>
       )}
-      {editing && <TaskForm initial={task} onDone={() => setEditing(false)} />}
+      {editing && <TaskForm initial={task} framed={false} onDone={() => setEditing(false)} />}
     </div>
   );
 }
@@ -800,8 +806,8 @@ export function ScheduleSection() {
   const tasks = data?.tasks ?? [];
 
   return (
-    <SettingsPage padding="all">
-      <SettingsColumn>
+    <SettingsPage>
+      <SettingsColumn className="px-0.5">
         <SettingsHint>
           {t(
             "Each task starts a new session on its own schedule — there is no injecting a message into a session you already have open. The expression is read in the server's time zone, not this browser's, and a run whose time passed while the server was down is not made up afterwards: it simply waits for the next one.",
@@ -809,7 +815,7 @@ export function ScheduleSection() {
         </SettingsHint>
       </SettingsColumn>
 
-      <SettingsColumn className="mt-3">
+      <div className={cn(SETTINGS_GROUP_BOX_CLASS, "px-3 py-2 md:px-4 [&>div:last-child]:border-b-0")}>
         {isPending && <Spinner />}
         {data && (
           <>
@@ -817,13 +823,13 @@ export function ScheduleSection() {
               <TaskRow key={task.id} task={task} />
             ))}
             {tasks.length === 0 && (
-              <p className="py-2 text-xs text-muted">{t("no scheduled tasks yet")}</p>
+              <p className="py-1 text-xs text-muted">{t("no scheduled tasks yet")}</p>
             )}
           </>
         )}
-      </SettingsColumn>
+      </div>
 
-      <SettingsColumn className="mt-3">
+      <SettingsColumn>
         {adding ? (
           <TaskForm onDone={() => setAdding(false)} />
         ) : (

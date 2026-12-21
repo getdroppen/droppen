@@ -37,7 +37,7 @@ test("MCP settings follow the selected cloud device", async ({ page }) => {
   await page.getByTestId("open-m-studio-mac").click();
   await expect(heading(page)).toBeVisible();
   await expect(category(page, "plugins")).toHaveCount(0);
-  const picker = page.locator('header [data-testid="device-picker"]:visible');
+  const picker = page.locator('aside [data-testid="device-picker"]:visible, header [data-testid="device-picker"]:visible');
   await picker.click();
   await page.locator('[data-testid="device-picker-list"] [data-device="m-workstation-linux"]').click();
   await expect(page).toHaveURL(/\/m\/m-workstation-linux\/settings\?section=mcp$/);

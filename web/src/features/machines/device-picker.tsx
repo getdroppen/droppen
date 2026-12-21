@@ -162,7 +162,7 @@ function DeviceRow({
 }
 
 /** The trigger's label: the chosen device's name and state. */
-function Chosen({ machine, tray = false }: { machine: MachineKey; tray?: boolean }) {
+function Chosen({ machine, tray = false, unbounded = false }: { machine: MachineKey; tray?: boolean; unbounded?: boolean }) {
   const { t } = useTranslation();
   const info = useInfoOf(machine);
   const offline = info.state === "offline";
@@ -177,7 +177,9 @@ function Chosen({ machine, tray = false }: { machine: MachineKey; tray?: boolean
       ) : (
         <DeviceDot state={info.state} />
       )}
-      <span className="max-w-40 truncate">{deviceLabel(info, t)}</span>
+      <span data-device-label="" className={cn("truncate", unbounded ? "min-w-0" : "max-w-40")}>
+        {deviceLabel(info, t)}
+      </span>
     </>
   );
 }
@@ -200,6 +202,7 @@ export function DevicePicker({
   disabled = false,
   ghost = false,
   tray = false,
+  unbounded = false,
   className,
 }: {
   value: MachineKey;
@@ -211,6 +214,8 @@ export function DevicePicker({
   ghost?: boolean;
   /** Tray top-bar style (32px, rounded-sm, 4px inset inside the 8px tray). */
   tray?: boolean;
+  /** Let the label use all available width inside its header slot instead of capping at 160px. */
+  unbounded?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -230,13 +235,16 @@ export function DevicePicker({
           tray
             ? "group inline-flex h-8 max-w-44 min-w-0 shrink-[0.5] cursor-pointer items-center gap-1.5 overflow-hidden rounded-sm px-2.5 text-ui text-muted transition-colors hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg max-md:px-1.5"
             : ghost
-              ? "group flex h-6 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-sm pr-1 pl-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg"
+              ? cn(
+                  "group flex h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-sm pr-1 pl-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg",
+                  unbounded ? "min-w-0" : "shrink-0",
+                )
               : "group flex h-8 max-w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-border-field bg-bg px-3 text-[13px] text-fg transition-colors hover:border-border-strong data-[popup-open]:border-fg max-md:h-10",
           "disabled:cursor-default disabled:border-border disabled:bg-raised disabled:text-faint",
           className,
         )}
       >
-        <Chosen machine={value} tray={tray} />
+        <Chosen machine={value} tray={tray} unbounded={unbounded} />
         <CaretDownIcon
           className={cn(
             "shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180",

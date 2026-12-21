@@ -286,7 +286,7 @@ export function AccountRow({
       data-keyboard-grabbed={isKeyboardGrabbed ? "true" : undefined}
       data-deep-highlight={highlighted ? "true" : undefined}
       className={cn(
-        "@container/account relative bg-bg px-3 py-3",
+        "@container/account relative bg-card px-3 py-3",
         isDragging && "bg-hover opacity-60",
         isKeyboardGrabbed && "bg-hover shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
         highlighted && !isDragging && !isKeyboardGrabbed && "bg-hover shadow-[inset_2px_0_0_0_var(--color-fg)]",
