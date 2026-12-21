@@ -77,11 +77,14 @@ export const StepGroup = memo(function StepGroup({
   items,
   base,
   live = false,
+  runningCount = 0,
   externalResults,
 }: {
   items: TranscriptItem[];
   base: number;
   live?: boolean;
+  /** Number of active in-turn running tool calls inside this group. */
+  runningCount?: number;
   /** Tool results that landed outside `items`, keyed by `toolUseId`. */
   externalResults?: ReadonlyMap<string, TranscriptItem>;
 }) {
@@ -183,8 +186,9 @@ export const StepGroup = memo(function StepGroup({
     const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
     return { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge };
   }, [items, groupPairing, externalResults, t]);
+  const hasAllThreeBadges = failedCount > 0 && rejectedCount > 0 && runningCount > 0;
   return (
-    <div className={inBubble ? "my-1.5" : "px-4 py-1.5"}>
+    <div className={cn("@container/step", inBubble ? "my-1.5" : "px-4 py-1.5")}>
       <details
         ref={detailsRef}
         data-step-group=""
@@ -219,14 +223,21 @@ export const StepGroup = memo(function StepGroup({
               )}
             />
           )}
-          <span className="flex min-h-7.5 items-center gap-1.5 py-1 font-mono text-2xs">
-            <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
-            <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
-            <span className={cn("min-w-0 truncate text-muted", !inBubble && "mr-1.5")} title={fullSummary}>{summary}</span>
+          <span
+            className={cn(
+              "flex min-h-7.5 flex-wrap items-center gap-x-1.5 gap-y-0.5 py-1 font-mono text-2xs",
+              hasAllThreeBadges ? "@min-[24rem]/step:flex-nowrap" : "@min-[22rem]/step:flex-nowrap",
+            )}
+          >
+            <span className={cn("flex min-w-0 max-w-full items-center gap-1.5", !inBubble && "@min-[24rem]/step:mr-1.5")}>
+              <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
+              <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
+              <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
+            </span>
             {failedCount > 0 && (
               <span
                 data-signal="failed"
-                className="inline-flex shrink-0 items-center gap-1 tabular-nums text-danger"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums text-danger"
                 title={t("contains a failed tool call")}
               >
                 <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
@@ -236,16 +247,33 @@ export const StepGroup = memo(function StepGroup({
             {rejectedCount > 0 && (
               <span
                 data-signal="rejected"
-                className="inline-flex shrink-0 items-center gap-1 tabular-nums text-warn-fg"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums text-warn-fg"
                 title={t("contains a rejected tool call")}
               >
                 <ProhibitIcon aria-hidden="true" className="size-3 shrink-0" />
                 <span>{t("{{n}} rejected", { n: rejectedCount })}</span>
               </span>
             )}
-            {live && <LiveDot title={t("still running")} className={cn("bg-ok", !groupDuration && "ml-auto")} />}
+            {runningCount > 0 ? (
+              <span
+                data-step-running=""
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums text-muted",
+                  !groupDuration && "ml-auto",
+                )}
+                title={t("still running")}
+              >
+                <LiveDot className="bg-ok" />
+                <span>{t("{{n}} running", { n: runningCount })}</span>
+              </span>
+            ) : live ? (
+              <span className={cn("inline-flex shrink-0 items-center", !groupDuration && "ml-auto")}>
+                <LiveDot title={t("still running")} className="bg-ok" />
+                <span className="sr-only">{t("still running")}</span>
+              </span>
+            ) : null}
             {groupDuration && (
-              <span className={cn("ml-auto shrink-0 tabular-nums text-faint", !inBubble && "pl-1.5")}>{groupDuration}</span>
+              <span className={cn("ml-auto shrink-0 whitespace-nowrap tabular-nums text-faint", !inBubble && "pl-1.5")}>{groupDuration}</span>
             )}
           </span>
         </summary>
@@ -272,6 +300,7 @@ export const StepGroup = memo(function StepGroup({
 }, (prev, next) =>
   prev.base === next.base &&
   prev.live === next.live &&
+  prev.runningCount === next.runningCount &&
   prev.items.length === next.items.length &&
   prev.items.every((item, i) => item === next.items[i]) &&
   sameExternalResults(prev.externalResults, next.externalResults),
@@ -563,7 +592,7 @@ interface ItemBlockProps {
   item: TranscriptItem;
   /** Present when subagent drill-down applies (claude sessions). */
   subagentSession?: SubagentCtx;
-  /** True only for the actively streaming trailing assistant text row. */
+  /** True only for the actively streaming trailing assistant text or thinking row. */
   streaming?: boolean;
 }
 
@@ -612,13 +641,17 @@ export function ItemBlock(props: ItemBlockProps) {
 const ThinkingRow = memo(function ThinkingRow({
   item,
   inBubble,
+  running = false,
 }: {
   item: TranscriptItem;
   inBubble: boolean;
+  running?: boolean;
 }) {
   const { t } = useTranslation();
   const stepNo = useContext(StepNumberContext);
   const inStepGroup = useContext(InStepGroupContext);
+  const inRaisedSurface = useContext(InRaisedSurfaceContext);
+  const onRaisedSurface = inStepGroup || inRaisedSurface;
   const fold = useLazyFold(false);
   const rowClass = inStepGroup ? undefined : inBubble ? "py-0.5" : "px-4 py-0.5";
   const summaryClass = inStepGroup
@@ -628,6 +661,7 @@ const ThinkingRow = memo(function ThinkingRow({
     : inBubble
       ? "block cursor-pointer list-none rounded-sm px-2 py-1 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
       : "block cursor-pointer list-none rounded-sm px-3 py-1 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden";
+  const runningHighlight = running ? (onRaisedSurface ? "bg-hover" : "bg-raised") : false;
   return (
     <details
       ref={fold.ref}
@@ -638,7 +672,7 @@ const ThinkingRow = memo(function ThinkingRow({
     >
       {/* The fold's caret, so a thinking row reads as something that opens
           rather than as a line that ends in an ellipsis. */}
-      <summary className={summaryClass}>
+      <summary className={cn(summaryClass, runningHighlight)}>
         <span className="flex min-w-0 flex-nowrap items-center gap-1.5 font-mono text-2xs leading-4 text-faint italic">
           <CaretRightIcon data-row-caret="" className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
           {stepNo !== null && (
@@ -650,6 +684,12 @@ const ThinkingRow = memo(function ThinkingRow({
           <span className="min-w-0 flex-1 truncate not-italic text-faint/70">
             {item.text.slice(0, 90).replace(/\s+/g, " ")}…
           </span>
+          {running && (
+            <span className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap not-italic">
+              <LiveDot title={t("still running")} className="bg-ok" />
+              <span className="sr-only">{t("still running")}</span>
+            </span>
+          )}
         </span>
       </summary>
       {fold.open && (
@@ -723,7 +763,7 @@ const ItemRow = memo(function ItemRow({
   }
 
   if (item.kind === "thinking") {
-    return <ThinkingRow item={item} inBubble={inBubble} />;
+    return <ThinkingRow item={item} inBubble={inBubble} running={streaming} />;
   }
 
   // Neither is a message: one is the seam where the context was dropped, the

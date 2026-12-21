@@ -1225,6 +1225,7 @@ export const zhCN: Record<string, string> = {
   "contains a rejected tool call": "包含被拒绝的工具调用",
   "{{n}} failed": "{{n}} 失败",
   "{{n}} rejected": "{{n}} 拒绝",
+  "{{n}} running": "{{n}} 运行中",
   // Shared UI keys moved from on-demand welcome and cloud bundles.
   "Close": "关闭",
   "Cancel": "取消", // tools.cancel

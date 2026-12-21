@@ -1225,6 +1225,7 @@ export const zhTW: Record<string, string> = {
   "contains a rejected tool call": "包含被拒絕的工具呼叫",
   "{{n}} failed": "{{n}} 失敗",
   "{{n}} rejected": "{{n}} 拒絕",
+  "{{n}} running": "{{n}} 執行中",
   // Shared UI keys moved from on-demand welcome and cloud bundles.
   "Close": "關閉",
   "Cancel": "取消", // tools.cancel

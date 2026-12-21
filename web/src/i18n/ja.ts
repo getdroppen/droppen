@@ -1226,6 +1226,7 @@ export const ja: Record<string, string> = {
   "contains a rejected tool call": "拒否されたツール呼び出しを含みます",
   "{{n}} failed": "{{n}} 件失敗",
   "{{n}} rejected": "{{n}} 件拒否",
+  "{{n}} running": "{{n}} 件実行中",
   // Shared UI keys moved from on-demand welcome and cloud bundles.
   "Close": "閉じる",
   "Cancel": "キャンセル", // tools.cancel
