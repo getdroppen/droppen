@@ -107,16 +107,7 @@ async fn applying_retires_an_idle_process_and_the_next_message_starts_under_the_
 
     harness
         .registry
-        .deliver(
-            harness.providers.gate(),
-            SESSION,
-            "the next message",
-            Vec::new(),
-            Vec::new(),
-            under_plan(&harness),
-            None,
-            Placement::default(),
-        )
+        .deliver(harness.providers.gate(), SESSION, Outbound::text("the next message"), under_plan(&harness))
         .await
         .expect("the next message starts a process");
     until("it to run there", || harness.after().iter().any(|line| line.contains("the next message"))).await;
@@ -498,16 +489,9 @@ done
     let applying = apply(&harness);
     let sending = async {
         until("the retirement to close stdin", || harness.go.with_extension("eof").exists()).await;
-        let sent = harness.registry.deliver(
-            harness.providers.gate(),
-            SESSION,
-            "sent while applying",
-            Vec::new(),
-            Vec::new(),
-            under_plan(&harness),
-            None,
-            Placement::default(),
-        );
+        let sent = harness
+            .registry
+            .deliver(harness.providers.gate(), SESSION, Outbound::text("sent while applying"), under_plan(&harness));
         let leave = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(harness.spawns().is_empty(), "nothing starts while the old process is still going");

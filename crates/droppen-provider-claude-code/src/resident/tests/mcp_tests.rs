@@ -234,16 +234,7 @@ done
 
     // 1. Start idle session: receives --mcp-config (never --strict-mcp-config) and holds 1 lease.
     claude_runs
-        .deliver(
-            gate,
-            SESS,
-            "first",
-            Vec::new(),
-            Vec::new(),
-            recipe(&bin, &spawns, &after, Fingerprint::default()),
-            None,
-            Placement::default(),
-        )
+        .deliver(gate, SESS, Outbound::text("first"), recipe(&bin, &spawns, &after, Fingerprint::default()))
         .await
         .expect("deliver first");
     until("first turn idle", || {
@@ -282,16 +273,7 @@ done
 
     // 4. Busy session: turn 1 ("hold") stays uninterrupted; queued turn 2 respawns between turns!
     claude_runs
-        .deliver(
-            gate,
-            SESS,
-            "hold",
-            Vec::new(),
-            Vec::new(),
-            recipe(&bin, &spawns, &after, Fingerprint::default()),
-            None,
-            Placement::default(),
-        )
+        .deliver(gate, SESS, Outbound::text("hold"), recipe(&bin, &spawns, &after, Fingerprint::default()))
         .await
         .expect("deliver hold");
     until("hold turn working", || {
@@ -304,16 +286,7 @@ done
     })
     .await;
     claude_runs
-        .deliver(
-            gate,
-            SESS,
-            "follow-up",
-            Vec::new(),
-            Vec::new(),
-            recipe(&bin, &spawns, &after, Fingerprint::default()),
-            None,
-            Placement::default(),
-        )
+        .deliver(gate, SESS, Outbound::text("follow-up"), recipe(&bin, &spawns, &after, Fingerprint::default()))
         .await
         .expect("queue follow-up");
 
@@ -388,16 +361,7 @@ done
     write_claude(&bin, &script);
 
     claude_runs
-        .deliver(
-            gate,
-            ORIG_SESS,
-            "forked",
-            Vec::new(),
-            Vec::new(),
-            recipe(&bin, &spawns, &after, Fingerprint::default()),
-            None,
-            Placement::default(),
-        )
+        .deliver(gate, ORIG_SESS, Outbound::text("forked"), recipe(&bin, &spawns, &after, Fingerprint::default()))
         .await
         .expect("deliver forked");
 

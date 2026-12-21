@@ -135,7 +135,7 @@ use interactive::{OpenPermission, OpenQuestion};
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::ClaudeRowsExt;
 pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
-use lifecycle::Selector;
+use lifecycle::{Outbound, Selector};
 use permission_switch::PermissionSwitch;
 use queue::AbsorbWatch;
 use scheduled::ScheduledTasks;

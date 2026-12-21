@@ -966,7 +966,7 @@ async fn a_message_sent_behind_a_turn_is_on_disk_before_its_send_is_answered() {
 
     let delivery = harness
         .registry
-        .deliver(harness.providers.gate(), SESSION, "second", Vec::new(), Vec::new(), harness.recipe(Fingerprint::default()), None, Placement::default())
+        .deliver(harness.providers.gate(), SESSION, Outbound::text("second"), harness.recipe(Fingerprint::default()))
         .await
         .expect("the running resident takes it");
     let record = harness.record();
@@ -1137,7 +1137,7 @@ async fn a_claude_start_holds_the_gate_and_its_claim_until_the_resident_is_in_th
     let gate = harness.providers.gate();
 
     registry
-        .deliver(gate, OTHER, "first", Vec::new(), Vec::new(), harness.recipe(Fingerprint::default()), None, Placement::default())
+        .deliver(gate, OTHER, Outbound::text("first"), harness.recipe(Fingerprint::default()))
         .await
         .expect("a resident starts");
     assert_eq!(
@@ -1148,7 +1148,7 @@ async fn a_claude_start_holds_the_gate_and_its_claim_until_the_resident_is_in_th
     assert!(registry.host.claim_held(Source::Claude, OTHER), "the driver holds the claim");
 
     registry
-        .deliver(gate, OTHER, "second", Vec::new(), Vec::new(), harness.recipe(Fingerprint::default()), None, Placement::default())
+        .deliver(gate, OTHER, Outbound::text("second"), harness.recipe(Fingerprint::default()))
         .await
         .expect("the resident takes it");
     assert_eq!(registry.host.steps()[2..], [step("posted to the resident", false, Some(true))]);
@@ -1167,7 +1167,7 @@ async fn a_claude_respawn_takes_no_gate_and_the_claim_goes_when_the_driver_ends(
     let registry = &harness.registry;
     let gate = harness.providers.gate();
     registry
-        .deliver(gate, OTHER, "first", Vec::new(), Vec::new(), harness.recipe(Fingerprint::default()), None, Placement::default())
+        .deliver(gate, OTHER, Outbound::text("first"), harness.recipe(Fingerprint::default()))
         .await
         .expect("a resident starts");
 
@@ -1177,7 +1177,7 @@ async fn a_claude_respawn_takes_no_gate_and_the_claim_goes_when_the_driver_ends(
         ..Fingerprint::default()
     };
     registry
-        .deliver(gate, OTHER, "second", Vec::new(), Vec::new(), harness.recipe(other_model), None, Placement::default())
+        .deliver(gate, OTHER, Outbound::text("second"), harness.recipe(other_model))
         .await
         .expect("taken");
     until("the replacement to answer", || harness.after().iter().any(|line| line.contains("second"))).await;
@@ -1219,7 +1219,7 @@ async fn a_resident_claude_renames_claims_the_new_id_without_the_gate() {
     let gate = harness.providers.gate();
 
     registry
-        .deliver(gate, OTHER, "first", Vec::new(), Vec::new(), harness.recipe(Fingerprint::default()), None, Placement::default())
+        .deliver(gate, OTHER, Outbound::text("first"), harness.recipe(Fingerprint::default()))
         .await
         .expect("a resident starts");
     until("the rename", || registry.host.steps().len() == 4).await;
@@ -1353,7 +1353,7 @@ async fn claude_mcp_config_is_cleaned_up_on_respawn_exit_spawn_error_and_archive
     let mut bad_recipe = recipe(&bin, &spawns, &after, Fingerprint::default());
     bad_recipe.env.insert("PATH".into(), home.path().join("empty-bin").to_string_lossy().into_owned());
     let err = claude_runs
-        .deliver(gate, FAIL_SESS, "hello", Vec::new(), Vec::new(), bad_recipe, None, Placement::default())
+        .deliver(gate, FAIL_SESS, Outbound::text("hello"), bad_recipe)
         .await;
     assert!(err.is_err(), "missing claude binary must fail deliver");
     assert!(
@@ -1364,7 +1364,7 @@ async fn claude_mcp_config_is_cleaned_up_on_respawn_exit_spawn_error_and_archive
 
     // 2. Live spawn creates `claude-<shim>.json` (0600) and passes it on argv.
     claude_runs
-        .deliver(gate, SESS, "first", Vec::new(), Vec::new(), recipe(&bin, &spawns, &after, Fingerprint::default()), None, Placement::default())
+        .deliver(gate, SESS, Outbound::text("first"), recipe(&bin, &spawns, &after, Fingerprint::default()))
         .await
         .expect("start resident");
     until("first resident idle", || {
@@ -1393,7 +1393,7 @@ async fn claude_mcp_config_is_cleaned_up_on_respawn_exit_spawn_error_and_archive
         ..Fingerprint::default()
     };
     claude_runs
-        .deliver(gate, SESS, "second", Vec::new(), Vec::new(), recipe(&bin, &spawns, &after, other_model), None, Placement::default())
+        .deliver(gate, SESS, Outbound::text("second"), recipe(&bin, &spawns, &after, other_model))
         .await
         .expect("respawn resident");
     until("second message delivered and idle", || {
@@ -1428,16 +1428,7 @@ async fn claude_mcp_config_is_cleaned_up_on_respawn_exit_spawn_error_and_archive
     // 5. Archiving an idle resident cleans up both its shim-keyed config and any legacy session-id config.
     write_claude(&bin, &replacement_claude(ARCHIVE_SESS, FORKED));
     claude_runs
-        .deliver(
-            gate,
-            ARCHIVE_SESS,
-            "before archive",
-            Vec::new(),
-            Vec::new(),
-            recipe(&bin, &spawns, &after, Fingerprint::default()),
-            None,
-            Placement::default(),
-        )
+        .deliver(gate, ARCHIVE_SESS, Outbound::text("before archive"), recipe(&bin, &spawns, &after, Fingerprint::default()))
         .await
         .expect("start resident to archive");
     until("archive resident idle", || {
