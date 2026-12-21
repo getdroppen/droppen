@@ -1,0 +1,147 @@
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::{OpenCommands, DEFAULT_WAIT};
+use crate::protocol::SessionUpdate;
+
+fn update(value: Value) -> SessionUpdate {
+    serde_json::from_value(value).expect("a session/update")
+}
+
+fn call(id: &str, kind: &str, input: Value) -> SessionUpdate {
+    update(json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": format!("title of {id}"), "kind": kind, "rawInput": input}))
+}
+
+fn ended(id: &str, status: &str) -> SessionUpdate {
+    update(json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status}))
+}
+
+#[test]
+fn an_execute_call_is_reported_once_its_own_wait_runs_out() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    let input = json!({"CommandLine": "sleep 90", "WaitMsBeforeAsync": 2000, "toolSummary": "wait for the build"});
+    assert!(!open.note(&call("c1", "execute", input), start));
+
+    assert_eq!(open.due(), Some(start + Duration::from_millis(2000)));
+    assert!(!open.show_due(start + Duration::from_millis(1999)), "not before its wait");
+    assert_eq!(open.count(), 0);
+    assert!(open.tasks().is_empty());
+
+    assert!(open.show_due(start + Duration::from_millis(2000)));
+    assert!(!open.show_due(start + Duration::from_secs(60)), "reported once");
+    assert_eq!(open.due(), None, "nothing left to report");
+    assert_eq!(open.count(), 1);
+    let tasks = open.tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].id, "c1");
+    assert_eq!(tasks[0].tool_use_id.as_ref().map(String::as_str), Some("c1"));
+    assert_eq!(tasks[0].description.as_ref().map(String::as_str), Some("wait for the build"));
+    assert_eq!(tasks[0].task_type.as_ref().map(String::as_str), Some("local_bash"));
+    assert!(tasks[0].started_at.as_ref().is_some());
+}
+
+#[test]
+fn a_call_that_does_not_say_its_wait_waits_ten_seconds_and_none_waits_longer() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    open.note(&call("bare", "execute", Value::Null), start);
+    assert_eq!(open.due(), Some(start + DEFAULT_WAIT));
+    assert_eq!(DEFAULT_WAIT, Duration::from_secs(10));
+
+    let mut long = OpenCommands::default();
+    long.note(&call("long", "execute", json!({"WaitMsBeforeAsync": 600_000})), start);
+    assert_eq!(long.due(), Some(start + DEFAULT_WAIT), "agy backgrounds a command after ten seconds at most");
+
+    let mut quoted = OpenCommands::default();
+    quoted.note(&call("quoted", "execute", json!({"WaitMsBeforeAsync": "500"})), start);
+    assert_eq!(quoted.due(), Some(start + Duration::from_millis(500)));
+}
+
+#[test]
+fn only_execute_calls_are_kept() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    for (id, kind) in [("r", "read"), ("e", "edit"), ("o", "other"), ("s", "search"), ("f", "fetch")] {
+        open.note(&call(id, kind, json!({"WaitMsBeforeAsync": 500})), start);
+    }
+    assert_eq!(open.due(), None);
+    assert!(!open.show_due(start + Duration::from_secs(3600)));
+    assert_eq!(open.count(), 0);
+}
+
+#[test]
+fn a_call_that_comes_in_ended_is_not_kept() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    let done = update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "completed"}));
+    open.note(&done, start);
+    let running = update(json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "ls", "kind": "execute", "status": "in_progress"}));
+    open.note(&running, start);
+    open.show_due(start + DEFAULT_WAIT);
+    assert_eq!(open.tasks().iter().map(|task| task.id.as_str()).collect::<Vec<_>>(), ["c2"]);
+}
+
+#[test]
+fn an_ended_call_is_forgotten_and_says_so_only_when_it_was_reported() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    open.note(&call("quick", "execute", json!({"WaitMsBeforeAsync": 500})), start);
+    open.note(&call("slow", "execute", json!({"WaitMsBeforeAsync": 500})), start);
+    open.note(&call("late", "execute", json!({"WaitMsBeforeAsync": 5000})), start);
+
+    assert!(!open.note(&ended("quick", "completed"), start + Duration::from_millis(100)), "never reported");
+    assert!(open.show_due(start + Duration::from_secs(1)));
+    assert_eq!(open.count(), 1);
+    assert!(open.note(&ended("slow", "failed"), start + Duration::from_secs(2)), "a reported call ended");
+    assert_eq!(open.count(), 0);
+    assert_eq!(open.due(), Some(start + Duration::from_secs(5)), "the one still open");
+    assert!(!open.note(&ended("unknown", "completed"), start), "a call it never kept");
+}
+
+#[test]
+fn an_update_that_is_not_the_end_keeps_the_call_open() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    open.note(&call("c1", "execute", json!({"WaitMsBeforeAsync": 500})), start);
+    open.show_due(start + Duration::from_secs(1));
+    let progress = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress"}));
+    assert!(!open.note(&progress, start + Duration::from_secs(2)));
+    assert_eq!(open.count(), 1);
+}
+
+#[test]
+fn a_later_update_can_say_what_the_call_runs_and_how_long_it_waits() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    let bare = update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "", "kind": "execute"}));
+    open.note(&bare, start);
+    let refined = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "cargo test", "rawInput": {"WaitMsBeforeAsync": 1000}}));
+    assert!(!open.note(&refined, start), "nothing is reported yet");
+    assert_eq!(open.due(), Some(start + Duration::from_secs(1)));
+    open.show_due(start + Duration::from_secs(1));
+    assert_eq!(open.tasks()[0].description.as_ref().map(String::as_str), Some("cargo test"));
+
+    let summed_up = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": {"toolSummary": "run the tests"}}));
+    assert!(open.note(&summed_up, start), "a reported call says anew what it runs");
+    let retitled = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "cargo test --all"}));
+    assert!(!open.note(&retitled, start), "a title does not replace the agent's summary");
+    assert_eq!(open.tasks()[0].description.as_ref().map(String::as_str), Some("run the tests"));
+}
+
+#[test]
+fn a_call_announced_twice_is_kept_once_and_clear_forgets_all() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    open.note(&call("c1", "execute", json!({"WaitMsBeforeAsync": 500})), start);
+    open.note(&call("c1", "execute", json!({"WaitMsBeforeAsync": 500})), start + Duration::from_secs(1));
+    open.note(&call("c2", "execute", json!({"WaitMsBeforeAsync": 500})), start + Duration::from_secs(1));
+    open.show_due(start + Duration::from_secs(2));
+    assert_eq!(open.tasks().iter().map(|task| task.id.as_str()).collect::<Vec<_>>(), ["c1", "c2"], "oldest first");
+
+    open.clear();
+    assert_eq!(open.count(), 0);
+    assert!(open.tasks().is_empty());
+    assert_eq!(open.due(), None);
+}
