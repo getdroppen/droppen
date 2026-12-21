@@ -55,6 +55,9 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `session-streaming` | Sessions | `/sessions/claude/sess-streaming-live` | Live `draft` thinking tokens, KaTeX math, Mermaid diagram, code diff, wide table, inline PNG lightbox, and file chip |
 | `session-tools` | Sessions | `/sessions/claude/sess-tool-matrix` | Collapsed `StepGroup`, Claude/MCP/Codex/ACP tools, succeeded/failed/rejected/running/background states, `structuredPatch`, and 35-line collapsible output |
 | `session-turn-running` | Sessions | `/sessions/acp/sess-turn-running` | Earlier interrupted turn with an orphaned tool call beside a currently running tool call in the active turn |
+| `session-thinking-tail` | Sessions | `/sessions/acp/sess-thinking-tail` | Working ACP session ending on a thinking row with in-progress dot and highlight |
+| `session-prose-after-running` | Sessions | `/sessions/acp/sess-prose-after-running` | Collapsed `StepGroup` holding unfinished calls followed by assistant prose (`N running` count remains visible) |
+| `session-capsule-mixed` | Sessions | `/sessions/acp/sess-capsule-mixed` | Collapsed `StepGroup` with failed, rejected, and running counts together beside a live running tool row (includes completed sibling `/sessions/acp/sess-steps-completed`) |
 | `session-background` | Sessions | `/sessions` | Fold and expand `shop-api` to compare counts for working and background sessions. Rows show background tasks alone and alongside work, a queue, a question, and unread messages. |
 | `session-approvals` | Sessions | `/sessions/claude/sess-approvals-live` | Pending Claude + ACP permission cards, single/multi-select `AskUserQuestion`, server queue (steer/cancel), Turbo, model fallback, rotation, and session notices |
 | `session-cross-agent` | Sessions | `/sessions/claude/sess-coordinator` | Cross-session messages, Droppen `turn_end`/`waiting` status receipts, and navigable Claude `agent` + Codex `thread` subagents |

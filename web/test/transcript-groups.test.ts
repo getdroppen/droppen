@@ -4,6 +4,7 @@ import type { components } from "../src/api/schema.js";
 import {
   bubbleRuns,
   chunkItems,
+  countRunningCalls,
   countSteps,
   firstTimestamp,
   foldClassOf,
@@ -13,6 +14,7 @@ import {
   runModelOf,
   runningCallIds,
   runningStepGroup,
+  sameRunningCounts,
 } from "../src/features/sessions/transcript-groups.js";
 import { transcriptItem as item } from "./session-fixtures.js";
 
@@ -598,7 +600,6 @@ test("runningCallIds treats a slash command as a turn boundary, while mid-turn s
     "slash command cuts off earlier turn's orphan call, while mid-turn system notice does not cut off active calls",
   );
 });
-
 test("runningCallIds excludes answered, background, subagent, question, errored, and id-less calls", () => {
   const items = [
     text("user", "check"),
@@ -709,4 +710,57 @@ test("runningCallIds for agy and acp counts all unanswered shell calls but exclu
       `${source}: truncated pretty-printed MCP payload with ServerName is excluded`,
     );
   }
+});
+test("countRunningCalls stays aligned with runningCallIds even when prose follows a collapsed group", () => {
+  const items = [
+    text("user", "run checks in parallel and explain"),
+    call("r1", "read"),
+    answer("r1"),
+    call("e1", "edit"),
+    answer("e1"),
+    call("sh1", "shell"),
+    call("sh2", "shell"),
+    text("assistant", "The integration checks above are still running."),
+  ];
+  const pairing = pairToolResults(items);
+  const activeIds = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "acp" });
+  const chunks = chunkItems(items, true);
+  assert.equal(runningStepGroup(chunks, true), undefined, "prose cuts the live tail group");
+  const group = chunks.find((c) => c.kind === "group");
+  assert.ok(group && group.kind === "group", "steps before prose still fold into a StepGroup");
+  assert.equal(countRunningCalls(group.items, activeIds), 2, "collapsed group before prose still counts its 2 running calls");
+  assert.equal(countRunningCalls(group.items, new Set()), 0);
+});
+
+test("countRunningCalls uses runningCallIds rather than counting all unpaired tool_use calls in an ACP group", () => {
+  const items = [
+    text("user", "inspect config then run tests"),
+    call("r-stale", "read"),
+    call("r-done", "read"),
+    answer("r-done"),
+    call("sh-live", "shell"),
+    text("assistant", "Running the test suite now."),
+  ];
+  const pairing = pairToolResults(items);
+  const activeIds = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "acp" });
+  const chunks = chunkItems(items, true);
+  const group = chunks.find((c) => c.kind === "group");
+  assert.ok(group && group.kind === "group", "steps before prose fold into a StepGroup");
+  const unpairedInGroup = group.items.filter(
+    (it) => it.kind === "tool_use" && it.toolUseId && !pairing.resultFor.has(it.toolUseId),
+  );
+  assert.equal(unpairedInGroup.length, 2, "fixture group contains 2 unpaired calls (non-latest read + running shell)");
+  assert.deepEqual([...activeIds], ["sh-live"], "ACP runningCallIds excludes the non-latest unpaired read");
+  assert.equal(countRunningCalls(group.items, activeIds), 1, "capsule count matches runningCallIds (1), not unpaired count (2)");
+});
+
+test("sameRunningCounts compares per-group maps structurally", () => {
+  const a = new Map([[0, 2], [4, 1]]);
+  const b = new Map([[0, 2], [4, 1]]);
+  const c = new Map([[0, 1], [4, 1]]);
+  assert.equal(sameRunningCounts(undefined, undefined), true);
+  assert.equal(sameRunningCounts(a, a), true);
+  assert.equal(sameRunningCounts(a, b), true);
+  assert.equal(sameRunningCounts(a, c), false);
+  assert.equal(sameRunningCounts(a, undefined), false);
 });

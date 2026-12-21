@@ -99,13 +99,16 @@ import { usePaneVisible } from "@/lib/pane-visibility";
 import {
   bubbleRuns,
   chunkItems,
+  countRunningCalls,
   externalResultsForGroup,
   firstTimestamp,
   pairToolResults,
   runningCallIds,
   runningStepGroup,
-  sameExternalResults,
+  sameChunks,
+  sameExternalByIndex,
   samePairing,
+  sameRunningCounts,
   type Chunk,
 } from "@/features/sessions/transcript-groups";
 import { useFeedSessionTitle } from "@/app/global-feed";
@@ -223,39 +226,21 @@ export function transcriptRowDeps(
   data: Pick<FeedState, "items" | "startIndex"> | null,
   subagentSession: SubagentCtx | undefined,
   live: boolean,
+  runningCalls?: ReadonlySet<string>,
+  stateLive?: boolean,
+  windowHasMoreAfter?: boolean,
 ): readonly unknown[] {
-  return [chunks, transcriptStyle, data?.items, data?.startIndex, subagentSession, live];
-}
-
-function sameChunks(
-  a: readonly Chunk[],
-  aStart: number,
-  b: readonly Chunk[],
-  bStart: number,
-): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]!;
-    const y = b[i]!;
-    if (x.kind !== y.kind || aStart + x.index !== bStart + y.index) return false;
-    if (x.kind === "item" && y.kind === "item") {
-      if (x.item !== y.item) return false;
-    } else if (x.kind === "group" && y.kind === "group") {
-      if (x.items.length !== y.items.length) return false;
-      for (let j = 0; j < x.items.length; j++) if (x.items[j] !== y.items[j]) return false;
-    }
-  }
-  return true;
-}
-
-function sameExternalByIndex(
-  a: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined,
-  b: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.size !== b.size) return false;
-  for (const [idx, map] of a) if (!sameExternalResults(map, b.get(idx))) return false;
-  return true;
+  return [
+    chunks,
+    transcriptStyle,
+    data?.items,
+    data?.startIndex,
+    subagentSession,
+    live,
+    runningCalls,
+    stateLive,
+    windowHasMoreAfter,
+  ];
 }
 
 /**
@@ -267,12 +252,14 @@ function renderTranscriptChunk(
   {
     startIndex,
     live,
+    runningCount = 0,
     streaming,
     externalResults,
     subagentSession,
   }: {
     startIndex: number;
     live: boolean;
+    runningCount?: number;
     streaming: boolean;
     externalResults: ReadonlyMap<string, TranscriptItem> | undefined;
     subagentSession: SubagentCtx | undefined;
@@ -284,6 +271,7 @@ function renderTranscriptChunk(
       items={chunk.items}
       base={startIndex + chunk.index}
       live={live}
+      runningCount={runningCount}
       externalResults={externalResults}
     />
   ) : (
@@ -309,6 +297,7 @@ const TranscriptBubble = memo(function TranscriptBubble({
   streamingAbsIndex,
   subagentSession,
   externalByAbsIndex,
+  runningCountByAbsIndex,
 }: {
   role: "assistant" | "user" | "peer";
   model: string | null;
@@ -318,12 +307,14 @@ const TranscriptBubble = memo(function TranscriptBubble({
   streamingAbsIndex: number;
   subagentSession: SubagentCtx | undefined;
   externalByAbsIndex: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined;
+  runningCountByAbsIndex: ReadonlyMap<number, number> | undefined;
 }) {
   const body = chunks.map((chunk) => {
     const absIndex = startIndex + chunk.index;
     return renderTranscriptChunk(chunk, {
       startIndex,
       live: absIndex === runningAbsIndex,
+      runningCount: chunk.kind === "group" ? (runningCountByAbsIndex?.get(absIndex) ?? 0) : 0,
       streaming: absIndex === streamingAbsIndex,
       externalResults: chunk.kind === "group" ? externalByAbsIndex?.get(absIndex) : undefined,
       subagentSession,
@@ -342,7 +333,8 @@ const TranscriptBubble = memo(function TranscriptBubble({
   prev.streamingAbsIndex === next.streamingAbsIndex &&
   prev.subagentSession === next.subagentSession &&
   sameChunks(prev.chunks, prev.startIndex, next.chunks, next.startIndex) &&
-  sameExternalByIndex(prev.externalByAbsIndex, next.externalByAbsIndex),
+  sameExternalByIndex(prev.externalByAbsIndex, next.externalByAbsIndex) &&
+  sameRunningCounts(prev.runningCountByAbsIndex, next.runningCountByAbsIndex),
 );
 
 export function SessionDetailInner({
@@ -693,27 +685,31 @@ export function SessionDetailInner({
    */
   const rows = useMemo(() => {
     const startIndex = data?.startIndex ?? 0;
+    const activeTurn = live && stateLive && !windowHasMoreAfter;
     // The active fold a live turn is still extending, if any. It defaults to
     // collapsed while `chunkItems` keeps the newest executing call outside the
     // fold, and `runningStepGroup` stops at turn/prose boundaries so older
     // turns' groups are never tagged live.
-    const running = runningStepGroup(chunks, live);
+    const running = runningStepGroup(chunks, activeTurn);
     // Every row carries its absolute index (`data-ti`): the one thing the
     // in-session search needs to find the row a match is drawn in. A wrapper
     // rather than a prop, because a row is a dozen different components.
     const runningAbsIndex = running ? startIndex + running.index : -1;
     // Enable block-memoized streaming Markdown on the actively streaming tail
-    // assistant text item so long replies do not re-parse from character 0 on
-    // every delta.
-    const lastChunk = live && chunks.length > 0 ? chunks[chunks.length - 1] : undefined;
+    // assistant text item, and in-progress highlighting on a trailing thinking
+    // row while the turn is active at the live tail.
+    const lastChunk = live && !windowHasMoreAfter && chunks.length > 0 ? chunks[chunks.length - 1] : undefined;
     const streamingAbsIndex =
-      lastChunk?.kind === "item" && lastChunk.item.role === "assistant" && lastChunk.item.kind === "text"
+      lastChunk?.kind === "item" &&
+      lastChunk.item.role === "assistant" &&
+      (lastChunk.item.kind === "text" || (stateLive && lastChunk.item.kind === "thinking"))
         ? startIndex + lastChunk.index
         : -1;
     const renderChunk = (chunk: Chunk) =>
       renderTranscriptChunk(chunk, {
         startIndex,
         live: chunk === running,
+        runningCount: chunk.kind === "group" ? countRunningCalls(chunk.items, runningCalls) : 0,
         streaming: startIndex + chunk.index === streamingAbsIndex,
         externalResults: chunk.kind === "group" ? externalResultsForGroup(chunk.items, pairing) : undefined,
         subagentSession,
@@ -724,6 +720,7 @@ export function SessionDetailInner({
       const key = `run:${startIndex + run.chunks[0]!.index}`;
       if (run.role === "system") return run.chunks.map(renderChunk);
       let externalByAbsIndex: Map<number, ReadonlyMap<string, TranscriptItem>> | undefined;
+      let runningCountByAbsIndex: Map<number, number> | undefined;
       let runRunningAbsIndex = -1;
       let runStreamingAbsIndex = -1;
       for (const chunk of run.chunks) {
@@ -733,6 +730,8 @@ export function SessionDetailInner({
         if (absIndex === runningAbsIndex) runRunningAbsIndex = absIndex;
         const ext = externalResultsForGroup(chunk.items, pairing);
         if (ext) (externalByAbsIndex ??= new Map()).set(absIndex, ext);
+        const rc = countRunningCalls(chunk.items, runningCalls);
+        if (rc > 0) (runningCountByAbsIndex ??= new Map()).set(absIndex, rc);
       }
       return (
         <TranscriptBubble
@@ -745,10 +744,11 @@ export function SessionDetailInner({
           streamingAbsIndex={runStreamingAbsIndex}
           subagentSession={subagentSession}
           externalByAbsIndex={externalByAbsIndex}
+          runningCountByAbsIndex={runningCountByAbsIndex}
         />
       );
     });
-  }, transcriptRowDeps(chunks, transcriptStyle, data, subagentSession, live));
+  }, transcriptRowDeps(chunks, transcriptStyle, data, subagentSession, live, runningCalls, stateLive, windowHasMoreAfter));
 
   // Cache `lastContentBottom` across 60–120 Hz unpinned scroll frames until
   // either the transcript items or the scroller's `scrollHeight` changes.

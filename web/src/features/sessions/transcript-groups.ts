@@ -400,6 +400,63 @@ export function sameExternalResults(
   return true;
 }
 
+/** Count `tool_use` items inside a group whose ids are in `runningCalls`. */
+export function countRunningCalls(
+  items: readonly TranscriptItem[],
+  runningCalls: ReadonlySet<string>,
+): number {
+  if (runningCalls.size === 0) return 0;
+  let n = 0;
+  for (const item of items) {
+    if (item.kind === "tool_use" && item.toolUseId && runningCalls.has(item.toolUseId)) n++;
+  }
+  return n;
+}
+
+/** Structural identity equality for per-group running-count maps. */
+export function sameRunningCounts(
+  a: ReadonlyMap<number, number> | undefined,
+  b: ReadonlyMap<number, number> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [idx, count] of a) if (b.get(idx) !== count) return false;
+  return true;
+}
+
+/** Structural identity equality for a bubble run's chunk list. */
+export function sameChunks(
+  a: readonly Chunk[],
+  aStart: number,
+  b: readonly Chunk[],
+  bStart: number,
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.kind !== y.kind || aStart + x.index !== bStart + y.index) return false;
+    if (x.kind === "item" && y.kind === "item") {
+      if (x.item !== y.item) return false;
+    } else if (x.kind === "group" && y.kind === "group") {
+      if (x.items.length !== y.items.length) return false;
+      for (let j = 0; j < x.items.length; j++) if (x.items[j] !== y.items[j]) return false;
+    }
+  }
+  return true;
+}
+
+/** Structural identity equality for per-group external-result maps. */
+export function sameExternalByIndex(
+  a: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined,
+  b: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [idx, map] of a) if (!sameExternalResults(map, b.get(idx))) return false;
+  return true;
+}
+
 /** Structural identity equality for {@link ToolPairing}. */
 export function samePairing(a: ToolPairing, b: ToolPairing): boolean {
   if (a === b) return true;

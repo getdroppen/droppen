@@ -2444,13 +2444,28 @@ async function auditTranscriptCards(theme, view, context) {
       { timeout: 10_000 },
     );
     // Before opening running-steps, verify collapsed live StepGroup carries a visible LiveDot
-    // and keyboard-focusing a StepGroup summary exposes an unclipped 2px focus-visible outline.
-    const collapsedLiveDot = await page.evaluate(() => {
+    // and running count, the trailing thinking row carries a LiveDot + surface highlight,
+    // the trailing tool row displays live elapsed duration, and keyboard-focusing a StepGroup
+    // summary exposes an unclipped 2px focus-visible outline.
+    const runningStepsCheck = await page.evaluate(() => {
       const dot = document.querySelector('[data-audit-case="running-steps"] details[data-step-group]:not([open]) > summary [data-live]');
-      if (!dot) return null;
-      const r = dot.getBoundingClientRect();
-      return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), bg: getComputedStyle(dot).backgroundColor };
+      const badge = document.querySelector('[data-audit-case="running-steps"] details[data-step-group]:not([open]) > summary [data-step-running]');
+      const thinkingSummary = document.querySelector('[data-audit-case="running-steps"] [data-step-row="thinking"] > summary');
+      const thinkingDot = thinkingSummary?.querySelector("[data-live]") ?? null;
+      const thinkingSr = thinkingSummary?.querySelector(".sr-only")?.textContent?.trim() ?? "";
+      const liveToolDuration = document.querySelector('[data-audit-case="running-steps"] [data-step-row="tool"] [data-live-duration]')?.textContent?.trim() ?? "";
+      const dotRect = dot?.getBoundingClientRect() ?? null;
+      const thinkingDotRect = thinkingDot?.getBoundingClientRect() ?? null;
+      return {
+        collapsedLiveDot: dotRect ? { w: +dotRect.width.toFixed(1), h: +dotRect.height.toFixed(1), bg: getComputedStyle(dot).backgroundColor } : null,
+        runningBadgeText: badge?.textContent?.trim() ?? "",
+        thinkingBg: thinkingSummary ? getComputedStyle(thinkingSummary).backgroundColor : null,
+        thinkingDot: thinkingDotRect ? { w: +thinkingDotRect.width.toFixed(1), h: +thinkingDotRect.height.toFixed(1) } : null,
+        thinkingSr,
+        liveToolDuration,
+      };
     });
+    const collapsedLiveDot = runningStepsCheck.collapsedLiveDot;
     await page.keyboard.press("Tab");
     await page.waitForTimeout(40);
     const focusRing = await page.evaluate(() => {
@@ -2619,6 +2634,23 @@ async function auditTranscriptCards(theme, view, context) {
     }
     if (!collapsedLiveDot || collapsedLiveDot.w < 4 || collapsedLiveDot.h < 4) {
       fail("transcript-cards.running-live-dot", { ...where, collapsedLiveDot }, "collapsed running StepGroup displays visible green LiveDot");
+    }
+    if (!/1 running/i.test(runningStepsCheck.runningBadgeText)) {
+      fail("transcript-cards.running-count", { ...where, text: runningStepsCheck.runningBadgeText }, "collapsed running StepGroup displays '1 running' count");
+    }
+    if (
+      !runningStepsCheck.thinkingDot ||
+      runningStepsCheck.thinkingDot.w < 4 ||
+      runningStepsCheck.thinkingDot.h < 4 ||
+      !runningStepsCheck.thinkingBg ||
+      runningStepsCheck.thinkingBg === "rgba(0, 0, 0, 0)" ||
+      runningStepsCheck.thinkingBg === "transparent" ||
+      !runningStepsCheck.thinkingSr
+    ) {
+      fail("transcript-cards.running-thinking", { ...where, runningStepsCheck }, "trailing running thinking row displays visible LiveDot, raised surface, and sr-only status");
+    }
+    if (!runningStepsCheck.liveToolDuration) {
+      fail("transcript-cards.running-tool-duration", { ...where, liveToolDuration: runningStepsCheck.liveToolDuration }, "trailing running tool row displays live elapsed duration");
     }
     if (
       !focusRing ||
