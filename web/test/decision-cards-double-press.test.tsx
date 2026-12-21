@@ -20,7 +20,7 @@ const { act } = await import("react");
 const { PendingPermissions } = await import("../src/features/sessions/permission-card.js");
 const { QuestionCard } = await import("../src/features/sessions/question-card.js");
 const flight = await import("../src/features/sessions/decision-flight.js");
-const { questionDraftKey, readQuestionDraft } = await import("../src/features/sessions/question-draft.js");
+const { readRequestDraft, requestDraftKey } = await import("../src/features/sessions/question-draft.js");
 const { LOCAL } = harness;
 type Transport = import("../src/lib/transport/index.js").Transport;
 type SessionPermission = import("../src/features/sessions/session-permissions.js").SessionPermission;
@@ -338,12 +338,9 @@ test("the same call asked again (a new request id): the card starts over, and an
   await act(async () => page.rerender(card(second)));
   await settle();
   assert.ok(!option("Blue").closest("fieldset")?.disabled, "not busy: nothing is out for this request");
-  // The stored draft is the call's, as on main: what was typed for the last request is drawn again, and taken off by hand.
-  await act(async () => void click(option("Red")));
-  await act(async () => {
-    setValue.call(field(), "");
-    field().dispatchEvent(new window.Event("input", { bubbles: true }));
-  });
+  // The stored draft is the request's: nothing typed for the last request is drawn on the new one.
+  assert.equal(field().value, "", "the Other field starts empty");
+  assert.equal(option("Red").getAttribute("aria-checked"), "false", "and nothing ticked");
   await act(async () => gate.release());
   await settle();
   assert.equal(document.querySelector('[data-signal="failed"]'), null, "the first request's failure is not drawn under the new one");
@@ -534,8 +531,8 @@ test("a row drawn for another call, its record not in yet, is not the last call'
   await act(async () => void click([...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!));
   await until("answered", () => document.querySelector('[data-settled="answered"]') !== null);
   // The same row now draws another call, typed into earlier, whose record has not arrived.
-  const otherKey = questionDraftKey(LOCAL, session, "toolu-row-b");
-  const stored = { version: 1, requestId: "row-b", picked: {}, other: { 0: "Green" } };
+  const otherKey = requestDraftKey(LOCAL, session, "row-b");
+  const stored = { version: 1, writtenAt: Date.now(), picked: {}, other: { 0: "Green" } };
   localStorage.setItem(otherKey, JSON.stringify(stored));
   await act(async () => page.rerender(<QuestionCard item={call("row-b")} record={undefined} session={session} />));
   await settle();
@@ -640,8 +637,9 @@ test("an expired question's answer that never answers, listed answered for a mom
   await settle(60);
   assert.equal(document.querySelector('[data-settled="answered"]') === null, true, "not settled on a look alone");
   assert.equal(other()[0]?.value, "Green", "the typed answer is still in the field");
-  const key = questionDraftKey(LOCAL, session, "toolu-rewound");
-  assert.deepEqual(readQuestionDraft(localStorage, key).other, { 0: "Green" }, "and in the stored draft");
+  const key = requestDraftKey(LOCAL, session, "rewound");
+  const read = readRequestDraft(localStorage, key);
+  assert.deepEqual(read.state === "draft" ? read.draft.other : read, { 0: "Green" }, "and in the stored draft");
   // The send failed on the device: the question is expired again, and the session's state says so.
   onDevice = expired;
   await act(async () => page.rerender(panes({ ...expired })));

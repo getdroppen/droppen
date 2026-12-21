@@ -24,6 +24,7 @@ import {
   type SessionQuestion,
 } from "./session-questions";
 import { useApi, useMachine } from "@/lib/machines/context";
+import type { KeyValueStorage } from "@/lib/machines/storage";
 import {
   confirmDecision,
   DecisionRefusedOpen,
@@ -43,13 +44,7 @@ import {
   type DecisionTarget,
   type Unconfirmed,
 } from "./decision-flight";
-import {
-  clearQuestionDraft,
-  questionDraftKey,
-  readQuestionDraft,
-  writeQuestionDraft,
-} from "./question-draft";
-import type { DraftStorage } from "./session-draft";
+import { readRequestDraft, removeRequestDraft, requestDraftKey, writeRequestDraft } from "./question-draft";
 import { InBubbleContext } from "./transcript-context";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
@@ -81,14 +76,16 @@ type QuestionTarget = DecisionTarget & QuestionSession;
  *   codex, a server too old to send `questions`: the call as the transcript
  *   wrote it, read-only. There is nobody holding it open to answer.
  *
- * Keeps its draft in the browser (`question-draft.ts`), so a session switch or
- * a window trim does not lose what was typed or ticked. Its answer on the way,
- * and what the server answered, are kept by the request (`decision-flight.ts`),
- * not by the card: so a row that is not this one never re-renders for a tap
- * here, another card of the same request (another pane, this one remounted) is
- * busy while it is out, and every card settles the moment the route says so
- * rather than a frame later — which matters most for a `409`, where the
- * alternative is buttons that can only fail again.
+ * Keeps its draft in the browser by request (`question-draft.ts`), so a
+ * session switch or a window trim does not lose what was typed or ticked; the
+ * page that sends the answer removes it once the device has taken it, and
+ * nothing else here does. Its answer on the way, and what the server
+ * answered, are kept by the request (`decision-flight.ts`), not by the card:
+ * so a row that is not this one never re-renders for a tap here, another card
+ * of the same request (another pane, this one remounted) is busy while it is
+ * out, and every card settles the moment the route says so rather than a
+ * frame later — which matters most for a `409`, where the alternative is
+ * buttons that can only fail again.
  */
 export function QuestionCard({
   item,
@@ -109,13 +106,14 @@ export function QuestionCard({
 }) {
   const machine = useMachine();
   const toolUseId = item.toolUseId;
-  const draftKey = session && toolUseId ? questionDraftKey(machine, session, toolUseId) : null;
   // The last request the record named: kept once the list has aged it out,
   // so the card still draws what the server told it. Kept for this call only:
   // a row drawn for another call, its record not in yet, is not the last one's.
   const [kept, setKept] = useState({ toolUseId, requestId: record?.requestId });
   const requestId = record ? record.requestId : kept.toolUseId === toolUseId ? kept.requestId : undefined;
   if (kept.toolUseId !== toolUseId || kept.requestId !== requestId) setKept({ toolUseId, requestId });
+  // The request's own: the call asked again starts from nothing of the last request's.
+  const draftKey = session && requestId ? requestDraftKey(machine, session, requestId) : null;
   // A request of its own — the call asked again, or a record or a session
   // that has only now arrived — is a card of its own: its draft read afresh,
   // nothing left of the last one's busy, error or answer.
@@ -153,14 +151,17 @@ function RequestCard({
   const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
+  // Read once, as the card is drawn. A value that cannot be read restores
+  // nothing and is left where it is: only an edit here writes over it.
   const [draft, setDraft] = useState<QuestionDraft>(() => {
     const storage = browserStorage();
-    return storage && draftKey ? readQuestionDraft(storage, draftKey) : EMPTY_DRAFT;
+    const stored = storage && draftKey ? readRequestDraft(storage, draftKey) : null;
+    return stored?.state === "draft" ? stored.draft : EMPTY_DRAFT;
   });
   const setStoredDraft = (next: QuestionDraft) => {
     setDraft(next);
     const storage = browserStorage();
-    if (storage && draftKey) writeQuestionDraft(storage, draftKey, next);
+    if (storage && draftKey) writeRequestDraft(storage, draftKey, next, Date.now());
   };
   // Taken as an answer (or a dismissal) is sent, given back once it settles:
   // the fieldset disables the card only at the next render, and a tap before
@@ -195,8 +196,9 @@ function RequestCard({
     // Never paused while the browser says it is offline, to go later on its
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
-    // What to settle travels with the action: never the card's props at the time it lands.
-    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle }) => {
+    // What to settle travels with the action, and so does the draft it ends:
+    // never the card's props at the time it lands.
+    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle; draftKey: string | null }) => {
       if (action.kind === "look") return lookAgain(target, route(target));
       const release = registerUnsavedState("question-draft");
       try {
@@ -220,7 +222,14 @@ function RequestCard({
         release();
       }
     },
-    onSuccess: (question, { target }) => confirmDecision(target, question),
+    // The device took it, and never takes it back: the request is over, and
+    // so is its draft, whatever it holds by now. The mutation's own, so the
+    // card gone by then removes it too.
+    onSuccess: (question, { target, draftKey }) => {
+      const storage = browserStorage();
+      if (storage && draftKey) removeRequestDraft(storage, draftKey);
+      confirmDecision(target, question);
+    },
     // A refusal naming the question settled may name a moment the device takes back: see `noteRefused`.
     onError: (error, { target }) => {
       if (settledQuestionOf(error)) noteRefused(target);
@@ -231,7 +240,8 @@ function RequestCard({
   const send = (action: Settle) => {
     if ((held && action.kind !== "look") || !target || !takeDecision(target, action.kind === "look")) return;
     try {
-      settle.mutate({ target, action });
+      // The draft this press ends, named as it is pressed; a look ends none.
+      settle.mutate({ target, action, draftKey: action.kind === "look" ? null : draftKey });
     } catch {
       // It never started: the request is given back, as a failed settle gives it.
       releaseDecision(target);
@@ -258,14 +268,6 @@ function RequestCard({
       Object.values(draft.picked).some((ticks) => ticks.length > 0) ||
       Object.values(draft.other).some((text) => text.trim().length > 0));
   useUnsavedState("question-draft", hasQuestionDraft);
-  // A settled question is never answered again, so its draft has nothing left
-  // to restore. `expired` stays answerable and keeps its own.
-  const settled = question !== null && !questionIsOpen(question.state);
-  useEffect(() => {
-    const storage = browserStorage();
-    if (!settled || !storage || !draftKey) return;
-    clearQuestionDraft(storage, draftKey);
-  }, [settled, draftKey]);
   return (
     <QuestionCardView
       item={item}
@@ -284,7 +286,7 @@ function RequestCard({
 }
 
 /** The page's storage, where there is one (a test drawing the card has none). */
-function browserStorage(): DraftStorage | null {
+function browserStorage(): KeyValueStorage | null {
   try {
     return localStorage;
   } catch {
