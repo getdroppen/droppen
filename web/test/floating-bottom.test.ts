@@ -22,6 +22,7 @@ const { act, useRef } = React;
 const { createRoot } = await import("react-dom/client");
 const {
   BOTTOM_CHROME_SELECTOR,
+  COMPOSER_BAND_SELECTOR,
   DESKTOP_COMPOSER_SELECTOR,
   computeFloatingBottomStyle,
   measureBottomChrome,
@@ -243,6 +244,21 @@ test("mobile clamps maxHeight cleanly when soft keyboard shrinks viewport", () =
   assert.ok(tight);
   assert.equal(tight.availablePx, 520 - 414 - 80 - 8);
   assert.equal(tight.maxHeight, "18px");
+
+  // When dock + control strip + toast fill the entire short viewport, stacked bottom clamps at visibleTop (never negative top).
+  const saturated = computeFloatingBottomStyle({
+    mobile: true,
+    active: true,
+    clearance: 439,
+    visibleTop: 0,
+    viewportHeight: 520,
+    toastHeight: 72,
+    stackAboveToast: true,
+  });
+  assert.ok(saturated);
+  assert.equal(saturated.bottom, "calc(max(calc(12px + env(safe-area-inset-bottom, 0px)), 447px) + 73px)");
+  assert.equal(saturated.availablePx, 0);
+  assert.equal(saturated.maxHeight, "0px");
 });
 
 test("bottom chrome selectors include full bottom dock wrappers and bars above composer", () => {
@@ -319,6 +335,48 @@ test("measureBottomChrome on desktop ignores left nav rail, action-bar, and mid-
   assert.ok(splitMeasured.elements.includes(leftPaneDock));
   assert.ok(splitMeasured.elements.includes(rightPaneDock));
   assert.ok(!splitMeasured.elements.includes(upperPaneDock));
+
+  // A control strip (`[data-composer-band]`) flush above the upper (non-bottom) pane is ignored.
+  const upperBand = doc.createElement("div");
+  upperBand.setAttribute("data-composer-band", "");
+  stubRect(upperBand, { top: 248, bottom: 280, left: 600, width: 580, height: 32 });
+  doc.body.appendChild(upperBand);
+  assert.equal(measureBottomChrome({ mobile: false }).clearance, 238);
+
+  // A control strip flush above the tallest bottom-docked composer extends clearance by its 32px height.
+  assert.equal(COMPOSER_BAND_SELECTOR, "[data-composer-band]");
+  const rightBand = doc.createElement("div");
+  rightBand.setAttribute("data-composer-band", "");
+  stubRect(rightBand, { top: 630, bottom: 662, left: 0, width: 580, height: 32 });
+  doc.body.appendChild(rightBand);
+  const withBand = measureBottomChrome({ mobile: false });
+  assert.equal(withBand.clearance, 270);
+  assert.ok(withBand.elements.includes(rightBand));
+  assert.ok(!withBand.elements.includes(upperBand));
+});
+
+test("measureBottomChrome on mobile includes a flush [data-composer-band] above the composer dock", () => {
+  setViewportHeight(844);
+
+  const nav = doc.createElement("nav");
+  nav.className = "pb-safe";
+  stubRect(nav, { top: 796, bottom: 844, width: 390, height: 48 });
+  doc.body.appendChild(nav);
+
+  const dock = doc.createElement("div");
+  dock.className = "pb-safe";
+  stubRect(dock, { top: 522, bottom: 796, width: 390, height: 274 });
+  doc.body.appendChild(dock);
+
+  const band = doc.createElement("div");
+  band.setAttribute("data-composer-band", "");
+  stubRect(band, { top: 490, bottom: 522, width: 390, height: 32 });
+  doc.body.appendChild(band);
+
+  // Clearance extends to the top of the control strip (844 - 490 = 354).
+  const measured = measureBottomChrome({ mobile: true });
+  assert.equal(measured.clearance, 354);
+  assert.ok(measured.elements.includes(band));
 });
 
 test("measureBottomChrome excludes dialogs, full-height wrappers, and hidden chrome while measuring bottom docks", () => {

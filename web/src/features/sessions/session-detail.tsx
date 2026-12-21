@@ -1843,7 +1843,7 @@ export function SessionDetailInner({
           hide their text, timestamps and statuses. The strip only exists while
           one of them does, so the reading pane keeps its height otherwise. */}
       {(jumpShown || firstUnread.view !== null) && (
-        <div className="relative flex h-8 shrink-0 items-center border-t border-border bg-bg px-3">
+        <div data-composer-band="" className="relative flex h-8 shrink-0 items-center border-t border-border bg-bg px-3">
           {/* Where this visit's unread messages begin, for a reader who arrived
               at the newest of them. Centred, and narrow enough to leave the
               jump button its corner. */}

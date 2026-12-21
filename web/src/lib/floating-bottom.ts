@@ -29,6 +29,12 @@ const DEFAULT_BOTTOM_GAP = 12;
  * panes) sit much higher and stay clear of bottom notices.
  */
 const DESKTOP_BOTTOM_DOCK_THRESHOLD = 64;
+/**
+ * Maximum vertical gap (px) between a transcript jump control strip
+ * (`[data-composer-band]`) and the top edge of a measured bottom dock for it
+ * to extend bottom clearance.
+ */
+const BAND_ADJACENCY_TOLERANCE = 2;
 
 /**
  * Matches the full bottom dock wrappers (`div.pb-safe` in composer / new-session
@@ -45,6 +51,13 @@ export const BOTTOM_CHROME_SELECTOR =
  */
 export const DESKTOP_COMPOSER_SELECTOR =
   "[data-activity-bar], [data-permissions-dock], [data-composer-tray], [data-composer], [data-testid='composer-read-only']";
+
+/**
+ * Control strip sitting flush above the composer ("jump to newest" / "jump to
+ * first unread"), counted whenever its bottom edge touches a measured bottom
+ * dock.
+ */
+export const COMPOSER_BAND_SELECTOR = "[data-composer-band]";
 
 const DESKTOP_CANDIDATE_SELECTOR = `.pb-safe, ${DESKTOP_COMPOSER_SELECTOR}`;
 
@@ -96,6 +109,7 @@ export function measureBottomChrome({ mobile = true }: { mobile?: boolean } = {}
 
   let clearance = mobile ? keyboardInset : 0;
   const elements: Element[] = [];
+  const dockRects: DOMRect[] = [];
   const selector = mobile ? BOTTOM_CHROME_SELECTOR : DESKTOP_CANDIDATE_SELECTOR;
   for (const el of document.querySelectorAll(selector)) {
     if (el.closest("[role='dialog'], [data-bottom-sheet], [data-testid='setup-toast'], [data-testid='blob-transfers']")) {
@@ -116,7 +130,26 @@ export function measureBottomChrome({ mobile = true }: { mobile?: boolean } = {}
     // On desktop, ignore mid-page composers (new-session, upper split panes).
     if (!mobile && vh - r.bottom > DESKTOP_BOTTOM_DOCK_THRESHOLD) continue;
     elements.push(el);
+    dockRects.push(r);
     clearance = Math.max(clearance, Math.ceil(vh - r.top));
+  }
+  // Include any jump/unread control strip sitting flush above a measured bottom dock.
+  if (dockRects.length > 0) {
+    for (const band of document.querySelectorAll(COMPOSER_BAND_SELECTOR)) {
+      if (band.closest("[role='dialog'], [data-bottom-sheet], [data-testid='setup-toast'], [data-testid='blob-transfers']")) {
+        continue;
+      }
+      const r = band.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (getComputedStyle(band).visibility === "hidden") continue;
+      if (r.top <= visibleTop + 24 || r.bottom > vh + 2 || r.height >= vh - 48) continue;
+      const touchesDock = dockRects.some(
+        (dock) => Math.abs(r.bottom - dock.top) <= BAND_ADJACENCY_TOLERANCE && r.left < dock.right && r.right > dock.left,
+      );
+      if (!touchesDock) continue;
+      elements.push(band);
+      clearance = Math.max(clearance, Math.ceil(vh - r.top));
+    }
   }
   if (!mobile && elements.length > 0) {
     clearance = Math.max(clearance, keyboardInset);
@@ -192,11 +225,19 @@ export function computeFloatingBottomStyle({
       : `calc(${DEFAULT_BOTTOM_GAP}px + env(safe-area-inset-bottom, 0px))`;
 
   const stackOffset = stackAboveToast && currentToastHeight > 0 ? currentToastHeight + FLOATING_GAP : 0;
-  const bottom = stackOffset > 0 ? `calc(${base} + ${stackOffset}px)` : base;
+  const maxBottomPx = viewportHeight > 0 ? Math.max(0, viewportHeight - visibleTop) : null;
+  const clampedBottomPx = maxBottomPx !== null ? Math.min(basePx + stackOffset, maxBottomPx) : basePx + stackOffset;
+  const effectiveStackOffset = Math.max(0, clampedBottomPx - basePx);
+  const bottom =
+    maxBottomPx !== null && basePx > maxBottomPx
+      ? `${maxBottomPx}px`
+      : effectiveStackOffset > 0
+        ? `calc(${base} + ${effectiveStackOffset}px)`
+        : base;
 
   const available =
     viewportHeight > 0
-      ? Math.max(0, viewportHeight - visibleTop - basePx - stackOffset - VIEWPORT_TOP_MARGIN)
+      ? Math.max(0, viewportHeight - visibleTop - clampedBottomPx - VIEWPORT_TOP_MARGIN)
       : null;
 
   return available !== null ? { bottom, maxHeight: `${available}px`, availablePx: available } : { bottom };
