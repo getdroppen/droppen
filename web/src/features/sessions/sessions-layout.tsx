@@ -593,7 +593,7 @@ function findMenuRow(rows: readonly SessionListRow[], machine: MachineKey, key: 
 function rowEstimateSize(row: SessionListRow | undefined): number {
   return row?.type === "session" ? 53 : row?.type === "child" ? 28 : 32;
 }
-export const SESSION_LIST_SCROLLER_CLASS = "min-h-0 flex-1 overflow-y-auto pt-1";
+export const SESSION_LIST_SCROLLER_CLASS = "min-h-0 flex-1 overflow-y-auto py-1 scroll-py-1";
 
 const EMPTY_ROWS: SessionListRow[] = [];
 

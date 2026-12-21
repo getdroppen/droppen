@@ -937,3 +937,97 @@ test("every word the rail and its list say is translated in each language the ap
   );
   assert.deepEqual(missing, []);
 });
+
+test("flush 5-char input rail counts tighten letter-spacing while 1–4 char and non-flush desktop counts stay untouched", async () => {
+  const { I18nextProvider } = await import("react-i18next");
+  const { makeI18n } = await import("./render.js");
+  const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } } });
+  const noop = () => {};
+  const sampleInputs = Array.from({ length: 12 }, (_, i) => ({
+    index: i * 2,
+    at: "2026-11-15T09:00:00Z",
+    preview: `Input ${i}`,
+    more: false,
+    images: 0,
+    files: 0,
+  }));
+  const makeView = (earlier: number) => ({
+    list: { origin: "person" as const, inputs: sampleInputs, total: sampleInputs.length + earlier, truncated: true, windowOnly: false },
+    counts: { person: sampleInputs.length + earlier, peer: 0 },
+    origin: "person" as const,
+    switchable: false,
+    setOrigin: noop,
+    ready: true,
+    windowOnly: false,
+    railShown: true,
+    buttonShown: true,
+    sheet: false,
+    current: sampleInputs.length - 1,
+    jumping: null,
+    failed: null,
+    paging: null,
+    jump: noop,
+    cancel: noop,
+    loadingEarlier: false,
+    loadEarlier: noop,
+    opened: noop,
+  });
+
+  const probe = document.createElement("div");
+  document.body.appendChild(probe);
+  const r = createRoot(probe);
+  const renderCap = async (earlier: number, flush: boolean) => {
+    await React.act(async () => {
+      r.render(
+        <I18nextProvider i18n={i18n}>
+          <InputRail rail={makeView(earlier)} flush={flush} />
+        </I18nextProvider>,
+      );
+    });
+    const span = probe.querySelector('[data-input-cap="up"] > span');
+    assert.ok(span, `expected up cap for earlier=${earlier} flush=${flush}`);
+    return { text: span.textContent, tokens: span.className.split(/\s+/).filter(Boolean) };
+  };
+
+  try {
+    // 5-char counts in flush panes get tight tracking.
+    for (const [earlier, expected] of [
+      [100_000, "+100K"],
+      [999_999, "+999K"],
+    ] as const) {
+      const cap = await renderCap(earlier, true);
+      assert.equal(cap.text, expected);
+      assert.ok(cap.tokens.includes("self-start"));
+      assert.ok(cap.tokens.includes("tracking-[-0.11em]"), `${expected} in flush pane tightens tracking`);
+    }
+
+    // 1–4 char counts in flush panes stay untouched (no tracking override).
+    for (const [earlier, expected] of [
+      [5, "+5"],
+      [999, "+999"],
+      [1_000, "+1K"],
+      [10_000, "+10K"],
+      [99_999, "+99K"],
+      [1_000_000, "+1M"],
+    ] as const) {
+      const cap = await renderCap(earlier, true);
+      assert.equal(cap.text, expected);
+      assert.ok(cap.tokens.includes("self-start"));
+      assert.equal(
+        cap.tokens.some((c) => c.includes("tracking-")),
+        false,
+        `${expected} must not alter tracking`,
+      );
+    }
+
+    // Non-flush (single-column beside list) only scopes tight tracking to max-md, leaving desktop untouched.
+    const nonFlushLong = await renderCap(999_999, false);
+    assert.equal(nonFlushLong.text, "+999K");
+    assert.ok(nonFlushLong.tokens.includes("max-md:self-start"));
+    assert.ok(nonFlushLong.tokens.includes("max-md:tracking-[-0.11em]"));
+    assert.equal(nonFlushLong.tokens.includes("tracking-[-0.11em]"), false);
+  } finally {
+    await React.act(async () => r.unmount());
+    probe.remove();
+  }
+});

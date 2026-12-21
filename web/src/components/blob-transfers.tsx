@@ -13,7 +13,7 @@ import { DownloadSimpleIcon, CircleNotchIcon, XIcon } from "@phosphor-icons/reac
 import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
-import { useMobileFloatingBottom } from "@/lib/floating-bottom";
+import { useFloatingBottom } from "@/lib/floating-bottom";
 import { formatBytes } from "@/lib/format";
 import { BlobError } from "@/lib/transport/blob";
 
@@ -116,8 +116,8 @@ export function BlobTransfers({ labelOf }: { labelOf?: (machine: string | undefi
 /** Exported for its test: the list as given, no store. */
 export function TransferList({ transfers: list, labelOf }: { transfers: readonly Transfer[]; labelOf?: (machine: string | undefined) => string | null }) {
   const { t } = useTranslation();
-  const mobileStyle = useMobileFloatingBottom(list.length > 0, { stackAboveToast: true });
-  const scrollable = Boolean(mobileStyle && (list.length > 2 || (mobileStyle.availablePx !== undefined && mobileStyle.availablePx < 220)));
+  const floatingStyle = useFloatingBottom(list.length > 0, { stackAboveToast: true });
+  const scrollable = Boolean(floatingStyle && (list.length > 2 || (floatingStyle.availablePx !== undefined && floatingStyle.availablePx < 220)));
   return (
     <div
       data-testid="blob-transfers"
@@ -125,7 +125,7 @@ export function TransferList({ transfers: list, labelOf }: { transfers: readonly
         "pointer-events-none fixed right-3 bottom-3 z-50 flex max-w-[min(20rem,calc(100vw-1.5rem))] flex-col gap-1.5",
         scrollable && "pointer-events-auto overflow-y-auto",
       )}
-      style={mobileStyle ? { bottom: mobileStyle.bottom, ...(scrollable && mobileStyle.maxHeight ? { maxHeight: mobileStyle.maxHeight } : {}) } : undefined}
+      style={floatingStyle ? { bottom: floatingStyle.bottom, ...(scrollable && floatingStyle.maxHeight ? { maxHeight: floatingStyle.maxHeight } : {}) } : undefined}
     >
       {list.map((item) => {
         const failed = item.error !== undefined;
