@@ -775,10 +775,10 @@ export function SettingsView() {
               type="button"
               data-settings-section={id}
               onClick={() => setSection(id)}
-              className={`text-ui ${cn(
-                "mx-2 mb-px flex h-8 items-center rounded-sm px-3 text-left hover:bg-hover",
+              className={cn(
+                "mx-2 mb-px flex h-8 items-center rounded-sm px-3 text-left text-ui hover:bg-hover",
                 section === id ? "!bg-selected font-medium text-fg" : "text-fg",
-              )}`}
+              )}
             >
               {t(SECTION_LABEL[id])}
             </button>

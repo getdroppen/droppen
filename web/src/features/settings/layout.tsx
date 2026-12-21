@@ -28,16 +28,12 @@ export function SettingsColumn({ className, children, ...props }: ComponentProps
   );
 }
 
-/**
- * A settings group's outside heading: 13px/600 sans, sentence-case, 8px above its box.
- * Keep `text-ui` outside `cn(...)` (concatenate via template string): `cn` treats
- * custom `text-ui` as a text-color utility and drops it when merged with `text-fg`.
- */
+/** A settings group's outside heading: 13px/600 sans, sentence-case, 8px above its box. */
 export function SettingsHeading({ className, children, ...props }: ComponentProps<"h2">) {
   return (
     <h2
       data-settings-heading=""
-      className={`text-ui font-semibold text-fg first-letter:uppercase ${cn("mb-2 px-0.5", className)}`}
+      className={cn("text-ui font-semibold text-fg first-letter:uppercase mb-2 px-0.5", className)}
       {...props}
     >
       {children}
@@ -163,11 +159,7 @@ export function SettingsSection({
   );
 }
 
-/**
- * The settings page's shared 13/18/500 sans label style (docs/ui-spec.md §3).
- * Do not pass into `cn(...)` alongside color utilities: `cn` treats `text-ui` as a
- * text-color class and drops it when merged with `text-fg`; compose via template string.
- */
+/** The settings page's shared 13/18/500 sans label style (docs/ui-spec.md §3). */
 export const SETTING_LABEL_CLASS = "text-ui font-medium text-fg";
 
 /**

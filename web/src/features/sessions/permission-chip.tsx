@@ -340,7 +340,7 @@ export function ComposerPermissionChip({
       onChange={choice.setPermission}
       danger={permissionDanger}
       className={cn(
-        "h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5",
+        "h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans font-normal text-fg max-md:max-w-28 max-md:gap-1 max-md:px-1.5",
         iconOnlyNarrow && "@max-[25rem]/tray:min-w-7.5 @max-[25rem]/tray:justify-center @max-[25rem]/tray:gap-0.5 @max-[25rem]/tray:px-0",
       )}
       valueClassName={iconOnlyNarrow ? "@max-[25rem]/tray:sr-only" : undefined}
