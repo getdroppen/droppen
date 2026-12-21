@@ -129,10 +129,10 @@ export function clearQuestionDraft(storage: DraftStorage, key: string): void {
  */
 
 /**
- * How long a request's draft is kept after it was last written, before the
- * sweep takes it. A product decision, the maintainers', not something the
- * code needs: a week, as long as the device keeps a settled question on
- * record (`KEEP_FOR_MS` in `crates/droppen-provider/src/prompt_store.rs`).
+ * How long a request's draft is kept: the sweep takes it 7 days after it was
+ * last written, as long as the device keeps a settled question on record
+ * (`KEEP_FOR_MS` in `crates/droppen-provider/src/prompt_store.rs`). The
+ * maintainers' choice, not something the code needs.
  */
 export const REQUEST_DRAFT_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 

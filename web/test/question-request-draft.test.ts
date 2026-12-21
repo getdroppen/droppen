@@ -158,7 +158,7 @@ test("a request's key names its machine, its session and its request, and meets 
   assert.equal(questionDraftKey(LOCAL, session, "toolu_1"), "rh.question.claude.s1.toolu_1");
 });
 
-test("the keeping time is a week", () => {
+test("the keeping time is 7 days", () => {
   assert.equal(REQUEST_DRAFT_KEPT_MS, 7 * DAY);
 });
 
@@ -265,7 +265,7 @@ test("removing a request's draft removes its key and no other", () => {
   assert.equal(storage.values.has(KEY), false);
 });
 
-test("the sweep removes a draft last written more than a week ago, and keeps the rest", () => {
+test("the sweep removes a draft last written more than 7 days ago, and keeps the rest", () => {
   const at = (request: string) => requestDraftKey(LOCAL, session, request);
   const storage = new MemoryStorage({
     [at("long-gone")]: stored(T0 - 30 * DAY),
@@ -274,7 +274,7 @@ test("the sweep removes a draft last written more than a week ago, and keeps the
     [at("a-moment-short")]: stored(T0 + 1),
     [at("from-the-future")]: stored(T0 + 30 * DAY),
   });
-  // A week after T0.
+  // 7 days after T0.
   sweepRequestDrafts(storage, T0 + REQUEST_DRAFT_KEPT_MS);
   assert.deepEqual(Object.keys(storage.snapshot()).sort(), [at("a-moment-short"), at("from-the-future"), at("on-the-dot")].sort());
 });
@@ -382,7 +382,7 @@ test("three pages sweeping at once remove the expired drafts once, and keep a fr
 });
 
 test("known limitation: a page sweeping from an old copy can take a draft another page has just written again", () => {
-  // There is no transaction between pages. A draft left a week, written
+  // There is no transaction between pages. A draft left 7 days, written
   // again by one page in the moment another page, not caught up, sweeps:
   // the sweep goes by what its own copy holds.
   const browser = new Pages();
