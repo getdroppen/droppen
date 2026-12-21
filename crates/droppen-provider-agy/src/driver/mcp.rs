@@ -347,6 +347,9 @@ impl Driver {
             guard.active = false;
             guard.preparing = false;
             guard.turn_started_at = None;
+            // What the turn waited on goes before its end is told, as in
+            // `Driver::finish_turn`.
+            guard.commands.clear();
         }
         if let Some(summary) = self.append_dropped_queue_error(&dropped, reason).await {
             let finished_at = iso8601(SystemTime::now());

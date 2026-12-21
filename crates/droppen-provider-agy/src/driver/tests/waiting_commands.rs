@@ -110,6 +110,31 @@ impl Bench {
         self.agy().run().resident(id)
     }
 
+    /// Send `text` to `id` as the client's message `client`: it waits in the
+    /// queue while the turn runs.
+    async fn queue(&self, id: &str, client: &str, text: &str) {
+        let qid = claim_receipt(&self.providers, client, Some(id));
+        let sent = self
+            .agy()
+            .run()
+            .send(
+                self.providers.gate(),
+                SendTo {
+                    id,
+                    text,
+                    cwd: None,
+                    options: &SendOptions {
+                        message_id: Some(qid),
+                        ..SendOptions::default()
+                    },
+                },
+            )
+            .await
+            .expect("queued");
+        assert!(sent.queued);
+        assert_eq!(receipt_status(&self.providers, id, client), Some(ReceiptStatus::Queued));
+    }
+
     /// The ids of the tasks `id` lists.
     fn task_ids(&self, id: &str) -> Vec<String> {
         self.resident(id).map(|state| state.tasks.into_iter().map(|task| task.id).collect()).unwrap_or_default()
@@ -166,26 +191,7 @@ async fn a_command_the_turn_waits_on_is_reported_past_its_wait_until_it_ends() {
     assert!(task.started_at.as_ref().is_some());
 
     // A message sent meanwhile waits in the queue: the turn is not over.
-    let qid = claim_receipt(&bench.providers, "client-next", Some(&id));
-    let sent = bench
-        .agy()
-        .run()
-        .send(
-            bench.providers.gate(),
-            SendTo {
-                id: &id,
-                text: "the next message",
-                cwd: None,
-                options: &SendOptions {
-                    message_id: Some(qid),
-                    ..SendOptions::default()
-                },
-            },
-        )
-        .await
-        .expect("queued");
-    assert!(sent.queued);
-    assert_eq!(receipt_status(&bench.providers, &id, "client-next"), Some(ReceiptStatus::Queued));
+    bench.queue(&id, "client-next", "the next message").await;
     let state = bench.resident(&id).expect("resident");
     assert_eq!((state.queued, state.background), (1, 1));
     assert!(!bench.log().contains("the next message"), "not handed to the agent");
@@ -263,4 +269,23 @@ async fn an_mcp_tool_call_the_turn_waits_on_is_not_reported() {
     mark(&work, "turn_ends");
     wait_for("the turn's alert", || bench.alerts_for(&id) == 1).await;
     bench.agy().agy_runs().handle_for_test(&id).expect("handle").shutdown().await;
+}
+
+/// A driver stopped outright with a turn in flight and a message queued fails
+/// the message and tells that: the command the turn waited on is gone before
+/// it does.
+#[tokio::test]
+async fn a_driver_stopped_with_a_message_queued_drops_its_commands_before_it_tells() {
+    let bench = bench();
+    let (id, _work) = bench.start_waiting("stopped").await;
+    bench.until_reported(&id).await;
+    bench.queue(&id, "client-next", "the next message").await;
+    assert_eq!(bench.alerts_for(&id), 0);
+
+    bench.agy().agy_runs().handle_for_test(&id).expect("handle").shutdown().await;
+    assert_eq!(bench.alerts_for(&id), 1, "the failed message is told");
+    let resident = bench.alerted(&id).expect("the alert carries the session");
+    assert_eq!(resident.background, 0, "cleared before the alert");
+    assert!(resident.tasks.is_empty(), "cleared before the alert");
+    assert_eq!(receipt_status(&bench.providers, &id, "client-next"), Some(ReceiptStatus::Failed));
 }
