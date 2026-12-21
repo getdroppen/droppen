@@ -6,9 +6,14 @@ import { initReactI18next } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { OutboxList } from "../src/features/sessions/outbox-list.js";
 import { DeliveryPreviews } from "../src/features/sessions/delivery-preview-view.js";
-import { ServerQueueList, queuedRowState } from "../src/features/sessions/server-queue.js";
+import { ServerQueueList, queuedRowState, showQueueBusyHint } from "../src/features/sessions/server-queue.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
+import { zhTW } from "../src/i18n/zh-TW.js";
+import { ja } from "../src/i18n/ja.js";
 import type { OutgoingMessage } from "../src/features/sessions/send-receipts.js";
+import type { ResidentInfo } from "../src/features/sessions/session-activity.js";
+import { makeI18n } from "./render.js";
+import { I18nextProvider } from "react-i18next";
 
 void i18next.use(initReactI18next).init({
   lng: "zh-CN",
@@ -77,11 +82,12 @@ test("server queue rows carry their receipt, and a row nobody named is delivered
       onDrop={noop}
     />,
   );
-  assert.match(html, /已送达/);
+  assert.match(html, /已收下/);
+  assert.match(html, /服务端已收下，在它的队列里等/);
   assert.match(html, /已执行/);
 });
 
-test("the preview says delivered or executed, and offers a way back only for a dropped message", () => {
+test("the preview says accepted or executed, and offers a way back only for a dropped message", () => {
   const html = renderToStaticMarkup(
     <DeliveryPreviews
       messages={[
@@ -92,7 +98,8 @@ test("the preview says delivered or executed, and offers a way back only for a d
       onDismiss={noop}
     />,
   );
-  assert.match(html, /已送达/);
+  assert.match(html, /已收下/);
+  assert.match(html, /服务端已收下，在它的队列里等/);
   assert.match(html, /已执行/);
   assert.doesNotMatch(html, /<button/, "nothing to do about a message that is fine");
 
@@ -135,4 +142,159 @@ test("ServerQueueList hides steer button for agy and acp while keeping it for cl
 
   const codexHtml = renderFor("codex");
   assert.match(codexHtml, /title="立即将这条消息递送到当前 Codex 回合"/, "codex keeps steer button");
+});
+
+test("ReceiptBadge delivered state renders localized accepted label and hover title in all four locales", () => {
+  const cases = [
+    ["en", {}, "accepted", "accepted by the server — waiting in its queue"],
+    ["zh-CN", zhCN, "已收下", "服务端已收下，在它的队列里等"],
+    ["zh-TW", zhTW, "已收下", "伺服器已收下，在它的佇列裡等待"],
+    ["ja", ja, "受付済み", "サーバーが受け付けました — キューで順番待ち中"],
+  ] as const;
+  for (const [lng, bundle, label, title] of cases) {
+    const inst = makeI18n({ lng, resources: { [lng]: { translation: bundle } }, keySeparator: false, nsSeparator: false });
+    const queueHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={inst}>
+        <ServerQueueList
+          source="agy"
+          messages={[{ id: "q1", text: "follow-up", steered: false }]}
+          receipts={[{ clientMessageId: "c1", status: "queued", qid: "q1", at: "2026-10-01T00:00:00.000Z" }]}
+          pendingId={null}
+          restartId={null}
+          notice={null}
+          onSteer={noop}
+          onDrop={noop}
+        />
+      </I18nextProvider>,
+    );
+    const previewHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={inst}>
+        <DeliveryPreviews
+          messages={[{ id: "p1", text: "follow-up", after: 0, sending: false, receipt: "queued" }]}
+          onRequeue={noop}
+          onDismiss={noop}
+        />
+      </I18nextProvider>,
+    );
+    for (const html of [queueHtml, previewHtml]) {
+      assert.ok(html.includes(label), `${lng}: includes label ${label}`);
+      assert.ok(html.includes(`title="${title}"`), `${lng}: includes title ${title}`);
+    }
+  }
+});
+
+test("showQueueBusyHint shows only on an active turn with queued messages and suppresses parked, holding, starting, permission, and question states", () => {
+  const baseResident = (over: Partial<ResidentInfo> = {}): ResidentInfo =>
+    ({
+      phase: "working",
+      queued: 1,
+      queuedMessages: [{ id: "q1", text: "next", steered: false }],
+      background: 0,
+      tasks: [],
+      awaitingBackground: false,
+      stalled: false,
+      asking: false,
+      turnStartedAt: "2026-10-01T00:00:00.000Z",
+      ...over,
+    }) as ResidentInfo;
+
+  assert.equal(showQueueBusyHint({ queued: 1, resident: baseResident() }), true, "working turn with queued message");
+  assert.equal(showQueueBusyHint({ queued: 0, resident: baseResident({ queued: 0, queuedMessages: [] }) }), false, "empty queue");
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "idle", awaitingBackground: true }) }),
+    false,
+    "Claude parked / awaitingBackground (idle)",
+  );
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "working", awaitingBackground: true }) }),
+    false,
+    "Claude awaitingBackground even if phase is working",
+  );
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "idle" }), turnRunning: true }),
+    false,
+    "agy rate-limit holding keeps injection running while resident phase is idle",
+  );
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "starting" }), turnRunning: true }),
+    false,
+    "starting phase suppresses busy hint",
+  );
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: baseResident(), blockedByPrompt: true }),
+    false,
+    "pending permission or question suppresses busy hint",
+  );
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: baseResident({ asking: true }) }),
+    false,
+    "resident.asking suppresses busy hint",
+  );
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: null, turnRunning: true }),
+    true,
+    "resident-less active turn (legacy codex) shows busy hint",
+  );
+  assert.equal(
+    showQueueBusyHint({ queued: 1, resident: null, turnRunning: false }),
+    false,
+    "resident-less idle session suppresses busy hint",
+  );
+});
+
+test("ServerQueueList renders the busy hint header across all sources when busyHint is true and hides it when false or parked", () => {
+  const zh = makeI18n({ lng: "zh-CN", resources: { "zh-CN": { translation: zhCN } }, keySeparator: false, nsSeparator: false });
+  const messages = [{ id: "q1", text: "queued follow-up", steered: false }];
+  for (const source of ["claude", "codex", "agy", "acp"] as const) {
+    const shown = renderToStaticMarkup(
+      <I18nextProvider i18n={zh}>
+        <ServerQueueList
+          source={source}
+          messages={messages}
+          busyHint
+          pendingId={null}
+          restartId={null}
+          notice={null}
+          onSteer={noop}
+          onDrop={noop}
+        />
+      </I18nextProvider>,
+    );
+    assert.match(shown, /data-queue-busy-hint=""/, `${source}: busy hint element rendered`);
+    assert.match(shown, /agent 正忙，本回合结束后依次执行/, `${source}: zh-CN busy hint text`);
+  }
+
+  const hidden = renderToStaticMarkup(
+    <I18nextProvider i18n={zh}>
+      <ServerQueueList
+        source="agy"
+        messages={messages}
+        busyHint={false}
+        pendingId={null}
+        restartId={null}
+        notice={null}
+        onSteer={noop}
+        onDrop={noop}
+      />
+    </I18nextProvider>,
+  );
+  assert.doesNotMatch(hidden, /data-queue-busy-hint/);
+  assert.doesNotMatch(hidden, /本回合结束后依次执行/);
+
+  const parked = renderToStaticMarkup(
+    <I18nextProvider i18n={zh}>
+      <ServerQueueList
+        source="claude"
+        messages={messages}
+        busyHint
+        pendingId={null}
+        restartId="q1"
+        parkedReason="waiting"
+        notice={null}
+        onSteer={noop}
+        onDrop={noop}
+      />
+    </I18nextProvider>,
+  );
+  assert.doesNotMatch(parked, /data-queue-busy-hint/, "parked head suppresses busy hint even if busyHint prop is true");
 });

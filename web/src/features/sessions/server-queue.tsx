@@ -316,9 +316,36 @@ function QueuedMessageText({ text }: { text: string }) {
  * Presentational, so it can be rendered without a query client; the container
  * below owns the two routes.
  */
+/**
+ * Whether the server queue header should show the "agent is busy — messages run
+ * in order after this turn ends" explanation.
+ *
+ * Shown only while a turn is actively running and at least one message is queued.
+ * Deliberately suppressed whenever another state already explains why the queue
+ * is waiting: Claude's parked/awaitingBackground, agy rate-limit holding (where
+ * `resident.phase` is `"idle"` even though `injection.state` stays `"running"`),
+ * process `starting`, or a pending permission/question prompt.
+ */
+export function showQueueBusyHint(input: {
+  queued: number;
+  resident: ResidentInfo | null;
+  turnRunning?: boolean;
+  blockedByPrompt?: boolean;
+}): boolean {
+  if (input.queued <= 0 || input.blockedByPrompt) return false;
+  const resident = input.resident;
+  if (resident) {
+    if (resident.phase !== "working") return false;
+    if (resident.awaitingBackground || resident.asking) return false;
+    return true;
+  }
+  return input.turnRunning === true;
+}
+
 export function ServerQueueList({
   source = "claude",
   messages,
+  busyHint = false,
   pendingId,
   pendingAction,
   restartId,
@@ -330,6 +357,8 @@ export function ServerQueueList({
 }: {
   source?: components["schemas"]["Source"];
   messages: readonly QueuedMessage[];
+  /** True while the agent is actively busy with the current turn (not parked/holding/starting/prompting). */
+  busyHint?: boolean;
   /** The session's receipts, which say where each named row is. */
   receipts?: readonly MessageReceipt[];
   /** The message whose route call is in flight (or locked after restart timeout); its buttons go dead. */
@@ -401,9 +430,18 @@ export function ServerQueueList({
         {messages.length > 0 && (
           <div
             data-server-queue-header=""
-            className={cn(QUEUE_LIST_HEADER_CLASS, scrollCue.top ? "border-border" : "border-transparent")}
+            className={cn(
+              QUEUE_LIST_HEADER_CLASS,
+              busyHint && !restartId && "flex flex-wrap items-baseline gap-x-2 gap-y-0.5",
+              scrollCue.top ? "border-border" : "border-transparent",
+            )}
           >
-            {t("queued in the session ({{n}})", { n: messages.length })}
+            <span>{t("queued in the session ({{n}})", { n: messages.length })}</span>
+            {busyHint && !restartId && (
+              <span data-queue-busy-hint="" className="text-muted">
+                {t("agent is busy — messages run in order after this turn ends")}
+              </span>
+            )}
           </div>
         )}
         {messages.map((message, i) => {
@@ -668,6 +706,8 @@ export function ServerQueue({
   resident,
   receipts,
   settings,
+  turnRunning = false,
+  blockedByPrompt = false,
   onChanged,
   onDropped,
 }: {
@@ -678,6 +718,10 @@ export function ServerQueue({
   receipts?: readonly MessageReceipt[];
   /** Existing frontend choice data for naming what changed on a parked head. */
   settings?: ParkedSettingsSnapshot;
+  /** True while an injection is running (fallback for drivers with no resident). */
+  turnRunning?: boolean;
+  /** True when a pending tool permission or user question already explains the wait. */
+  blockedByPrompt?: boolean;
   /**
    * Re-read the session's state after a route said yes (or timed out).
    *
@@ -693,6 +737,7 @@ export function ServerQueue({
   const { t } = useTranslation();
   const messages = queuedMessagesOf(resident);
   const restartId = parkedHead(resident, messages);
+  const busyHint = showQueueBusyHint({ queued: messages.length, resident, turnRunning, blockedByPrompt });
   const stateSig = parkedStateSignature(resident, messages);
   const latestSigRef = useRef(stateSig);
   latestSigRef.current = stateSig;
@@ -842,6 +887,7 @@ export function ServerQueue({
     <ServerQueueList
       source={source}
       messages={messages}
+      busyHint={busyHint}
       pendingId={activePendingId}
       pendingAction={activePendingAction}
       restartId={restartId}

@@ -1622,17 +1622,17 @@ export function SessionDetailInner({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <BackgroundTaskPanel
         panel={bgPanel}
+        source={summary.source}
         stopping={stoppingTasks}
-        onStop={(subtask) => {
+        onStop={summary.source === "claude" ? (subtask) => {
           const taskId = subtask.taskId;
           if (taskId === undefined) return;
-          // The app's own dialog: the macOS app's webview answers `window.confirm` with no, unseen.
           void requestConfirm(t("Stop the background task \"{{name}}\"? It cannot be resumed.", { name: subtask.text }), { title: t("stop this background task"), confirmLabel: t("stop"), danger: true }).then((yes) => {
             if (!yes) return;
             setStoppingTasks((prev) => new Set(prev).add(taskId));
             stopTask.mutate({ source: summary.source, taskId });
           });
-        }}
+        } : undefined}
       />
       <div
         ref={scrollRef}

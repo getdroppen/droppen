@@ -104,7 +104,8 @@ function surfaces(state: ResidentInfo, receipts: MessageReceipt[], notice: Queue
 test("not yet delivered: the message waits in the server's queue and can still be steered or withdrawn", () => {
   const { panel, strip, list } = surfaces(resident([WAITING]), [receipt("c-wait", WAITING.id, "queued")], null);
   assert.match(panel, /排队中（1）/);
-  assert.match(panel, /已送达/);
+  assert.match(panel, /已收下/);
+  assert.match(panel, /服务端已收下，在它的队列里等/);
   assert.match(panel, /title="插队递送：/, "⚡ is offered");
   assert.match(panel, /title="从队列移除"/, "and so is ✕");
   assert.doesNotMatch(panel, /等待开跑/);

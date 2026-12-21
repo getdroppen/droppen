@@ -1,3 +1,4 @@
+import type { components } from "@/api/schema";
 import { Fragment, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { usePaneVisible } from "@/lib/pane-visibility";
@@ -58,16 +59,37 @@ export function useThinking(store: DraftStore | undefined): Thinking {
  * Its own component so the count — up to a dozen frames a second during a
  * long think — re-renders these few words and not the composer around them.
  */
+/**
+ * Count of background commands keeping an agy/ACP turn open.
+ *
+ * Only agy and generic ACP sessions hold the current turn open while waiting on
+ * non-daemon commands; Claude Code can have background tasks or subagents running
+ * alongside ordinary turn output, so Claude keeps "last activity" unchanged.
+ */
+export function waitingCommandsCount(
+  source: components["schemas"]["Source"] | undefined,
+  background: number | undefined,
+): number {
+  if (source !== "agy" && source !== "acp") return 0;
+  return typeof background === "number" && background > 0 ? background : 0;
+}
+
 export function TurnStatus({
   drafts,
   progress,
   now,
+  source,
+  background,
 }: {
   drafts?: DraftStore;
   /** How the running turn is going; null when nothing can date it. */
   progress: TurnProgress | null;
   /** The clock the bar ticks by. */
   now: number;
+  /** Session provider; only agy and acp replace "last activity" with waiting commands. */
+  source?: components["schemas"]["Source"];
+  /** Live count of background tasks/commands from `resident.background`. */
+  background?: number;
 }) {
   const { t } = useTranslation();
   const { tokens, movedAt } = useThinking(drafts);
@@ -78,10 +100,17 @@ export function TurnStatus({
   // the turn's start is counted, or not, a second either way.
   const thought = movedAt !== null && movedAt >= started ? movedAt : Number.NaN;
   const last = Number.isNaN(written) ? thought : Number.isNaN(thought) ? written : Math.max(written, thought);
+  const waiting = waitingCommandsCount(source, background);
   const parts: ReactNode[] = [];
   if (progress) parts.push(t("{{n}} messages", { n: progress.messages }));
   if (tokens !== null) parts.push(<ThinkingCount tokens={tokens} />);
-  else if (!Number.isNaN(last)) parts.push(t("last activity {{ago}} ago", { ago: formatDuration(now - last) }));
+  else if (waiting > 0) {
+    parts.push(
+      waiting === 1
+        ? t("waiting on 1 background command")
+        : t("waiting on {{n}} background commands", { n: waiting }),
+    );
+  } else if (!Number.isNaN(last)) parts.push(t("last activity {{ago}} ago", { ago: formatDuration(now - last) }));
   if (!Number.isNaN(started)) parts.push(formatDuration(now - started));
   // Without a clock to read or a think to count, the old sentence is still the truth.
   if (parts.length === 0) return <>{t("agent is working on your message…")}</>;

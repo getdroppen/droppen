@@ -478,14 +478,15 @@ export const zhTW: Record<string, string> = {
   "{{n}} background tasks": "{{n}} 個背景工作",
   /* the session's own queue, which the server holds */
   "queued in the session ({{n}})": "排隊中（{{n}}）",
+  "agent is busy — messages run in order after this turn ends": "agent 正忙，本回合結束後依序執行",
   "delivered into the active Codex turn": "已遞送到目前的 Codex 回合",
   "sending — waiting for acceptance": "正在傳送，等待接收",
   "sent — waiting for transcript": "已傳送，等待顯示到對話中",
   "saved": "已儲存",
   "only on this device — not sent yet": "只在這台裝置上，還沒發出",
   "sending": "傳送中",
-  "delivered": "已送達",
-  "the server has it — waiting in its queue": "伺服器已收到，排隊中",
+  "accepted": "已收下",
+  "accepted by the server — waiting in its queue": "伺服器已收下，在它的佇列裡等待",
   "executed": "已執行",
   "handed to the agent": "已交給 agent",
   "unknown": "未知",
@@ -555,6 +556,8 @@ export const zhTW: Record<string, string> = {
   /* the running turn */
   "{{n}} messages": "{{n}} 則訊息",
   "last activity {{ago}} ago": "最近活動 {{ago}} 前",
+  "waiting on 1 background command": "正在等 1 個背景指令",
+  "waiting on {{n}} background commands": "正在等 {{n}} 個背景指令",
   /* tool rows: how long a call took, and what a boilerplate result really says */
   "how long the call took": "這次呼叫耗時",
   "completed": "已完成",

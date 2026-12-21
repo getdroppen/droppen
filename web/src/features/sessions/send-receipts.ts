@@ -34,7 +34,7 @@ export type ReceiptLookup = components["schemas"]["ReceiptLookup"];
  *
  * - `saved` — only on this device; nothing has been sent (已保存).
  * - `sending` — a POST is in flight.
- * - `delivered` — the server has it, waiting in its queue (已送达).
+ * - `delivered` — the server has accepted it, waiting in its queue (已收下).
  * - `executed` — handed to the agent (已执行).
  * - `unknown` — sent, and no answer came back (未知).
  * - `unsent` — the server says it never saw it: safe to send again (未送达).

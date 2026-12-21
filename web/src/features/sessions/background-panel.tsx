@@ -1,3 +1,4 @@
+import type { components } from "@/api/schema";
 import { CaretRightIcon, CircleNotchIcon, SquareIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -96,8 +97,14 @@ const ROW = "flex items-baseline gap-1.5 rounded-sm px-2.5 py-1 font-mono text-2
  * [`backgroundPanel`] and [`liveSubtasks`] in `session-activity.ts` and tested
  * there.
  */
+/** Only Claude Code exposes a per-task stop route; other providers report waiting commands read-only. */
+export function canStopBackgroundTask(source: components["schemas"]["Source"]): boolean {
+  return source === "claude";
+}
+
 export function BackgroundTaskPanel({
   panel,
+  source,
   /** Fixed clock for tests; real renders read the wall clock. */
   now,
   onStop,
@@ -105,11 +112,12 @@ export function BackgroundTaskPanel({
   defaultTasksOpen = false,
 }: {
   panel: BackgroundPanel | null;
+  source?: components["schemas"]["Source"];
   now?: number;
   /**
    * Ask claude to end one child, by its [`LiveSubtask.taskId`].
    *
-   * Absent where no session can be asked — a codex row, a feed with no
+   * Absent where no session can be asked — a non-claude row, a feed with no
    * resident — and then no row draws a Stop at all.
    */
   onStop?: (subtask: LiveSubtask) => void;
@@ -119,6 +127,7 @@ export function BackgroundTaskPanel({
   defaultTasksOpen?: boolean;
 }) {
   const { t } = useTranslation();
+  const effectiveOnStop = source !== undefined && !canStopBackgroundTask(source) ? undefined : onStop;
   const [, setTick] = useState(0);
   // The stored answer to "may this thing take my screen", read once at mount.
   // Held as state rather than read per render so the fold responds to the tap
@@ -192,7 +201,7 @@ export function BackgroundTaskPanel({
                   key={subtask.id ?? `at:${i}`}
                   subtask={subtask}
                   now={now}
-                  onStop={onStop}
+                  onStop={effectiveOnStop}
                   stopping={stopping}
                   defaultOpen={defaultTasksOpen}
                 />
