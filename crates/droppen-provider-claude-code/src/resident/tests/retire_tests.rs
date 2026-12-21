@@ -833,16 +833,7 @@ sleep 0.35
     let recipe = harness.recipe(Fingerprint::default());
     let send_err = harness
         .registry
-        .deliver(
-            harness.providers.gate(),
-            SESSION,
-            "racing archive msg",
-            Vec::new(),
-            Vec::new(),
-            recipe.clone(),
-            None,
-            Placement::default(),
-        )
+        .deliver(harness.providers.gate(), SESSION, Outbound::text("racing archive msg"), recipe.clone())
         .await
         .expect_err("deliver during archive retirement must be rejected");
     assert!(
@@ -864,16 +855,7 @@ sleep 0.35
     // Direct deliver onto an already-archived session must also fail without spawning.
     let direct_err = harness
         .registry
-        .deliver(
-            harness.providers.gate(),
-            SESSION,
-            "after archive msg",
-            Vec::new(),
-            Vec::new(),
-            recipe,
-            None,
-            Placement::default(),
-        )
+        .deliver(harness.providers.gate(), SESSION, Outbound::text("after archive msg"), recipe)
         .await
         .expect_err("deliver onto archived session must be refused");
     assert!(direct_err.to_string().contains("archived"), "unexpected error: {direct_err}");
@@ -926,17 +908,8 @@ done
     let providers = harness.providers.clone();
     let recipe = harness.recipe(Fingerprint::default());
     let send_task = tokio::spawn(async move {
-        reg.deliver(
-            providers.gate(),
-            SESSION,
-            "turn 2 across finish",
-            Vec::new(),
-            Vec::new(),
-            recipe,
-            None,
-            Placement::default(),
-        )
-        .await
+        reg.deliver(providers.gate(), SESSION, Outbound::text("turn 2 across finish"), recipe)
+            .await
     });
     // Give `deliver()` time to send `Cmd::Deliver` into the paused driver's `rx`
     // and begin awaiting `recorded`.
@@ -2120,17 +2093,8 @@ done
     let providers_send = harness.providers.clone();
     let recipe = harness.recipe(Fingerprint::default());
     let send_task = tokio::spawn(async move {
-        reg.deliver(
-            providers_send.gate(),
-            SESSION,
-            "turn 2 across abandoned archive",
-            Vec::new(),
-            Vec::new(),
-            recipe,
-            None,
-            Placement::default(),
-        )
-        .await
+        reg.deliver(providers_send.gate(), SESSION, Outbound::text("turn 2 across abandoned archive"), recipe)
+            .await
     });
     until("concurrent Cmd::Deliver queued in finish rx", || {
         harness.registry.deliver_enqueued() > deliver_before
