@@ -204,6 +204,7 @@ test("this page's answer still out when the session lists it answered, taken bac
   await draw(card("s-own-page", expired));
   assert.equal(field()?.value, "Green", "drawn again, with nothing typed again");
   assert.equal(holding("Green").length, 1, "and stored");
+  await until("free to answer again", () => document.querySelector<HTMLFieldSetElement>("[data-question] fieldset")?.disabled === false);
   await pressSend();
   await until("answered again, by a press", () => posted.length === 2);
   assert.deepEqual(posted[1]!.body, posted[0]!.body, "the same answer");
@@ -345,8 +346,7 @@ test("a card gone before the device takes its answer still removes the draft its
   await typeOther("Blue");
   await draw(<span />);
   await act(async () => answers.release(took(first)));
-  await settle();
-  assert.equal(localStorage.getItem(firstKey), null, "the answered request's draft is removed, its card gone");
+  await until("the answered request's draft removed, its card gone", () => localStorage.getItem(firstKey) === null);
   assert.match(localStorage.getItem(againKey) ?? "", /Blue/, "the new request's is kept");
 });
 
