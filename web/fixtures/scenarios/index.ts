@@ -44,6 +44,7 @@ import {
   createRichSyntheticFs,
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
+import { createMultiDeviceSettingsState } from "../datasets/settings-multi-device";
 import { createMcpData, type McpMode } from "../mcp";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
 import {
@@ -245,6 +246,8 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
 
   "settings-general": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
+  "settings-multi-device": (clock) => createMultiDeviceSettingsState(clock),
+
   "settings-accounts": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
   "accounts-quota-alerts": (clock) => {
@@ -283,6 +286,12 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
 
   "settings-voice": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
+  "settings-voice-empty": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    state.voiceProviders = createEmptyVoiceProviders();
+    return state;
+  },
+
   "settings-voice-edit": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
   "settings-voice-full": (clock) => {
@@ -304,6 +313,12 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   },
 
   "settings-schedules": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "settings-schedules-empty": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    state.scheduledTasks = { tasks: [] };
+    return state;
+  },
 
   "desktop-updates": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);

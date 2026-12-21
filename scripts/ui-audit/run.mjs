@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | composer | queue-restart | transcript-cards | session-mobile | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | overlays | canvas | both (default both: every fixture)
+ *   --fixture <f>        settings | settings-view | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | composer | queue-restart | transcript-cards | session-mobile | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | overlays | canvas | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -36,6 +36,7 @@ import { createListCheck } from "./checks/list.mjs";
 import { createRailHintCheck } from "./checks/rail-hint.mjs";
 import { createSessionChecks } from "./checks/sessions.mjs";
 import { createSettingsAndAccountsChecks } from "./checks/settings-and-accounts.mjs";
+import { createSettingsViewCheck } from "./checks/settings-view.mjs";
 import { createShellAndCloudChecks } from "./checks/shell-and-cloud.mjs";
 import { createVoiceRecordingCheck } from "./checks/voice-recording.mjs";
 import { createOverlaysCheck } from "./checks/overlays.mjs";
@@ -330,6 +331,7 @@ async function main(argv = process.argv.slice(2)) {
     /** Declarative fixture schedule; `when` narrows a fixture to specific theme/viewport slices. */
     const FIXTURES = [
       { name: "settings", run: settingsChecks.auditSettings },
+      { name: "settings-view", run: createSettingsViewCheck(ctx) },
       { name: "devices", run: settingsChecks.auditDevices },
       { name: "agents", run: settingsChecks.auditAgents },
       { name: "new-chat", run: sessionChecks.auditNewChat },

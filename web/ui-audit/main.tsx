@@ -3,7 +3,7 @@
  * with no API, router or machine context. It is a fixture, not a page; keep it
  * in step with `features/settings/`, `features/cloud/` and `components/ui/`.
  *
- * `?fixture=settings` (default), `?fixture=devices`, `?fixture=agents`
+ * `?fixture=settings` (default), `?fixture=settings-view` (real `SettingsView` with all 8 categories and multi-device header), `?fixture=devices`, `?fixture=agents`
  * (`&view=cards|details|empty`), `?fixture=landing`,
  * `?fixture=new-chat` (`&state=claude|api|
  * signed-out|list`, the instant-chat home in the real chat layout),
@@ -139,6 +139,7 @@ import { mountOverlays } from "./overlays";
 import { mountCanvas } from "./canvas";
 import { mountSessionFontScale } from "./session-font-scale";
 import { mountSetupCorners } from "./setup-corners";
+import { mountSettingsView } from "./settings-view";
 
 const query = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
@@ -1075,6 +1076,8 @@ if (fixture === "new-chat") {
   await mountSetupCorners(query);
 } else if (fixture === "sidebar-groups") {
   await mountSidebarGroups();
+} else if (fixture === "settings-view") {
+  await mountSettingsView(query);
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

@@ -46,7 +46,7 @@ import {
   subscribeInstall,
 } from "@/lib/install";
 import { disablePush, enablePush, pushState, type PushState } from "@/lib/push";
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import { PluginsSection } from "@/plugins/plugins-section";
 import { DevicePicker } from "@/features/machines/device-picker";
 import { useApi, useHomeMachine, useMachine, useOpenMachines } from "@/lib/machines/context";
@@ -675,7 +675,7 @@ function GeneralSettings() {
     : [];
 
   return (
-    <Sheet>
+    <SettingsPage>
       <SetupSection />
       <PreferencesSection />
       <MessageRenderingSection />
@@ -694,7 +694,7 @@ function GeneralSettings() {
           </SettingsTable>
         )}
       </SettingsSection>
-    </Sheet>
+    </SettingsPage>
   );
 }
 
