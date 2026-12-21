@@ -286,7 +286,12 @@ done
     })
     .await;
     claude_runs
-        .deliver(gate, SESS, Outbound::text("follow-up"), recipe(&bin, &spawns, &after, Fingerprint::default()))
+        .deliver(
+            gate,
+            SESS,
+            Outbound::text("follow-up"),
+            recipe(&bin, &spawns, &after, Fingerprint::default()),
+        )
         .await
         .expect("queue follow-up");
 
@@ -361,7 +366,12 @@ done
     write_claude(&bin, &script);
 
     claude_runs
-        .deliver(gate, ORIG_SESS, Outbound::text("forked"), recipe(&bin, &spawns, &after, Fingerprint::default()))
+        .deliver(
+            gate,
+            ORIG_SESS,
+            Outbound::text("forked"),
+            recipe(&bin, &spawns, &after, Fingerprint::default()),
+        )
         .await
         .expect("deliver forked");
 

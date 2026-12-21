@@ -966,7 +966,12 @@ async fn a_message_sent_behind_a_turn_is_on_disk_before_its_send_is_answered() {
 
     let delivery = harness
         .registry
-        .deliver(harness.providers.gate(), SESSION, Outbound::text("second"), harness.recipe(Fingerprint::default()))
+        .deliver(
+            harness.providers.gate(),
+            SESSION,
+            Outbound::text("second"),
+            harness.recipe(Fingerprint::default()),
+        )
         .await
         .expect("the running resident takes it");
     let record = harness.record();
@@ -1352,9 +1357,7 @@ async fn claude_mcp_config_is_cleaned_up_on_respawn_exit_spawn_error_and_archive
     // 1. Spawn error (no `claude` on PATH): config file is removed immediately.
     let mut bad_recipe = recipe(&bin, &spawns, &after, Fingerprint::default());
     bad_recipe.env.insert("PATH".into(), home.path().join("empty-bin").to_string_lossy().into_owned());
-    let err = claude_runs
-        .deliver(gate, FAIL_SESS, Outbound::text("hello"), bad_recipe)
-        .await;
+    let err = claude_runs.deliver(gate, FAIL_SESS, Outbound::text("hello"), bad_recipe).await;
     assert!(err.is_err(), "missing claude binary must fail deliver");
     assert!(
         mcp_config_files(&mcp_dir).is_empty(),
@@ -1428,7 +1431,12 @@ async fn claude_mcp_config_is_cleaned_up_on_respawn_exit_spawn_error_and_archive
     // 5. Archiving an idle resident cleans up both its shim-keyed config and any legacy session-id config.
     write_claude(&bin, &replacement_claude(ARCHIVE_SESS, FORKED));
     claude_runs
-        .deliver(gate, ARCHIVE_SESS, Outbound::text("before archive"), recipe(&bin, &spawns, &after, Fingerprint::default()))
+        .deliver(
+            gate,
+            ARCHIVE_SESS,
+            Outbound::text("before archive"),
+            recipe(&bin, &spawns, &after, Fingerprint::default()),
+        )
         .await
         .expect("start resident to archive");
     until("archive resident idle", || {
