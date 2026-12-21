@@ -14,7 +14,13 @@ permission, a file, a terminal and a method nobody offers, waiting for each
 answer, and then write one file under each form a request id may take, and some
 it may not. A prompt containing "wait" holds
 its turn open until it is cancelled; one containing "fail" streams a little
-and is answered with an error. A prompt containing "terse" announces a tool
+and is answered with an error. A prompt containing "background command"
+starts an `execute` call (`WaitMsBeforeAsync` 1500) and a `read` call it never
+ends, says one character, and holds its turn the way Antigravity holds one on
+a command it moved to the background: a `command-ends` file in its working
+directory ends the command, `turn-ends` ends the turn, `turn-errs` answers it
+with an error, `agent-exits` ends the process, and a cancel ends it as
+cancelled. A prompt containing "terse" announces a tool
 call with only its tool name and sends the title and input in the first
 update, holding the call open half a second. `FAKE_AGENT_SLOW=<method>=<seconds>,...`
 makes it take that long over a request, after writing it down, so a test can
@@ -449,6 +455,33 @@ def run_turn(request):
     if "ask the client" in text:
         ask_the_client(session)
         answer(request, {"stopReason": "end_turn"})
+        return
+    if "background command" in text:
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-bg", "title": "sleep 90", "kind": "execute",
+                         "status": "in_progress",
+                         "rawInput": {"CommandLine": "sleep 90", "WaitMsBeforeAsync": 1500, "toolSummary": "wait for the build"}})
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-read", "title": "Read notes.txt", "kind": "read",
+                         "rawInput": {"WaitMsBeforeAsync": 500}})
+        update(session, chunk("agent_message_chunk", "\u00b7"))
+        done = threading.Event()
+        waiting[session] = done
+        ended = False
+        until = time.monotonic() + 30
+        while not done.is_set() and time.monotonic() < until:
+            if (cwd / "command-ends").exists() and not ended:
+                update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "call-bg", "status": "completed",
+                                 "content": [{"type": "content", "content": {"type": "text", "text": "done"}}]})
+                ended = True
+            if (cwd / "turn-ends").exists():
+                answer(request, {"stopReason": "end_turn"})
+                return
+            if (cwd / "turn-errs").exists():
+                emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32603, "message": "the model is unavailable"}})
+                return
+            if (cwd / "agent-exits").exists():
+                os._exit(9)
+            nap(0.02)
+        answer(request, {"stopReason": "cancelled"})
         return
     if "wait" in text:
         done = threading.Event()

@@ -158,6 +158,7 @@ impl Driver {
             }
             let idle_deadline = self.next_idle_deadline(idle_since);
             let interrupt_deadline = self.interrupt_since.map(|at| at + self.runs.host.interrupt_step);
+            let commands_due = self.state.commands.due();
             let mut reset_idle = true;
             tokio::select! {
                 event = self.conn.events.recv() => match event {
@@ -171,6 +172,9 @@ impl Driver {
                             if !records.is_empty() {
                                 self.transcript.append(&records).await;
                                 self.runs.host.poke_feed(Source::Acp, &self.id);
+                            }
+                            if self.state.active && self.state.commands.note(&notification.update, Instant::now()) {
+                                self.publish();
                             }
                         }
                     }
@@ -227,6 +231,16 @@ impl Driver {
                 }, if self.state.active && interrupt_deadline.is_some() => {
                     self.died(&format!("{} did not stop after cancel; terminated", self.agent.name)).await;
                     return;
+                }
+                _ = async {
+                    if let Some(due) = commands_due {
+                        tokio::time::sleep_until(due.into()).await;
+                    }
+                }, if commands_due.is_some() => {
+                    if self.state.commands.show_due(Instant::now()) {
+                        self.publish();
+                    }
+                    reset_idle = false;
                 }
             }
             if reset_idle {
@@ -426,6 +440,11 @@ impl Driver {
     }
 
     fn end_turn(&mut self, error: Option<String>, interrupted: bool) {
+        // The commands the turn waited on go with it, before the state that
+        // says it ended is published and before the alert: a turn-end alert,
+        // a status receipt or the idle check that read them would take a
+        // finished turn for one still minding work.
+        self.state.commands.clear();
         self.cancel_permissions();
         self.interrupted = false;
         self.interrupt_since = None;
@@ -471,6 +490,8 @@ impl Driver {
     /// The process went away, or stopped answering: say so, and fail what
     /// was waiting for it.
     async fn died(&mut self, reason: &str) {
+        // What the process ran ends with it.
+        self.state.commands.clear();
         self.cancel_permissions();
         self.client.kill_all();
         self.process.kill().await;

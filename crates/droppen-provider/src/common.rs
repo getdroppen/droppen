@@ -105,6 +105,11 @@ pub struct ResidentState {
     /// like any other — the composer unblocks, the next message goes in — and
     /// the tasks outlive it. What this count changes is only what may end the
     /// *process*: see `Driver::minding_background`.
+    ///
+    /// An ACP agent's are the commands its turn in flight is waiting on
+    /// (`droppen_acp::waiting`): it holds the turn open until they end, so
+    /// they are only ever counted while the session is working, and are gone
+    /// before the turn's end is told.
     pub background: usize,
     /// What those tasks are, oldest first, capped at `TASKS_ON_THE_WIRE`.
     ///

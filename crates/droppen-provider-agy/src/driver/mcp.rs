@@ -188,6 +188,8 @@ impl Driver {
     }
 
     pub(super) async fn teardown_runtime(&mut self) {
+        // What the old process ran ends with it.
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.clear();
         self.cancel_all_permissions().await;
         self.runtime.client.kill_all();
         self.runtime.conn.close().await;
@@ -345,6 +347,9 @@ impl Driver {
             guard.active = false;
             guard.preparing = false;
             guard.turn_started_at = None;
+            // What the turn waited on goes before its end is told, as in
+            // `Driver::finish_turn`.
+            guard.commands.clear();
         }
         if let Some(summary) = self.append_dropped_queue_error(&dropped, reason).await {
             let finished_at = iso8601(SystemTime::now());

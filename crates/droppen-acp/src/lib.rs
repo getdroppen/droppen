@@ -18,6 +18,7 @@ pub mod protocol;
 pub mod runtime;
 pub mod store;
 pub mod transcript;
+pub mod waiting;
 
 use std::path::{Path, PathBuf};
 

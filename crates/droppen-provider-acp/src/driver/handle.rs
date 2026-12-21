@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::protocol::{ConfigOption, SessionModes};
+use droppen_acp::waiting::OpenCommands;
 use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
 use droppen_sessions::Injection;
 
@@ -38,6 +39,9 @@ pub(crate) struct State {
     pub(super) available_models: Vec<String>,
     /// Oldest pending permission prompt's request id, if any.
     pub(super) permission: Option<String>,
+    /// The commands the turn in flight waits on, reported as its background
+    /// tasks once their wait runs out.
+    pub(super) commands: OpenCommands,
 }
 
 impl State {
@@ -326,8 +330,8 @@ impl Handle {
                     steered: false,
                 })
                 .collect(),
-            background: 0,
-            tasks: vec![],
+            background: state.commands.count(),
+            tasks: state.commands.tasks(),
             awaiting_background: false,
             turn_started_at: state.turn_started_at.clone(),
             // ACP sessions have no AskUserQuestion; interactive tool approvals

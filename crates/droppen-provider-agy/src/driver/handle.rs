@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use droppen_acp::protocol::{category, option_for, ConfigOption, SessionModes};
+use droppen_acp::waiting::OpenCommands;
 use droppen_http::openapi_ext::Nullable;
 use droppen_provider::models::TURBO_PERMISSION;
 use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
@@ -48,6 +49,9 @@ pub(crate) struct State {
     pub(crate) turbo: bool,
     pub(crate) account_id: Option<String>,
     pub(crate) holding: bool,
+    /// The commands the turn in flight waits on, reported as its background
+    /// tasks once their wait runs out.
+    pub(crate) commands: OpenCommands,
 }
 
 impl State {
@@ -171,8 +175,8 @@ impl Handle {
             stalled: false,
             queued: queued_messages.len(),
             queued_messages,
-            background: 0,
-            tasks: Vec::new(),
+            background: guard.commands.count(),
+            tasks: guard.commands.tasks(),
             awaiting_background: false,
             turn_started_at: guard.turn_started_at.clone(),
             question: None,

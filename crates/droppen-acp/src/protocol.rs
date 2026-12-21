@@ -157,6 +157,9 @@ pub struct ToolCall {
     /// What it is for.
     #[serde(default)]
     pub kind: ToolKind,
+    /// Where it is, when the agent says: one can come in already ended.
+    #[serde(default)]
+    pub status: Option<ToolCallStatus>,
     /// The tool's input, as the agent gave it.
     #[serde(default)]
     pub raw_input: Option<Value>,

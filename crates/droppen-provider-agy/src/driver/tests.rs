@@ -1,7 +1,7 @@
 //! Unit and driver-lifecycle tests for the Antigravity (`agy`) session driver:
 //! queue preview truncation, receipt transitions, `Event::Closed` cleanup &
 //! rate-limit rotation, `SteerQueued` refusal, turn-bound `Cmd::Interrupt`,
-//! and `interrupt_deadline` escalation.
+//! `interrupt_deadline` escalation, and the commands a turn waits on.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,9 @@ use super::{Cmd, Handle, Message, State};
 use crate::login::AgyLogin;
 use crate::sessions::store as agy_store;
 use crate::Agy;
+
+/// The commands a turn waits on, reported as its background tasks.
+mod waiting_commands;
 
 /// Write a fake `agy` ACP binary supporting synthetic test triggers:
 /// - `HOLD_TURN` / `HOLD_B`: waits for `release_turn` / `release_b` file
@@ -48,6 +51,13 @@ use crate::Agy;
 ///   `BANNER_PASTED`: the banner whole after a tool call, as pasted from a log;
 ///   `BANNER_EXPLAINED`: the banner, then a line about it; `BANNER_SOON`: the
 ///   banner with its quota back in two hours
+/// - `WAIT_COMMAND`: starts an `execute` call (`WaitMsBeforeAsync` 1500), and a
+///   `read` call and an MCP tool call (as `execute`, with a shorter wait) it
+///   never ends, says one character, then holds the turn on a
+///   thread of its own: a `command_ends` file ends the command, `turn_ends`
+///   answers `end_turn`, `turn_fails` answers an error, `agent_exits` exits,
+///   and `session/cancel` answers `cancelled` unless an `ignore_cancel` file
+///   is there
 fn install_driver_fake_agy(bin_dir: &Path, log_file: &Path, limit_marker: Option<&str>) -> PathBuf {
     let log_json = serde_json::to_string(&log_file.display().to_string()).expect("log path json");
     let marker_py = match limit_marker {
@@ -86,6 +96,47 @@ threading.Thread(target=watch_exit_hold, daemon=True).start()
 
 session_counter = 0
 active_model = "synth-model-a"
+out_lock = threading.Lock()
+cancelled = threading.Event()
+
+def wait_command(req_id, sid):
+    """A turn that waits on a command it backgrounded, as agy 1.6 holds one."""
+    def put(value):
+        with out_lock:
+            sys.stdout.write(json.dumps(value) + "\n")
+            sys.stdout.flush()
+    def update(body):
+        put({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": sid, "update": body}}}})
+    def marked(name):
+        return os.path.exists(os.path.join(os.getcwd(), name))
+    update({{"sessionUpdate": "tool_call", "toolCallId": "cmd-1", "title": "sleep 90", "kind": "execute",
+            "rawInput": {{"CommandLine": "sleep 90", "WaitMsBeforeAsync": 1500, "toolSummary": "wait for the build"}}}})
+    update({{"sessionUpdate": "tool_call", "toolCallId": "rd-1", "title": "Read notes.txt", "kind": "read",
+            "rawInput": {{"WaitMsBeforeAsync": 500}}}})
+    update({{"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "agents / send_message", "kind": "execute",
+            "status": "in_progress",
+            "rawInput": {{"ServerName": "agents", "ToolName": "send_message", "Arguments": "{{}}", "WaitMsBeforeAsync": 500}}}})
+    update({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "\u00b7"}}}})
+    ended = False
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        if cancelled.is_set() and not marked("ignore_cancel"):
+            put({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "cancelled"}}}})
+            return
+        if marked("command_ends") and not ended:
+            update({{"sessionUpdate": "tool_call_update", "toolCallId": "cmd-1", "status": "completed",
+                    "rawOutput": {{"output": "Command exited with code 0"}}}})
+            ended = True
+        if marked("turn_ends"):
+            put({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}})
+            return
+        if marked("turn_fails"):
+            put({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32603, "message": "synthetic turn failure"}}}})
+            return
+        if marked("agent_exits"):
+            os._exit(9)
+        time.sleep(0.02)
+    put({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}})
 active_mode = "auto"
 
 def build_config_options():
@@ -320,6 +371,10 @@ for raw in sys.stdin:
             sys.stdout.write(json.dumps(err) + "\n")
             sys.stdout.flush()
             continue
+        if "WAIT_COMMAND" in prompt_text:
+            cancelled.clear()
+            threading.Thread(target=wait_command, args=(req_id, sid), daemon=True).start()
+            continue
         if "IGNORE_CANCEL" in prompt_text:
             # Stay busy and ignore any session/cancel until killed by interrupt_deadline.
             time.sleep(30.0)
@@ -361,6 +416,7 @@ for raw in sys.stdin:
         sys.stdout.flush()
     elif method == "session/cancel":
         log({{"cmd": "cancel"}})
+        cancelled.set()
     elif method == "session/close":
         if req_id is not None:
             sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}}) + "\n")
