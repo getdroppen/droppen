@@ -262,6 +262,19 @@ test("ComposerBox collapses on mobile when idle, preserves textarea identity on 
     chipBtn.click();
   });
 
+  // After a toolbar button tap leaves focus on document.body (as on iOS after Send),
+  // scrolling/dragging outside without a click must NOT collapse the composer; an
+  // explicit outside click collapses it afterwards.
+  assert.equal(card.contains(document.activeElement), false, "focus fell back outside composer after inside button tap");
+  await act(async () => {
+    outside.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    outside.dispatchEvent(new window.Event("touchstart", { bubbles: true }));
+    window.dispatchEvent(new window.Event("pointercancel", { bubbles: true }));
+    window.dispatchEvent(new window.Event("touchend", { bubbles: true }));
+  });
+  await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+  assert.equal(card.hasAttribute("data-composer-collapsed"), false, "scroll gesture outside while unfocused after button tap keeps composer expanded");
+
   // Scrolling/dragging outside (pointerdown + pointercancel/touchend, no click) must
   // never steal textarea focus or collapse the composer, whether empty or with a draft.
   await act(async () => {

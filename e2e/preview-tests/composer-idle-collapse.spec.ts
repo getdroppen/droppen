@@ -282,7 +282,21 @@ function registerMobileTouchTests(): void {
     await expect(textarea(page)).toBeFocused();
     await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
 
-    // Explicit outside tap still collapses cleanly once empty.
+    // 3. After sending a message (focus outside the composer, as on iOS after tapping Send),
+    //    touch-dragging the transcript still keeps the composer expanded; an outside tap then collapses it.
+    await textarea(page).fill("ping");
+    await bar(page).locator('button[data-variant="primary"]').tap();
+    await expect(textarea(page)).toHaveValue("");
+    await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
+    const focusInComposerAfterSend = await page.evaluate(() =>
+      Boolean(document.querySelector("[data-composer]")?.contains(document.activeElement)),
+    );
+    expect(focusInComposerAfterSend).toBe(false);
+    await touchDragTranscript(page, browserName);
+    await page.waitForTimeout(450);
+    await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
+
+    // Explicit outside tap collapses cleanly once empty.
     await tapTranscriptOutside(page);
     await expect(composer(page)).toHaveAttribute("data-composer-collapsed", "");
   });

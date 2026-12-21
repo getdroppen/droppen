@@ -168,14 +168,6 @@ export function useComposerCollapse({
 
   useEffect(() => {
     if (!activeFeature) return;
-    const clearPointerInside = () => {
-      if (releaseTimerRef.current !== null) {
-        clearTimeout(releaseTimerRef.current);
-        releaseTimerRef.current = null;
-      }
-      pointerInsideRef.current = false;
-    };
-
     const finishOutsideCollapse = (fromClick: boolean) => {
       if (!pendingOutsideRef.current) return;
       pendingOutsideRef.current = false;
@@ -183,25 +175,19 @@ export function useComposerCollapse({
         clearTimeout(outsideTimerRef.current);
         outsideTimerRef.current = null;
       }
+      // Gestures without a `click` (e.g. scrolling the transcript) only clear
+      // the pending state and never blur or collapse the composer, even when
+      // focus has already fallen back to `document.body` after a button tap.
+      if (!fromClick) return;
       const card = cardRef.current;
       // Never blur or disengage when any keep-expanded condition holds (draft,
       // attachments/notices, active voice, disabled, or open composer overlay).
       if (!idleReadyRef.current || hasComposerOverlay(card)) return;
       const active = document.activeElement;
-      const focusInside = Boolean(card && active instanceof Node && card.contains(active));
-      if (fromClick) {
-        if (focusInside && active instanceof HTMLElement) {
-          active.blur();
-        }
-        setEngaged(false);
-        return;
+      if (card && active instanceof HTMLElement && card.contains(active)) {
+        active.blur();
       }
-      // Gestures without a `click` (e.g. scrolling the transcript) must never
-      // steal focus from the textarea or collapse it; only disengage if focus
-      // already left the composer and its portals.
-      if (!focusInside && !isInsideComposerPortal(active, voiceModalRef.current)) {
-        setEngaged(false);
-      }
+      setEngaged(false);
     };
 
     const scheduleGestureRelease = (e: Event) => {
@@ -224,7 +210,13 @@ export function useComposerCollapse({
     };
 
     const onDocumentClick = () => {
-      clearPointerInside();
+      if (pointerInsideRef.current) {
+        if (releaseTimerRef.current !== null) clearTimeout(releaseTimerRef.current);
+        releaseTimerRef.current = setTimeout(() => {
+          pointerInsideRef.current = false;
+          releaseTimerRef.current = null;
+        }, 0);
+      }
       finishOutsideCollapse(true);
     };
 
@@ -327,6 +319,10 @@ export function useComposerCollapse({
     if (card && related && card.contains(related)) return;
     if (isInsideComposerPortal(related, voiceModalRef.current)) return;
     if (hasComposerOverlay(card)) return;
+    // A control inside the composer becoming disabled (e.g. Send disabling itself
+    // after submitting a message) drops focus to `document.body` without the user
+    // leaving the composer; keep expanded until an outside tap or real focus move.
+    if (related === null && e.target instanceof HTMLElement && e.target.matches(":disabled")) return;
     setEngaged(false);
   };
 
