@@ -10,6 +10,8 @@ use std::process::Stdio;
 mod cold_reopen;
 /// The permission mode the row reports.
 mod permission_mode;
+/// The commands a turn waits on, reported as its background tasks.
+mod waiting_commands;
 
 /// The ACP provider and no other, on the base's own injection registry
 /// at a home ([`droppen_provider::testing::injection_registry`]: stand-in
