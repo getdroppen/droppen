@@ -1,3 +1,9 @@
+use argon2::password_hash::rand_core::OsRng;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{Algorithm, Argon2, Params, Version};
+
+use super::types::UserError;
+
 /// Memory cost, in KiB. 64 MiB — the OWASP baseline for argon2id at `t=3`.
 pub const MEMORY_KIB: u32 = 65536;
 /// Time cost (passes).
@@ -62,7 +68,7 @@ const WORST_PASSWORDS: &[&str] = &[
 /// cheaper than the rest, which is the leak this exists to close, so the string
 /// is a constant. `the_fake_hash_is_a_usable_phc_string_at_current_cost` pins
 /// that it still parses and still matches the parameters above.
-const FAKE_PHC: &str = "$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0c2FsdA$P4RJDPnCPDrQCJDPZLYYBI6WVOsBSTiUAJgYqe4rTGw";
+pub(super) const FAKE_PHC: &str = "$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0c2FsdA$P4RJDPnCPDrQCJDPZLYYBI6WVOsBSTiUAJgYqe4rTGw";
 
 /// This build's argon2id, at the parameters named at the top of the module.
 fn argon2() -> Result<Argon2<'static>, UserError> {
@@ -81,7 +87,7 @@ pub fn hash_password(password: &str) -> Result<String, UserError> {
 
 /// Verify against a PHC string. The cost parameters come from the *hash*, which
 /// is what lets an older, cheaper hash still be checked before it is replaced.
-fn verify_sync(phc: &str, password: &str) -> bool {
+pub(super) fn verify_sync(phc: &str, password: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(phc) else {
         return false;
     };
@@ -93,7 +99,7 @@ fn verify_sync(phc: &str, password: &str) -> bool {
 /// Only ever upgrades. A hash made by a *newer*, more expensive build is left
 /// alone: rolling a deployment back should not quietly weaken the file it shares
 /// with the build it was rolled back from.
-fn needs_rehash(phc: &str) -> bool {
+pub(super) fn needs_rehash(phc: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(phc) else {
         return true;
     };
@@ -120,7 +126,7 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_' || b == b'-')
 }
 
-fn check_name(name: &str) -> Result<String, UserError> {
+pub(super) fn check_name(name: &str) -> Result<String, UserError> {
     if valid_name(name) {
         Ok(name.to_string())
     } else {

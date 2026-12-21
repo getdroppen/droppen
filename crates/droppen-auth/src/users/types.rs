@@ -1,3 +1,8 @@
+use serde::{Deserialize, Serialize};
+
+#[cfg(doc)]
+use super::{STAMPS_SCOPE, UsersStore, valid_name};
+
 /// Why a user operation was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum UserError {
@@ -65,13 +70,13 @@ pub struct UserSummary {
 /// the stamps are: the schema is append-only, and nothing ever selects on it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Stamps {
+pub(super) struct Stamps {
     #[serde(default)]
-    created_at: String,
+    pub(super) created_at: String,
     #[serde(default)]
-    updated_at: String,
+    pub(super) updated_at: String,
     #[serde(default, skip_serializing_if = "is_false")]
-    app: bool,
+    pub(super) app: bool,
 }
 
 /// What a login attempt found.

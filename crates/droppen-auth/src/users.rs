@@ -90,15 +90,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
 use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+#[cfg(test)]
+use argon2::password_hash::{PasswordHash, PasswordHasher, SaltString};
+#[cfg(test)]
 use argon2::{Algorithm, Argon2, Params, Version};
 use rusqlite::OptionalExtension;
-use serde::{Deserialize, Serialize};
 
 use droppen_instance::db::{self, Db};
 use droppen_instance::paths::Paths;
 use droppen_base::time::iso8601;
+
+use password::{FAKE_PHC, check_name, needs_rehash, verify_sync};
+pub use password::{
+    MAX_PASSWORD_BYTES, MAX_USERNAME, MEMORY_KIB, MIN_PASSWORD_CHARS, PARALLELISM, TIME_COST, check_password, hash_password, valid_name,
+};
+use types::Stamps;
+pub use types::{StoredUser, UserError, UserSummary, UsersFile, Verdict};
 
 /// The name this store's own JSON file goes by in `kv`'s record of what has
 /// already been drained. Also the scope its rows are staged in on the way
