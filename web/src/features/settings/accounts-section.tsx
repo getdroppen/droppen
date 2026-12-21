@@ -34,7 +34,7 @@ import { AccountAdvancedDialog } from "@/features/settings/account-advanced-dial
 import { AccountRow } from "@/features/settings/account-row";
 import { ReauthDialog, UsageLoginDialog } from "@/features/settings/account-wizards";
 import { AddAccountModal } from "@/features/settings/add-account-modal";
-import { SETTINGS_GROUP_BOX_CLASS, SETTING_LABEL_CLASS, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SETTING_LABEL_CLASS, SettingsHeading, SettingsNote } from "@/features/settings/layout";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { useSortableList } from "@/features/settings/use-sortable-list";
 import { cn } from "@/lib/cn";
@@ -294,9 +294,9 @@ export function AccountsSection({
       {data && (
         <div data-default-section="">
           <div className="mb-2 flex items-center gap-2">
-            <span data-label="" className="label-caps text-2xs text-muted">
+            <SettingsHeading data-label="" className="mb-0 px-0">
               {t("default for new sessions")}
-            </span>
+            </SettingsHeading>
           </div>
           <div className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
             {CLI_PROVIDERS.map((provider) => (
@@ -337,9 +337,9 @@ export function AccountsSection({
       <div data-accounts-section="" className={cn(embedded ? "mt-0" : data ? "mt-6" : "mt-0")}>
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span data-label="" className="label-caps text-2xs text-muted">
+            <SettingsHeading data-label="" className="mb-0 px-0">
               {t("accounts")}
-            </span>
+            </SettingsHeading>
             {orderedAccounts.length > 1 && (
               <span className="text-xs leading-4 text-faint">{t("drag the handle or use the menu to reorder")}</span>
             )}

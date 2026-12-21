@@ -7,12 +7,13 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
-import { SettingRow, SettingsHeading, SettingsSection } from "../src/features/settings/layout.js";
+import { List, ListRow } from "../src/components/ui/list.js";
+import { SettingRow, SettingsHeader, SettingsHeading, SettingsSection } from "../src/features/settings/layout.js";
 import { SettingsPage } from "../src/features/settings/settings-page.js";
 import { VoiceProvidersView } from "../src/features/settings/voice/voice-section.js";
 import { makeI18n } from "./render.js";
@@ -20,6 +21,16 @@ import { makeI18n } from "./render.js";
 const src = fileURLToPath(new URL("../src", import.meta.url));
 const read = (rel: string) => readFileSync(`${src}/${rel}`, "utf8");
 const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } } });
+
+function listTsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = `${dir}/${entry}`;
+    if (statSync(full).isDirectory()) out.push(...listTsFiles(full));
+    else if (/\.tsx?$/.test(entry)) out.push(full);
+  }
+  return out;
+}
 
 test("SettingsPage renders one centered 48rem column with no drafting Sheet or registration marks", () => {
   const html = renderToStaticMarkup(
@@ -45,7 +56,7 @@ test("SettingsSection places a sentence-case sans heading outside a flat framed 
       </SettingRow>
     </SettingsSection>,
   );
-  assert.match(html, /<h2 data-settings-heading="" class="[^"]*text-\[13px\] leading-\[18px\] font-semibold text-fg first-letter:uppercase[^"]*">preferences<\/h2><div data-settings-group-box=""/);
+  assert.match(html, /<h2 data-settings-heading="" class="text-ui [^"]*font-semibold text-fg first-letter:uppercase[^"]*">preferences<\/h2><div data-settings-group-box=""/);
   assert.match(html, /data-settings-group-box="" class="[^"]*rounded-md border border-border bg-card divide-y divide-border/);
   assert.doesNotMatch(html, /shadow-card/);
   assert.doesNotMatch(html, /label-caps/);
@@ -97,4 +108,122 @@ test("all eight settings categories render through SettingsPage and never import
   }
   assert.match(read("features/updates/updates-view.tsx"), /components\/sheet/, "Updates page keeps Sheet untouched");
   assert.match(read("features/updates/updates-view.tsx"), /components\/ui\/section-title/, "Updates page keeps SectionTitle untouched");
+});
+
+test("SettingsHeader unifies accounts, provider, and MCP headers on one 14px semibold borderless component", () => {
+  const html = renderToStaticMarkup(
+    <SettingsHeader
+      data-mcp-header=""
+      headingId="provider-heading-mcp"
+      title="MCP servers"
+      count={<span>3 servers</span>}
+      actions={<button type="button">Add</button>}
+    />,
+  );
+  assert.match(html, /^<header[^>]*data-settings-header=""[^>]*data-mcp-header=""/);
+  assert.match(html, /<h2 id="provider-heading-mcp" tabindex="-1" class="[^"]*text-sm leading-5 font-semibold text-fg[^"]*first-letter:uppercase[^"]*">MCP servers<\/h2>/);
+  assert.doesNotMatch(html, /\bborder-b\b/);
+  assert.match(read("features/settings/agents/agents-section.tsx"), /<SettingsHeader\b/);
+  assert.match(read("features/settings/mcp/mcp-servers-section.tsx"), /<SettingsHeader\b/);
+});
+
+test("settings directory has zero label-caps, arbitrary font sizes, opacity borders, or translucent color blocks", () => {
+  const files = [
+    ...listTsFiles(`${src}/features/settings`),
+    `${src}/features/link/link-settings.tsx`,
+    `${src}/plugins/plugins-section.tsx`,
+  ];
+  assert.ok(files.length >= 20);
+  for (const file of files) {
+    const body = readFileSync(file, "utf8");
+    assert.doesNotMatch(body, /\blabel-caps\b/, `${file} must not use label-caps`);
+    assert.doesNotMatch(body, /\btext-\[/, `${file} must use font-size tokens instead of arbitrary text-[...]`);
+    assert.doesNotMatch(body, /\bborder-[a-z-]+\/\d+/, `${file} must not use translucent border opacity modifiers`);
+    assert.doesNotMatch(body, /\bbg-[a-z-]+\/\d+/, `${file} must not use translucent background opacity modifiers`);
+  }
+  assert.match(read("components/ui/section-title.tsx"), /\blabel-caps\b/, "SectionTitle stays untouched for Updates page");
+});
+
+test("SettingsHeading and setting row labels keep text-ui in rendered class attributes", () => {
+  const headingHtml = renderToStaticMarkup(<SettingsHeading className="mb-0 px-0">providers</SettingsHeading>);
+  assert.match(headingHtml, /class="text-ui font-semibold text-fg first-letter:uppercase mb-0 px-0"/);
+
+  const rowHtml = renderToStaticMarkup(
+    <SettingRow label="Language" hint="Auto follows browser">
+      <span>EN</span>
+    </SettingRow>,
+  );
+  assert.match(rowHtml, /<div class="text-ui font-medium text-fg">Language<\/div>/);
+
+  const voiceHtml = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <VoiceProvidersView
+        state={{
+          kind: "ready",
+          providers: [
+            {
+              id: "vp-1",
+              label: "Studio STT",
+              preset: "custom",
+              baseUrl: "https://speech.example.test/v1",
+              model: "model-a",
+              hasKey: true,
+              keyHint: "••••1234",
+            },
+          ],
+          defaultId: "vp-1",
+        }}
+        onAdd={() => undefined}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        onSetDefault={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(voiceHtml, /<span class="text-ui font-medium text-fg min-w-0 truncate">Studio STT<\/span>/);
+
+  const files = [
+    ...listTsFiles(`${src}/features/settings`),
+    `${src}/features/link/link-settings.tsx`,
+    `${src}/plugins/plugins-section.tsx`,
+  ];
+  for (const file of files) {
+    const body = readFileSync(file, "utf8");
+    assert.doesNotMatch(
+      body,
+      /\bcn\([^)]*SETTING_LABEL_CLASS/,
+      `${file} must compose SETTING_LABEL_CLASS via template string rather than cn(...)`,
+    );
+  }
+
+  const headerHtml = renderToStaticMarkup(
+    <SettingsHeader
+      title="MCP servers"
+      actions={<button type="button">Add</button>}
+    />,
+  );
+  assert.match(headerHtml, /min-w-0 max-w-full flex-wrap items-center gap-2/);
+  assert.doesNotMatch(headerHtml, /\bshrink-0\b/);
+});
+
+test("ListRow hideStatusOnMobile hides status explicitly on mobile while preserving error and meta", () => {
+  const onlyStatus = renderToStaticMarkup(
+    <List label="Demo">
+      <ListRow layout="stacked-mobile" hideStatusOnMobile main={<span>Row</span>} status={<span>—</span>} />
+    </List>,
+  );
+  assert.match(onlyStatus, /data-list-status="" class="[^"]*\bhidden @min-\[44rem\]\/list:block\b/);
+
+  const withError = renderToStaticMarkup(
+    <List label="Demo">
+      <ListRow layout="stacked-mobile" hideStatusOnMobile main={<span>Row</span>} status={<span>—</span>} error="Failed" />
+    </List>,
+  );
+  const statusContainerClass = withError.match(/data-list-status="" class="([^"]+)"/)?.[1] ?? "";
+  assert.doesNotMatch(statusContainerClass, /\bhidden\b/, "status container stays visible when error is present");
+  assert.match(withError, /data-signal="failed"[^>]*>Failed<\/div>/);
+
+  const listSource = read("components/ui/list.tsx");
+  assert.doesNotMatch(listSource, /has-\[/, "ListRow uses explicit hideStatusOnMobile rather than :has() heuristics");
+  assert.match(listSource, /data-list-prepend="" className="[^"]*\bmr-3\b/, "prepend keeps 12px gap before leading column");
 });

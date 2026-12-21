@@ -54,6 +54,8 @@ type ListRowProps = {
   panelAlign?: "full" | "main";
   /** Optional overlay children inside the `<li>` (e.g. drag drop indicators). */
   overlay?: ReactNode;
+  /** Hides only the `status` slot below 44rem while keeping `error` and `meta` visible. */
+  hideStatusOnMobile?: boolean;
   title?: ReactNode;
   leading?: ReactNode;
   badges?: ReactNode;
@@ -77,7 +79,7 @@ function present(node: ReactNode): boolean {
 }
 
 export function ListRow({
-  className, layout = "default", prepend, main, panel, panelAlign = "full", overlay,
+  className, layout = "default", prepend, main, panel, panelAlign = "full", overlay, hideStatusOnMobile = false,
   title, leading, badges, secondary, status, meta, toggle, actions, error, details,
   detailsLabel, defaultExpanded = false, expanded, onExpandedChange, ...attributes
 }: ListRowProps) {
@@ -117,7 +119,7 @@ export function ListRow({
             <CaretRightIcon aria-hidden="true" className={shown ? "rotate-90" : undefined} />
           </Button>
         ) : present(prepend) ? (
-          <div data-list-prepend="" className="col-start-1 row-start-1 mr-2 flex items-center">
+          <div data-list-prepend="" className="col-start-1 row-start-1 mr-3 flex items-center">
             {prepend}
           </div>
         ) : null}
@@ -168,9 +170,16 @@ export function ListRow({
             {hasStatus && (
               <div
                 data-list-status=""
-                className="col-start-2 col-span-3 row-start-3 min-w-0 wrap-anywhere text-xs tabular-nums @max-[44rem]/list:has-[>div>.hidden]:hidden @min-[44rem]/list:col-start-4 @min-[44rem]/list:col-span-1 @min-[44rem]/list:row-start-1 @min-[44rem]/list:ml-2"
+                className={cn(
+                  "col-start-2 col-span-3 row-start-3 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:col-start-4 @min-[44rem]/list:col-span-1 @min-[44rem]/list:row-start-1 @min-[44rem]/list:ml-2",
+                  hideStatusOnMobile && !present(error) && !present(meta) && "hidden @min-[44rem]/list:block",
+                )}
               >
-                {present(status) && <div>{status}</div>}
+                {present(status) && (
+                  <div className={hideStatusOnMobile ? "hidden @min-[44rem]/list:block" : undefined}>
+                    {status}
+                  </div>
+                )}
                 {present(error) && <div data-signal="failed" className="text-danger">{error}</div>}
                 {present(meta) && <div className="font-mono text-2xs text-muted">{meta}</div>}
               </div>

@@ -73,7 +73,7 @@ export function McpImportResults({ results, onImportMore, onClose }: McpImportRe
             >
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="truncate text-[13px] leading-5 font-medium text-fg">
+                  <span className="truncate text-ui leading-5 font-medium text-fg">
                     {item.server?.name ?? item.rawName}
                   </span>
                   {(item.server?.name ?? item.rawName) !== item.id && (

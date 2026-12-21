@@ -253,7 +253,7 @@ test("ScheduleSection renders tasks in a framed List/ListRow, places errors in p
   assert.doesNotMatch(editForm.className, /\brounded-md\b/, "inline edit form must not draw a nested rounded box");
   assert.doesNotMatch(editForm.className, /\bborder\b/, "inline edit form must not draw a nested border");
 
-  // Open add-new form outside the list box: keeps bg-panel p-2 chrome and is not nested inside any group box.
+  // Open add-new form outside the list box: matches Direction A framed group box (`bg-card p-3`) and is not nested inside any group box.
   const addBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
     /add scheduled task/i.test(b.textContent ?? ""),
   )!;
@@ -265,8 +265,8 @@ test("ScheduleSection renders tasks in a framed List/ListRow, places errors in p
   assert.equal(addForm.closest("[data-settings-group-box]"), null, "add form sits outside the list box");
   assert.match(addForm.className, /\brounded-md\b/);
   assert.match(addForm.className, /\bborder\b/);
-  assert.match(addForm.className, /\bbg-panel\b/, "add form keeps bg-panel");
-  assert.match(addForm.className, /\bp-2\b/, "add form keeps p-2");
+  assert.match(addForm.className, /\bbg-card\b/, "add form uses framed group box bg-card");
+  assert.match(addForm.className, /\bp-3\b/, "add form uses framed group box padding");
 });
 
 test("AccountsSection renders unified sortable accounts in a framed relaxed List with fixed type width and guards idle query state", async (t) => {

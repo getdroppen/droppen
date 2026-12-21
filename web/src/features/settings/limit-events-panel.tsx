@@ -144,7 +144,7 @@ export function LimitEventsPanel({
       <div className="px-3 py-2.5 md:px-4">
         {scope && (
           <div className="mb-1">
-            <span data-label="" className="label-caps text-2xs text-muted">
+            <span data-label="" className="block text-ui font-semibold text-fg first-letter:uppercase">
               {scope}
             </span>
           </div>

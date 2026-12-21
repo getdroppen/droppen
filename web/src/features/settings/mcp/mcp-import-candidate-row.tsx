@@ -70,7 +70,7 @@ export function McpImportCandidateRow({
       className={cn(
         "flex min-w-0 flex-col gap-2 rounded-md border p-2.5",
         !importable
-          ? "border-border bg-raised/40"
+          ? "border-border bg-raised"
           : row.selected
             ? "border-border-strong bg-bg"
             : "border-border bg-bg",
@@ -88,10 +88,10 @@ export function McpImportCandidateRow({
             <>
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span
-                  className={cn(
-                    "truncate text-[13px] leading-5 font-medium",
+                  className={`text-ui ${cn(
+                    "truncate leading-5 font-medium",
                     importable ? "text-fg" : "text-muted",
-                  )}
+                  )}`}
                 >
                   {candidate.rawName}
                 </span>

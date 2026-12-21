@@ -391,7 +391,7 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
       data-task-form={initial ? "edit" : "add"}
       className={cn(
         "flex w-full flex-col gap-2",
-        framed && "mt-2 rounded-md border border-border bg-panel p-2",
+        framed && cn(SETTINGS_GROUP_BOX_CLASS, "mt-2 p-3 md:p-4"),
       )}
     >
       <Tabs value={source} onValueChange={(v) => switchSource(v as Source)}>
@@ -773,19 +773,14 @@ function TaskRow({ task }: { task: ScheduledTask }) {
             <>
               <SettingsNote tone="warn">{t("delete this task?")}</SettingsNote>
               <Button
-                variant="ghost"
+                variant="danger"
                 disabled={remove.isPending}
                 onClick={() => remove.mutate()}
                 data-signal="failed"
-                className="h-auto rounded-sm px-1.5 py-0.5 font-mono text-2xs text-danger hover:bg-danger/15"
               >
                 {remove.isPending ? t("removing…") : t("remove")}
               </Button>
-              <Button
-                variant="ghost"
-                onClick={() => setConfirming(false)}
-                className="h-auto px-1.5 py-0.5 font-mono text-2xs"
-              >
+              <Button variant="ghost" onClick={() => setConfirming(false)}>
                 {t("cancel")}
               </Button>
             </>

@@ -131,33 +131,50 @@ export function createSettingsViewCheck(ctx) {
           const panelRect = panelEl?.getBoundingClientRect() ?? null;
           const panelHeaderRect = root?.querySelector("aside > div")?.getBoundingClientRect() ?? null;
 
-          // Verify inner content headings / page headers / first group box align with column edges (catches stray px-3 insets).
+          // Verify unified SettingsHeader (accounts, ACP/chat, MCP) and headings align with column edges.
           const firstContentEl =
             [
               ...(bodyHost?.querySelectorAll(
-                "[data-agents-header] h2, [data-settings-heading], [data-settings-group-box], [data-mcp-section] header > div, [data-voice-section] p, [data-settings-column] p",
+                "[data-settings-header], [data-settings-heading], [data-settings-group-box], [data-voice-section] p, [data-settings-column] p",
               ) ?? []),
             ].find((el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0) ?? null;
           const firstContentRect = firstContentEl?.getBoundingClientRect() ?? null;
-          const contentHeaderEdges = [
-            ...[...(bodyHost?.querySelectorAll("[data-agents-header]") ?? [])].map((hdr) => {
-              const h2Rect = hdr.querySelector("h2")?.getBoundingClientRect() ?? null;
-              const addRect = hdr.querySelector("[data-add-entry]")?.getBoundingClientRect() ?? null;
-              return {
-                kind: "agents-header",
-                deltaLeft: h2Rect && outerRect ? round(Math.abs(h2Rect.left - outerRect.left)) : null,
-                deltaRight: addRect && outerRect ? round(Math.abs(addRect.right - outerRect.right)) : null,
-              };
-            }),
-            ...[...(bodyHost?.querySelectorAll("[data-provider-header]") ?? [])].map((hdr) => {
-              const leadRect = hdr.firstElementChild?.getBoundingClientRect() ?? null;
-              return {
-                kind: `provider-header:${hdr.getAttribute("data-provider-header") ?? ""}`,
-                deltaLeft: leadRect && outerRect ? round(Math.abs(leadRect.left - outerRect.left)) : null,
-                deltaRight: null,
-              };
-            }),
-          ];
+          const contentHeaderEdges = [...(bodyHost?.querySelectorAll("[data-settings-header]") ?? [])].map((hdr) => {
+            const h2 = hdr.querySelector("h2");
+            const h2Style = h2 ? getComputedStyle(h2) : null;
+            const hdrStyle = getComputedStyle(hdr);
+            const leadRect = (h2?.previousElementSibling ?? h2)?.getBoundingClientRect() ?? null;
+            const trailing =
+              hdr.querySelector("[data-add-entry]") ??
+              hdr.querySelector("[data-mcp-import]") ??
+              hdr.querySelector("[data-mcp-add]") ??
+              hdr.querySelector('[data-signal]') ??
+              null;
+            const trailingRect = trailing && trailing.getBoundingClientRect().width > 0 ? trailing.getBoundingClientRect() : null;
+            const kind = hdr.hasAttribute("data-agents-header")
+              ? "agents-header"
+              : hdr.hasAttribute("data-mcp-header")
+                ? "mcp-header"
+                : `provider-header:${hdr.getAttribute("data-provider-header") ?? ""}`;
+            return {
+              kind,
+              fontSize: h2Style?.fontSize ?? null,
+              fontWeight: h2Style?.fontWeight ?? null,
+              borderBottomWidth: hdrStyle.borderBottomWidth,
+              deltaLeft: leadRect && outerRect ? round(Math.abs(leadRect.left - outerRect.left)) : null,
+              deltaRight:
+                trailingRect && outerRect && (!isMobile || kind !== "mcp-header")
+                  ? round(Math.abs(trailingRect.right - outerRect.right))
+                  : null,
+            };
+          });
+          const settingsHeadings = [...(bodyHost?.querySelectorAll("[data-settings-heading]") ?? [])]
+            .filter((el) => el.getBoundingClientRect().width > 0)
+            .map((el) => {
+              const s = getComputedStyle(el);
+              return { fontSize: s.fontSize, fontWeight: s.fontWeight, textTransform: s.textTransform };
+            });
+          const labelCapsCount = bodyHost?.querySelectorAll(".label-caps").length ?? 0;
 
           // Measure SettingRow right-edge alignment (desktop) and stacking (mobile).
           const settingRows = [...(bodyHost?.querySelectorAll("[data-settings-group-box] [data-setting-row]") ?? [])].map((row) => {
@@ -228,10 +245,12 @@ export function createSettingsViewCheck(ctx) {
                 const accountColumns =
                   sectionId === "accounts" && !isMobile
                     ? rows.map((row) => {
+                        const hb = row.querySelector("[data-drag-handle]")?.getBoundingClientRect() ?? null;
                         const tb = row.querySelector("[data-account-type]")?.getBoundingClientRect() ?? null;
                         const mb = row.querySelector("[data-account-main]")?.getBoundingClientRect() ?? null;
                         return {
                           id: row.getAttribute("data-account-row"),
+                          handleGap: hb && tb ? round(tb.left - hb.right) : null,
                           typeWidth: tb ? round(tb.width) : null,
                           mainLeft: mb ? round(mb.left) : null,
                           gap: tb && mb ? round(mb.left - tb.right) : null,
@@ -298,6 +317,8 @@ export function createSettingsViewCheck(ctx) {
                   }
                 : null,
             contentHeaderEdges,
+            settingsHeadings,
+            labelCapsCount,
             devicePicker: pickerEl && pickerRect && pickerStyle
               ? {
                   height: round(pickerRect.height),
@@ -443,14 +464,20 @@ export function createSettingsViewCheck(ctx) {
             }
             if (la.accountColumns) {
               const badWidths = la.accountColumns.filter(
-                (c) => c.typeWidth === null || Math.abs(c.typeWidth - 136) > 1 || c.gap === null || Math.abs(c.gap - 12) > 1,
+                (c) =>
+                  c.handleGap === null ||
+                  Math.abs(c.handleGap - 12) > 1 ||
+                  c.typeWidth === null ||
+                  Math.abs(c.typeWidth - 136) > 1 ||
+                  c.gap === null ||
+                  Math.abs(c.gap - 12) > 1,
               );
               const mainLefts = la.accountColumns.map((c) => c.mainLeft).filter((v) => v !== null);
               if (badWidths.length > 0 || mainLefts.length !== la.accountColumns.length || Math.max(...mainLefts) - Math.min(...mainLefts) > 1) {
                 fail(
                   "settings-view.accounts-fixed-columns",
                   la.accountColumns,
-                  "desktop account rows keep fixed 136px (8.5rem) type column, 12px gap, and identical main column left edge",
+                  "desktop account rows keep 12px handle gap, fixed 136px (8.5rem) type column, 12px gap, and identical main column left edge",
                 );
               }
             }
@@ -592,30 +619,32 @@ export function createSettingsViewCheck(ctx) {
             await page.waitForSelector('[data-task-form="add"]', { timeout: 5_000 });
             const addCheck = await page.evaluate(() => {
               const form = document.querySelector('[data-task-form="add"]');
+              const listBox = document.querySelector("[data-settings-group-box]");
               if (!form) return null;
               const s = getComputedStyle(form);
               return {
-                paddingTop: s.paddingTop,
-                paddingLeft: s.paddingLeft,
+                paddingTop: parseFloat(s.paddingTop),
+                paddingLeft: parseFloat(s.paddingLeft),
                 backgroundColor: s.backgroundColor,
-                panelBg: getComputedStyle(document.body).backgroundColor,
+                cardBg: listBox ? getComputedStyle(listBox).backgroundColor : null,
                 borderTopWidth: s.borderTopWidth,
                 borderRadius: s.borderTopLeftRadius,
               };
             });
             sample.scheduleAdd = addCheck;
+            const expectedPad = view.name === "mobile" ? 12 : 16;
             if (
               !addCheck ||
-              addCheck.paddingTop !== "8px" ||
-              addCheck.paddingLeft !== "8px" ||
-              addCheck.backgroundColor !== addCheck.panelBg ||
+              addCheck.paddingTop !== expectedPad ||
+              addCheck.paddingLeft !== expectedPad ||
+              addCheck.backgroundColor !== addCheck.cardBg ||
               addCheck.borderTopWidth !== "1px" ||
               addCheck.borderRadius !== "6px"
             ) {
               fail(
                 "settings-view.schedule-add-form-chrome",
                 addCheck,
-                "add scheduled task form preserves bg-panel p-2 with 1px 6px outer border",
+                `add scheduled task form matches framed group box (bg-card, ${expectedPad}px padding, 1px 6px outer border)`,
               );
             }
             const cancelBtn = page.locator('[data-task-form="add"] button', { hasText: /^cancel$/i }).first();
@@ -631,7 +660,27 @@ export function createSettingsViewCheck(ctx) {
             `section "${id}" first heading or box aligns with column left edge (<= 2.5px)`,
           );
         }
+        if (sample.labelCapsCount > 0) {
+          fail(`settings-view.no-label-caps.${id}`, sample.labelCapsCount, `section "${id}" has zero .label-caps elements`);
+        }
+        const badHeadings = (sample.settingsHeadings ?? []).filter(
+          (h) => h.fontSize !== "13px" || h.fontWeight !== "600",
+        );
+        if (badHeadings.length > 0) {
+          fail(
+            `settings-view.heading-typography.${id}`,
+            badHeadings,
+            `section "${id}" SettingsHeading renders at 13px/600 (text-ui font-semibold)`,
+          );
+        }
         for (const hdr of sample.contentHeaderEdges ?? []) {
+          if (hdr.fontSize !== "14px" || hdr.fontWeight !== "600" || hdr.borderBottomWidth !== "0px") {
+            fail(
+              `settings-view.unified-header.${id}.${hdr.kind}`,
+              hdr,
+              `${hdr.kind} uses unified 14px/600 borderless SettingsHeader`,
+            );
+          }
           if (hdr.deltaLeft !== null && hdr.deltaLeft > 2.5) {
             fail(
               `settings-view.content-header-left.${id}.${hdr.kind}`,

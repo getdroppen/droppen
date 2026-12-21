@@ -69,7 +69,7 @@ function AccountLabel({ account }: { account: Account }) {
       value={account.label}
       title={`${account.label} — ${t("rename account")}`}
       onCommit={(label) => rename.mutateAsync(label)}
-      className={cn(SETTING_LABEL_CLASS, "min-w-0 max-w-full truncate text-left hover:underline hover:underline-offset-2")}
+      className={`${SETTING_LABEL_CLASS} min-w-0 max-w-full truncate text-left hover:underline hover:underline-offset-2`}
     />
   );
 }
@@ -280,6 +280,7 @@ export function AccountRow({
     <ListRow
       layout="stacked-mobile"
       panelAlign="main"
+      hideStatusOnMobile={!hasRotation}
       data-account-row={account.id}
       data-provider={provider}
       data-dragging={isDragging ? "true" : undefined}
@@ -367,7 +368,7 @@ export function AccountRow({
             {accountQuota?.blocked === true && (
               <span
                 data-signal="failed"
-                className="shrink-0 rounded-sm bg-danger/15 px-1 py-0.5 font-mono text-[10px] leading-none text-danger"
+                className="shrink-0 rounded-sm border border-danger bg-card px-1 py-0.5 font-mono text-3xs leading-none text-danger"
                 title={t("Codex is refusing ordinary usage on this account until the window resets.")}
               >
                 {t("blocked")}
@@ -469,10 +470,7 @@ export function AccountRow({
         /* Auto-rotation column: Switch for Claude & Antigravity (including local), quiet dash on desktop for Codex. */
         <div
           data-account-rotation=""
-          className={cn(
-            hasRotation ? "flex items-center" : "hidden @min-[44rem]/list:flex @min-[44rem]/list:items-center",
-            "@min-[44rem]/list:min-h-7",
-          )}
+          className="flex items-center @min-[44rem]/list:min-h-7"
         >
           {hasRotation ? (
             /* Keep the label visible on phones too (a bare switch says nothing there): clicking the label toggles it. */

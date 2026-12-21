@@ -113,7 +113,7 @@ export function AcpAgentCard({ agent, status, actions }: { agent: AcpAgentInfo; 
           <button
             type="button"
             onClick={() => actions.onOpen(agent.id)}
-            className="block max-w-full truncate text-left text-[13px] leading-5 font-medium text-fg group-hover/card:underline group-hover/card:underline-offset-2"
+            className="block max-w-full truncate text-left text-ui leading-5 font-medium text-fg group-hover/card:underline group-hover/card:underline-offset-2"
           >
             {agent.name}
           </button>
@@ -178,7 +178,7 @@ export function AcpEmpty({ presets, onPick }: { presets: readonly AcpAgentPreset
   const glyphs = useAcpAgentGlyphs(presets.map((p) => p.id));
   return (
     <div>
-      <p className="mb-2 text-[13px] leading-5 text-fg">{t("Start from a known agent, or any command:")}</p>
+      <p className="mb-2 text-ui leading-5 text-fg">{t("Start from a known agent, or any command:")}</p>
       <ul className={CARD_GRID}>
         {presets.map((preset) => (
           <li key={preset.id} data-acp-preset={preset.id} className="flex min-w-0">
@@ -190,7 +190,7 @@ export function AcpEmpty({ presets, onPick }: { presets: readonly AcpAgentPreset
               <span className="flex min-w-0 items-start gap-2">
                 <GlyphIcon glyph={acpAgentGlyph(preset.id, glyphs)} className="mt-0.5 size-4 text-muted" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] leading-5 font-medium text-fg group-hover/card:underline group-hover/card:underline-offset-2">
+                  <span className="block truncate text-ui leading-5 font-medium text-fg group-hover/card:underline group-hover/card:underline-offset-2">
                     {preset.name}
                   </span>
                   <span className="mt-0.5 block truncate font-mono text-2xs leading-4 text-faint">{commandLine(preset)}</span>
@@ -441,7 +441,7 @@ export function PresetChoices({
           >
             <GlyphIcon glyph={preset ? acpAgentGlyph(preset.id, glyphs) : ACP_GLYPH} className="size-4 text-muted" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] leading-5 font-medium text-fg">{preset ? preset.name : t("custom command")}</span>
+              <span className="block truncate text-ui leading-5 font-medium text-fg">{preset ? preset.name : t("custom command")}</span>
               <span className="block truncate font-mono text-2xs leading-4 text-faint">
                 {preset ? commandLine(preset) : t("any program that speaks ACP over stdio")}
               </span>

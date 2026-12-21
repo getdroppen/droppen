@@ -27,6 +27,7 @@ import { CLI_PROVIDERS, isCliProvider } from "@/features/accounts/providers";
 import { useAccounts, useLocalAccountSupport, useQuota, type AccountProvider } from "@/features/accounts/use-accounts";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
 import { ACP_GLYPH } from "@/features/sessions/acp-agent-icons";
+import { SettingsHeader } from "@/features/settings/layout";
 import { SectionSignals } from "@/features/settings/section-signals";
 import { AccountsSection } from "@/features/settings/accounts-section";
 import { ChatProviderSection } from "@/features/settings/chat-provider-section";
@@ -60,7 +61,7 @@ function useProviderTitle() {
   };
 }
 
-/** Full-bleed page header: title, account count, combined signals, and the sole primary `+ add` action. */
+/** Shared page header: title, account count, combined signals, and the sole primary `+ add` action. */
 export function AgentsPageHeader({
   countText,
   signal,
@@ -71,43 +72,32 @@ export function AgentsPageHeader({
   onAdd: () => void;
 }) {
   const { t } = useTranslation();
-  const hasMeta = Boolean(countText) || signal.danger > 0 || signal.warn > 0;
+  const hasSignals = signal.danger > 0 || signal.warn > 0;
   return (
-    <header
+    <SettingsHeader
       data-agents-header=""
-      className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-b border-border py-2.5 sm:flex sm:flex-wrap sm:justify-between"
-    >
-      <h2
-        id="provider-heading-accounts"
-        tabIndex={-1}
-        className="col-start-1 row-start-1 min-w-0 text-sm font-semibold leading-5 text-fg outline-offset-2 sm:order-1"
-      >
-        {t("agents & accounts")}
-      </h2>
-      {hasMeta && (
-        <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 sm:order-2 sm:mr-auto">
-          {countText && (
-            <span data-accounts-count="" className="font-mono text-2xs tabular-nums text-faint">
-              {countText}
-            </span>
-          )}
-          <SectionSignals signal={signal} />
-        </div>
-      )}
-      <Button
-        variant="primary"
-        data-add-entry=""
-        onClick={onAdd}
-        className="col-start-2 row-start-1 shrink-0 justify-self-end sm:order-3"
-      >
-        <PlusIcon className="size-3.5" />
-        {t("add")}
-      </Button>
-    </header>
+      headingId="provider-heading-accounts"
+      title={t("agents & accounts")}
+      count={
+        countText ? (
+          <span data-accounts-count="" className="font-mono text-2xs tabular-nums text-faint">
+            {countText}
+          </span>
+        ) : null
+      }
+      signal={hasSignals ? <SectionSignals signal={signal} /> : null}
+      actions={
+        <Button variant="primary" data-add-entry="" onClick={onAdd} className="shrink-0">
+          <PlusIcon className="size-3.5" />
+          {t("add")}
+        </Button>
+      }
+      pinActionOnMobile
+    />
   );
 }
 
-/** Full-bleed section header separating lower blocks (ACP and Instant chat) on the page. */
+/** Shared section header introducing lower blocks (ACP and Instant chat) on the page. */
 export function ProviderSectionHeader({
   provider,
   countText,
@@ -121,30 +111,21 @@ export function ProviderSectionHeader({
 }) {
   const titleOf = useProviderTitle();
   return (
-    <header
+    <SettingsHeader
       data-provider-header={provider}
-      className={cn(
-        "flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border pt-4 pb-2.5",
-        className,
-      )}
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <ProviderIcon provider={provider} className="size-4 shrink-0 text-fg" />
-        <h2
-          id={`provider-heading-${provider}`}
-          tabIndex={-1}
-          className="text-sm font-semibold leading-5 text-fg outline-offset-2"
-        >
-          {titleOf(provider)}
-        </h2>
-        {countText && (
+      headingId={`provider-heading-${provider}`}
+      icon={<ProviderIcon provider={provider} className="size-4 shrink-0 text-fg" />}
+      title={titleOf(provider)}
+      count={
+        countText ? (
           <span data-provider-count="" className="font-mono text-2xs tabular-nums text-faint">
             {countText}
           </span>
-        )}
-      </div>
-      <SectionSignals signal={signal} />
-    </header>
+        ) : null
+      }
+      signal={<SectionSignals signal={signal} />}
+      className={cn("mb-2", className)}
+    />
   );
 }
 
@@ -167,7 +148,7 @@ export function ProviderSection({
       id={`provider-${provider}`}
       data-provider-section={provider}
       aria-labelledby={`provider-heading-${provider}`}
-      className={cn("border-b border-border", className)}
+      className={className}
     >
       <ProviderSectionHeader provider={provider} countText={countText} signal={signal} />
       {children}
