@@ -835,7 +835,7 @@ export function ModelSelect({
   return (
     <ComposerSelect
       ghost={ghost}
-      className={className}
+      className={cn(className, ghost && "min-w-11 overflow-hidden")}
       label={t("model")}
       icon={icon ?? undefined}
       value={value}

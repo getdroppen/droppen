@@ -126,7 +126,7 @@ export function ComposerModelChip({
       onChange={onChange}
       allowCustom={allowCustom}
       icon={icon}
-      className="h-7.5 min-w-11 max-w-full shrink overflow-hidden gap-1.5 rounded-sm px-2.5 font-sans text-ui font-medium text-fg max-md:gap-1 max-md:px-1.5"
+      className="h-7.5 min-w-0 max-w-full shrink gap-1.5 rounded-sm px-2.5 font-sans text-ui font-medium text-fg max-md:gap-1 max-md:px-1.5"
     />
   );
 }
