@@ -27,6 +27,7 @@ import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button"
 import { VoiceCancelled } from "@/features/voice-input/cancel-notice";
 import { VoiceModal } from "@/features/voice-input/voice-modal";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
+import { CollapsedDangerBadge, useComposerCollapse } from "./composer-collapse";
 import type { DraftAttachments } from "./draft-attachments";
 
 /** How many attachments one message carries at most. */
@@ -426,6 +427,9 @@ export function ComposerBox({
   chips,
   rightChips,
   shrinkLeft = false,
+  collapsible = false,
+  collapseResetKey,
+  collapsedDangerLabel,
   send,
   autoFocus = false,
   enterSends = false,
@@ -452,6 +456,12 @@ export function ComposerBox({
   rightChips?: ReactNode;
   /** Group left-side controls so the model chip truncates first before wrapping right-side controls. */
   shrinkLeft?: boolean;
+  /** Collapse to a single-row input bar when idle on mobile viewports (`< 768px`). */
+  collapsible?: boolean;
+  /** Resets mobile collapse engagement when switching sessions. */
+  collapseResetKey?: string;
+  /** Icon-only danger-permission safety label kept visible while collapsed (e.g. Turbo). */
+  collapsedDangerLabel?: string | null;
   send: {
     disabled: boolean;
     /** The button's name: send, add to queue, send as your answer, start session. */
@@ -476,8 +486,7 @@ export function ComposerBox({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => autoGrowTextarea(textareaRef.current), [text]);
-  useEffect(() => () => cancelAutoGrowTextarea(textareaRef.current), []);
+  const cardRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const canAttach = allowAttach && !disabled;
   const textNow = useRef(text);
@@ -535,9 +544,47 @@ export function ComposerBox({
     return field;
   };
 
+  const voiceActive =
+    allowVoice &&
+    (voice.state.kind === "starting" ||
+      voice.state.kind === "recording" ||
+      voice.state.kind === "transcribing" ||
+      voice.explaining);
+  const collapse = useComposerCollapse({
+    cardRef,
+    voiceModalRef,
+    collapsible,
+    resetKey: collapseResetKey,
+    text,
+    hasAttachmentsOrNotices:
+      attachments.attachments.length > 0 || attachments.heldBack > 0 || attachments.refused.length > 0,
+    voiceActive,
+    disabled,
+  });
+  const { collapsed } = collapse;
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (collapsed) {
+      cancelAutoGrowTextarea(el);
+      if (el) el.style.height = "";
+      return;
+    }
+    autoGrowTextarea(el);
+  }, [text, collapsed]);
+  useEffect(() => () => cancelAutoGrowTextarea(textareaRef.current), []);
+  const showVoice = allowVoice && voice.visible;
+  const collapsedRightPad =
+    collapsedDangerLabel && showVoice ? "pr-[76px]" : collapsedDangerLabel || showVoice ? "pr-11" : "pr-3.5";
+
   const card = (
     <div
+      ref={cardRef}
       data-composer=""
+      data-composer-collapsed={collapsed ? "" : undefined}
+      onFocusCapture={collapse.onFocusCapture}
+      onBlurCapture={collapse.onBlurCapture}
+      onPointerDownCapture={collapse.onPointerDownCapture}
+      onTouchStartCapture={collapse.onTouchStartCapture}
       className={cn(
         "rounded-card border border-border-card bg-card shadow-card transition-colors focus-within:border-border-strong",
         dragging && "border-fg bg-hover",
@@ -588,58 +635,78 @@ export function ComposerBox({
           })}
         </p>
       )}
-      <textarea
-        ref={textareaRef}
-        value={text}
-        disabled={disabled}
-        autoFocus={autoFocus}
-        onFocus={() => (caretPlacedRef.current = true)}
-        {...ime.props}
-        onCompositionEnd={(e) => {
-          ime.props.onCompositionEnd(e);
-          // A transcript that came back mid-composition goes in now.
-          voice.compositionEnded();
-        }}
-        onChange={(e) =>
-          // Mid-composition, only mirror the DOM into state; the draft
-          // write (and its fan-out to other mounted composers) waits for
-          // compositionend so nothing can abort the IME session.
-          ime.isComposing.current ? onTextLive(e.target.value) : onText(e.target.value)
-        }
-        onPaste={(e) => {
-          if (!allowAttach) return;
-          const files = [...(e.clipboardData?.files ?? [])];
-          if (files.length) {
-            e.preventDefault();
-            attachments.addFiles(files);
+      <div className="relative">
+        <textarea
+          ref={textareaRef}
+          value={text}
+          disabled={disabled}
+          autoFocus={autoFocus}
+          onFocus={() => (caretPlacedRef.current = true)}
+          {...ime.props}
+          onCompositionEnd={(e) => {
+            ime.props.onCompositionEnd(e);
+            // A transcript that came back mid-composition goes in now.
+            voice.compositionEnded();
+          }}
+          onChange={(e) =>
+            // Mid-composition, only mirror the DOM into state; the draft
+            // write (and its fan-out to other mounted composers) waits for
+            // compositionend so nothing can abort the IME session.
+            ime.isComposing.current ? onTextLive(e.target.value) : onText(e.target.value)
           }
-        }}
-        onKeyDown={(e) => {
-          const modifier = enterSends ? false : enterSendsModifier;
-          // Held down, the chord repeats: one press is one message, and the
-          // repeats are not newlines in the field the press emptied either.
-          if (e.repeat && isSendChord(e, modifier)) {
+          onPaste={(e) => {
+            if (!allowAttach) return;
+            const files = [...(e.clipboardData?.files ?? [])];
+            if (files.length) {
+              e.preventDefault();
+              attachments.addFiles(files);
+            }
+          }}
+          onKeyDown={(e) => {
+            const modifier = enterSends ? false : enterSendsModifier;
+            // Held down, the chord repeats: one press is one message, and the
+            // repeats are not newlines in the field the press emptied either.
+            if (e.repeat && isSendChord(e, modifier)) {
+              e.preventDefault();
+              return;
+            }
+            if (!isSendKeydown(e, modifier)) return;
+            // Nothing to send: the instant-chat form leaves the key to the field
+            // (a newline); a session's composer swallows it, as it always has.
+            if (enterSends && send.disabled) return;
             e.preventDefault();
-            return;
-          }
-          if (!isSendKeydown(e, modifier)) return;
-          // Nothing to send: the instant-chat form leaves the key to the field
-          // (a newline); a session's composer swallows it, as it always has.
-          if (enterSends && send.disabled) return;
-          e.preventDefault();
-          onSubmit();
-        }}
-        rows={2}
-        placeholder={placeholder}
-        className={cn(
-          "max-h-40 min-h-12 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm leading-5.5 text-fg focus:outline-none disabled:cursor-not-allowed disabled:text-muted max-md:px-3.5 max-md:text-base max-md:leading-6 md:max-h-72",
-          placeholderImportant ? "placeholder:text-faint" : "placeholder:text-dim",
+            onSubmit();
+          }}
+          rows={collapsed ? 1 : 2}
+          placeholder={placeholder}
+          className={cn(
+            "w-full resize-none bg-transparent text-fg focus:outline-none disabled:cursor-not-allowed disabled:text-muted",
+            collapsed
+              ? cn("block h-[42px] min-h-[42px] max-h-[42px] overflow-hidden whitespace-nowrap py-[9px] pl-3.5 text-base leading-6", collapsedRightPad)
+              : "max-h-40 min-h-12 px-4 pt-3 pb-1 text-sm leading-5.5 max-md:px-3.5 max-md:text-base max-md:leading-6 md:max-h-72",
+            placeholderImportant ? "placeholder:text-faint" : "placeholder:text-dim",
+          )}
+        />
+        {collapsed && (collapsedDangerLabel || showVoice) && (
+          <span className="pointer-events-none absolute inset-y-0 right-[7px] flex items-center gap-0.5">
+            {collapsedDangerLabel && <CollapsedDangerBadge label={collapsedDangerLabel} />}
+            {showVoice && (
+              <span className="pointer-events-auto flex items-center">
+                <VoiceControls voice={voice} disabled={disabled} />
+              </span>
+            )}
+          </span>
         )}
-      />
+      </div>
       {allowVoice && voice.visible && <VoiceNotice voice={voice} />}
       {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
       {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. With shrinkLeft (existing sessions), the model chip truncates first while the right group wraps as a unit below ~354px, and left controls wrap individually below 18rem. */}
-      <div data-composer-bar="" className="flex flex-wrap items-center gap-1 px-[7px] pb-[7px] max-md:gap-0.5">
+      <div
+        data-composer-bar=""
+        hidden={collapsed}
+        inert={collapsed}
+        className={cn(collapsed ? "hidden" : "flex flex-wrap items-center gap-1 px-[7px] pb-[7px] max-md:gap-0.5")}
+      >
         {(() => {
           const leftItems = (
             <>
@@ -704,7 +771,7 @@ export function ComposerBox({
         {/* Permission, voice input and send stay together at the right; wraps cleanly without overlapping left chips. */}
         <span className="ml-auto flex max-w-full shrink-0 items-center gap-1 max-md:gap-0.5">
           {rightChips}
-          {allowVoice && voice.visible && <VoiceControls voice={voice} disabled={disabled} />}
+          {!collapsed && showVoice && <VoiceControls voice={voice} disabled={disabled} />}
           <button
             type="button"
             onClick={onSubmit}

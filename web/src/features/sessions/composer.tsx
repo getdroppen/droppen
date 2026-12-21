@@ -10,6 +10,7 @@ import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice } from "@/features/sessions/composer-controls";
+import { collapsedDangerLabel } from "@/features/sessions/composer-collapse";
 import { effectiveActivityBanner, PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
 import { SessionComposerTray, SessionNarrowSummaryChip, SessionTrayStateProvider } from "@/features/sessions/composer-tray";
 import {
@@ -177,6 +178,7 @@ function ComposerDraftBox({
   tray,
   chips,
   rightChips,
+  collapsedDanger,
   sendBase,
 }: {
   draftKey: string;
@@ -193,6 +195,7 @@ function ComposerDraftBox({
   tray?: ReactNode;
   chips: ReactNode;
   rightChips?: ReactNode;
+  collapsedDanger?: string | null;
   sendBase: { disabled: boolean; label: string; busy: boolean; queues?: boolean };
 }) {
   const [text, setTextState] = useState(initialText);
@@ -271,6 +274,9 @@ function ComposerDraftBox({
       chips={chips}
       rightChips={rightChips}
       shrinkLeft
+      collapsible
+      collapseResetKey={draftKey}
+      collapsedDangerLabel={collapsedDanger}
       send={{ ...sendBase, disabled: sendBase.disabled || (!text.trim() && attachments.attachments.length === 0) }}
     />
   );
@@ -979,6 +985,7 @@ export const Composer = memo(function Composer({
             tray={<SessionComposerTray />}
             chips={<>{stateIn && <ComposerChoiceChips source={source} choice={choice} permission={false} />}<SessionNarrowSummaryChip /></>}
             rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} iconOnlyNarrow />}
+            collapsedDanger={stateIn && !chat ? collapsedDangerLabel(choice, resident, t) : null}
             sendBase={{
               disabled: send.isPending || shut || !stateIn || questionPending || anyFailed,
               label: sendsAnswer ? t("send as your answer") : willQueue ? t("add to queue") : t("send"),
