@@ -117,7 +117,7 @@ export function createSettingsViewCheck(ctx) {
             }
           })();
 
-          // Measure visible DevicePicker (desktop: in left PanelHeader; mobile: in header below tabs).
+          // Measure visible DevicePicker (desktop: own row under left PanelHeader; mobile: in header below tabs).
           const visiblePickers = [...(root?.querySelectorAll('[data-testid="device-picker"]') ?? [])].filter(
             (el) => el.getBoundingClientRect().width > 0,
           );
@@ -126,8 +126,38 @@ export function createSettingsViewCheck(ctx) {
           const pickerStyle = pickerEl ? getComputedStyle(pickerEl) : null;
           const pickerLabel = pickerEl?.querySelector("[data-device-label]") ?? null;
           const pickerInHeader = Boolean(pickerEl && header?.contains(pickerEl));
-          const pickerInPanel = Boolean(pickerEl && root?.querySelector("aside")?.contains(pickerEl));
+          const panelEl = root?.querySelector("aside") ?? null;
+          const pickerInPanel = Boolean(pickerEl && panelEl?.contains(pickerEl));
+          const panelRect = panelEl?.getBoundingClientRect() ?? null;
           const panelHeaderRect = root?.querySelector("aside > div")?.getBoundingClientRect() ?? null;
+
+          // N3: verify inner content headings / page headers / first group box align with column edges (catches stray px-3 insets).
+          const firstContentEl =
+            [
+              ...(bodyHost?.querySelectorAll(
+                "[data-agents-header] h2, [data-settings-heading], [data-settings-group-box], [data-mcp-section] header > div, [data-voice-section] p, [data-settings-column] p",
+              ) ?? []),
+            ].find((el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0) ?? null;
+          const firstContentRect = firstContentEl?.getBoundingClientRect() ?? null;
+          const contentHeaderEdges = [
+            ...[...(bodyHost?.querySelectorAll("[data-agents-header]") ?? [])].map((hdr) => {
+              const h2Rect = hdr.querySelector("h2")?.getBoundingClientRect() ?? null;
+              const addRect = hdr.querySelector("[data-add-entry]")?.getBoundingClientRect() ?? null;
+              return {
+                kind: "agents-header",
+                deltaLeft: h2Rect && outerRect ? round(Math.abs(h2Rect.left - outerRect.left)) : null,
+                deltaRight: addRect && outerRect ? round(Math.abs(addRect.right - outerRect.right)) : null,
+              };
+            }),
+            ...[...(bodyHost?.querySelectorAll("[data-provider-header]") ?? [])].map((hdr) => {
+              const leadRect = hdr.firstElementChild?.getBoundingClientRect() ?? null;
+              return {
+                kind: `provider-header:${hdr.getAttribute("data-provider-header") ?? ""}`,
+                deltaLeft: leadRect && outerRect ? round(Math.abs(leadRect.left - outerRect.left)) : null,
+                deltaRight: null,
+              };
+            }),
+          ];
 
           // Measure SettingRow right-edge alignment (desktop) and stacking (mobile).
           const settingRows = [...(bodyHost?.querySelectorAll("[data-settings-group-box] [data-setting-row]") ?? [])].map((row) => {
@@ -169,14 +199,26 @@ export function createSettingsViewCheck(ctx) {
             sheetCount,
             regmarkCount,
             settingRows,
+            firstContentEdge:
+              firstContentRect && outerRect
+                ? {
+                    left: round(firstContentRect.left),
+                    columnLeft: round(outerRect.left),
+                    deltaLeft: round(Math.abs(firstContentRect.left - outerRect.left)),
+                  }
+                : null,
+            contentHeaderEdges,
             devicePicker: pickerEl && pickerRect && pickerStyle
               ? {
                   height: round(pickerRect.height),
                   borderTopWidth: pickerStyle.borderTopWidth,
+                  top: round(pickerRect.top),
                   right: round(pickerRect.right),
                   inPanel: pickerInPanel,
                   inHeader: pickerInHeader,
-                  panelHeaderRight: panelHeaderRect ? round(panelHeaderRect.right) : null,
+                  belowPanelHeader: Boolean(panelHeaderRect && pickerRect.top >= panelHeaderRect.bottom - 1),
+                  panelRight: panelRect ? round(panelRect.right) : null,
+                  panelHeaderBottom: panelHeaderRect ? round(panelHeaderRect.bottom) : null,
                   labelScrollWidth: pickerLabel ? pickerLabel.scrollWidth : null,
                   labelClientWidth: pickerLabel ? pickerLabel.clientWidth : null,
                   labelText: pickerLabel?.textContent?.trim() ?? null,
@@ -276,10 +318,37 @@ export function createSettingsViewCheck(ctx) {
             fail(`settings-view.mobile-stacked.${id}`, row, "SettingRow stacks control below label on <36rem viewport");
           }
         }
+
+        // First heading/header/box inside each category aligns with the column's left edge (<= 2.5px).
+        if (!sample.firstContentEdge || sample.firstContentEdge.deltaLeft > 2.5) {
+          fail(
+            `settings-view.first-content-edge.${id}`,
+            sample.firstContentEdge,
+            `section "${id}" first heading or box aligns with column left edge (<= 2.5px)`,
+          );
+        }
+        for (const hdr of sample.contentHeaderEdges ?? []) {
+          if (hdr.deltaLeft !== null && hdr.deltaLeft > 2.5) {
+            fail(
+              `settings-view.content-header-left.${id}.${hdr.kind}`,
+              hdr,
+              `${hdr.kind} left edge aligns with column left edge (<= 2.5px)`,
+            );
+          }
+          if (hdr.deltaRight !== null && hdr.deltaRight > 2.5) {
+            fail(
+              `settings-view.content-header-right.${id}.${hdr.kind}`,
+              hdr,
+              `${hdr.kind} right edge aligns with column right edge (<= 2.5px)`,
+            );
+          }
+        }
       }
 
-      // DevicePicker checks (24px borderless ghost, desktop in left PanelHeader, untruncated long hostname).
+      // DevicePicker checks: 24px borderless ghost, desktop on its own row under PanelHeader,
+      // untruncated long hostname across all 4 locales (en, zh-CN, zh-TW, ja) at 1280 and 1440.
       const dp = sections[0]?.devicePicker ?? null;
+      const devicePickerMatrix = [];
       if (!dp) {
         fail("settings-view.device-picker.present", null, "multi-device fixture renders visible DevicePicker");
       } else {
@@ -287,38 +356,60 @@ export function createSettingsViewCheck(ctx) {
           fail("settings-view.device-picker.style", dp, "24px height and borderless ghost trigger");
         }
         if (view.name === "desktop") {
-          if (!dp.inPanel || dp.inHeader) {
-            fail("settings-view.device-picker.placement", dp, "desktop DevicePicker sits in left PanelHeader, not right header");
+          if (!dp.inPanel || dp.inHeader || !dp.belowPanelHeader) {
+            fail(
+              "settings-view.device-picker.placement",
+              dp,
+              "desktop DevicePicker sits on its own row under left PanelHeader, not in right header",
+            );
           }
-          if (dp.panelHeaderRight !== null && dp.right > dp.panelHeaderRight + 1) {
-            fail("settings-view.device-picker.panel-overflow", dp, "DevicePicker stays inside left PanelHeader");
+          if (dp.panelRight !== null && dp.right > dp.panelRight + 1) {
+            fail("settings-view.device-picker.panel-overflow", dp, "DevicePicker stays inside left Panel");
           }
           if (dp.labelClientWidth === null || dp.labelClientWidth <= 160) {
             fail("settings-view.device-picker.unbounded", dp, "DevicePicker label exceeds the old 160px (max-w-40) cap");
           }
-          // In zh-CN ("设置" title), the 29-char synthetic hostname fits completely with zero truncation.
-          const zhPage = await context.newPage();
+          const checkPage = await context.newPage();
           try {
-            await zhPage.goto(`${base}ui-audit/index.html?fixture=settings-view&theme=${theme}&lang=zh-CN`);
-            await zhPage.locator('aside [data-testid="device-picker"]').first().waitFor({ state: "visible", timeout: 10_000 });
-            await zhPage.evaluate(() => document.fonts.ready);
-            await zhPage.waitForTimeout(100);
-            const zhDp = await zhPage.evaluate(() => {
-              const picker = document.querySelector('aside [data-testid="device-picker"]');
-              const label = picker?.querySelector("[data-device-label]") ?? null;
-              return label
-                ? {
-                    labelScrollWidth: label.scrollWidth,
-                    labelClientWidth: label.clientWidth,
-                    labelText: label.textContent?.trim() ?? null,
-                  }
-                : null;
-            });
-            if (!zhDp || zhDp.labelScrollWidth > zhDp.labelClientWidth + 1) {
-              fail("settings-view.device-picker.no-truncation", zhDp, "long synthetic hostname is not truncated in left PanelHeader");
+            for (const vp of [
+              { width: 1280, height: 900 },
+              { width: 1440, height: 1000 },
+            ]) {
+              await checkPage.setViewportSize(vp);
+              for (const lang of ["en", "zh-CN", "zh-TW", "ja"]) {
+                await checkPage.goto(`${base}ui-audit/index.html?fixture=settings-view&theme=${theme}&lang=${lang}`);
+                await checkPage.locator('aside [data-testid="device-picker"]').first().waitFor({ state: "visible", timeout: 10_000 });
+                await checkPage.evaluate(() => document.fonts.ready);
+                await checkPage.waitForTimeout(80);
+                const m = await checkPage.evaluate(() => {
+                  const panel = document.querySelector("aside");
+                  const picker = panel?.querySelector('[data-testid="device-picker"]') ?? null;
+                  const label = picker?.querySelector("[data-device-label]") ?? null;
+                  const panelRect = panel?.getBoundingClientRect() ?? null;
+                  const pickerRect = picker?.getBoundingClientRect() ?? null;
+                  return picker && label && panelRect && pickerRect
+                    ? {
+                        height: Math.round(pickerRect.height),
+                        right: Math.round(pickerRect.right),
+                        panelRight: Math.round(panelRect.right),
+                        labelScrollWidth: label.scrollWidth,
+                        labelClientWidth: label.clientWidth,
+                        labelText: label.textContent?.trim() ?? null,
+                      }
+                    : null;
+                });
+                devicePickerMatrix.push({ width: vp.width, lang, ...m });
+                if (!m || m.labelScrollWidth > m.labelClientWidth + 1 || m.right > m.panelRight + 1) {
+                  fail(
+                    `settings-view.device-picker.no-truncation.${vp.width}.${lang}`,
+                    { width: vp.width, lang, ...m },
+                    "29-char synthetic hostname is not truncated in left panel across en/zh-CN/zh-TW/ja at 1280 and 1440",
+                  );
+                }
+              }
             }
           } finally {
-            await zhPage.close();
+            await checkPage.close();
           }
         } else if (!dp.inHeader) {
           fail("settings-view.device-picker.mobile-placement", dp, "mobile DevicePicker sits below category strip in header");
@@ -361,6 +452,7 @@ export function createSettingsViewCheck(ctx) {
         viewport: view.name,
         pageErrors,
         devicePicker: dp,
+        devicePickerMatrix,
         edgeSummary,
         sections,
       });

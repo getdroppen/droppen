@@ -760,7 +760,12 @@ export function SettingsView() {
   return (
     <>
       <Panel className="max-md:hidden">
-        <PanelHeader title={t("Settings")} extra={devices} />
+        <PanelHeader title={t("Settings")} />
+        {devices && (
+          <div data-settings-device-bar="" className="flex px-2.5 pb-1">
+            {devices}
+          </div>
+        )}
         {/* Rows like the session list's: 4px corners, inset 8px from the
             panel's edges, a 1px gap instead of a rule (docs/ui-spec.md §3). */}
         <div className="flex flex-col">
@@ -781,7 +786,7 @@ export function SettingsView() {
         </div>
       </Panel>
       <Content className="@container/settings">
-        {/* The page title and every section title start at the same 12px. */}
+        {/* Desktop shows the active category title; mobile shows the scrolling category strip and device picker. */}
         <header className="flex min-h-8 shrink-0 flex-col justify-center gap-1 border-b border-border bg-bg px-3 py-1 md:h-8 md:flex-row md:items-center md:justify-between md:py-0">
           <span className="text-[13px] font-semibold max-md:hidden">{t(SECTION_LABEL[section])}</span>
           <div

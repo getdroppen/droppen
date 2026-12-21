@@ -75,7 +75,7 @@ export function AgentsPageHeader({
   return (
     <header
       data-agents-header=""
-      className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-b border-border px-3 py-2.5 sm:flex sm:flex-wrap sm:justify-between"
+      className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-b border-border py-2.5 sm:flex sm:flex-wrap sm:justify-between"
     >
       <h2
         id="provider-heading-accounts"
@@ -124,7 +124,7 @@ export function ProviderSectionHeader({
     <header
       data-provider-header={provider}
       className={cn(
-        "flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border px-3 pt-4 pb-2.5",
+        "flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border pt-4 pb-2.5",
         className,
       )}
     >

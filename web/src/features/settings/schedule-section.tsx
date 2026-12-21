@@ -214,7 +214,7 @@ function ScheduleSummary({ expr }: { expr: string }) {
  * is what stops the edit form from quietly falling behind when a field is added
  * — which is the failure mode of every duplicated settings form.
  */
-function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => void }) {
+function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask; framed?: boolean; onDone: () => void }) {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
@@ -376,7 +376,12 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   };
 
   return (
-    <SettingsColumn className="mt-2 flex w-full flex-col gap-2 rounded-md border border-border bg-panel p-2">
+    <SettingsColumn
+      className={cn(
+        "mt-2 flex w-full flex-col gap-2",
+        framed ? "rounded-md border border-border bg-panel p-2" : "border-t border-border pt-3 pb-1",
+      )}
+    >
       <Tabs value={source} onValueChange={(v) => switchSource(v as Source)}>
         <TabsList className="w-full">
           <TabsTab value="claude">claude</TabsTab>
@@ -778,7 +783,7 @@ function TaskRow({ task }: { task: ScheduledTask }) {
       {remove.isError && (
         <SettingsNote tone="danger" className="w-full">{remove.error.message}</SettingsNote>
       )}
-      {editing && <TaskForm initial={task} onDone={() => setEditing(false)} />}
+      {editing && <TaskForm initial={task} framed={false} onDone={() => setEditing(false)} />}
     </div>
   );
 }

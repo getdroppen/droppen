@@ -61,10 +61,11 @@ test("the settings skeleton is one shared set of framed-group measurements", () 
   assert.doesNotMatch(button, /font-mono/, "not hand-written mono 11");
 });
 
-test("the settings header keeps 12px inset and places the 24px ghost device picker in the panel header", () => {
+test("the settings header keeps 12px inset and places the 24px ghost device picker on its own row under the panel header", () => {
   const view = read("features/settings/settings-view.tsx");
   assert.match(view, /<header[^>]*px-3/, "the page title at 12px");
-  assert.match(view, /<PanelHeader title=\{t\("Settings"\)\} extra=\{devices\} \/>/, "desktop device picker in left panel header");
+  assert.match(view, /<PanelHeader title=\{t\("Settings"\)\} \/>/, "PanelHeader keeps its default single-title layout");
+  assert.match(view, /data-settings-device-bar=""[\s\S]{0,120}\{devices\}/, "desktop device picker sits on its own row under PanelHeader");
   assert.match(view, /<DevicePicker[\s\S]{0,160}\bghost\b[\s\S]{0,160}\bunbounded\b/, "24px borderless unbounded device picker");
 });
 

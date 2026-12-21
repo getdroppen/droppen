@@ -155,7 +155,7 @@ export function PanelHeader({ title, extra }: { title: string; extra?: React.Rea
   const collapse = useContext(PanelCollapseContext);
   return (
     <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-2.5">
-      <span className="flex shrink-0 items-center gap-1">
+      <span className="flex min-w-0 items-center gap-1">
         {collapse && (
           <button
             type="button"
