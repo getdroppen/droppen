@@ -524,12 +524,15 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
 
   let setLive!: (next: boolean) => void;
   let setPairing!: (next: ReturnType<typeof pairToolResults>) => void;
+  let bumpFrame!: () => void;
 
   function Harness() {
     const [live, _setLive] = React.useState(true);
     const [pairing, _setPairing] = React.useState(basePairing);
+    const [, setTick] = React.useState(0);
     setLive = _setLive;
     setPairing = _setPairing;
+    bumpFrame = () => setTick((n) => n + 1);
     const runningCalls = useStableIdSet(
       React.useMemo(
         () => runningCallIds(allItems, pairing, { live, hasMoreAfter: false, source: "claude" }),
@@ -560,6 +563,9 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
 
   // Expand the in-flight ToolLine before flipping live & before its result arrives.
   const openToolDetails = host.querySelector<HTMLDetailsElement>('[data-row="openTool"] details')!;
+  const doneToolDetails = host.querySelector<HTMLDetailsElement>('[data-row="doneTool"] details')!;
+  const thinkingDetails = host.querySelector<HTMLDetailsElement>('[data-row="thinking"] details')!;
+  const doneAgentCard = host.querySelector<HTMLElement>('[data-row="doneAgent"] [data-subagent-card]')!;
   await setDetailsOpen(openToolDetails, true);
   assert.equal(openToolDetails.open, true);
   assert.ok(host.querySelector('[data-row="openTool"] [data-live]'), "unanswered ToolLine shows live dot while live=true");
@@ -567,7 +573,19 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
   assert.equal(host.querySelector('[data-row="doneTool"] [data-live]'), null);
   assert.equal(host.querySelector('[data-row="doneAgent"] [data-live]'), null);
 
-  // Flip live: true -> false -> true.
+  // While a call is running, a state frame that leaves the running-call set
+  // unchanged must trigger 0 renders across every row (`useStableIdSet` holds).
+  for (const k of Object.keys(renderCounts)) renderCounts[k] = 0;
+  await act(async () => bumpFrame());
+  assert.equal(renderCounts.prose, 0, "unchanged running-call set triggers 0 renders on prose");
+  assert.equal(renderCounts.thinking, 0, "unchanged running-call set triggers 0 renders on thinking");
+  assert.equal(renderCounts.doneTool, 0, "unchanged running-call set triggers 0 renders on completed ToolLine");
+  assert.equal(renderCounts.doneAgent, 0, "unchanged running-call set triggers 0 renders on completed SubagentTool");
+  assert.equal(renderCounts.openTool, 0, "unchanged running-call set triggers 0 renders on active ToolLine");
+
+  // Reset counters and flip live: true -> false -> true while `openTool` is in flight.
+  for (const k of Object.keys(renderCounts)) renderCounts[k] = 0;
+
   await act(async () => setLive(false));
   assert.equal(host.querySelector('[data-row="openTool"] [data-live]'), null, "unanswered ToolLine clears live dot when idle");
   assert.equal(host.querySelector('[data-row="liveAgent"] [data-live]'), null, "unanswered SubagentTool clears live dot when idle");
@@ -575,6 +593,19 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
   await act(async () => setLive(true));
   assert.ok(host.querySelector('[data-row="openTool"] [data-live]'), "unanswered ToolLine restores live dot when working again");
   assert.ok(host.querySelector('[data-row="liveAgent"] [data-live]'), "unanswered SubagentTool restores live dot when working again");
+
+  // Each flip changes `RunningCallsContext` once (Set(["live-1"]) <-> NO_RUNNING_CALLS),
+  // so `ItemBlock` runs its shallow boolean lookup exactly once per flip (2) while
+  // `memo(ItemRow)` keeps every completed row's DOM nodes untouched.
+  assert.equal(renderCounts.prose, 2, "prose ItemBlock runs exactly once per RunningCallsContext change");
+  assert.equal(renderCounts.thinking, 2, "thinking ItemBlock runs exactly once per RunningCallsContext change");
+  assert.equal(renderCounts.doneTool, 2, "doneTool ItemBlock runs exactly once per RunningCallsContext change");
+  assert.equal(renderCounts.doneAgent, 2, "doneAgent ItemBlock runs exactly once per RunningCallsContext change");
+  assert.equal(host.querySelector('[data-row="doneTool"] details'), doneToolDetails, "completed ToolLine DOM node is preserved");
+  assert.equal(host.querySelector('[data-row="thinking"] details'), thinkingDetails, "ThinkingRow DOM node is preserved");
+  assert.equal(host.querySelector('[data-row="doneAgent"] [data-subagent-card]'), doneAgentCard, "completed SubagentTool DOM node is preserved");
+  assert.ok(renderCounts.openTool >= 2, "unanswered ToolLine updates on live flips");
+  assert.ok(renderCounts.liveAgent >= 2, "unanswered SubagentTool updates on live flips");
 
   // Deliver the result for the open in-flight ToolLine; its `<details>` must remain open (no unmount/remount).
   const openToolRes = item({ role: "user", kind: "tool_result", resultOf: "live-1", text: "all green" });
@@ -586,7 +617,8 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
   assert.equal(afterDetails.open, true, "open in-flight ToolLine stays expanded when its result arrives");
   assert.match(afterDetails.textContent ?? "", /all green/);
 
-  // Once no running calls are in flight, LiveContext flips still skip every completed row.
+  // Once no running calls are in flight, LiveContext flips leave `RunningCallsContext`
+  // on the shared empty set so even `ItemBlock` does 0 renders on completed rows.
   for (const k of Object.keys(renderCounts)) renderCounts[k] = 0;
   await act(async () => setLive(false));
   await act(async () => setLive(true));

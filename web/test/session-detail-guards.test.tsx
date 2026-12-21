@@ -76,13 +76,14 @@ interface Sent {
  * marking the session read, which lands whenever it does), its sockets handed
  * to the test.
  */
-function device(sockets: FakeSocket[], sent: Sent[]): Transport {
+function device(sockets: FakeSocket[], sent: Sent[], extraReads: Record<string, unknown> = {}): Transport {
   const reads: Record<string, unknown> = {
     "/api/prefs": { composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" },
     "/api/composer-prefs": { defaults: {}, sessions: {} },
     "/api/models": { models: [{ id: "sonnet", label: null, efforts: ["low", "high"], defaultEffort: "high" }], source: "cache" },
     "/api/accounts": { accounts: [], defaultAccountId: null, defaultCodexAccountId: null },
     "/api/stats/quota": { accounts: [], claude: null, codex: null },
+    ...extraReads,
   };
   return {
     fetch: async (request: Request) => {
@@ -105,12 +106,12 @@ function device(sockets: FakeSocket[], sent: Sent[]): Transport {
 }
 
 /** `SessionDetail` for session `id`, routed, under the page's feed, beside the dialog host. */
-async function open(id: string, source: "claude" | "agy" | "acp" = "claude") {
+async function open(id: string, source: "claude" | "agy" | "acp" = "claude", extraReads: Record<string, unknown> = {}) {
   const sockets: FakeSocket[] = [];
   const sent: Sent[] = [];
   registry.setCurrentShell(null);
   registry.setShell("local", LOCAL);
-  registry.openMachine(LOCAL, device(sockets, sent), {
+  registry.openMachine(LOCAL, device(sockets, sent, extraReads), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
     ensureLive: () => undefined,
     hold: () => () => undefined,
@@ -313,8 +314,24 @@ test("agy and acp sessions list waiting commands without Stop, replace last acti
   }
 });
 
-test("running dot lights only for the active turn's unanswered call and clears on disconnect", async (t) => {
-  const { unmount, errors, feed, hub, sub } = await open("s-turn-running");
+test("running dot lights only for the active turn's unanswered call, clears on disconnect (including inside subagent cards), and restores on reconnect", async (t) => {
+  const subItems = [
+    { ...said, text: "run subagent check" },
+    {
+      role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: "tu-sub-live", text: "subagent check",
+      detail: "subagent check", meta: null, isError: false, question: null, timestamp: null, truncated: false,
+    },
+  ];
+  const { unmount, errors, feed, hub, sub } = await open("s-turn-running", "claude", {
+    "/api/sessions/claude/s-turn-running/agents/ag-sub-1": {
+      agentId: "ag-sub-1",
+      description: "Verify helper",
+      agentType: "Explore",
+      totalItems: subItems.length,
+      omittedItems: 0,
+      items: subItems,
+    },
+  });
   t.after(unmount);
   const turn1User = { ...said, text: "first turn" };
   const turn1Orphan = {
@@ -326,23 +343,57 @@ test("running dot lights only for the active turn's unanswered call and clears o
     role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: "tu-active", text: "active command",
     detail: "active command", meta: null, isError: false, question: null, timestamp: null, truncated: false,
   };
+  const turn2Subagent = {
+    role: "assistant", kind: "tool_use", toolName: "Task", toolUseId: "tu-sub-card", agent: "ag-sub-1", text: "Verify helper",
+    detail: null, meta: null, isError: false, question: null, timestamp: null, truncated: false,
+  };
   const resident = {
     phase: "working", queued: 0, queuedMessages: [], background: 0, awaitingBackground: false, stalled: false,
     tasks: [], turnStartedAt: "2026-12-01T10:00:00Z",
   };
-  await feed([turn1User, turn1Orphan, turn2User, turn2Running], {
-    summary: row("s-turn-running", { resident, activity: "working", status: "running" }),
-  });
+  const allItems = [turn1User, turn1Orphan, turn2User, turn2Running, turn2Subagent];
+  const workingSummary = row("s-turn-running", { resident, activity: "working", status: "running" });
+  await feed(allItems, { summary: workingSummary });
   await until("active tool row rendered", () => document.querySelector('[data-ti="3"] [data-live]') !== null);
   assert.equal(document.querySelector('[data-ti="1"] [data-live]'), null, "previous turn's orphan call must not light up");
   assert.ok(document.querySelector('[data-ti="3"] [data-live]'), "current turn's unanswered call shows running dot");
 
+  // Expand the subagent card and confirm its own active-turn call shows a running dot.
+  const subBtn = document.querySelector<HTMLButtonElement>("[data-subagent-card] button")!;
+  await React.act(async () => void click(subBtn));
+  await until("subagent inner active call lit", () => document.querySelector('[data-subagent-card] [data-step-row="tool"] [data-live]') !== null);
+
   // When the feed disconnects (`closed` frame -> stateLive=false), summary still
-  // says working, so the running dot must clear rather than staying stuck on.
+  // says working, so BOTH the parent call and the subagent's inner call must clear.
+  const subsBefore = hub.sent.filter((m) => m.type === "sub").length;
   await React.act(async () => {
     hub.frame({ sub, type: "closed" });
     await sleep(30);
   });
-  await until("running dot clears on disconnect", () => document.querySelector('[data-ti="3"] [data-live]') === null);
+  await until("parent running dot clears on disconnect", () => document.querySelector('[data-ti="3"] [data-live]') === null);
+  assert.equal(
+    document.querySelector('[data-subagent-card] [data-step-row="tool"] [data-live]'),
+    null,
+    "subagent inner running dot clears on disconnect too",
+  );
+
+  // Once the feed reconnects and stateLive returns to true, both dots light back up
+  // while the previous turn's orphan call remains unlit.
+  await until("reconnected subscription", () => hub.sent.filter((m) => m.type === "sub").length > subsBefore, 5000);
+  const subMsg = hub.sent.filter((m) => m.type === "sub").at(-1)!;
+  const sub2 = (subMsg.feeds as { sub: number }[])[0]!.sub;
+  await React.act(async () => {
+    hub.frame({
+      sub: sub2, type: "snapshot", sig: "live:2", startIndex: 0, endIndex: allItems.length, totalItems: allItems.length, items: allItems,
+      fp: "fp1", prefixFp: "fp0", summary: workingSummary,
+      canSend: true, sendBlockReason: null, injection: null, contextTokens: 1000, contextWindow: 200_000,
+      claudeRoot: "local", account: null, rotation: null, receipts: [], questions: [], permissions: [],
+      cliChoice: { model: "sonnet", effort: "high", permission: "acceptEdits", at: "2026-12-01T10:00:00Z" },
+    });
+    await sleep(30);
+  });
+  await until("parent running dot restores on reconnect", () => document.querySelector('[data-ti="3"] [data-live]') !== null);
+  await until("subagent inner running dot restores on reconnect", () => document.querySelector('[data-subagent-card] [data-step-row="tool"] [data-live]') !== null);
+  assert.equal(document.querySelector('[data-ti="1"] [data-live]'), null, "previous turn's orphan stays unlit after reconnect");
   assert.deepEqual(errors, []);
 });

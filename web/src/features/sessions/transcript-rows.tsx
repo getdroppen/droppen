@@ -39,6 +39,7 @@ import {
   QuestionsContext,
   RunningCallsContext,
   RunningTasksContext,
+  StateLiveContext,
   StepNumberContext,
   type SubagentCtx,
   type TranscriptItem,
@@ -318,14 +319,16 @@ export function AgentTranscriptBody({
 }) {
   const { t } = useTranslation();
   const live = useContext(LiveContext);
+  const stateLive = useContext(StateLiveContext);
   const { data, error, isFetching, refetch } = query;
   // The subagent's transcript is its own window, so it pairs and tracks
-  // in-flight calls on its own (never inheriting the parent session's ids).
+  // in-flight calls on its own (never inheriting the parent session's ids,
+  // and still gated on `StateLiveContext` so disconnects clear its dots too).
   const subPairing = useMemo(() => pairToolResults(data?.items ?? []), [data?.items]);
   const subRunningCalls = useStableIdSet(
     useMemo(
-      () => runningCallIds(data?.items ?? [], subPairing, { live, source: session.source }),
-      [data?.items, subPairing, live, session.source],
+      () => runningCallIds(data?.items ?? [], subPairing, { live: live && stateLive, source: session.source }),
+      [data?.items, subPairing, live, stateLive, session.source],
     ),
   );
   return (
