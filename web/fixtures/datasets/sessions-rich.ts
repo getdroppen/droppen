@@ -482,6 +482,153 @@ export function createToolShowcaseSessions(clock: Clock = createClock()): Sessio
 }
 
 /**
+ * Multi-turn working session where an earlier interrupted turn left an
+ * unanswered tool call behind while the current turn has its own call in
+ * flight. Uses strictly synthetic names and "Model A" throughout.
+ */
+export function createTurnRunningSessions(clock: Clock = createClock()): SessionRecord[] {
+  const summary = createSessionSummary(
+    {
+      id: "sess-turn-running",
+      source: "acp",
+      title: "Verify webhook retry queue",
+      cwd: SYNTHETIC_PROJECTS.shopApi,
+      gitBranch: "fix/retry-queue",
+      activity: "working",
+      status: "running",
+      pinned: true,
+      resident: createResident({
+        phase: "working",
+        turnStartedAt: clock.minutesAgo(1),
+      }),
+      updatedAt: clock.minutesAgo(1),
+      createdAt: clock.minutesAgo(18),
+      sizeBytes: 14_200,
+    },
+    clock,
+  );
+
+  const items: TranscriptItem[] = [
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Check the config parser and run the full config suite.",
+      timestamp: clock.minutesAgo(8),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "read",
+      toolUseId: "tu-prev-read",
+      text: "src/config.ts",
+      detail: JSON.stringify({ Path: `${SYNTHETIC_PROJECTS.shopApi}/src/config.ts` }, null, 2),
+      timestamp: clock.minutesAgo(8),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "read",
+      resultOf: "tu-prev-read",
+      text: "Read 48 lines",
+      detail: "1: export interface QueueConfig {\n2:   maxRetries: number;\n3: }",
+      timestamp: clock.minutesAgo(8),
+    }),
+    // Orphaned call from the previous turn: interrupted before a result arrived.
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-prev-orphan",
+      text: "pnpm --filter shop-api test -- --grep config",
+      detail: JSON.stringify({ CommandLine: "pnpm --filter shop-api test -- --grep config" }, null, 2),
+      timestamp: clock.minutesAgo(7),
+    }),
+    createTranscriptItem({
+      role: "system",
+      kind: "text",
+      text: "Interrupted",
+      timestamp: clock.minutesAgo(6),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Skip the config suite and run the webhook retry checks instead.",
+      timestamp: clock.minutesAgo(2),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "read",
+      toolUseId: "tu-curr-read",
+      text: "src/retry.ts",
+      detail: JSON.stringify({ Path: `${SYNTHETIC_PROJECTS.shopApi}/src/retry.ts` }, null, 2),
+      timestamp: clock.minutesAgo(2),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "read",
+      resultOf: "tu-curr-read",
+      text: "Read 36 lines",
+      detail: "1: export function nextDelayMs(attempt: number): number {\n2:   return Math.min(1000 * 2 ** attempt, 30000);\n3: }",
+      timestamp: clock.minutesAgo(2),
+    }),
+    // Active in-flight call in the current turn.
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-curr-running",
+      text: "pnpm --filter shop-api test -- --grep retry",
+      detail: JSON.stringify({ CommandLine: "pnpm --filter shop-api test -- --grep retry" }, null, 2),
+      timestamp: clock.minutesAgo(1),
+    }),
+  ];
+
+  const sibling = createSessionSummary(
+    {
+      id: "sess-retry-notes",
+      source: "acp",
+      title: "Review retry backoff schedule",
+      cwd: SYNTHETIC_PROJECTS.shopApi,
+      gitBranch: "main",
+      updatedAt: clock.hoursAgo(2),
+      createdAt: clock.hoursAgo(3),
+      sizeBytes: 5_100,
+    },
+    clock,
+  );
+
+  const modelA = {
+    cliChoice: { model: "Model A", effort: "medium", permission: "auto", at: clock.minutesAgo(1) },
+    peek: { model: "Model A", effort: "medium" },
+    account: null,
+  };
+
+  return [
+    createSessionRecord(summary, items, { ...modelA, contextTokens: 24_600 }),
+    createSessionRecord(
+      sibling,
+      [
+        createTranscriptItem({
+          role: "user",
+          kind: "text",
+          text: "Summarize the retry ceiling across queues.",
+          timestamp: clock.hoursAgo(2),
+        }),
+        createTranscriptItem({
+          role: "assistant",
+          kind: "text",
+          text: "All webhook queues cap exponential backoff at 30 seconds.",
+          timestamp: clock.hoursAgo(2),
+        }),
+      ],
+      modelA,
+    ),
+  ];
+}
+
+/**
  * Approvals, queues, and notices session: live Claude + ACP permission cards,
  * AskUserQuestion with single & multi-select, server message queue (steer /
  * drop), TurboNotice, ModelFallbackNotice, RotationNotice, and session notice.

@@ -21,6 +21,7 @@ import {
   createManyInputsSessions,
   createStreamingSessions,
   createToolShowcaseSessions,
+  createTurnRunningSessions,
   createWorkspaceSessions,
 } from "../datasets/sessions-rich";
 import {
@@ -135,6 +136,23 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "session-tools": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
     return replaceSessions(state, createToolShowcaseSessions(clock));
+  },
+
+  "session-turn-running": (clock) => {
+    const state = createDefaultMockState(clock);
+    state.modelsBySource = {
+      ...state.modelsBySource,
+      acp: {
+        source: "cache",
+        defaultPermission: "auto",
+        models: [{ id: "Model A", label: "Model A", efforts: ["low", "medium", "high"], defaultEffort: "medium" }],
+        permissions: [
+          { id: "auto", label: "Auto", description: "Prompt on sensitive tool calls" },
+          { id: "plan", label: "Plan", description: "No file writes" },
+        ],
+      },
+    };
+    return replaceSessions(state, createTurnRunningSessions(clock));
   },
 
   "session-background": (clock) => replaceSessions(createDefaultMockState(clock), createBackgroundSessions(clock)),

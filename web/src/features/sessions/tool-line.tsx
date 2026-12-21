@@ -40,7 +40,6 @@ import {
   InBubbleContext,
   InRaisedSurfaceContext,
   InStepGroupContext,
-  LiveContext,
   StepNumberContext,
   type TranscriptItem,
 } from "@/features/sessions/transcript-context";
@@ -353,36 +352,24 @@ function ResultImages({ paths }: { paths: string[] }) {
 }
 
 /**
- * Leaf subscriber to {@link LiveContext} mounted only on unanswered `tool_use`
- * rows so completed calls and prose skip re-rendering when a turn starts/ends,
- * and an open in-flight row never unmounts when its result arrives.
- */
-function LiveToolRunningDot() {
-  const { t } = useTranslation();
-  const live = useContext(LiveContext);
-  return live ? <LiveDot title={t("still running")} className="tool-running-dot bg-ok" /> : null;
-}
-
-/**
  * One tool call, with the result it produced folded into the same card when
  * that result is inside the loaded window. Edits render as a diff instead of
  * the raw old/new blob, and their success output — "the file has been
  * updated" — is dropped, because the diff above it already said so.
  *
- * Memoized on its own two facts. The pairing map is rebuilt on every frame the
- * socket delivers, so reading it from context here would re-render every row in
- * the window twice a second; [`ItemBlock`] reads it instead and hands this row
- * only the one result that answers it.
+ * Memoized on its own props. The pairing map and running-call set live in
+ * context and are read once in [`ItemBlock`], which hands this row only the one
+ * result that answers it and whether this call is currently running.
  */
 export const ToolLine = memo(function ToolLine({
   item,
   result,
-  live,
+  live = false,
   defaultOpen = false,
 }: {
   item: TranscriptItem;
   result?: TranscriptItem;
-  /** Explicit override; when omitted, unanswered calls read {@link LiveContext}. */
+  /** Whether this call is currently in flight in the active turn. */
   live?: boolean;
   /** Initial disclosure state (collapsed by default so body DOM mounts lazily). */
   defaultOpen?: boolean;
@@ -537,7 +524,6 @@ export const ToolLine = memo(function ToolLine({
         )}
         {duration && <span className="shrink-0 tabular-nums text-faint">{duration}</span>}
         {status.kind === "running" && <LiveDot title={t("still running")} className="bg-ok" />}
-        {status.kind === "idle" && isUse && !result && live === undefined && <LiveToolRunningDot />}
         {status.kind === "rejected" && (
           <span
             data-signal="rejected"
@@ -592,17 +578,8 @@ export const ToolLine = memo(function ToolLine({
     : inBubble
       ? "block list-none rounded-sm px-2 py-1 [&::-webkit-details-marker]:hidden"
       : "block list-none rounded-sm px-3 py-1 [&::-webkit-details-marker]:hidden";
-  const isPendingLive = status.kind === "idle" && isUse && !result && live === undefined;
   const runningHighlight =
-    status.kind === "running"
-      ? onRaisedSurface
-        ? "bg-hover"
-        : "bg-raised"
-      : isPendingLive
-        ? onRaisedSurface
-          ? "has-[.tool-running-dot]:bg-hover"
-          : "has-[.tool-running-dot]:bg-raised"
-        : false;
+    status.kind === "running" ? (onRaisedSurface ? "bg-hover" : "bg-raised") : false;
   const detailSurface = onRaisedSurface ? "bg-bg" : "bg-raised";
 
   if (!hasBody) {
