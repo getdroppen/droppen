@@ -188,6 +188,8 @@ impl Driver {
     }
 
     pub(super) async fn teardown_runtime(&mut self) {
+        // What the old process ran ends with it.
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.clear();
         self.cancel_all_permissions().await;
         self.runtime.client.kill_all();
         self.runtime.conn.close().await;

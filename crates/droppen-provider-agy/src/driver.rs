@@ -205,6 +205,7 @@ impl Driver {
             }
             let idle_deadline = self.next_idle_deadline();
             let interrupt_deadline = self.turn.deadline(self.host.interrupt_step);
+            let commands_due = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.due();
 
             tokio::select! {
                 cmd = self.cmds.recv() => {
@@ -240,7 +241,8 @@ impl Driver {
                                 self.append_records(&records).await;
                             }
                             let changed = self.apply_config_update(&note.update);
-                            if wrote || changed {
+                            let waiting = self.note_command(&note.update);
+                            if wrote || changed || waiting {
                                 self.host.poke_feed(Source::Agy, &self.session_id);
                             }
                         }
@@ -275,6 +277,13 @@ impl Driver {
                 }
                 _ = hold_tick.tick(), if self.rotation.hold.is_some() => {
                     self.try_release_hold().await;
+                }
+                _ = async {
+                    if let Some(due) = commands_due {
+                        tokio::time::sleep_until(due.into()).await;
+                    }
+                }, if commands_due.is_some() => {
+                    self.show_waited_commands();
                 }
             }
         }
@@ -620,7 +629,7 @@ impl Driver {
         allow_pump: bool,
         allow_hold: bool,
     ) -> TurnEndOutcome {
-        let Some((message, interrupted)) = self.turn.finish() else {
+        let Some((message, interrupted)) = self.finish_turn() else {
             return TurnEndOutcome::Finished;
         };
         self.cancel_all_permissions().await;
@@ -786,7 +795,7 @@ impl Driver {
         if !flushed.is_empty() {
             self.append_records(&flushed).await;
         }
-        let finished = self.turn.finish();
+        let finished = self.finish_turn();
         self.rotation.hold = None;
         self.set_holding(false);
 
@@ -809,6 +818,33 @@ impl Driver {
             self.cmds.close();
         } else {
             self.fail_remaining_queue(&message).await;
+        }
+    }
+
+    /// The turn in flight is over: the message it ran, and whether it was
+    /// asked to stop. The commands it waited on go with it, before the state
+    /// that says it ended is published and before [`Driver::notify_turn`]:
+    /// a turn-end alert, a status receipt or the idle check that read them
+    /// would take a finished turn for one still minding work.
+    fn finish_turn(&mut self) -> Option<(Message, bool)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.clear();
+        self.turn.finish()
+    }
+
+    /// Keep `update` if it starts or ends a command the turn in flight waits
+    /// on; whether what the session reports changed.
+    fn note_command(&mut self, update: &droppen_acp::protocol::SessionUpdate) -> bool {
+        if self.turn.in_flight.is_none() {
+            return false;
+        }
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.note(update, Instant::now())
+    }
+
+    /// Report the commands whose wait ran out, once.
+    fn show_waited_commands(&mut self) {
+        let shown = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.show_due(Instant::now());
+        if shown {
+            self.host.poke_feed(Source::Agy, &self.session_id);
         }
     }
 
