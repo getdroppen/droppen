@@ -88,10 +88,10 @@ export function McpImportCandidateRow({
             <>
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span
-                  className={`text-ui ${cn(
-                    "truncate leading-5 font-medium",
+                  className={cn(
+                    "truncate text-ui leading-5 font-medium",
                     importable ? "text-fg" : "text-muted",
-                  )}`}
+                  )}
                 >
                   {candidate.rawName}
                 </span>

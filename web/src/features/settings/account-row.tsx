@@ -69,7 +69,7 @@ function AccountLabel({ account }: { account: Account }) {
       value={account.label}
       title={`${account.label} — ${t("rename account")}`}
       onCommit={(label) => rename.mutateAsync(label)}
-      className={`${SETTING_LABEL_CLASS} min-w-0 max-w-full truncate text-left hover:underline hover:underline-offset-2`}
+      className={cn(SETTING_LABEL_CLASS, "min-w-0 max-w-full truncate text-left hover:underline hover:underline-offset-2")}
     />
   );
 }

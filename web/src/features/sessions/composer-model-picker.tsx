@@ -126,7 +126,7 @@ export function ComposerModelChip({
       onChange={onChange}
       allowCustom={allowCustom}
       icon={icon}
-      className="h-7.5 min-w-0 max-w-full shrink gap-1.5 rounded-sm px-2.5 font-sans text-ui font-medium text-fg max-md:gap-1 max-md:px-1.5"
+      className="h-7.5 min-w-0 max-w-full shrink gap-1.5 rounded-sm px-2.5 font-sans font-medium text-fg max-md:gap-1 max-md:px-1.5"
     />
   );
 }
@@ -191,7 +191,7 @@ const ComposerEffortChipView = memo(function ComposerEffortChipView({
           aria-describedby={descId}
           title={`${label}: ${value}`}
           iconClassName="max-md:hidden"
-          className="h-7.5 shrink-0 gap-1.5 rounded-sm px-2.5 font-sans text-ui data-[popup-open]:bg-selected max-md:gap-1 max-md:px-1.5"
+          className="h-7.5 shrink-0 gap-1.5 rounded-sm px-2.5 font-sans text-fg data-[popup-open]:bg-selected max-md:gap-1 max-md:px-1.5"
         >
           <EffortMeter effort={value} options={options} />
           <span
