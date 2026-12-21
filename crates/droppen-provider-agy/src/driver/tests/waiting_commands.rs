@@ -120,8 +120,7 @@ impl Bench {
         self.alerts
             .seen()
             .into_iter()
-            .filter(|(source, alerted, _)| *source == Source::Agy && alerted == id)
-            .next_back()
+            .rfind(|(source, alerted, _)| *source == Source::Agy && alerted == id)
             .expect("a turn-end alert")
             .2
     }
