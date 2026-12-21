@@ -2000,6 +2000,8 @@ async function auditComposerLayout(theme, view, context) {
           })
         : [];
       const modelTriggerEl = bar?.querySelector('[role="combobox"][aria-label="model"]') ?? null;
+      const modelIconEl = modelTriggerEl?.querySelector("svg") ?? null;
+      const modelIconRect = modelIconEl ? modelIconEl.getBoundingClientRect() : null;
       const modelValueEl = modelTriggerEl?.querySelector("span.truncate") ?? modelTriggerEl?.querySelector("span") ?? null;
       const modelValue = modelValueEl
         ? {
@@ -2007,8 +2009,16 @@ async function auditComposerLayout(theme, view, context) {
             scrollWidth: modelValueEl.scrollWidth,
             clientWidth: modelValueEl.clientWidth,
             truncated: modelValueEl.scrollWidth > modelValueEl.clientWidth,
+            iconVisible: Boolean(modelIconRect && modelIconRect.width >= 12 && modelIconRect.height >= 12),
           }
         : null;
+      const permTriggerEl = bar?.querySelector('[role="combobox"][aria-label^="permission"]') ?? null;
+      const permValueEl = permTriggerEl?.querySelector("span.truncate") ?? permTriggerEl?.querySelector("span") ?? null;
+      const permValueRect = permValueEl ? permValueEl.getBoundingClientRect() : null;
+      const summaryTriggerEl = bar?.querySelector("[data-tray-summary]") ?? null;
+      const summaryCaretEl = summaryTriggerEl?.querySelector("[data-summary-caret]") ?? null;
+      const summaryCaretRect = summaryCaretEl ? summaryCaretEl.getBoundingClientRect() : null;
+      const summaryCaretStyle = summaryCaretEl ? getComputedStyle(summaryCaretEl) : null;
       const overlaps = [];
       for (let i = 0; i < controls.length; i++) {
         for (let j = i + 1; j < controls.length; j++) {
@@ -2025,18 +2035,38 @@ async function auditComposerLayout(theme, view, context) {
       const modelCtrl = controls.find((c) => c.ariaLabel === "model") ?? null;
       const effortCtrl = controls.find((c) => c.ariaLabel === "effort") ?? null;
       const summaryCtrl = controls.find((c) => c.ariaLabel === "run details") ?? null;
-      const permCtrl = controls.find((c) => c.ariaLabel === "permission") ?? null;
+      const permCtrl = controls.find((c) => c.ariaLabel === "permission" || c.ariaLabel.startsWith("permission:")) ?? null;
       const voiceCtrl = controls.find((c) => c.ariaLabel.toLowerCase().includes("voice")) ?? null;
       const sendCtrl = bar?.querySelector('button[data-variant="primary"]') ? controls.find((c) => c.label === (bar.querySelector('button[data-variant="primary"]')?.getAttribute("aria-label") ?? "")) ?? null : null;
+      const tops = controls.map((c) => c.top);
+      const singleRow = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1.5;
       return {
         barWidth: bar ? +bar.getBoundingClientRect().width.toFixed(1) : null,
+        barHeight: bar ? +bar.getBoundingClientRect().height.toFixed(1) : null,
         barScrollWidth: bar?.scrollWidth ?? 0,
         barClientWidth: bar?.clientWidth ?? 0,
         barOverflow: bar ? bar.scrollWidth > bar.clientWidth : false,
+        singleRow,
         controlsCount: controls.length,
         controls: controls.map((c) => ({ label: c.label, width: c.width, height: c.height, left: c.left, right: c.right, top: c.top })),
         hasCustomInput: controls.some((c) => c.tag === "INPUT"),
         chipHeights: { model: modelCtrl?.height ?? null, effort: effortCtrl?.height ?? null, summary: summaryCtrl?.height ?? null, permission: permCtrl?.height ?? null, voice: voiceCtrl?.height ?? null, send: sendCtrl?.height ?? null },
+        permMeta: permTriggerEl
+          ? {
+              ariaLabel: permTriggerEl.getAttribute("aria-label") ?? "",
+              title: permTriggerEl.getAttribute("title") ?? "",
+              signal: permTriggerEl.getAttribute("data-signal") ?? null,
+              width: permCtrl?.width ?? 0,
+              labelVisible: Boolean(permValueRect && permValueRect.width > 2 && permValueRect.height > 2),
+            }
+          : null,
+        summaryMeta: summaryTriggerEl
+          ? {
+              hasPopup: summaryTriggerEl.getAttribute("aria-haspopup") ?? null,
+              width: summaryCtrl?.width ?? 0,
+              caretVisible: Boolean(summaryCaretRect && summaryCaretRect.width > 1 && summaryCaretStyle?.display !== "none"),
+            }
+          : null,
         modelEffortSameRow: modelCtrl && effortCtrl ? Math.abs(modelCtrl.top - effortCtrl.top) <= 1.5 : null,
         effortSummaryOrder:
           effortCtrl && summaryCtrl
@@ -2318,6 +2348,7 @@ async function auditComposerLayout(theme, view, context) {
       sessionTray.trayPadTop !== "0px" ||
       sessionTray.summary !== null ||
       !sessionTray.barSummary ||
+      !mobileBar.singleRow ||
       !mobileBar.effortSummaryOrder?.sameRow ||
       !mobileBar.effortSummaryOrder?.afterEffort ||
       mobileBar.barOverflow ||
@@ -2361,50 +2392,73 @@ async function auditComposerLayout(theme, view, context) {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(100);
 
-    // 4b. Narrow squeeze check at 360, 375, and 390 with long model name + Turbo ON + low quota summary chip.
+    // 4b. Narrow squeeze check at 360, 375, and 390 (single row via <25rem icon-only permission + caret-less summary)
+    //     plus 430 (>=25rem tray: full permission text + summary caret kept, still single row).
     await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&theme=${theme}`);
     await page.evaluate(() => document.fonts.ready);
     await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
-    for (const width of [360, 375, 390]) {
+    for (const width of [360, 375, 390, 430]) {
       await page.setViewportSize({ width, height: view.height });
       await page.waitForTimeout(80);
       const sqTray = await measureTrayTop();
       const sqBar = await measureToolbarGeometry();
+      const isCompact = width < 416; // tray container < 25rem (400px)
       if (
         sqTray.topVisible ||
         !sqTray.trayRect ||
         !sqTray.cardRect ||
         Math.abs(sqTray.trayRect.height - sqTray.cardRect.height) > 0.5 ||
+        !sqBar.singleRow ||
         sqBar.barOverflow ||
         sqBar.overflow.doc > width + 1 ||
         sqBar.overlaps.length > 0 ||
         sqBar.clipped.length > 0 ||
         !sqBar.modelValue?.truncated ||
+        !sqBar.modelValue?.iconVisible ||
         !sqBar.effortSummaryOrder?.sameRow ||
         !sqBar.effortSummaryOrder?.afterEffort ||
         (sqBar.chipHeights.permission ?? 0) < 29 ||
         (sqBar.chipHeights.voice ?? 0) < 29 ||
-        (sqBar.chipHeights.send ?? 0) < 29
+        (sqBar.chipHeights.send ?? 0) < 29 ||
+        !sqBar.permMeta?.ariaLabel.includes("Turbo") ||
+        !sqBar.permMeta?.title.includes("Turbo") ||
+        sqBar.permMeta?.signal !== "danger" ||
+        sqBar.permMeta?.labelVisible === isCompact ||
+        !sqBar.summaryMeta?.hasPopup ||
+        sqBar.summaryMeta?.caretVisible === isCompact
       ) {
-        fail(`composer.squeeze.${width}`, { sqTray, sqBar }, `at ${width}px squeeze: top bar takes 0px, bar scrollWidth <= clientWidth, model truncates first, summary sits after effort, and Turbo/Mic/Send keep 30px targets with zero overlap`);
+        fail(
+          `composer.squeeze.${width}`,
+          { sqTray, sqBar, isCompact },
+          `at ${width}px squeeze: top bar 0px, single-row toolbar, scrollWidth <= clientWidth, model truncates first with visible icon, summary sits after effort (caret ${isCompact ? "hidden" : "visible"}), permission keeps full Turbo aria-label/title + danger signal (${isCompact ? "icon-only" : "full label"}), and Turbo/Mic/Send keep 30px targets with zero overlap`,
+        );
       }
-      await page.locator("[data-composer-bar] [data-tray-summary]").click();
-      await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3_000 });
-      await page.waitForTimeout(80);
-      const sqPop = await page.evaluate(() => {
-        const trig = document.querySelector("[data-composer-bar] [data-tray-summary]")?.getBoundingClientRect() ?? null;
-        const pop = document.querySelector("[data-tray-summary-popover]")?.getBoundingClientRect() ?? null;
-        return {
-          vw: window.innerWidth,
-          triggerTop: trig ? +trig.top.toFixed(1) : null,
-          popup: pop ? { left: +pop.left.toFixed(1), right: +pop.right.toFixed(1), top: +pop.top.toFixed(1), bottom: +pop.bottom.toFixed(1) } : null,
-        };
-      });
-      if (!sqPop.popup || sqPop.triggerTop === null || sqPop.popup.bottom > sqPop.triggerTop + 1 || sqPop.popup.left < -0.5 || sqPop.popup.right > width + 0.5) {
-        fail(`composer.squeeze.popover-${width}`, sqPop, `at ${width}px summary popover opens upward and stays strictly inside viewport`);
+      if (width === 360) {
+        // Verify icon-only permission trigger still opens its listbox on click.
+        await page.locator('[data-composer-bar] [role="combobox"][aria-label^="permission"]').click();
+        await page.waitForSelector('[role="listbox"]:visible [role="option"]', { timeout: 3_000 });
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(60);
       }
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(60);
+      if (width <= 390) {
+        await page.locator("[data-composer-bar] [data-tray-summary]").click();
+        await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3_000 });
+        await page.waitForTimeout(80);
+        const sqPop = await page.evaluate(() => {
+          const trig = document.querySelector("[data-composer-bar] [data-tray-summary]")?.getBoundingClientRect() ?? null;
+          const pop = document.querySelector("[data-tray-summary-popover]")?.getBoundingClientRect() ?? null;
+          return {
+            vw: window.innerWidth,
+            triggerTop: trig ? +trig.top.toFixed(1) : null,
+            popup: pop ? { left: +pop.left.toFixed(1), right: +pop.right.toFixed(1), top: +pop.top.toFixed(1), bottom: +pop.bottom.toFixed(1) } : null,
+          };
+        });
+        if (!sqPop.popup || sqPop.triggerTop === null || sqPop.popup.bottom > sqPop.triggerTop + 1 || sqPop.popup.left < -0.5 || sqPop.popup.right > width + 0.5) {
+          fail(`composer.squeeze.popover-${width}`, sqPop, `at ${width}px summary popover opens upward and stays strictly inside viewport`);
+        }
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(60);
+      }
     }
     await page.setViewportSize({ width: view.width, height: view.height });
     await page.waitForTimeout(50);
@@ -2434,13 +2488,16 @@ async function auditComposerLayout(theme, view, context) {
       !paneTray.cardRect ||
       Math.abs(paneTray.trayRect.height - paneTray.cardRect.height) > 0.5 ||
       !paneTray.barSummary ||
+      !paneBar.singleRow ||
+      !paneBar.permMeta?.labelVisible ||
+      !paneBar.summaryMeta?.caretVisible ||
       !paneBar.effortSummaryOrder?.sameRow ||
       !paneBar.effortSummaryOrder?.afterEffort ||
       paneBar.barOverflow ||
       paneBar.overlaps.length > 0 ||
       paneBar.clipped.length > 0
     ) {
-      fail("composer.tray.session-narrow-split-pane", { paneTray, paneBar }, "narrow (< 40rem) desktop split pane hides tray top bar and moves summary chip into bottom toolbar right after effort");
+      fail("composer.tray.session-narrow-split-pane", { paneTray, paneBar }, "narrow (< 40rem, >= 25rem) desktop split pane hides tray top bar, moves summary chip after effort on a single row, and keeps permission label + summary caret");
     }
   }
 
@@ -3177,7 +3234,7 @@ async function auditPermissionPending(theme, view, context) {
   const load = async (scenario) => {
     await page.goto(`${base}ui-audit/index.html?fixture=permission-pending&scenario=${scenario}&theme=${theme}&lang=en`);
     await page.evaluate(() => document.fonts.ready);
-    await page.locator('[role="combobox"][aria-label="permission"]').first().waitFor({ timeout: 10_000 });
+    await page.locator('[role="combobox"][aria-label^="permission"]').first().waitFor({ timeout: 10_000 });
     await page.waitForTimeout(150);
   };
 
@@ -3188,7 +3245,7 @@ async function auditPermissionPending(theme, view, context) {
       const btn = document.querySelector("[data-permission-apply-button]");
       const saveErr = document.querySelector("[data-permission-save-error]");
       const dot = document.querySelector("[data-permission-pending-dot]");
-      const trigger = document.querySelector('[role="combobox"][aria-label="permission"]');
+      const trigger = document.querySelector('[role="combobox"][aria-label^="permission"]');
       const barRect = bar?.getBoundingClientRect() ?? null;
       const btnRect = btn?.getBoundingClientRect() ?? null;
       return {
@@ -3240,7 +3297,7 @@ async function auditPermissionPending(theme, view, context) {
   if (!idleMetrics.hasDot) fail("permission-pending.claude-idle.dot", idleMetrics, "pending dot visible on closed trigger");
   await snap(page, { path: `${out}/permission-pending-claude-idle-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.waitForTimeout(150);
   const openHints = await page.evaluate(() => {
@@ -3311,7 +3368,7 @@ async function auditPermissionPending(theme, view, context) {
   }
 
   await load("agy-turbo-restarting");
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.locator('[role="listbox"] [role="option"]', { hasText: "Turbo" }).click();
   await page.waitForSelector('[data-permission-pending-bar][data-permission-notice-kind="turbo-restarting"]', {
@@ -3358,7 +3415,7 @@ async function auditPermissionPending(theme, view, context) {
   await snap(page, { path: `${out}/permission-pending-apply-timeout-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
   await load("claude-save-fail");
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.locator('[role="listbox"] [role="option"]', { hasText: "plan" }).click();
   await page.waitForSelector("[data-permission-save-error]", { timeout: 5_000 });
@@ -3404,7 +3461,7 @@ async function auditPermissionPending(theme, view, context) {
   }
   await snap(page, { path: `${out}/permission-pending-claude-unavailable-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
 
-  await page.locator('[role="combobox"][aria-label="permission"]').first().click();
+  await page.locator('[role="combobox"][aria-label^="permission"]').first().click();
   await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
   await page.waitForTimeout(150);
   const unavailOptions = await page.evaluate(() => {

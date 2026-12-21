@@ -1173,10 +1173,16 @@ type ComposerSelectProps = {
   ghost?: boolean;
   /** Overrides the trigger's own sizing or typography. */
   className?: string;
+  /** Optional class override for the value span inside the closed trigger. */
+  valueClassName?: string;
   /** Optional class override for the trailing chevron icon. */
   iconClassName?: string;
   /** What the control picks, for screen readers and the tooltip; a form's `<label>` can name it instead. */
   label?: string;
+  /** Optional explicit aria-label override (defaults to `label`). */
+  ariaLabel?: string;
+  /** Optional explicit title override (defaults to `label` + active hint/about). */
+  title?: string;
   /** Said after the label in the tooltip, in place of what the picked option means. */
   note?: string;
   /** Overrides the open list's own sizing, for options that say more than a name. */
@@ -1205,8 +1211,11 @@ const ComposerSelectView = memo(function ComposerSelectView({
   danger = false,
   ghost = false,
   className,
+  valueClassName,
   iconClassName,
   label,
+  ariaLabel,
+  title,
   note,
   listClassName,
   wrapHints = false,
@@ -1225,8 +1234,8 @@ const ComposerSelectView = memo(function ComposerSelectView({
     >
       <SelectTrigger
         variant={ghost ? "chip" : "field"}
-        aria-label={label}
-        title={label && activeAbout ? `${label}: ${activeAbout}` : label}
+        aria-label={ariaLabel ?? label}
+        title={title ?? (label && activeAbout ? `${label}: ${activeAbout}` : label)}
         data-signal={danger ? "danger" : undefined}
         iconClassName={cn(danger && "text-danger", iconClassName)}
         className={
@@ -1248,7 +1257,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
             is the longest thing this control has to say. The cap still exists so
             one freakish value cannot stretch the row, and the toolbar wraps
             rather than scrolls, so a long name costs a line, not a cut-off. */}
-        <SelectValue className={ghost ? "max-w-48" : undefined}>{glyphValue(items)}</SelectValue>
+        <SelectValue className={cn(ghost && "max-w-48", valueClassName)}>{glyphValue(items)}</SelectValue>
         {indicator}
       </SelectTrigger>
       {/* Anchored to the chip like every select: a chip at the bottom of the

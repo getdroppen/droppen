@@ -22,6 +22,7 @@ import {
   TURBO_PERMISSION,
   type PermissionResident,
 } from "@/features/sessions/permission-status";
+import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 
@@ -220,12 +221,15 @@ export function ComposerPermissionChip({
   resident,
   hasPendingApproval = false,
   turnRunning = false,
+  iconOnlyNarrow = false,
 }: {
   source: Source;
   choice: PermissionChoice;
   resident?: PermissionResident | null;
   hasPendingApproval?: boolean;
   turnRunning?: boolean;
+  /** Below `25rem` (`400px`) tray width, render icon-only while preserving full name in aria-label and title. */
+  iconOnlyNarrow?: boolean;
 }) {
   const { t } = useTranslation();
   const dynamic = isDynamicCatalogSource(source);
@@ -310,17 +314,36 @@ export function ComposerPermissionChip({
       />
     ) : undefined;
 
+  const permissionLabel = t("permission");
+  const activeLabel = labels.get(choice.activePermission) ?? choice.activePermission;
+  const activeOptionShown = shownOptions.find((o) => o.value === choice.activePermission);
+  const activeDetail =
+    note ??
+    (activeOptionShown && "about" in activeOptionShown && typeof activeOptionShown.about === "string"
+      ? activeOptionShown.about
+      : activeOptionShown && "hint" in activeOptionShown && typeof activeOptionShown.hint === "string"
+        ? activeOptionShown.hint
+        : undefined);
+  const fullLabel = `${permissionLabel}: ${activeLabel}`;
+  const fullTitle = activeDetail ? `${fullLabel} — ${activeDetail}` : fullLabel;
+
   return (
     <ComposerSelect
       ghost
       icon={permissionDanger ? ShieldWarningIcon : ShieldCheckIcon}
       indicator={indicator}
-      label={t("permission")}
+      label={permissionLabel}
+      ariaLabel={iconOnlyNarrow ? fullLabel : undefined}
+      title={iconOnlyNarrow ? fullTitle : undefined}
       value={choice.activePermission}
       options={shownOptions}
       onChange={choice.setPermission}
       danger={permissionDanger}
-      className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5"
+      className={cn(
+        "h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5",
+        iconOnlyNarrow && "@max-[25rem]/tray:min-w-7.5 @max-[25rem]/tray:justify-center @max-[25rem]/tray:gap-0.5 @max-[25rem]/tray:px-0",
+      )}
+      valueClassName={iconOnlyNarrow ? "@max-[25rem]/tray:sr-only" : undefined}
       iconClassName="max-md:hidden"
       // Wider than a select's own 20rem, which cuts the running-commands hint
       // short beside the longest mode name, "Pending" included; never past the

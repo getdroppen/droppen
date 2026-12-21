@@ -696,7 +696,7 @@ export function ComposerBox({
           );
           if (!shrinkLeft) return leftItems;
           return (
-            <div data-composer-bar-left="" className="flex min-w-[min(100%,15rem)] flex-1 items-center gap-1 max-md:gap-0.5">
+            <div data-composer-bar-left="" className="flex min-w-0 flex-1 items-center gap-1 max-md:gap-0.5">
               {leftItems}
             </div>
           );

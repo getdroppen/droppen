@@ -1373,4 +1373,35 @@ test("SessionTrayStateProvider mounts narrow summary chip inside [data-composer-
   assert.ok(summaryBtn.textContent?.includes("11%"), "narrow summary chip shows quota percentage");
   assert.equal(summaryBtn.getAttribute("data-signal"), "warn", "low quota retains warn signal on inline chip");
   assert.ok(effortBtn.compareDocumentPosition(summaryBtn) & Node.DOCUMENT_POSITION_FOLLOWING, "summary chip follows effort in DOM order");
+  const summaryCaret = summaryBtn.querySelector<SVGElement>("[data-summary-caret]");
+  assert.ok(summaryCaret, "inline summary chip renders caret with container query hiding below 25rem");
+  assert.match(summaryCaret.getAttribute("class") ?? "", /@max-\[25rem\]\/tray:hidden/, "inline summary chip hides caret below 25rem tray width");
+
+  // Permission chip iconOnlyNarrow keeps full mode name in aria-label and title, danger signal for Turbo, and icon-only layout below 25rem.
+  const { ComposerPermissionChip } = await import("../src/features/sessions/permission-chip.js");
+  await render(
+    <QueryClientProvider client={qc}>
+      <MachineProvider machine={LOCAL}>
+        <ComposerPermissionChip
+          source="agy"
+          iconOnlyNarrow
+          choice={{
+            permissionOptions: [
+              { value: "auto", label: "Auto" },
+              { value: "turbo", label: "Turbo", danger: true },
+            ],
+            activePermission: "turbo",
+            setPermission: () => undefined,
+          }}
+        />
+      </MachineProvider>
+    </QueryClientProvider>,
+  );
+  const turboTrigger = container.querySelector<HTMLElement>('[role="combobox"]');
+  assert.ok(turboTrigger, "renders Turbo permission trigger");
+  assert.equal(turboTrigger.getAttribute("data-signal"), "danger", "Turbo retains danger signal");
+  assert.match(turboTrigger.getAttribute("aria-label") ?? "", /Turbo/, "aria-label keeps full mode name");
+  assert.match(turboTrigger.getAttribute("title") ?? "", /Turbo/, "title keeps full mode name");
+  assert.match(turboTrigger.className, /@max-\[25rem\]\/tray:min-w-7\.5/, "trigger collapses to 30px square below 25rem");
+  assert.match(turboTrigger.innerHTML, /@max-\[25rem\]\/tray:sr-only/, "permission text uses sr-only below 25rem so screen readers keep full label");
 });

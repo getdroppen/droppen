@@ -311,7 +311,11 @@ function SummaryPopoverShell({
         )}
         <CaretDownIcon
           aria-hidden="true"
-          className="size-2.5 shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"
+          data-summary-caret=""
+          className={cn(
+            "size-2.5 shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180",
+            inline && "@max-[25rem]/tray:hidden",
+          )}
         />
       </BasePopover.Trigger>
       <BasePopover.Portal>
