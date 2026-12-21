@@ -197,11 +197,15 @@ function firstLine(input: Pick<SessionInput, "preview">): string {
  * canvas (`md:ml-3`), so even `+999K` stays clear of the canvas's edge. Where
  * nothing is to the gutter's left — a pane of its own, or a narrow window that
  * hides the list — it starts at the gutter's left edge and reaches into the
- * rows only.
+ * rows only; 5-character counts (`+100K`–`+999K`) tighten letter-spacing in
+ * that flush position so their right edge keeps at least 2px clear of user
+ * message cards without shifting the transcript or changing 1–4 char counts.
  */
 function Cap({ up, flush, n, onClick, busy = false }: { up: boolean; flush: boolean; n: number; onClick: () => void; busy?: boolean }) {
   const { t } = useTranslation();
   const label = up ? t("{{n}} earlier inputs", { n: formatInt(n) }) : t("{{n}} later inputs", { n: formatInt(n) });
+  const text = capCount(n);
+  const tight = text.length >= 5;
   const Icon = up ? CaretUpIcon : CaretDownIcon;
   return (
     <button
@@ -219,9 +223,10 @@ function Cap({ up, flush, n, onClick, busy = false }: { up: boolean; flush: bool
         className={cn(
           "pointer-events-none relative z-30 font-mono text-2xs leading-none whitespace-nowrap tabular-nums",
           flush ? "self-start" : "max-md:self-start",
+          tight && (flush ? "tracking-[-0.11em]" : "max-md:tracking-[-0.11em]"),
         )}
       >
-        {capCount(n)}
+        {text}
       </span>
     </button>
   );
