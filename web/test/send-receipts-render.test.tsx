@@ -183,12 +183,18 @@ test("ReceiptBadge delivered state renders localized accepted label and hover ti
   }
 });
 
-test("showQueueBusyHint shows only on an active turn with queued messages and suppresses parked, holding, starting, permission, and question states", () => {
+test("showQueueBusyHint shows only on an active resident turn with non-steered queued messages and suppresses steered-only, null-resident, parked, holding, starting, permission, and question states", () => {
+  const waiting = [{ id: "q1", text: "next", steered: false }];
+  const steeredOnly = [{ id: "q-steer", text: "steered", steered: true }];
+  const mixed = [
+    { id: "q-steer", text: "steered", steered: true },
+    { id: "q-wait", text: "waiting", steered: false },
+  ];
   const baseResident = (over: Partial<ResidentInfo> = {}): ResidentInfo =>
     ({
       phase: "working",
       queued: 1,
-      queuedMessages: [{ id: "q1", text: "next", steered: false }],
+      queuedMessages: waiting,
       background: 0,
       tasks: [],
       awaitingBackground: false,
@@ -198,51 +204,56 @@ test("showQueueBusyHint shows only on an active turn with queued messages and su
       ...over,
     }) as ResidentInfo;
 
-  assert.equal(showQueueBusyHint({ queued: 1, resident: baseResident() }), true, "working turn with queued message");
-  assert.equal(showQueueBusyHint({ queued: 0, resident: baseResident({ queued: 0, queuedMessages: [] }) }), false, "empty queue");
+  assert.equal(showQueueBusyHint({ messages: waiting, resident: baseResident() }), true, "working turn with queued message");
+  assert.equal(showQueueBusyHint({ messages: [], resident: baseResident({ queued: 0, queuedMessages: [] }) }), false, "empty queue");
   assert.equal(
-    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "idle", awaitingBackground: true }) }),
+    showQueueBusyHint({ messages: steeredOnly, resident: baseResident({ queuedMessages: steeredOnly }) }),
+    false,
+    "steered-only queue suppresses busy hint",
+  );
+  assert.equal(
+    showQueueBusyHint({ messages: mixed, resident: baseResident({ queued: 2, queuedMessages: mixed }) }),
+    true,
+    "mixed steered and ordinary queued messages keep busy hint",
+  );
+  assert.equal(
+    showQueueBusyHint({ messages: waiting, resident: baseResident({ phase: "idle", awaitingBackground: true }) }),
     false,
     "Claude parked / awaitingBackground (idle)",
   );
   assert.equal(
-    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "working", awaitingBackground: true }) }),
+    showQueueBusyHint({ messages: waiting, resident: baseResident({ phase: "working", awaitingBackground: true }) }),
     false,
     "Claude awaitingBackground even if phase is working",
   );
   assert.equal(
-    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "idle" }), turnRunning: true }),
+    showQueueBusyHint({ messages: waiting, resident: baseResident({ phase: "idle" }) }),
     false,
-    "agy rate-limit holding keeps injection running while resident phase is idle",
+    "agy rate-limit holding keeps resident phase idle",
   );
   assert.equal(
-    showQueueBusyHint({ queued: 1, resident: baseResident({ phase: "starting" }), turnRunning: true }),
+    showQueueBusyHint({ messages: waiting, resident: baseResident({ phase: "starting" }) }),
     false,
     "starting phase suppresses busy hint",
   );
   assert.equal(
-    showQueueBusyHint({ queued: 1, resident: baseResident(), blockedByPrompt: true }),
+    showQueueBusyHint({ messages: waiting, resident: baseResident(), blockedByPrompt: true }),
     false,
     "pending permission or question suppresses busy hint",
   );
   assert.equal(
-    showQueueBusyHint({ queued: 1, resident: baseResident({ asking: true }) }),
+    showQueueBusyHint({ messages: waiting, resident: baseResident({ asking: true }) }),
     false,
     "resident.asking suppresses busy hint",
   );
   assert.equal(
-    showQueueBusyHint({ queued: 1, resident: null, turnRunning: true }),
-    true,
-    "resident-less active turn (legacy codex) shows busy hint",
-  );
-  assert.equal(
-    showQueueBusyHint({ queued: 1, resident: null, turnRunning: false }),
+    showQueueBusyHint({ messages: waiting, resident: null }),
     false,
-    "resident-less idle session suppresses busy hint",
+    "null resident always returns false",
   );
 });
 
-test("ServerQueueList renders the busy hint header across all sources when busyHint is true and hides it when false or parked", () => {
+test("ServerQueueList renders the busy hint header across all sources for non-steered queues and hides it when false, parked, or steered-only", () => {
   const zh = makeI18n({ lng: "zh-CN", resources: { "zh-CN": { translation: zhCN } }, keySeparator: false, nsSeparator: false });
   const messages = [{ id: "q1", text: "queued follow-up", steered: false }];
   for (const source of ["claude", "codex", "agy", "acp"] as const) {
@@ -263,6 +274,41 @@ test("ServerQueueList renders the busy hint header across all sources when busyH
     assert.match(shown, /data-queue-busy-hint=""/, `${source}: busy hint element rendered`);
     assert.match(shown, /agent 正忙，本回合结束后依次执行/, `${source}: zh-CN busy hint text`);
   }
+
+  const steeredOnlyHtml = renderToStaticMarkup(
+    <I18nextProvider i18n={zh}>
+      <ServerQueueList
+        source="claude"
+        messages={[{ id: "q-s", text: "steered only", steered: true }]}
+        busyHint
+        pendingId={null}
+        restartId={null}
+        notice={null}
+        onSteer={noop}
+        onDrop={noop}
+      />
+    </I18nextProvider>,
+  );
+  assert.doesNotMatch(steeredOnlyHtml, /data-queue-busy-hint/, "steered-only queue suppresses busy hint");
+
+  const mixedHtml = renderToStaticMarkup(
+    <I18nextProvider i18n={zh}>
+      <ServerQueueList
+        source="claude"
+        messages={[
+          { id: "q-s", text: "steered first", steered: true },
+          { id: "q-w", text: "normal second", steered: false },
+        ]}
+        busyHint
+        pendingId={null}
+        restartId={null}
+        notice={null}
+        onSteer={noop}
+        onDrop={noop}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(mixedHtml, /data-queue-busy-hint=""/, "mixed steered + normal queue shows busy hint");
 
   const hidden = renderToStaticMarkup(
     <I18nextProvider i18n={zh}>

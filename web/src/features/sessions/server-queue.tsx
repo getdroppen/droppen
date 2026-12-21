@@ -304,6 +304,31 @@ function QueuedMessageText({ text }: { text: string }) {
 }
 
 /**
+ * Whether the server queue header should show the "agent is busy — messages run
+ * in order after this turn ends" explanation.
+ *
+ * Shown only while a resident turn is actively running and at least one
+ * non-steered message is waiting in the server queue. Suppressed when all
+ * queued rows are already steered (handed to the active turn or next turn),
+ * when there is no resident, or whenever another state already explains the
+ * wait: Claude's parked/awaitingBackground, agy rate-limit holding (where
+ * `resident.phase` is `"idle"` even while `injection.state` stays `"running"`),
+ * process `starting`, or a pending permission/question prompt.
+ */
+export function showQueueBusyHint(input: {
+  messages: readonly Pick<QueuedMessage, "steered">[];
+  resident: ResidentInfo | null;
+  blockedByPrompt?: boolean;
+}): boolean {
+  if (input.blockedByPrompt) return false;
+  if (!input.messages.some((message) => !message.steered)) return false;
+  const resident = input.resident;
+  if (!resident || resident.phase !== "working") return false;
+  if (resident.awaitingBackground || resident.asking) return false;
+  return true;
+}
+
+/**
  * The messages the *server* is holding for this session.
  *
  * Distinct from the composer's local queue in every way that matters: these
@@ -316,32 +341,6 @@ function QueuedMessageText({ text }: { text: string }) {
  * Presentational, so it can be rendered without a query client; the container
  * below owns the two routes.
  */
-/**
- * Whether the server queue header should show the "agent is busy — messages run
- * in order after this turn ends" explanation.
- *
- * Shown only while a turn is actively running and at least one message is queued.
- * Deliberately suppressed whenever another state already explains why the queue
- * is waiting: Claude's parked/awaitingBackground, agy rate-limit holding (where
- * `resident.phase` is `"idle"` even though `injection.state` stays `"running"`),
- * process `starting`, or a pending permission/question prompt.
- */
-export function showQueueBusyHint(input: {
-  queued: number;
-  resident: ResidentInfo | null;
-  turnRunning?: boolean;
-  blockedByPrompt?: boolean;
-}): boolean {
-  if (input.queued <= 0 || input.blockedByPrompt) return false;
-  const resident = input.resident;
-  if (resident) {
-    if (resident.phase !== "working") return false;
-    if (resident.awaitingBackground || resident.asking) return false;
-    return true;
-  }
-  return input.turnRunning === true;
-}
-
 export function ServerQueueList({
   source = "claude",
   messages,
@@ -420,6 +419,8 @@ export function ServerQueueList({
 
   if (!active) return null;
 
+  const showBusyHint = busyHint && !restartId && messages.some((message) => !message.steered);
+
   return (
     <div className="relative border-b border-border">
       <div
@@ -432,12 +433,12 @@ export function ServerQueueList({
             data-server-queue-header=""
             className={cn(
               QUEUE_LIST_HEADER_CLASS,
-              busyHint && !restartId && "flex flex-wrap items-baseline gap-x-2 gap-y-0.5",
+              showBusyHint && "flex flex-wrap items-baseline gap-x-2 gap-y-0.5",
               scrollCue.top ? "border-border" : "border-transparent",
             )}
           >
             <span>{t("queued in the session ({{n}})", { n: messages.length })}</span>
-            {busyHint && !restartId && (
+            {showBusyHint && (
               <span data-queue-busy-hint="" className="text-muted">
                 {t("agent is busy — messages run in order after this turn ends")}
               </span>
@@ -706,7 +707,6 @@ export function ServerQueue({
   resident,
   receipts,
   settings,
-  turnRunning = false,
   blockedByPrompt = false,
   onChanged,
   onDropped,
@@ -718,8 +718,6 @@ export function ServerQueue({
   receipts?: readonly MessageReceipt[];
   /** Existing frontend choice data for naming what changed on a parked head. */
   settings?: ParkedSettingsSnapshot;
-  /** True while an injection is running (fallback for drivers with no resident). */
-  turnRunning?: boolean;
   /** True when a pending tool permission or user question already explains the wait. */
   blockedByPrompt?: boolean;
   /**
@@ -737,7 +735,7 @@ export function ServerQueue({
   const { t } = useTranslation();
   const messages = queuedMessagesOf(resident);
   const restartId = parkedHead(resident, messages);
-  const busyHint = showQueueBusyHint({ queued: messages.length, resident, turnRunning, blockedByPrompt });
+  const busyHint = showQueueBusyHint({ messages, resident, blockedByPrompt });
   const stateSig = parkedStateSignature(resident, messages);
   const latestSigRef = useRef(stateSig);
   latestSigRef.current = stateSig;

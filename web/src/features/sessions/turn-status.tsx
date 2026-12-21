@@ -39,6 +39,21 @@ export function useThinking(store: DraftStore | undefined): Thinking {
 }
 
 /**
+ * Count of background commands keeping an agy/ACP turn open.
+ *
+ * Only agy and generic ACP sessions hold the current turn open while waiting on
+ * non-daemon commands; Claude Code can have background tasks or subagents running
+ * alongside ordinary turn output, so Claude keeps "last activity" unchanged.
+ */
+export function waitingCommandsCount(
+  source: components["schemas"]["Source"] | undefined,
+  background: number | undefined,
+): number {
+  if (source !== "agy" && source !== "acp") return 0;
+  return typeof background === "number" && background > 0 ? background : 0;
+}
+
+/**
  * The words beside a working turn's dot: how much it has written, what it is
  * doing, how long it has run — `28 messages · last activity 3s ago · 7m14s`,
  * and while the agent thinks, `28 messages · thinking… ~50 tokens · 7m14s`.
@@ -59,21 +74,6 @@ export function useThinking(store: DraftStore | undefined): Thinking {
  * Its own component so the count — up to a dozen frames a second during a
  * long think — re-renders these few words and not the composer around them.
  */
-/**
- * Count of background commands keeping an agy/ACP turn open.
- *
- * Only agy and generic ACP sessions hold the current turn open while waiting on
- * non-daemon commands; Claude Code can have background tasks or subagents running
- * alongside ordinary turn output, so Claude keeps "last activity" unchanged.
- */
-export function waitingCommandsCount(
-  source: components["schemas"]["Source"] | undefined,
-  background: number | undefined,
-): number {
-  if (source !== "agy" && source !== "acp") return 0;
-  return typeof background === "number" && background > 0 ? background : 0;
-}
-
 export function TurnStatus({
   drafts,
   progress,

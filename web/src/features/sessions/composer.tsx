@@ -923,7 +923,6 @@ export const Composer = memo(function Composer({
         resident={residentOf(detail.summary)}
         receipts={detail.receipts}
         settings={{ cli: detail.cliChoice, picked: choice }}
-        turnRunning={injectionRunning}
         blockedByPrompt={pendingPermissions.length > 0 || detail.summary.asking === true || answering || questionPending}
         onChanged={onQueueChanged}
         onDropped={(queueId) => delivery.change({ type: "drop", queueId })}
