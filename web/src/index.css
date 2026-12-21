@@ -332,29 +332,10 @@
    convention; `fill` and `bold` are chosen per call site because they know
    why, so nothing here may rewrite them. */
 
-/* Registration marks on a framed document page (components/sheet.tsx): only
-   once the column is narrower than its container, so there is a seam to mark.
-   Unlayered on purpose — it overrides RegMark's own `md:block`. */
-.sheet-mark {
-  display: none;
-}
-@media (min-width: 768px) {
-  @container sheet (min-width: 1002px) {
-    .sheet-mark-1000 {
-      display: block;
-    }
-  }
-  @container sheet (min-width: 1762px) {
-    .sheet-mark-1760 {
-      display: block;
-    }
-  }
-}
-
 /* The first-run guide's frame (features/setup/frame.tsx): the marks where the
    top bar's line meets the frame's sides only while the 1120px column is
    narrower than the window, and the rail's only while the rail is a column
-   (not under 960px). Unlayered, like .sheet-mark, over RegMark's `md:block`. */
+   (not under 960px). Unlayered, over RegMark's `md:block`. */
 .guide-mark-side,
 .guide-mark-rail {
   display: none;

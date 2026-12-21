@@ -703,7 +703,7 @@ async function auditAccounts(theme, view, context) {
   await page.waitForTimeout(150);
   const fitHeight = async () => {
     const tall = await page.evaluate(() => {
-      const sheet = document.querySelector("[data-settings-page]") ?? document.querySelector("[data-sheet]");
+      const sheet = document.querySelector("[data-settings-page]");
       const root = document.querySelector("[data-fixture-root]");
       return Math.ceil(
         Math.max(
@@ -724,7 +724,6 @@ async function auditAccounts(theme, view, context) {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
       const rootBox = (
         root.querySelector("[data-settings-column]") ??
-        root.querySelector("[data-sheet]") ??
         root
       ).getBoundingClientRect();
       const primaries = [...root.querySelectorAll('[data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length;

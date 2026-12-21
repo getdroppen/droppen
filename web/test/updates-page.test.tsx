@@ -7,6 +7,8 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
@@ -216,4 +218,41 @@ test("Settings' line names the version in hand and what it is doing", () => {
     assert.deepEqual(updatesLine({ ...base, problem }), { version: "0.2.130", state: "up-to-date" }, problem);
   }
   assert.equal(updatesLine(null), null);
+});
+
+test("UpdatesPage uses the shared 48rem framed-group skeleton for desktop and web states with zero Sheet, RegMark, label-caps, or arbitrary text sizes", async () => {
+  const readyHtml = await html({ ...base, state: "ready", release: release(), notes });
+  assert.equal(readyHtml.match(/data-settings-page=""/g)?.length, 1);
+  assert.equal(readyHtml.match(/data-settings-column=""/g)?.length, 1);
+  assert.match(readyHtml, /mx-auto[^"]*max-w-3xl/);
+  assert.match(readyHtml, /@container\/settings/);
+  assert.equal(readyHtml.match(/data-settings-group-box=""/g)?.length, 3);
+  assert.match(readyHtml, /data-testid="updates-state"[\s\S]*?data-setting-row=""[\s\S]*?data-setting-control="" class="[^"]*justify-end/);
+  assert.match(readyHtml, /data-testid="updates-notes"[\s\S]*?<h2 data-settings-heading="" class="text-ui font-semibold text-fg first-letter:uppercase/);
+  assert.match(readyHtml, /<h3 class="text-ui mt-4 mb-1 font-semibold text-fg first:mt-0">Your account<\/h3>/);
+  assert.match(readyHtml, /<p class="text-ui mt-1 font-semibold text-fg" data-testid="updates-ready">/);
+  assert.match(readyHtml, /data-testid="updates-facts"[\s\S]*?<h2 data-settings-heading=""[^>]*>Release<\/h2>/);
+  assert.match(readyHtml, /data-testid="updates-facts"[\s\S]*?@min-\[36rem\]\/settings:text-right/);
+  assert.doesNotMatch(readyHtml, /data-sheet/);
+  assert.doesNotMatch(readyHtml, /data-regmark/);
+  assert.doesNotMatch(readyHtml, /sheet-mark/);
+  assert.doesNotMatch(readyHtml, /label-caps/);
+  assert.doesNotMatch(readyHtml, /shadow-card/);
+
+  const webHtml = await html(null);
+  assert.equal(webHtml.match(/data-settings-page=""/g)?.length, 1);
+  assert.equal(webHtml.match(/data-settings-column=""/g)?.length, 1);
+  assert.equal(webHtml.match(/data-settings-group-box=""/g)?.length, 1);
+  assert.doesNotMatch(webHtml, /data-sheet/);
+  assert.doesNotMatch(webHtml, /data-regmark/);
+  assert.doesNotMatch(webHtml, /label-caps/);
+
+  const src = fileURLToPath(new URL("../src", import.meta.url));
+  const source = readFileSync(`${src}/features/updates/updates-view.tsx`, "utf8");
+  assert.doesNotMatch(source, /\blabel-caps\b/);
+  assert.doesNotMatch(source, /\btext-\[/);
+  assert.doesNotMatch(source, /components\/sheet|components\/ui\/section-title|components\/ui\/definition-table|RegMark/);
+  assert.equal(existsSync(`${src}/components/sheet.tsx`), false);
+  assert.equal(existsSync(`${src}/components/ui/section-title.tsx`), false);
+  assert.equal(existsSync(`${src}/components/ui/definition-table.tsx`), false);
 });

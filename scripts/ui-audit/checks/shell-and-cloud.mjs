@@ -839,6 +839,117 @@ async function auditUpdates(theme, view, context) {
     if (lines.get("notWritable") === lines.get("translocated") || lines.get("package") === lines.get("notABundle"))
       fail("updates.own-lines", { lang, lines: Object.fromEntries(lines) }, "Linux's places say their own lines");
   }
+
+  // Framed single-column layout audit across core update states + web fallback.
+  for (const preset of ["ready", "idle", "downloading", "problem-signature", "web"]) {
+    await page.goto(`${base}ui-audit/index.html?fixture=updates&preset=${preset}&lang=en&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-fixture-root] [data-settings-page]");
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+    const visuals = await inspectVisualInvariants(page, { skipFormControls: true });
+    if (visuals.invalidRadiusShadow.length > 0) {
+      fail(`updates.v1-v2.${preset}`, visuals.invalidRadiusShadow, "all corners on ladder/concentric and no non-token shadows");
+    }
+    if (visuals.invalidBorderW.length > 0) {
+      fail(`updates.v3.${preset}`, visuals.invalidBorderW, "borders stay 1px");
+    }
+    if (visuals.invalidColor.length > 0) {
+      fail(`updates.v4-v5.${preset}`, visuals.invalidColor, "non-neutral colors stay inside signal containers");
+    }
+
+    const layout = await page.evaluate(({ isMobile }) => {
+      const round = (n) => +n.toFixed(1);
+      const root = document.querySelector("[data-fixture-root]");
+      const canvas = root?.querySelector("[data-canvas]");
+      const pageEl = root?.querySelector("[data-settings-page]");
+      const col = root?.querySelector("[data-settings-column]");
+      const canvasRect = canvas?.getBoundingClientRect() ?? null;
+      const colRect = col?.getBoundingClientRect() ?? null;
+      const boxes = [...(col?.querySelectorAll("[data-settings-group-box]") ?? [])].map((box) => {
+        const st = getComputedStyle(box);
+        const r = box.getBoundingClientRect();
+        return {
+          section: box.closest("[data-testid]")?.getAttribute("data-testid") ?? null,
+          left: round(r.left),
+          right: round(r.right),
+          width: round(r.width),
+          radius: st.borderTopLeftRadius,
+          borderWidth: st.borderTopWidth,
+          shadow: st.boxShadow,
+        };
+      });
+      const control = col?.querySelector('[data-testid="updates-state"] [data-setting-control]');
+      const stateBox = col?.querySelector('[data-testid="updates-state"] [data-settings-group-box]');
+      const ctrlEdge = (() => {
+        if (!control || !stateBox) return null;
+        const buttons = [...control.querySelectorAll("button")].filter((b) => b.getBoundingClientRect().width > 0);
+        if (buttons.length === 0) return null;
+        const sb = stateBox.getBoundingClientRect();
+        const rightMost = Math.max(...buttons.map((b) => b.getBoundingClientRect().right));
+        const expectedRight = sb.right - (parseFloat(getComputedStyle(stateBox).borderRightWidth) || 0) - (isMobile ? 12 : 16);
+        return {
+          rightMost: round(rightMost),
+          expectedRight: round(expectedRight),
+          delta: round(Math.abs(rightMost - expectedRight)),
+        };
+      })();
+      return {
+        sheetCount: root?.querySelectorAll("[data-sheet]").length ?? 0,
+        regmarkCount: root?.querySelectorAll("[data-regmark]").length ?? 0,
+        labelCapsCount: root?.querySelectorAll(".label-caps").length ?? 0,
+        docOverflow: round(document.documentElement.scrollWidth - window.innerWidth),
+        pageOverflow: pageEl ? round(pageEl.scrollWidth - pageEl.clientWidth) : 0,
+        col: colRect && canvasRect
+          ? {
+              width: round(colRect.width),
+              insetLeft: round(colRect.left - canvasRect.left),
+              insetRight: round(canvasRect.right - colRect.right),
+              centerDelta: round(Math.abs((colRect.left - canvasRect.left) - (canvasRect.right - colRect.right))),
+            }
+          : null,
+        boxes,
+        ctrlEdge,
+      };
+    }, { isMobile: view.name === "mobile" });
+
+    results.push({ mode: "updates-layout", preset, theme, viewport: view.name, ...layout });
+    if (layout.sheetCount !== 0 || layout.regmarkCount !== 0) {
+      fail(`updates.no-sheet-regmark.${preset}`, { sheetCount: layout.sheetCount, regmarkCount: layout.regmarkCount }, "0 [data-sheet] and 0 [data-regmark]");
+    }
+    if (layout.labelCapsCount !== 0) {
+      fail(`updates.no-label-caps.${preset}`, layout.labelCapsCount, "0 .label-caps elements");
+    }
+    if (layout.docOverflow > 1 || layout.pageOverflow > 1) {
+      fail(`updates.no-overflow.${preset}`, { docOverflow: layout.docOverflow, pageOverflow: layout.pageOverflow }, "0 horizontal overflow");
+    }
+    if (!layout.col) {
+      fail(`updates.column.${preset}`, null, "SettingsPage 48rem centered column present");
+    } else if (view.name === "desktop") {
+      if (Math.abs(layout.col.width - 768) > 1 || layout.col.centerDelta > 1.5) {
+        fail(`updates.column-width.${preset}`, layout.col, "centered 48rem (768px) column matching Settings");
+      }
+    } else if (layout.col.insetLeft < 11 || layout.col.insetRight < 11 || layout.col.centerDelta > 1.5) {
+      fail(`updates.column-mobile.${preset}`, layout.col, "centered mobile column with 12px horizontal padding matching Settings");
+    }
+    const expectedBoxes = preset === "web" ? 1 : 3;
+    if (layout.boxes.length !== expectedBoxes) {
+      fail(`updates.group-boxes.${preset}`, layout.boxes.length, `${expectedBoxes} framed group boxes`);
+    }
+    for (const b of layout.boxes) {
+      if (b.radius !== "6px" || b.borderWidth !== "1px" || b.shadow !== "none") {
+        fail(`updates.group-box-style.${preset}.${b.section}`, b, "rounded-md (6px), 1px border, flat (no shadow)");
+      }
+      if (layout.boxes.length > 1 && (Math.abs(b.left - layout.boxes[0].left) > 1 || Math.abs(b.right - layout.boxes[0].right) > 1)) {
+        fail(`updates.group-box-edges.${preset}.${b.section}`, b, "all group boxes share identical left/right edges");
+      }
+    }
+    if (view.name === "desktop" && ["ready", "idle", "problem-signature"].includes(preset)) {
+      if (!layout.ctrlEdge || layout.ctrlEdge.delta > 1.5) {
+        fail(`updates.control-right-edge.${preset}`, layout.ctrlEdge, "desktop status action controls flush to status group box right edge (V7)");
+      }
+    }
+  }
   await page.close();
 }
 
