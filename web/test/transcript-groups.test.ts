@@ -11,6 +11,7 @@ import {
   modelRunBreaks,
   pairToolResults,
   runModelOf,
+  runningCallIds,
   runningStepGroup,
 } from "../src/features/sessions/transcript-groups.js";
 import { transcriptItem as item } from "./session-fixtures.js";
@@ -539,4 +540,173 @@ test("runningStepGroup only matches the active tail step sequence and never cros
   );
   const activeWithTrailing = runningStepGroup(withTrailingResultAndNotice, true);
   assert.ok(activeWithTrailing && activeWithTrailing.kind === "group");
+});
+
+/* ── runningCallIds: unanswered calls in the current turn ──────────────── */
+
+test("runningCallIds returns empty when the session is not live", () => {
+  const items = [text("user", "run tests"), call("c1", "Bash")];
+  const pairing = pairToolResults(items);
+  assert.deepEqual([...runningCallIds(items, pairing, { live: false, hasMoreAfter: false, source: "claude" })], []);
+});
+
+test("runningCallIds returns empty when the window is detached from the live tail", () => {
+  const items = [text("user", "run tests"), call("c1", "Bash")];
+  const pairing = pairToolResults(items);
+  assert.deepEqual([...runningCallIds(items, pairing, { live: true, hasMoreAfter: true, source: "claude" })], []);
+});
+
+test("runningCallIds ignores orphaned calls from earlier turns and counts only the current turn", () => {
+  const items = [
+    text("user", "turn 1"),
+    call("old-orphan", "Bash"),
+    text("assistant", "interrupted"),
+    text("user", "turn 2"),
+    call("curr-done", "Read"),
+    answer("curr-done"),
+    call("curr-live", "Bash"),
+  ];
+  const pairing = pairToolResults(items);
+  assert.deepEqual(
+    [...runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" })],
+    ["curr-live"],
+  );
+});
+
+test("runningCallIds scans the whole window when the current turn's user prompt scrolled out", () => {
+  const items = [call("c1", "Read"), answer("c1"), call("c2", "Bash")];
+  const pairing = pairToolResults(items);
+  assert.deepEqual(
+    [...runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" })],
+    ["c2"],
+  );
+});
+
+test("runningCallIds treats a slash command as a turn boundary, while mid-turn system notices do not split a turn", () => {
+  const items = [
+    text("user", "turn 1"),
+    call("old-orphan", "Bash"),
+    item({ role: "system", kind: "command", text: "/review" }),
+    call("after-cmd-1", "Bash"),
+    notice("background task finished"),
+    call("after-cmd-2", "Read"),
+  ];
+  const pairing = pairToolResults(items);
+  assert.deepEqual(
+    [...runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" })].sort(),
+    ["after-cmd-1", "after-cmd-2"],
+    "slash command cuts off earlier turn's orphan call, while mid-turn system notice does not cut off active calls",
+  );
+});
+
+test("runningCallIds excludes answered, background, subagent, question, errored, and id-less calls", () => {
+  const items = [
+    text("user", "check"),
+    call("answered", "Read"),
+    answer("answered"),
+    call("bg", "Bash", { background: true }),
+    call("sub", "Task", { agent: "agent-1" }),
+    call("ask", "AskUserQuestion"),
+    call("err", "Bash", { isError: true }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Bash" }),
+    call("ok-live", "Bash"),
+  ];
+  const pairing = pairToolResults(items);
+  assert.deepEqual(
+    [...runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" })],
+    ["ok-live"],
+  );
+});
+
+test("runningCallIds keeps parallel unanswered non-shell calls for claude and codex", () => {
+  const items = [text("user", "inspect"), call("r1", "Read"), call("e1", "Edit")];
+  const pairing = pairToolResults(items);
+  for (const source of ["claude", "codex"] as const) {
+    assert.deepEqual(
+      [...runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source })].sort(),
+      ["e1", "r1"],
+      `${source} allows parallel non-shell calls`,
+    );
+  }
+});
+
+test("runningCallIds for agy and acp counts non-shell calls only when they are the newest call in the turn", () => {
+  for (const source of ["agy", "acp"] as const) {
+    // Earlier read never emitted a terminal update; newer edit is the active call.
+    const twoNonShell = [text("user", "edit"), call("r1", "read"), call("e1", "edit")];
+    assert.deepEqual(
+      [...runningCallIds(twoNonShell, pairToolResults(twoNonShell), { live: true, hasMoreAfter: false, source })],
+      ["e1"],
+      `${source}: only the newest non-shell call counts`,
+    );
+
+    // Earlier read never emitted a terminal update; a newer shell call ran and finished.
+    const finishedNewer = [text("user", "check"), call("r1", "read"), call("s1", "shell"), answer("s1")];
+    assert.deepEqual(
+      [...runningCallIds(finishedNewer, pairToolResults(finishedNewer), { live: true, hasMoreAfter: false, source })],
+      [],
+      `${source}: finished newer call still supersedes an earlier unanswered non-shell call`,
+    );
+  }
+});
+
+test("runningCallIds for agy and acp counts all unanswered shell calls but excludes MCP execute calls from the shell exemption", () => {
+  for (const source of ["agy", "acp"] as const) {
+    // Multiple shell commands (with CommandLine, bare null detail, or CommandLine + ServerName) all count,
+    // alongside the newest non-shell call.
+    const parallelShells = [
+      text("user", "build"),
+      call("s1", "shell", { detail: JSON.stringify({ CommandLine: "cargo check" }, null, 2) }),
+      call("s2", "shell", { detail: null }),
+      call("s3", "shell", { detail: JSON.stringify({ CommandLine: "sleep 10", ServerName: "agents" }, null, 2) }),
+      call("r1", "read"),
+    ];
+    assert.deepEqual(
+      [...runningCallIds(parallelShells, pairToolResults(parallelShells), { live: true, hasMoreAfter: false, source })].sort(),
+      ["r1", "s1", "s2", "s3"],
+      `${source}: all unanswered shell calls count alongside the newest non-shell call`,
+    );
+
+    // MCP call reported under execute (`toolName: "shell"`, JSON detail with string ServerName and no CommandLine):
+    // counts only when it is the newest call, not once a later call arrives.
+    const mcpOld = [
+      text("user", "notify"),
+      call("m1", "shell", { detail: JSON.stringify({ ServerName: "agents", ToolName: "send_message" }, null, 2) }),
+      call("r1", "read"),
+    ];
+    assert.deepEqual(
+      [...runningCallIds(mcpOld, pairToolResults(mcpOld), { live: true, hasMoreAfter: false, source })],
+      ["r1"],
+      `${source}: superseded MCP execute call does not get the shell exemption`,
+    );
+
+    const mcpNewest = [
+      text("user", "notify"),
+      call("m1", "shell", { detail: JSON.stringify({ ServerName: "agents", ToolName: "send_message" }, null, 2) }),
+    ];
+    assert.deepEqual(
+      [...runningCallIds(mcpNewest, pairToolResults(mcpNewest), { live: true, hasMoreAfter: false, source })],
+      ["m1"],
+      `${source}: newest unanswered MCP call still counts while active`,
+    );
+
+    // Truncated pretty-printed MCP detail still recognized as MCP (no CommandLine).
+    const mcpTruncated = [
+      text("user", "notify"),
+      call("m-trunc", "shell", {
+        truncated: true,
+        detail: '{\n  "Arguments": "huge payload...',
+      }),
+      call("m-trunc-server", "shell", {
+        truncated: true,
+        detail: '{\n  "ServerName": "agents",\n  "ToolName": "send_message",\n  "Arguments": "huge...',
+      }),
+      call("r2", "read"),
+    ];
+    assert.deepEqual(
+      [...runningCallIds(mcpTruncated, pairToolResults(mcpTruncated), { live: true, hasMoreAfter: false, source })].sort(),
+      ["m-trunc", "r2"],
+      `${source}: truncated pretty-printed MCP payload with ServerName is excluded`,
+    );
+  }
 });

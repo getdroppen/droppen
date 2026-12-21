@@ -102,6 +102,7 @@ import {
   externalResultsForGroup,
   firstTimestamp,
   pairToolResults,
+  runningCallIds,
   runningStepGroup,
   sameExternalResults,
   samePairing,
@@ -127,10 +128,13 @@ import {
   PairingContext,
   type QuestionIndex,
   QuestionsContext,
+  RunningCallsContext,
   RunningTasksContext,
+  StateLiveContext,
   type SubagentCtx,
   type TranscriptItem,
   type TranscriptStyle,
+  useStableIdSet,
 } from "@/features/sessions/transcript-context";
 import { ItemBlock, StepGroup } from "@/features/sessions/transcript-rows";
 
@@ -173,15 +177,6 @@ function ParentSessionLink({ source, id }: { source: Source; id: string }) {
     </span>
   );
 }
-
-/**
- * Separator for the running-task key below.
- *
- * A `tool_use` id is `toolu_` and base62, so any punctuation would do; a
- * character that cannot occur in one at all is the version that stays correct
- * if claude ever changes the shape.
- */
-const TASK_ID_SEP = "\u0000";
 
 /** The empty list handed out when a departed process took its children with it. */
 const NO_SUBTASKS: LiveSubtask[] = [];
@@ -622,20 +617,7 @@ export function SessionDetailInner({
   const subtasks =
     data?.summary && residentAbsenceIsFinal(data.summary) ? NO_SUBTASKS : scanned;
   // Which children the resident is minding, for the ✓/⊘ on each subagent card.
-  //
-  // Two steps because of what a context costs: a state frame arrives twice a
-  // second and rebuilding the set on each one would hand every consumer a new
-  // object, which re-renders them all regardless of `memo`. The first memo
-  // recomputes freely and yields a *string*; the second only runs when that
-  // string changes, which is when a child actually starts or finishes.
-  const residentTaskKey = useMemo(
-    () => [...runningTaskIds(residentOf(data?.summary ?? { status: "idle" }))].join(TASK_ID_SEP),
-    [data?.summary],
-  );
-  const residentTasks = useMemo<ReadonlySet<string>>(
-    () => new Set(residentTaskKey ? residentTaskKey.split(TASK_ID_SEP) : []),
-    [residentTaskKey],
-  );
+  const residentTasks = useStableIdSet(useMemo(() => runningTaskIds(residentOf(data?.summary ?? { status: "idle" })), [data?.summary]));
   // `status` is a guess derived from file mtimes; `activity` (through the same
   // banner decision the composer draws) is the driver's own answer. The old
   // reading meant that during the exact 37 minutes a session spent working
@@ -649,6 +631,17 @@ export function SessionDetailInner({
   // on tool calls of a session that had stopped working.
   const live =
     activityBanner(data?.summary ?? { status: "idle" }, data?.injection?.state === "running")?.kind === "working";
+  // Unanswered in-flight calls in the current turn (gated on `stateLive`).
+  const runningCalls = useStableIdSet(
+    useMemo(() => runningCallIds(data?.items ?? [], pairing, { live: live && stateLive, hasMoreAfter: windowHasMoreAfter, source }), [
+      data?.items,
+      pairing,
+      live,
+      stateLive,
+      windowHasMoreAfter,
+      source,
+    ]),
+  );
   // Stable identity, so the memoized rows below are not handed a fresh object
   // on every frame the socket delivers.
   const subagentSession = useMemo(
@@ -1761,8 +1754,10 @@ export function SessionDetailInner({
         <OpenSessionContext.Provider value={openSessionNav}>
         <PairingContext.Provider value={pairing}>
         <RunningTasksContext.Provider value={residentTasks}>
+        <RunningCallsContext.Provider value={runningCalls}>
         <QuestionsContext.Provider value={questionIndex}>
         <LiveContext.Provider value={live}>
+        <StateLiveContext.Provider value={stateLive}>
         <MathRendering.Provider value={renderMath}>
         <DiagramRendering.Provider value={renderDiagrams}>
         {items.length === 0 && (pendingSends > 0 ? (
@@ -1833,8 +1828,10 @@ export function SessionDetailInner({
         )}
         </DiagramRendering.Provider>
         </MathRendering.Provider>
+        </StateLiveContext.Provider>
         </LiveContext.Provider>
         </QuestionsContext.Provider>
+        </RunningCallsContext.Provider>
         </RunningTasksContext.Provider>
         </PairingContext.Provider>
         </OpenSessionContext.Provider>

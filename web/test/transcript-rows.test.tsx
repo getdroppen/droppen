@@ -19,9 +19,16 @@ import { BubbleRun } from "../src/features/sessions/bubble-run.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { SystemLine } from "../src/features/sessions/system-line.js";
 import { ToolLine } from "../src/features/sessions/tool-line.js";
-import { InRaisedSurfaceContext, InStepGroupContext, PairingContext } from "../src/features/sessions/transcript-context.js";
-import { externalResultsForGroup, pairToolResults } from "../src/features/sessions/transcript-groups.js";
-import { ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
+import {
+  InRaisedSurfaceContext,
+  InStepGroupContext,
+  LiveContext,
+  PairingContext,
+  RunningCallsContext,
+  StateLiveContext,
+} from "../src/features/sessions/transcript-context.js";
+import { externalResultsForGroup, pairToolResults, runningCallIds } from "../src/features/sessions/transcript-groups.js";
+import { AgentTranscriptBody, ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
 import {
   ModelFallbackNotice,
   modelFallbackOf,
@@ -282,13 +289,110 @@ test("a row carries its absolute time on hover, which is flat mode's only anchor
   assert.match(html, /title="[^"]*2026[^"]*"/);
 });
 
-test("an unanswered call is marked in flight only while the session is working", () => {
-  const running = draw(<ToolLine item={call({ timestamp: "2026-08-30T04:00:00Z" })} live />);
+test("an unanswered call is marked in flight only while it is running in the current turn", () => {
+  const activeCall = call({ toolUseId: "t-curr", timestamp: "2026-08-30T04:00:00Z" });
+  const items = [item({ role: "user", kind: "text", text: "run tests" }), activeCall];
+  const pairing = pairToolResults(items);
+  const activeIds = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" });
+  const running = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={activeIds}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={activeCall} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
   assert.match(running, /data-live/);
-  // Outside a turn the same row is a call that never came back, not one in
-  // flight, and an in-flight mark would promise an answer that is not coming.
-  const idle = draw(<ToolLine item={call({ timestamp: "2026-08-30T04:00:00Z" })} />);
+  // LiveContext alone does not mark an unanswered call as running when it is
+  // outside the active turn's running-call set.
+  const notInTurn = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={new Set()}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={activeCall} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
+  assert.doesNotMatch(notInTurn, /data-live/);
+  const idle = draw(<ToolLine item={activeCall} />);
   assert.doesNotMatch(idle, /data-live/);
+});
+
+test("an orphaned call from an earlier turn stays quiet while a newer turn is working", () => {
+  const orphan = call({ toolUseId: "t-old", text: "old command" });
+  const active = call({ toolUseId: "t-new", text: "new command" });
+  const items = [
+    item({ role: "user", kind: "text", text: "first turn" }),
+    orphan,
+    item({ role: "user", kind: "text", text: "second turn" }),
+    active,
+  ];
+  const pairing = pairToolResults(items);
+  const runningCalls = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" });
+  const orphanHtml = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={runningCalls}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={orphan} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
+  const activeHtml = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={runningCalls}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={active} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
+  assert.doesNotMatch(orphanHtml, /data-live/, "earlier turn's orphan call must not light up");
+  assert.match(activeHtml, /data-live/, "current turn's unanswered call shows the running dot");
+});
+
+test("AgentTranscriptBody marks its own active-turn call as running without inheriting parent ids", () => {
+  const orphan = call({ toolUseId: "sub-old", text: "old subagent call" });
+  const active = call({ toolUseId: "sub-live", text: "active subagent call" });
+  const fakeQuery = {
+    data: {
+      items: [
+        item({ role: "user", kind: "text", text: "turn 1" }),
+        orphan,
+        item({ role: "user", kind: "text", text: "turn 2" }),
+        active,
+      ],
+      omittedItems: 0,
+      totalItems: 4,
+    },
+    error: null,
+    isFetching: false,
+    refetch: async () => undefined,
+  } as unknown as Parameters<typeof AgentTranscriptBody>[0]["query"];
+  const html = draw(
+    <RunningCallsContext.Provider value={new Set(["sub-old"])}>
+      <LiveContext.Provider value={true}>
+        <AgentTranscriptBody query={fakeQuery} session={session} />
+      </LiveContext.Provider>
+    </RunningCallsContext.Provider>,
+  );
+  const oldRow = html.slice(html.indexOf("old subagent call"), html.indexOf("turn 2"));
+  const liveRow = html.slice(html.indexOf("active subagent call"));
+  assert.doesNotMatch(oldRow, /data-live/, "earlier subagent turn orphan must not light up even if parent set had its id");
+  assert.match(liveRow, /data-live/, "active subagent turn unanswered call shows running dot");
+
+  // When StateLiveContext is false (disconnected or unconfirmed copy), the
+  // subagent's own calls stay quiet even while LiveContext still says true.
+  const staleHtml = draw(
+    <StateLiveContext.Provider value={false}>
+      <LiveContext.Provider value={true}>
+        <AgentTranscriptBody query={fakeQuery} session={session} />
+      </LiveContext.Provider>
+    </StateLiveContext.Provider>,
+  );
+  assert.doesNotMatch(staleHtml, /data-live/, "disconnected StateLiveContext clears subagent running dots");
 });
 
 /* ── boilerplate results, in words ──────────────────────────────────────── */

@@ -54,6 +54,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `workspace-default` | Sessions | `/sessions/claude/sess-checkout-retry` | Multi-project sessions across Claude Code, Codex, ACP, and an external read-only session |
 | `session-streaming` | Sessions | `/sessions/claude/sess-streaming-live` | Live `draft` thinking tokens, KaTeX math, Mermaid diagram, code diff, wide table, inline PNG lightbox, and file chip |
 | `session-tools` | Sessions | `/sessions/claude/sess-tool-matrix` | Collapsed `StepGroup`, Claude/MCP/Codex/ACP tools, succeeded/failed/rejected/running/background states, `structuredPatch`, and 35-line collapsible output |
+| `session-turn-running` | Sessions | `/sessions/acp/sess-turn-running` | Earlier interrupted turn with an orphaned tool call beside a currently running tool call in the active turn |
 | `session-background` | Sessions | `/sessions` | Fold and expand `shop-api` to compare counts for working and background sessions. Rows show background tasks alone and alongside work, a queue, a question, and unread messages. |
 | `session-approvals` | Sessions | `/sessions/claude/sess-approvals-live` | Pending Claude + ACP permission cards, single/multi-select `AskUserQuestion`, server queue (steer/cancel), Turbo, model fallback, rotation, and session notices |
 | `session-cross-agent` | Sessions | `/sessions/claude/sess-coordinator` | Cross-session messages, Droppen `turn_end`/`waiting` status receipts, and navigable Claude `agent` + Codex `thread` subagents |

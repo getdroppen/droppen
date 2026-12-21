@@ -191,6 +191,85 @@ export function runningStepGroup(chunks: readonly Chunk[], live: boolean): Chunk
   return undefined;
 }
 
+/**
+ * Whether an ACP/agy `execute` (`toolName === "shell"`) item is actually an MCP
+ * call, matching `crates/droppen-acp/src/waiting.rs` (`is_mcp_call`): its JSON
+ * input carries a string `ServerName` and no `CommandLine`.
+ */
+function isAcpMcpCall(item: TranscriptItem): boolean {
+  const raw = item.detail?.trim();
+  if (!raw || !raw.startsWith("{")) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    return typeof obj.ServerName === "string" && !Object.hasOwn(obj, "CommandLine");
+  } catch {
+    // A large MCP payload clipped at DETAIL_LIMIT is still serde_json
+    // pretty-printed with 2-space top-level keys. Because preserve_order keeps
+    // input key order, ServerName after an oversized field may be clipped —
+    // that can only over-report (treat the MCP call as shell), never hide it.
+    return item.truncated === true && /^ {2}"ServerName": "/m.test(raw) && !/^ {2}"CommandLine": /m.test(raw);
+  }
+}
+
+/**
+ * Whether an ACP/agy `tool_use` item is a shell command (`execute` in ACP,
+ * mapped to `toolName === "shell"` by `crates/droppen-acp/src/transcript/parse.rs`,
+ * excluding MCP calls reported under `execute`).
+ */
+function isAcpShellCall(item: TranscriptItem): boolean {
+  return item.toolName === "shell" && !isAcpMcpCall(item);
+}
+
+export interface RunningCallOptions {
+  /** Whether the session's current turn is working and its state is live. */
+  live: boolean;
+  /** Whether newer items exist past the loaded window (`windowHasMoreAfter`). */
+  hasMoreAfter?: boolean;
+  /** Session source (`"claude"`, `"codex"`, `"agy"`, `"acp"`). */
+  source?: string;
+}
+
+/**
+ * The `tool_use` ids in the current turn that are still running.
+ *
+ * Scans backwards from the tail until the most recent user input
+ * (`role === "user" && kind === "text"`) or user-initiated slash command
+ * (`kind === "command"`). Returns an empty set when the turn is not live or
+ * the window is detached from the live tail (`hasMoreAfter`), so orphaned calls
+ * from earlier turns and calls whose results sit past the window edge never
+ * read as running.
+ *
+ * For `agy` and `acp`, non-shell calls often never emit a terminal update, so
+ * only the newest call in the turn may count as running unless it is a shell
+ * command (excluding MCP calls reported under `execute`, matching
+ * `crates/droppen-acp/src/waiting.rs`).
+ */
+export function runningCallIds(
+  items: readonly TranscriptItem[],
+  pairing: Pick<ToolPairing, "resultFor">,
+  options: RunningCallOptions,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!options.live || options.hasMoreAfter) return ids;
+  const isAcp = options.source === "agy" || options.source === "acp";
+  let seenToolUse = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if ((item.role === "user" && item.kind === "text") || item.kind === "command") break;
+    if (item.kind !== "tool_use") continue;
+    const isNewestCall = !seenToolUse;
+    seenToolUse = true;
+    const id = item.toolUseId;
+    if (!id || pairing.resultFor.has(id)) continue;
+    if (item.background || item.agent || item.toolName === "AskUserQuestion" || item.isError) continue;
+    if (isAcp && !isAcpShellCall(item) && !isNewestCall) continue;
+    ids.add(id);
+  }
+  return ids;
+}
+
 export interface ToolPairing {
   /** The result item answering each `tool_use` id present in this window. */
   resultFor: Map<string, TranscriptItem>;
