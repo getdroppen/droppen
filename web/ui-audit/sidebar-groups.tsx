@@ -201,8 +201,16 @@ const INITIAL_COLLAPSED = new Set([
   collapseKey(DIRS.opsTools),
 ]);
 
-function SidebarGroupsFixture({ includePins }: { includePins: boolean }) {
-  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set(INITIAL_COLLAPSED));
+type ExpandMode = "default" | "all" | "except-last";
+
+function initialCollapsed(expand: ExpandMode): Set<string> {
+  if (expand === "all") return new Set();
+  if (expand === "except-last") return new Set([collapseKey(DIRS.opsTools)]);
+  return new Set(INITIAL_COLLAPSED);
+}
+
+function SidebarGroupsFixture({ includePins, expand }: { includePins: boolean; expand: ExpandMode }) {
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => initialCollapsed(expand));
   const toggleDir = (key: string) => {
     setCollapsedDirs((prev) => {
       const next = new Set(prev);
@@ -237,7 +245,7 @@ function SidebarGroupsFixture({ includePins }: { includePins: boolean }) {
       />
     ) : null;
   return (
-    <div data-fixture-root="" className="flex h-dvh w-full flex-col bg-app md:w-76">
+    <div data-fixture-root="" className="flex h-full w-full flex-col bg-app md:w-76">
       <div className="flex h-8 shrink-0 items-center justify-between px-2.5">
         <span className="truncate text-xs font-semibold text-fg">Sessions</span>
         <span className="font-mono text-2xs text-faint">18/18</span>
@@ -260,8 +268,11 @@ export async function mountSidebarGroups(): Promise<void> {
   clearLocalStorageSafely();
   await applyLanguage("en");
 
-  const includePins = new URLSearchParams(location.search).get("pins") !== "0";
-  const page = () => <SidebarGroupsFixture includePins={includePins} />;
+  const params = new URLSearchParams(location.search);
+  const includePins = params.get("pins") !== "0";
+  const expandParam = params.get("expand");
+  const expand: ExpandMode = expandParam === "all" || expandParam === "except-last" ? expandParam : "default";
+  const page = () => <SidebarGroupsFixture includePins={includePins} expand={expand} />;
   const router = await import("@tanstack/react-router");
   const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
   const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: page });
