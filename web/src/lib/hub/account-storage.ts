@@ -39,6 +39,8 @@ export const hostKeyRequestKey = (account: string, device: string) => `rh.hub.ho
  * its requests is throttled by it (security review of S1-4, S4/N7).
  */
 export const hostKeysSentKey = (account: string, device: string, to: string) => `rh.hub.hostkeysent.${account}.${device}.${to}`;
+/** Where every {@link hostKeysSentKey} of `account` starts, whichever of its devices this browser was. */
+export const hostKeysSentPrefix = (account: string) => `rh.hub.hostkeysent.${account}.`;
 
 /** What this admin sealed one device lately ({@link hostKeysSentKey}). */
 export interface HostKeysSent {
@@ -76,6 +78,17 @@ export const keptDisputesKey = (account: string) => `rh.hub.renewal.disputes.${a
 export const localAssuredKey = (account: string) => `rh.hub.renewal.localAssured.${account}`;
 /** Last seen display names of devices that run AI (`m-…`), so a removed or stopped host keeps its name in alerts and the removed-devices list. */
 export const hostNamesKey = (account: string) => `rh.hub.host-names.${account}`;
+/** The device this browser last had in view for `account` (`features/cloud/remembered-machines.ts`). */
+export const selectedMachineKey = (account: string) => `rh.hub.machine.${account}`;
+/** This browser's copy of `account`'s main device (`features/cloud/remembered-machines.ts`). */
+export const mainMachineKey = (account: string) => `rh.hub.home.${account}`;
+/** The account view's notes (`me.ts`): the sign-in changes seen, and the registrations put away. */
+export const signInChangesKey = (account: string) => `rh.hub.sign-in-changes.${account}`;
+export const registeredDismissedKey = (account: string) => `rh.hub.registered.dismissed.${account}`;
+/** The onboarding hints (`features/cloud/onboarding.ts`), and where one put away for `account` is noted. */
+export const HINTS = ["add-device", "side-by-side"] as const;
+export type Hint = (typeof HINTS)[number];
+export const hintKey = (hint: Hint, account: string) => `rh.hub.hint.${hint}.${account}`;
 /** The Web Lock a page holds while it renews `host` (asking, waiting for the window, writing): across this browser's tabs. */
 export const renewalLockName = (account: string, host: string) => `rh.hub.renewal.${account}.${host}`;
 /**
@@ -198,6 +211,21 @@ export function writeTo(storage: AccountStorage, key: string, value: string): vo
   }
 }
 
+/** The keys `storage` holds that start with `prefix` — none where it cannot list them (a stand-in with no `key`). */
+export function keysIn(storage: AccountStorage, prefix: string): string[] {
+  const listed = storage as Partial<Pick<Storage, "key" | "length">>;
+  const keys: string[] = [];
+  try {
+    for (let i = 0; i < (listed.length ?? 0); i++) {
+      const key = listed.key?.(i);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+  } catch {
+    // none it can list
+  }
+  return keys;
+}
+
 export function forgetIn(storage: AccountStorage, key: string): void {
   try {
     storage.removeItem(key);
@@ -206,9 +234,10 @@ export function forgetIn(storage: AccountStorage, key: string): void {
   }
 }
 
-/** Forget this browser's device id `id` for `account`, with what it noted under it: the next sign-in registers it anew. */
+/** Forget this browser's device id `id` for `account`, with what it noted under it (what it sealed each device lately too): the next sign-in registers it anew. */
 export function forgetDeviceIdIn(storage: AccountStorage, account: string, id: string): void {
-  for (const key of [deviceKey(account), deviceSignKey(account), afreshKey(account), joinedKey(account, id), keyRequestKey(account, id), hostKeyRequestKey(account, id), ackKey(account, id)]) {
+  const sent = keysIn(storage, hostKeysSentKey(account, id, ""));
+  for (const key of [deviceKey(account), deviceSignKey(account), afreshKey(account), joinedKey(account, id), keyRequestKey(account, id), hostKeyRequestKey(account, id), ackKey(account, id), ...sent]) {
     forgetIn(storage, key);
   }
 }

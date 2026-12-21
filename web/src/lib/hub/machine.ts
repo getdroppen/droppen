@@ -83,10 +83,10 @@ import type { PathEvent } from "@/lib/e2e/channel";
 import { type ConnFields, connLog, errorFields, maskId } from "@/lib/connection-log";
 import { type DirectEnv, DirectHistory, DirectPaths } from "@/lib/transport/p2p";
 import type { Pipe, PipeKind, PipeMessage, PipeMeta, PipeOpener } from "@/lib/transport/tunnel";
-import { HUB_NO_CHANNELS, LINK_LOST } from "./link";
+import { HUB_NO_CHANNELS, type HubLink, LINK_LOST } from "./link";
 import type { CloudAccount } from "./account";
+import { AccountStopped } from "./account/gate";
 import { type Carrier, ChannelOpening, channelSampler, FrameQueue } from "./machine-helpers";
-import type { HubLink } from "./link";
 import { AutoFailbackController } from "./relay-failback";
 import { INITIAL_MEASURE_WAIT_MS, type RelayChoice, type RelayEntry, type RelayPool, RelayRefused } from "./relays";
 import type { RelayLink } from "./relay-link";
@@ -598,6 +598,8 @@ export class MachineChannel implements PipeOpener {
     private readonly options: MachineChannelOptions = {},
   ) {
     this.logDevice = maskId(machine);
+    // The account stopping (`gate.ts`) drops the channel: nothing more goes to the machine for it.
+    account.life?.signal.addEventListener("abort", () => this.close(), { once: true });
     // Whatever names the machine in a reason or an error (`ChannelIsolated`, say) names its hash in the log.
     connLog.hide(machine);
     this.failback = new AutoFailbackController({
@@ -895,6 +897,7 @@ export class MachineChannel implements PipeOpener {
     // Never reused to a host isolated meanwhile — another tab may have kept the dispute — nor to a key renewed away.
     this.checkKey();
     if (this.account.isolated?.(this.machine) && !this.options.isolatedRenewal) return Promise.reject(new ChannelIsolated(this.machine));
+    if (this.account.life?.stopped) return Promise.reject(new AccountStopped());
     const driver = this.live();
     if (driver) return Promise.resolve(driver);
     if (!this.connecting) {
@@ -1291,8 +1294,9 @@ export class MachineChannel implements PipeOpener {
     // A handshake that failed other than by the agent's refusal has had the chain synced and been tried again.
     let resynced = false;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-      // A view that forked from what this browser verified opens nothing.
+      // A view that forked from what this browser verified opens nothing; nor does an account that stopped.
       this.account.assertNotForked();
+      if (this.account.life?.stopped) throw new AccountStopped();
       // An isolated host is not connected to at all (§3.8): not even a handshake goes to it — but for the one
       // `/rh/rotate` of a renewal confirmed on the device (`isolatedRenewal`).
       if (this.account.isolated?.(this.machine) && !this.options.isolatedRenewal) throw new ChannelIsolated(this.machine);

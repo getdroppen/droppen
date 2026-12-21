@@ -54,6 +54,7 @@
  */
 import { connLog, errorFields } from "@/lib/connection-log";
 import { safeLocalStorage as defaultStorage } from "@/lib/storage";
+import { AccountStopped, eitherSignal } from "./account/gate";
 import type { HubApi } from "./api";
 import {
   type CachedRtt,
@@ -160,6 +161,8 @@ export interface RelayPoolOptions {
   makeLink?: (relay: RelayEntry, ticket: () => Promise<string>) => RelayLink;
   /** Per-probe timeout override for `GET /v1/ping` (defaults to {@link PING_TIMEOUT_MS}). */
   pingTimeoutMs?: number;
+  /** The account's stop: the pool stops with it, and from then on opens, pings and keeps nothing. */
+  signal?: AbortSignal;
 }
 
 /** `wss://x` → `https://x`. */
@@ -265,6 +268,7 @@ export class RelayPool {
 
   constructor(private readonly opts: RelayPoolOptions) {
     this.cachedRtts = readRttCache(this.storage(), this.now());
+    opts.signal?.addEventListener("abort", () => this.stop(), { once: true });
   }
 
   private now(): number {
@@ -277,6 +281,7 @@ export class RelayPool {
   }
 
   private storage() {
+    if (this.opts.signal?.aborted) return null;
     return this.opts.storage === undefined ? defaultStorage() : this.opts.storage;
   }
 
@@ -302,6 +307,7 @@ export class RelayPool {
   }
 
   start(): void {
+    if (this.opts.signal?.aborted) return;
     void this.refresh().then(() => this.measure(), () => undefined);
     this.timers.push(setInterval(() => void this.refresh().then(() => this.measure(), () => undefined), MEASURE_EVERY_MS));
     this.timers.push(setInterval(() => void this.renewOpen(), RENEW_EVERY_MS));
@@ -377,6 +383,7 @@ export class RelayPool {
    * timed); each connection is checked (`RelayLink.wake`).
    */
   wake(): void {
+    if (this.opts.signal?.aborted) return;
     if (this.failures.size > 0) {
       this.failures.clear();
       this.changed();
@@ -474,7 +481,7 @@ export class RelayPool {
   /** Time every listed relay (`GET /v1/ping` ×4, bounded per probe and tolerant of 1 failure). */
   measure(signal?: AbortSignal): Promise<void> {
     const dir = this.directory;
-    if (!dir) return Promise.resolve();
+    if (!dir || this.opts.signal?.aborted) return Promise.resolve();
     this.measuring ??= (async () => {
       const abort = new AbortController();
       this.measureAbort = abort;
@@ -563,11 +570,13 @@ export class RelayPool {
   private async ping(origin: string, signal?: AbortSignal): Promise<number | null> {
     const fetchImpl = this.opts.fetchImpl ?? ((input: string, init?: RequestInit) => globalThis.fetch(input, init));
     const url = `${httpOf(origin)}/v1/ping`;
+    // A probe under way stops with the account too (`opts.signal`), not only with what asked for it.
+    const stop = this.opts.signal ? eitherSignal(signal, this.opts.signal) : signal;
     const samples: number[] = [];
     let failures = 0;
     for (let i = 0; i < 4; i++) {
-      if (signal?.aborted) return null;
-      const ms = await this.pingOnce(fetchImpl, url, signal);
+      if (stop?.aborted) return null;
+      const ms = await this.pingOnce(fetchImpl, url, stop);
       if (ms !== null) samples.push(ms);
       else if (++failures > 1) return null;
     }
@@ -606,6 +615,8 @@ export class RelayPool {
       return;
     }
     const rtt = await this.ping(entry.origin);
+    // The account stopped meanwhile: what the ping said is kept nowhere, and the choice stays.
+    if (this.opts.signal?.aborted) return;
     if (rtt !== null) {
       this.unreachableSince = null;
       this.rtts.set(manual, rtt);
@@ -762,6 +773,7 @@ export class RelayPool {
 
   /** The connection to `id`, signed in (made if there is none). */
   async link(entry: RelayEntry): Promise<RelayLink> {
+    if (this.opts.signal?.aborted) throw new AccountStopped();
     let link = this.links.get(entry.id);
     if (!link || link.state === "closed") {
       const ticket = async () => (await this.ticket(entry.id)).ticket;

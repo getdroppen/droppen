@@ -52,15 +52,20 @@ const QUICK = [0, 0, 0];
  * the browser keeps (shared by every page made over it). During an `outage`
  * (the master key out of reach) every stored `CryptoKey` reads back as `null`
  * and storing one fails; a record named in `nulls` reads back as `null` that
- * many more times (a key sealed under a master key that is gone: `Infinity`);
+ * many more times (a key sealed under a master key that is gone: `Infinity`)
+ * — the value it held when it first read so: one stored in its place reads;
  * one named in `passThenNull` reads fine that many more times, then as `null`;
  * one named in `script` reads as the values listed, in turn, before the
  * record itself; one named in `failPut` cannot be stored; `throws` reads fail
- * outright first. An `update` (the sign-in record) is the memory store's, on
- * the same disk.
+ * outright first. An `update` is the memory store's, on the same disk, read
+ * and written as the browser does it: what it reads handed back as `get`
+ * hands it back (outage, `nulls`, `passThenNull`), and a write `put` refuses
+ * refused — nothing of the update is written then.
  */
 class PageStore implements KeyStore {
   readonly nulls = new Map<string, number>();
+  /** What each record named in `nulls` held when it first read as `null`. */
+  private readonly nulled = new Map<string, unknown>();
   readonly passThenNull = new Map<string, number>();
   readonly script = new Map<string, unknown[]>();
   readonly failPut = new Set<string>();
@@ -75,12 +80,18 @@ class PageStore implements KeyStore {
     }
     const scripted = this.script.get(name);
     if (scripted?.length) return scripted.shift();
-    const value = this.disk.get(name);
+    return this.handBack(name, this.disk.get(name));
+  }
+  /** Record `name`, kept as `value`, as the browser hands it back. */
+  private handBack(name: string, value: unknown): unknown {
     if (this.outage && value instanceof CryptoKey) return null;
     const left = this.nulls.get(name) ?? 0;
     if (left > 0 && this.disk.has(name)) {
-      this.nulls.set(name, left - 1);
-      return null;
+      if (!this.nulled.has(name)) this.nulled.set(name, value);
+      if (this.nulled.get(name) === value) {
+        this.nulls.set(name, left - 1);
+        return null;
+      }
     }
     const pass = this.passThenNull.get(name);
     if (pass !== undefined && this.disk.has(name)) {
@@ -89,15 +100,23 @@ class PageStore implements KeyStore {
     }
     return value;
   }
-  async put(name: string, value: unknown): Promise<void> {
+  /** Throws as the browser does when it will not store `value` as `name`. */
+  private refuse(name: string, value: unknown): void {
     if ((this.outage && value instanceof CryptoKey) || this.failPut.has(name)) throw new DOMException("the key could not be sealed for storage", "DataCloneError");
+  }
+  async put(name: string, value: unknown): Promise<void> {
+    this.refuse(name, value);
     this.disk.set(name, value);
   }
   async delete(name: string): Promise<void> {
     this.disk.delete(name);
   }
   update(read: KeyStoreRead, change: (view: KeyStoreView) => KeyStoreChange | undefined): Promise<boolean> {
-    return new MemoryKeyStore(this.disk).update(read, change);
+    return new MemoryKeyStore(this.disk).update(read, (view) => {
+      const plan = change({ get: (name) => this.handBack(name, view.get(name)), list: (prefix) => view.list(prefix) });
+      for (const [name, value] of plan?.put ?? []) this.refuse(name, value);
+      return plan;
+    });
   }
   reopen(): void {
     this.reopened++;

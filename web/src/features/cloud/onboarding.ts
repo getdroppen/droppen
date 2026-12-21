@@ -19,11 +19,11 @@ import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
 import { createStore } from "@/lib/machines/store";
 import { hubShell } from "@/features/machines/shells";
+// Where a hint put away is noted is the account's (a wipe forgets it: `forgetBrowser`).
+import { type Hint, hintKey } from "@/lib/hub/account-storage";
 
 /** The hints a browser can put away: adding a second device, and the one-time side-by-side tip. */
-export type Hint = "add-device" | "side-by-side";
-
-const hintKey = (hint: Hint, account: string) => `rh.hub.hint.${hint}.${account}`;
+export type { Hint };
 
 /** Bumped as a hint is put away, so every place it shows hears of it. */
 const hintsVersion = createStore(0);

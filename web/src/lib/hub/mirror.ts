@@ -53,6 +53,7 @@
 import type { components } from "@/api/schema";
 import { type Bytes, bytes, copy, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
 import { cacheSealed, cacheTransact } from "@/lib/local-cache";
+import { type Gate, gatedStore, gatedTransact } from "./account/gate";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
 import { metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
@@ -69,6 +70,11 @@ export { type KvRequest, type KvStore, type Transact } from "./mirror-store";
 
 /** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
 export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (store, done) => act(kvOf(store), done), ms);
+
+/** {@link deviceTransact} as `account`'s pages write its copies: nothing once the account stopped (`account/gate.ts`). A stand-in with no life of its own writes as the device does. */
+export function accountTransact(account: { life?: Gate }): Transact {
+  return account.life ? gatedTransact(deviceTransact, account.life) : deviceTransact;
+}
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 
@@ -114,7 +120,7 @@ const validState: Record<StreamKind, (state: unknown) => boolean> = {
 
 // ------------------------------------------------------------ at rest
 
-/** Where the mirror key is kept in the key store (one per store, beside `keyring.ts`'s `local-wrap/v1`). */
+/** Where the mirror key is kept in the key store (one per store, beside `local-wrap.ts`'s `local-wrap/v1`). */
 export const MIRROR_KEY_NAME = "mirror-wrap/v1";
 const SEAL_LABEL = utf8("rh/v1 mirror copy\0");
 
@@ -227,6 +233,20 @@ let deviceStore: KeyStore | null = null;
 export function deviceMirrorStore(): KeyStore {
   deviceStore ??= typeof indexedDB === "undefined" ? new MemoryKeyStore() : indexedDbKeyStore();
   return deviceStore;
+}
+
+/**
+ * {@link deviceMirrorStore} as `account`'s pages write to it: nothing once the
+ * account stopped (`account/gate.ts`), nor once the browser left the sign-in
+ * it opened into (`AccountLife.bind`): a page another page signed out or
+ * wiped makes no mirror key again. A stand-in with no life of its own writes
+ * as the store does.
+ */
+export function accountMirrorStore(account: { life?: Gate & { bind?(store: KeyStore): KeyStore } }): KeyStore {
+  const life = account.life;
+  if (!life) return deviceMirrorStore();
+  const store = deviceMirrorStore();
+  return gatedStore(life.bind?.(store) ?? store, life);
 }
 
 /** The seal a mirror or status reader uses when it is given none: {@link deviceMirrorStore}'s. */

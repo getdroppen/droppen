@@ -13,6 +13,8 @@
  * the hub once.
  */
 import { safeLocalStorage as defaultStorage } from "@/lib/storage";
+import { registeredDismissedKey, signInChangesKey } from "./account-storage";
+import { type Gate, gatedStorage } from "./account/gate";
 import type { AccountView, PlanView, SignInChange } from "./api";
 import { planView, signInChange } from "./api";
 import { atLimit, type LimitHit, REGISTRATION_TTL_MS, type Registration } from "./plan";
@@ -54,10 +56,8 @@ export interface MeStoreOptions {
   account?: string;
 }
 
-const dismissedKey = (account: string) => `rh.hub.registered.dismissed.${account}`;
 const MAX_DISMISSED = 64;
-/** Which sign-in changes this browser has had said: those up to `baseline` (before it first looked) and the ones dismissed since. */
-const changesKey = (account: string) => `rh.hub.sign-in-changes.${account}`;
+/** Which sign-in changes this browser has had said (`signInChangesKey`): those up to `baseline` (before it first looked) and the ones dismissed since. */
 type ChangesSeen = { baseline: number; dismissed: number[] };
 
 export class MeStore {
@@ -243,7 +243,7 @@ export class MeStore {
   private saveChangesSeen(seen: ChangesSeen): void {
     this.changesSeen = seen;
     try {
-      if (this.opts.account) this.opts.storage?.setItem(changesKey(this.opts.account), JSON.stringify(seen));
+      if (this.opts.account) this.opts.storage?.setItem(signInChangesKey(this.opts.account), JSON.stringify(seen));
     } catch {
       // memory only
     }
@@ -251,7 +251,7 @@ export class MeStore {
 
   private loadChangesSeen(): ChangesSeen | null {
     try {
-      const raw = this.opts.account ? this.opts.storage?.getItem(changesKey(this.opts.account)) : null;
+      const raw = this.opts.account ? this.opts.storage?.getItem(signInChangesKey(this.opts.account)) : null;
       if (!raw) return null;
       const r = JSON.parse(raw) as Partial<ChangesSeen>;
       if (typeof r.baseline !== "number" || !Number.isFinite(r.baseline)) return null;
@@ -270,7 +270,7 @@ export class MeStore {
     this.dismissedSet.add(device);
     const list = [...this.dismissedSet].slice(-MAX_DISMISSED);
     try {
-      if (this.opts.account) this.opts.storage?.setItem(dismissedKey(this.opts.account), JSON.stringify(list));
+      if (this.opts.account) this.opts.storage?.setItem(registeredDismissedKey(this.opts.account), JSON.stringify(list));
     } catch {
       // memory only
     }
@@ -279,7 +279,7 @@ export class MeStore {
 
   private loadDismissed(): string[] {
     try {
-      const raw = this.opts.account ? this.opts.storage?.getItem(dismissedKey(this.opts.account)) : null;
+      const raw = this.opts.account ? this.opts.storage?.getItem(registeredDismissedKey(this.opts.account)) : null;
       const list = raw ? (JSON.parse(raw) as unknown) : [];
       return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
     } catch {
@@ -301,15 +301,17 @@ const stores = new WeakMap<object, MeStore>();
 
 /**
  * The store for `account` (made on first use), following `link` once given.
- * `account` is anything with an api and a session: a `CloudAccount`.
+ * `account` is anything with an api and a session: a `CloudAccount`, whose
+ * records here are written through its gate (`life`: nothing once it stopped).
  */
 export function meStore(
-  account: { account: string; api: { me(token: string): Promise<AccountView> }; session: { token: string } },
+  account: { account: string; api: { me(token: string): Promise<AccountView> }; session: { token: string }; life?: Gate },
   link?: MeLink | null,
 ): MeStore {
   let store = stores.get(account);
   if (!store) {
-    store = new MeStore(() => account.api.me(account.session.token), { account: account.account, storage: defaultStorage() });
+    const storage = defaultStorage();
+    store = new MeStore(() => account.api.me(account.session.token), { account: account.account, storage: storage && account.life ? gatedStorage(storage, account.life) : storage });
     stores.set(account, store);
   }
   if (link) store.attach(link);

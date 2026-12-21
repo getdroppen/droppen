@@ -1,6 +1,7 @@
 import type { MachineKey } from "@/lib/machines/key";
 import { apiFor } from "@/lib/machines/registry";
 import { safeLocalStorage } from "@/lib/storage";
+import { AccountStopped, type Gate } from "@/lib/hub/account/gate";
 
 /**
  * Web Push subscription for this browser (the server's `push` module is the peer).
@@ -139,8 +140,13 @@ function urlBase64ToUint8Array(value: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Subscribe `reg` against `vapid` and hand the subscription to `machine`. */
-async function subscribeAgainst(machine: MachineKey, reg: Pick<ServiceWorkerRegistration, "pushManager">, vapid: string, env: PushEnv): Promise<void> {
+async function subscribeAgainst(machine: MachineKey, reg: Pick<ServiceWorkerRegistration, "pushManager">, vapid: string, env: PushEnv, stopped = () => false): Promise<void> {
   const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(vapid) });
+  // The account stopped while the browser subscribed (`followRenewedKey`): the device is told nothing, and the subscription goes again.
+  if (stopped()) {
+    await sub.unsubscribe().catch(() => false);
+    throw new AccountStopped();
+  }
   const json = sub.toJSON();
   if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
     throw new Error("browser returned a malformed subscription");
@@ -249,16 +255,22 @@ export const PUSH_RENEW_RETRY_MS: readonly number[] = [5_000, 15_000, 30_000, 60
  * {@link followPushRenewals}). Recorded current, a key the agent then
  * replaced would never be followed: notifications would stop for good, and
  * the old endpoint stay subscribed.
+ *
+ * For an account that stops meanwhile (`gate`: a sign-out, a wipe, a
+ * refusal) nothing more is done once it did — asked again after every wait:
+ * no subscription made, nothing recorded (`none`).
  */
 export async function followRenewedKey(
   machine: MachineKey,
   rotatedSeq: number | null,
   env: PushEnv = browserPushEnv(),
-  opts: { acceptUnchanged?: boolean } = {},
+  opts: { acceptUnchanged?: boolean; gate?: Pick<Gate, "stopped"> } = {},
 ): Promise<"none" | "pending" | "current" | "renewed" | "needsTap"> {
+  const stopped = () => opts.gate?.stopped === true;
   const record = readPushRecord(env);
-  if (!record || record.machine !== machine || rotatedSeq === null || (record.seq !== null && record.seq >= rotatedSeq)) return "none";
+  if (stopped() || !record || record.machine !== machine || rotatedSeq === null || (record.seq !== null && record.seq >= rotatedSeq)) return "none";
   const key = await env.api(machine).GET("/api/push/vapid");
+  if (stopped()) return "none";
   if (!key.data) throw new Error("the device did not return a VAPID key");
   if (key.data.publicKey === record.vapid) {
     if (!opts.acceptUnchanged) return "pending";
@@ -266,15 +278,19 @@ export async function followRenewedKey(
     return "current";
   }
   const reg = await env.ready();
+  if (stopped()) return "none";
   const old = await reg?.pushManager.getSubscription();
   await old?.unsubscribe().catch(() => false);
+  if (stopped()) return "none";
   if (reg && env.permission() === "granted") {
     try {
-      await subscribeAgainst(machine, reg, key.data.publicKey, env);
+      await subscribeAgainst(machine, reg, key.data.publicKey, env, stopped);
+      if (stopped()) return "none";
       writePushRecord(env, { machine, vapid: key.data.publicKey, seq: rotatedSeq });
       setRenewal(env, null);
       return "renewed";
     } catch (error) {
+      if (stopped()) return "none";
       console.warn("push: subscribing again after a renewal:", error);
     }
   }
@@ -290,10 +306,11 @@ export async function followRenewedKey(
  * again after each of `retryMs` (not on every change meanwhile). A key the
  * same at every one of those looks is taken as current at the last; a round
  * with a device out of reach in it ends without, and the next change of the
- * account starts another. A later renewal starts over.
+ * account starts another. A later renewal starts over. It stops with the
+ * account (`life`), what it had under way included ({@link followRenewedKey}).
  */
 export function followPushRenewals(
-  account: { chain: { machine(id: string): { rotatedSeq: number | null } | undefined } | null; onChange(fn: () => void): () => void },
+  account: { chain: { machine(id: string): { rotatedSeq: number | null } | undefined } | null; onChange(fn: () => void): () => void; life?: Gate },
   env: PushEnv = browserPushEnv(),
   retryMs: readonly number[] = PUSH_RENEW_RETRY_MS,
 ): () => void {
@@ -333,7 +350,7 @@ export function followPushRenewals(
     running = true;
     const round = f;
     // Only a key that was the same at every look of the round (none out of reach) is taken, at its last.
-    void followRenewedKey(record.machine, seq, env, { acceptUnchanged: round.same >= retryMs.length })
+    void followRenewedKey(record.machine, seq, env, { acceptUnchanged: round.same >= retryMs.length, gate: account.life })
       .then(
         (result) => {
           if (result !== "pending") return;
@@ -349,11 +366,16 @@ export function followPushRenewals(
         running = false;
       });
   };
-  check();
   const off = account.onChange(() => check());
-  return () => {
+  const end = () => {
     stopped = true;
     if (timer) clearTimeout(timer);
     off();
+    account.life?.signal.removeEventListener("abort", end);
   };
+  // It follows nothing for an account that stopped (`gate.ts`), and stops with it.
+  if (account.life?.stopped) end();
+  else account.life?.signal.addEventListener("abort", end, { once: true });
+  check();
+  return end;
 }

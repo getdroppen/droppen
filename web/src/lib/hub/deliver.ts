@@ -15,10 +15,14 @@ import { type Bytes, equal, fromHex, hex, machineKeyCommit, type NoiseKeyPair, s
 import { safeLocalStorage as storage } from "@/lib/storage";
 import { type PipeOpener, tunnelTransport } from "@/lib/transport/tunnel";
 import type { CloudAccount } from "./account";
+import { AccountStopped, type Gate } from "./account/gate";
 import { type HubApi, MAIL_MACHINE_KEY } from "./api";
 import type { HubLink } from "./link";
 import { ChannelIsolated, MachineChannel } from "./machine";
 import type { RelayPool } from "./relays";
+
+/** What a re-encryption's note asks of the account it is kept for: whether it stopped (`gate.ts`). */
+type Stopped = Partial<Pick<Gate, "stopped">>;
 
 /** How long to wait for a machine to come online before using the mailbox. */
 export const ONLINE_WAIT_MS = 10_000;
@@ -215,7 +219,9 @@ export function pendingReencrypts(account: string): PendingReencrypt[] {
   }
 }
 
-function savePending(account: string, list: PendingReencrypt[]): void {
+/** Keep `account`'s list — not for an account that stopped (`gate`: `gate.ts`), whose records stay as they were. */
+function savePending(account: string, list: PendingReencrypt[], gate?: Stopped): void {
+  if (gate?.stopped) return;
   const s = storage();
   if (!s) {
     pendingMemory.set(account, list);
@@ -229,15 +235,16 @@ function savePending(account: string, list: PendingReencrypt[]): void {
   }
 }
 
-/** Note a re-encryption to ask for again; only the newest epoch per machine matters. */
-export function notePendingReencrypt(account: string, item: PendingReencrypt): void {
-  savePending(account, [...pendingReencrypts(account).filter((p) => p.machine !== item.machine), item]);
+/** Note a re-encryption to ask for again; only the newest epoch per machine matters. Nothing once `gate`'s account stopped. */
+export function notePendingReencrypt(account: string, item: PendingReencrypt, gate?: Stopped): void {
+  savePending(account, [...pendingReencrypts(account).filter((p) => p.machine !== item.machine), item], gate);
 }
 
-export function clearPendingReencrypt(account: string, item: Pick<PendingReencrypt, "machine" | "mkEpoch">): void {
+export function clearPendingReencrypt(account: string, item: Pick<PendingReencrypt, "machine" | "mkEpoch">, gate?: Stopped): void {
   savePending(
     account,
     pendingReencrypts(account).filter((p) => !(p.machine === item.machine && p.mkEpoch === item.mkEpoch)),
+    gate,
   );
 }
 
@@ -264,6 +271,7 @@ export async function flushPendingReencrypts(
   machine: string,
   keyBytes: (item: PendingReencrypt) => Promise<Bytes | null>,
   post: (body: { epoch: number; key: string; reencrypt: boolean }) => Promise<{ status: number; body: unknown }>,
+  gate?: Stopped,
 ): Promise<number> {
   let asked = 0;
   for (const item of pendingReencrypts(account).filter((p) => p.machine === machine)) {
@@ -275,7 +283,7 @@ export async function flushPendingReencrypts(
         continue;
       }
       const res = await post({ epoch: item.mkEpoch, key: hex(key), reencrypt: true });
-      if (reencryptSettled(res, item.mkEpoch)) clearPendingReencrypt(account, item);
+      if (reencryptSettled(res, item.mkEpoch)) clearPendingReencrypt(account, item, gate);
       else if (res.status === 409) console.warn(`cloud: ${machine} did not take the re-encryption under epoch ${item.mkEpoch} yet (${conflictCode(res.body) ?? "conflict"}): asking again later`);
       asked++;
     } finally {
@@ -415,6 +423,8 @@ export function linkCourier(
    * renewed its identity key, whose old channels lead nowhere.
    */
   async function inChannel(machine: string, post: (opener: PipeOpener) => Promise<{ status: number; body: unknown }>, opts: { isolatedRenewal?: boolean } = {}): Promise<{ status: number; body: unknown }> {
+    // Nothing for an account that stopped (`gate.ts`), nor tried again for one that stops meanwhile.
+    if (account.life?.stopped) throw new AccountStopped();
     const current = open?.(machine);
     const now = account.machine(machine)?.dhKey;
     const to = current?.responderKey;
@@ -425,6 +435,7 @@ export function linkCourier(
         return await post(current);
       } catch (error) {
         if (account.forked !== null) throw error;
+        if (account.life?.stopped) throw new AccountStopped();
         // it went away meanwhile: a new one, below
       }
     }
@@ -436,6 +447,7 @@ export function linkCourier(
         return await post(channel);
       } catch (error) {
         if (account.forked !== null) throw error;
+        if (account.life?.stopped) throw new AccountStopped();
         if (channel.status === "offline") throw new ChannelUnavailable("offline", channel.error ?? "the device is offline");
         // Isolated (§3.8): no channel goes to it but a renewal confirmed on the device's, and waiting does not change that.
         if (error instanceof ChannelIsolated) throw new ChannelUnavailable("failed", error.message);

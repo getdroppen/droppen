@@ -6,6 +6,7 @@ import { lazyView, ScreenErrorBoundary } from "@/components/lazy-boundary";
 import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, indexedDbKeyStore, keepStorage, type KeyStore, type UnreadableReason } from "@/lib/e2e";
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
 import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
+import { gatedStore } from "@/lib/hub/account/gate";
 import { clearSession, HubApi, HubApiError, type HubSession, loadSession, saveSession } from "@/lib/hub/api";
 import { isClockSkewError } from "@/lib/hub/clock-skew";
 import { hubOrigin } from "@/lib/hub/config";
@@ -14,6 +15,7 @@ import { startConnectionLog } from "@/lib/connection-log";
 import { ChainFollower } from "@/lib/hub/follow";
 import { RelayPool } from "@/lib/hub/relays";
 import { meStore } from "@/lib/hub/me";
+import { accountTransact } from "@/lib/hub/mirror";
 import { RenewalRunner, setRenewalRunner } from "@/lib/hub/renewal";
 import { followPushRenewals } from "@/lib/push";
 import { useStore } from "@/lib/machines/store";
@@ -21,7 +23,7 @@ import { endHubShell, HubShell, shellCourier } from "./hub-shell";
 import { setHubShell } from "@/features/machines/shells";
 import { AuthScreen, ClearFailures } from "./auth-screen";
 import { isAccountPath } from "./devices-route";
-import { deletingAccount, type HeldSession, signInAgainToPair, signOut, wipeAccountHere } from "./sign-out";
+import { deletingAccount, type HeldSession, ownsKeptSession, signInAgainToPair, signOut, wipeAccountHere } from "./sign-out";
 import { SignOutChoice, SignOutDialog } from "./sign-out-dialog";
 import { Centered, ConfirmAlert, ErrorLine, errorText, Note, Panel, primary, quiet } from "./ui";
 import { APP_PATH, bootRoute, frontPage, goPublic, isAuthPath, isFrontPath, publicPage, SIGN_IN_PATH, usePathname } from "@/features/landing/route";
@@ -130,6 +132,7 @@ function startLink(account: CloudAccount, origin: string): HubLink {
     token: () => account.session.token,
     signKey: account.keys.sign.privateKey,
     renew: () => account.renewSession(),
+    signal: account.life.signal,
   });
   link.start();
   return link;
@@ -217,7 +220,10 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         const failures = await wipeRemoved(account, link, store);
         return setPhase({ kind: "removed", failures });
       }
-      clearSession();
+      // Its sign-in ends with its session, the keys kept: the browser's other pages in it stop too (`life/v1`). A
+      // sign-in made in this browser since keeps the session it saved (`ownsKeptSession`).
+      const ended = await account.life.end().catch(() => null);
+      if (await ownsKeptSession(store, ended, account.session.token)) clearSession();
       endHubShell();
       setPhase({ kind: "refused", reason: refusal ?? "denied", account });
     },
@@ -256,6 +262,9 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         // The page's account from before (a screen moving on) renews nothing any more: this one does.
         if (opened.current && opened.current !== account) opened.current.stopSession();
         opened.current = account;
+        // Another page ended its sign-in (signed out, wiped, signed in again): this one stops and goes to the sign-in
+        // page, clearing nothing the browser shares — a sign-in there since takes this page on as it loads.
+        activeCleanups.current.push(account.life.onLeft(() => void (stale() || (teardownActive(), endHubShell(), location.replace(SIGN_IN_PATH)))));
         if (account.refusal) return await refused(account, null);
         let link: HubLink | null = null;
         let stopped = false;
@@ -330,13 +339,13 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         follower.start();
         activeCleanups.current.push(() => follower.stop());
         // The relays channels go through (relay-and-plans §2.6); the hub carries one only when none can.
-        const relays = new RelayPool({ api, account });
+        const relays = new RelayPool({ api: account.api, account, signal: account.life.signal });
         relays.start();
         activeCleanups.current.push(() => relays.stop());
         // Every machine of the account, each on its copy until it is wanted
         // live, and the one this browser last had in view brought back.
         endHubShell();
-        const shell = new HubShell({ api, account, link, relays, store, queryClient });
+        const shell = new HubShell({ api: account.api, account, link, relays, store: gatedStore(store, account.life), transact: accountTransact(account), queryClient });
         setHubShell(shell);
         // Every admin page renews the identity keys of the devices that run AI a removed device could control
         // (docs/host-identity-rotation.md §4.2); every page shows where they stand.
@@ -359,7 +368,10 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           return setPhase({ kind: "clockSkew", session, serverTimeMs: error.serverTimeMs ?? null, detectedAtMs: Date.now(), held });
         }
         if ((error instanceof HubApiError && error.status === 401) || (error instanceof AccountError && error.kind === "refused")) {
-          clearSession();
+          // The sign-in this page opened (if it is still the browser's) ends with the session it clears; one made in
+          // this browser since keeps its own (`ownsKeptSession`).
+          const ended = await opened.current?.life.end().catch(() => null);
+          if (await ownsKeptSession(store, ended, held.token)) clearSession();
           // Someone who was signed in here: the sign-in form, not the landing page.
           if (publicPage(location.pathname) === "landing") goPublic(SIGN_IN_PATH, { replace: true });
           return setPhase({ kind: "auth", error: undefined });
@@ -637,8 +649,8 @@ function StatusScreen({
   );
 }
 
+/** The sign-in page. The session was cleared already if it was this page's (`ownsKeptSession`): one kept now is another sign-in's, and stays. */
 function goSignIn() {
-  clearSession();
   location.replace(SIGN_IN_PATH);
 }
 
@@ -822,19 +834,22 @@ export function ErrorScreen({ message, held }: { message: string; held?: HeldSes
 }
 
 /**
- * This device was removed from the account (the chain says so): forget its
- * keys (user keys, the cached keyring, its device keys) and every offline
- * copy and the key that sealed them, and stop talking to the hub as it.
- * Every clear is waited for; what failed comes back, to be shown.
+ * This device was removed from the account (the chain says so): forget its keys (user keys, the cached keyring,
+ * its device keys) and every offline copy and the key that sealed them, and stop talking to the hub as it. Every
+ * clear is waited for; what failed comes back, to be shown. The kept session goes too when it is this sign-in's
+ * (`ownsKeptSession`). Found in a later sign-in of the account, the page goes to the sign-in page, as when another
+ * page ends its sign-in, and nothing comes back: it shows nothing before it goes. Exported for tests.
  */
-async function wipeRemoved(account: CloudAccount, link: HubLink | null, store: KeyStore): Promise<string[]> {
+export async function wipeRemoved(account: CloudAccount, link: HubLink | null, store: KeyStore): Promise<string[]> {
   account.stopSession();
   link?.stop();
   endHubShell();
-  clearSession();
   const failures = await wipeAccountHere(account, store);
   if (failures.length) console.warn("cloud: the removed device could not clear:", failures);
-  return failures;
+  if (await ownsKeptSession(store, account.wipedIn, account.session.token)) clearSession();
+  if (account.wipedIn !== "again") return failures;
+  location.replace(SIGN_IN_PATH);
+  return new Promise<never>(() => undefined);
 }
 
 /** Exported so the screen can be previewed on its own. */

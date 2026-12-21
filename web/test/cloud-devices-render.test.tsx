@@ -1931,12 +1931,14 @@ test("M1, L1, N3 & N4: sign-out, wipe, and cross-tab BroadcastChannel seal host-
     assert.equal(backing.has(hostNamesKey(a.account)), false, "storage stays empty after mounted DevicesPanel re-render");
 
     // N4: starting a fresh HubShell on re-login unseals the account so names are remembered again.
+    // Signing in again opens the account afresh on this browser (the signed-out object stays stopped).
+    const again = await hub.device("tok", a.store);
     const shell = new HubShell({
-      api: a.api,
-      account: a,
+      api: again.api,
+      account: again,
       link,
       relays: { online: () => false, onChange: () => () => undefined, wake: () => undefined } as never,
-      store: a.store,
+      store: again.store,
       queryClient: new QueryClient(),
     });
     try {
@@ -1981,12 +1983,12 @@ test("M1, L1, N3 & N4: sign-out, wipe, and cross-tab BroadcastChannel seal host-
     handleHostNameStorageEvent({ key: hostNamesKey(a.account), newValue: stray });
     assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: sealed tab removes stray key written by a racing tab on storage event");
 
-    // Browser wipe (`account.wipe()`) also seals & clears its storage.
+    // Browser wipe (`account.wipe()`) also seals & clears its storage — the wipe of the account signed in now.
     unsealRememberedHostNames(a.account);
     const deviceStorage = browserStorage(a.store);
     assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", deviceStorage), true);
     assert.ok(deviceStorage.values.has(hostNamesKey(a.account)));
-    await a.wipe();
+    await again.wipe();
     assert.equal(deviceStorage.values.has(hostNamesKey(a.account)), false, "browser wipe removes remembered host names");
     assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", deviceStorage), false, "browser wipe seals against write-back");
     assert.equal(deviceStorage.values.has(hostNamesKey(a.account)), false, "storage stays empty after wipe + attempted write-back");

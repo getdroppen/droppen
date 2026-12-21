@@ -20,6 +20,20 @@ export interface AccountBasics {
   readonly clock: ChainClock;
   /** Tell the page the account changed. */
   readonly emit: () => void;
+  /** Whether the account stopped on this page (`CloudAccount.stopSession`): nothing more is sent or written for it (`gate.ts`). */
+  readonly stopped?: boolean;
+  /**
+   * Whether nothing more is taken from its mailbox (`AccountLife.mail`, which
+   * a sign-out stops first, `stopped` with it): mail read already is neither
+   * kept nor answered.
+   */
+  readonly mailStopped?: boolean;
+  /**
+   * Whether the account goes on, read now: the browser is still in the
+   * sign-in it opened into (`AccountLife.current`) — a page that finds it is
+   * not stops, and goes to the sign-in page.
+   */
+  readonly current?: () => Promise<boolean>;
 }
 
 /**
@@ -43,6 +57,7 @@ export function accountBasics(of: {
   state: () => ChainState | null;
   clock: () => ChainClock;
   emit: () => void;
+  life: () => { readonly stopped: boolean; readonly mail: { readonly stopped: boolean }; current(): Promise<boolean> };
 }): AccountBasics {
   return Object.freeze({
     get account() {
@@ -57,6 +72,13 @@ export function accountBasics(of: {
     get clock() {
       return of.clock();
     },
+    get stopped() {
+      return of.life().stopped;
+    },
+    get mailStopped() {
+      return of.life().mail.stopped;
+    },
+    current: () => of.life().current(),
     emit: of.emit,
   });
 }

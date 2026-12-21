@@ -86,6 +86,7 @@ import {
 } from "@/lib/e2e";
 import { deviceFingerprint, joinAction } from "./account";
 import { type HubApi, HubApiError, hubErrorKind, isNetworkError, knownMailPurpose, MAIL_MACHINE_KEY, MAIL_PAIRING, type PairingMessage, type PairingSummary } from "./api";
+import { WrapChanged } from "./local-wrap";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -158,6 +159,14 @@ export type ResponderState =
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const retryAfterOf = (error: unknown) => (error instanceof HubApiError ? error.retryAfterMs : undefined);
+
+/** The chain a delivery is checked against could not be read (`reason`): no word on the delivery itself. */
+class ChainUnread extends Error {
+  constructor(readonly reason: unknown) {
+    super(`the account's chain could not be read: ${messageOf(reason)}`);
+    this.name = "ChainUnread";
+  }
+}
 
 export interface ResponderDeps {
   api: Pick<HubApi, "mailbox" | "ackMail" | "openPairing" | "pairingMessages" | "postPairingMessage" | "closePairing">;
@@ -428,25 +437,42 @@ export class PairingResponder {
       this.set({ kind: "verifying" });
       let keys: { epoch: number; key: Bytes }[] | null = null;
       try {
-        // The device that signed "add device" mailed after appending it; a
-        // hub slow to serve that entry gets a few more tries.
-        const retries = this.deps.chainRetries ?? 5;
-        for (let attempt = 0; ; attempt++) {
-          const chain = await this.deps.chain();
-          if (!chain) throw new PairingError("notListed", "the account has no chain");
-          try {
-            keys = await openDelivery(delivery, secret, chain, this.deps.device, this.deps.signPublic, this.deps.noise);
-            break;
-          } catch (error) {
-            if (!(error instanceof PairingError && error.kind === "notListed") || attempt >= retries) throw error;
-            await sleep(this.deps.pollMs ?? 2000);
+        try {
+          // The device that signed "add device" mailed after appending it; a
+          // hub slow to serve that entry gets a few more tries.
+          const retries = this.deps.chainRetries ?? 5;
+          for (let attempt = 0; ; attempt++) {
+            const chain = await this.deps.chain().catch((error: unknown) => {
+              throw new ChainUnread(error);
+            });
+            if (!chain) throw new PairingError("notListed", "the account has no chain");
+            try {
+              keys = await openDelivery(delivery, secret, chain, this.deps.device, this.deps.signPublic, this.deps.noise);
+              break;
+            } catch (error) {
+              if (!(error instanceof PairingError && error.kind === "notListed") || attempt >= retries) throw error;
+              await sleep(this.deps.pollMs ?? 2000);
+            }
           }
+        } catch (error) {
+          // The chain was not read (offline, the hub unwell): nothing is known of the delivery yet. It stays in the
+          // mailbox for the next round, which `loop` waits for through a moment offline.
+          if (error instanceof ChainUnread) throw error.reason;
+          await this.deps.api.ackMail(this.deps.token, m.id).catch(() => undefined);
+          this.fail("badDelivery", "badDelivery", messageOf(error));
+          return true;
         }
-        await this.deps.storeUserKeys(keys);
-      } catch (error) {
-        await this.deps.api.ackMail(this.deps.token, m.id).catch(() => undefined);
-        this.fail("badDelivery", "badDelivery", messageOf(error));
-        return true;
+        // Kept, then acknowledged: keys the key store did not commit leave the
+        // delivery in the mailbox. One whose local key another page replaced
+        // meanwhile takes them on the next round, under the key kept then; any
+        // other failure ends the pairing (`loop`), the delivery unacknowledged.
+        try {
+          await this.deps.storeUserKeys(keys);
+        } catch (error) {
+          if (!(error instanceof WrapChanged)) throw error;
+          console.warn(`pairing: keys not kept yet, the next round tries again: ${error.message}`);
+          return true;
+        }
       } finally {
         for (const k of keys ?? []) k.key.fill(0);
       }

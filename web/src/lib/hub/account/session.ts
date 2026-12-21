@@ -26,12 +26,17 @@ import type { Keyring } from "../keyring";
 import type { AccountBasics, AccountNote } from "./basics";
 import { type Refusal, refusalOf, type Standing } from "./devices";
 import { AccountError, KeysUnreadableError } from "./errors";
-import { AccountLife, mayResumeLife, resumeLife, startLife } from "./life";
+import { AccountStopped, assertLive, type Gate, gatedStorage } from "./gate";
+import { AccountLife, defaultLifeHints, endLife, type LifeHints, mayResumeLife, resumeLife, startLife } from "./life";
 import { RENEW_MARGIN_MS, RENEW_RETRY_MS, SECOND_REFUSAL_MS } from "./limits";
 
 /** What device session management reads of the account beyond its basics. */
 export interface AccountSessionDeps {
   api: HubApi;
+  /** The account's gate (`gate.ts`): once it stopped, no session is taken, kept or renewed, and its stop ends the renewing. */
+  life?: Gate;
+  /** Whether the browser is still in the account's sign-in, read now (`AccountLife.current`): asked before a renewal is sent and before one lands. */
+  signedIn?: () => Promise<boolean>;
   session: HubSession;
   keys: DeviceKeys;
   origin: string;
@@ -57,7 +62,14 @@ export class AccountSession {
   constructor(
     private readonly basics: AccountBasics,
     private readonly deps: AccountSessionDeps,
-  ) {}
+  ) {
+    // However the account stops (`CloudAccount.stopSession`, a sign-out's or a wipe's `life.end()`), its renewing stops with it.
+    deps.life?.signal.addEventListener("abort", () => this.stopSession(), { once: true });
+  }
+
+  private get stopped(): boolean {
+    return this.deps.life?.stopped === true;
+  }
 
   get keepFresh(): boolean {
     return this.keepFreshFlag;
@@ -82,6 +94,8 @@ export class AccountSession {
   renewSession(): Promise<void> {
     this.renewing ??= (async () => {
       try {
+        // Another page signed the browser out or in again since: no session for this one (it stops: `AccountLife`).
+        if (this.deps.signedIn && !(await this.deps.signedIn())) throw new AccountStopped();
         const nonce = await this.deps.api.sessionChallenge(this.basics.account, this.basics.deviceId);
         const timeMs = Date.now();
         const signature = await signHubLogin(
@@ -89,6 +103,10 @@ export class AccountSession {
           this.deps.keys.sign.privateKey,
         );
         const fresh = await this.deps.api.deviceSession({ account: this.basics.account, device: this.basics.deviceId, timeMs, nonce, signature });
+        // An account that stopped while this was on its way — or whose sign-in another page ended meanwhile — takes
+        // nothing of it: not kept, not handed to a request to send again.
+        if (this.deps.signedIn && !(await this.deps.signedIn())) throw new AccountStopped();
+        if (this.deps.life) assertLive(this.deps.life);
         Object.assign(this.deps.session, fresh);
         this.resetClockSkew();
         // The hub took these keys' signature for this id: they are the ones it was registered with.
@@ -115,14 +133,15 @@ export class AccountSession {
   }
 
   async renewAfter401(stale: string): Promise<string | null> {
-    if (this.deps.getRefusal()) return null;
+    // Stopped: the 401 stands, and nothing is sent again.
+    if (this.deps.getRefusal() || this.stopped) return null;
     if (this.renewing) {
       let skewErr: HubApiError | null = null;
       await this.renewing.catch((error: unknown) => {
         if (isClockSkewError(error)) skewErr = error;
       });
       if (skewErr) throw skewErr;
-      return this.deps.getRefusal() ? null : this.deps.session.token || null;
+      return this.deps.getRefusal() || this.stopped ? null : this.deps.session.token || null;
     }
     const now = (this.deps.now ?? Date.now)();
     if (stale !== this.deps.session.token && this.deps.session.token && !this.sessionExpiring(now)) return this.deps.session.token;
@@ -143,6 +162,7 @@ export class AccountSession {
       if (refused) this.setRefusal(refused);
       return null;
     }
+    if (this.stopped) return null;
     this.lastRenewal = { token: this.deps.session.token, atMs: (this.deps.now ?? Date.now)() };
     return this.deps.session.token;
   }
@@ -157,6 +177,7 @@ export class AccountSession {
   }
 
   keepSessionFresh(): void {
+    if (this.stopped) return;
     this.keepFreshFlag = true;
     this.schedule();
     this.deps.onKeepFresh();
@@ -173,7 +194,7 @@ export class AccountSession {
   private schedule(delayMs?: number): void {
     if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = null;
-    if (!this.keepFreshFlag || this.deps.getRefusal()) return;
+    if (!this.keepFreshFlag || this.deps.getRefusal() || this.stopped) return;
     const wait = delayMs ?? Math.max(1000, this.deps.session.expiresMs - Date.now() - RENEW_MARGIN_MS);
     // Long sessions are looked at again every six hours (timers cap at ~24.8 days).
     this.renewTimer = setTimeout(
@@ -221,9 +242,18 @@ export interface OpenableAccount {
 
 /** Options read by {@link openAccount}. */
 export interface OpenAccountOptions {
+  /** Where the device id and acknowledgements are kept (`localStorage`), and older pages' pin and seen record (read, never deleted). */
   storage?: AccountStorage;
+  /**
+   * Device keys that are stored but will not open are replaced, and this
+   * browser signs in as a new device: what a person chooses on the "could not
+   * open its keys" screen. Never on its own.
+   */
   replaceUnreadableKeys?: boolean;
+  /** The waits between reads of a key store that did not give the device keys (`DEVICE_KEYS_RETRY_MS`; tests). */
   keyReadRetryMs?: readonly number[];
+  /** Where the account hears that another page may have ended its sign-in (`AccountLife`; `null`: none). Defaults to the browser's, with `localStorage`. */
+  lifeHints?: LifeHints | null;
 }
 
 /**
@@ -246,7 +276,8 @@ export async function openAccount<T extends OpenableAccount>(
   // A kept session of a browser signed out or wiped since, or signed in to another account, goes no further:
   // no device id is noted, no key read or made, nothing said lost for it (`life.ts`).
   const signedOut = () => new AccountError("refused", "sign in again: this browser was signed out after it kept that session");
-  if (!loginToken && !(await mayResumeLife(store, session.account, storage))) throw signedOut();
+  const kept = loginToken ? null : await mayResumeLife(store, session.account, storage);
+  if (!loginToken && !kept) throw signedOut();
   let id = readFrom(storage, deviceKey(session.account));
   if (!id && session.device) {
     id = session.device;
@@ -278,7 +309,12 @@ export async function openAccount<T extends OpenableAccount>(
     id = null;
   }
   if (!id) {
-    if (!loginToken) throw new AccountError("refused", "sign in again: this browser is not a device of the account yet");
+    if (!loginToken) {
+      // The sign-in the session was kept under ends with it, for every page of it (no other made since): it holds
+      // no device this browser can be any more.
+      if (kept?.id) await endLife(store, { id: kept.id, account: session.account }, storage).catch(() => undefined);
+      throw new AccountError("refused", "sign in again: this browser is not a device of the account yet");
+    }
     // The device whose keys this browser lost, if it did: the one that adds this one offers to remove it (`replaces`).
     id = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: readFrom(storage, lostDeviceKey(session.account)) });
     writeTo(storage, deviceKey(session.account), id);
@@ -290,7 +326,10 @@ export async function openAccount<T extends OpenableAccount>(
   const lifeId = loginToken ? await startLife(store, session.account, storage) : await resumeLife(store, session.account, storage, session.device === id);
   if (lifeId === null) throw signedOut();
   const own: HubSession = session.device === id ? { ...session } : { account: session.account, token: "", expiresMs: 0, device: id };
-  const { account, session: sessionFlow } = create(own, id, keys, storage, new AccountLife(lifeId, session.account, store, storage));
+  const life = new AccountLife(lifeId, session.account, store, storage, opts.lifeHints === undefined ? defaultLifeHints(storage) : opts.lifeHints);
+  const { account, session: sessionFlow } = create(own, id, keys, storage, life);
+  // What the account opened notes from here on: nothing once it stopped (a device registered afresh in its stead notes its own).
+  const notes = gatedStorage(storage, life);
   account.lostDevice = readFrom(storage, lostDeviceKey(session.account));
   account.lostWhy = account.lostDevice ? readFrom(storage, lostWhyKey(session.account)) : null;
   api.renew = account.renewer;
@@ -329,22 +368,29 @@ export async function openAccount<T extends OpenableAccount>(
       } catch (e) {
         console.warn("cloud account: could not read the chain to check the removal:", e);
       }
-      // Not a device of the chain, and the hub no longer has it: what the sign-in is for is a new one.
-      if (mayRegisterAfresh && refused === "denied" && unjoined()) return (await registerAfresh(false)) ?? account;
+      // Not a device of the chain, and the hub no longer has it: what the sign-in is for is a new one. Not
+      // registered, the sign-in this open began ends with it: no session is kept for it.
+      if (mayRegisterAfresh && refused === "denied" && unjoined()) {
+        const fresh = await registerAfresh(false).catch(async (error: unknown) => {
+          await life.end().catch(() => undefined);
+          throw error;
+        });
+        return fresh ?? account;
+      }
     }
     return account;
   }
   // A lost device the account no longer lists (removed from another device) is no longer worth saying.
   if (account.lostDevice && account.chain && !account.chain.device(account.lostDevice)) {
-    forgetIn(storage, lostDeviceKey(account.account));
-    forgetIn(storage, lostWhyKey(account.account));
+    forgetIn(notes, lostDeviceKey(account.account));
+    forgetIn(notes, lostWhyKey(account.account));
     account.lostDevice = null;
     account.lostWhy = null;
   }
   // "Sign in again" asked for a device the chain names by now (added
   // meanwhile, from the QR code it showed), or for another id: not wanted.
   const asked = readFrom(storage, afreshKey(account.account));
-  if (asked !== null && (asked !== account.deviceId || !unjoined())) forgetIn(storage, afreshKey(account.account));
+  if (asked !== null && (asked !== account.deviceId || !unjoined())) forgetIn(notes, afreshKey(account.account));
   // Asked for, or past its code window: a new device, whose window is open.
   // If the hub will not register one now, this one stays: its QR code still works.
   if (mayRegisterAfresh && loginToken && unjoined() && (asked === account.deviceId || (await sessionFlow.codeWindowLapsed()))) {

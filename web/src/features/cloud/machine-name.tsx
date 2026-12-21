@@ -28,7 +28,7 @@ import { MachineChannel } from "@/lib/hub/machine";
 import type { RelayPool } from "@/lib/hub/relays";
 import { HubCopySource, signKeyAt } from "@/lib/hub/copy-source";
 import { MachineStatusReader } from "@/lib/hub/machine-status";
-import { type MachineMirror, mirrorSeal, type Transact } from "@/lib/hub/mirror";
+import { accountTransact, type MachineMirror, mirrorSeal, type Transact } from "@/lib/hub/mirror";
 import { DISPLAY_NAME_MAX, machineDisplayName, recentAlarms, type StatusState, StreamClient } from "@/lib/hub/streams";
 import { type PipeOpener, tunnelTransport } from "@/lib/transport/tunnel";
 import type { CopyWarning } from "@/lib/hub/plan";
@@ -199,7 +199,7 @@ export function useMirrorStatus(mirror: MachineMirror | null | undefined): Statu
 }
 
 /** What a status reader needs of the account (`CloudAccount` is one). */
-export type StatusAccount = Pick<CloudAccount, "account" | "api" | "session" | "machine" | "machineKeys" | "onChange"> & Partial<Pick<CloudAccount, "chain" | "sync">>;
+export type StatusAccount = Pick<CloudAccount, "account" | "api" | "session" | "machine" | "machineKeys" | "onChange"> & Partial<Pick<CloudAccount, "chain" | "sync" | "life">>;
 
 /** Which key epochs a reader was opened with: a different set is a different reader. */
 const epochsOf = (epochs: ReadonlyMap<number, MachineKey>) => [...epochs.keys()].sort((a, b) => a - b).join(",");
@@ -238,7 +238,8 @@ export async function openStatusReader(
           },
         })
       : null;
-  const reader = new MachineStatusReader({ account: account.account, machine, source: HubCopySource.over(mk && client ? { mk, client } : null), transact, seal: mirrorSeal(store) });
+  // Its copy is the account's to write: nothing once it stopped (`accountTransact`).
+  const reader = new MachineStatusReader({ account: account.account, machine, source: HubCopySource.over(mk && client ? { mk, client } : null), transact: transact ?? accountTransact(account), seal: mirrorSeal(store) });
   return { reader, client, epochs: epochsOf(epochs) };
 }
 
