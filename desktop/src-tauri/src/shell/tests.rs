@@ -1,3 +1,6 @@
+//! Unit tests for the desktop shell's server environment, login hand-off,
+//! and recovery rules.
+
 use super::*;
 
 fn inherited_with_test_hub() -> Vec<(String, String)> {

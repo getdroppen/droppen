@@ -33,6 +33,8 @@
 
 mod connect;
 
+pub use connect::Opening;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -40,22 +42,19 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use droppen_desktop_core::accounts::{self, Cli, Ensured, APP_ACCOUNT};
-use droppen_desktop_core::credentials::{generate_password, Credential, LayeredStore};
+use droppen_desktop_core::credentials::{Credential, LayeredStore};
 use droppen_desktop_core::dirs::ShellDirs;
 use droppen_desktop_core::env_path::{self, AiClis};
 use droppen_desktop_core::instance::{self, LockState, Ownership};
-use droppen_desktop_core::server::{self, ApiError, Login};
+use droppen_desktop_core::server;
 use droppen_desktop_core::sidecar::{self, Backoff, Event, PidRecord, Spec, Supervisor};
 use droppen_desktop_core::state::ShellState;
-// *Open in Browser*'s hand-off: AppleScript on macOS, a page only this user
-// can read on Linux.
-#[cfg(not(target_os = "linux"))]
-use droppen_desktop_core::browser;
 use droppen_desktop_core::{port, web, INSTANCE};
 
-#[cfg(target_os = "linux")]
-use crate::linux_browser as browser;
 use crate::window::MAIN;
+#[cfg(test)]
+use connect::handed_off_since;
+use connect::{RELOGINS, RELOGIN_WINDOW};
 
 /// How long a stop waits for the server after `SIGTERM` before `SIGKILL`.
 const STOP_GRACE: Duration = Duration::from_secs(5);

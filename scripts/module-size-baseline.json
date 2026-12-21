@@ -2,7 +2,6 @@
   "maxLoc": 1000,
   "files": {
     "desktop/core/src/update.rs": 1180,
-    "desktop/src-tauri/src/shell.rs": 1142,
     "web/src/features/cloud/account-settings.tsx": 1119,
     "web/src/features/cloud/cloud-bar.tsx": 1051,
     "web/src/features/cloud/devices.tsx": 1135,

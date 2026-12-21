@@ -1,10 +1,33 @@
+//! Connecting the desktop shell to its local server: waiting for the child
+//! process to answer, signing in with bounded recovery, re-logging in after a
+//! restart or revoked session, and handing off one-time sign-ins for *Open in
+//! Browser*.
+
+use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
+
+use droppen_desktop_core::accounts::Cli;
+use droppen_desktop_core::credentials::{generate_password, Credential};
+use droppen_desktop_core::instance;
+use droppen_desktop_core::server::{self, ApiError, Login};
+// *Open in Browser*'s hand-off: AppleScript on macOS, a page only this user
+// can read on Linux.
+#[cfg(not(target_os = "linux"))]
+use droppen_desktop_core::browser;
+use droppen_desktop_core::{web, INSTANCE};
+
+#[cfg(target_os = "linux")]
+use crate::linux_browser as browser;
+
+use super::{held_message, Budget, Phase, Shell};
+
 /// How long a start may take, all retries included, before it is a failure.
 const START_DEADLINE: Duration = Duration::from_secs(120);
 
 /// At most this many re-logins in [`RELOGIN_WINDOW`]; past it the app shows its
 /// own error page instead of logging in again.
-const RELOGINS: usize = 5;
-const RELOGIN_WINDOW: Duration = Duration::from_secs(600);
+pub(super) const RELOGINS: usize = 5;
+pub(super) const RELOGIN_WINDOW: Duration = Duration::from_secs(600);
 
 /// Why a login could not be had.
 enum LoginFailure {
@@ -28,12 +51,12 @@ pub enum Opening {
 impl Shell {
     /// Log in and hand the login to the windows: `asking` (a window's label) at
     /// `next`, every other window at the page it shows.
-    fn connect(&self, next: &str, asking: &str) -> Result<(), String> {
+    pub(super) fn connect(&self, next: &str, asking: &str) -> Result<(), String> {
         let guard = self.connecting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.connect_locked(&guard, next, asking)
     }
 
-    fn connect_locked(&self, _guard: &MutexGuard<'_, ()>, next: &str, asking: &str) -> Result<(), String> {
+    pub(super) fn connect_locked(&self, _guard: &MutexGuard<'_, ()>, next: &str, asking: &str) -> Result<(), String> {
         let deadline = Instant::now() + START_DEADLINE;
         let mut last = String::from("the server did not start");
         let (port, login) = loop {
@@ -341,7 +364,7 @@ impl Shell {
 
     /// Count one re-login; `false` once [`RELOGINS`] were made in
     /// [`RELOGIN_WINDOW`].
-    fn count_relogin(&self) -> bool {
+    pub(super) fn count_relogin(&self) -> bool {
         let mut recent = self.relogins.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
         while recent.front().is_some_and(|at| now.duration_since(*at) > RELOGIN_WINDOW) {
@@ -357,6 +380,6 @@ impl Shell {
 
 /// Whether a login was handed to every window after a window asked for one
 /// at `asked` — which then has it already.
-fn handed_off_since(handed_off: Option<Instant>, asked: Instant) -> bool {
+pub(super) fn handed_off_since(handed_off: Option<Instant>, asked: Instant) -> bool {
     handed_off.is_some_and(|at| at > asked)
 }
