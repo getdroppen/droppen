@@ -11,7 +11,7 @@ import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice } from "@/features/sessions/composer-controls";
 import { effectiveActivityBanner, PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
-import { SessionComposerTray } from "@/features/sessions/composer-tray";
+import { SessionComposerTray, SessionNarrowSummaryChip, SessionTrayStateProvider } from "@/features/sessions/composer-tray";
 import {
   attachmentPaths,
   ComposerBox,
@@ -193,12 +193,7 @@ function ComposerDraftBox({
   tray?: ReactNode;
   chips: ReactNode;
   rightChips?: ReactNode;
-  sendBase: {
-    disabled: boolean;
-    label: string;
-    busy: boolean;
-    queues?: boolean;
-  };
+  sendBase: { disabled: boolean; label: string; busy: boolean; queues?: boolean };
 }) {
   const [text, setTextState] = useState(initialText);
   useUnsavedState("session-draft", text.trim().length > 0);
@@ -275,10 +270,8 @@ function ComposerDraftBox({
       placeholderImportant={placeholderImportant}
       chips={chips}
       rightChips={rightChips}
-      send={{
-        ...sendBase,
-        disabled: sendBase.disabled || (!text.trim() && attachments.attachments.length === 0),
-      }}
+      shrinkLeft
+      send={{ ...sendBase, disabled: sendBase.disabled || (!text.trim() && attachments.attachments.length === 0) }}
     />
   );
 }
@@ -960,38 +953,40 @@ export const Composer = memo(function Composer({
             {t("instant chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused")}
           </p>
         )}
-        <ComposerDraftBox
-          draftKey={draftKey}
-          initialText={textRef.current}
-          textRef={textRef}
-          readyAttachmentsRef={readyAttachmentsRef}
-          draftSenderRef={draftSenderRef}
-          draftApiRef={draftApiRef}
-          attachments={{ ...attachmentState, heldBack: queue.some((m) => m.clientMessageId === attachmentState.heldBackFor) ? attachmentState.heldBack : 0 }}
-          disabled={shut}
-          onSubmit={() => void submit()}
-          placeholderImportant={shut || !stateIn || questionPending || !canSend}
-          placeholder={
-            shut
-              ? (detail.sendBlockReason ?? t("the device is offline — this is a read-only copy"))
-              : !stateIn
-                ? t("loading session…")
-                : questionPending
-                  ? t("answer the question above first")
-                  : canSend
-                    ? withSendHint(sendsAnswer ? t("type your answer…") : t("send a message to this session…"), sendHint)
-                    : `${detail.sendBlockReason ?? t("session is busy")} — ${t("messages are queued")}`
-          }
-          tray={<SessionComposerTray source={source} id={id} detail={detail} toolTick={toolTick} stateIn={stateIn} />}
-          chips={stateIn && <ComposerChoiceChips source={source} choice={choice} permission={false} />}
-          rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} />}
-          sendBase={{
-            disabled: send.isPending || shut || !stateIn || questionPending || anyFailed,
-            label: sendsAnswer ? t("send as your answer") : willQueue ? t("add to queue") : t("send"),
-            busy: send.isPending || sendQueued,
-            queues: willQueue,
-          }}
-        />
+        <SessionTrayStateProvider source={source} id={id} detail={detail} toolTick={toolTick} stateIn={stateIn}>
+          <ComposerDraftBox
+            draftKey={draftKey}
+            initialText={textRef.current}
+            textRef={textRef}
+            readyAttachmentsRef={readyAttachmentsRef}
+            draftSenderRef={draftSenderRef}
+            draftApiRef={draftApiRef}
+            attachments={{ ...attachmentState, heldBack: queue.some((m) => m.clientMessageId === attachmentState.heldBackFor) ? attachmentState.heldBack : 0 }}
+            disabled={shut}
+            onSubmit={() => void submit()}
+            placeholderImportant={shut || !stateIn || questionPending || !canSend}
+            placeholder={
+              shut
+                ? (detail.sendBlockReason ?? t("the device is offline — this is a read-only copy"))
+                : !stateIn
+                  ? t("loading session…")
+                  : questionPending
+                    ? t("answer the question above first")
+                    : canSend
+                      ? withSendHint(sendsAnswer ? t("type your answer…") : t("send a message to this session…"), sendHint)
+                      : `${detail.sendBlockReason ?? t("session is busy")} — ${t("messages are queued")}`
+            }
+            tray={<SessionComposerTray />}
+            chips={<>{stateIn && <ComposerChoiceChips source={source} choice={choice} permission={false} />}<SessionNarrowSummaryChip /></>}
+            rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} iconOnlyNarrow />}
+            sendBase={{
+              disabled: send.isPending || shut || !stateIn || questionPending || anyFailed,
+              label: sendsAnswer ? t("send as your answer") : willQueue ? t("add to queue") : t("send"),
+              busy: send.isPending || sendQueued,
+              queues: willQueue,
+            }}
+          />
+        </SessionTrayStateProvider>
       </div>
     </div>
   );

@@ -3,15 +3,17 @@
  * - New sessions show where the session runs on the left (device, relay/latency
  *   status right after the device, directory, git branch) and account on the right.
  * - Existing sessions show only run-context readouts (quota, context, checklist)
- *   on the right, and omit the top bar entirely when all three are absent.
+ *   on the right at >= 40rem tray width, and omit the top bar entirely when all
+ *   three are absent or below 40rem (where the summary chip moves into the
+ *   bottom toolbar right after the effort chip).
  *
  * Below `40rem` (640px) tray container width (phones and narrow split panes),
- * right-side controls collapse into a single summary chip (`TraySummaryChip`)
- * instead of scrolling horizontally, while left-side items truncate safely so
- * long names never push the summary chip out of the tray.
+ * new-session right-side controls collapse into `TraySummaryChip` in the top
+ * bar while existing-session run context renders as `SessionNarrowSummaryChip`
+ * in the bottom toolbar so the top bar takes 0px height.
  */
 import { DesktopIcon, FolderIcon, GitBranchIcon } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
@@ -110,6 +112,7 @@ function TrayConnectionStatus({ info, className }: { info: MachineInfo; classNam
  */
 export function ComposerTrayTop({
   showWhere = true,
+  wideOnly = false,
   deviceControl,
   directoryControl,
   cwd,
@@ -119,6 +122,8 @@ export function ComposerTrayTop({
 }: {
   /** Show device, directory, branch, and connection status in the top-left (new session only; omitted on existing sessions). */
   showWhere?: boolean;
+  /** Hide the entire top bar (and its outer tray chrome) below `40rem` tray width (existing sessions whose narrow chip lives in the bottom toolbar). */
+  wideOnly?: boolean;
   /** Interactive device picker (new session with multiple devices); falls back to a static device label. */
   deviceControl?: ReactNode;
   /** Interactive directory chip (new session); falls back to a static directory label when `cwd` is set. */
@@ -137,8 +142,11 @@ export function ComposerTrayTop({
   const dirName = cwd ? basename(cwd) || cwd : null;
   return (
     <div
-      data-composer-tray-top=""
-      className="flex min-h-[38px] min-w-0 items-center gap-1 overflow-hidden px-[1px] py-[3px]"
+      data-composer-tray-top={wideOnly ? "wide" : "always"}
+      className={cn(
+        "min-h-[38px] min-w-0 items-center gap-1 overflow-hidden px-[1px] py-[3px]",
+        wideOnly ? "hidden @[40rem]/tray:flex" : "flex",
+      )}
     >
       {showWhere && (
         <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
@@ -175,25 +183,108 @@ export function ComposerTrayTop({
   );
 }
 
-function SessionComposerTrayBody({
-  detail,
-  checklist,
-  quota,
-  loading,
-  stateIn,
-}: {
+interface SessionTraySnapshot {
+  info: MachineInfo;
   detail: FeedState;
   checklist: Checklist | null;
   quota: ComposerQuotaData | null;
   loading: boolean;
   stateIn: boolean;
+}
+
+const SessionTrayContext = createContext<SessionTraySnapshot | null>(null);
+
+/** Mounted only when `stateIn && source !== "acp"` so neither `useQuota` nor `useLocalAccountSupport` probes early. */
+function LiveSessionTrayStateProvider({
+  source,
+  info,
+  detail,
+  checklist,
+  checklistLoading,
+  children,
+}: {
+  source: Source;
+  info: MachineInfo;
+  detail: FeedState;
+  checklist: Checklist | null;
+  checklistLoading: boolean;
+  children: ReactNode;
 }) {
+  const quotaState = useComposerQuotaState(source, detail.account?.id ?? null);
+  const value = useMemo<SessionTraySnapshot>(
+    () => ({
+      info,
+      detail,
+      checklist,
+      quota: quotaState.data,
+      loading: checklistLoading || quotaState.loading,
+      stateIn: true,
+    }),
+    [info, detail, checklist, quotaState.data, checklistLoading, quotaState.loading],
+  );
+  return <SessionTrayContext.Provider value={value}>{children}</SessionTrayContext.Provider>;
+}
+
+/**
+ * Lifts shared existing-session checklist and quota queries once so both the
+ * wide tray top bar (`>= 40rem`) and the narrow bottom-toolbar summary chip
+ * (`< 40rem`) read the same snapshot without duplicate subscriptions or timers.
+ */
+export function SessionTrayStateProvider({
+  source,
+  id,
+  detail,
+  toolTick,
+  stateIn,
+  children,
+}: {
+  source: Source;
+  id: string;
+  detail: FeedState;
+  toolTick: number;
+  stateIn: boolean;
+  children: ReactNode;
+}) {
+  // Checklist stays in the provider so wide and narrow layouts share one
+  // refetch timer across stateIn changes; quota hooks mount only when stateIn.
+  const info = useInfoOf(useMachine());
+  const checklistState = useChecklistState(source, id, toolTick);
+  const loading = info.state !== "offline" && checklistState.loading;
+  const fallbackValue = useMemo<SessionTraySnapshot>(
+    () => ({
+      info,
+      detail,
+      checklist: checklistState.data,
+      quota: null,
+      loading,
+      stateIn,
+    }),
+    [info, detail, checklistState.data, loading, stateIn],
+  );
+  if (stateIn && source !== "acp") {
+    return (
+      <LiveSessionTrayStateProvider
+        source={source}
+        info={info}
+        detail={detail}
+        checklist={checklistState.data}
+        checklistLoading={checklistState.loading}
+      >
+        {children}
+      </LiveSessionTrayStateProvider>
+    );
+  }
+  return <SessionTrayContext.Provider value={fallbackValue}>{children}</SessionTrayContext.Provider>;
+}
+
+function SessionComposerTrayBody({ detail, checklist, quota, loading, stateIn }: Omit<SessionTraySnapshot, "info">) {
   const hasContext = stateIn && contextPct(detail.contextTokens, detail.contextWindow) !== null;
   const hasContent = Boolean(quota || hasContext || checklist);
   if (!hasContent && !loading) return null;
   return (
     <ComposerTrayTop
       showWhere={false}
+      wideOnly
       extra={
         hasContent ? (
           <>
@@ -203,80 +294,71 @@ function SessionComposerTrayBody({
           </>
         ) : undefined
       }
-      summary={
-        hasContent
-          ? {
-              kind: "session",
-              quota,
-              checklist,
-              contextTokens: stateIn ? detail.contextTokens : null,
-              contextWindow: detail.contextWindow,
-            }
-          : undefined
+    />
+  );
+}
+
+function SessionComposerTrayFromContext() {
+  const snapshot = useContext(SessionTrayContext);
+  if (!snapshot) return null;
+  return <SessionComposerTrayBody {...snapshot} />;
+}
+
+/**
+ * Presentational tray top bar for an existing session composer (`>= 40rem` only).
+ * Consumes `SessionTrayStateProvider` when present, or lifts state directly when
+ * mounted standalone.
+ */
+export function SessionComposerTray(
+  props:
+    | {
+        source: Source;
+        id: string;
+        detail: FeedState;
+        toolTick: number;
+        stateIn: boolean;
       }
-    />
-  );
-}
-
-/** Mounted only when `stateIn && source !== "acp"` so neither `useQuota` nor `useLocalAccountSupport` probes early. */
-function LiveSessionComposerTray({
-  source,
-  detail,
-  checklist,
-  checklistLoading,
-}: {
-  source: Source;
-  detail: FeedState;
-  checklist: Checklist | null;
-  checklistLoading: boolean;
-}) {
-  const quotaState = useComposerQuotaState(source, detail.account?.id ?? null);
+    | Record<string, never>,
+) {
+  const snapshot = useContext(SessionTrayContext);
+  if (snapshot) return <SessionComposerTrayBody {...snapshot} />;
+  if (!("source" in props) || !props.source) return null;
   return (
-    <SessionComposerTrayBody
-      detail={detail}
-      checklist={checklist}
-      quota={quotaState.data}
-      loading={checklistLoading || quotaState.loading}
-      stateIn
-    />
+    <SessionTrayStateProvider
+      source={props.source}
+      id={props.id}
+      detail={props.detail}
+      toolTick={props.toolTick}
+      stateIn={props.stateIn}
+    >
+      <SessionComposerTrayFromContext />
+    </SessionTrayStateProvider>
   );
 }
 
-/** Presentational tray top bar for an existing session composer (lifts shared checklist once and mounts quota only when live). */
-export function SessionComposerTray({
-  source,
-  id,
-  detail,
-  toolTick,
-  stateIn,
-}: {
-  source: Source;
-  id: string;
-  detail: FeedState;
-  toolTick: number;
-  stateIn: boolean;
-}) {
-  // Checklist stays in the outer tray so wide and narrow layouts share one
-  // refetch timer across stateIn changes; quota hooks mount only when stateIn.
-  const info = useInfoOf(useMachine());
-  const checklistState = useChecklistState(source, id, toolTick);
-  if (stateIn && source !== "acp") {
-    return (
-      <LiveSessionComposerTray
-        source={source}
-        detail={detail}
-        checklist={checklistState.data}
-        checklistLoading={checklistState.loading}
+/**
+ * Narrow-width (`< 40rem`) existing-session summary chip rendered inside the
+ * bottom composer toolbar right after effort so the top bar takes 0px height.
+ */
+export function SessionNarrowSummaryChip() {
+  const snapshot = useContext(SessionTrayContext);
+  if (!snapshot) return null;
+  const { info, detail, checklist, quota, stateIn } = snapshot;
+  const hasContext = stateIn && contextPct(detail.contextTokens, detail.contextWindow) !== null;
+  if (!quota && !hasContext && !checklist) return null;
+  return (
+    <span data-composer-narrow-summary="" className="inline-flex shrink-0 items-center @[40rem]/tray:hidden">
+      <TraySummaryChip
+        info={info}
+        inline
+        summary={{
+          kind: "session",
+          quota,
+          checklist,
+          contextTokens: stateIn ? detail.contextTokens : null,
+          contextWindow: detail.contextWindow,
+        }}
       />
-    );
-  }
-  return (
-    <SessionComposerTrayBody
-      detail={detail}
-      checklist={checklistState.data}
-      quota={null}
-      loading={info.state !== "offline" && checklistState.loading}
-      stateIn={stateIn}
-    />
+    </span>
   );
 }

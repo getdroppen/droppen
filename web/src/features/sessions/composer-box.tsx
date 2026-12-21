@@ -425,6 +425,7 @@ export function ComposerBox({
   onSubmit,
   chips,
   rightChips,
+  shrinkLeft = false,
   send,
   autoFocus = false,
   enterSends = false,
@@ -449,6 +450,8 @@ export function ComposerBox({
   chips?: ReactNode;
   /** Right-side pickers next to voice & send (permission mode). */
   rightChips?: ReactNode;
+  /** Group left-side controls so the model chip truncates first before wrapping right-side controls. */
+  shrinkLeft?: boolean;
   send: {
     disabled: boolean;
     /** The button's name: send, add to queue, send as your answer, start session. */
@@ -635,57 +638,69 @@ export function ComposerBox({
       />
       {allowVoice && voice.visible && <VoiceNotice voice={voice} />}
       {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
-      {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. Wraps cleanly when custom model input or long labels need room. */}
+      {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. With shrinkLeft (existing sessions), the model chip truncates first while the right group wraps as a unit below ~354px, and left controls wrap individually below 18rem. */}
       <div data-composer-bar="" className="flex flex-wrap items-center gap-1 px-[7px] pb-[7px] max-md:gap-0.5">
-        {allowAttach && (
-          <>
-            <input
-              ref={fileInputRef}
-              type="file"
-              disabled={disabled}
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) attachments.addFiles(e.target.files);
-                e.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              title={t("attach files (or paste into the message box)")}
-              disabled={disabled}
-              onClick={() => fileInputRef.current?.click()}
-              className="flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40"
-            >
-              <PlusIcon className="size-4.5" />
-            </button>
-            {/* Phones only: accept="image/*" with no capture attribute makes
-                the OS offer the camera AND the photo library, where the
-                generic file picker buries both behind a file browser. */}
-            <input
-              ref={imageInputRef}
-              type="file"
-              disabled={disabled}
-              multiple
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) attachments.addFiles(e.target.files);
-                e.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              title={t("take or choose a photo")}
-              disabled={disabled}
-              onClick={() => imageInputRef.current?.click()}
-              className="flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 md:hidden"
-            >
-              <CameraIcon className="size-4" />
-            </button>
-          </>
-        )}
-        {chips}
+        {(() => {
+          const leftItems = (
+            <>
+              {allowAttach && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    disabled={disabled}
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files) attachments.addFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    title={t("attach files (or paste into the message box)")}
+                    disabled={disabled}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40"
+                  >
+                    <PlusIcon className="size-4.5" />
+                  </button>
+                  {/* Phones only: accept="image/*" with no capture attribute makes
+                      the OS offer the camera AND the photo library, where the
+                      generic file picker buries both behind a file browser. */}
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    disabled={disabled}
+                    multiple
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files) attachments.addFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    title={t("take or choose a photo")}
+                    disabled={disabled}
+                    onClick={() => imageInputRef.current?.click()}
+                    className="flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 md:hidden"
+                  >
+                    <CameraIcon className="size-4" />
+                  </button>
+                </>
+              )}
+              {chips}
+            </>
+          );
+          if (!shrinkLeft) return leftItems;
+          return (
+            <div data-composer-bar-left="" className="flex min-w-[min(100%,14rem)] flex-1 items-center gap-1 max-md:gap-0.5 md:min-w-[min(100%,15rem)] @max-[18rem]/tray:flex-wrap">
+              {leftItems}
+            </div>
+          );
+        })()}
         {/* Permission, voice input and send stay together at the right; wraps cleanly without overlapping left chips. */}
         <span className="ml-auto flex max-w-full shrink-0 items-center gap-1 max-md:gap-0.5">
           {rightChips}
@@ -714,12 +729,17 @@ export function ComposerBox({
 
   if (!tray) return card;
   return (
-    <div
-      data-composer-tray=""
-      className="@container/tray has-[[data-composer-tray-top]]:rounded-xl has-[[data-composer-tray-top]]:border has-[[data-composer-tray-top]]:border-border-tray has-[[data-composer-tray-top]]:bg-tray has-[[data-composer-tray-top]]:px-0.5 has-[[data-composer-tray-top]]:pb-0.5"
-    >
-      {tray}
-      {card}
+    <div className="@container/tray">
+      <div
+        data-composer-tray=""
+        className={cn(
+          "has-[[data-composer-tray-top=always]]:rounded-xl has-[[data-composer-tray-top=always]]:border has-[[data-composer-tray-top=always]]:border-border-tray has-[[data-composer-tray-top=always]]:bg-tray has-[[data-composer-tray-top=always]]:px-0.5 has-[[data-composer-tray-top=always]]:pb-0.5",
+          "@[40rem]/tray:has-[[data-composer-tray-top]]:rounded-xl @[40rem]/tray:has-[[data-composer-tray-top]]:border @[40rem]/tray:has-[[data-composer-tray-top]]:border-border-tray @[40rem]/tray:has-[[data-composer-tray-top]]:bg-tray @[40rem]/tray:has-[[data-composer-tray-top]]:px-0.5 @[40rem]/tray:has-[[data-composer-tray-top]]:pb-0.5",
+        )}
+      >
+        {tray}
+        {card}
+      </div>
     </div>
   );
 }
