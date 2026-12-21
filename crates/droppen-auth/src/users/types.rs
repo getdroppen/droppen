@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(doc)]
-use super::{STAMPS_SCOPE, UsersStore, valid_name};
+use super::{valid_name, UsersStore, STAMPS_SCOPE};
 
 /// Why a user operation was refused.
 #[derive(Debug, thiserror::Error)]

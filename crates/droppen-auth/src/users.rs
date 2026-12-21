@@ -98,13 +98,13 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 use rusqlite::OptionalExtension;
 
+use droppen_base::time::iso8601;
 use droppen_instance::db::{self, Db};
 use droppen_instance::paths::Paths;
-use droppen_base::time::iso8601;
 
-use password::{FAKE_PHC, check_name, needs_rehash, verify_sync};
+use password::{check_name, needs_rehash, verify_sync, FAKE_PHC};
 pub use password::{
-    MAX_PASSWORD_BYTES, MAX_USERNAME, MEMORY_KIB, MIN_PASSWORD_CHARS, PARALLELISM, TIME_COST, check_password, hash_password, valid_name,
+    check_password, hash_password, valid_name, MAX_PASSWORD_BYTES, MAX_USERNAME, MEMORY_KIB, MIN_PASSWORD_CHARS, PARALLELISM, TIME_COST,
 };
 use types::Stamps;
 pub use types::{StoredUser, UserError, UserSummary, UsersFile, Verdict};
@@ -627,14 +627,12 @@ fn store_error(error: rusqlite::Error) -> UserError {
 /// will not parse falls back to now rather than dropping an account, which is
 /// the one outcome this file must never produce.
 fn epoch_seconds(stamp: &str) -> i64 {
-    droppen_base::time::parse_iso_ms(stamp)
-        .map(|millis| millis / 1_000)
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|since| since.as_secs() as i64)
-                .unwrap_or_default()
-        })
+    droppen_base::time::parse_iso_ms(stamp).map(|millis| millis / 1_000).unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or_default()
+    })
 }
 
 /// The stamps payload, written beside a `users` row in the same transaction.
