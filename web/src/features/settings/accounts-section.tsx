@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
+import { List, ListState } from "@/components/ui/list";
 import { SelectField } from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
 import { localLoginHint } from "@/features/accounts/account-picker";
 import { useAccountOrder } from "@/features/accounts/account-order";
 import { CLI_PROVIDERS, PROVIDER_SPEC } from "@/features/accounts/providers";
@@ -34,7 +34,7 @@ import { AccountAdvancedDialog } from "@/features/settings/account-advanced-dial
 import { AccountRow } from "@/features/settings/account-row";
 import { ReauthDialog, UsageLoginDialog } from "@/features/settings/account-wizards";
 import { AddAccountModal } from "@/features/settings/add-account-modal";
-import { SETTING_LABEL_CLASS, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SETTING_LABEL_CLASS, SettingsNote } from "@/features/settings/layout";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { useSortableList } from "@/features/settings/use-sortable-list";
 import { cn } from "@/lib/cn";
@@ -350,9 +350,27 @@ export function AccountsSection({
           {announcement}
         </div>
 
-        {data ? (
-          orderedAccounts.length > 0 ? (
-            <ul ref={listRef} data-account-list="" className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
+        {(data || isPending || isError) && (
+          <div data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
+            <List
+              listRef={listRef}
+              data-account-list=""
+              label={t("accounts")}
+              density="relaxed"
+              state={
+                data ? (
+                  orderedAccounts.length === 0 ? (
+                    <ListState kind="empty">{t("no accounts yet")}</ListState>
+                  ) : null
+                ) : isPending ? (
+                  <ListState kind="loading">{t("loading…")}</ListState>
+                ) : (
+                  <ListState kind="error">
+                    {error instanceof Error && error.message ? error.message : t("failed to load accounts")}
+                  </ListState>
+                )
+              }
+            >
               {orderedAccounts.map((account, index) => {
                 const provider = accountProvider(account);
                 const isPointerDrag = dragState?.mode === "pointer";
@@ -368,7 +386,6 @@ export function AccountsSection({
                 return (
                   <AccountRow
                     key={account.id}
-                    as="li"
                     account={account}
                     provider={provider}
                     isDefault={defaultIdFor(provider) === account.id}
@@ -396,19 +413,9 @@ export function AccountsSection({
                   />
                 );
               })}
-            </ul>
-          ) : (
-            <p className="rounded-md border border-border px-3 py-4 text-xs text-muted">{t("no accounts yet")}</p>
-          )
-        ) : isPending ? (
-          <div className="rounded-md border border-border px-3 py-4">
-            <Spinner />
+            </List>
           </div>
-        ) : isError ? (
-          <SettingsNote as="p" mono={false} tone="danger" className="rounded-md border border-border px-3 py-3 text-xs">
-            {error instanceof Error && error.message ? error.message : t("failed to load accounts")}
-          </SettingsNote>
-        ) : null}
+        )}
       </div>
 
       {showLimitLog && data && <LimitEventsPanel accounts={data.accounts} />}

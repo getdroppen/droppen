@@ -9,8 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Input } from "@/components/ui/input";
+import { List, ListRow, ListState } from "@/components/ui/list";
 import { SelectField } from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { MachineLink } from "@/app/machine-route";
@@ -142,8 +142,18 @@ function StatusDot({ task }: { task: ScheduledTask }) {
     }
   })();
   const tone = task.lastStatus ? STATUS_TONE[task.lastStatus] : "text-faint";
+  const signal =
+    task.lastStatus === "ok"
+      ? "ok"
+      : task.lastStatus === "skippedBusy" || task.lastStatus === "skippedMissed"
+        ? "warn"
+        : task.lastStatus === "failed" || task.lastStatus === "invalidExpression"
+          ? "failed"
+          : undefined;
   return (
     <span
+      data-shape=""
+      data-signal={signal}
       title={task.lastError ? `${label} — ${task.lastError}` : label}
       aria-label={label}
       className={cn("size-1.5 shrink-0 rounded-full bg-current", tone, !task.lastStatus && "opacity-40")}
@@ -174,6 +184,7 @@ function TaskName({ task }: { task: ScheduledTask }) {
       value={task.name}
       title={t("rename task")}
       onCommit={(name) => rename.mutateAsync(name)}
+      className="max-w-full"
     />
   );
 }
@@ -377,9 +388,10 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
 
   return (
     <SettingsColumn
+      data-task-form={initial ? "edit" : "add"}
       className={cn(
-        "mt-2 flex w-full flex-col gap-2",
-        framed ? "rounded-md border border-border bg-panel p-2" : "border-t border-border pt-3 pb-1",
+        "flex w-full flex-col gap-2",
+        framed && "mt-2 rounded-md border border-border bg-panel p-2",
       )}
     >
       <Tabs value={source} onValueChange={(v) => switchSource(v as Source)}>
@@ -694,97 +706,123 @@ function TaskRow({ task }: { task: ScheduledTask }) {
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) }),
   });
 
+  const rowErrors = [
+    isLoud(task.lastStatus) && task.lastError ? task.lastError : null,
+    toggle.isError ? toggle.error.message : null,
+    remove.isError ? remove.error.message : null,
+  ].filter((message): message is string => Boolean(message));
+
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/40 py-1.5">
-      <Button
-        variant="ghost"
-        disabled={toggle.isPending}
-        onClick={() => toggle.mutate()}
-        title={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
-        aria-label={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
-        className="size-4 p-0"
-      >
-        <span
-          className={cn(
-            "size-2 rounded-full bg-current",
-            task.enabled ? "text-accent" : "text-faint opacity-50",
-          )}
-        />
-      </Button>
-      <TaskName task={task} />
-      <SourceIcon source={task.source} className="text-muted" />
-      {/* The directory is what says which project a nightly task acts on, and
-          the row is the only place it is visible without opening the form. */}
-      <span className="max-w-48 truncate font-mono text-2xs text-faint" title={task.cwd}>
-        {shortenHome(task.cwd, homeDir)}
-      </span>
-      <span className="font-mono text-2xs text-faint">
-        {task.expr}
-        {" · "}
-        {!task.enabled
-          ? t("paused")
-          : task.nextRunAt
-            ? t("next in {{when}}", { when: formatUntil(task.nextRunAt) })
-            : // Enabled with nothing scheduled is the one state that needs a
-              // reason: the expression either did not parse or never comes round.
-              t("no next run — the server could not use this expression")}
-      </span>
-      <StatusDot task={task} />
-      <div className="ml-auto flex items-center gap-1">
-        <Button
-          variant="ghost"
-          title={t("edit task")}
-          aria-label={t("edit task")}
-          onClick={() => setEditing(!editing)}
-          className={cn("size-6 p-0", editing ? "text-accent" : "hover:text-fg")}
-        >
-          <PencilSimpleIcon className="size-3.5" />
-        </Button>
-        {confirming ? (
-          <>
-            <SettingsNote tone="warn">{t("delete this task?")}</SettingsNote>
-            <Button
-              variant="ghost"
-              disabled={remove.isPending}
-              onClick={() => remove.mutate()}
-              data-signal="failed"
-              className="h-auto rounded-sm px-1.5 py-0.5 font-mono text-2xs text-danger hover:bg-danger/15"
-            >
-              {remove.isPending ? t("removing…") : t("remove")}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() => setConfirming(false)}
-              className="h-auto px-1.5 py-0.5 font-mono text-2xs"
-            >
-              {t("cancel")}
-            </Button>
-          </>
-        ) : (
+    <ListRow
+      data-scheduled-task={task.id}
+      leading={
+        <div className="flex items-center gap-1.5">
           <Button
             variant="ghost"
-            title={t("delete task")}
-            aria-label={t("delete task")}
-            onClick={() => setConfirming(true)}
-            data-signal="failed"
-            className="size-6 p-0 hover:text-danger"
+            disabled={toggle.isPending}
+            onClick={() => toggle.mutate()}
+            title={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
+            aria-label={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
+            className="size-5 p-0 pointer-coarse:size-9"
           >
-            <TrashIcon className="size-3.5" />
+            <span
+              data-shape=""
+              className={cn(
+                "size-2 rounded-full bg-current",
+                task.enabled ? "text-accent" : "text-faint opacity-50",
+              )}
+            />
           </Button>
-        )}
-      </div>
-      {/* A failure has to be readable without a hover: on a phone there is none. */}
-      {isLoud(task.lastStatus) && task.lastError && (
-        <SettingsNote tone="danger" className="w-full break-all">{task.lastError}</SettingsNote>
-      )}
-      {toggle.isError && (
-        <SettingsNote tone="danger" className="w-full">{toggle.error.message}</SettingsNote>
-      )}
-      {remove.isError && (
-        <SettingsNote tone="danger" className="w-full">{remove.error.message}</SettingsNote>
-      )}
-      {editing && <TaskForm initial={task} framed={false} onDone={() => setEditing(false)} />}
-    </div>
+          <SourceIcon source={task.source} className="size-3.5 shrink-0 text-muted" />
+        </div>
+      }
+      title={<TaskName task={task} />}
+      secondary={
+        /* The directory is what says which project a nightly task acts on, and
+           the row is the only place it is visible without opening the form. */
+        <span title={task.cwd}>{shortenHome(task.cwd, homeDir)}</span>
+      }
+      status={
+        <span className="inline-flex items-center gap-1.5 font-mono text-2xs text-faint">
+          <span>
+            {task.expr}
+            {" · "}
+            {!task.enabled
+              ? t("paused")
+              : task.nextRunAt
+                ? t("next in {{when}}", { when: formatUntil(task.nextRunAt) })
+                : // Enabled with nothing scheduled is the one state that needs a
+                  // reason: the expression either did not parse or never comes round.
+                  t("no next run — the server could not use this expression")}
+          </span>
+          <StatusDot task={task} />
+        </span>
+      }
+      actions={
+        <>
+          <Button
+            variant="ghost"
+            title={t("edit task")}
+            aria-label={t("edit task")}
+            onClick={() => setEditing(!editing)}
+            className={cn("size-7 p-0 pointer-coarse:size-9", editing ? "text-accent" : "hover:text-fg")}
+          >
+            <PencilSimpleIcon className="size-3.5" />
+          </Button>
+          {confirming ? (
+            <>
+              <SettingsNote tone="warn">{t("delete this task?")}</SettingsNote>
+              <Button
+                variant="ghost"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate()}
+                data-signal="failed"
+                className="h-auto rounded-sm px-1.5 py-0.5 font-mono text-2xs text-danger hover:bg-danger/15"
+              >
+                {remove.isPending ? t("removing…") : t("remove")}
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => setConfirming(false)}
+                className="h-auto px-1.5 py-0.5 font-mono text-2xs"
+              >
+                {t("cancel")}
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="ghost"
+              title={t("delete task")}
+              aria-label={t("delete task")}
+              onClick={() => setConfirming(true)}
+              data-signal="failed"
+              className="size-7 p-0 hover:text-danger pointer-coarse:size-9"
+            >
+              <TrashIcon className="size-3.5" />
+            </Button>
+          )}
+        </>
+      }
+      panel={
+        rowErrors.length > 0 || editing ? (
+          <div className="flex flex-col gap-2">
+            {rowErrors.length > 0 && (
+              /* A failure has to be readable without a hover: on a phone there is none. */
+              <div
+                data-signal="failed"
+                data-task-error=""
+                className="flex flex-col gap-0.5 wrap-anywhere font-mono text-2xs text-danger"
+              >
+                {rowErrors.map((message, idx) => (
+                  <span key={idx}>{message}</span>
+                ))}
+              </div>
+            )}
+            {editing && <TaskForm initial={task} framed={false} onDone={() => setEditing(false)} />}
+          </div>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -815,18 +853,23 @@ export function ScheduleSection() {
         </SettingsHint>
       </SettingsColumn>
 
-      <div className={cn(SETTINGS_GROUP_BOX_CLASS, "px-3 py-2 md:px-4 [&>div:last-child]:border-b-0")}>
-        {isPending && <Spinner />}
-        {data && (
-          <>
-            {tasks.map((task) => (
-              <TaskRow key={task.id} task={task} />
-            ))}
-            {tasks.length === 0 && (
-              <p className="py-1 text-xs text-muted">{t("no scheduled tasks yet")}</p>
-            )}
-          </>
-        )}
+      <div data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
+        <List
+          data-scheduled-tasks-list=""
+          label={t("scheduled tasks")}
+          density="compact"
+          state={
+            isPending ? (
+              <ListState kind="loading">{t("loading…")}</ListState>
+            ) : data && tasks.length === 0 ? (
+              <ListState kind="empty">{t("no scheduled tasks yet")}</ListState>
+            ) : null
+          }
+        >
+          {tasks.map((task) => (
+            <TaskRow key={task.id} task={task} />
+          ))}
+        </List>
       </div>
 
       <SettingsColumn>

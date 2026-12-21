@@ -26,8 +26,9 @@ import {
   type AccountQuota,
   type ClaudeQuota,
 } from "@/features/accounts/use-accounts";
+import { List } from "@/components/ui/list";
 import { AccountRow } from "@/features/settings/accounts-section";
-import { SettingsSection } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { createClock } from "../fixtures/datasets/common";
 import { createAccount, createQuotaWindow } from "../fixtures/datasets/settings";
@@ -129,14 +130,15 @@ function QuotaFixture() {
 
         <section data-audit-row="settings-accounts" className="flex flex-col gap-3">
           <div className="font-mono text-2xs text-muted">Settings account rows</div>
-          <div className="border border-border px-2.5 py-1">
-            {ACCOUNTS.map((a) => {
-              const live = activeWindows(a.windows);
-              const usage = accountUsageState(a.kind, a.usageEnabled, a.error);
-              const notice = usageNotice(usage, a.updatedAt, live.length > 0);
-              return (
-                <div key={a.id} data-audit-account={a.id}>
+          <div className={SETTINGS_GROUP_BOX_CLASS}>
+            <List label="Settings account rows" density="relaxed">
+              {ACCOUNTS.map((a) => {
+                const live = activeWindows(a.windows);
+                const usage = accountUsageState(a.kind, a.usageEnabled, a.error);
+                const notice = usageNotice(usage, a.updatedAt, live.length > 0);
+                return (
                   <AccountRow
+                    key={a.id}
                     account={createAccount({
                       id: a.id,
                       label: a.label,
@@ -152,9 +154,9 @@ function QuotaFixture() {
                     onEnableUsage={noop}
                     onReauth={noop}
                   />
-                </div>
-              );
-            })}
+                );
+              })}
+            </List>
           </div>
           <SettingsSection title={t("Accounts")}>
             <p className="font-mono text-2xs text-faint">

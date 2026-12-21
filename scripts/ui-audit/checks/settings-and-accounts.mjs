@@ -749,6 +749,9 @@ async function auditAccounts(theme, view, context) {
           provider: el.getAttribute("data-provider"),
           type: typeEl?.getAttribute("data-account-type") ?? null,
           typeLeft: tb ? Math.round(tb.left) : null,
+          typeWidth: tb ? +tb.width.toFixed(1) : null,
+          mainLeft: mb ? +mb.left.toFixed(1) : null,
+          typeToMainGap: tb && mb ? +(mb.left - tb.right).toFixed(1) : null,
           rotationLeft: rotB && rotB.width > 0 ? Math.round(rotB.left) : null,
           rowTop: Math.round(rb.top),
           rowBottom: Math.round(rb.bottom),
@@ -1241,6 +1244,26 @@ async function auditAccounts(theme, view, context) {
     if (misaligned.length) fail("accounts.desktop-alignment", misaligned, "all desktop row columns stay on a single row and vertically center on one midline");
     const typeLefts = new Set(allCliRows.map((r) => r.typeLeft));
     if (typeLefts.size > 1) fail("accounts.desktop-type-column", [...typeLefts], "every row's leading type column aligns vertically");
+    const badTypeWidths = allCliRows.filter((r) => r.typeWidth === null || Math.abs(r.typeWidth - 136) > 1);
+    if (badTypeWidths.length) {
+      fail(
+        "accounts.desktop-type-width",
+        badTypeWidths.map((r) => ({ id: r.id, typeWidth: r.typeWidth })),
+        "every desktop row's type column stays fixed at 8.5rem (136px ± 1px)",
+      );
+    }
+    const badTypeGaps = allCliRows.filter((r) => r.typeToMainGap === null || Math.abs(r.typeToMainGap - 12) > 1);
+    if (badTypeGaps.length) {
+      fail(
+        "accounts.desktop-type-gap",
+        badTypeGaps.map((r) => ({ id: r.id, gap: r.typeToMainGap })),
+        "12px ± 1px gap between the fixed type column and the main column on desktop",
+      );
+    }
+    const mainLefts = allCliRows.map((r) => r.mainLeft).filter((v) => v !== null);
+    if (mainLefts.length !== allCliRows.length || Math.max(...mainLefts) - Math.min(...mainLefts) > 1) {
+      fail("accounts.desktop-main-column", mainLefts, "every desktop row's main column shares the same left edge (spread <= 1px)");
+    }
     const rotLefts = new Set(allCliRows.map((r) => r.rotationLeft));
     if (rotLefts.size > 1) fail("accounts.desktop-rotation-column", [...rotLefts], "every row's auto-rotation column (including Codex dash) aligns vertically");
     const rights = new Set(allCliRows.map((r) => r.actionsRight));
