@@ -146,7 +146,10 @@ pub(crate) async fn proxy_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let call = ProxyCall { state: &state, caller: &caller };
+    let call = ProxyCall {
+        state: &state,
+        caller: &caller,
+    };
     let (server, permit) = call.admit(&id)?;
     if server.transport == McpTransport::Stdio {
         return call.stdio_post(&server, &headers, body, permit).await;
@@ -164,7 +167,10 @@ pub(crate) async fn proxy_delete(
     ApiPath(id): ApiPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let call = ProxyCall { state: &state, caller: &caller };
+    let call = ProxyCall {
+        state: &state,
+        caller: &caller,
+    };
     let (server, permit) = call.admit(&id)?;
     if server.transport == McpTransport::Stdio {
         let hosted = call.stdio_session(&server, &headers)?;
@@ -185,7 +191,10 @@ pub(crate) async fn proxy_get(
     ApiPath(id): ApiPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let call = ProxyCall { state: &state, caller: &caller };
+    let call = ProxyCall {
+        state: &state,
+        caller: &caller,
+    };
     let (server, permit) = call.admit(&id)?;
     if server.transport == McpTransport::Stdio {
         // A hosted server's messages go out on the request they belong to.
@@ -209,7 +218,12 @@ pub(crate) async fn renew_token(
     caller: McpProxyCaller,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Response, ApiError> {
-    ProxyCall { state: &state, caller: &caller }.renew(&id, async {}).await
+    ProxyCall {
+        state: &state,
+        caller: &caller,
+    }
+    .renew(&id, async {})
+    .await
 }
 
 /// Request-scoped proxy state and authenticated caller shared by proxy helpers.
@@ -304,15 +318,10 @@ impl ProxyCall<'_> {
     /// ([`super::host`]): `initialize` starts its process and names it; a request
     /// is answered as an event stream of what the process says for it; anything
     /// else is handed over and accepted.
-    async fn stdio_post(
-        &self,
-        server: &McpServer,
-        headers: &HeaderMap,
-        body: Bytes,
-        permit: OwnedSemaphorePermit,
-    ) -> Result<Response, ApiError> {
+    async fn stdio_post(&self, server: &McpServer, headers: &HeaderMap, body: Bytes, permit: OwnedSemaphorePermit) -> Result<Response, ApiError> {
         let ProxyCall { state, caller } = *self;
-        let message: Value = serde_json::from_slice(&body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "mcp_invalid_json", "the request is not JSON"))?;
+        let message: Value =
+            serde_json::from_slice(&body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "mcp_invalid_json", "the request is not JSON"))?;
         if !message.is_object() {
             return Err(refuse(
                 StatusCode::BAD_REQUEST,
@@ -331,7 +340,9 @@ impl ProxyCall<'_> {
                     "mcp_stdio_capacity",
                     "this server, or this session's agent with it, runs as many processes as it may; close a session or retry later",
                 ),
-                HostError::Unstartable(said) => ApiError::new(StatusCode::BAD_GATEWAY, Redactor::snapshot(&state.drive.injections.host).redact(&said)),
+                HostError::Unstartable(said) => {
+                    ApiError::new(StatusCode::BAD_GATEWAY, Redactor::snapshot(&state.drive.injections.host).redact(&said))
+                }
                 HostError::Gone if !super::lease::is_live(&state.drive.paths, caller) => refuse(
                     StatusCode::UNAUTHORIZED,
                     "mcp_proxy_token_revoked",

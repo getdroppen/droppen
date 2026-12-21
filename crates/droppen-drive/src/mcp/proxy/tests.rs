@@ -856,7 +856,9 @@ async fn a_token_is_renewed_with_its_scope_and_refused_where_a_request_would_be(
         code(renew(old.clone()).await),
         (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into())
     );
-    let ended = ProxyCall { state: &state, caller: &old }.authorize_and_load("example-memory").expect_err("refused");
+    let ended = ProxyCall { state: &state, caller: &old }
+        .authorize_and_load("example-memory")
+        .expect_err("refused");
     assert_eq!(
         (ended.status(), ended.body()["error"].as_str()),
         (StatusCode::UNAUTHORIZED, Some("mcp_proxy_token_revoked"))
@@ -982,7 +984,11 @@ async fn a_revocation_landing_mid_renewal_refuses_it() {
     };
     let lease = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1");
     let caller = caller_of(&lease);
-    let revoked = ProxyCall { state: &state, caller: &caller }.renew("example-memory", async {
+    let revoked = ProxyCall {
+        state: &state,
+        caller: &caller,
+    }
+    .renew("example-memory", async {
         drive.mcp.revoke_session(Source::Acp, "sess-1");
         // The new token is issued a few milliseconds after the mark.
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1010,9 +1016,13 @@ async fn a_revocation_landing_mid_renewal_refuses_it() {
     };
     let token = mint_token_with_secret_at(&secret, &instance, scope, now - 5_000, Duration::from_secs(60)).expect("mint");
     let caller = verify_token_with_secret_at(&secret, &instance, &token, now).expect("verify");
-    let ended = ProxyCall { state: &state, caller: &caller }.renew("example-memory", async move { drop(lease) })
-        .await
-        .expect_err("refused");
+    let ended = ProxyCall {
+        state: &state,
+        caller: &caller,
+    }
+    .renew("example-memory", async move { drop(lease) })
+    .await
+    .expect_err("refused");
     assert_eq!(ended.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -1063,12 +1073,24 @@ async fn the_proxy_refuses_with_stable_codes() {
     );
     let other_agent = caller("sess-1", "example-other-agent", id, &server.generation, now);
     assert_eq!(
-        code(ProxyCall { state: &state, caller: &other_agent }.authorize_and_load(id)),
+        code(
+            ProxyCall {
+                state: &state,
+                caller: &other_agent
+            }
+            .authorize_and_load(id)
+        ),
         (StatusCode::FORBIDDEN, "mcp_proxy_agent_not_allowed".into())
     );
     let old_generation = caller("sess-1", "example-agent", id, "an-older-generation", now);
     assert_eq!(
-        code(ProxyCall { state: &state, caller: &old_generation }.authorize_and_load(id)),
+        code(
+            ProxyCall {
+                state: &state,
+                caller: &old_generation
+            }
+            .authorize_and_load(id)
+        ),
         (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into())
     );
 
@@ -1103,12 +1125,24 @@ async fn the_proxy_refuses_with_stable_codes() {
         )
         .expect("disable");
     assert_eq!(
-        code(ProxyCall { state: &state, caller: &fresh }.authorize_and_load(id)),
+        code(
+            ProxyCall {
+                state: &state,
+                caller: &fresh
+            }
+            .authorize_and_load(id)
+        ),
         (StatusCode::FORBIDDEN, "mcp_server_disabled".into())
     );
     drive.mcp.store().remove(id).expect("remove");
     assert_eq!(
-        code(ProxyCall { state: &state, caller: &fresh }.authorize_and_load(id)),
+        code(
+            ProxyCall {
+                state: &state,
+                caller: &fresh
+            }
+            .authorize_and_load(id)
+        ),
         (StatusCode::NOT_FOUND, "mcp_server_not_found".into())
     );
 }
