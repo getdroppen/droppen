@@ -8,7 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import test, { after, afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
+import { cn as stockCn } from "cn";
 import { build as buildCnTables } from "cn/build";
+import cnConfig from "../cn.config.mjs";
 import { cn } from "../src/lib/cn.js";
 import { installJsdom } from "./jsdom.js";
 
@@ -105,16 +107,89 @@ test("precompiled cn tables match cn.config.mjs without CSS spillover", async ()
   }
 });
 
+function stripJsComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+}
+
+const DIRECT_CN_IMPORT_RE =
+  /\bfrom\s*["']cn(?:\/[^"']*)?["']|\bimport\s*\(\s*["']cn(?:\/[^"']*)?["']|\bimport\s+["']cn(?:\/[^"']*)?["']/;
+
+function hasDirectCnImport(source: string): boolean {
+  return DIRECT_CN_IMPORT_RE.test(stripJsComments(source));
+}
+
+function extractThemeTextTokens(css: string): string[] {
+  const themeStart = css.indexOf("@theme");
+  assert.notEqual(themeStart, -1, "web/src/index.css must declare @theme");
+  const openBrace = css.indexOf("{", themeStart);
+  assert.notEqual(openBrace, -1, "@theme must open a block");
+  let depth = 0;
+  let closeBrace = -1;
+  for (let i = openBrace; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}") {
+      depth--;
+      if (depth === 0) {
+        closeBrace = i;
+        break;
+      }
+    }
+  }
+  assert.notEqual(closeBrace, -1, "@theme block must close");
+  const block = css.slice(openBrace + 1, closeBrace).replace(/\/\*[\s\S]*?\*\//g, "");
+  const names = new Set<string>();
+  for (const match of block.matchAll(/--text-([a-zA-Z0-9-]+)\s*:/g)) {
+    const raw = match[1]!;
+    if (raw.includes("--")) continue;
+    names.add(raw);
+  }
+  return [...names].sort();
+}
+
+test("every @theme --text-* token in index.css is recognized by stock cn or registered in cn.config.mjs", () => {
+  const css = readFileSync(path.join(srcDir, "index.css"), "utf8");
+  const themeTokens = extractThemeTextTokens(css);
+  assert.ok(themeTokens.includes("ui"), "expected --text-ui in @theme");
+  assert.ok(themeTokens.includes("transcript"), "expected --text-transcript in @theme");
+
+  const registered = new Set(cnConfig.extend?.theme?.text ?? []);
+  for (const name of themeTokens) {
+    const cls = `text-${name}`;
+    const recognizedByStock = tokens(stockCn(`${cls} text-fg`)).has(cls);
+    assert.ok(
+      recognizedByStock || registered.has(name),
+      `--text-${name} in web/src/index.css is not recognized by default cn; register "${name}" in web/cn.config.mjs and run \`pnpm --filter @droppen/web gen:cn\``,
+    );
+    assert.deepEqual(
+      tokens(cn(`${cls} text-fg`)),
+      new Set([cls, "text-fg"]),
+      `cn must keep ${cls} alongside text-fg`,
+    );
+    assert.equal(
+      cn(`${cls} text-[13px]`),
+      "text-[13px]",
+      `cn must treat ${cls} as a font-size utility that yields to a later font-size`,
+    );
+  }
+});
+
 test("web/src imports cn exclusively through @/lib/cn", () => {
+  // Self-check multiline, dynamic, side-effect, and re-export forms.
+  assert.equal(hasDirectCnImport('import {\n  cn,\n} from "cn";'), true, "catches multiline import from cn");
+  assert.equal(hasDirectCnImport('const m = await import("cn");'), true, "catches dynamic import(\"cn\")");
+  assert.equal(hasDirectCnImport('const m = await import(\n  "cn/config"\n);'), true, "catches multiline dynamic subpath import");
+  assert.equal(hasDirectCnImport('export { cn } from "cn";'), true, "catches re-export from cn");
+  assert.equal(hasDirectCnImport('import "cn";'), true, "catches side-effect import of cn");
+  assert.equal(hasDirectCnImport('import { cn } from "@/lib/cn";'), false, "allows @/lib/cn");
+  assert.equal(hasDirectCnImport('// import { createCn } from "cn/engine"\nexport default {};'), false, "ignores comments");
+
   const allowed = path.join(srcDir, "lib/cn.ts");
-  const directImportRe =
-    /^\s*(?:import|export)\b[^;\n]*\bfrom\s+["']cn(?:\/[^"']*)?["']|^\s*import\s+["']cn(?:\/[^"']*)?["']/m;
   for (const file of listTsFiles(srcDir)) {
     if (file === allowed) continue;
     const body = readFileSync(file, "utf8");
-    assert.doesNotMatch(
-      body,
-      directImportRe,
+    assert.equal(
+      hasDirectCnImport(body),
+      false,
       `${path.relative(webDir, file)} must import cn from "@/lib/cn" instead of the "cn" package directly`,
     );
   }
@@ -138,6 +213,7 @@ test("composer bottom-bar chips keep baseline 11px size, weight, and colors afte
   assert.ok(agentNormal);
   const agentNormalCls = tokens(agentNormal.className);
   assert.ok(agentNormalCls.has("text-2xs"), "agent chip keeps 11px/16px text-2xs");
+  assert.ok(agentNormalCls.has("font-normal"), "agent chip keeps explicit 400 weight");
   assert.ok(agentNormalCls.has("text-fg"), "agent chip keeps fg color");
   assert.equal(agentNormalCls.has("text-ui"), false);
   assert.equal(agentNormalCls.has("text-muted"), false);
@@ -149,6 +225,7 @@ test("composer bottom-bar chips keep baseline 11px size, weight, and colors afte
   assert.ok(agentFailing);
   const agentFailingCls = tokens(agentFailing.className);
   assert.ok(agentFailingCls.has("text-2xs"), "failing agent chip keeps 11px/16px text-2xs");
+  assert.ok(agentFailingCls.has("font-normal"), "failing agent chip keeps explicit 400 weight");
   assert.ok(agentFailingCls.has("text-danger"), "failing agent chip keeps danger color");
   assert.equal(agentFailingCls.has("text-ui"), false);
   assert.equal(agentFailingCls.has("text-fg"), false);
@@ -161,6 +238,7 @@ test("composer bottom-bar chips keep baseline 11px size, weight, and colors afte
   assert.ok(effortTrigger);
   const effortCls = tokens(effortTrigger.className);
   assert.ok(effortCls.has("text-2xs"), "effort chip trigger keeps 11px/16px text-2xs");
+  assert.ok(effortCls.has("font-normal"), "effort chip trigger keeps explicit 400 weight");
   assert.ok(effortCls.has("text-fg"), "effort chip trigger keeps fg color");
   assert.equal(effortCls.has("text-ui"), false);
   assert.equal(effortCls.has("text-muted"), false);
@@ -223,6 +301,7 @@ test("composer bottom-bar chips keep baseline 11px size, weight, and colors afte
   assert.ok(permNormal);
   const permNormalCls = tokens(permNormal.className);
   assert.ok(permNormalCls.has("text-2xs"), "normal permission chip keeps 11px/16px text-2xs");
+  assert.ok(permNormalCls.has("font-normal"), "normal permission chip keeps explicit 400 weight");
   assert.ok(permNormalCls.has("text-fg"), "normal permission chip keeps fg color");
   assert.equal(permNormalCls.has("text-ui"), false);
   assert.equal(permNormalCls.has("text-muted"), false);
@@ -246,6 +325,7 @@ test("composer bottom-bar chips keep baseline 11px size, weight, and colors afte
   assert.ok(permDanger);
   const permDangerCls = tokens(permDanger.className);
   assert.ok(permDangerCls.has("text-2xs"), "danger permission chip keeps 11px/16px text-2xs");
+  assert.ok(permDangerCls.has("font-normal"), "danger permission chip keeps explicit 400 weight");
   assert.ok(permDangerCls.has("text-fg"), "danger permission chip keeps baseline fg text color");
   assert.ok(permDangerCls.has("bg-danger/10"), "danger permission chip keeps danger tint");
   assert.equal(permDangerCls.has("text-ui"), false);

@@ -59,7 +59,7 @@ export function AgentSelect({
         data-signal={selected?.failing ? "failed" : undefined}
         iconClassName={selected?.failing ? "text-danger" : undefined}
         className={cn(
-          "h-7.5 gap-1.5 rounded-sm px-2.5 font-sans data-[popup-open]:bg-selected max-md:gap-1 max-md:px-2",
+          "h-7.5 gap-1.5 rounded-sm px-2.5 font-sans font-normal data-[popup-open]:bg-selected max-md:gap-1 max-md:px-2",
           selected?.failing ? "text-danger hover:text-danger data-[popup-open]:text-danger" : "text-fg",
         )}
       >
