@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
+import { List, ListState } from "@/components/ui/list";
 import { SelectField } from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
 import { localLoginHint } from "@/features/accounts/account-picker";
 import { useAccountOrder } from "@/features/accounts/account-order";
 import { CLI_PROVIDERS, PROVIDER_SPEC } from "@/features/accounts/providers";
@@ -34,7 +34,7 @@ import { AccountAdvancedDialog } from "@/features/settings/account-advanced-dial
 import { AccountRow } from "@/features/settings/account-row";
 import { ReauthDialog, UsageLoginDialog } from "@/features/settings/account-wizards";
 import { AddAccountModal } from "@/features/settings/add-account-modal";
-import { SETTING_LABEL_CLASS, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SETTING_LABEL_CLASS, SettingsNote } from "@/features/settings/layout";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { useSortableList } from "@/features/settings/use-sortable-list";
 import { cn } from "@/lib/cn";
@@ -350,65 +350,69 @@ export function AccountsSection({
           {announcement}
         </div>
 
-        {data ? (
-          orderedAccounts.length > 0 ? (
-            <ul ref={listRef} data-account-list="" className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
-              {orderedAccounts.map((account, index) => {
-                const provider = accountProvider(account);
-                const isPointerDrag = dragState?.mode === "pointer";
-                const isDragging = isPointerDrag && dragState.draggingId === account.id;
-                const isKeyboardGrabbed = dragState?.mode === "keyboard" && dragState.draggingId === account.id;
-                const dropBefore = isPointerDrag && dragState.overIndex === index && dragState.fromIndex !== index;
-                const dropAfter =
-                  isPointerDrag &&
-                  index === orderedAccounts.length - 1 &&
-                  dragState.overIndex === orderedAccounts.length &&
-                  dragState.fromIndex !== index;
+        <div data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
+          <List
+            listRef={listRef}
+            data-account-list=""
+            label={t("accounts")}
+            state={
+              data ? (
+                orderedAccounts.length === 0 ? (
+                  <ListState kind="empty">{t("no accounts yet")}</ListState>
+                ) : null
+              ) : isPending ? (
+                <ListState kind="loading">{t("loading…")}</ListState>
+              ) : isError ? (
+                <ListState kind="error">
+                  {error instanceof Error && error.message ? error.message : t("failed to load accounts")}
+                </ListState>
+              ) : null
+            }
+          >
+            {orderedAccounts.map((account, index) => {
+              const provider = accountProvider(account);
+              const isPointerDrag = dragState?.mode === "pointer";
+              const isDragging = isPointerDrag && dragState.draggingId === account.id;
+              const isKeyboardGrabbed = dragState?.mode === "keyboard" && dragState.draggingId === account.id;
+              const dropBefore = isPointerDrag && dragState.overIndex === index && dragState.fromIndex !== index;
+              const dropAfter =
+                isPointerDrag &&
+                index === orderedAccounts.length - 1 &&
+                dragState.overIndex === orderedAccounts.length &&
+                dragState.fromIndex !== index;
 
-                return (
-                  <AccountRow
-                    key={account.id}
-                    as="li"
-                    account={account}
-                    provider={provider}
-                    isDefault={defaultIdFor(provider) === account.id}
-                    {...usageForAccount(account)}
-                    localDir={account.kind === "local" ? localDir(provider) : undefined}
-                    onMakeDefault={() => setDefault.mutate({ accountId: account.id, provider })}
-                    onEnableUsage={() => setUsageFor(account)}
-                    onReauth={() => setReauthFor(account)}
-                    onOpenAdvanced={compactWindowShown(account) ? () => setAdvancedForId(account.id) : undefined}
-                    sortable
-                    index={index}
-                    total={orderedAccounts.length}
-                    onMove={(delta) => {
-                      const moved = move(account.id, delta);
-                      if (moved) announceMove(account.label, moved.to + 1, moved.total);
-                    }}
-                    onHandlePointerDown={startPointerDrag(account.id, account.label, index)}
-                    onHandleKeyDown={onHandleKeyDown(account.id, account.label, index)}
-                    onHandleBlur={onHandleBlur(account.id)}
-                    isDragging={isDragging}
-                    isKeyboardGrabbed={isKeyboardGrabbed}
-                    dropBefore={dropBefore}
-                    dropAfter={dropAfter}
-                    highlighted={account.id === recentAddedId || account.id === firstHighlightedAccountId}
-                  />
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="rounded-md border border-border px-3 py-4 text-xs text-muted">{t("no accounts yet")}</p>
-          )
-        ) : isPending ? (
-          <div className="rounded-md border border-border px-3 py-4">
-            <Spinner />
-          </div>
-        ) : isError ? (
-          <SettingsNote as="p" mono={false} tone="danger" className="rounded-md border border-border px-3 py-3 text-xs">
-            {error instanceof Error && error.message ? error.message : t("failed to load accounts")}
-          </SettingsNote>
-        ) : null}
+              return (
+                <AccountRow
+                  key={account.id}
+                  account={account}
+                  provider={provider}
+                  isDefault={defaultIdFor(provider) === account.id}
+                  {...usageForAccount(account)}
+                  localDir={account.kind === "local" ? localDir(provider) : undefined}
+                  onMakeDefault={() => setDefault.mutate({ accountId: account.id, provider })}
+                  onEnableUsage={() => setUsageFor(account)}
+                  onReauth={() => setReauthFor(account)}
+                  onOpenAdvanced={compactWindowShown(account) ? () => setAdvancedForId(account.id) : undefined}
+                  sortable
+                  index={index}
+                  total={orderedAccounts.length}
+                  onMove={(delta) => {
+                    const moved = move(account.id, delta);
+                    if (moved) announceMove(account.label, moved.to + 1, moved.total);
+                  }}
+                  onHandlePointerDown={startPointerDrag(account.id, account.label, index)}
+                  onHandleKeyDown={onHandleKeyDown(account.id, account.label, index)}
+                  onHandleBlur={onHandleBlur(account.id)}
+                  isDragging={isDragging}
+                  isKeyboardGrabbed={isKeyboardGrabbed}
+                  dropBefore={dropBefore}
+                  dropAfter={dropAfter}
+                  highlighted={account.id === recentAddedId || account.id === firstHighlightedAccountId}
+                />
+              );
+            })}
+          </List>
+        </div>
       </div>
 
       {showLimitLog && data && <LimitEventsPanel accounts={data.accounts} />}

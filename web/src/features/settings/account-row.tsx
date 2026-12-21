@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { SourceIcon } from "@/components/source-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ListRow } from "@/components/ui/list";
 import { RowMenu, type RowMenuItem } from "@/components/ui/row-menu";
 import { Switch } from "@/components/ui/switch";
 import { localLoginHint } from "@/features/accounts/account-picker";
@@ -93,7 +94,6 @@ export function AccountRow({
   onEnableUsage,
   onReauth,
   onOpenAdvanced,
-  as = "div",
   sortable = false,
   index,
   total,
@@ -132,7 +132,6 @@ export function AccountRow({
   onEnableUsage: () => void;
   onReauth: () => void;
   onOpenAdvanced?: () => void;
-  as?: "div" | "li";
   sortable?: boolean;
   index?: number;
   total?: number;
@@ -275,99 +274,85 @@ export function AccountRow({
     },
   ];
 
-  const Tag = as;
-  const subPanelIndent = sortable ? "pl-8 @min-[44rem]/account:pl-[11.5rem]" : "@min-[44rem]/account:pl-[9.25rem]";
+  const hasRowErrors = remove.isError || clearRest.isError || rotate.isError;
+  const subPanelIndent = sortable ? "pl-8 @min-[44rem]/list:pl-[11.5rem]" : "@min-[44rem]/list:pl-[9.25rem]";
 
   return (
-    <Tag
+    <ListRow
+      layout="stacked-mobile"
       data-account-row={account.id}
       data-provider={provider}
       data-dragging={isDragging ? "true" : undefined}
       data-keyboard-grabbed={isKeyboardGrabbed ? "true" : undefined}
       data-deep-highlight={highlighted ? "true" : undefined}
       className={cn(
-        "@container/account relative bg-card px-3 py-3",
+        "relative",
         isDragging && "bg-hover opacity-60",
         isKeyboardGrabbed && "bg-hover shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
         highlighted && !isDragging && !isKeyboardGrabbed && "bg-hover shadow-[inset_2px_0_0_0_var(--color-fg)]",
       )}
-    >
-      {dropBefore && (
-        <div
-          aria-hidden="true"
-          data-drop-indicator="before"
-          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-fg"
-        />
-      )}
-      {dropAfter && (
-        <div
-          aria-hidden="true"
-          data-drop-indicator="after"
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-0.5 bg-fg"
-        />
-      )}
-
-      <div
-        className={cn(
-          "grid items-center gap-x-2 gap-y-1.5 @min-[44rem]/account:gap-x-3 @min-[44rem]/account:gap-y-0",
-          sortable
-            ? "grid-cols-[auto_minmax(0,1fr)_auto] @min-[44rem]/account:grid-cols-[1.5rem_8.5rem_minmax(0,1fr)_7.25rem_7.25rem]"
-            : "grid-cols-[minmax(0,1fr)_auto] @min-[44rem]/account:grid-cols-[8.5rem_minmax(0,1fr)_7.25rem_7.25rem]",
-        )}
-      >
-        {sortable && (
-          <div className="col-start-1 row-start-1 flex items-center">
-            <button
-              type="button"
-              data-drag-handle={account.id}
-              aria-roledescription={t("sortable")}
-              aria-label={t("reorder {{label}}", { label: account.label })}
-              aria-pressed={isKeyboardGrabbed || undefined}
-              disabled={total !== undefined && total <= 1}
-              title={t("drag or press Space and arrow keys to reorder")}
-              onPointerDown={onHandlePointerDown}
-              onKeyDown={onHandleKeyDown}
-              onBlur={onHandleBlur}
-              className={cn(
-                "flex size-6 shrink-0 touch-none items-center justify-center rounded-sm text-faint hover:text-fg pointer-coarse:size-9 disabled:cursor-default disabled:opacity-30",
-                isKeyboardGrabbed ? "bg-hover text-fg" : "cursor-grab active:cursor-grabbing",
-              )}
-            >
-              <DotsSixVerticalIcon className="size-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Type column: provider icon + name and auth kind (local / OAuth / login / env). */}
-        <div
-          data-account-type={`${provider}:${account.kind}`}
-          className={cn(
-            "row-start-1 min-w-0",
-            sortable ? "col-start-2" : "col-start-1",
+      summaryClassName="py-3"
+      statusClassName={!hasRotation ? "hidden @min-[44rem]/list:block" : undefined}
+      overlay={
+        <>
+          {dropBefore && (
+            <div
+              aria-hidden="true"
+              data-drop-indicator="before"
+              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-fg"
+            />
           )}
-        >
-          <div className="flex min-w-0 items-center gap-1.5 @min-[44rem]/account:flex-col @min-[44rem]/account:items-start @min-[44rem]/account:gap-0">
-            <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium leading-5 text-fg">
+          {dropAfter && (
+            <div
+              aria-hidden="true"
+              data-drop-indicator="after"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-0.5 bg-fg"
+            />
+          )}
+        </>
+      }
+      prepend={
+        sortable ? (
+          <button
+            type="button"
+            data-drag-handle={account.id}
+            aria-roledescription={t("sortable")}
+            aria-label={t("reorder {{label}}", { label: account.label })}
+            aria-pressed={isKeyboardGrabbed || undefined}
+            disabled={total !== undefined && total <= 1}
+            title={t("drag or press Space and arrow keys to reorder")}
+            onPointerDown={onHandlePointerDown}
+            onKeyDown={onHandleKeyDown}
+            onBlur={onHandleBlur}
+            className={cn(
+              "flex size-6 shrink-0 touch-none items-center justify-center rounded-sm text-faint hover:text-fg pointer-coarse:size-9 disabled:cursor-default disabled:opacity-30",
+              isKeyboardGrabbed ? "bg-hover text-fg" : "cursor-grab active:cursor-grabbing",
+            )}
+          >
+            <DotsSixVerticalIcon className="size-4" />
+          </button>
+        ) : undefined
+      }
+      leading={
+        /* Type column: provider icon + name and auth kind (local / OAuth / login / env). */
+        <div data-account-type={`${provider}:${account.kind}`} className="min-w-0">
+          <div className="flex min-w-0 items-center gap-1.5 @min-[44rem]/list:flex-col @min-[44rem]/list:items-start @min-[44rem]/list:gap-0">
+            <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium leading-5 text-fg">
               <SourceIcon source={provider} className="size-3.5 shrink-0 text-fg" />
               <span className="truncate">{PROVIDER_NAME[provider]}</span>
             </span>
-            <span aria-hidden="true" className="text-xs text-faint @min-[44rem]/account:hidden">
+            <span aria-hidden="true" className="text-xs text-faint @min-[44rem]/list:hidden">
               ·
             </span>
-            <span className="shrink-0 font-mono text-2xs leading-4 text-muted @min-[44rem]/account:mt-0.5 @min-[44rem]/account:pl-5">
+            <span className="shrink-0 font-mono text-2xs leading-4 text-muted @min-[44rem]/list:mt-0.5 @min-[44rem]/list:pl-5">
               {accountKindLabel(account.kind)}
             </span>
           </div>
         </div>
-
-        {/* Main info column: editable label, default badge, plan/email/localDir, quota bars, rest chips. */}
-        <div
-          data-account-main=""
-          className={cn(
-            "row-start-2 min-w-0 @min-[44rem]/account:col-span-1 @min-[44rem]/account:row-start-1",
-            sortable ? "col-start-2 col-span-2 @min-[44rem]/account:col-start-3" : "col-start-1 col-span-2 @min-[44rem]/account:col-start-2",
-          )}
-        >
+      }
+      main={
+        /* Main info column: editable label, default badge, plan/email/localDir, quota bars, rest chips. */
+        <div data-account-main="" className="min-w-0">
           <div className="flex min-w-0 items-center gap-2">
             <AccountLabel account={account} />
             {isDefault && (
@@ -478,17 +463,12 @@ export function AccountRow({
             </div>
           )}
         </div>
-
-        {/* Auto-rotation column: Switch for Claude & Antigravity (including local), quiet dash on desktop for Codex. */}
+      }
+      status={
+        /* Auto-rotation column: Switch for Claude & Antigravity (including local), quiet dash on desktop for Codex. */
         <div
           data-account-rotation=""
-          className={cn(
-            hasRotation ? "row-start-3 flex items-center" : "hidden @min-[44rem]/account:flex @min-[44rem]/account:items-center",
-            sortable
-              ? "col-start-2 col-span-2 @min-[44rem]/account:col-start-4 @min-[44rem]/account:col-span-1"
-              : "col-start-1 col-span-2 @min-[44rem]/account:col-start-3 @min-[44rem]/account:col-span-1",
-            "@min-[44rem]/account:row-start-1 @min-[44rem]/account:min-h-7",
-          )}
+          className="flex items-center @min-[44rem]/list:min-h-7"
         >
           {hasRotation ? (
             /* Keep the label visible on phones too (a bare switch says nothing there): clicking the label toggles it. */
@@ -521,15 +501,10 @@ export function AccountRow({
             </span>
           ) : null}
         </div>
-
-        {/* Actions column: primary row action (re-auth / edit; omitted for local) + ⋯ menu (set default, move up/down, delete). */}
-        <div
-          data-account-actions=""
-          className={cn(
-            "row-start-1 flex shrink-0 items-center justify-end gap-1 @min-[44rem]/account:row-start-1",
-            sortable ? "col-start-3 @min-[44rem]/account:col-start-5" : "col-start-2 @min-[44rem]/account:col-start-4",
-          )}
-        >
+      }
+      actions={
+        /* Actions column: primary row action (re-auth / edit; omitted for local) + ⋯ menu (set default, move up/down, delete). */
+        <div data-account-actions="" className="flex shrink-0 items-center justify-end gap-1">
           {!isLocal && (
             <Button
               variant="ghost"
@@ -555,54 +530,58 @@ export function AccountRow({
           )}
           <RowMenu id={`account-${account.id}`} items={menuItems} />
         </div>
-      </div>
-
-      {confirming && (
-        <div
-          id={confirmId}
-          data-account-delete-confirm={account.id}
-          className={cn("mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5", subPanelIndent)}
-        >
-          <SettingsNote mono={false} tone="warn" className="text-xs">
-            {isLocal
-              ? t("Remove this local login from Droppen? Your local CLI credentials on this device will not be touched.")
-              : t("remove this account?")}
-          </SettingsNote>
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="danger"
-              disabled={remove.isPending}
-              onClick={() => remove.mutate()}
-              data-signal="failed"
-            >
-              {remove.isPending ? t("removing…") : t("remove")}
-            </Button>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>
-              {t("cancel")}
-            </Button>
+      }
+      panel={
+        confirming || hasRowErrors ? (
+          <div className={cn("flex flex-col gap-2", subPanelIndent)}>
+            {confirming && (
+              <div
+                id={confirmId}
+                data-account-delete-confirm={account.id}
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <SettingsNote mono={false} tone="warn" className="text-xs">
+                  {isLocal
+                    ? t("Remove this local login from Droppen? Your local CLI credentials on this device will not be touched.")
+                    : t("remove this account?")}
+                </SettingsNote>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="danger"
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate()}
+                    data-signal="failed"
+                  >
+                    {remove.isPending ? t("removing…") : t("remove")}
+                  </Button>
+                  <Button variant="ghost" onClick={() => setConfirming(false)}>
+                    {t("cancel")}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {hasRowErrors && (
+              <div className="flex flex-col gap-1">
+                {remove.isError && (
+                  <SettingsNote mono={false} tone="danger" className="text-xs">
+                    {remove.error.message}
+                  </SettingsNote>
+                )}
+                {clearRest.isError && (
+                  <SettingsNote mono={false} tone="danger" className="text-xs">
+                    {clearRest.error.message}
+                  </SettingsNote>
+                )}
+                {rotate.isError && (
+                  <SettingsNote mono={false} tone="danger" className="text-xs">
+                    {rotate.error.message}
+                  </SettingsNote>
+                )}
+              </div>
+            )}
           </div>
-        </div>
-      )}
-
-      {(remove.isError || clearRest.isError || rotate.isError) && (
-        <div className={cn("mt-2 flex flex-col gap-1", subPanelIndent)}>
-          {remove.isError && (
-            <SettingsNote mono={false} tone="danger" className="text-xs">
-              {remove.error.message}
-            </SettingsNote>
-          )}
-          {clearRest.isError && (
-            <SettingsNote mono={false} tone="danger" className="text-xs">
-              {clearRest.error.message}
-            </SettingsNote>
-          )}
-          {rotate.isError && (
-            <SettingsNote mono={false} tone="danger" className="text-xs">
-              {rotate.error.message}
-            </SettingsNote>
-          )}
-        </div>
-      )}
-    </Tag>
+        ) : undefined
+      }
+    />
   );
 }

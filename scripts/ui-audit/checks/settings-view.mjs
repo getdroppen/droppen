@@ -183,6 +183,57 @@ export function createSettingsViewCheck(ctx) {
             };
           });
 
+          // Measure framed settings list invariants for list-bearing categories.
+          const listSelectorBySection = {
+            accounts: "[data-account-list]",
+            mcp: "[data-mcp-list]",
+            access: "[data-sessions-list]",
+            "scheduled tasks": "[data-scheduled-tasks-list]",
+          };
+          const listSel = listSelectorBySection[sectionId] ?? null;
+          const listEl = listSel ? bodyHost?.querySelector(listSel) ?? null : null;
+          const listAudit = listSel
+            ? (() => {
+                if (!listEl) return { present: false };
+                const box = listEl.parentElement?.parentElement ?? null;
+                const boxRect = box?.getBoundingClientRect() ?? null;
+                const boxStyle = box ? getComputedStyle(box) : null;
+                const rows = [...listEl.querySelectorAll(":scope > li")];
+                const summaries = [...listEl.querySelectorAll(":scope > li > [data-list-summary]")];
+                const rowEdgeDeltas = boxRect && boxStyle
+                  ? rows.map((row) => {
+                      const r = row.getBoundingClientRect();
+                      const borderL = parseFloat(boxStyle.borderLeftWidth) || 0;
+                      const borderR = parseFloat(boxStyle.borderRightWidth) || 0;
+                      return {
+                        deltaLeft: round(Math.abs(r.left - (boxRect.left + borderL))),
+                        deltaRight: round(Math.abs(r.right - (boxRect.right - borderR))),
+                        overflow: row.scrollWidth > row.clientWidth + 1,
+                      };
+                    })
+                  : [];
+                const sessionTables =
+                  sectionId === "access"
+                    ? [...(bodyHost?.querySelectorAll("section") ?? [])]
+                        .filter((s) => s.querySelector("[data-sessions-list]") || /signed-in devices/i.test(s.textContent ?? ""))
+                        .reduce((count, s) => count + s.querySelectorAll("table").length, 0)
+                    : 0;
+                return {
+                  present: true,
+                  boxTag: box?.tagName ?? null,
+                  boxRadius: boxStyle?.borderTopLeftRadius ?? null,
+                  boxBorderWidth: boxStyle?.borderTopWidth ?? null,
+                  boxShadow: boxStyle?.boxShadow ?? null,
+                  boxOverflow: box ? box.scrollWidth > box.clientWidth + 1 || (boxRect ? boxRect.right > window.innerWidth + 1 : false) : false,
+                  listOverflow: listEl.scrollWidth > listEl.clientWidth + 1,
+                  rowCount: rows.length,
+                  summaryCount: summaries.length,
+                  rowEdgeDeltas,
+                  sessionTables,
+                };
+              })()
+            : null;
+
           const stripEl = header?.querySelector(".overflow-x-auto") ?? null;
           const stripRect = stripEl && stripEl.getBoundingClientRect().width > 0 ? stripEl.getBoundingClientRect() : null;
 
@@ -199,6 +250,7 @@ export function createSettingsViewCheck(ctx) {
             sheetCount,
             regmarkCount,
             settingRows,
+            listAudit,
             firstContentEdge:
               firstContentRect && outerRect
                 ? {
@@ -316,6 +368,116 @@ export function createSettingsViewCheck(ctx) {
           }
           if (view.name === "mobile" && !row.stacked) {
             fail(`settings-view.mobile-stacked.${id}`, row, "SettingRow stacks control below label on <36rem viewport");
+          }
+        }
+
+        // Framed settings list checks (accounts, mcp, access, scheduled tasks).
+        if (sample.listAudit) {
+          const la = sample.listAudit;
+          if (!la.present || la.rowCount < 1 || la.summaryCount !== la.rowCount) {
+            fail(
+              `settings-view.list-row.${id}`,
+              la,
+              `section "${id}" renders rows with shared List/ListRow ([data-list-summary])`,
+            );
+          } else {
+            if (la.boxRadius !== "6px" || la.boxBorderWidth !== "1px" || la.boxShadow !== "none") {
+              fail(
+                `settings-view.list-box.${id}`,
+                { radius: la.boxRadius, borderWidth: la.boxBorderWidth, shadow: la.boxShadow },
+                `section "${id}" list sits inside a flat 6px/1px framed group box with no shadow`,
+              );
+            }
+            if (la.sessionTables > 0) {
+              fail(`settings-view.sessions-no-table`, la.sessionTables, "signed-in devices list uses ListRow, not <table>");
+            }
+            if (la.boxOverflow || la.listOverflow || la.rowEdgeDeltas.some((d) => d.overflow)) {
+              fail(`settings-view.list-overflow.${id}`, la, `section "${id}" list has zero horizontal overflow`);
+            }
+            if (la.rowEdgeDeltas.some((d) => d.deltaLeft > 1.5 || d.deltaRight > 1.5)) {
+              fail(
+                `settings-view.list-row-edges.${id}`,
+                la.rowEdgeDeltas,
+                `section "${id}" ListRow edges align flush with the group box inner edges (<= 1.5px)`,
+              );
+            }
+          }
+        }
+
+        // Zero nested boxes in expanded limit log (accounts) and inline edit form (scheduled tasks).
+        if (id === "accounts") {
+          const logBtn = page.locator("[data-limit-log] button[aria-expanded]").first();
+          if (await logBtn.count()) {
+            await logBtn.click();
+            await page.waitForSelector("[data-limit-log] ul", { timeout: 5_000 });
+            const logCheck = await page.evaluate(() => {
+              const ul = document.querySelector("[data-limit-log] ul");
+              if (!ul) return null;
+              const s = getComputedStyle(ul);
+              return {
+                borderTopWidth: s.borderTopWidth,
+                borderLeftWidth: s.borderLeftWidth,
+                borderRightWidth: s.borderRightWidth,
+                borderBottomWidth: s.borderBottomWidth,
+                borderRadius: s.borderTopLeftRadius,
+              };
+            });
+            sample.limitLogExpanded = logCheck;
+            if (
+              !logCheck ||
+              logCheck.borderTopWidth !== "1px" ||
+              logCheck.borderLeftWidth !== "0px" ||
+              logCheck.borderRightWidth !== "0px" ||
+              logCheck.borderBottomWidth !== "0px" ||
+              logCheck.borderRadius !== "0px"
+            ) {
+              fail(
+                "settings-view.no-nested-box.limit-log",
+                logCheck,
+                "expanded limit log uses border-t divider only with zero nested box",
+              );
+            }
+            await logBtn.click();
+          }
+        }
+        if (id === "scheduled tasks") {
+          const editBtn = page.locator('[data-scheduled-tasks-list] button[aria-label="edit task"]').first();
+          if (await editBtn.count()) {
+            await editBtn.click();
+            await page.waitForSelector('[data-task-form="edit"]', { timeout: 5_000 });
+            const editCheck = await page.evaluate(() => {
+              const form = document.querySelector('[data-task-form="edit"]');
+              const panel = form?.closest("[data-list-panel]") ?? null;
+              if (!form) return null;
+              const fs = getComputedStyle(form);
+              const ps = panel ? getComputedStyle(panel) : null;
+              return {
+                inPanel: Boolean(panel),
+                panelBorderTop: ps?.borderTopWidth ?? null,
+                formBorderTop: fs.borderTopWidth,
+                formBorderLeft: fs.borderLeftWidth,
+                formRadius: fs.borderTopLeftRadius,
+                formOverflow: form.scrollWidth > form.clientWidth + 1,
+              };
+            });
+            sample.scheduleEdit = editCheck;
+            if (
+              !editCheck ||
+              !editCheck.inPanel ||
+              editCheck.panelBorderTop !== "1px" ||
+              editCheck.formBorderTop !== "0px" ||
+              editCheck.formBorderLeft !== "0px" ||
+              editCheck.formRadius !== "0px" ||
+              editCheck.formOverflow
+            ) {
+              fail(
+                "settings-view.no-nested-box.schedule-edit",
+                editCheck,
+                "inline scheduled task edit form renders inside ListRow border-t panel with zero nested box and zero overflow",
+              );
+            }
+            const cancelBtn = page.locator('[data-task-form="edit"] button', { hasText: /^cancel$/i }).first();
+            if (await cancelBtn.count()) await cancelBtn.click();
           }
         }
 

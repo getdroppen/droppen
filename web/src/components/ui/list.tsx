@@ -1,18 +1,21 @@
 import { CaretRightIcon } from "@phosphor-icons/react";
-import { type ReactElement, type ReactNode, useId, useState } from "react";
+import { type ReactElement, type ReactNode, type Ref, useId, useState } from "react";
+import { cn } from "@/lib/cn";
 import { Button } from "./button";
 import { Spinner } from "./spinner";
 
 type ListProps = {
-  [key: `data-${string}`]: string;
+  [key: `data-${string}`]: string | undefined;
   label: string;
   density?: "normal" | "compact";
+  /** Optional ref to the underlying `<ul>` (e.g. for drag-and-drop sorting). */
+  listRef?: Ref<HTMLUListElement>;
   /** Replaces the entire list, so a pending request cannot also show stale rows. */
   state?: ReactElement | null;
   children?: ReactNode;
 };
 
-export function List({ label, density = "normal", state, children, ...attributes }: ListProps) {
+export function List({ label, density = "normal", listRef, state, children, ...attributes }: ListProps) {
   return (
     <div className="@container/list min-w-0">
       {state ?? (
@@ -20,6 +23,7 @@ export function List({ label, density = "normal", state, children, ...attributes
         // Each optional cell brings its own spacing instead.
         <ul
           {...attributes}
+          ref={listRef}
           aria-label={label}
           data-density={density}
           className="group/list grid grid-cols-[auto_fit-content(22%)_minmax(0,1fr)_auto] @min-[44rem]/list:grid-cols-[auto_fit-content(16%)_minmax(0,1fr)_fit-content(26%)_auto_fit-content(34%)]"
@@ -32,8 +36,25 @@ export function List({ label, density = "normal", state, children, ...attributes
 }
 
 type ListRowProps = {
-  [key: `data-${string}`]: string;
-  title: ReactNode;
+  [key: `data-${string}`]: string | undefined;
+  className?: string;
+  summaryClassName?: string;
+  statusClassName?: string;
+  /**
+   * Below 44rem, `stacked-mobile` keeps leading + actions on row 1 and moves
+   * rich multi-line main content and status to rows 2–3, while desktop >= 44rem
+   * uses the same shared 6-track subgrid.
+   */
+  layout?: "default" | "stacked-mobile";
+  /** Optional column-1 prefix control when `details` is not used (e.g. a drag handle). */
+  prepend?: ReactNode;
+  /** Optional full body rendered inside the main cell instead of truncated title/secondary. */
+  main?: ReactNode;
+  /** Optional inline panel below the summary row with a 1px top divider (no nested box). */
+  panel?: ReactNode;
+  /** Optional overlay children inside the `<li>` (e.g. drag drop indicators). */
+  overlay?: ReactNode;
+  title?: ReactNode;
   leading?: ReactNode;
   badges?: ReactNode;
   secondary?: ReactNode;
@@ -56,6 +77,7 @@ function present(node: ReactNode): boolean {
 }
 
 export function ListRow({
+  className, summaryClassName, statusClassName, layout = "default", prepend, main, panel, overlay,
   title, leading, badges, secondary, status, meta, toggle, actions, error, details,
   detailsLabel, defaultExpanded = false, expanded, onExpandedChange, ...attributes
 }: ListRowProps) {
@@ -63,14 +85,25 @@ export function ListRow({
   const [open, setOpen] = useState(defaultExpanded);
   const shown = expanded ?? open;
   const hasStatus = present(status) || present(meta) || present(error);
+  const stackedMobile = layout === "stacked-mobile";
 
   return (
-    <li {...attributes} className="col-span-full grid min-w-0 grid-cols-subgrid border-border not-first:border-t">
+    <li
+      {...attributes}
+      className={cn(
+        "col-span-full grid min-w-0 grid-cols-subgrid border-border not-first:border-t",
+        className,
+      )}
+    >
+      {overlay}
       <div
         data-list-summary=""
-        className="col-span-full grid min-h-14 min-w-0 grid-cols-subgrid items-center gap-y-1.5 px-3 py-2 hover:bg-hover group-data-[density=compact]/list:min-h-11 group-data-[density=compact]/list:py-1.5"
+        className={cn(
+          "col-span-full grid min-h-14 min-w-0 grid-cols-subgrid items-center gap-y-1.5 px-3 py-2 hover:bg-hover group-data-[density=compact]/list:min-h-11 group-data-[density=compact]/list:py-1.5",
+          summaryClassName,
+        )}
       >
-        {present(details) && (
+        {present(details) ? (
           <Button
             variant="ghost"
             className="col-start-1 row-start-1 mr-1.5 w-7 px-0 pointer-coarse:size-9"
@@ -85,32 +118,86 @@ export function ListRow({
           >
             <CaretRightIcon aria-hidden="true" className={shown ? "rotate-90" : undefined} />
           </Button>
-        )}
+        ) : present(prepend) ? (
+          <div data-list-prepend="" className="col-start-1 row-start-1 mr-2 flex items-center">
+            {prepend}
+          </div>
+        ) : null}
         {present(leading) && (
-          <div data-list-leading="" className="col-start-2 row-start-1 mr-2 flex min-w-0 items-center wrap-anywhere [&>*]:whitespace-normal">
+          <div
+            data-list-leading=""
+            className={cn(
+              "col-start-2 row-start-1 mr-2 flex min-w-0 items-center wrap-anywhere [&>*]:whitespace-normal",
+              stackedMobile && "col-span-2 @min-[44rem]/list:col-span-1",
+            )}
+          >
             {leading}
           </div>
         )}
-        <div data-list-main="" className="col-start-3 row-start-1 min-w-0">
-          <div className="flex items-center gap-1.5">
-            <div id={id} className="truncate text-ui">{title}</div>
-            {present(badges) && (
-              <div className="hidden max-w-1/2 shrink-0 flex-wrap gap-1.5 wrap-anywhere @min-[44rem]/list:flex [&>*]:whitespace-normal">
-                {badges}
+        <div
+          data-list-main=""
+          className={cn(
+            "min-w-0",
+            stackedMobile
+              ? "col-start-2 col-span-3 row-start-2 @min-[44rem]/list:col-start-3 @min-[44rem]/list:col-span-1 @min-[44rem]/list:row-start-1"
+              : "col-start-3 row-start-1",
+          )}
+        >
+          {present(main) ? (
+            main
+          ) : (
+            <>
+              <div className="flex items-center gap-1.5">
+                <div id={id} className="truncate text-ui">{title}</div>
+                {present(badges) && (
+                  <div className="hidden max-w-1/2 shrink-0 flex-wrap gap-1.5 wrap-anywhere @min-[44rem]/list:flex [&>*]:whitespace-normal">
+                    {badges}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-          {present(secondary) && <div className="truncate font-mono text-2xs text-muted">{secondary}</div>}
+              {present(secondary) && <div className="truncate font-mono text-2xs text-muted">{secondary}</div>}
+            </>
+          )}
         </div>
         {present(toggle) && (
           <div data-list-toggle="" className="col-start-4 row-start-1 ml-2 justify-self-end @min-[44rem]/list:col-start-5">
             {toggle}
           </div>
         )}
-        {(hasStatus || present(actions)) && (
+        {stackedMobile ? (
+          <>
+            {hasStatus && (
+              <div
+                data-list-status=""
+                className={cn(
+                  "col-start-2 col-span-3 row-start-3 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:col-start-4 @min-[44rem]/list:col-span-1 @min-[44rem]/list:row-start-1 @min-[44rem]/list:ml-2",
+                  statusClassName,
+                )}
+              >
+                {present(status) && <div>{status}</div>}
+                {present(error) && <div data-signal="failed" className="text-danger">{error}</div>}
+                {present(meta) && <div className="font-mono text-2xs text-muted">{meta}</div>}
+              </div>
+            )}
+            {present(actions) && (
+              <div
+                data-list-actions=""
+                className="col-start-4 row-start-1 ml-2 flex min-w-0 flex-wrap items-center justify-end gap-1.5 justify-self-end @min-[44rem]/list:col-start-6 @min-[44rem]/list:justify-self-stretch"
+              >
+                {actions}
+              </div>
+            )}
+          </>
+        ) : (hasStatus || present(actions)) && (
           <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-2 @min-[21rem]/list:col-start-3 @min-[44rem]/list:contents pointer-coarse:min-h-11">
             {hasStatus && (
-              <div data-list-status="" className="col-start-4 row-start-1 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:ml-2">
+              <div
+                data-list-status=""
+                className={cn(
+                  "col-start-4 row-start-1 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:ml-2",
+                  statusClassName,
+                )}
+              >
                 {present(status) && <div>{status}</div>}
                 {present(error) && <div data-signal="failed" className="text-danger">{error}</div>}
                 {present(meta) && <div className="font-mono text-2xs text-muted">{meta}</div>}
@@ -127,6 +214,14 @@ export function ListRow({
           </div>
         )}
       </div>
+      {present(panel) && (
+        <div
+          data-list-panel=""
+          className="col-span-full min-w-0 border-t border-border px-3 py-2.5"
+        >
+          {panel}
+        </div>
+      )}
       {present(details) && (
         <div
           id={`${id}-details`}
