@@ -3415,8 +3415,39 @@ async function auditSidebarGroups(theme, view, context) {
       const maxDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 
       const root = document.querySelector("[data-fixture-root]");
+      const rootStyle = getComputedStyle(document.documentElement);
       const rootBg = toRgba(root ? getComputedStyle(root).backgroundColor : "#f1f2f4");
       const fgColor = toRgba(getComputedStyle(document.body).color);
+      const cardBg = toRgba(rootStyle.getPropertyValue("--color-card").trim());
+      const borderStrong = toRgba(rootStyle.getPropertyValue("--color-border-strong").trim());
+      const parseInsetStroke = (boxShadow) => {
+        if (!boxShadow || boxShadow === "none") return null;
+        // Split top-level comma-separated shadow layers.
+        const layers = [];
+        let depth = 0;
+        let start = 0;
+        for (let i = 0; i < boxShadow.length; i++) {
+          const ch = boxShadow[i];
+          if (ch === "(") depth++;
+          else if (ch === ")") depth--;
+          else if (ch === "," && depth === 0) {
+            layers.push(boxShadow.slice(start, i).trim());
+            start = i + 1;
+          }
+        }
+        layers.push(boxShadow.slice(start).trim());
+        for (const layer of layers) {
+          if (!/\binset\b/i.test(layer)) continue;
+          const colorMatch = layer.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}|color\([^)]+\)/i);
+          const color = colorMatch ? toRgba(colorMatch[0]) : [0, 0, 0, 0];
+          const nums = (layer.replace(colorMatch?.[0] ?? "", " ").match(/-?\d*\.?\d+(?=px|\b)/gi) ?? []).map(Number);
+          const [x = 0, y = 0, blur = 0, spread = 0] = nums;
+          if (color[3] > 0 && x === 0 && y === 0 && blur === 0 && spread > 0) {
+            return { width: spread, color };
+          }
+        }
+        return null;
+      };
       const list = document.querySelector('[data-audit-row="sidebar-groups"]');
       const listRectRaw = list?.getBoundingClientRect();
       const scrollerRect = listRectRaw
@@ -3425,6 +3456,10 @@ async function auditSidebarGroups(theme, view, context) {
       const headers = [...(list?.querySelectorAll("button[aria-expanded]") ?? [])].map((btn) => {
         const bs = getComputedStyle(btn);
         const bg = composite(toRgba(bs.backgroundColor), rootBg);
+        const insetStroke = parseInsetStroke(bs.boxShadow);
+        const hasBorder = [bs.borderTopWidth, bs.borderRightWidth, bs.borderBottomWidth, bs.borderLeftWidth].some(
+          (w) => parseFloat(w) > 0,
+        );
         const label = btn.querySelector("[data-label]");
         const ls = label ? getComputedStyle(label) : null;
         const labelRgba = composite(toRgba(ls?.color), bg);
@@ -3438,6 +3473,11 @@ async function auditSidebarGroups(theme, view, context) {
           name: label?.textContent?.trim() ?? "",
           expanded: btn.getAttribute("aria-expanded"),
           allowColor: btn.hasAttribute("data-allow-color"),
+          boxShadow: bs.boxShadow,
+          hasBorder,
+          hasInsetStroke: insetStroke !== null,
+          insetStrokeWidth: insetStroke?.width ?? 0,
+          insetStrokeColor: insetStroke?.color ?? null,
           edge: btn.querySelector("[data-edge]")?.getAttribute("data-edge") ?? null,
           working: btn.querySelector('[data-activity="working"]')?.textContent?.trim() ?? null,
           unread: btn.querySelector("[data-unread]")?.getAttribute("data-unread") ?? null,
@@ -3471,6 +3511,8 @@ async function auditSidebarGroups(theme, view, context) {
       return {
         rootBg,
         fgColor,
+        cardBg,
+        borderStrong,
         scrollerRect,
         headers,
         idleBg,
@@ -3479,6 +3521,7 @@ async function auditSidebarGroups(theme, view, context) {
         idleTitleWeight,
         headerVsIdleBgDiff: firstHeader ? maxDiff(firstHeader.bg, idleBg) : 0,
         headerVsSelectedBgDiff: firstHeader ? maxDiff(firstHeader.bg, selectedBg) : 0,
+        headerVsFgLabelDiff: firstHeader ? maxDiff(firstHeader.labelRgba, fgColor) : 0,
         headerVsIdleLabelDiff: firstHeader ? maxDiff(firstHeader.labelRgba, idleTitleRgba) : 0,
         overflow: { doc: document.documentElement.scrollWidth, client: document.documentElement.clientWidth },
       };
@@ -3561,7 +3604,10 @@ async function auditSidebarGroups(theme, view, context) {
     fail("sidebar-groups.headers", resting.headers.map((h) => h.name), expectedNames);
   }
   for (const h of resting.headers) {
-    if (!h.allowColor) fail("sidebar-groups.allow-color", { name: h.name }, "group header carries data-allow-color");
+    if (h.allowColor) fail("sidebar-groups.allow-color", { name: h.name }, "group header must not carry data-allow-color");
+    if (h.hasBorder || h.hasInsetStroke) {
+      fail("sidebar-groups.resting-no-stroke", { name: h.name, hasBorder: h.hasBorder, boxShadow: h.boxShadow }, "no border or inset stroke at rest");
+    }
     if (h.labelContrast < 4.5) fail("sidebar-groups.label-contrast", { name: h.name, contrast: h.labelContrast }, ">= 4.5:1");
     if (h.folderContrast < 4.5) fail("sidebar-groups.icon-contrast", { name: h.name, contrast: h.folderContrast }, ">= 4.5:1");
     if (h.countContrast < 4.5) fail("sidebar-groups.count-contrast", { name: h.name, contrast: h.countContrast }, ">= 4.5:1");
@@ -3578,12 +3624,26 @@ async function auditSidebarGroups(theme, view, context) {
   }
   if (resting.headerVsIdleBgDiff < 6) fail("sidebar-groups.vs-idle-row-bg", resting.headerVsIdleBgDiff, "group header bg distinct from idle session row");
   if (resting.headerVsSelectedBgDiff < 6) fail("sidebar-groups.vs-selected-row-bg", resting.headerVsSelectedBgDiff, "group header bg distinct from selected session row");
-  if (resting.headerVsIdleLabelDiff < 12) fail("sidebar-groups.vs-idle-label-color", resting.headerVsIdleLabelDiff, "group header label color distinct from session row title");
+  if (resting.headerVsFgLabelDiff > 2) fail("sidebar-groups.label-neutral-fg", resting.headerVsFgLabelDiff, "group header label uses neutral fg ink");
   if (resting.idleTitleWeight !== 400) fail("sidebar-groups.idle-title-weight", resting.idleTitleWeight, "400 regular on idle session title");
 
   if (view.name === "desktop") {
-    if (rowHoverDeltaE <= 0 || groupHoverDeltaE < rowHoverDeltaE) {
-      fail("sidebar-groups.hover-delta-e", { groupHoverDeltaE, rowHoverDeltaE }, "group header hover ΔE >= session row hover ΔE");
+    const channelDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+    if (!demoHover || groupHoverDeltaE <= 0 || channelDiff(demoHover.bg, hovered.cardBg) > 2) {
+      fail("sidebar-groups.hover-surface", { groupHoverDeltaE, bg: demoHover?.bg, cardBg: hovered.cardBg }, "group header lifts to card bg on hover");
+    }
+    if (
+      !demoHover ||
+      !demoHover.hasInsetStroke ||
+      demoHover.insetStrokeWidth !== 1 ||
+      !demoHover.insetStrokeColor ||
+      channelDiff(demoHover.insetStrokeColor, hovered.borderStrong) > 2
+    ) {
+      fail(
+        "sidebar-groups.hover-stroke",
+        { boxShadow: demoHover?.boxShadow, insetStrokeWidth: demoHover?.insetStrokeWidth, insetStrokeColor: demoHover?.insetStrokeColor, borderStrong: hovered.borderStrong },
+        "1px inset border-strong stroke appears on hover",
+      );
     }
     if (!demoHover || demoHover.labelContrast < 4.5 || demoHover.folderContrast < 4.5 || demoHover.countContrast < 4.5) {
       fail("sidebar-groups.hover-contrast", { label: demoHover?.labelContrast, icon: demoHover?.folderContrast, count: demoHover?.countContrast }, "all >= 4.5:1 while hovered");
