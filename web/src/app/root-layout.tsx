@@ -57,10 +57,12 @@ import { NAV_ITEM_CLASS } from "./rail-item";
 import { PluginRegistryProvider } from "@/plugins/registry";
 import { PluginNav } from "@/plugins/plugin-nav";
 import { NewSessionHotkey, useNewSessionShortcut, useOpenNewSession } from "@/features/sessions/new-session-open";
+import { sweepRequestDrafts } from "@/features/sessions/question-draft";
 import { MachineProvider, useApi, useHomeMachine, useInfoOf, useMachine, useMachineInfo } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { useApps, usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
+import { safeLocalStorage } from "@/lib/storage";
 
 /** The shell's own sections. Plugins' entries follow them, then Settings. */
 const NAV = [
@@ -398,6 +400,8 @@ export function RootLayout() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const home = useHomeMachine();
   const caughtUp = useRouterCaughtUp();
+  // Once a page: every machine's question card drafts kept past their time (`features/sessions/question-draft.ts`).
+  useEffect(() => sweepRequestDrafts(safeLocalStorage(), Date.now()), []);
   if (!caughtUp) return <div className="h-full bg-bg" />;
   // The login page is the whole window: no nav rail to click, and — the point —
   // no global feed socket, no prefs query, nothing that would spend a token this
