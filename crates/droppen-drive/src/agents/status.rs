@@ -8,7 +8,7 @@
 //! `<cross-session-message from="droppen" kind="status">` when the watched one
 //!
 //! * ends a turn with nothing left to run (`turn_end`) — for a `reportTo`, once
-//!   everything it started has settled too (`poll::report_up_ready`);
+//!   everything it started has settled too (`poll::StatusPoller::report_up_ready`);
 //! * stops on an error: API error, usage or quota limit, auth, rate limit, a
 //!   dead process (`error`) — unless Droppen moved it to another account and
 //!   it carries on there;
@@ -37,7 +37,7 @@
 //! A `reportTo` hears that a session's turn ended only when the session is idle
 //! *and* every session it waits for has settled. It waits for the sessions
 //! reporting to it that it started, messaged or heard a receipt from within
-//! [`DEPTH_FADES_AFTER`] (`poll::children_of`); one it has not touched since is
+//! [`DEPTH_FADES_AFTER`] (`poll::StatusPoller::children_of`); one it has not touched since is
 //! stale and does not count. Settled is: out of a turn, nothing queued, no
 //! input on its way, and no held `turn_end` of its own — or blocked on a
 //! permission prompt or a question, which only a person ends. Background work
