@@ -146,9 +146,10 @@ pub(crate) async fn proxy_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (server, permit) = admit(&state, &caller, &id)?;
+    let call = ProxyCall { state: &state, caller: &caller };
+    let (server, permit) = call.admit(&id)?;
     if server.transport == McpTransport::Stdio {
-        return stdio_post(&state, &caller, &server, &headers, body, permit).await;
+        return call.stdio_post(&server, &headers, body, permit).await;
     }
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
     let upstream = upstream(&state, &server, permit);
@@ -163,9 +164,10 @@ pub(crate) async fn proxy_delete(
     ApiPath(id): ApiPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (server, permit) = admit(&state, &caller, &id)?;
+    let call = ProxyCall { state: &state, caller: &caller };
+    let (server, permit) = call.admit(&id)?;
     if server.transport == McpTransport::Stdio {
-        let hosted = stdio_session(&state, &caller, &server, &headers)?;
+        let hosted = call.stdio_session(&server, &headers)?;
         // Waited for, but not cut short by a client that stops waiting.
         state.drive.mcp.stdio().stop(hosted.sid(), "its client closed it").await;
         return build_response(StatusCode::NO_CONTENT, HeaderMap::new(), Body::empty());
@@ -183,7 +185,8 @@ pub(crate) async fn proxy_get(
     ApiPath(id): ApiPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (server, permit) = admit(&state, &caller, &id)?;
+    let call = ProxyCall { state: &state, caller: &caller };
+    let (server, permit) = call.admit(&id)?;
     if server.transport == McpTransport::Stdio {
         // A hosted server's messages go out on the request they belong to.
         return Err(ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "a server that runs a local command opens no stream of its own"));
@@ -191,18 +194,6 @@ pub(crate) async fn proxy_get(
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
     let upstream = upstream(&state, &server, permit);
     forward_request(upstream, Method::GET, &headers, None, timeout, ProxyLimits::default()).await
-}
-
-/// That `caller`'s token is still good for its session and its process: the
-/// session is not revoked, and the process it was issued to still runs.
-fn ensure_current(state: &McpState, caller: &McpProxyCaller) -> Result<(), ApiError> {
-    if state.drive.mcp.is_revoked(caller) {
-        return Err(ApiError::hinted(StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked", "this session's MCP proxy tokens have been revoked"));
-    }
-    if !super::lease::is_live(&state.drive.paths, caller) {
-        return Err(ApiError::hinted(StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked", "the process this MCP proxy token was issued to has ended"));
-    }
-    Ok(())
 }
 
 /// `POST /api/mcp-proxy/{id}/token` — the caller's token again, the same
@@ -218,77 +209,272 @@ pub(crate) async fn renew_token(
     caller: McpProxyCaller,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Response, ApiError> {
-    renew(&state, &caller, &id, async {}).await
+    ProxyCall { state: &state, caller: &caller }.renew(&id, async {}).await
 }
 
-/// [`renew_token`], with `between` run after the checks and before the new
-/// token is minted: where a revocation can land, for the tests.
-async fn renew(state: &McpState, caller: &McpProxyCaller, id: &str, between: impl std::future::Future<Output = ()>) -> Result<Response, ApiError> {
-    if !super::lease::renewable(caller) {
-        return Err(ApiError::hinted(
-            StatusCode::UNAUTHORIZED,
-            "mcp_proxy_token_expired",
-            "this MCP proxy token expired too long ago to be renewed",
-        ));
+/// Request-scoped proxy state and authenticated caller shared by proxy helpers.
+#[derive(Clone, Copy)]
+struct ProxyCall<'a> {
+    state: &'a McpState,
+    caller: &'a McpProxyCaller,
+}
+
+impl ProxyCall<'_> {
+    /// That `caller`'s token is still good for its session and its process: the
+    /// session is not revoked, and the process it was issued to still runs.
+    fn ensure_current(&self) -> Result<(), ApiError> {
+        let ProxyCall { state, caller } = *self;
+        if state.drive.mcp.is_revoked(caller) {
+            return Err(ApiError::hinted(StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked", "this session's MCP proxy tokens have been revoked"));
+        }
+        if !super::lease::is_live(&state.drive.paths, caller) {
+            return Err(ApiError::hinted(StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked", "the process this MCP proxy token was issued to has ended"));
+        }
+        Ok(())
     }
-    authorize_and_load(state, caller, id)?;
-    let paths = &state.drive.paths;
-    let secret = droppen_notify::notify::store::read_secret(paths)
-        .await
-        .ok_or_else(|| ApiError::internal("no MCP proxy signing secret"))?;
-    between.await;
-    let scope = TokenScope {
-        source: caller.source(),
-        session_id: caller.session_id(),
-        agent_id: caller.agent_id(),
-        server_id: caller.server_id(),
-        generation: caller.generation(),
-        nonce: caller.nonce(),
-    };
-    let now = u64::try_from(droppen_base::time::now_ms()).unwrap_or(0);
-    let token = mint_token_with_secret_at(&secret, paths.instance(), scope, now, DEFAULT_TOKEN_TTL)
-        .ok_or_else(|| ApiError::internal("cannot mint an MCP proxy token"))?;
-    // Checked again now the new token exists: a revocation or the end of
-    // the process that landed since the first check would otherwise miss it
-    // (its watermark falls before the new token's issue). One that lands
-    // after this one is at or after the new token's issue, and refuses it.
-    ensure_current(state, caller)?;
-    super::lease::issued(paths, caller);
-    let expires_at_ms = now.saturating_add(u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).unwrap_or(u64::MAX));
-    tracing::info!(server_id = %id, session = %caller.session_key(), "mcp proxy: renewed a session's token");
-    let mut response = gotcha::Json(serde_json::json!({ "token": token, "expiresAtMs": expires_at_ms })).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
+
+    /// [`renew_token`], with `between` run after the checks and before the new
+    /// token is minted: where a revocation can land, for the tests.
+    async fn renew(&self, id: &str, between: impl std::future::Future<Output = ()>) -> Result<Response, ApiError> {
+        let ProxyCall { state, caller } = *self;
+        if !super::lease::renewable(caller) {
+            return Err(ApiError::hinted(
+                StatusCode::UNAUTHORIZED,
+                "mcp_proxy_token_expired",
+                "this MCP proxy token expired too long ago to be renewed",
+            ));
+        }
+        self.authorize_and_load(id)?;
+        let paths = &state.drive.paths;
+        let secret = droppen_notify::notify::store::read_secret(paths)
+            .await
+            .ok_or_else(|| ApiError::internal("no MCP proxy signing secret"))?;
+        between.await;
+        let scope = TokenScope {
+            source: caller.source(),
+            session_id: caller.session_id(),
+            agent_id: caller.agent_id(),
+            server_id: caller.server_id(),
+            generation: caller.generation(),
+            nonce: caller.nonce(),
+        };
+        let now = u64::try_from(droppen_base::time::now_ms()).unwrap_or(0);
+        let token = mint_token_with_secret_at(&secret, paths.instance(), scope, now, DEFAULT_TOKEN_TTL)
+            .ok_or_else(|| ApiError::internal("cannot mint an MCP proxy token"))?;
+        // Checked again now the new token exists: a revocation or the end of
+        // the process that landed since the first check would otherwise miss it
+        // (its watermark falls before the new token's issue). One that lands
+        // after this one is at or after the new token's issue, and refuses it.
+        self.ensure_current()?;
+        super::lease::issued(paths, caller);
+        let expires_at_ms = now.saturating_add(u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).unwrap_or(u64::MAX));
+        tracing::info!(server_id = %id, session = %caller.session_key(), "mcp proxy: renewed a session's token");
+        let mut response = gotcha::Json(serde_json::json!({ "token": token, "expiresAtMs": expires_at_ms })).into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Ok(response)
+    }
+
+    /// The hosted process the request names (`Mcp-Session-Id`), if it is the
+    /// caller's own upstream session with this server as it is now. One that
+    /// runs another configuration than the server's now (a change raced its
+    /// start) is stopped, and gone for the caller too, whose bridge starts one
+    /// as the server is.
+    fn stdio_session(&self, server: &McpServer, headers: &HeaderMap) -> Result<Arc<Hosted>, ApiError> {
+        let ProxyCall { state, caller } = *self;
+        let sid = safe_client_header(headers, HEADER_MCP_SESSION_ID)
+            .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "mcp_session_required", "send initialize first, then its Mcp-Session-Id"))?;
+        let gone = || refuse(StatusCode::NOT_FOUND, "mcp_session_not_found", "no such session: initialize again");
+        let hosted = state
+            .drive
+            .mcp
+            .stdio()
+            .get(sid)
+            .filter(|hosted| hosted.belongs_to(&caller.session_key(), &server.id, &server.generation, caller.nonce()))
+            .ok_or_else(gone)?;
+        if !hosted.runs(server) {
+            hosted.stop_in_background("its server was changed");
+            return Err(gone());
+        }
+        Ok(hosted)
+    }
+
+    /// `POST` to a server that runs a local command, hosted by this server
+    /// ([`super::host`]): `initialize` starts its process and names it; a request
+    /// is answered as an event stream of what the process says for it; anything
+    /// else is handed over and accepted.
+    async fn stdio_post(
+        &self,
+        server: &McpServer,
+        headers: &HeaderMap,
+        body: Bytes,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<Response, ApiError> {
+        let ProxyCall { state, caller } = *self;
+        let message: Value = serde_json::from_slice(&body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "mcp_invalid_json", "the request is not JSON"))?;
+        if !message.is_object() {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "mcp_batch_unsupported",
+                "a server that runs a local command takes one message at a time",
+            ));
+        }
+        let hosts = state.drive.mcp.stdio();
+        let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
+        if message.get("method").and_then(Value::as_str) == Some("initialize") {
+            let store = state.drive.mcp.store();
+            let started = hosts.start(server, || store.get(&server.id), &caller.session_key(), caller.nonce()).await;
+            let hosted = started.map_err(|error| match error {
+                HostError::Full => refuse(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "mcp_stdio_capacity",
+                    "this server, or this session's agent with it, runs as many processes as it may; close a session or retry later",
+                ),
+                HostError::Unstartable(said) => ApiError::new(StatusCode::BAD_GATEWAY, Redactor::snapshot(&state.drive.injections.host).redact(&said)),
+                HostError::Gone if !super::lease::is_live(&state.drive.paths, caller) => refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "mcp_proxy_token_revoked",
+                    "the agent process this token was issued to ended",
+                ),
+                HostError::Gone => refuse(StatusCode::BAD_GATEWAY, "mcp_server_exited", "the MCP server exited"),
+                HostError::Changed => refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "mcp_server_changed",
+                    "the MCP server was changed while it started; initialize again",
+                ),
+            })?;
+            let unclaimed = Unclaimed(Some(Arc::clone(&hosted)));
+            let redactor = hosted_redactor(state, &hosted);
+            // Its own time to start, whatever the server's timeout: a command
+            // fetched on its first run takes a while.
+            let answer = {
+                let _init_guard = hosted.begin_initialize();
+                match hosted.exchange(&message).await {
+                    Ok(answers) => last_within(answers, STDIO_START_TIMEOUT).await,
+                    Err(_) => None,
+                }
+            };
+            let Some(answer) = answer else {
+                if !super::lease::is_live(&state.drive.paths, caller) {
+                    return Err(refuse(
+                        StatusCode::UNAUTHORIZED,
+                        "mcp_proxy_token_revoked",
+                        "the agent process this token was issued to ended",
+                    ));
+                }
+                return Err(refuse(StatusCode::GATEWAY_TIMEOUT, "mcp_server_silent", "the MCP server did not answer initialize"));
+            };
+            if !super::lease::is_live(&state.drive.paths, caller) {
+                return Err(refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "mcp_proxy_token_revoked",
+                    "the agent process this token was issued to ended",
+                ));
+            }
+            let mut out = HeaderMap::new();
+            out.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            // It will not work with this client unless it accepted: its refusal
+            // is the answer, and it is stopped.
+            if answer.succeeded() {
+                if let Ok(sid) = HeaderValue::from_str(hosted.sid()) {
+                    out.insert(HEADER_MCP_SESSION_ID, sid);
+                    unclaimed.keep();
+                }
+            }
+            let body = redact_off_thread(&redactor, answer.text, Redactor::redact_json).await;
+            return build_response(StatusCode::OK, out, Body::from(body));
+        }
+        let hosted = self.stdio_session(server, headers)?;
+        let gone = || refuse(StatusCode::NOT_FOUND, "mcp_session_not_found", "no such session: initialize again");
+        if message.get("method").is_none() || message.get("id").is_none() {
+            hosted.send(&message).await.map_err(|_| gone())?;
+            return build_response(StatusCode::ACCEPTED, HeaderMap::new(), Body::empty());
+        }
+        let answers = hosted.exchange(&message).await.map_err(|_| gone())?;
+        let mut out = HeaderMap::new();
+        out.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let limits = ProxyLimits::default();
+        let events = StdioEvents {
+            id,
+            redactor: hosted_redactor(state, &hosted),
+            permit,
+            server_id: server.id.clone(),
+            idle: timeout.max(limits.sse_min_idle),
+            limits,
+        };
+        build_response(StatusCode::OK, out, events.stream(answers))
+    }
+
+    /// The server a request may reach, and a concurrency slot for it.
+    fn admit(&self, id: &str) -> Result<(McpServer, OwnedSemaphorePermit), ApiError> {
+        let state = self.state;
+        let server = self.authorize_and_load(id)?;
+        let permit = state.drive.mcp.proxy_permit(&server.id).ok_or_else(|| {
+            ApiError::hinted(
+                StatusCode::TOO_MANY_REQUESTS,
+                "mcp_proxy_busy",
+                "this MCP server already has the most requests in flight it takes; retry shortly",
+            )
+        })?;
+        Ok((server, permit))
+    }
+
+    /// Validate `id`, check token scope and revocation, and load the enabled HTTP
+    /// server definition from `instance_db`.
+    fn authorize_and_load(&self, id: &str) -> Result<McpServer, ApiError> {
+        let ProxyCall { state, caller } = *self;
+        if let Err(reason) = validate_server_id(id) {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, reason));
+        }
+        if caller.server_id() != id {
+            return Err(ApiError::hinted(
+                StatusCode::FORBIDDEN,
+                "mcp_proxy_server_mismatch",
+                "MCP proxy token is not scoped to this server",
+            ));
+        }
+        self.ensure_current()?;
+        let Some(server) = state.drive.mcp.store().get(id) else {
+            return Err(ApiError::hinted(
+                StatusCode::NOT_FOUND,
+                "mcp_server_not_found",
+                "MCP server is not configured on this instance",
+            ));
+        };
+        if server.generation != caller.generation() {
+            return Err(ApiError::hinted(
+                StatusCode::UNAUTHORIZED,
+                "mcp_proxy_token_revoked",
+                "the MCP server was removed and added again since this token was issued",
+            ));
+        }
+        if !server.enabled {
+            return Err(ApiError::hinted(
+                StatusCode::FORBIDDEN,
+                "mcp_server_disabled",
+                "MCP server is currently disabled",
+            ));
+        }
+        if !server.agents.is_empty()
+            && (super::attach::is_shadowed_by_custom_acp(&state.drive.paths, caller.source(), caller.agent_id())
+                || !server.agents.iter().any(|agent| agent == caller.agent_id()))
+        {
+            return Err(ApiError::hinted(
+                StatusCode::FORBIDDEN,
+                "mcp_proxy_agent_not_allowed",
+                "this MCP server is not enabled for the session's agent",
+            ));
+        }
+        Ok(server)
+    }
 }
 
 /// A refusal with a stable `error` code.
 fn refuse(status: StatusCode, error: &'static str, hint: &'static str) -> ApiError {
     ApiError::hinted(status, error, hint)
-}
-
-/// The hosted process the request names (`Mcp-Session-Id`), if it is the
-/// caller's own upstream session with this server as it is now. One that
-/// runs another configuration than the server's now (a change raced its
-/// start) is stopped, and gone for the caller too, whose bridge starts one
-/// as the server is.
-fn stdio_session(state: &McpState, caller: &McpProxyCaller, server: &McpServer, headers: &HeaderMap) -> Result<Arc<Hosted>, ApiError> {
-    let sid = safe_client_header(headers, HEADER_MCP_SESSION_ID)
-        .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "mcp_session_required", "send initialize first, then its Mcp-Session-Id"))?;
-    let gone = || refuse(StatusCode::NOT_FOUND, "mcp_session_not_found", "no such session: initialize again");
-    let hosted = state
-        .drive
-        .mcp
-        .stdio()
-        .get(sid)
-        .filter(|hosted| hosted.belongs_to(&caller.session_key(), &server.id, &server.generation, caller.nonce()))
-        .ok_or_else(gone)?;
-    if !hosted.runs(server) {
-        hosted.stop_in_background("its server was changed");
-        return Err(gone());
-    }
-    Ok(hosted)
 }
 
 /// What a hosted process's output is redacted against: every stored
@@ -314,114 +500,6 @@ impl Drop for Unclaimed {
             hosted.stop_in_background("its client went before it answered initialize, or it refused");
         }
     }
-}
-
-/// `POST` to a server that runs a local command, hosted by this server
-/// ([`super::host`]): `initialize` starts its process and names it; a request
-/// is answered as an event stream of what the process says for it; anything
-/// else is handed over and accepted.
-async fn stdio_post(
-    state: &McpState,
-    caller: &McpProxyCaller,
-    server: &McpServer,
-    headers: &HeaderMap,
-    body: Bytes,
-    permit: OwnedSemaphorePermit,
-) -> Result<Response, ApiError> {
-    let message: Value = serde_json::from_slice(&body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "mcp_invalid_json", "the request is not JSON"))?;
-    if !message.is_object() {
-        return Err(refuse(
-            StatusCode::BAD_REQUEST,
-            "mcp_batch_unsupported",
-            "a server that runs a local command takes one message at a time",
-        ));
-    }
-    let hosts = state.drive.mcp.stdio();
-    let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
-    if message.get("method").and_then(Value::as_str) == Some("initialize") {
-        let store = state.drive.mcp.store();
-        let started = hosts.start(server, || store.get(&server.id), &caller.session_key(), caller.nonce()).await;
-        let hosted = started.map_err(|error| match error {
-            HostError::Full => refuse(
-                StatusCode::TOO_MANY_REQUESTS,
-                "mcp_stdio_capacity",
-                "this server, or this session's agent with it, runs as many processes as it may; close a session or retry later",
-            ),
-            HostError::Unstartable(said) => ApiError::new(StatusCode::BAD_GATEWAY, Redactor::snapshot(&state.drive.injections.host).redact(&said)),
-            HostError::Gone if !super::lease::is_live(&state.drive.paths, caller) => refuse(
-                StatusCode::UNAUTHORIZED,
-                "mcp_proxy_token_revoked",
-                "the agent process this token was issued to ended",
-            ),
-            HostError::Gone => refuse(StatusCode::BAD_GATEWAY, "mcp_server_exited", "the MCP server exited"),
-            HostError::Changed => refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "mcp_server_changed",
-                "the MCP server was changed while it started; initialize again",
-            ),
-        })?;
-        let unclaimed = Unclaimed(Some(Arc::clone(&hosted)));
-        let redactor = hosted_redactor(state, &hosted);
-        // Its own time to start, whatever the server's timeout: a command
-        // fetched on its first run takes a while.
-        let answer = {
-            let _init_guard = hosted.begin_initialize();
-            match hosted.exchange(&message).await {
-                Ok(answers) => last_within(answers, STDIO_START_TIMEOUT).await,
-                Err(_) => None,
-            }
-        };
-        let Some(answer) = answer else {
-            if !super::lease::is_live(&state.drive.paths, caller) {
-                return Err(refuse(
-                    StatusCode::UNAUTHORIZED,
-                    "mcp_proxy_token_revoked",
-                    "the agent process this token was issued to ended",
-                ));
-            }
-            return Err(refuse(StatusCode::GATEWAY_TIMEOUT, "mcp_server_silent", "the MCP server did not answer initialize"));
-        };
-        if !super::lease::is_live(&state.drive.paths, caller) {
-            return Err(refuse(
-                StatusCode::UNAUTHORIZED,
-                "mcp_proxy_token_revoked",
-                "the agent process this token was issued to ended",
-            ));
-        }
-        let mut out = HeaderMap::new();
-        out.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        // It will not work with this client unless it accepted: its refusal
-        // is the answer, and it is stopped.
-        if answer.succeeded() {
-            if let Ok(sid) = HeaderValue::from_str(hosted.sid()) {
-                out.insert(HEADER_MCP_SESSION_ID, sid);
-                unclaimed.keep();
-            }
-        }
-        let body = redact_off_thread(&redactor, answer.text, Redactor::redact_json).await;
-        return build_response(StatusCode::OK, out, Body::from(body));
-    }
-    let hosted = stdio_session(state, caller, server, headers)?;
-    let gone = || refuse(StatusCode::NOT_FOUND, "mcp_session_not_found", "no such session: initialize again");
-    if message.get("method").is_none() || message.get("id").is_none() {
-        hosted.send(&message).await.map_err(|_| gone())?;
-        return build_response(StatusCode::ACCEPTED, HeaderMap::new(), Body::empty());
-    }
-    let answers = hosted.exchange(&message).await.map_err(|_| gone())?;
-    let mut out = HeaderMap::new();
-    out.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    let id = message.get("id").cloned().unwrap_or(Value::Null);
-    let limits = ProxyLimits::default();
-    let events = StdioEvents {
-        id,
-        redactor: hosted_redactor(state, &hosted),
-        permit,
-        server_id: server.id.clone(),
-        idle: timeout.max(limits.sse_min_idle),
-        limits,
-    };
-    build_response(StatusCode::OK, out, events.stream(answers))
 }
 
 /// The response of `answers`, once it comes, if that is within `timeout`.
@@ -504,67 +582,6 @@ fn upstream<'a>(state: &'a McpState, server: &'a McpServer, permit: OwnedSemapho
         redactor: Arc::new(Redactor::snapshot(&state.drive.injections.host)),
         permit: Some(permit),
     }
-}
-
-/// The server a request may reach, and a concurrency slot for it.
-fn admit(state: &McpState, caller: &McpProxyCaller, id: &str) -> Result<(McpServer, OwnedSemaphorePermit), ApiError> {
-    let server = authorize_and_load(state, caller, id)?;
-    let permit = state.drive.mcp.proxy_permit(&server.id).ok_or_else(|| {
-        ApiError::hinted(
-            StatusCode::TOO_MANY_REQUESTS,
-            "mcp_proxy_busy",
-            "this MCP server already has the most requests in flight it takes; retry shortly",
-        )
-    })?;
-    Ok((server, permit))
-}
-
-/// Validate `id`, check token scope and revocation, and load the enabled HTTP
-/// server definition from `instance_db`.
-fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Result<McpServer, ApiError> {
-    if let Err(reason) = validate_server_id(id) {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, reason));
-    }
-    if caller.server_id() != id {
-        return Err(ApiError::hinted(
-            StatusCode::FORBIDDEN,
-            "mcp_proxy_server_mismatch",
-            "MCP proxy token is not scoped to this server",
-        ));
-    }
-    ensure_current(state, caller)?;
-    let Some(server) = state.drive.mcp.store().get(id) else {
-        return Err(ApiError::hinted(
-            StatusCode::NOT_FOUND,
-            "mcp_server_not_found",
-            "MCP server is not configured on this instance",
-        ));
-    };
-    if server.generation != caller.generation() {
-        return Err(ApiError::hinted(
-            StatusCode::UNAUTHORIZED,
-            "mcp_proxy_token_revoked",
-            "the MCP server was removed and added again since this token was issued",
-        ));
-    }
-    if !server.enabled {
-        return Err(ApiError::hinted(
-            StatusCode::FORBIDDEN,
-            "mcp_server_disabled",
-            "MCP server is currently disabled",
-        ));
-    }
-    if !server.agents.is_empty()
-        && (super::attach::is_shadowed_by_custom_acp(&state.drive.paths, caller.source(), caller.agent_id())
-            || !server.agents.iter().any(|agent| agent == caller.agent_id()))
-    {
-        return Err(ApiError::hinted(
-            StatusCode::FORBIDDEN,
-            "mcp_proxy_agent_not_allowed",
-            "this MCP server is not enabled for the session's agent",
-        ));
-    }
-    Ok(server)
 }
 
 /// Forward one HTTP request upstream, injecting stored headers and redacting
