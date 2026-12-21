@@ -226,7 +226,10 @@ export function AgentsSection() {
   const acpReady = Boolean(acp);
 
   const getScrollRoot = useCallback(
-    () => containerRef.current?.closest("[data-sheet]")?.parentElement ?? null,
+    () =>
+      containerRef.current?.closest("[data-settings-page]") ??
+      containerRef.current?.closest("[data-sheet]")?.parentElement ??
+      null,
     [],
   );
 
@@ -438,7 +441,7 @@ export function AgentsSection() {
 
   return (
     <SettingsPage>
-      <div ref={containerRef}>
+      <div ref={containerRef} className="flex flex-col gap-6">
         <AgentsPageHeader
           countText={totalAccountsText}
           signal={totalSignal}
@@ -448,7 +451,6 @@ export function AgentsSection() {
           id="provider-accounts"
           data-provider-section="accounts"
           aria-labelledby="provider-heading-accounts"
-          className="border-b border-border"
         >
           <AccountsSection
             embedded
@@ -463,10 +465,10 @@ export function AgentsSection() {
           <LimitEventsPanel
             accounts={accounts.accounts}
             scope={t("Claude Code, Codex & Antigravity")}
-            className="mt-0 border-t-0 border-b border-border px-3 py-3"
+            className="mt-0"
           />
         )}
-        <ProviderSection provider="acp" countText={acpCountText} signal={acpSig}>
+        <ProviderSection provider="acp" countText={acpCountText} signal={acpSig} className="border-b-0">
           <AcpTab openAgent={openAgent} onOpenAgent={onOpenAgent} embedded addRequest={acpAddRequest} />
         </ProviderSection>
         <ProviderSection provider="chat" countText={t("API provider")} signal={NO_SIGNAL} className="border-b-0">

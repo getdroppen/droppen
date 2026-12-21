@@ -50,6 +50,7 @@ import { cn } from "@/lib/cn";
 import { formatUntil, shortenHome } from "@/lib/format";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
+  SETTINGS_GROUP_BOX_CLASS,
   SettingField,
   SettingsColumn,
   SettingsHint,
@@ -800,8 +801,8 @@ export function ScheduleSection() {
   const tasks = data?.tasks ?? [];
 
   return (
-    <SettingsPage padding="all">
-      <SettingsColumn>
+    <SettingsPage>
+      <SettingsColumn className="px-0.5">
         <SettingsHint>
           {t(
             "Each task starts a new session on its own schedule — there is no injecting a message into a session you already have open. The expression is read in the server's time zone, not this browser's, and a run whose time passed while the server was down is not made up afterwards: it simply waits for the next one.",
@@ -809,7 +810,7 @@ export function ScheduleSection() {
         </SettingsHint>
       </SettingsColumn>
 
-      <SettingsColumn className="mt-3">
+      <div className={cn(SETTINGS_GROUP_BOX_CLASS, "px-3 py-2 md:px-4 [&>div:last-child]:border-b-0")}>
         {isPending && <Spinner />}
         {data && (
           <>
@@ -817,13 +818,13 @@ export function ScheduleSection() {
               <TaskRow key={task.id} task={task} />
             ))}
             {tasks.length === 0 && (
-              <p className="py-2 text-xs text-muted">{t("no scheduled tasks yet")}</p>
+              <p className="py-1 text-xs text-muted">{t("no scheduled tasks yet")}</p>
             )}
           </>
         )}
-      </SettingsColumn>
+      </div>
 
-      <SettingsColumn className="mt-3">
+      <SettingsColumn>
         {adding ? (
           <TaskForm onDone={() => setAdding(false)} />
         ) : (

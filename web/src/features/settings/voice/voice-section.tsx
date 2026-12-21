@@ -137,8 +137,8 @@ export function VoiceProvidersView({
     </Button>
   );
   return (
-    <SettingsPage frame="none">
-      <div data-voice-section="" className="px-3 pt-3 pb-6">
+    <SettingsPage>
+      <div data-voice-section="">
         <SettingsColumn className="flex flex-col gap-3">
           <SettingsHint>
             {t("Voice input turns what you say into text with a speech-to-text provider; the default one is used. API keys are kept on this device and never shown again.")}
@@ -202,7 +202,7 @@ export function VoiceProvidersView({
                 </ul>
               </>
             ) : (
-              <div data-voice-empty="" className="flex flex-col items-start gap-2.5 rounded-md border border-border p-3">
+              <div data-voice-empty="" className="flex flex-col items-start gap-2.5 rounded-md border border-border bg-card p-3 md:p-4">
                 <p className="text-xs leading-[18px] text-muted">
                   {t("No voice providers yet. Add OpenAI, OpenRouter, Gemini, Fish Audio or an OpenAI-compatible address to use voice input.")}
                 </p>

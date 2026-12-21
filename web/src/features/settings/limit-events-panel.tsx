@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import {
   formatRestUntil,
   limitEventsKey,
@@ -140,7 +140,7 @@ export function LimitEventsPanel({
   const list = events.data?.events ?? [];
 
   return (
-    <div data-limit-log="" className={cn("mt-6 border-t border-border pt-3", className)}>
+    <div data-limit-log="" className={cn(SETTINGS_GROUP_BOX_CLASS, "mt-6 px-3 py-2.5 md:px-4", className)}>
       {scope && (
         <div className="mb-1">
           <span data-label="" className="label-caps text-2xs text-muted">

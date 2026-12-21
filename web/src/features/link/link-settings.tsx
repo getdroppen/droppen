@@ -5,7 +5,7 @@ import type { components } from "@/api/schema";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import {
   SettingField,
   SettingsColumn,
@@ -52,7 +52,7 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
   const queryClient = useQueryClient();
   // The access tab frames this below the local login (`access-section.tsx`);
   // on its own it stays a page, as the tests mount it.
-  const Page = embedded ? Fragment : Sheet;
+  const Page = embedded ? Fragment : SettingsPage;
   // The page's one sign-in: the first-run card may have started it (`link-flow.ts`).
   const { flow, setFlow, opener } = useLinkFlow();
   const [hubInput, setHubInput] = useState("");
@@ -150,40 +150,49 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
     return <div data-signal="failed" className="p-3 font-mono text-2xs text-danger">{error instanceof Error ? error.message : t("something went wrong")}</div>;
   }
 
+  const isLinkedView =
+    status.localAuth &&
+    !(busy || flow.kind === "closed" || flow.kind === "expired" || (flow.kind === "error" && status.state === "none")) &&
+    (status.state === "linked" || status.state === "not_hosting" || status.state === "enrolling");
+
   return (
     <Page>
       <SettingsSection title="Droppen" data-testid="droppen-section" data-state={status.state} data-flow={flow.kind}>
-        <SettingsColumn className="flex flex-col gap-3">
-          {!status.localAuth ? (
-            <NoLocalAccount />
-          ) : busy || flow.kind === "closed" || flow.kind === "expired" || (flow.kind === "error" && status.state === "none") ? (
-            <InProgress
-              flow={flow}
-              status={status}
-              onReopen={() => opener.reopen()}
-              onCancel={() => opener.cancel()}
-              onRetry={signIn}
-              onContinueInBrowser={() => opener.continueInBrowser()}
-            />
-          ) : status.state === "linked" || status.state === "not_hosting" || status.state === "enrolling" ? (
-            <Linked status={status} onAggregator={(enabled) => aggregator.mutate(enabled)} aggregatorBusy={aggregator.isPending} />
-          ) : status.state === "removed" ? (
-            <Removed onRejoin={signIn} canManage={status.canManage} />
-          ) : status.state === "broken" ? (
-            <p data-signal="failed" className="font-mono text-2xs break-words text-danger">{status.link?.error ?? t("this device's Droppen state does not load")}</p>
-          ) : (
-            <SignedOut
-              status={status}
-              done={flow.kind === "done" ? flow : null}
-              advanced={advanced}
-              setAdvanced={setAdvanced}
-              hubInput={hubInput}
-              setHubInput={setHubInput}
-              hubValid={!advanced || !hubInput.trim() || typedHub !== null}
-              onSignIn={signIn}
-            />
-          )}
-          {status.link?.rotation && (
+        {isLinkedView ? (
+          <Linked status={status} onAggregator={(enabled) => aggregator.mutate(enabled)} aggregatorBusy={aggregator.isPending} />
+        ) : (
+          <SettingsColumn className="flex flex-col gap-3 p-3 md:p-4">
+            {!status.localAuth ? (
+              <NoLocalAccount />
+            ) : busy || flow.kind === "closed" || flow.kind === "expired" || (flow.kind === "error" && status.state === "none") ? (
+              <InProgress
+                flow={flow}
+                status={status}
+                onReopen={() => opener.reopen()}
+                onCancel={() => opener.cancel()}
+                onRetry={signIn}
+                onContinueInBrowser={() => opener.continueInBrowser()}
+              />
+            ) : status.state === "removed" ? (
+              <Removed onRejoin={signIn} canManage={status.canManage} />
+            ) : status.state === "broken" ? (
+              <p data-signal="failed" className="font-mono text-2xs break-words text-danger">{status.link?.error ?? t("this device's Droppen state does not load")}</p>
+            ) : (
+              <SignedOut
+                status={status}
+                done={flow.kind === "done" ? flow : null}
+                advanced={advanced}
+                setAdvanced={setAdvanced}
+                hubInput={hubInput}
+                setHubInput={setHubInput}
+                hubValid={!advanced || !hubInput.trim() || typedHub !== null}
+                onSignIn={signIn}
+              />
+            )}
+          </SettingsColumn>
+        )}
+        {status.link?.rotation && (
+          <div className="p-3 md:p-4">
             <RotationNote
               rotation={status.link.rotation}
               canManage={status.canManage}
@@ -191,18 +200,20 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
               error={fresh.isError ? fresh.error.message : null}
               onFresh={() => fresh.mutate()}
             />
-          )}
-        </SettingsColumn>
+          </div>
+        )}
       </SettingsSection>
       {(status.state === "linked" || status.state === "not_hosting") && status.localAuth && (
         <SettingsSection title={t("who sees your other devices here")}>
-          <RemoteAccess
-            status={status}
-            busy={access.isPending || claim.isPending}
-            onSet={(user, remote) => access.mutate({ user, remote })}
-            onClaim={() => claim.mutate()}
-            error={access.isError ? access.error.message : claim.isError ? claim.error.message : null}
-          />
+          <div className="p-3 md:p-4">
+            <RemoteAccess
+              status={status}
+              busy={access.isPending || claim.isPending}
+              onSet={(user, remote) => access.mutate({ user, remote })}
+              onClaim={() => claim.mutate()}
+              error={access.isError ? access.error.message : claim.isError ? claim.error.message : null}
+            />
+          </div>
         </SettingsSection>
       )}
       {(status.state === "linked" ||
@@ -212,7 +223,7 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
         status.state === "broken") &&
         status.localAuth && (
         <SettingsSection title={t("disconnect this device")}>
-          <SettingsColumn className="flex flex-col gap-2">
+          <SettingsColumn className="flex flex-col gap-2 p-3 md:p-4">
             <p className="text-xs text-muted">
               {t("Stops its Droppen link and deletes its Droppen keys here. It keeps working locally exactly as before. Remove it on droppen.app too, if it is still listed there.")}
             </p>
@@ -552,21 +563,25 @@ function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus;
           </SettingsTableRow>
           {status.owner && <SettingsTableRow label={t("signed in by")}>{status.owner}</SettingsTableRow>}
       </SettingsTable>
-      {hubSkewNotice && (
-        <SettingsNote as="div" tone="warn" mono={false} className="break-words">
-          <p data-testid="droppen-hub-clock-skew">{hubSkewNotice}</p>
-        </SettingsNote>
+      {(hubSkewNotice || relaySkewNotice || (link?.alarms.length ?? 0) > 0) && (
+        <div className="flex flex-col gap-2 p-3 md:p-4">
+          {hubSkewNotice && (
+            <SettingsNote as="div" tone="warn" mono={false} className="break-words">
+              <p data-testid="droppen-hub-clock-skew">{hubSkewNotice}</p>
+            </SettingsNote>
+          )}
+          {relaySkewNotice && (
+            <SettingsNote as="div" tone="warn" mono={false} className="break-words">
+              <p data-testid="droppen-relay-clock-skew">{relaySkewNotice}</p>
+            </SettingsNote>
+          )}
+          {link?.alarms.map((alarm) => (
+            <SettingsNote as="p" key={alarm} tone="danger" className="break-words">
+              {alarm}
+            </SettingsNote>
+          ))}
+        </div>
       )}
-      {relaySkewNotice && (
-        <SettingsNote as="div" tone="warn" mono={false} className="break-words">
-          <p data-testid="droppen-relay-clock-skew">{relaySkewNotice}</p>
-        </SettingsNote>
-      )}
-      {link?.alarms.map((alarm) => (
-        <SettingsNote as="p" key={alarm} tone="danger" className="break-words">
-          {alarm}
-        </SettingsNote>
-      ))}
     </>
   );
 }

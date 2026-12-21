@@ -519,7 +519,7 @@ function PhoneNotificationsDisclosure() {
   const armed = config?.hasEndpoint ?? false;
 
   return (
-    <details data-testid="bark-notifications" className="group mt-3 border-t border-border pt-3">
+    <details data-testid="bark-notifications" className="group px-3 py-3 md:px-4">
       <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-fg select-none [&::-webkit-details-marker]:hidden">
         <CaretRightIcon className="size-3 shrink-0 text-muted transition-transform group-open:rotate-90" />
         <span>{t("phone notifications")}</span>
@@ -682,7 +682,7 @@ function GeneralSettings() {
       <NotificationsSection />
       <InstallSection />
       <SettingsUpdatesRow />
-      <SettingsSection title={t("server info")} className="border-b-0">
+      <SettingsSection title={t("server info")}>
         {isPending && <Spinner />}
         {data && (
           <SettingsTable>
@@ -726,7 +726,14 @@ export function SettingsView() {
   const machine = useMachine();
   const several = useOpenMachines().length > 1;
   const devices = several && (
-    <DevicePicker writable value={machine} onSelect={(next) => void navigate({ to: "/settings", machine: next, search: section === "general" ? {} : { section } })} />
+    <DevicePicker
+      writable
+      ghost
+      unbounded
+      className="min-w-0"
+      value={machine}
+      onSelect={(next) => void navigate({ to: "/settings", machine: next, search: section === "general" ? {} : { section } })}
+    />
   );
   const [chosen, setChosen] = useState<SectionId>(asked === "mcp" ? "general" : asked ?? "general");
   const section = asked ?? chosen;
@@ -753,7 +760,7 @@ export function SettingsView() {
   return (
     <>
       <Panel className="max-md:hidden">
-        <PanelHeader title={t("Settings")} />
+        <PanelHeader title={t("Settings")} extra={devices} />
         {/* Rows like the session list's: 4px corners, inset 8px from the
             panel's edges, a 1px gap instead of a rule (docs/ui-spec.md §3). */}
         <div className="flex flex-col">
@@ -777,7 +784,6 @@ export function SettingsView() {
         {/* The page title and every section title start at the same 12px. */}
         <header className="flex min-h-8 shrink-0 flex-col justify-center gap-1 border-b border-border bg-bg px-3 py-1 md:h-8 md:flex-row md:items-center md:justify-between md:py-0">
           <span className="text-[13px] font-semibold max-md:hidden">{t(SECTION_LABEL[section])}</span>
-          {devices && <span className="flex min-w-0 justify-end max-md:hidden">{devices}</span>}
           <div
             ref={strip}
             className="min-w-0 overflow-x-auto md:hidden"

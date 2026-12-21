@@ -269,7 +269,7 @@ export function AccountsSection({
     : null;
 
   return (
-    <div data-provider-panel="accounts" className={cn(embedded ? "px-3 pt-4 pb-6" : "p-3")}>
+    <div data-provider-panel="accounts" className={cn(embedded ? "flex flex-col gap-6" : "p-3")}>
       {!embedded && (
         <div className="mb-4 flex min-h-8 flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
           <div className="flex items-baseline gap-2">
@@ -298,7 +298,7 @@ export function AccountsSection({
               {t("default for new sessions")}
             </span>
           </div>
-          <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
+          <div className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
             {CLI_PROVIDERS.map((provider) => (
               <DefaultProviderRow
                 key={provider}
@@ -334,7 +334,7 @@ export function AccountsSection({
         </div>
       )}
 
-      <div data-accounts-section="" className={cn(data ? "mt-6" : "mt-0")}>
+      <div data-accounts-section="" className={cn(embedded ? "mt-0" : data ? "mt-6" : "mt-0")}>
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span data-label="" className="label-caps text-2xs text-muted">
@@ -352,7 +352,7 @@ export function AccountsSection({
 
         {data ? (
           orderedAccounts.length > 0 ? (
-            <ul ref={listRef} data-account-list="" className="divide-y divide-border overflow-hidden rounded-md border border-border">
+            <ul ref={listRef} data-account-list="" className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
               {orderedAccounts.map((account, index) => {
                 const provider = accountProvider(account);
                 const isPointerDrag = dragState?.mode === "pointer";

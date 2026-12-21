@@ -14,7 +14,7 @@ import { List, ListState } from "@/components/ui/list";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
-import { SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { SectionSignals } from "@/features/settings/section-signals";
 import { useApi } from "@/lib/machines/context";
 import { McpImportModal } from "./mcp-import-modal";
@@ -98,8 +98,8 @@ export function McpServersView({
 
   return (
     <SettingsPage>
-      <SettingsColumn data-mcp-section="" className="pb-6">
-        <header data-mcp-header="" className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
+      <div data-mcp-section="" className="flex flex-col gap-4">
+        <header data-mcp-header="" className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id="provider-heading-mcp" tabIndex={-1} className="flex items-center gap-2 text-base font-semibold text-fg">
               <PlugsIcon aria-hidden="true" className="size-4" />
@@ -123,65 +123,67 @@ export function McpServersView({
             </div>
           )}
         </header>
-        <div className="flex flex-col gap-1.5 border-b border-border p-3">
+        <div className="flex flex-col gap-1 px-0.5">
           <SettingsHint>
             {t("Extra MCP servers attached to Claude Code, Codex, Antigravity, and ACP sessions on this device. Header values, environment variables, and URL query secrets are stored privately and never shown back.")}
           </SettingsHint>
           {atLimit && <SettingsHint>{t("limit reached ({{n}} servers)", { n: MAX_MCP_SERVERS })}</SettingsHint>}
         </div>
-        {state.kind === "loading" && <ListState kind="loading"><span data-mcp-loading="">{t("loading…")}</span></ListState>}
-        {state.kind === "unsupported" && (
-          <div data-mcp-unsupported="" className="p-3">
-            <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
-              {t("This device’s Droppen version does not support extra MCP servers yet. Update Droppen on the device to configure MCP servers.")}
-            </SettingsNote>
-          </div>
-        )}
-        {state.kind === "forbidden" && (
-          <div data-mcp-forbidden="" className="p-3">
-            <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
-              {state.message || t("MCP server management requires a primary account login on a full device.")}
-            </SettingsNote>
-          </div>
-        )}
-        {state.kind === "error" && (
-          <ListState kind="error" action={onRetry && <Button onClick={onRetry}>{t("retry")}</Button>}>
-            <span data-mcp-error="">{state.message}</span>
-          </ListState>
-        )}
-        {servers && (
-          <List
-            data-mcp-list=""
-            label={t("MCP servers")}
-            state={servers.length ? null : (
-              <ListState kind="empty">
-                <span data-mcp-empty="">
-                  {t("No extra MCP servers configured yet. Add an HTTP endpoint or a local stdio command to make its tools available across your agent sessions.")}
-                </span>
-              </ListState>
-            )}
-          >
-            {servers.map((server) => (
-              <McpServerRow
-                key={server.id}
-                server={server}
-                checkDetail={checkDetails[server.id] ?? null}
-                detailWithheld={detailWithheld.has(server.id)}
-                checking={checkingIds.has(server.id)}
-                loadingDetail={loadingDetailIds.has(server.id)}
-                busy={busyIds.has(server.id)}
-                actionError={rowErrors[server.id] ?? null}
-                resolvedAgents={resolvedAgents}
-                onToggle={(enabled) => onToggle(server, enabled)}
-                onCheck={() => onCheck(server)}
-                onLoadDetail={() => onLoadDetail(server)}
-                onEdit={() => onEdit(server)}
-                onDelete={() => onDelete(server)}
-              />
-            ))}
-          </List>
-        )}
-      </SettingsColumn>
+        <div className={SETTINGS_GROUP_BOX_CLASS}>
+          {state.kind === "loading" && <ListState kind="loading"><span data-mcp-loading="">{t("loading…")}</span></ListState>}
+          {state.kind === "unsupported" && (
+            <div data-mcp-unsupported="" className="p-3 md:p-4">
+              <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
+                {t("This device’s Droppen version does not support extra MCP servers yet. Update Droppen on the device to configure MCP servers.")}
+              </SettingsNote>
+            </div>
+          )}
+          {state.kind === "forbidden" && (
+            <div data-mcp-forbidden="" className="p-3 md:p-4">
+              <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
+                {state.message || t("MCP server management requires a primary account login on a full device.")}
+              </SettingsNote>
+            </div>
+          )}
+          {state.kind === "error" && (
+            <ListState kind="error" action={onRetry && <Button onClick={onRetry}>{t("retry")}</Button>}>
+              <span data-mcp-error="">{state.message}</span>
+            </ListState>
+          )}
+          {servers && (
+            <List
+              data-mcp-list=""
+              label={t("MCP servers")}
+              state={servers.length ? null : (
+                <ListState kind="empty">
+                  <span data-mcp-empty="">
+                    {t("No extra MCP servers configured yet. Add an HTTP endpoint or a local stdio command to make its tools available across your agent sessions.")}
+                  </span>
+                </ListState>
+              )}
+            >
+              {servers.map((server) => (
+                <McpServerRow
+                  key={server.id}
+                  server={server}
+                  checkDetail={checkDetails[server.id] ?? null}
+                  detailWithheld={detailWithheld.has(server.id)}
+                  checking={checkingIds.has(server.id)}
+                  loadingDetail={loadingDetailIds.has(server.id)}
+                  busy={busyIds.has(server.id)}
+                  actionError={rowErrors[server.id] ?? null}
+                  resolvedAgents={resolvedAgents}
+                  onToggle={(enabled) => onToggle(server, enabled)}
+                  onCheck={() => onCheck(server)}
+                  onLoadDetail={() => onLoadDetail(server)}
+                  onEdit={() => onEdit(server)}
+                  onDelete={() => onDelete(server)}
+                />
+              ))}
+            </List>
+          )}
+        </div>
+      </div>
     </SettingsPage>
   );
 }

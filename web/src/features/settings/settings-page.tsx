@@ -1,45 +1,25 @@
 import type { ReactNode } from "react";
-import { Sheet } from "@/components/sheet";
-
-export type SettingsPageFrame = "sheet" | "none";
-export type SettingsPagePadding = "none" | "all";
-
-const PADDING_CLASS: Record<SettingsPagePadding, string | undefined> = {
-  none: undefined,
-  all: "p-3",
-};
 
 export interface SettingsPageProps {
-  /**
-   * Outer surface for a settings category.
-   * - `"sheet"` (default): renders inside the drafting `Sheet`.
-   * - `"none"`: renders without `Sheet` (currently used by Voice input and Desktop app).
-   */
-  frame?: SettingsPageFrame;
-  /**
-   * Outer padding applied to the page container.
-   * - `"none"` (default): sections own their inner spacing.
-   * - `"all"`: uniform 12px padding (`p-3`).
-   */
-  padding?: SettingsPagePadding;
   children: ReactNode;
 }
 
 /**
- * Shared outer page shell for every settings category.
+ * Shared outer page shell for every settings category (docs/ui-spec.md §3).
  *
- * Isolates the settings views from `components/sheet` (which the Updates page
- * also uses) so all eight categories can evolve together without touching
- * shared primitives outside Settings.
+ * Renders one centered 48rem (`max-w-3xl`) column inside its own scroll area
+ * with no drafting sheet or registration marks, leaving the sheet primitive
+ * untouched for the Updates page.
  */
-export function SettingsPage({
-  frame = "sheet",
-  padding = "none",
-  children,
-}: SettingsPageProps) {
-  const paddingClass = PADDING_CLASS[padding];
-  if (frame === "none") {
-    return paddingClass ? <div className={paddingClass}>{children}</div> : <>{children}</>;
-  }
-  return <Sheet className={paddingClass}>{children}</Sheet>;
+export function SettingsPage({ children }: SettingsPageProps) {
+  return (
+    <div
+      data-settings-page=""
+      className="min-h-0 flex-1 overflow-y-auto px-3 py-4 [scrollbar-gutter:stable_both-edges] md:px-6 md:py-6"
+    >
+      <div data-settings-column="" className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+        {children}
+      </div>
+    </div>
+  );
 }
