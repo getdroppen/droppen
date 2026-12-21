@@ -51,6 +51,7 @@ export type PreviewScenarioId =
   | "settings-voice-edit"
   | "settings-voice-full"
   | "settings-access"
+  | "settings-access-single"
   | "settings-schedules"
   | "settings-schedules-empty"
   | "desktop-updates"
@@ -472,6 +473,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     label: "Settings · Access & Cloud link",
     group: "settings",
     description: "Password auth, active sessions revocation, linked cloud status, remote access, and plugins",
+    defaultRoute: "/settings?section=access",
+  },
+  {
+    id: "settings-access-single",
+    label: "Settings · Access (current session only)",
+    group: "settings",
+    description: "Password auth with only the current signed-in session in the framed session list",
     defaultRoute: "/settings?section=access",
   },
   {

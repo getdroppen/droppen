@@ -312,6 +312,20 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     return state;
   },
 
+  "settings-access-single": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    state.authStatus = {
+      ...state.authStatus,
+      authOff: false,
+      authRequired: true,
+    };
+    state.authSessions = {
+      sessions: createFullAuthSessions(clock).sessions.filter((session) => session.current),
+    };
+    state.cloudStatus = createLinkedCloudStatus(clock);
+    return state;
+  },
+
   "settings-schedules": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
   "settings-schedules-empty": (clock) => {

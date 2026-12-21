@@ -8,6 +8,7 @@ import type { components } from "@/api/schema";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { List, ListRow, ListState } from "@/components/ui/list";
 import { Spinner } from "@/components/ui/spinner";
 import { FirstAccountForm, OWNER_EXPLANATION } from "@/features/auth/setup-view";
 import { authIsOff, isLocalOwner, LOGIN_PATH, logout } from "@/lib/auth";
@@ -173,39 +174,45 @@ function PasswordSection() {
 /** One live login: what it is, when it was last used, and a way to end it. */
 function SessionRow({ session, onRevoke, busy }: { session: AuthSession; onRevoke: () => void; busy: boolean }) {
   const { t } = useTranslation();
+  const deviceLabel = session.label ?? t("unknown device");
+  const actionLabel = session.current ? t("sign this device out") : t("revoke this session");
   return (
-    <tr className="grid grid-cols-[minmax(0,1fr)_auto] border-b border-border/40 @[36rem]/security:table-row">
-      <td className="min-w-0 py-1 pr-3 align-top">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="min-w-0 max-w-full truncate font-mono text-2xs text-fg @[36rem]/security:max-w-64" title={session.label ?? ""}>
-            {session.label ?? t("unknown device")}
+    <ListRow
+      data-auth-session={session.id}
+      title={
+        <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+          <span className="truncate" title={session.label ?? ""}>
+            {deviceLabel}
           </span>
-          {session.current && <Badge variant="outline">{t("this device")}</Badge>}
-        </div>
-        <div className="font-mono text-2xs text-faint">
-          {t("since {{when}}", { when: formatTime(session.createdAt) })}
-        </div>
-      </td>
-      <td className="col-start-1 py-1 pr-3 align-top font-mono text-2xs text-faint @[36rem]/security:whitespace-nowrap">
-        {t("seen {{ago}} ago", { ago: formatRelative(session.lastSeenAt) })}
-      </td>
-      <td className="col-start-1 py-1 pr-3 align-top font-mono text-2xs text-faint @[36rem]/security:whitespace-nowrap">
-        {t("expires in {{left}}", { left: formatUntil(session.expiresAt) })}
-      </td>
-      <td className="col-start-2 row-span-3 row-start-1 self-center py-1 text-right align-top">
+          {session.current && (
+            <Badge variant="outline" className="shrink-0">
+              {t("this device")}
+            </Badge>
+          )}
+        </span>
+      }
+      secondary={t("since {{when}}", { when: formatTime(session.createdAt) })}
+      status={
+        <span data-session-seen="" className="font-mono text-2xs text-muted">
+          {t("seen {{ago}} ago", { ago: formatRelative(session.lastSeenAt) })}
+        </span>
+      }
+      meta={t("expires in {{left}}", { left: formatUntil(session.expiresAt) })}
+      actions={
         <Button
           variant="ghost"
           size="sm"
           disabled={busy}
-          title={session.current ? t("sign this device out") : t("revoke this session")}
+          title={actionLabel}
+          aria-label={`${actionLabel}: ${deviceLabel}`}
           onClick={onRevoke}
           data-signal="failed"
-          className="size-5 p-0 text-muted hover:text-danger"
+          className="size-7 p-0 text-muted hover:text-danger pointer-coarse:size-9"
         >
-          <TrashIcon className="size-3" />
+          <TrashIcon aria-hidden="true" className="size-3.5" />
         </Button>
-      </td>
-    </tr>
+      }
+    />
   );
 }
 
@@ -249,29 +256,34 @@ function SessionsSection() {
           </Button>
         )}
       </div>
-      <div className={cn(SETTINGS_GROUP_BOX_CLASS, "p-3 md:p-4")}>
-        {isPending && <Spinner />}
-        {data && data.length === 0 && <SettingsHint>{t("no other logins")}</SettingsHint>}
-        {data && data.length > 0 && (
-          <table className="block w-full max-w-3xl @[36rem]/security:table">
-            <tbody className="block @[36rem]/security:table-row-group [&>tr:last-child]:border-b-0">
-              {data.map((session) => (
-                <SessionRow
-                  key={session.id}
-                  session={session}
-                  busy={revoke.isPending}
-                  onRevoke={() => revokeOne(session)}
-                />
-              ))}
-            </tbody>
-          </table>
-        )}
-        {revoke.isError && (
-          <SettingsNote as="p" tone="danger" className="mt-1">
-            {refusal(revoke.error, "")}
-          </SettingsNote>
-        )}
+      <div data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
+        <List
+          data-sessions-list=""
+          label={t("signed-in devices")}
+          density="compact"
+          state={
+            isPending ? (
+              <ListState kind="loading">{t("loading…")}</ListState>
+            ) : data && data.length === 0 ? (
+              <ListState kind="empty">{t("no other logins")}</ListState>
+            ) : null
+          }
+        >
+          {data?.map((session) => (
+            <SessionRow
+              key={session.id}
+              session={session}
+              busy={revoke.isPending}
+              onRevoke={() => revokeOne(session)}
+            />
+          ))}
+        </List>
       </div>
+      {revoke.isError && (
+        <SettingsNote as="p" tone="danger" className="mt-2">
+          {refusal(revoke.error, "")}
+        </SettingsNote>
+      )}
     </section>
   );
 }

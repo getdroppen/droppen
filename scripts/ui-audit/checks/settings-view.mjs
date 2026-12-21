@@ -183,6 +183,95 @@ export function createSettingsViewCheck(ctx) {
             };
           });
 
+          // Measure framed settings list invariants for list-bearing categories.
+          const listSelectorBySection = {
+            accounts: "[data-account-list]",
+            mcp: "[data-mcp-list]",
+            access: "[data-sessions-list]",
+            "scheduled tasks": "[data-scheduled-tasks-list]",
+          };
+          const listSel = listSelectorBySection[sectionId] ?? null;
+          const listEl = listSel ? bodyHost?.querySelector(listSel) ?? null : null;
+          const listAudit = listSel
+            ? (() => {
+                if (!listEl) return { present: false };
+                const box = listEl.parentElement?.parentElement ?? null;
+                const boxRect = box?.getBoundingClientRect() ?? null;
+                const boxStyle = box ? getComputedStyle(box) : null;
+                const rows = [...listEl.querySelectorAll(":scope > li")];
+                const summaries = [...listEl.querySelectorAll(":scope > li > [data-list-summary]")];
+                const rowEdgeDeltas = boxRect && boxStyle
+                  ? rows.map((row) => {
+                      const r = row.getBoundingClientRect();
+                      const borderL = parseFloat(boxStyle.borderLeftWidth) || 0;
+                      const borderR = parseFloat(boxStyle.borderRightWidth) || 0;
+                      return {
+                        deltaLeft: round(Math.abs(r.left - (boxRect.left + borderL))),
+                        deltaRight: round(Math.abs(r.right - (boxRect.right - borderR))),
+                        overflow: row.scrollWidth > row.clientWidth + 1,
+                      };
+                    })
+                  : [];
+                const sessionTables =
+                  sectionId === "access"
+                    ? [...(bodyHost?.querySelectorAll("section") ?? [])]
+                        .filter((s) => s.querySelector("[data-sessions-list]") || /signed-in devices/i.test(s.textContent ?? ""))
+                        .reduce((count, s) => count + s.querySelectorAll("table").length, 0)
+                    : 0;
+                const sessionSeenFonts =
+                  sectionId === "access"
+                    ? [...listEl.querySelectorAll("[data-session-seen]")].map((el) => {
+                        const s = getComputedStyle(el);
+                        return { fontFamily: s.fontFamily, fontSize: s.fontSize };
+                      })
+                    : null;
+                const accountColumns =
+                  sectionId === "accounts" && !isMobile
+                    ? rows.map((row) => {
+                        const tb = row.querySelector("[data-account-type]")?.getBoundingClientRect() ?? null;
+                        const mb = row.querySelector("[data-account-main]")?.getBoundingClientRect() ?? null;
+                        return {
+                          id: row.getAttribute("data-account-row"),
+                          typeWidth: tb ? round(tb.width) : null,
+                          mainLeft: mb ? round(mb.left) : null,
+                          gap: tb && mb ? round(mb.left - tb.right) : null,
+                        };
+                      })
+                    : null;
+                const taskErrors =
+                  sectionId === "scheduled tasks"
+                    ? [...listEl.querySelectorAll("[data-task-error]")].map((el) => {
+                        const rect = el.getBoundingClientRect();
+                        const panel = el.closest("[data-list-panel]");
+                        const inStatus = Boolean(el.closest("[data-list-status]"));
+                        const panelRect = panel?.getBoundingClientRect() ?? null;
+                        return {
+                          inPanel: Boolean(panel),
+                          inStatus,
+                          width: round(rect.width),
+                          panelWidth: panelRect ? round(panelRect.width) : null,
+                        };
+                      })
+                    : null;
+                return {
+                  present: true,
+                  boxTag: box?.tagName ?? null,
+                  boxRadius: boxStyle?.borderTopLeftRadius ?? null,
+                  boxBorderWidth: boxStyle?.borderTopWidth ?? null,
+                  boxShadow: boxStyle?.boxShadow ?? null,
+                  boxOverflow: box ? box.scrollWidth > box.clientWidth + 1 || (boxRect ? boxRect.right > window.innerWidth + 1 : false) : false,
+                  listOverflow: listEl.scrollWidth > listEl.clientWidth + 1,
+                  rowCount: rows.length,
+                  summaryCount: summaries.length,
+                  rowEdgeDeltas,
+                  sessionTables,
+                  sessionSeenFonts,
+                  accountColumns,
+                  taskErrors,
+                };
+              })()
+            : null;
+
           const stripEl = header?.querySelector(".overflow-x-auto") ?? null;
           const stripRect = stripEl && stripEl.getBoundingClientRect().width > 0 ? stripEl.getBoundingClientRect() : null;
 
@@ -199,6 +288,7 @@ export function createSettingsViewCheck(ctx) {
             sheetCount,
             regmarkCount,
             settingRows,
+            listAudit,
             firstContentEdge:
               firstContentRect && outerRect
                 ? {
@@ -316,6 +406,220 @@ export function createSettingsViewCheck(ctx) {
           }
           if (view.name === "mobile" && !row.stacked) {
             fail(`settings-view.mobile-stacked.${id}`, row, "SettingRow stacks control below label on <36rem viewport");
+          }
+        }
+
+        // Framed settings list checks (accounts, mcp, access, scheduled tasks).
+        if (sample.listAudit) {
+          const la = sample.listAudit;
+          if (!la.present || la.rowCount < 1 || la.summaryCount !== la.rowCount) {
+            fail(
+              `settings-view.list-row.${id}`,
+              la,
+              `section "${id}" renders rows with shared List/ListRow ([data-list-summary])`,
+            );
+          } else {
+            if (la.boxRadius !== "6px" || la.boxBorderWidth !== "1px" || la.boxShadow !== "none") {
+              fail(
+                `settings-view.list-box.${id}`,
+                { radius: la.boxRadius, borderWidth: la.boxBorderWidth, shadow: la.boxShadow },
+                `section "${id}" list sits inside a flat 6px/1px framed group box with no shadow`,
+              );
+            }
+            if (la.sessionTables > 0) {
+              fail(`settings-view.sessions-no-table`, la.sessionTables, "signed-in devices list uses ListRow, not <table>");
+            }
+            if (la.sessionSeenFonts) {
+              const badFonts = la.sessionSeenFonts.filter(
+                (f) => f.fontSize !== "11px" || !/mono/i.test(f.fontFamily),
+              );
+              if (la.sessionSeenFonts.length === 0 || badFonts.length > 0) {
+                fail(
+                  "settings-view.sessions-seen-mono",
+                  la.sessionSeenFonts,
+                  "session seen timestamp renders in 11px monospace matching created/expiry timestamps",
+                );
+              }
+            }
+            if (la.accountColumns) {
+              const badWidths = la.accountColumns.filter(
+                (c) => c.typeWidth === null || Math.abs(c.typeWidth - 136) > 1 || c.gap === null || Math.abs(c.gap - 12) > 1,
+              );
+              const mainLefts = la.accountColumns.map((c) => c.mainLeft).filter((v) => v !== null);
+              if (badWidths.length > 0 || mainLefts.length !== la.accountColumns.length || Math.max(...mainLefts) - Math.min(...mainLefts) > 1) {
+                fail(
+                  "settings-view.accounts-fixed-columns",
+                  la.accountColumns,
+                  "desktop account rows keep fixed 136px (8.5rem) type column, 12px gap, and identical main column left edge",
+                );
+              }
+            }
+            if (la.taskErrors) {
+              const badErrors = la.taskErrors.filter(
+                (e) => !e.inPanel || e.inStatus || (view.name === "desktop" && e.width < 300),
+              );
+              if (la.taskErrors.length === 0 || badErrors.length > 0) {
+                fail(
+                  "settings-view.schedule-error-panel",
+                  la.taskErrors,
+                  "scheduled task error renders full-width inside ListRow panel, not inside narrow status column",
+                );
+              }
+            }
+            if (la.boxOverflow || la.listOverflow || la.rowEdgeDeltas.some((d) => d.overflow)) {
+              fail(`settings-view.list-overflow.${id}`, la, `section "${id}" list has zero horizontal overflow`);
+            }
+            if (la.rowEdgeDeltas.some((d) => d.deltaLeft > 1.5 || d.deltaRight > 1.5)) {
+              fail(
+                `settings-view.list-row-edges.${id}`,
+                la.rowEdgeDeltas,
+                `section "${id}" ListRow edges align flush with the group box inner edges (<= 1.5px)`,
+              );
+            }
+          }
+        }
+
+        // Zero nested boxes in expanded limit log (accounts), account delete confirm alignment, and schedule edit/add forms.
+        if (id === "accounts") {
+          const firstMenu = page.locator('[data-account-list] [data-testid^="actions-account-"]').first();
+          if (await firstMenu.count()) {
+            await firstMenu.click();
+            const removeItem = page.locator('[role="menuitem"]', { hasText: /delete account/i }).first();
+            await removeItem.waitFor({ state: "visible", timeout: 5_000 });
+            await removeItem.click();
+            await page.waitForSelector("[data-account-delete-confirm]", { timeout: 5_000 });
+            const confirmCheck = await page.evaluate(() => {
+              const confirm = document.querySelector("[data-account-delete-confirm]");
+              const row = confirm?.closest("[data-account-row]") ?? null;
+              const main = row?.querySelector("[data-account-main]") ?? null;
+              if (!confirm || !main) return null;
+              const cr = confirm.getBoundingClientRect();
+              const mr = main.getBoundingClientRect();
+              return {
+                confirmLeft: +cr.left.toFixed(1),
+                mainLeft: +mr.left.toFixed(1),
+                deltaLeft: +Math.abs(cr.left - mr.left).toFixed(1),
+              };
+            });
+            sample.accountDeleteConfirm = confirmCheck;
+            if (!confirmCheck || confirmCheck.deltaLeft > 1.5) {
+              fail(
+                "settings-view.account-confirm-align",
+                confirmCheck,
+                "account delete confirmation panel aligns its left edge with the main column (<= 1.5px)",
+              );
+            }
+            const cancelBtn = page.locator("[data-account-delete-confirm] button", { hasText: /^cancel$/i }).first();
+            if (await cancelBtn.count()) await cancelBtn.click();
+          }
+
+          const logBtn = page.locator("[data-limit-log] button[aria-expanded]").first();
+          if (await logBtn.count()) {
+            await logBtn.click();
+            await page.waitForSelector("[data-limit-log] ul", { timeout: 5_000 });
+            const logCheck = await page.evaluate(() => {
+              const ul = document.querySelector("[data-limit-log] ul");
+              if (!ul) return null;
+              const s = getComputedStyle(ul);
+              return {
+                borderTopWidth: s.borderTopWidth,
+                borderLeftWidth: s.borderLeftWidth,
+                borderRightWidth: s.borderRightWidth,
+                borderBottomWidth: s.borderBottomWidth,
+                borderRadius: s.borderTopLeftRadius,
+              };
+            });
+            sample.limitLogExpanded = logCheck;
+            if (
+              !logCheck ||
+              logCheck.borderTopWidth !== "1px" ||
+              logCheck.borderLeftWidth !== "0px" ||
+              logCheck.borderRightWidth !== "0px" ||
+              logCheck.borderBottomWidth !== "0px" ||
+              logCheck.borderRadius !== "0px"
+            ) {
+              fail(
+                "settings-view.no-nested-box.limit-log",
+                logCheck,
+                "expanded limit log uses border-t divider only with zero nested box",
+              );
+            }
+            await logBtn.click();
+          }
+        }
+        if (id === "scheduled tasks") {
+          const editBtn = page.locator('[data-scheduled-tasks-list] button[aria-label="edit task"]').first();
+          if (await editBtn.count()) {
+            await editBtn.click();
+            await page.waitForSelector('[data-task-form="edit"]', { timeout: 5_000 });
+            const editCheck = await page.evaluate(() => {
+              const form = document.querySelector('[data-task-form="edit"]');
+              const panel = form?.closest("[data-list-panel]") ?? null;
+              if (!form) return null;
+              const fs = getComputedStyle(form);
+              const ps = panel ? getComputedStyle(panel) : null;
+              return {
+                inPanel: Boolean(panel),
+                panelBorderTop: ps?.borderTopWidth ?? null,
+                formBorderTop: fs.borderTopWidth,
+                formBorderLeft: fs.borderLeftWidth,
+                formRadius: fs.borderTopLeftRadius,
+                formOverflow: form.scrollWidth > form.clientWidth + 1,
+              };
+            });
+            sample.scheduleEdit = editCheck;
+            if (
+              !editCheck ||
+              !editCheck.inPanel ||
+              editCheck.panelBorderTop !== "1px" ||
+              editCheck.formBorderTop !== "0px" ||
+              editCheck.formBorderLeft !== "0px" ||
+              editCheck.formRadius !== "0px" ||
+              editCheck.formOverflow
+            ) {
+              fail(
+                "settings-view.no-nested-box.schedule-edit",
+                editCheck,
+                "inline scheduled task edit form renders inside ListRow border-t panel with zero nested box and zero overflow",
+              );
+            }
+            const cancelBtn = page.locator('[data-task-form="edit"] button', { hasText: /^cancel$/i }).first();
+            if (await cancelBtn.count()) await cancelBtn.click();
+          }
+          const addBtn = page.locator("button", { hasText: /add scheduled task/i }).first();
+          if (await addBtn.count()) {
+            await addBtn.click();
+            await page.waitForSelector('[data-task-form="add"]', { timeout: 5_000 });
+            const addCheck = await page.evaluate(() => {
+              const form = document.querySelector('[data-task-form="add"]');
+              if (!form) return null;
+              const s = getComputedStyle(form);
+              return {
+                paddingTop: s.paddingTop,
+                paddingLeft: s.paddingLeft,
+                backgroundColor: s.backgroundColor,
+                panelBg: getComputedStyle(document.body).backgroundColor,
+                borderTopWidth: s.borderTopWidth,
+                borderRadius: s.borderTopLeftRadius,
+              };
+            });
+            sample.scheduleAdd = addCheck;
+            if (
+              !addCheck ||
+              addCheck.paddingTop !== "8px" ||
+              addCheck.paddingLeft !== "8px" ||
+              addCheck.backgroundColor !== addCheck.panelBg ||
+              addCheck.borderTopWidth !== "1px" ||
+              addCheck.borderRadius !== "6px"
+            ) {
+              fail(
+                "settings-view.schedule-add-form-chrome",
+                addCheck,
+                "add scheduled task form preserves bg-panel p-2 with 1px 6px outer border",
+              );
+            }
+            const cancelBtn = page.locator('[data-task-form="add"] button', { hasText: /^cancel$/i }).first();
+            if (await cancelBtn.count()) await cancelBtn.click();
           }
         }
 
