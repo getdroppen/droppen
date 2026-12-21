@@ -22,9 +22,11 @@ const { act, useRef } = React;
 const { createRoot } = await import("react-dom/client");
 const {
   BOTTOM_CHROME_SELECTOR,
+  COMPOSER_BAND_SELECTOR,
+  DESKTOP_COMPOSER_SELECTOR,
   computeFloatingBottomStyle,
   measureBottomChrome,
-  useMobileFloatingBottom,
+  useFloatingBottom,
   useObserveFloatingToast,
 } = await import("../src/lib/floating-bottom.js");
 const { useKeyboardFocusMode } = await import("../src/lib/keyboard-focus.js");
@@ -108,9 +110,32 @@ afterEach(() => {
   globalThis.MutationObserver = origMutationObserver;
 });
 
-test("desktop widths (>= 768px) never override floating notice positioning", () => {
+test("desktop widths (>= 768px) lift notices above bottom-docked composer and leave non-composer pages untouched", () => {
   for (const width of [768, 1225, 1280, 1440]) {
     const mobile = width < 768;
+    // Without a bottom-docked composer (Settings, Devices, etc.), return null so static classes stay intact.
+    const toastNoComposer = computeFloatingBottomStyle({
+      mobile,
+      active: true,
+      clearance: 0,
+      visibleTop: 0,
+      viewportHeight: 900,
+      toastHeight: 56,
+      stackAboveToast: false,
+    });
+    const downloadsNoComposer = computeFloatingBottomStyle({
+      mobile,
+      active: true,
+      clearance: 0,
+      visibleTop: 0,
+      viewportHeight: 900,
+      toastHeight: 56,
+      stackAboveToast: true,
+    });
+    assert.equal(toastNoComposer, null, `desktop ${width}px without composer must not override toast bottom`);
+    assert.equal(downloadsNoComposer, null, `desktop ${width}px without composer must not override downloads bottom`);
+
+    // With a bottom-docked composer, lift toast above composer and stack downloads above toast.
     const toast = computeFloatingBottomStyle({
       mobile,
       active: true,
@@ -120,6 +145,9 @@ test("desktop widths (>= 768px) never override floating notice positioning", () 
       toastHeight: 56,
       stackAboveToast: false,
     });
+    assert.ok(toast, `desktop ${width}px with composer must lift toast`);
+    assert.equal(toast.bottom, "max(calc(12px + env(safe-area-inset-bottom, 0px)), 228px)");
+
     const downloads = computeFloatingBottomStyle({
       mobile,
       active: true,
@@ -129,8 +157,22 @@ test("desktop widths (>= 768px) never override floating notice positioning", () 
       toastHeight: 56,
       stackAboveToast: true,
     });
-    assert.equal(toast, null, `desktop ${width}px must not override toast bottom`);
-    assert.equal(downloads, null, `desktop ${width}px must not override downloads bottom`);
+    assert.ok(downloads, `desktop ${width}px with composer must stack downloads above toast`);
+    assert.equal(downloads.bottom, "calc(max(calc(12px + env(safe-area-inset-bottom, 0px)), 228px) + 64px)");
+    assert.equal(downloads.availablePx, 900 - 228 - 64 - 8);
+
+    // When toast dismisses on desktop, downloads fall back to sitting directly above the composer.
+    const downloadsAlone = computeFloatingBottomStyle({
+      mobile,
+      active: true,
+      clearance: 220,
+      visibleTop: 0,
+      viewportHeight: 900,
+      toastHeight: 0,
+      stackAboveToast: true,
+    });
+    assert.ok(downloadsAlone);
+    assert.equal(downloadsAlone.bottom, "max(calc(12px + env(safe-area-inset-bottom, 0px)), 228px)");
   }
 });
 
@@ -202,15 +244,139 @@ test("mobile clamps maxHeight cleanly when soft keyboard shrinks viewport", () =
   assert.ok(tight);
   assert.equal(tight.availablePx, 520 - 414 - 80 - 8);
   assert.equal(tight.maxHeight, "18px");
+
+  // When dock + control strip + toast fill the entire short viewport, stacked bottom clamps at visibleTop (never negative top).
+  const saturated = computeFloatingBottomStyle({
+    mobile: true,
+    active: true,
+    clearance: 439,
+    visibleTop: 0,
+    viewportHeight: 520,
+    toastHeight: 72,
+    stackAboveToast: true,
+  });
+  assert.ok(saturated);
+  assert.equal(saturated.bottom, "calc(max(calc(12px + env(safe-area-inset-bottom, 0px)), 447px) + 73px)");
+  assert.equal(saturated.availablePx, 0);
+  assert.equal(saturated.maxHeight, "0px");
 });
 
-test("bottom chrome selector includes full bottom dock wrappers and bars above composer", () => {
+test("bottom chrome selectors include full bottom dock wrappers and bars above composer", () => {
   assert.match(BOTTOM_CHROME_SELECTOR, /\.pb-safe/);
   assert.match(BOTTOM_CHROME_SELECTOR, /nav\.pb-safe/);
   assert.match(BOTTOM_CHROME_SELECTOR, /\[data-activity-bar\]/);
   assert.match(BOTTOM_CHROME_SELECTOR, /\[data-permissions-dock\]/);
   assert.match(BOTTOM_CHROME_SELECTOR, /\[data-composer-tray\]/);
   assert.match(BOTTOM_CHROME_SELECTOR, /\[data-composer\]/);
+  assert.match(DESKTOP_COMPOSER_SELECTOR, /\[data-activity-bar\]/);
+  assert.match(DESKTOP_COMPOSER_SELECTOR, /\[data-permissions-dock\]/);
+  assert.match(DESKTOP_COMPOSER_SELECTOR, /\[data-composer-tray\]/);
+  assert.match(DESKTOP_COMPOSER_SELECTOR, /\[data-composer\]/);
+  assert.match(DESKTOP_COMPOSER_SELECTOR, /\[data-testid='composer-read-only'\]/);
+  assert.doesNotMatch(DESKTOP_COMPOSER_SELECTOR, /nav\.pb-safe/);
+  assert.doesNotMatch(DESKTOP_COMPOSER_SELECTOR, /action-bar/);
+});
+
+test("measureBottomChrome on desktop ignores left nav rail, action-bar, and mid-page composers, and takes the tallest bottom-docked composer across split panes", () => {
+  setViewportHeight(900);
+
+  // Desktop left vertical nav rail (`nav.pb-safe`) below a top banner must be ignored.
+  const leftRail = doc.createElement("nav");
+  leftRail.className = "pb-safe";
+  stubRect(leftRail, { top: 48, bottom: 900, width: 44, height: 852 });
+  doc.body.appendChild(leftRail);
+
+  // Setup guide footer (`action-bar`) is not a composer and must be ignored on desktop.
+  const actionBar = doc.createElement("footer");
+  actionBar.setAttribute("data-testid", "action-bar");
+  stubRect(actionBar, { top: 848, bottom: 900, width: 1200, height: 52 });
+  doc.body.appendChild(actionBar);
+
+  // Mid-page composer (new-session or upper vertical split pane) sits far above bottom edge -> ignored.
+  const upperPaneDock = doc.createElement("div");
+  upperPaneDock.className = "pb-safe";
+  const upperComposer = doc.createElement("div");
+  upperComposer.setAttribute("data-composer", "");
+  upperPaneDock.appendChild(upperComposer);
+  stubRect(upperPaneDock, { top: 280, bottom: 440, width: 600, height: 160 });
+  stubRect(upperComposer, { top: 300, bottom: 428, width: 576, height: 128 });
+  doc.body.appendChild(upperPaneDock);
+
+  // VisualViewport subpixel/zoom inset alone must not lift non-composer desktop pages.
+  const vv = new FakeVisualViewport(0, 898);
+  Object.defineProperty(win, "visualViewport", { configurable: true, writable: true, value: vv });
+
+  const nonComposer = measureBottomChrome({ mobile: false });
+  assert.equal(nonComposer.clearance, 0);
+  assert.equal(nonComposer.elements.length, 0);
+
+  // Add two bottom-docked split-pane composers (inside floating canvases with 8px bottom margin).
+  const leftPaneDock = doc.createElement("div");
+  leftPaneDock.className = "pb-safe";
+  const leftComposer = doc.createElement("div");
+  leftComposer.setAttribute("data-composer", "");
+  leftPaneDock.appendChild(leftComposer);
+  stubRect(leftPaneDock, { top: 742, bottom: 892, width: 580, height: 150 });
+  stubRect(leftComposer, { top: 770, bottom: 880, width: 556, height: 110 });
+  doc.body.appendChild(leftPaneDock);
+
+  const rightPaneDock = doc.createElement("div");
+  rightPaneDock.className = "pb-safe";
+  const rightComposer = doc.createElement("div");
+  rightComposer.setAttribute("data-composer", "");
+  rightPaneDock.appendChild(rightComposer);
+  stubRect(rightPaneDock, { top: 662, bottom: 892, width: 580, height: 230 });
+  stubRect(rightComposer, { top: 710, bottom: 880, width: 556, height: 170 });
+  doc.body.appendChild(rightPaneDock);
+
+  // Picks the tallest bottom-docked composer (900 - 662 = 238), still ignoring upperPaneDock (900 - 280 = 620).
+  const splitMeasured = measureBottomChrome({ mobile: false });
+  assert.equal(splitMeasured.clearance, 238);
+  assert.ok(splitMeasured.elements.includes(leftPaneDock));
+  assert.ok(splitMeasured.elements.includes(rightPaneDock));
+  assert.ok(!splitMeasured.elements.includes(upperPaneDock));
+
+  // A control strip (`[data-composer-band]`) flush above the upper (non-bottom) pane is ignored.
+  const upperBand = doc.createElement("div");
+  upperBand.setAttribute("data-composer-band", "");
+  stubRect(upperBand, { top: 248, bottom: 280, left: 600, width: 580, height: 32 });
+  doc.body.appendChild(upperBand);
+  assert.equal(measureBottomChrome({ mobile: false }).clearance, 238);
+
+  // A control strip flush above the tallest bottom-docked composer extends clearance by its 32px height.
+  assert.equal(COMPOSER_BAND_SELECTOR, "[data-composer-band]");
+  const rightBand = doc.createElement("div");
+  rightBand.setAttribute("data-composer-band", "");
+  stubRect(rightBand, { top: 630, bottom: 662, left: 0, width: 580, height: 32 });
+  doc.body.appendChild(rightBand);
+  const withBand = measureBottomChrome({ mobile: false });
+  assert.equal(withBand.clearance, 270);
+  assert.ok(withBand.elements.includes(rightBand));
+  assert.ok(!withBand.elements.includes(upperBand));
+});
+
+test("measureBottomChrome on mobile includes a flush [data-composer-band] above the composer dock", () => {
+  setViewportHeight(844);
+
+  const nav = doc.createElement("nav");
+  nav.className = "pb-safe";
+  stubRect(nav, { top: 796, bottom: 844, width: 390, height: 48 });
+  doc.body.appendChild(nav);
+
+  const dock = doc.createElement("div");
+  dock.className = "pb-safe";
+  stubRect(dock, { top: 522, bottom: 796, width: 390, height: 274 });
+  doc.body.appendChild(dock);
+
+  const band = doc.createElement("div");
+  band.setAttribute("data-composer-band", "");
+  stubRect(band, { top: 490, bottom: 522, width: 390, height: 32 });
+  doc.body.appendChild(band);
+
+  // Clearance extends to the top of the control strip (844 - 490 = 354).
+  const measured = measureBottomChrome({ mobile: true });
+  assert.equal(measured.clearance, 354);
+  assert.ok(measured.elements.includes(band));
 });
 
 test("measureBottomChrome excludes dialogs, full-height wrappers, and hidden chrome while measuring bottom docks", () => {
@@ -300,7 +466,7 @@ test("measureBottomChrome incorporates visualViewport offsetTop and keyboardInse
   assert.equal(measureBottomChrome().clearance, 390);
 });
 
-test("useMobileFloatingBottom attaches observers/listeners on mobile and pairs every cleanup on unmount", () => {
+test("useFloatingBottom attaches observers/listeners on mobile and pairs every cleanup on unmount", () => {
   mobileMatches = true;
   setViewportHeight(844);
 
@@ -364,7 +530,7 @@ test("useMobileFloatingBottom attaches observers/listeners on mobile and pairs e
   let latestBottom = "";
   let latestAvailable = -1;
   function Probe() {
-    const style = useMobileFloatingBottom(true);
+    const style = useFloatingBottom(true);
     latestBottom = style?.bottom ?? "";
     latestAvailable = style?.availablePx ?? -1;
     return null;
@@ -405,7 +571,7 @@ test("useMobileFloatingBottom attaches observers/listeners on mobile and pairs e
   }
 });
 
-test("desktop (>= 768px) attaches zero observers or listeners for both floating hooks", () => {
+test("inactive floating hooks attach zero observers or listeners on desktop, and desktop non-composer pages stay null", () => {
   mobileMatches = false;
   setViewportHeight(900);
 
@@ -413,59 +579,154 @@ test("desktop (>= 768px) attaches zero observers or listeners for both floating 
   Object.defineProperty(win, "visualViewport", { configurable: true, writable: true, value: vv });
 
   let roCreated = 0;
+  let roActive = 0;
   let moCreated = 0;
+  let moActive = 0;
   globalThis.ResizeObserver = class {
     constructor() {
       roCreated += 1;
+      roActive += 1;
     }
     observe() {}
     unobserve() {}
-    disconnect() {}
+    disconnect() {
+      roActive -= 1;
+    }
   } as unknown as typeof ResizeObserver;
   globalThis.MutationObserver = class {
     constructor() {
       moCreated += 1;
+      moActive += 1;
     }
     observe() {}
-    disconnect() {}
+    disconnect() {
+      moActive -= 1;
+    }
     takeRecords() {
       return [];
     }
   } as unknown as typeof MutationObserver;
 
   let resizeAdded = 0;
+  let resizeRemoved = 0;
   const origAdd = win.addEventListener.bind(win);
+  const origRemove = win.removeEventListener.bind(win);
   win.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
     if (type === "resize") resizeAdded += 1;
     return origAdd(type, fn, opts);
   }) as typeof win.addEventListener;
+  win.removeEventListener = ((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+    if (type === "resize") resizeRemoved += 1;
+    return origRemove(type, fn, opts);
+  }) as typeof win.removeEventListener;
 
   let gotStyleNull = false;
-  function DesktopToastProbe() {
+  function DesktopProbe({ active }: { active: boolean }) {
     const ref = useRef<HTMLDivElement>(null);
-    const mobileStyle = useMobileFloatingBottom(true);
-    // Mirrors SetupToasts: only observe toast height while mobile elevation is active.
-    useObserveFloatingToast(ref, mobileStyle !== null);
-    gotStyleNull = mobileStyle === null;
+    const floatingStyle = useFloatingBottom(active);
+    useObserveFloatingToast(ref, active && floatingStyle !== null);
+    gotStyleNull = floatingStyle === null;
     return React.createElement("div", { ref });
   }
 
   const root = createRoot(container);
   try {
+    // Inactive notice attaches zero observers/listeners.
     act(() => {
-      root.render(React.createElement(DesktopToastProbe));
+      root.render(React.createElement(DesktopProbe, { active: false }));
     });
     assert.equal(gotStyleNull, true);
     assert.equal(roCreated, 0);
     assert.equal(moCreated, 0);
     assert.equal(resizeAdded, 0);
     assert.equal(vv.addCount, 0);
+
+    // Active notice on a desktop page without a composer still yields null and skips toast ResizeObserver.
+    act(() => {
+      root.render(React.createElement(DesktopProbe, { active: true }));
+    });
+    assert.equal(gotStyleNull, true);
+    assert.equal(roCreated, 1);
+
     act(() => {
       root.unmount();
     });
+    assert.equal(roActive, 0);
+    assert.equal(moActive, 0);
+    assert.equal(resizeAdded, resizeRemoved);
+    assert.equal(vv.addCount, vv.removeCount);
   } finally {
     win.addEventListener = origAdd;
+    win.removeEventListener = origRemove;
   }
+});
+
+test("useFloatingBottom lifts toast and stacks downloads above toast on desktop with composer, and resets on dismiss", () => {
+  mobileMatches = false;
+  setViewportHeight(900);
+
+  const dock = doc.createElement("div");
+  dock.className = "pb-safe";
+  const composer = doc.createElement("div");
+  composer.setAttribute("data-composer", "");
+  dock.appendChild(composer);
+  stubRect(dock, { top: 700, bottom: 892, width: 900, height: 192 });
+  stubRect(composer, { top: 740, bottom: 880, width: 876, height: 140 });
+  doc.body.appendChild(dock);
+
+  let toastRoActive = 0;
+  globalThis.ResizeObserver = class {
+    isToast = false;
+    observe(target: Element) {
+      if (target.getAttribute("data-probe") === "toast") {
+        this.isToast = true;
+        toastRoActive += 1;
+      }
+    }
+    unobserve() {}
+    disconnect() {
+      if (this.isToast) toastRoActive -= 1;
+    }
+  } as unknown as typeof ResizeObserver;
+
+  let toastBottom = "";
+  let downloadsBottom = "";
+  function DesktopPair({ showToast }: { showToast: boolean }) {
+    const toastRef = useRef<HTMLDivElement>(null);
+    const toastStyle = useFloatingBottom(showToast);
+    useObserveFloatingToast(toastRef, showToast && toastStyle !== null);
+    const dlStyle = useFloatingBottom(true, { stackAboveToast: true });
+    toastBottom = toastStyle?.bottom ?? "";
+    downloadsBottom = dlStyle?.bottom ?? "";
+    return showToast
+      ? React.createElement("div", {
+          "data-probe": "toast",
+          ref: (node: HTMLDivElement | null) => {
+            toastRef.current = node;
+            if (node) stubRect(node, { top: 644, bottom: 692, height: 48 });
+          },
+        })
+      : null;
+  }
+
+  const root = createRoot(container);
+  act(() => {
+    root.render(React.createElement(DesktopPair, { showToast: true }));
+  });
+  // Dock top 700 -> clearance 200 -> basePx 208; toast height 48 -> stackOffset 56.
+  assert.equal(toastBottom, "max(calc(12px + env(safe-area-inset-bottom, 0px)), 208px)");
+  assert.equal(downloadsBottom, "calc(max(calc(12px + env(safe-area-inset-bottom, 0px)), 208px) + 56px)");
+  assert.equal(toastRoActive, 1);
+
+  act(() => {
+    root.render(React.createElement(DesktopPair, { showToast: false }));
+  });
+  assert.equal(toastRoActive, 0);
+  assert.equal(downloadsBottom, "max(calc(12px + env(safe-area-inset-bottom, 0px)), 208px)");
+
+  act(() => {
+    root.unmount();
+  });
 });
 
 test("useObserveFloatingToast stacks downloads above toast on mobile and resets + disconnects on dismiss", () => {
@@ -499,9 +760,9 @@ test("useObserveFloatingToast stacks downloads above toast on mobile and resets 
   let downloadsBottom = "";
   function Pair({ showToast }: { showToast: boolean }) {
     const toastRef = useRef<HTMLDivElement>(null);
-    const toastStyle = useMobileFloatingBottom(showToast);
+    const toastStyle = useFloatingBottom(showToast);
     useObserveFloatingToast(toastRef, showToast && toastStyle !== null);
-    const dlStyle = useMobileFloatingBottom(true, { stackAboveToast: true });
+    const dlStyle = useFloatingBottom(true, { stackAboveToast: true });
     downloadsBottom = dlStyle?.bottom ?? "";
     return showToast
       ? React.createElement("div", {

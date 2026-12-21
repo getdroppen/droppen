@@ -156,6 +156,15 @@ function renderLeaf(leaf: LeafNode) {
   );
 }
 
+function renderLongLeaf(leaf: LeafNode) {
+  if (leaf.content.kind === "main") return <RoutedView earlier={99_400} />;
+  return leaf.id === "pane-working" ? (
+    <SessionBody title="Audit dark-mode hairlines" earlier={100_400} flush />
+  ) : (
+    <SessionBody title="Checkout retry" earlier={999_400} flush />
+  );
+}
+
 /** The shell row of `root-layout.tsx`: a rail, then the routed view (or the pane tree). */
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -172,10 +181,14 @@ export async function mountCanvas(query: URLSearchParams): Promise<void> {
   mountMockMachine();
   const part = query.get("part") ?? "list";
   const page =
-    part === "split" ? (
+    part === "split-long" ? (
+      <PaneTreeView api={SPLIT_API} renderLeaf={renderLongLeaf} />
+    ) : part === "split" ? (
       <PaneTreeView api={SPLIT_API} renderLeaf={renderLeaf} />
     ) : part === "solo" ? (
       <SoloView />
+    ) : part === "list-long" ? (
+      <RoutedView earlier={100_400} />
     ) : (
       <RoutedView earlier={99_400} />
     );
