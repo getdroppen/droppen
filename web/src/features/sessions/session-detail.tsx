@@ -1621,7 +1621,7 @@ export function SessionDetailInner({
       <InputRail rail={inputs} flush={paneActions !== undefined} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <BackgroundTaskPanel
-        panel={bgPanel}
+        panel={bgPanel} source={summary.source}
         stopping={stoppingTasks}
         onStop={(subtask) => {
           const taskId = subtask.taskId;

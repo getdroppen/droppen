@@ -844,6 +844,8 @@ export const Composer = memo(function Composer({
   return (
     <div className="pb-safe shrink-0 border-t border-border bg-panel">
       <ActivityBar
+        source={source}
+        background={resident?.background}
         banner={banner}
         subtask={subtask}
         progress={progress}
@@ -921,6 +923,7 @@ export const Composer = memo(function Composer({
         resident={residentOf(detail.summary)}
         receipts={detail.receipts}
         settings={{ cli: detail.cliChoice, picked: choice }}
+        blockedByPrompt={pendingPermissions.length > 0 || detail.summary.asking === true || answering || questionPending}
         onChanged={onQueueChanged}
         onDropped={(queueId) => delivery.change({ type: "drop", queueId })}
       />

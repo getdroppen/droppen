@@ -1,3 +1,4 @@
+import type { components } from "@/api/schema";
 import { CaretRightIcon, CircleNotchIcon, SquareIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,6 +22,11 @@ const TICK = 30_000;
 
 /** One row of the list, shared by a plain child and an expandable one. */
 const ROW = "flex items-baseline gap-1.5 rounded-sm px-2.5 py-1 font-mono text-2xs";
+
+/** Only Claude Code exposes a per-task stop route; other providers report waiting commands read-only. */
+export function canStopBackgroundTask(source: components["schemas"]["Source"]): boolean {
+  return source === "claude";
+}
 
 /**
  * The list of live children pinned above the transcript scroller.
@@ -91,13 +97,14 @@ const ROW = "flex items-baseline gap-1.5 rounded-sm px-2.5 py-1 font-mono text-2
  * no `task_id` to address a request to, and a Stop that could only fail is the
  * UI promising something it cannot do.
  *
- * Purely presentational. Every decision — whether it appears at all, which
- * children count as live, what each one is called — is made by
- * [`backgroundPanel`] and [`liveSubtasks`] in `session-activity.ts` and tested
- * there.
+ * Purely presentational. Whether it appears, which children count as live, and
+ * what each one is called are decided by [`backgroundPanel`] and
+ * [`liveSubtasks`] in `session-activity.ts`; per-row Stop availability is gated
+ * by [`canStopBackgroundTask`].
  */
 export function BackgroundTaskPanel({
   panel,
+  source,
   /** Fixed clock for tests; real renders read the wall clock. */
   now,
   onStop,
@@ -105,11 +112,12 @@ export function BackgroundTaskPanel({
   defaultTasksOpen = false,
 }: {
   panel: BackgroundPanel | null;
+  source?: components["schemas"]["Source"];
   now?: number;
   /**
    * Ask claude to end one child, by its [`LiveSubtask.taskId`].
    *
-   * Absent where no session can be asked — a codex row, a feed with no
+   * Absent where no session can be asked — a non-claude row, a feed with no
    * resident — and then no row draws a Stop at all.
    */
   onStop?: (subtask: LiveSubtask) => void;
@@ -119,6 +127,7 @@ export function BackgroundTaskPanel({
   defaultTasksOpen?: boolean;
 }) {
   const { t } = useTranslation();
+  const effectiveOnStop = source !== undefined && !canStopBackgroundTask(source) ? undefined : onStop;
   const [, setTick] = useState(0);
   // The stored answer to "may this thing take my screen", read once at mount.
   // Held as state rather than read per render so the fold responds to the tap
@@ -192,7 +201,7 @@ export function BackgroundTaskPanel({
                   key={subtask.id ?? `at:${i}`}
                   subtask={subtask}
                   now={now}
-                  onStop={onStop}
+                  onStop={effectiveOnStop}
                   stopping={stopping}
                   defaultOpen={defaultTasksOpen}
                 />

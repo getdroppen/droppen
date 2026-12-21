@@ -105,7 +105,7 @@ function device(sockets: FakeSocket[], sent: Sent[]): Transport {
 }
 
 /** `SessionDetail` for session `id`, routed, under the page's feed, beside the dialog host. */
-async function open(id: string) {
+async function open(id: string, source: "claude" | "agy" | "acp" = "claude") {
   const sockets: FakeSocket[] = [];
   const sent: Sent[] = [];
   registry.setCurrentShell(null);
@@ -122,7 +122,7 @@ async function open(id: string) {
   const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: () => null });
   const routes = router.createRouter({
     routeTree: rootRoute.addChildren([detailRoute, listRoute]),
-    history: router.createMemoryHistory({ initialEntries: [`/sessions/claude/${id}`] }),
+    history: router.createMemoryHistory({ initialEntries: [`/sessions/${source}/${id}`] }),
   });
   await routes.load();
   const errors: unknown[] = [];
@@ -251,4 +251,64 @@ test("stopping a background task asks in the app's dialog, and stops it only on 
   await settle(40);
   assert.deepEqual(sent, [{ method: "POST", path: "/api/sessions/claude/s-tasks/tasks/b0task/stop" }], "yes: it is stopped");
   assert.deepEqual(errors, []);
+});
+
+test("agy and acp sessions list waiting commands without Stop, replace last activity in the status bar, and gate the queue busy hint", async () => {
+  for (const source of ["agy", "acp"] as const) {
+    const id = `s-${source}-wait`;
+    const { unmount, errors, feed } = await open(id, source);
+    try {
+      const resident = {
+        phase: "working",
+        queued: 1,
+        queuedMessages: [{ id: "q-1", text: "follow up after build", steered: false }],
+        background: 1,
+        awaitingBackground: false,
+        stalled: false,
+        tasks: [{ id: "exec-1", description: "Run integration tests", taskType: "local_bash", toolUseId: "exec-1", startedAt: "2026-12-01T09:58:00Z" }],
+        turnStartedAt: "2026-12-01T09:57:00Z",
+      };
+      await feed([said], {
+        summary: row(id, { source, resident, activity: "working", status: "running" }),
+        injection: { state: "running", startedAt: "2026-12-01T09:57:00Z", finishedAt: null, error: null, interrupted: false },
+      });
+      await until(`${source}: background panel rendered`, () => document.querySelector("[data-background-panel]") !== null);
+      const panel = document.querySelector("[data-background-panel]")!;
+      assert.match(panel.textContent ?? "", /Run integration tests/);
+      assert.equal(panel.querySelector('button[aria-label="stop this background task"]'), null, `${source}: no Stop button on panel`);
+
+      const bar = document.querySelector("[data-activity-bar]")!;
+      assert.match(bar.textContent ?? "", /waiting on 1 background command/, `${source}: status bar says waiting on background command`);
+      assert.doesNotMatch(bar.textContent ?? "", /last activity/);
+
+      assert.ok(document.querySelector("[data-queue-busy-hint]"), `${source}: queue busy hint shown while turn is working`);
+
+      // Holding (rate-limit hold): resident phase flips to idle even while injection remains running.
+      await feed([said], {
+        summary: row(id, { source, resident: { ...resident, phase: "idle" }, activity: "queued", status: "idle" }),
+        injection: { state: "running", startedAt: "2026-12-01T09:57:00Z", finishedAt: null, error: null, interrupted: false },
+      });
+      await until(`${source}: busy hint hidden while holding`, () => document.querySelector("[data-queue-busy-hint]") === null);
+
+      // Pending permission during working turn suppresses the busy hint.
+      await feed([said], {
+        summary: row(id, { source, resident, activity: "working", status: "running" }),
+        injection: { state: "running", startedAt: "2026-12-01T09:57:00Z", finishedAt: null, error: null, interrupted: false },
+        permissions: [{
+          requestId: "perm-1",
+          toolName: "Bash",
+          toolTitle: "Run command",
+          toolInput: {},
+          options: [{ id: "allow", label: "Allow", kind: "allow_once" }],
+          state: "pending",
+          createdAt: "2026-12-01T09:59:00Z",
+        }],
+      });
+      await settle(40);
+      assert.equal(document.querySelector("[data-queue-busy-hint]"), null, `${source}: busy hint hidden while waiting on permission`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await unmount();
+    }
+  }
 });

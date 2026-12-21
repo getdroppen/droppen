@@ -17,10 +17,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { StatusBadge } from "../src/features/sessions/sessions-layout.js";
 import { ActivityBar } from "../src/features/sessions/activity-bar.js";
-import { BackgroundTaskPanel } from "../src/features/sessions/background-panel.js";
+import { BackgroundTaskPanel, canStopBackgroundTask } from "../src/features/sessions/background-panel.js";
 import { createDraftStore, thinkingOf } from "../src/features/sessions/stream-draft.js";
 import {
   activityBanner,
+  backgroundPanel,
   workingProgress,
   type ActivityRow,
   type LiveSubtask,
@@ -551,4 +552,95 @@ test("a stop already asked for spins on its own row and disables only that one",
   );
   assert.equal(html.match(/animate-spin/g)?.length, 1, "one spinner, not one per row");
   assert.equal(html.match(/disabled=""/g)?.length, 1);
+});
+
+test("BackgroundTaskPanel lists waiting agy/acp commands and hides Stop for non-claude sources", () => {
+  assert.equal(canStopBackgroundTask("claude"), true);
+  assert.equal(canStopBackgroundTask("agy"), false);
+  assert.equal(canStopBackgroundTask("acp"), false);
+  assert.equal(canStopBackgroundTask("codex"), false);
+
+  const now = Date.parse("2026-08-31T09:05:00.000Z");
+  for (const source of ["agy", "acp"] as const) {
+    const row = {
+      source,
+      status: "running" as const,
+      activity: "working" as const,
+      resident: resident({
+        phase: "working",
+        background: 1,
+        tasks: [
+          {
+            id: "cmd-1",
+            description: "Run integration suite",
+            startedAt: "2026-08-31T09:02:00.000Z",
+            taskType: "local_bash",
+            toolUseId: "call-1",
+          },
+        ],
+      }),
+    };
+    const panel = backgroundPanel({ row, subtasks: [] });
+    assert.ok(panel, `${source}: panel is shown when resident reports waiting commands`);
+    assert.equal(panel.subtasks.length, 1);
+    const html = draw(<BackgroundTaskPanel panel={panel} source={source} now={now} onStop={() => {}} />);
+    assert.match(html, /Run integration suite/, `${source}: lists command description`);
+    assert.match(html, /running 3m/, `${source}: shows elapsed wait duration`);
+    assert.doesNotMatch(html, /stop this background task/, `${source}: never draws Stop button`);
+  }
+
+  const codexHtml = draw(
+    <BackgroundTaskPanel
+      panel={{ kind: "working", count: 1, subtasks: [subtask({ taskId: "cmd-2", background: true })] }}
+      source="codex"
+      now={now}
+      onStop={() => {}}
+    />,
+  );
+  assert.doesNotMatch(codexHtml, /stop this background task/, "codex never draws Stop button");
+
+  const claudeHtml = draw(
+    <BackgroundTaskPanel
+      panel={{ kind: "working", count: 1, subtasks: [subtask({ taskId: "b0tghhqgu", background: true })] }}
+      source="claude"
+      now={now}
+      onStop={() => {}}
+    />,
+  );
+  assert.match(claudeHtml, /stop this background task/, "claude keeps Stop button");
+});
+
+test("ActivityBar forwards source and background to TurnStatus for agy/acp while leaving claude unchanged", () => {
+  const progress = {
+    messages: 10,
+    startedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+    lastActivityAt: new Date(Date.now() - 90_000).toISOString(),
+  };
+  const agyHtml = draw(
+    <ActivityBar
+      source="agy"
+      background={2}
+      banner={{ kind: "working", queued: 1, stalled: false }}
+      subtask={null}
+      progress={progress}
+      stopping={false}
+      onStop={() => {}}
+    />,
+  );
+  assert.match(agyHtml, /waiting on 2 background commands/);
+  assert.doesNotMatch(agyHtml, /last activity/);
+
+  const claudeHtml = draw(
+    <ActivityBar
+      source="claude"
+      background={2}
+      banner={{ kind: "working", queued: 1, stalled: false }}
+      subtask={null}
+      progress={progress}
+      stopping={false}
+      onStop={() => {}}
+    />,
+  );
+  assert.match(claudeHtml, /last activity/);
+  assert.doesNotMatch(claudeHtml, /waiting on 2 background commands/);
 });

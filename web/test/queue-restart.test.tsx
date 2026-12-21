@@ -208,7 +208,8 @@ test("ServerQueueList draws amber parked reason only when parked, switches reaso
   );
   assert.match(parkedHtml, /重启并发送/);
   assert.match(parkedHtml, /等待后台任务/);
-  assert.doesNotMatch(parkedHtml, /已送达/);
+  assert.doesNotMatch(parkedHtml, /已收下/);
+  assert.doesNotMatch(parkedHtml, /data-queue-busy-hint/);
   assert.match(parkedHtml, /data-parked-reason=""[^>]*text-warn/);
   assert.match(parkedHtml, /权限 acceptEdits → plan/);
   assert.match(parkedHtml, /2 个后台任务/);

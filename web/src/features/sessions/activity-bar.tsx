@@ -1,6 +1,7 @@
 /*
  * The live line above the composer: what the session is doing now.
  */
+import type { components } from "@/api/schema";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { LiveDot } from "@/components/live-dot";
@@ -35,6 +36,8 @@ import { useTicker } from "@/lib/ticker";
  * been written.
  */
 export function ActivityBar({
+  source,
+  background,
   banner,
   subtask,
   progress,
@@ -42,6 +45,8 @@ export function ActivityBar({
   stopping,
   onStop,
 }: {
+  source?: components["schemas"]["Source"];
+  background?: number;
   banner: ActivityBanner | null;
   /** The child work to name under the headline, when any is known. */
   subtask: LiveSubtask | null;
@@ -73,7 +78,7 @@ export function ActivityBar({
         </span>
         <span className="min-w-0 flex-1 truncate">
           {banner.kind === "working" ? (
-            <TurnStatus drafts={drafts} progress={progress ?? null} now={now} />
+            <TurnStatus source={source} background={background} drafts={drafts} progress={progress ?? null} now={now} />
           ) : (
             t("{{n}} messages queued", { n: banner.queued })
           )}

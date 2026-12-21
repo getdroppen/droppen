@@ -478,6 +478,7 @@ export const zhCN: Record<string, string> = {
   "{{n}} background tasks": "{{n}} 个后台任务",
   /* the session's own queue, which the server holds */
   "queued in the session ({{n}})": "排队中（{{n}}）",
+  "agent is busy — messages run in order after this turn ends": "agent 正忙，本回合结束后依次执行",
   "delivered into the active Codex turn": "已递送到当前 Codex 回合",
   "awaiting Codex acknowledgement": "等待 Codex 确认接收",
   "sending — waiting for acceptance": "正在发送，等待接收",
@@ -485,8 +486,8 @@ export const zhCN: Record<string, string> = {
   "saved": "已保存",
   "only on this device — not sent yet": "只在这台设备上，还没发出",
   "sending": "发送中",
-  "delivered": "已送达",
-  "the server has it — waiting in its queue": "服务端已收到，排队中",
+  "accepted": "已收下",
+  "accepted by the server — waiting in its queue": "服务端已收下，在它的队列里等",
   "executed": "已执行",
   "handed to the agent": "已交给 agent",
   "unknown": "未知",
@@ -555,6 +556,8 @@ export const zhCN: Record<string, string> = {
   /* the running turn */
   "{{n}} messages": "{{n}} 条消息",
   "last activity {{ago}} ago": "最近活动 {{ago}} 前",
+  "waiting on 1 background command": "在等 1 个后台命令",
+  "waiting on {{n}} background commands": "在等 {{n}} 个后台命令",
   /* tool rows: how long a call took, and what a boilerplate result really says */
   "how long the call took": "这次调用耗时",
   "completed": "已完成",
