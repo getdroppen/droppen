@@ -14,7 +14,7 @@ import type { DeliveryState } from "./send-receipts";
 const LOOK: Record<DeliveryState, { label: string; title: string; tone: string; signal?: string }> = {
   saved: { label: "saved", title: "only on this device — not sent yet", tone: "text-faint" },
   sending: { label: "sending", title: "sending — waiting for acceptance", tone: "text-muted" },
-  delivered: { label: "delivered", title: "the server has it — waiting in its queue", tone: "text-accent" },
+  delivered: { label: "accepted", title: "accepted by the server — waiting in its queue", tone: "text-accent" },
   executed: { label: "executed", title: "handed to the agent", tone: "text-ok", signal: "ok" },
   unknown: {
     label: "unknown",

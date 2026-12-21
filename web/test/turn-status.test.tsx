@@ -24,7 +24,10 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
 const { createDraftStore, thinkingOf } = await import("../src/features/sessions/stream-draft.js");
-const { TurnStatus } = await import("../src/features/sessions/turn-status.js");
+const { TurnStatus, waitingCommandsCount } = await import("../src/features/sessions/turn-status.js");
+const { zhCN } = await import("../src/i18n/zh-CN.js");
+const { zhTW } = await import("../src/i18n/zh-TW.js");
+const { ja } = await import("../src/i18n/ja.js");
 
 const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } } });
 
@@ -125,4 +128,60 @@ test("a frame that moves only blocks nobody shows wakes nothing at all", async (
   );
   assert.equal(visible(container), "3 messages · thinking… ~40 tokens · 12s");
   assert.equal(renders, before);
+});
+
+test("agy and acp replace last activity with waiting background commands when background > 0, while claude and codex stay unchanged", async () => {
+  assert.equal(waitingCommandsCount("agy", 1), 1);
+  assert.equal(waitingCommandsCount("acp", 3), 3);
+  assert.equal(waitingCommandsCount("agy", 0), 0);
+  assert.equal(waitingCommandsCount("claude", 2), 0);
+  assert.equal(waitingCommandsCount("codex", 2), 0);
+  assert.equal(waitingCommandsCount(undefined, 2), 0);
+
+  root = createRoot(container);
+  const draw = async (node: React.ReactElement, lng = "en", bundle: Record<string, string> = {}) => {
+    const inst = makeI18n({ lng, resources: { [lng]: { translation: bundle } }, keySeparator: false, nsSeparator: false });
+    await act(async () => root!.render(<I18nextProvider i18n={inst}>{node}</I18nextProvider>));
+    return visible(container);
+  };
+
+  assert.equal(
+    await draw(<TurnStatus source="agy" background={1} progress={progress} now={NOW} />),
+    "28 messages · waiting on 1 background command · 7m14s",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="acp" background={2} progress={progress} now={NOW} />),
+    "28 messages · waiting on 2 background commands · 7m14s",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="agy" background={0} progress={progress} now={NOW} />),
+    "28 messages · last activity 45s ago · 7m14s",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="claude" background={2} progress={progress} now={NOW} />),
+    "28 messages · last activity 45s ago · 7m14s",
+    "claude keeps last activity even with background tasks",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="codex" background={2} progress={progress} now={NOW} />),
+    "28 messages · last activity 45s ago · 7m14s",
+    "codex keeps last activity unchanged",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="agy" background={1} progress={null} now={NOW} />),
+    "waiting on 1 background command",
+    "still shows waiting commands when progress cannot be dated",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="agy" background={2} progress={progress} now={NOW} />, "zh-CN", zhCN),
+    "28 条消息 · 在等 2 个后台命令 · 7m14s",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="agy" background={1} progress={progress} now={NOW} />, "zh-TW", zhTW),
+    "28 則訊息 · 正在等 1 個背景指令 · 7m14s",
+  );
+  assert.equal(
+    await draw(<TurnStatus source="acp" background={2} progress={progress} now={NOW} />, "ja", ja),
+    "28 件のメッセージ · バックグラウンドコマンド 2 件を待機中 · 7m14s",
+  );
 });

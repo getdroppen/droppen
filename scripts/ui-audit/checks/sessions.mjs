@@ -3646,6 +3646,7 @@ async function auditQueueRestart(theme, view, context) {
           : null,
         dropBtn: dropBtn ? { disabled: dropBtn.disabled, rect: rect(dropBtn) } : null,
         statusText: status ? (status.textContent ?? "").trim() : null,
+        hasReceiptBadge: !!parkedRow?.querySelector("[data-delivery]"),
         reasonText: reason ? (reason.textContent ?? "").trim() : null,
         hasSpinInParkedRow: !!queue?.querySelector('[data-queue-row="parked"] .animate-spin'),
         outerAwaitingNotices: [...document.querySelectorAll('[data-signal="waiting"]')].filter((el) => !queue?.contains(el)).length,
@@ -3699,8 +3700,8 @@ async function auditQueueRestart(theme, view, context) {
   if (parked.dropBtn && view.name === "mobile" && (parked.dropBtn.rect.h < 35.5 || parked.dropBtn.rect.w < 35.5)) {
     fail("queue-restart.parked.drop-touch-size", parked.dropBtn.rect, ">= 36x36px on touch");
   }
-  if (!parked.statusText || !parked.statusText.includes("waiting on background") || parked.statusText.includes("delivered")) {
-    fail("queue-restart.parked.status", parked.statusText, "waiting on background (not delivered)");
+  if (!parked.statusText || !parked.statusText.includes("waiting on background") || parked.statusText.includes("accepted") || parked.hasReceiptBadge) {
+    fail("queue-restart.parked.status", { statusText: parked.statusText, hasReceiptBadge: parked.hasReceiptBadge }, "waiting on background (not accepted)");
   }
   if (!parked.reasonText || !parked.reasonText.includes("permission acceptEdits → plan") || !parked.reasonText.includes("2 background tasks")) {
     fail("queue-restart.parked.reason", parked.reasonText, "visible reason naming permission diff and 2 background tasks");

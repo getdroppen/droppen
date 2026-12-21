@@ -483,8 +483,8 @@ export const ja: Record<string, string> = {
   "saved": "保存済み",
   "only on this device — not sent yet": "このデバイスにのみ保存・未送信",
   "sending": "送信中",
-  "delivered": "受信済み",
-  "the server has it — waiting in its queue": "サーバーが受信済み・キューで待機中",
+  "accepted": "受付済み",
+  "accepted by the server — waiting in its queue": "サーバーが受け付けました — キューで順番待ち中",
   "executed": "実行済み",
   "handed to the agent": "エージェントに渡しました",
   "unknown": "不明",
@@ -503,6 +503,7 @@ export const ja: Record<string, string> = {
   "awaiting Codex acknowledgement": "Codex の受信確認を待っています",
   "steer into the active Codex turn": "実行中の Codex ターンにこのメッセージを送信",
   "queued in the session ({{n}})": "セッションで待機中（{{n}}）",
+  "agent is busy — messages run in order after this turn ends": "エージェントが処理中 — このターン終了後に順番に実行されます",
   "waiting to send ({{n}})": "送信待ち（{{n}}）",
   "deliver now, ahead of the turn in flight": "今すぐ割り込んで渡す（進行中のターンの次に実行）",
   "delivered — waiting to start": "受け渡し済み、開始待ち",
@@ -555,6 +556,8 @@ export const ja: Record<string, string> = {
   /* the running turn */
   "{{n}} messages": "{{n}} 件のメッセージ",
   "last activity {{ago}} ago": "最終アクティビティ {{ago}} 前",
+  "waiting on 1 background command": "バックグラウンドコマンド 1 件を待機中",
+  "waiting on {{n}} background commands": "バックグラウンドコマンド {{n}} 件を待機中",
   /* tool rows: how long a call took, and what a boilerplate result really says */
   "how long the call took": "この呼び出しにかかった時間",
   "completed": "完了",

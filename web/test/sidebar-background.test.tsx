@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { JSDOM } from "jsdom";
 import * as React from "react";
@@ -11,12 +12,17 @@ import { zhCN } from "../src/i18n/zh-CN.js";
 import { makeI18n, pageDraw } from "./render.js";
 
 const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+const queryClient = new QueryClient();
 const draw = pageDraw(
   makeI18n({
     lng: "en",
     resources: { en: { translation: {} }, "zh-CN": { translation: zhCN }, "zh-TW": { translation: zhTW }, ja: { translation: ja } },
   }),
-  (node) => <RouterContextProvider router={router}>{node}</RouterContextProvider>,
+  (node) => (
+    <QueryClientProvider client={queryClient}>
+      <RouterContextProvider router={router}>{node}</RouterContextProvider>
+    </QueryClientProvider>
+  ),
 );
 const mark = '[data-activity="background"]';
 
@@ -116,5 +122,23 @@ test("the last task finishing clears both marks while the turn keeps working", (
   for (const view of [header([updated], true), row(updated)]) {
     assert.equal(view.querySelector(mark), null);
     assert.ok(view.querySelector('[data-activity="working"]'));
+  }
+});
+
+test("agy and acp working sessions with background commands link to the sidebar row and folder badges", () => {
+  for (const source of ["agy", "acp"] as const) {
+    const waiting = createSessionSummary({
+      id: `${source}-wait`,
+      source,
+      title: `${source} waiting`,
+      status: "running",
+      activity: "working",
+      resident: createResident({ phase: "working", background: 2, queued: 1 }),
+    });
+    const rowView = row(waiting);
+    assert.ok(rowView.querySelector('[data-activity="working"]'), `${source}: keeps primary working badge`);
+    assert.equal(rowView.querySelector(mark)?.textContent, "2", `${source}: shows secondary background count`);
+    const groupView = header([waiting], true, "zh-CN");
+    assert.equal(groupView.querySelector(mark)?.textContent, "1", `${source}: folder heading counts waiting session`);
   }
 });

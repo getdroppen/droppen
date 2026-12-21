@@ -304,6 +304,31 @@ function QueuedMessageText({ text }: { text: string }) {
 }
 
 /**
+ * Whether the server queue header should show the "agent is busy — messages run
+ * in order after this turn ends" explanation.
+ *
+ * Shown only while a resident turn is actively running and at least one
+ * non-steered message is waiting in the server queue. Suppressed when all
+ * queued rows are already steered (handed to the active turn or next turn),
+ * when there is no resident, or whenever another state already explains the
+ * wait: Claude's parked/awaitingBackground, agy rate-limit holding (where
+ * `resident.phase` is `"idle"` even while `injection.state` stays `"running"`),
+ * process `starting`, or a pending permission/question prompt.
+ */
+export function showQueueBusyHint(input: {
+  messages: readonly Pick<QueuedMessage, "steered">[];
+  resident: ResidentInfo | null;
+  blockedByPrompt?: boolean;
+}): boolean {
+  if (input.blockedByPrompt) return false;
+  if (!input.messages.some((message) => !message.steered)) return false;
+  const resident = input.resident;
+  if (!resident || resident.phase !== "working") return false;
+  if (resident.awaitingBackground || resident.asking) return false;
+  return true;
+}
+
+/**
  * The messages the *server* is holding for this session.
  *
  * Distinct from the composer's local queue in every way that matters: these
@@ -319,6 +344,7 @@ function QueuedMessageText({ text }: { text: string }) {
 export function ServerQueueList({
   source = "claude",
   messages,
+  busyHint = false,
   pendingId,
   pendingAction,
   restartId,
@@ -330,6 +356,8 @@ export function ServerQueueList({
 }: {
   source?: components["schemas"]["Source"];
   messages: readonly QueuedMessage[];
+  /** True while the agent is actively busy with the current turn (not parked/holding/starting/prompting). */
+  busyHint?: boolean;
   /** The session's receipts, which say where each named row is. */
   receipts?: readonly MessageReceipt[];
   /** The message whose route call is in flight (or locked after restart timeout); its buttons go dead. */
@@ -391,6 +419,8 @@ export function ServerQueueList({
 
   if (!active) return null;
 
+  const showBusyHint = busyHint && !restartId && messages.some((message) => !message.steered);
+
   return (
     <div className="relative border-b border-border">
       <div
@@ -401,9 +431,18 @@ export function ServerQueueList({
         {messages.length > 0 && (
           <div
             data-server-queue-header=""
-            className={cn(QUEUE_LIST_HEADER_CLASS, scrollCue.top ? "border-border" : "border-transparent")}
+            className={cn(
+              QUEUE_LIST_HEADER_CLASS,
+              showBusyHint && "flex flex-wrap items-baseline gap-x-2 gap-y-0.5",
+              scrollCue.top ? "border-border" : "border-transparent",
+            )}
           >
-            {t("queued in the session ({{n}})", { n: messages.length })}
+            <span>{t("queued in the session ({{n}})", { n: messages.length })}</span>
+            {showBusyHint && (
+              <span data-queue-busy-hint="" className="text-muted">
+                {t("agent is busy — messages run in order after this turn ends")}
+              </span>
+            )}
           </div>
         )}
         {messages.map((message, i) => {
@@ -668,6 +707,7 @@ export function ServerQueue({
   resident,
   receipts,
   settings,
+  blockedByPrompt = false,
   onChanged,
   onDropped,
 }: {
@@ -678,6 +718,8 @@ export function ServerQueue({
   receipts?: readonly MessageReceipt[];
   /** Existing frontend choice data for naming what changed on a parked head. */
   settings?: ParkedSettingsSnapshot;
+  /** True when a pending tool permission or user question already explains the wait. */
+  blockedByPrompt?: boolean;
   /**
    * Re-read the session's state after a route said yes (or timed out).
    *
@@ -693,6 +735,7 @@ export function ServerQueue({
   const { t } = useTranslation();
   const messages = queuedMessagesOf(resident);
   const restartId = parkedHead(resident, messages);
+  const busyHint = showQueueBusyHint({ messages, resident, blockedByPrompt });
   const stateSig = parkedStateSignature(resident, messages);
   const latestSigRef = useRef(stateSig);
   latestSigRef.current = stateSig;
@@ -842,6 +885,7 @@ export function ServerQueue({
     <ServerQueueList
       source={source}
       messages={messages}
+      busyHint={busyHint}
       pendingId={activePendingId}
       pendingAction={activePendingAction}
       restartId={restartId}
