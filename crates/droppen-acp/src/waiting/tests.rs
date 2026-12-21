@@ -145,3 +145,35 @@ fn a_call_announced_twice_is_kept_once_and_clear_forgets_all() {
     assert!(open.tasks().is_empty());
     assert_eq!(open.due(), None);
 }
+
+/// Antigravity announces a command running, moves it back to `pending` while
+/// it asks for its permission, and to `in_progress` once allowed: the wait
+/// runs from then, not while the user is asked.
+#[test]
+fn a_call_waiting_to_start_is_not_waited_on_until_it_runs() {
+    let start = Instant::now();
+    let status = |id: &str, status: &str| update(json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status}));
+    let mut open = OpenCommands::default();
+    let running = update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "sleep 90", "kind": "execute",
+                                "status": "in_progress", "rawInput": {"WaitMsBeforeAsync": 2000}}));
+    open.note(&running, start);
+    assert!(!open.note(&status("c1", "pending"), start), "nothing was reported");
+    assert_eq!(open.due(), None, "not running while its permission is asked");
+    assert!(!open.show_due(start + Duration::from_secs(60)));
+
+    let allowed = start + Duration::from_secs(30);
+    assert!(!open.note(&status("c1", "in_progress"), allowed));
+    assert_eq!(open.due(), Some(allowed + Duration::from_secs(2)));
+    assert!(open.show_due(allowed + Duration::from_secs(2)));
+    assert!(!open.note(&status("c1", "in_progress"), allowed + Duration::from_secs(5)), "running already");
+    assert_eq!(open.count(), 1);
+
+    // Asked again: no longer reported until it runs again.
+    assert!(open.note(&status("c1", "pending"), allowed + Duration::from_secs(6)));
+    assert_eq!(open.count(), 0);
+
+    let mut asked_first = OpenCommands::default();
+    let pending = update(json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "ls", "kind": "execute", "status": "pending"}));
+    asked_first.note(&pending, start);
+    assert_eq!(asked_first.due(), None, "a call that comes in pending waits to start");
+}

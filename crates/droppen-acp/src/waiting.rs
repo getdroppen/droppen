@@ -51,10 +51,11 @@ struct OpenCommand {
     id: String,
     /// What it runs: the agent's `toolSummary`, else the call's title.
     summary: Option<String>,
-    /// When the call came in, by this server's clock.
+    /// When it started running, by this server's clock.
     started_at: String,
-    /// When it came in, for its wait.
-    since: Instant,
+    /// When it started running, for its wait: none while it waits to start,
+    /// as it does while the agent asks for its permission.
+    since: Option<Instant>,
     /// How long it may run before it counts as waited on.
     wait: Duration,
     /// Its wait ran out: it is reported.
@@ -74,7 +75,7 @@ impl OpenCommands {
                         id: call.tool_call_id.clone(),
                         summary: tool_summary(call.raw_input.as_ref()).or_else(|| text_of(Some(&call.title))),
                         started_at: iso8601(SystemTime::now()),
-                        since: now,
+                        since: (call.status != Some(ToolCallStatus::Pending)).then_some(now),
                         wait: wait_of(call.raw_input.as_ref()).unwrap_or(DEFAULT_WAIT),
                         shown: false,
                     });
@@ -88,10 +89,24 @@ impl OpenCommands {
                 if update.status.is_some_and(is_terminal) {
                     return self.calls.remove(at).shown;
                 }
+                let open = &mut self.calls[at];
+                let mut changed = false;
+                match update.status {
+                    // Waiting to start again, as while Antigravity asks for
+                    // the call's permission: what it waits on is the user.
+                    Some(ToolCallStatus::Pending) => {
+                        open.since = None;
+                        changed = std::mem::take(&mut open.shown);
+                    }
+                    Some(ToolCallStatus::InProgress) if open.since.is_none() => {
+                        open.since = Some(now);
+                        open.started_at = iso8601(SystemTime::now());
+                    }
+                    _ => {}
+                }
                 // An agent may leave the input to the first update, as it may
                 // for the transcript (`Translator::update`). Its own summary
                 // wins over a title, as when the call came in.
-                let open = &mut self.calls[at];
                 if let Some(wait) = wait_of(update.raw_input.as_ref()) {
                     open.wait = wait;
                 }
@@ -102,9 +117,9 @@ impl OpenCommands {
                 match summary {
                     Some(summary) if open.summary.as_ref() != Some(&summary) => {
                         open.summary = Some(summary);
-                        open.shown
+                        changed || open.shown
                     }
-                    _ => false,
+                    _ => changed,
                 }
             }
             _ => false,
@@ -113,14 +128,14 @@ impl OpenCommands {
 
     /// When the next call still unreported runs out its wait.
     pub fn due(&self) -> Option<Instant> {
-        self.calls.iter().filter(|open| !open.shown).map(|open| open.since + open.wait).min()
+        self.calls.iter().filter(|open| !open.shown).filter_map(OpenCommand::due).min()
     }
 
     /// Report every call whose wait has run out by `now`; whether any had not
     /// been reported yet.
     pub fn show_due(&mut self, now: Instant) -> bool {
         let mut changed = false;
-        for open in self.calls.iter_mut().filter(|open| !open.shown && open.since + open.wait <= now) {
+        for open in self.calls.iter_mut().filter(|open| !open.shown && open.due().is_some_and(|due| due <= now)) {
             open.shown = true;
             changed = true;
         }
@@ -155,6 +170,13 @@ impl OpenCommands {
                 duration_ms: Optional(None),
             })
             .collect()
+    }
+}
+
+impl OpenCommand {
+    /// When its wait runs out, if it is running.
+    fn due(&self) -> Option<Instant> {
+        self.since.map(|since| since + self.wait)
     }
 }
 
