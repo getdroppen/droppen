@@ -632,10 +632,11 @@ export function createSettingsViewCheck(ctx) {
               };
             });
             sample.scheduleAdd = addCheck;
+            const expectedPad = view.name === "mobile" ? 12 : 16;
             if (
               !addCheck ||
-              addCheck.paddingTop < 12 ||
-              addCheck.paddingLeft < 12 ||
+              addCheck.paddingTop !== expectedPad ||
+              addCheck.paddingLeft !== expectedPad ||
               addCheck.backgroundColor !== addCheck.cardBg ||
               addCheck.borderTopWidth !== "1px" ||
               addCheck.borderRadius !== "6px"
@@ -643,7 +644,7 @@ export function createSettingsViewCheck(ctx) {
               fail(
                 "settings-view.schedule-add-form-chrome",
                 addCheck,
-                "add scheduled task form matches framed group box (bg-card, >= 12px padding, 1px 6px outer border)",
+                `add scheduled task form matches framed group box (bg-card, ${expectedPad}px padding, 1px 6px outer border)`,
               );
             }
             const cancelBtn = page.locator('[data-task-form="add"] button', { hasText: /^cancel$/i }).first();
