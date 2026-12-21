@@ -88,8 +88,10 @@ function ConnectionSection({ info }: { info: MachineInfo }) {
 /** Narrow summary chip for an existing session: quota + context + checklist. */
 function SessionTraySummaryChip({
   data,
+  inline = false,
 }: {
   data: SessionSummaryProps;
+  inline?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -132,6 +134,7 @@ function SessionTraySummaryChip({
       alert={alert}
       label={chipText}
       title={windowDoubt ?? undefined}
+      inline={inline}
     >
       {pct !== null && data.contextTokens !== null && data.contextTokens !== undefined && (
         <div data-summary-section="context" className="flex flex-col gap-1">
@@ -256,6 +259,7 @@ function SummaryPopoverShell({
   label,
   metric,
   title,
+  inline = false,
   children,
 }: {
   open: boolean;
@@ -264,6 +268,8 @@ function SummaryPopoverShell({
   label: string;
   metric?: string;
   title?: string;
+  /** True when rendered inside the bottom composer toolbar rather than the tray top bar. */
+  inline?: boolean;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -282,7 +288,8 @@ function SummaryPopoverShell({
         aria-label={t("run details")}
         title={title ? `${t("run details")} · ${title}` : t("run details")}
         className={cn(
-          "group inline-flex h-8 max-w-36 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected",
+          "group inline-flex max-w-36 shrink-0 cursor-pointer items-center gap-1 rounded-sm font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected",
+          inline ? "h-7.5 px-2 max-md:px-1.5" : "h-8 px-2",
           tone,
         )}
       >
@@ -308,7 +315,14 @@ function SummaryPopoverShell({
         />
       </BasePopover.Trigger>
       <BasePopover.Portal>
-        <BasePopover.Positioner side="top" align="end" sideOffset={10} collisionPadding={8} className="z-50 outline-none">
+        <BasePopover.Positioner
+          side="top"
+          align={inline ? "center" : "end"}
+          sideOffset={inline ? 8 : 10}
+          collisionPadding={8}
+          collisionAvoidance={{ side: "flip", align: "shift" }}
+          className="z-50 outline-none"
+        >
           <BasePopover.Popup
             data-tray-summary-popover=""
             className="popup-motion flex max-h-[min(var(--available-height),24rem)] w-80 max-w-[min(var(--available-width),calc(100vw-1rem))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-2.5 text-fg shadow-popover outline-none"
@@ -325,12 +339,14 @@ function SummaryPopoverShell({
 export function TraySummaryChip({
   info,
   summary,
+  inline = false,
 }: {
   info: MachineInfo;
   summary: TraySummaryData;
+  inline?: boolean;
 }) {
   return summary.kind === "session" ? (
-    <SessionTraySummaryChip data={summary} />
+    <SessionTraySummaryChip data={summary} inline={inline} />
   ) : (
     <NewSessionTraySummaryChip info={info} data={summary} />
   );
