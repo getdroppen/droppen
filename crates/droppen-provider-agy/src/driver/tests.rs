@@ -51,8 +51,9 @@ mod waiting_commands;
 ///   `BANNER_PASTED`: the banner whole after a tool call, as pasted from a log;
 ///   `BANNER_EXPLAINED`: the banner, then a line about it; `BANNER_SOON`: the
 ///   banner with its quota back in two hours
-/// - `WAIT_COMMAND`: starts an `execute` call (`WaitMsBeforeAsync` 1500) and a
-///   `read` call it never ends, says one character, then holds the turn on a
+/// - `WAIT_COMMAND`: starts an `execute` call (`WaitMsBeforeAsync` 1500), and a
+///   `read` call and an MCP tool call (as `execute`, with a shorter wait) it
+///   never ends, says one character, then holds the turn on a
 ///   thread of its own: a `command_ends` file ends the command, `turn_ends`
 ///   answers `end_turn`, `turn_fails` answers an error, `agent_exits` exits,
 ///   and `session/cancel` answers `cancelled` unless an `ignore_cancel` file
@@ -112,6 +113,9 @@ def wait_command(req_id, sid):
             "rawInput": {{"CommandLine": "sleep 90", "WaitMsBeforeAsync": 1500, "toolSummary": "wait for the build"}}}})
     update({{"sessionUpdate": "tool_call", "toolCallId": "rd-1", "title": "Read notes.txt", "kind": "read",
             "rawInput": {{"WaitMsBeforeAsync": 500}}}})
+    update({{"sessionUpdate": "tool_call", "toolCallId": "mcp-1", "title": "agents / send_message", "kind": "execute",
+            "status": "in_progress",
+            "rawInput": {{"ServerName": "agents", "ToolName": "send_message", "Arguments": "{{}}", "WaitMsBeforeAsync": 500}}}})
     update({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "\u00b7"}}}})
     ended = False
     deadline = time.monotonic() + 15.0

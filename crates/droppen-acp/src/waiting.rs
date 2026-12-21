@@ -11,7 +11,11 @@
 //!
 //! Only `execute` calls count. An agent's `read` and `edit` calls often never
 //! get a terminal update, so one left open says nothing about what the turn
-//! waits on.
+//! waits on. Nor do MCP tool calls, though Antigravity reports its
+//! `call_mcp_tool` as `execute` too: its input names the server it calls
+//! (`ServerName`) and has no `CommandLine`, from the call's first frame. One
+//! left open is the turn waiting on a tool's answer, not on a command it
+//! started.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -70,7 +74,11 @@ impl OpenCommands {
         match update {
             SessionUpdate::ToolCall(call) => {
                 let ended = call.status.is_some_and(is_terminal);
-                if call.kind == ToolKind::Execute && !ended && !self.calls.iter().any(|open| open.id == call.tool_call_id) {
+                if call.kind == ToolKind::Execute
+                    && !ended
+                    && !is_mcp_call(call.raw_input.as_ref())
+                    && !self.calls.iter().any(|open| open.id == call.tool_call_id)
+                {
                     self.calls.push(OpenCommand {
                         id: call.tool_call_id.clone(),
                         summary: tool_summary(call.raw_input.as_ref()).or_else(|| text_of(Some(&call.title))),
@@ -86,7 +94,8 @@ impl OpenCommands {
                 let Some(at) = self.calls.iter().position(|open| open.id == update.tool_call_id) else {
                     return false;
                 };
-                if update.status.is_some_and(is_terminal) {
+                // Ended, or its input says only now that it is an MCP call.
+                if update.status.is_some_and(is_terminal) || is_mcp_call(update.raw_input.as_ref()) {
                     return self.calls.remove(at).shown;
                 }
                 let open = &mut self.calls[at];
@@ -182,6 +191,13 @@ impl OpenCommand {
 
 fn is_terminal(status: ToolCallStatus) -> bool {
     matches!(status, ToolCallStatus::Completed | ToolCallStatus::Failed)
+}
+
+/// Whether a call is an MCP tool call, not a command: its input names the
+/// server it calls, as Antigravity's `call_mcp_tool` does, and has no command
+/// line.
+fn is_mcp_call(input: Option<&Value>) -> bool {
+    input.is_some_and(|input| input.get("ServerName").is_some_and(Value::is_string) && input.get("CommandLine").is_none())
 }
 
 /// What a call runs, as the agent summed it up in its input.

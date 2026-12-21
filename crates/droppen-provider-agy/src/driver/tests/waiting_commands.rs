@@ -110,6 +110,11 @@ impl Bench {
         self.agy().run().resident(id)
     }
 
+    /// The ids of the tasks `id` lists.
+    fn task_ids(&self, id: &str) -> Vec<String> {
+        self.resident(id).map(|state| state.tasks.into_iter().map(|task| task.id).collect()).unwrap_or_default()
+    }
+
     /// Wait until the command is reported.
     async fn until_reported(&self, id: &str) {
         wait_for("the command reported", || self.resident(id).is_some_and(|state| state.background == 1)).await;
@@ -152,7 +157,7 @@ async fn a_command_the_turn_waits_on_is_reported_past_its_wait_until_it_ends() {
     wait_for("the feed poked", || bench.pokes.take().contains(&feed)).await;
     let state = bench.resident(&id).expect("resident");
     assert_eq!(state.phase, Phase::Working, "the turn is still in flight");
-    assert_eq!(state.tasks.len(), 1, "the read call that never ends is not listed");
+    assert_eq!(state.tasks.len(), 1, "the read and MCP calls that never end are not listed");
     let task = &state.tasks[0];
     assert_eq!(task.id, "cmd-1");
     assert_eq!(task.tool_use_id.as_ref().map(String::as_str), Some("cmd-1"));
@@ -237,4 +242,25 @@ async fn a_turn_that_ends_drops_its_commands_before_its_end_is_told() {
             handle.shutdown().await;
         }
     }
+}
+
+/// Antigravity reports its MCP tool calls as `execute` too. One the turn
+/// waits on past its wait is not a command: it is not listed or counted,
+/// though it was due before the command and never ends.
+#[tokio::test]
+async fn an_mcp_tool_call_the_turn_waits_on_is_not_reported() {
+    let bench = bench();
+    let (id, work) = bench.start_waiting("mcp").await;
+    wait_for("the command reported", || bench.task_ids(&id).iter().any(|task| task == "cmd-1")).await;
+    assert_eq!(bench.task_ids(&id), ["cmd-1"]);
+    assert_eq!(bench.resident(&id).expect("resident").background, 1);
+
+    mark(&work, "command_ends");
+    wait_for("the command gone", || bench.task_ids(&id).is_empty()).await;
+    let state = bench.resident(&id).expect("resident");
+    assert_eq!((state.phase, state.background), (Phase::Working, 0), "the MCP call still open is not waited on");
+
+    mark(&work, "turn_ends");
+    wait_for("the turn's alert", || bench.alerts_for(&id) == 1).await;
+    bench.agy().agy_runs().handle_for_test(&id).expect("handle").shutdown().await;
 }

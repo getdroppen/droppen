@@ -177,3 +177,31 @@ fn a_call_waiting_to_start_is_not_waited_on_until_it_runs() {
     asked_first.note(&pending, start);
     assert_eq!(asked_first.due(), None, "a call that comes in pending waits to start");
 }
+
+/// Antigravity reports its MCP tool calls as `execute` too, naming the server
+/// they call in their input: they are not commands, however long they run.
+#[test]
+fn an_mcp_tool_call_is_not_a_command_the_turn_waits_on() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    let mcp = json!({"ServerName": "agents", "ToolName": "send_message", "Arguments": "{}"});
+    open.note(&call("tool", "execute", mcp.clone()), start);
+    open.note(&call("resource", "execute", json!({"ServerName": "agents", "Uri": "agents://sessions"})), start);
+    open.note(&call("cmd", "execute", json!({"CommandLine": "sleep 90", "ServerName": "agents"})), start);
+    assert_eq!(open.due(), Some(start + DEFAULT_WAIT), "only the command is waited on");
+    assert!(open.show_due(start + Duration::from_secs(3600)));
+    assert_eq!(open.count(), 1);
+    assert_eq!(open.tasks().iter().map(|task| task.id.as_str()).collect::<Vec<_>>(), ["cmd"]);
+
+    // One that says so only in a later update goes then, reported or not.
+    open.note(&call("late", "execute", Value::Null), start);
+    open.show_due(start + DEFAULT_WAIT);
+    assert_eq!(open.count(), 2);
+    let told = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "late", "rawInput": mcp}));
+    assert!(open.note(&told, start + DEFAULT_WAIT), "a reported call is taken back");
+    assert_eq!(open.count(), 1);
+    assert_eq!(open.tasks().iter().map(|task| task.id.as_str()).collect::<Vec<_>>(), ["cmd"]);
+    let again = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "late", "status": "in_progress"}));
+    assert!(!open.note(&again, start + DEFAULT_WAIT));
+    assert!(!open.show_due(start + Duration::from_secs(3600)), "and not kept again");
+}
