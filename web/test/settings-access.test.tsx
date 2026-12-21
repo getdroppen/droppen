@@ -67,8 +67,9 @@ test("the old section ids open access; unknown ones do not", () => {
 
 test("the login comes first and the Droppen link follows on the same page", () => {
   const html = draw();
-  // One sheet, not two: the halves are sections inside the tab's own frame.
-  assert.equal(html.match(/data-sheet=""/g)?.length, 1);
+  // One settings page shell, not nested ones; no drafting Sheet.
+  assert.equal(html.match(/data-settings-page=""/g)?.length, 1);
+  assert.doesNotMatch(html, /data-sheet/);
   assert.match(html, />signed in</);
   assert.match(html, /data-testid="droppen-section"/);
   assert.ok(html.indexOf(">signed in<") < html.indexOf('data-testid="droppen-section"'));
