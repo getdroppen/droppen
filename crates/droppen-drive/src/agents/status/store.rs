@@ -58,84 +58,134 @@ pub(super) struct LastReceipt {
 /// two writes landing together must not lose one.
 static ROW_WRITES: Mutex<()> = Mutex::new(());
 
-fn read_row(paths: &Paths, subject: &str) -> WatchRow {
-    store::db(paths)
-        .kv_get(AGENT_STATUS, subject)
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
-}
-
-fn write_row(paths: &Paths, subject: &str, row: &WatchRow) {
-    let db = store::db(paths);
-    if *row == WatchRow::default() {
-        db.kv_remove(AGENT_STATUS, subject);
-        return;
-    }
-    match serde_json::to_string(row) {
-        Ok(encoded) => db.kv_set(AGENT_STATUS, subject, &encoded),
-        Err(error) => tracing::warn!(session = %subject, %error, "agents: cannot encode status subscriptions"),
-    }
-}
-
-fn update_row(paths: &Paths, subject: &str, change: impl FnOnce(&mut WatchRow)) {
-    let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut row = read_row(paths, subject);
-    change(&mut row);
-    write_row(paths, subject, &row);
-}
-
-fn all_rows(paths: &Paths) -> BTreeMap<String, WatchRow> {
-    store::db(paths)
-        .kv_scope(AGENT_STATUS)
-        .into_iter()
-        .filter_map(|(key, raw)| serde_json::from_str(&raw).ok().map(|row| (key, row)))
-        .collect()
-}
-
 /// Turn the automatic `reportTo` receipts of `subject` on or off.
 pub fn set_receipts(paths: &Paths, subject: &str, on: bool) {
-    update_row(paths, subject, |row| row.report_to_receipts = on);
+    WatchStore(paths).update_row(subject, |row| row.report_to_receipts = on);
 }
 
-/// Set exactly which events `receiver` gets from `subject`. An empty set ends
-/// the subscription, and for the `reportTo` (`keep_empty`) stays on record so
-/// the default does not come back.
-pub(super) fn set_subscription(paths: &Paths, subject: &str, receiver: &str, events: &BTreeSet<StatusEvent>, keep_empty: bool) {
-    update_row(paths, subject, |row| {
-        if events.is_empty() && !keep_empty {
-            row.subscribers.remove(receiver);
-        } else {
-            row.subscribers.insert(receiver.to_string(), events.clone());
-        }
-    });
-}
+/// Instance-scoped store over [`Paths`] for persisted watch rows, mute flags,
+/// debounce markers, and watcher lookups.
+#[derive(Clone, Copy)]
+pub(super) struct WatchStore<'a>(pub(super) &'a Paths);
 
-pub(super) fn set_muted(paths: &Paths, receiver: &str, muted: bool) {
-    let db = store::db(paths);
-    if muted {
-        db.kv_set(AGENT_STATUS_MUTED, receiver, &now_ms().to_string());
-    } else {
-        db.kv_remove(AGENT_STATUS_MUTED, receiver);
+impl WatchStore<'_> {
+    fn read_row(&self, subject: &str) -> WatchRow {
+        let paths = self.0;
+        store::db(paths)
+            .kv_get(AGENT_STATUS, subject)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
     }
-}
 
-fn is_muted(paths: &Paths, receiver: &str) -> bool {
-    store::db(paths).kv_get(AGENT_STATUS_MUTED, receiver).is_some()
-}
+    fn write_row(&self, subject: &str, row: &WatchRow) {
+        let paths = self.0;
+        let db = store::db(paths);
+        if *row == WatchRow::default() {
+            db.kv_remove(AGENT_STATUS, subject);
+            return;
+        }
+        match serde_json::to_string(row) {
+            Ok(encoded) => db.kv_set(AGENT_STATUS, subject, &encoded),
+            Err(error) => tracing::warn!(session = %subject, %error, "agents: cannot encode status subscriptions"),
+        }
+    }
 
-pub(super) fn read_last(paths: &Paths, subject: &str) -> LastReceipt {
-    store::db(paths)
-        .kv_get(AGENT_STATUS_LAST, subject)
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
-}
+    fn update_row(&self, subject: &str, change: impl FnOnce(&mut WatchRow)) {
+        let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut row = self.read_row(subject);
+        change(&mut row);
+        self.write_row(subject, &row);
+    }
 
-pub(super) fn update_last(paths: &Paths, subject: &str, change: impl FnOnce(&mut LastReceipt)) {
-    let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut last = read_last(paths, subject);
-    change(&mut last);
-    if let Ok(encoded) = serde_json::to_string(&last) {
-        store::db(paths).kv_set(AGENT_STATUS_LAST, subject, &encoded);
+    fn all_rows(&self) -> BTreeMap<String, WatchRow> {
+        let paths = self.0;
+        store::db(paths)
+            .kv_scope(AGENT_STATUS)
+            .into_iter()
+            .filter_map(|(key, raw)| serde_json::from_str(&raw).ok().map(|row| (key, row)))
+            .collect()
+    }
+
+    /// Set exactly which events `receiver` gets from `subject`. An empty set ends
+    /// the subscription, and for the `reportTo` (`keep_empty`) stays on record so
+    /// the default does not come back.
+    pub(super) fn set_subscription(&self, subject: &str, receiver: &str, events: &BTreeSet<StatusEvent>, keep_empty: bool) {
+        self.update_row(subject, |row| {
+            if events.is_empty() && !keep_empty {
+                row.subscribers.remove(receiver);
+            } else {
+                row.subscribers.insert(receiver.to_string(), events.clone());
+            }
+        });
+    }
+
+    pub(super) fn set_muted(&self, receiver: &str, muted: bool) {
+        let paths = self.0;
+        let db = store::db(paths);
+        if muted {
+            db.kv_set(AGENT_STATUS_MUTED, receiver, &now_ms().to_string());
+        } else {
+            db.kv_remove(AGENT_STATUS_MUTED, receiver);
+        }
+    }
+
+    fn is_muted(&self, receiver: &str) -> bool {
+        let paths = self.0;
+        store::db(paths).kv_get(AGENT_STATUS_MUTED, receiver).is_some()
+    }
+
+    pub(super) fn read_last(&self, subject: &str) -> LastReceipt {
+        let paths = self.0;
+        store::db(paths)
+            .kv_get(AGENT_STATUS_LAST, subject)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn update_last(&self, subject: &str, change: impl FnOnce(&mut LastReceipt)) {
+        let paths = self.0;
+        let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = self.read_last(subject);
+        change(&mut last);
+        if let Ok(encoded) = serde_json::to_string(&last) {
+            store::db(paths).kv_set(AGENT_STATUS_LAST, subject, &encoded);
+        }
+    }
+
+    fn meta_of(&self, subject: &str) -> Option<AgentSessionMeta> {
+        let paths = self.0;
+        AgentsCaller::parse(subject).and_then(|parsed| store::get_meta(paths, parsed.source(), parsed.id()))
+    }
+
+    pub(super) fn watchers_of(&self, subject: &str) -> Vec<Watcher> {
+        let row = self.read_row(subject);
+        let meta = row.report_to_receipts.then(|| self.meta_of(subject)).flatten();
+        watchers(subject, meta.as_ref(), &row, &|receiver| self.is_muted(receiver))
+    }
+
+    pub(super) fn watching(&self) -> Watching {
+        let paths = self.0;
+        let muted: HashSet<String> = store::db(paths).kv_scope(AGENT_STATUS_MUTED).into_keys().collect();
+        let rows = self.all_rows();
+        let metas = if rows.values().any(|row| row.report_to_receipts) {
+            store::all_meta(paths)
+        } else {
+            Default::default()
+        };
+        rows.into_iter()
+            .filter_map(|(subject, row)| {
+                let meta = row.report_to_receipts.then(|| metas.get(&subject)).flatten();
+                let found = watchers(&subject, meta, &row, &|r| muted.contains(r));
+                (!found.is_empty()).then_some((subject, found))
+            })
+            .collect()
+    }
+
+    /// The `reportTo` `subject` reports to by default, when its receipts are on.
+    pub(super) fn parent_of(&self, subject: &str) -> Option<String> {
+        let row = self.read_row(subject);
+        let meta = row.report_to_receipts.then(|| self.meta_of(subject)).flatten();
+        default_receiver(subject, meta.as_ref(), &row).map(str::to_owned)
     }
 }
 
@@ -189,44 +239,10 @@ fn default_receiver<'a>(subject: &str, meta: Option<&'a AgentSessionMeta>, row: 
     (report_to != subject && !row.subscribers.contains_key(report_to)).then_some(report_to)
 }
 
-fn meta_of(paths: &Paths, subject: &str) -> Option<AgentSessionMeta> {
-    AgentsCaller::parse(subject).and_then(|parsed| store::get_meta(paths, parsed.source(), parsed.id()))
-}
-
-pub(super) fn watchers_of(paths: &Paths, subject: &str) -> Vec<Watcher> {
-    let row = read_row(paths, subject);
-    let meta = row.report_to_receipts.then(|| meta_of(paths, subject)).flatten();
-    watchers(subject, meta.as_ref(), &row, &|receiver| is_muted(paths, receiver))
-}
-
 /// Every watched session and who watches it: the watch rows alone, with one
 /// lineage read for each row whose `reportTo` is on. Kept in
 /// [`super::Tracker::index`] between writes.
 pub(super) type Watching = BTreeMap<String, Vec<Watcher>>;
-
-pub(super) fn watching(paths: &Paths) -> Watching {
-    let muted: HashSet<String> = store::db(paths).kv_scope(AGENT_STATUS_MUTED).into_keys().collect();
-    let rows = all_rows(paths);
-    let metas = if rows.values().any(|row| row.report_to_receipts) {
-        store::all_meta(paths)
-    } else {
-        Default::default()
-    };
-    rows.into_iter()
-        .filter_map(|(subject, row)| {
-            let meta = row.report_to_receipts.then(|| metas.get(&subject)).flatten();
-            let found = watchers(&subject, meta, &row, &|r| muted.contains(r));
-            (!found.is_empty()).then_some((subject, found))
-        })
-        .collect()
-}
-
-/// The `reportTo` `subject` reports to by default, when its receipts are on.
-pub(super) fn parent_of(paths: &Paths, subject: &str) -> Option<String> {
-    let row = read_row(paths, subject);
-    let meta = row.report_to_receipts.then(|| meta_of(paths, subject)).flatten();
-    default_receiver(subject, meta.as_ref(), &row).map(str::to_owned)
-}
 
 /// Whether `name` would pass for Droppen's own, which no session may use as
 /// its `from-name`: "Droppen" in any case, spacing, punctuation or lookalike
@@ -270,7 +286,7 @@ pub(super) fn forget_held(drive: &Drive, subject: &str) {
 /// process, and not archived, on [`PRUNE_AFTER_MISSES`] checks in a row. An
 /// archived session keeps its row, so unarchiving it finds it watched as before.
 pub(super) async fn prune_rows(drive: &Drive) {
-    let rows = all_rows(&drive.paths);
+    let rows = WatchStore(&drive.paths).all_rows();
     let mut forgot = false;
     for subject in rows.keys() {
         let Some(parsed) = AgentsCaller::parse(subject) else { continue };
@@ -299,7 +315,7 @@ pub(super) async fn prune_rows(drive: &Drive) {
         }
     }
     let db = store::db(&drive.paths);
-    let rows = all_rows(&drive.paths);
+    let rows = WatchStore(&drive.paths).all_rows();
     for subject in db.kv_scope(AGENT_STATUS_LAST).into_keys() {
         if !rows.contains_key(&subject) {
             db.kv_remove(AGENT_STATUS_LAST, &subject);
