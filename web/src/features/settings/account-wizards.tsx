@@ -197,7 +197,7 @@ export function CapturePanel({
       <Button
         variant="ghost"
         onClick={() => setShowTerminal((on) => !on)}
-        className="h-auto self-start px-0 font-mono text-2xs text-faint hover:bg-transparent hover:text-muted"
+        className="self-start px-2 text-faint hover:text-muted"
       >
         {showTerminal ? t("hide the wizard's terminal") : t("show the wizard's terminal")}
       </Button>

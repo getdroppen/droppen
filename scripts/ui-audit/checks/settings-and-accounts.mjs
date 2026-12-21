@@ -458,9 +458,8 @@ async function auditAgents(theme, view, context) {
         ph.addRect.x >= ph.headingRect.x + ph.headingRect.w - 1;
       if (
         !ph ||
-        ph.borderBottom !== "1px" ||
+        ph.borderBottom !== "0px" ||
         ph.bg !== "rgba(0, 0, 0, 0)" ||
-        (ph.rect?.h ?? 0) < 44 ||
         ph.headingSize !== "14px" ||
         (ph.headingWeight ?? 0) < 600 ||
         !ph.addPrimary ||
@@ -471,14 +470,14 @@ async function auditAgents(theme, view, context) {
         fail(
           "agents.page-header",
           { ...ph, phAddFlushRight },
-          "transparent 1px-ruled page header (>= 44px, 14px semibold h2, primary + add flush right on row 1, combined red & amber signals)",
+          "transparent borderless SettingsHeader (14px semibold h2, primary + add flush right on row 1, combined red & amber signals)",
         );
       }
       if (
         before.headers.map((h) => h.id).join(",") !== "acp,chat" ||
-        before.headers.some((h) => h.borderBottom !== "1px" || h.bg !== "rgba(0, 0, 0, 0)" || (h.rect?.h ?? 0) < 40 || h.headingSize !== "14px" || (h.headingWeight ?? 0) < 600)
+        before.headers.some((h) => h.borderBottom !== "0px" || h.bg !== "rgba(0, 0, 0, 0)" || h.headingSize !== "14px" || (h.headingWeight ?? 0) < 600)
       ) {
-        fail("agents.section-headers", before.headers, "two transparent 1px-ruled lower section headers (acp, chat; >= 40px, 14px semibold h2)");
+        fail("agents.section-headers", before.headers, "two transparent borderless SettingsHeader lower section headers (acp, chat; 14px semibold h2)");
       }
       const [acpH, chatH] = before.headers;
       if (!acpH?.dangerText || acpH?.warnText || chatH?.dangerText || chatH?.warnText) {
@@ -749,6 +748,7 @@ async function auditAccounts(theme, view, context) {
           provider: el.getAttribute("data-provider"),
           type: typeEl?.getAttribute("data-account-type") ?? null,
           typeLeft: tb ? Math.round(tb.left) : null,
+          handleToTypeGap: hb && tb ? +(tb.left - hb.right).toFixed(1) : null,
           typeWidth: tb ? +tb.width.toFixed(1) : null,
           mainLeft: mb ? +mb.left.toFixed(1) : null,
           typeToMainGap: tb && mb ? +(mb.left - tb.right).toFixed(1) : null,
@@ -1244,6 +1244,14 @@ async function auditAccounts(theme, view, context) {
     if (misaligned.length) fail("accounts.desktop-alignment", misaligned, "all desktop row columns stay on a single row and vertically center on one midline");
     const typeLefts = new Set(allCliRows.map((r) => r.typeLeft));
     if (typeLefts.size > 1) fail("accounts.desktop-type-column", [...typeLefts], "every row's leading type column aligns vertically");
+    const badHandleGaps = allCliRows.filter((r) => r.handleToTypeGap === null || Math.abs(r.handleToTypeGap - 12) > 1);
+    if (badHandleGaps.length) {
+      fail(
+        "accounts.desktop-handle-gap",
+        badHandleGaps.map((r) => ({ id: r.id, gap: r.handleToTypeGap })),
+        "12px ± 1px gap between the drag handle and the type column on desktop",
+      );
+    }
     const badTypeWidths = allCliRows.filter((r) => r.typeWidth === null || Math.abs(r.typeWidth - 136) > 1);
     if (badTypeWidths.length) {
       fail(

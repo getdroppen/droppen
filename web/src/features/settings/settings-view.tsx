@@ -210,7 +210,7 @@ export function PreferencesSection() {
             <MachineLink
               machine={home}
               to="/settings"
-              className="shrink-0 text-[13px] font-medium text-fg underline underline-offset-2 hover:text-muted"
+              className="shrink-0 text-ui font-medium text-fg underline underline-offset-2 hover:text-muted"
             >
               {t("main device settings")}
             </MachineLink>
@@ -775,10 +775,10 @@ export function SettingsView() {
               type="button"
               data-settings-section={id}
               onClick={() => setSection(id)}
-              className={cn(
-                "mx-2 mb-px flex h-8 items-center rounded-sm px-3 text-left text-[13px] hover:bg-hover",
+              className={`text-ui ${cn(
+                "mx-2 mb-px flex h-8 items-center rounded-sm px-3 text-left hover:bg-hover",
                 section === id ? "!bg-selected font-medium text-fg" : "text-fg",
-              )}
+              )}`}
             >
               {t(SECTION_LABEL[id])}
             </button>
@@ -788,7 +788,7 @@ export function SettingsView() {
       <Content className="@container/settings">
         {/* Desktop shows the active category title; mobile shows the scrolling category strip and device picker. */}
         <header className="flex min-h-8 shrink-0 flex-col justify-center gap-1 border-b border-border bg-bg px-3 py-1 md:h-8 md:flex-row md:items-center md:justify-between md:py-0">
-          <span className="text-[13px] font-semibold max-md:hidden">{t(SECTION_LABEL[section])}</span>
+          <span className="text-ui font-semibold max-md:hidden">{t(SECTION_LABEL[section])}</span>
           <div
             ref={strip}
             className="min-w-0 overflow-x-auto md:hidden"

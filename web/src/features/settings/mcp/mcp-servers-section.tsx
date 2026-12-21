@@ -14,7 +14,7 @@ import { List, ListState } from "@/components/ui/list";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
-import { SETTINGS_GROUP_BOX_CLASS, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { SectionSignals } from "@/features/settings/section-signals";
 import { useApi } from "@/lib/machines/context";
 import { McpImportModal } from "./mcp-import-modal";
@@ -99,30 +99,30 @@ export function McpServersView({
   return (
     <SettingsPage>
       <div data-mcp-section="" className="flex flex-col gap-4">
-        <header data-mcp-header="" className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 id="provider-heading-mcp" tabIndex={-1} className="flex items-center gap-2 text-base font-semibold text-fg">
-              <PlugsIcon aria-hidden="true" className="size-4" />
-              {t("MCP servers")}
-            </h2>
-            {countText && <span data-mcp-count="" className="font-mono text-2xs text-faint tabular-nums">{countText}</span>}
-            <SectionSignals signal={mcpSignal(servers)} />
-          </div>
-          {servers && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="primary" data-mcp-add="" disabled={atLimit} onClick={onAdd}>
-                <PlusIcon aria-hidden="true" />
-                {t("add MCP server")}
-              </Button>
-              {onImport && (
-                <Button data-mcp-import="" onClick={onImport}>
-                  <DownloadSimpleIcon aria-hidden="true" />
-                  {t("import from Claude Code")}
+        <SettingsHeader
+          data-mcp-header=""
+          headingId="provider-heading-mcp"
+          icon={<PlugsIcon aria-hidden="true" className="size-4 shrink-0 text-fg" />}
+          title={t("MCP servers")}
+          count={countText && <span data-mcp-count="" className="font-mono text-2xs text-faint tabular-nums">{countText}</span>}
+          signal={<SectionSignals signal={mcpSignal(servers)} />}
+          actions={
+            servers ? (
+              <>
+                <Button variant="primary" data-mcp-add="" disabled={atLimit} onClick={onAdd}>
+                  <PlusIcon aria-hidden="true" />
+                  {t("add MCP server")}
                 </Button>
-              )}
-            </div>
-          )}
-        </header>
+                {onImport && (
+                  <Button data-mcp-import="" onClick={onImport}>
+                    <DownloadSimpleIcon aria-hidden="true" />
+                    {t("import from Claude Code")}
+                  </Button>
+                )}
+              </>
+            ) : null
+          }
+        />
         <div className="flex flex-col gap-1 px-0.5">
           <SettingsHint>
             {t("Extra MCP servers attached to Claude Code, Codex, Antigravity, and ACP sessions on this device. Header values, environment variables, and URL query secrets are stored privately and never shown back.")}

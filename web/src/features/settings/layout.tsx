@@ -33,11 +33,112 @@ export function SettingsHeading({ className, children, ...props }: ComponentProp
   return (
     <h2
       data-settings-heading=""
-      className={cn("mb-2 px-0.5 text-[13px] leading-[18px] font-semibold text-fg first-letter:uppercase", className)}
+      className={`text-ui font-semibold text-fg first-letter:uppercase ${cn("mb-2 px-0.5", className)}`}
       {...props}
     >
       {children}
     </h2>
+  );
+}
+
+/**
+ * Shared header for settings pages and major sub-sections (Agents & accounts,
+ * ACP / Instant chat, MCP servers): 14px semibold sentence-case heading with
+ * optional leading icon, monospace count, status signals, and right-aligned
+ * actions, aligned flush with the 48rem settings column without a bottom rule.
+ */
+export function SettingsHeader({
+  headingId,
+  icon,
+  title,
+  count,
+  signal,
+  actions,
+  pinActionOnMobile = false,
+  className,
+  ...props
+}: Omit<ComponentProps<"header">, "title"> & {
+  headingId?: string;
+  icon?: ReactNode;
+  title: ReactNode;
+  count?: ReactNode;
+  signal?: ReactNode;
+  actions?: ReactNode;
+  /** Keeps a single short action flush right beside the heading on narrow phones. */
+  pinActionOnMobile?: boolean;
+}) {
+  const hasActions = Boolean(actions);
+  const hasMeta = Boolean(count) || Boolean(signal);
+  return (
+    <header
+      data-settings-header=""
+      className={cn(
+        hasActions && pinActionOnMobile
+          ? "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:flex sm:flex-wrap sm:items-center sm:justify-between"
+          : "flex flex-wrap items-center justify-between gap-x-3 gap-y-2",
+        className,
+      )}
+      {...props}
+    >
+      {hasActions && pinActionOnMobile ? (
+        <>
+          <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2 sm:order-1">
+            {icon}
+            <h2
+              id={headingId}
+              tabIndex={headingId ? -1 : undefined}
+              className="min-w-0 text-sm leading-5 font-semibold text-fg outline-offset-2 first-letter:uppercase"
+            >
+              {title}
+            </h2>
+          </div>
+          {hasMeta && (
+            <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 sm:order-2 sm:mr-auto">
+              {count}
+              {signal}
+            </div>
+          )}
+          <div className="col-start-2 row-start-1 flex shrink-0 flex-wrap items-center justify-end gap-2 justify-self-end sm:order-3">
+            {actions}
+          </div>
+        </>
+      ) : hasActions ? (
+        <>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <div className="flex min-w-0 items-center gap-2">
+              {icon}
+              <h2
+                id={headingId}
+                tabIndex={headingId ? -1 : undefined}
+                className="min-w-0 text-sm leading-5 font-semibold text-fg outline-offset-2 first-letter:uppercase"
+              >
+                {title}
+              </h2>
+            </div>
+            {count}
+            {signal}
+          </div>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>
+        </>
+      ) : (
+        <>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <div className="flex min-w-0 items-center gap-2">
+              {icon}
+              <h2
+                id={headingId}
+                tabIndex={headingId ? -1 : undefined}
+                className="min-w-0 text-sm leading-5 font-semibold text-fg outline-offset-2 first-letter:uppercase"
+              >
+                {title}
+              </h2>
+            </div>
+            {count}
+          </div>
+          {signal}
+        </>
+      )}
+    </header>
   );
 }
 
@@ -59,7 +160,7 @@ export function SettingsSection({
 }
 
 /** The settings page's shared 13/18/500 sans label style (docs/ui-spec.md §3). */
-export const SETTING_LABEL_CLASS = "text-[13px] leading-[18px] font-medium text-fg";
+export const SETTING_LABEL_CLASS = "text-ui font-medium text-fg";
 
 /**
  * One preference row. Below 36rem the label sits above a full-width control;

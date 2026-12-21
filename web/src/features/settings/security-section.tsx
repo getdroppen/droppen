@@ -150,7 +150,9 @@ function PasswordSection() {
             autoComplete="new-password"
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}
-            className={cn(mismatch && "border-danger/60")}
+            aria-invalid={mismatch || undefined}
+            data-signal={mismatch ? "failed" : undefined}
+            className={cn(mismatch && "border-danger")}
           />
         </SettingField>
         <div className="flex items-center gap-2">

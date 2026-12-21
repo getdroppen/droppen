@@ -400,7 +400,7 @@ function SignedOut(props: {
         <Button
           variant="ghost"
           onClick={() => props.setAdvanced(!props.advanced)}
-          className="h-auto px-0 font-mono text-xs text-muted underline-offset-2 hover:bg-transparent hover:text-fg hover:underline"
+          className="text-muted hover:text-fg"
         >
           {props.advanced ? t("hide advanced") : t("advanced")}
         </Button>
@@ -412,7 +412,9 @@ function SignedOut(props: {
             onChange={(e) => props.setHubInput(e.target.value)}
             placeholder={hubWebOrigin(status.hub) ?? status.hubWeb}
             spellCheck={false}
-            className={cn("font-mono", !props.hubValid && "border-danger/60")}
+            aria-invalid={!props.hubValid || undefined}
+            data-signal={!props.hubValid ? "failed" : undefined}
+            className={cn("font-mono", !props.hubValid && "border-danger")}
           />
         </SettingField>
       )}
@@ -709,7 +711,7 @@ export function RotationNote({
   }
   if (rotation.state !== "foreign") return null;
   return (
-    <div data-testid="droppen-rotation" data-state="foreign" data-signal="failed" className="flex flex-col gap-2 border border-border bg-danger/4 p-3 shadow-[inset_2px_0_0_var(--color-danger)]">
+    <div data-testid="droppen-rotation" data-state="foreign" data-signal="failed" className="flex flex-col gap-2 rounded-md border border-border bg-bg p-3 shadow-[inset_2px_0_0_var(--color-danger)]">
       <span className="font-mono text-xs text-danger">{t("this device's identity key was replaced elsewhere")}</span>
       <span className="text-2xs leading-4 text-muted">
         {t("This device's identity key was replaced elsewhere (for example, it was restored from a backup made before a renewal, or another copy of its old key renewed it). To keep using it here, add it again under a new identity.")}

@@ -387,7 +387,7 @@ export function AddAccountModal({
               <div key={group.provider} data-add-provider-group={group.provider} className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-2">
                   <SourceIcon source={group.provider} className="size-3.5 shrink-0 text-fg" />
-                  <span data-label="" className="label-caps text-2xs text-muted">
+                  <span data-label="" className="block text-xs font-medium text-muted first-letter:uppercase">
                     {group.name}
                   </span>
                 </div>
@@ -455,7 +455,7 @@ export function AddAccountModal({
             {onSelectAcp && (
               <div className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span data-label="" className="label-caps text-2xs text-muted">
+                  <span data-label="" className="block text-xs font-medium text-muted first-letter:uppercase">
                     {t("external agents")}
                   </span>
                   <span className="text-2xs text-faint">{t("shown in the ACP section below")}</span>

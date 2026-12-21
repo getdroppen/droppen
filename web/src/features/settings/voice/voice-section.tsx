@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { SETTING_LABEL_CLASS, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { SettingsPage } from "@/features/settings/settings-page";
-import { cn } from "@/lib/cn";
 import { voiceErrorText } from "./voice-errors";
 import {
   MAX_VOICE_PROVIDERS,
@@ -73,7 +72,7 @@ function VoiceProviderRow({
       className="flex min-w-0 flex-col gap-2 rounded-md border border-border-card bg-card shadow-card p-3"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span className={cn(SETTING_LABEL_CLASS, "min-w-0 truncate")}>{provider.label}</span>
+        <span className={`${SETTING_LABEL_CLASS} min-w-0 truncate`}>{provider.label}</span>
         <Badge variant="outline">{presetName(preset)}</Badge>
         {isDefault && <Badge data-voice-default-badge="">{t("default")}</Badge>}
       </div>
