@@ -17,7 +17,7 @@ use super::super::bus::{escape_attr, neutralize_receipt_text};
 use super::super::routes::{bus_send_options, can_receive};
 use super::super::store::{self, AgentSessionMeta, AuditAction};
 use super::super::token::AgentsCaller;
-use super::store::{update_last, Watcher};
+use super::store::{WatchStore, Watcher};
 use super::{Drove, ErrorKind, InputKind, StatusEvent, DEPTH_FADES_AFTER, LAST_LINE_CHARS, STATUS_SENDER};
 
 /// [`AGENT_STATUS_PENDING`]'s key for a receipt being sent, ahead of its flight.
@@ -248,13 +248,13 @@ async fn try_deliver(drive: &Drive, receiver: String, notice: &Notice) -> Result
 /// Write the state's key, never over a newer one.
 pub(super) fn settle(drive: &Drive, slot: &Slot, subject: &str) {
     match slot {
-        Slot::Turn(key, at) => update_last(&drive.paths, subject, |last| {
+        Slot::Turn(key, at) => WatchStore(&drive.paths).update_last(subject, |last| {
             if *at >= last.turn_at {
                 last.turn = Some(key.clone());
                 last.turn_at = *at;
             }
         }),
-        Slot::Waiting(request, at) => update_last(&drive.paths, subject, |last| {
+        Slot::Waiting(request, at) => WatchStore(&drive.paths).update_last(subject, |last| {
             if *at >= last.waiting_at {
                 last.waiting = Some(request.clone());
                 last.waiting_at = *at;
