@@ -1,6 +1,6 @@
-// A question card's draft kept by request (`features/sessions/question-draft.ts`,
-// the request half), and the scan of every machine's keys it sweeps with
-// (`lib/machines/storage.ts` `machineKeysNamed`).
+// A question card's draft kept by request (`features/sessions/question-draft.ts`),
+// the scan of every machine's keys it sweeps with (`lib/machines/storage.ts`
+// `machineKeysNamed`), and the removal of the drafts kept by call before it.
 //
 // Pages are played by views of one store: either all reading the same one
 // (`MemoryStorage`), or each reading its own copy until the browser catches it
@@ -18,8 +18,8 @@ after(() => (window as unknown as { close(): void }).close());
 
 const {
   REQUEST_DRAFT_KEPT_MS,
-  questionDraftKey,
   readRequestDraft,
+  removeCallDrafts,
   removeRequestDraft,
   requestDraftKey,
   sweepRequestDrafts,
@@ -46,6 +46,10 @@ const drawn = (draft: QuestionDraft, writtenAt: number) => ({ state: "draft", dr
 /** A stored value as a request's draft is written, by hand. */
 const stored = (writtenAt: number, other: Record<string, string> = { 0: "typed" }) =>
   JSON.stringify({ version: 1, writtenAt, picked: {}, other });
+
+/** A call's draft's key, as the builds before drafts were kept by request wrote it. */
+const callDraftKey = (machine: string, of: { source: string; id: string }, toolUseId: string) =>
+  `${machine === LOCAL ? "rh." : `rh.m/${encodeURIComponent(machine)}/`}question.${of.source}.${of.id}.${toolUseId}`;
 
 /**
  * One browser's `localStorage` as its pages see it: each page reads its own
@@ -154,8 +158,8 @@ test("a request's key names its machine, its session and its request, and meets 
     requestDraftKey(LOCAL, { source: "claude", id: "a" }, "b/c"),
   ];
   assert.equal(new Set(keys).size, keys.length);
-  // Nor the call's key from before, of the same call.
-  assert.equal(questionDraftKey(LOCAL, session, "toolu_1"), "rh.question.claude.s1.toolu_1");
+  // Nor a call's key from before.
+  for (const key of keys) assert.ok(!key.startsWith("rh.question.") && !key.includes("/question."), key);
 });
 
 test("the keeping time is 7 days", () => {
@@ -252,7 +256,7 @@ test("removing a request's draft removes its key and no other", () => {
     [requestDraftKey(LOCAL, session, "r2")]: stored(T0),
     [requestDraftKey(LOCAL, { source: "claude", id: "s2" }, "r1")]: stored(T0),
     [requestDraftKey("m-a", session, "r1")]: stored(T0),
-    [questionDraftKey(LOCAL, session, "toolu_1")]: JSON.stringify({ version: 1, picked: {}, other: { 0: "the call's" } }),
+    [callDraftKey(LOCAL, session, "toolu_1")]: JSON.stringify({ version: 1, picked: {}, other: { 0: "the call's" } }),
     "rh.draft.claude.s1": '{"version":1,"text":"composer","revision":"r"}',
   };
   const storage = new MemoryStorage({ ...others, [KEY]: stored(T0) });
@@ -306,8 +310,8 @@ test("the sweep reaches every machine's request drafts, and no key that is not o
   const untouched = Object.fromEntries(
     [
       // The call's drafts from before, local and another machine's.
-      questionDraftKey(LOCAL, session, "toolu_1"),
-      questionDraftKey("m-a", session, "toolu_1"),
+      callDraftKey(LOCAL, session, "toolu_1"),
+      callDraftKey("m-a", session, "toolu_1"),
       // A machine's other things, and this browser's own.
       "rh.draft.claude.s1",
       "rh.m/m-a/draft.claude.s1",
@@ -330,10 +334,75 @@ test("the sweep reaches every machine's request drafts, and no key that is not o
 
 test("a scan for the request drafts and a scan for the call's drafts never meet", () => {
   const requests = [requestDraftKey(LOCAL, session, "r1"), requestDraftKey("m-a", session, "r1"), requestDraftKey("m/b.c", session, "r1")];
-  const calls = [questionDraftKey(LOCAL, session, "toolu_1"), questionDraftKey("m-a", session, "toolu_1"), questionDraftKey("m/b.c", session, "toolu_1")];
+  const calls = [callDraftKey(LOCAL, session, "toolu_1"), callDraftKey("m-a", session, "toolu_1"), callDraftKey("m/b.c", session, "toolu_1")];
   const storage = new MemoryStorage(Object.fromEntries([...requests, ...calls, "rh.draft.claude.s1"].map((key) => [key, "x"])));
   assert.deepEqual(machineKeysNamed(storage, "question-draft/").sort(), [...requests].sort());
   assert.deepEqual(machineKeysNamed(storage, "question.").sort(), [...calls].sort());
+});
+
+test("the call's drafts from before go, on every machine and whatever they hold, and no other key", () => {
+  const calls = {
+    [callDraftKey(LOCAL, session, "toolu_1")]: JSON.stringify({ version: 1, picked: { 0: [1] }, other: {} }),
+    [callDraftKey("m-a", session, "toolu_1")]: "not JSON",
+    [callDraftKey("m/b.c", { source: "codex", id: "s9" }, "toolu_7")]: stored(T0),
+    "rh.question.": "",
+  };
+  const untouched = {
+    // Every request's draft, fresh or not, here or on another machine.
+    [KEY]: stored(T0),
+    [requestDraftKey("m-a", session, "r1")]: stored(T0 - 30 * DAY),
+    [requestDraftKey("m/b.c", session, "r1")]: "not JSON",
+    // A machine's other things, and this browser's own.
+    "rh.draft.claude.s1": '{"version":1,"text":"composer","revision":"r"}',
+    "rh.m/m-a/draft.claude.s1": "x",
+    "rh.hub.session": "x",
+    "rh.theme": "dark",
+    // Near misses: a name that only starts alike, the prefix further in, a machine named like it, no `rh.`.
+    "rh.questions.claude.s1.toolu_1": "x",
+    "rh.question": "x",
+    "rh.draft.question.claude.s1.toolu_1": "x",
+    "rh.m/m-a/draft.question.claude.s1.toolu_1": "x",
+    "rh.m/question./draft.claude.s1": "x",
+    "question.claude.s1.toolu_1": "x",
+    other: "x",
+  };
+  const storage = new MemoryStorage({ ...calls, ...untouched });
+  removeCallDrafts(storage);
+  assert.deepEqual(storage.snapshot(), new MemoryStorage(untouched).snapshot());
+});
+
+test("the call's drafts are all listed before one is removed, so none is stepped over", () => {
+  // `MemoryStorage.key(index)` is live: a key removed shifts the next ones down.
+  const entries: Record<string, string> = {};
+  for (let i = 0; i < 12; i++) {
+    entries[callDraftKey(LOCAL, session, `toolu_${i}`)] = "x";
+    entries[requestDraftKey(LOCAL, session, `kept-${i}`)] = stored(T0);
+  }
+  const memory = new MemoryStorage(entries);
+  const storage = faulty(memory);
+  removeCallDrafts(storage);
+  assert.deepEqual(
+    Object.keys(memory.snapshot()).sort(),
+    Object.keys(entries)
+      .filter((key) => key.includes("/kept-"))
+      .sort(),
+  );
+  const lastListed = storage.calls.findLastIndex((call) => call === "length" || call.startsWith("key "));
+  const firstRemoved = storage.calls.findIndex((call) => call.startsWith("remove "));
+  assert.ok(firstRemoved > lastListed, "every key listed first");
+  assert.ok(!storage.calls.some((call) => call.startsWith("get ") || call.startsWith("set ")), "nothing read or written: removed whatever it holds");
+});
+
+test("removing the call's drafts with no storage, or storage that cannot list or remove, throws nothing", () => {
+  assert.doesNotThrow(() => removeCallDrafts(null));
+  const first = callDraftKey(LOCAL, session, "toolu_1");
+  const second = callDraftKey(LOCAL, session, "toolu_2");
+  const memory = new MemoryStorage({ [first]: "x", [second]: "x" });
+  assert.doesNotThrow(() => removeCallDrafts(faulty(memory, { list: true })));
+  assert.equal(memory.values.size, 2);
+  // A removal that throws stops nothing after it.
+  assert.doesNotThrow(() => removeCallDrafts(faulty(memory, { remove: (key) => key === first })));
+  assert.deepEqual(Object.keys(memory.snapshot()), [first]);
 });
 
 test("the sweep lists every key before it removes one, so it steps over none", () => {

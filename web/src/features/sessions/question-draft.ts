@@ -2,78 +2,53 @@
  * What a question card has been typed into and ticked so far, kept in the
  * browser.
  *
- * The card's draft is not a composer's: it belongs to one `AskUserQuestion`
- * call, not a session, and the card is unmounted and rebuilt whenever the
- * session is switched away from (the detail is keyed by session), and trimmed
- * out of a window that follows its tail. Held only in React state, as it was,
- * everything typed into "Other" and every tick was gone on the way back.
+ * The card's draft is not a composer's: it belongs to one request — one
+ * asking of an `AskUserQuestion` call — not a session, and the card is
+ * unmounted and rebuilt whenever the session is switched away from (the
+ * detail is keyed by session), and trimmed out of a window that follows its
+ * tail. Held only in React state, as it was, everything typed into "Other"
+ * and every tick was gone on the way back.
  *
- * So it is stored here, by the machine, the session and the call's `tool_use`
- * id — the same id the question's record is joined on. An answer through the
- * card, a dismissal, another screen winning the race or the turn stopping all
- * settle the record; the card clears the key the moment it draws a settled
- * question. An `expired` one stays answerable, so its draft stays too.
+ * So it is stored here, by the machine, the session and the request id. The
+ * call asked again is a new request, and its card starts from nothing of the
+ * last one's.
  *
- * Plain text and tick indexes, and nothing a question's text says: a settled
- * question is never answered again, so a stale key only has to be readable
- * until it is cleared.
+ * How long a draft is kept:
+ *
+ * - Each edit on a page writes the whole draft and the time, the last write
+ *   winning; an edit that empties it removes the key.
+ * - The page that sends the answer (or the dismissal) removes it once the
+ *   device has taken it — its `200`, after which the device never takes the
+ *   answer back. The request is over then, so it goes whatever it holds by
+ *   that time (another page's edit too), with the card still drawn or not.
+ * - Nothing else on a page removes it: not the session listing the question
+ *   settled (which may be a moment the device takes back, or a page behind),
+ *   not a refusal, a look, another page, an unmount. A settled card only does
+ *   not draw it.
+ * - The rest is swept as a page starts ({@link sweepRequestDrafts}): a draft
+ *   last written more than {@link REQUEST_DRAFT_KEPT_MS} (7 days) ago — an
+ *   answer whose `200` never came here, a question answered elsewhere, a
+ *   session gone.
+ * - Read, a key is missing, a draft, or something unreadable — storage that
+ *   throws, a value that is not JSON, a version this build does not know —
+ *   and unreadable is not empty: the card restores nothing from it, and the
+ *   sweep leaves it where it is. Only an edit on a page (written over it) or
+ *   the answer's `200` (removed) changes it.
+ *
+ * A draft was kept by call before, under `question.…`. Those keys are read no
+ * more, and removed as every page starts ({@link removeCallDrafts}).
+ *
+ * Every step is synchronous, and none listens to anything: no timer, no
+ * `storage` event, no channel between tabs, no lock, and nothing stored to
+ * say what was sent.
  */
 import type { MachineKey } from "@/lib/machines/key";
 import { type KeyValueStorage, type ListableStorage, machineKeysNamed, machineStorageKey } from "@/lib/machines/storage";
-import { EMPTY_DRAFT, type QuestionDraft } from "./session-questions";
-import type { DraftStorage } from "./session-draft";
-
-interface StoredQuestionDraft {
-  version: 1;
-  picked: Record<string, readonly number[]>;
-  other: Record<string, string>;
-}
-
-/** The draft's name on its machine: one per call, so two cards never meet. */
-const draftName = (session: { source: string; id: string }, toolUseId: string) =>
-  `question.${session.source}.${session.id}.${toolUseId}`;
-
-/** The storage key of a card's draft: `rh.question.<source>.<id>.<tool use id>` on the local machine. */
-export function questionDraftKey(
-  machine: MachineKey,
-  session: { source: string; id: string },
-  toolUseId: string,
-): string {
-  return machineStorageKey(machine, draftName(session, toolUseId));
-}
+import type { QuestionDraft } from "./session-questions";
 
 /** Indexes are question positions: a model may repeat a label, and a tick has to name the button. */
 function isIndex(key: string): boolean {
   return /^\d+$/.test(key);
-}
-
-function decodeQuestionDraft(raw: string | null): QuestionDraft {
-  if (raw === null) return EMPTY_DRAFT;
-  try {
-    const parsed = JSON.parse(raw) as Partial<StoredQuestionDraft>;
-    if (parsed.version !== 1 || !parsed.picked || !parsed.other) return EMPTY_DRAFT;
-    const picked: Record<number, readonly number[]> = {};
-    for (const [index, ticks] of Object.entries(parsed.picked)) {
-      if (!isIndex(index) || !Array.isArray(ticks)) continue;
-      if (ticks.every((tick) => Number.isInteger(tick) && tick >= 0)) picked[Number(index)] = ticks;
-    }
-    const other: Record<number, string> = {};
-    for (const [index, text] of Object.entries(parsed.other)) {
-      if (isIndex(index) && typeof text === "string") other[Number(index)] = text;
-    }
-    return { picked, other };
-  } catch {
-    // A key written by another build, or by hand: an empty draft is still answerable.
-    return EMPTY_DRAFT;
-  }
-}
-
-export function readQuestionDraft(storage: DraftStorage, key: string): QuestionDraft {
-  try {
-    return decodeQuestionDraft(storage.getItem(key));
-  } catch {
-    return EMPTY_DRAFT;
-  }
 }
 
 /** Nothing picked and nothing typed: the key is removed rather than holding an empty draft. */
@@ -83,50 +58,6 @@ function isEmpty(draft: QuestionDraft): boolean {
     Object.values(draft.other).every((text) => text === "")
   );
 }
-
-export function writeQuestionDraft(storage: DraftStorage, key: string, draft: QuestionDraft): void {
-  try {
-    if (isEmpty(draft)) {
-      storage.removeItem(key);
-      return;
-    }
-    const stored: StoredQuestionDraft = {
-      version: 1,
-      picked: Object.fromEntries(Object.entries(draft.picked).filter(([, ticks]) => ticks.length > 0)),
-      other: Object.fromEntries(Object.entries(draft.other).filter(([, text]) => text !== "")),
-    };
-    storage.setItem(key, JSON.stringify(stored));
-  } catch {
-    // storage unavailable: the card's in-memory draft still works
-  }
-}
-
-export function clearQuestionDraft(storage: DraftStorage, key: string): void {
-  try {
-    storage.removeItem(key);
-  } catch {
-    // storage unavailable: nothing to clear
-  }
-}
-
-/*
- * The same draft kept by request rather than by call: a store of its own,
- * with nothing of the call's above in it and no card using it yet.
- *
- * - A key per request: its machine, its session and its request id. The call
- *   asked again is a new request, and starts from nothing of the last one's.
- * - Each write is the whole draft and the time it was written, the last write
- *   winning; an empty draft removes the key.
- * - Read, a key is not there, a draft, or something unreadable — storage
- *   that throws, a value that is not JSON, a version this build does not know
- *   — and unreadable is not empty: there is nothing to restore from it, and
- *   the sweep leaves it where it is.
- * - Once a page, every key of every machine's last written more than
- *   {@link REQUEST_DRAFT_KEPT_MS} ago is swept away.
- *
- * Every step is synchronous, and none listens to anything: no timer, no
- * `storage` event, no channel between tabs.
- */
 
 /**
  * How long a request's draft is kept: the sweep takes it 7 days after it was
@@ -138,10 +69,16 @@ export const REQUEST_DRAFT_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * The start of every request's draft's name. Neither it nor the call's
- * (`question.`) starts the other, so a scan for one never meets a key of the
- * other.
+ * ({@link CALL_DRAFT}) starts the other, so a scan for one never meets a key
+ * of the other.
  */
 const REQUEST_DRAFT = "question-draft/";
+
+/**
+ * The start of every name a call's draft had, before drafts were kept by
+ * request: `rh.question.<source>.<id>.<tool use id>` on the local machine.
+ */
+const CALL_DRAFT = "question.";
 
 /** The storage key of a request's draft: `rh.question-draft/<source>/<id>/<request id>` on the local machine. */
 export function requestDraftKey(machine: MachineKey, session: { source: string; id: string }, requestId: string): string {
@@ -249,5 +186,28 @@ export function sweepRequestDrafts(storage: ListableStorage | null, now: number)
   for (const key of keys) {
     const read = readRequestDraft(storage, key);
     if (read.state === "draft" && now - read.writtenAt > REQUEST_DRAFT_KEPT_MS) removeRequestDraft(storage, key);
+  }
+}
+
+/**
+ * Remove every draft kept by call, on every machine, whatever it holds: no
+ * card reads one any more. Each time a page starts, not once: a tab still on
+ * an older build may have written one since, and this build never writes one.
+ */
+export function removeCallDrafts(storage: ListableStorage | null): void {
+  if (!storage) return;
+  let keys: string[];
+  try {
+    keys = machineKeysNamed(storage, CALL_DRAFT);
+  } catch {
+    // storage unavailable: nothing to remove
+    return;
+  }
+  for (const key of keys) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // storage unavailable: the next page tries again
+    }
   }
 }

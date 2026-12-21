@@ -27,7 +27,7 @@ const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
 const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
-const { questionDraftKey } = await import("../src/features/sessions/question-draft.js");
+const { requestDraftKey } = await import("../src/features/sessions/question-draft.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
 
 // The browser's own dialog as WKWebView has it: answered at once, with no.
@@ -211,8 +211,8 @@ test("a card drawn first as a record, then answerable in place, finds what was t
   const { unmount, errors, feed } = await open("s-draft");
   t.after(unmount);
   // Typed on this page earlier, before a reload drew the session from another instance's view of it.
-  const key = questionDraftKey(LOCAL, { source: "claude", id: "s-draft" }, "toolu-ask");
-  localStorage.setItem(key, JSON.stringify({ version: 1, picked: {}, other: { 0: "Teal, like the logo" } }));
+  const key = requestDraftKey(LOCAL, { source: "claude", id: "s-draft" }, "req-ask");
+  localStorage.setItem(key, JSON.stringify({ version: 1, writtenAt: Date.now(), picked: {}, other: { 0: "Teal, like the logo" } }));
   await feed([said, ask], { summary: row("s-draft", { scope: "external" }), questions: [QUESTION] });
   await until("the question card, as a record", () => card() !== null && cardButtons().length === 0);
   await feed([said, ask], { summary: row("s-draft"), questions: [QUESTION] });
