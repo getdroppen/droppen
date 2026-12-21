@@ -19,8 +19,14 @@ import { BubbleRun } from "../src/features/sessions/bubble-run.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { SystemLine } from "../src/features/sessions/system-line.js";
 import { ToolLine } from "../src/features/sessions/tool-line.js";
-import { InRaisedSurfaceContext, InStepGroupContext, PairingContext } from "../src/features/sessions/transcript-context.js";
-import { externalResultsForGroup, pairToolResults } from "../src/features/sessions/transcript-groups.js";
+import {
+  InRaisedSurfaceContext,
+  InStepGroupContext,
+  LiveContext,
+  PairingContext,
+  RunningCallsContext,
+} from "../src/features/sessions/transcript-context.js";
+import { externalResultsForGroup, pairToolResults, runningCallIds } from "../src/features/sessions/transcript-groups.js";
 import { ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
 import {
   ModelFallbackNotice,
@@ -282,13 +288,68 @@ test("a row carries its absolute time on hover, which is flat mode's only anchor
   assert.match(html, /title="[^"]*2026[^"]*"/);
 });
 
-test("an unanswered call is marked in flight only while the session is working", () => {
-  const running = draw(<ToolLine item={call({ timestamp: "2026-08-30T04:00:00Z" })} live />);
+test("an unanswered call is marked in flight only while it is running in the current turn", () => {
+  const activeCall = call({ toolUseId: "t-curr", timestamp: "2026-08-30T04:00:00Z" });
+  const items = [item({ role: "user", kind: "text", text: "run tests" }), activeCall];
+  const pairing = pairToolResults(items);
+  const activeIds = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" });
+  const running = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={activeIds}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={activeCall} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
   assert.match(running, /data-live/);
-  // Outside a turn the same row is a call that never came back, not one in
-  // flight, and an in-flight mark would promise an answer that is not coming.
-  const idle = draw(<ToolLine item={call({ timestamp: "2026-08-30T04:00:00Z" })} />);
+  // LiveContext alone does not mark an unanswered call as running when it is
+  // outside the active turn's running-call set.
+  const notInTurn = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={new Set()}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={activeCall} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
+  assert.doesNotMatch(notInTurn, /data-live/);
+  const idle = draw(<ToolLine item={activeCall} />);
   assert.doesNotMatch(idle, /data-live/);
+});
+
+test("an orphaned call from an earlier turn stays quiet while a newer turn is working", () => {
+  const orphan = call({ toolUseId: "t-old", text: "old command" });
+  const active = call({ toolUseId: "t-new", text: "new command" });
+  const items = [
+    item({ role: "user", kind: "text", text: "first turn" }),
+    orphan,
+    item({ role: "user", kind: "text", text: "second turn" }),
+    active,
+  ];
+  const pairing = pairToolResults(items);
+  const runningCalls = runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" });
+  const orphanHtml = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={runningCalls}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={orphan} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
+  const activeHtml = draw(
+    <PairingContext.Provider value={pairing}>
+      <RunningCallsContext.Provider value={runningCalls}>
+        <LiveContext.Provider value={true}>
+          <ItemBlock item={active} />
+        </LiveContext.Provider>
+      </RunningCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
+  assert.doesNotMatch(orphanHtml, /data-live/, "earlier turn's orphan call must not light up");
+  assert.match(activeHtml, /data-live/, "current turn's unanswered call shows the running dot");
 });
 
 /* ── boilerplate results, in words ──────────────────────────────────────── */

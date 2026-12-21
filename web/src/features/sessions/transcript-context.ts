@@ -2,7 +2,7 @@
  * What the transcript's rows share: the item type, the render style, and the
  * contexts a row reads from the view around it.
  */
-import { createContext } from "react";
+import { createContext, useMemo } from "react";
 import type { components } from "@/api/schema";
 import { questionsByToolUse, type SessionQuestion } from "@/features/sessions/session-questions";
 import { EMPTY_PAIRING, type ToolPairing } from "@/features/sessions/transcript-groups";
@@ -76,6 +76,35 @@ export const LiveContext = createContext(false);
 const NO_RUNNING_TASKS: ReadonlySet<string> = new Set<string>();
 
 export const RunningTasksContext = createContext<ReadonlySet<string>>(NO_RUNNING_TASKS);
+
+/**
+ * The `tool_use` ids in the current turn that are still running.
+ *
+ * Read in [`ItemBlock`] only, and rebuilt only when the ids themselves change —
+ * see {@link useStableIdSet}. Each tool row gets a boolean prop (`live`) rather
+ * than subscribing to `LiveContext`, so orphaned calls from earlier turns or
+ * detached history windows never light up when a new turn starts.
+ */
+export const NO_RUNNING_CALLS: ReadonlySet<string> = new Set<string>();
+
+export const RunningCallsContext = createContext<ReadonlySet<string>>(NO_RUNNING_CALLS);
+
+/**
+ * Separator for {@link useStableIdSet}: NUL cannot appear in a `tool_use` id.
+ */
+const ID_SET_SEP = "\u0000";
+
+/**
+ * Hold a `ReadonlySet<string>` by identity until the ids themselves change.
+ *
+ * A state frame arrives twice a second; rebuilding a Set on each one would hand
+ * every context consumer a new object regardless of `memo`. Joining to a string
+ * first ensures a new Set is only allocated when the membership actually moves.
+ */
+export function useStableIdSet(ids: Iterable<string>): ReadonlySet<string> {
+  const key = [...ids].join(ID_SET_SEP);
+  return useMemo(() => (key ? new Set(key.split(ID_SET_SEP)) : NO_RUNNING_CALLS), [key]);
+}
 
 /**
  * The questions the agent asked, by the `tool_use` each one is, the session

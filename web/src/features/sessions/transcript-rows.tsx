@@ -35,8 +35,10 @@ import {
   InRaisedSurfaceContext,
   InStepGroupContext,
   LiveContext,
+  NO_RUNNING_CALLS,
   PairingContext,
   QuestionsContext,
+  RunningCallsContext,
   RunningTasksContext,
   StepNumberContext,
   type SubagentCtx,
@@ -344,13 +346,15 @@ export function AgentTranscriptBody({
         </div>
       )}
       <PairingContext.Provider value={subPairing}>
-        {/* The card's own header names the *parent's* model; these messages are
-            the child's, so nothing above them has said which model wrote them. */}
-        <BubbleModelContext.Provider value={null}>
-          {data?.items.map((sub: TranscriptItem, i: number) => (
-            <ItemBlock key={i} item={sub} subagentSession={session} />
-          ))}
-        </BubbleModelContext.Provider>
+        <RunningCallsContext.Provider value={NO_RUNNING_CALLS}>
+          {/* The card's own header names the *parent's* model; these messages are
+              the child's, so nothing above them has said which model wrote them. */}
+          <BubbleModelContext.Provider value={null}>
+            {data?.items.map((sub: TranscriptItem, i: number) => (
+              <ItemBlock key={i} item={sub} subagentSession={session} />
+            ))}
+          </BubbleModelContext.Provider>
+        </RunningCallsContext.Provider>
       </PairingContext.Provider>
     </div>
   );
@@ -567,6 +571,7 @@ interface ItemBlockProps {
 export function ItemBlock(props: ItemBlockProps) {
   const pairing = useContext(PairingContext);
   const running = useContext(RunningTasksContext);
+  const runningCalls = useContext(RunningCallsContext);
   const questions = useContext(QuestionsContext);
   const item = props.item;
   // Its call renders it; a second standalone row would repeat the same output.
@@ -579,11 +584,12 @@ export function ItemBlock(props: ItemBlockProps) {
     <ItemRow
       {...props}
       result={result}
-      // Both of these are plain values, so a memoized row still bails out on a
-      // frame that did not change *its* answer — which is every frame, for
-      // every card but the one that just finished.
+      // Plain values, so a memoized row still bails out on a frame that did not
+      // change *its* answer — which is every frame, for every row but the one
+      // that just started or finished.
       taskStatus={id ? pairing.taskStatusFor.get(id) : undefined}
       residentRunning={id ? running.has(id) : false}
+      callRunning={id ? runningCalls.has(id) : false}
       noticeJoined={pairing.noticeJoined.has(item)}
       // The record itself, held by identity while its list is: only the card
       // whose question moved re-renders when one does.
@@ -657,6 +663,7 @@ const ItemRow = memo(function ItemRow({
   result,
   taskStatus,
   residentRunning,
+  callRunning = false,
   noticeJoined,
   question,
   questionSession,
@@ -668,6 +675,7 @@ const ItemRow = memo(function ItemRow({
   result?: TranscriptItem;
   taskStatus?: string;
   residentRunning?: boolean;
+  callRunning?: boolean;
   noticeJoined?: boolean;
   /** The server's record of this `AskUserQuestion`, when it keeps one. */
   question?: SessionQuestion;
@@ -703,7 +711,7 @@ const ItemRow = memo(function ItemRow({
     return <QuestionCard item={item} record={question} session={questionSession} answerable={questionAnswers} held={questionHeld} />;
   }
   if (item.kind === "tool_use" || item.kind === "tool_result") {
-    return <ToolLine item={item} result={result} />;
+    return <ToolLine item={item} result={result} live={callRunning} />;
   }
 
   if (item.kind === "thinking") {

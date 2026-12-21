@@ -172,7 +172,7 @@ async function open(id: string, source: "claude" | "agy" | "acp" = "claude") {
     await React.act(async () => page.unmount());
     registry.closeMachine(LOCAL, { evenTheHome: true });
   };
-  return { unmount, errors, sent, feed };
+  return { unmount, errors, sent, feed, hub, sub };
 }
 
 const card = () => document.querySelector<HTMLElement>("[data-question]");
@@ -311,4 +311,38 @@ test("agy and acp sessions list waiting commands without Stop, replace last acti
       await unmount();
     }
   }
+});
+
+test("running dot lights only for the active turn's unanswered call and clears on disconnect", async (t) => {
+  const { unmount, errors, feed, hub, sub } = await open("s-turn-running");
+  t.after(unmount);
+  const turn1User = { ...said, text: "first turn" };
+  const turn1Orphan = {
+    role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: "tu-orphan", text: "stale command",
+    detail: "stale command", meta: null, isError: false, question: null, timestamp: null, truncated: false,
+  };
+  const turn2User = { ...said, text: "second turn" };
+  const turn2Running = {
+    role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: "tu-active", text: "active command",
+    detail: "active command", meta: null, isError: false, question: null, timestamp: null, truncated: false,
+  };
+  const resident = {
+    phase: "working", queued: 0, queuedMessages: [], background: 0, awaitingBackground: false, stalled: false,
+    tasks: [], turnStartedAt: "2026-12-01T10:00:00Z",
+  };
+  await feed([turn1User, turn1Orphan, turn2User, turn2Running], {
+    summary: row("s-turn-running", { resident, activity: "working", status: "running" }),
+  });
+  await until("active tool row rendered", () => document.querySelector('[data-ti="3"] [data-live]') !== null);
+  assert.equal(document.querySelector('[data-ti="1"] [data-live]'), null, "previous turn's orphan call must not light up");
+  assert.ok(document.querySelector('[data-ti="3"] [data-live]'), "current turn's unanswered call shows running dot");
+
+  // When the feed disconnects (`closed` frame -> stateLive=false), summary still
+  // says working, so the running dot must clear rather than staying stuck on.
+  await React.act(async () => {
+    hub.frame({ sub, type: "closed" });
+    await sleep(30);
+  });
+  await until("running dot clears on disconnect", () => document.querySelector('[data-ti="3"] [data-live]') === null);
+  assert.deepEqual(errors, []);
 });

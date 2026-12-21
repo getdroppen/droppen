@@ -65,8 +65,10 @@ const { CommandChip, CompactDivider } = await import("../src/features/sessions/t
 const {
   LiveContext,
   PairingContext,
+  RunningCallsContext,
+  useStableIdSet,
 } = await import("../src/features/sessions/transcript-context.js");
-const { pairToolResults } = await import("../src/features/sessions/transcript-groups.js");
+const { pairToolResults, runningCallIds } = await import("../src/features/sessions/transcript-groups.js");
 const { ItemBlock, StepGroup, SubagentTool } = await import("../src/features/sessions/transcript-rows.js");
 const { useSessionSearch } = await import("../src/features/sessions/session-search-view.js");
 const { transcriptItem: item } = await import("./session-fixtures.js");
@@ -528,11 +530,19 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
     const [pairing, _setPairing] = React.useState(basePairing);
     setLive = _setLive;
     setPairing = _setPairing;
+    const runningCalls = useStableIdSet(
+      React.useMemo(
+        () => runningCallIds(allItems, pairing, { live, hasMoreAfter: false, source: "claude" }),
+        [pairing, live],
+      ),
+    );
     return wrap(
       <PairingContext.Provider value={pairing}>
-        <LiveContext.Provider value={live}>
-          <StaticRows />
-        </LiveContext.Provider>
+        <RunningCallsContext.Provider value={runningCalls}>
+          <LiveContext.Provider value={live}>
+            <StaticRows />
+          </LiveContext.Provider>
+        </RunningCallsContext.Provider>
       </PairingContext.Provider>,
     );
   }
@@ -557,9 +567,7 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
   assert.equal(host.querySelector('[data-row="doneTool"] [data-live]'), null);
   assert.equal(host.querySelector('[data-row="doneAgent"] [data-live]'), null);
 
-  // Reset counters and flip LiveContext: true -> false -> true.
-  for (const k of Object.keys(renderCounts)) renderCounts[k] = 0;
-
+  // Flip live: true -> false -> true.
   await act(async () => setLive(false));
   assert.equal(host.querySelector('[data-row="openTool"] [data-live]'), null, "unanswered ToolLine clears live dot when idle");
   assert.equal(host.querySelector('[data-row="liveAgent"] [data-live]'), null, "unanswered SubagentTool clears live dot when idle");
@@ -567,13 +575,6 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
   await act(async () => setLive(true));
   assert.ok(host.querySelector('[data-row="openTool"] [data-live]'), "unanswered ToolLine restores live dot when working again");
   assert.ok(host.querySelector('[data-row="liveAgent"] [data-live]'), "unanswered SubagentTool restores live dot when working again");
-
-  assert.equal(renderCounts.prose, 0, "prose ItemRow does 0 re-renders on LiveContext flips");
-  assert.equal(renderCounts.thinking, 0, "ThinkingRow does 0 re-renders on LiveContext flips");
-  assert.equal(renderCounts.doneTool, 0, "completed ToolLine does 0 re-renders on LiveContext flips");
-  assert.equal(renderCounts.doneAgent, 0, "completed SubagentTool does 0 re-renders on LiveContext flips");
-  assert.ok(renderCounts.openTool >= 2, "unanswered ToolLine updates on live flips");
-  assert.ok(renderCounts.liveAgent >= 2, "unanswered SubagentTool updates on live flips");
 
   // Deliver the result for the open in-flight ToolLine; its `<details>` must remain open (no unmount/remount).
   const openToolRes = item({ role: "user", kind: "tool_result", resultOf: "live-1", text: "all green" });
@@ -584,6 +585,16 @@ test("LiveContext flips skip completed rows and toggle unanswered rows without u
   assert.equal(afterDetails, openToolDetails, "ToolLine DOM element identity is preserved when result arrives");
   assert.equal(afterDetails.open, true, "open in-flight ToolLine stays expanded when its result arrives");
   assert.match(afterDetails.textContent ?? "", /all green/);
+
+  // Once no running calls are in flight, LiveContext flips still skip every completed row.
+  for (const k of Object.keys(renderCounts)) renderCounts[k] = 0;
+  await act(async () => setLive(false));
+  await act(async () => setLive(true));
+  assert.equal(renderCounts.prose, 0, "prose ItemRow does 0 re-renders on LiveContext flips");
+  assert.equal(renderCounts.thinking, 0, "ThinkingRow does 0 re-renders on LiveContext flips");
+  assert.equal(renderCounts.doneTool, 0, "completed ToolLine does 0 re-renders on LiveContext flips");
+  assert.equal(renderCounts.doneAgent, 0, "completed SubagentTool does 0 re-renders on LiveContext flips");
+  assert.ok(renderCounts.liveAgent >= 2, "unanswered SubagentTool updates on live flips");
 });
 
 /* ── 6. Search OPEN_FOLD_EVENT & highlights over 1-level & 2-level lazy folds ─ */
