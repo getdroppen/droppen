@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 59);
+  assert.equal(PREVIEW_SCENARIOS.length, 62);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -103,6 +103,26 @@ test("every registered preview scenario builds a working mock server", async () 
   const voiceFull = getScenario("settings-voice-full").createState(clock).voiceProviders;
   assert.equal(voiceFull.providers.length, 16, "as many providers as an instance keeps");
   assert.equal(new Set(voiceFull.providers.map((p) => p.id)).size, 16);
+
+  const voiceEmpty = getScenario("settings-voice-empty").createState(clock);
+  assert.equal(voiceEmpty.voiceProviders.providers.length, 0);
+
+  const schedulesEmpty = getScenario("settings-schedules-empty").createState(clock);
+  assert.equal(schedulesEmpty.scheduledTasks.tasks.length, 0);
+
+  const multiDeviceScenario = getScenario("settings-multi-device");
+  assert.equal(multiDeviceScenario.multiDevice, true);
+  const multiDevice = multiDeviceScenario.createState(clock);
+  assert.equal(multiDevice.settings.hostname, "build-runner-eu-west-02.local");
+  assert.deepEqual(
+    multiDevice.accounts.accounts.map((a) => a.label),
+    ["work", "personal", "team-shared", "spare"],
+  );
+  assert.deepEqual(
+    multiDevice.mcpServers.servers.map((s) => s.name),
+    ["files", "search", "tracker"],
+  );
+  assert.equal(multiDevice.chatProvider.model, "Model A");
 
   // Voice input in the composer: a provider to transcribe with, and each scenario's answer and microphone.
   const voiceIdle = getScenario("voice-idle").createState(clock);
@@ -444,7 +464,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 51);
+  assert.equal(localScenarios.length, 54);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 

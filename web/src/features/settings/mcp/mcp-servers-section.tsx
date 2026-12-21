@@ -9,7 +9,7 @@ import { DownloadSimpleIcon, PlugsIcon, PlusIcon } from "@phosphor-icons/react";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import { List, ListState } from "@/components/ui/list";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -97,7 +97,7 @@ export function McpServersView({
     : t("{{n}} servers", { n: count });
 
   return (
-    <Sheet>
+    <SettingsPage>
       <SettingsColumn data-mcp-section="" className="pb-6">
         <header data-mcp-header="" className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -182,7 +182,7 @@ export function McpServersView({
           </List>
         )}
       </SettingsColumn>
-    </Sheet>
+    </SettingsPage>
   );
 }
 

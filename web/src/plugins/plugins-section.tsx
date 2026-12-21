@@ -19,7 +19,7 @@
 import { localize } from "@droppen/plugin-sdk";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
@@ -197,7 +197,7 @@ export function PluginsSection() {
   );
   const statuses = registry.statuses;
   return (
-    <Sheet>
+    <SettingsPage>
       <SettingsSection title={t("plugins")}>
         {registry.reloadNeeded && <ReloadNotice className="mb-3" />}
         <p className="mb-3 max-w-xl text-2xs text-faint">
@@ -232,6 +232,6 @@ export function PluginsSection() {
           </SettingsSection>
         );
       })}
-    </Sheet>
+    </SettingsPage>
   );
 }

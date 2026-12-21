@@ -37,6 +37,7 @@ export type PreviewScenarioId =
   | "workspace-split"
   | "list-showcase"
   | "settings-general"
+  | "settings-multi-device"
   | "settings-accounts"
   | "accounts-quota-alerts"
   | "accounts-empty"
@@ -46,10 +47,12 @@ export type PreviewScenarioId =
   | "settings-mcp-error"
   | "settings-mcp-long"
   | "settings-voice"
+  | "settings-voice-empty"
   | "settings-voice-edit"
   | "settings-voice-full"
   | "settings-access"
   | "settings-schedules"
+  | "settings-schedules-empty"
   | "desktop-updates"
   | "alerts-local"
   | "empty-fresh"
@@ -108,6 +111,8 @@ export interface PreviewScenarioMeta {
   readonly openOnLoad?: string;
   /** A voice input scenario's microphone and button (`PreviewVoicePreset`). */
   readonly voice?: PreviewVoicePreset;
+  /** Mount two writable synthetic devices so Settings shows the header DevicePicker. */
+  readonly multiDevice?: boolean;
 }
 
 export const DEFAULT_SCENARIO_ID: PreviewScenarioId = "workspace-default";
@@ -368,6 +373,14 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     defaultRoute: "/settings",
   },
   {
+    id: "settings-multi-device",
+    label: "Settings · Multi-device",
+    group: "settings",
+    description: "Two writable devices with a long synthetic hostname plus neutral accounts, ACP agents, and MCP servers",
+    defaultRoute: "/settings",
+    multiDevice: true,
+  },
+  {
     id: "settings-accounts",
     label: "Settings · Accounts, compact & ACP",
     group: "settings",
@@ -433,6 +446,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     defaultRoute: "/settings?section=voice",
   },
   {
+    id: "settings-voice-empty",
+    label: "Settings · Voice input (empty)",
+    group: "settings",
+    description: "Zero configured speech-to-text providers showing the empty state",
+    defaultRoute: "/settings?section=voice",
+  },
+  {
     id: "settings-voice-edit",
     label: "Settings · Voice provider form",
     group: "settings",
@@ -459,6 +479,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     label: "Settings · Scheduled tasks",
     group: "settings",
     description: "Cron tasks across ok, skippedBusy, failed, and paused states with interactive CRUD",
+    defaultRoute: "/settings?section=scheduled%20tasks",
+  },
+  {
+    id: "settings-schedules-empty",
+    label: "Settings · Scheduled tasks (empty)",
+    group: "settings",
+    description: "Zero scheduled tasks showing the empty state and creation trigger",
     defaultRoute: "/settings?section=scheduled%20tasks",
   },
   {

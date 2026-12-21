@@ -1,4 +1,4 @@
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import { DroppenSection } from "@/features/link/link-settings";
 import { SecuritySection } from "@/features/settings/security-section";
 import { isCloud } from "@/lib/hub/config";
@@ -18,9 +18,9 @@ import { isCloud } from "@/lib/hub/config";
  */
 export function AccessSection() {
   return (
-    <Sheet>
+    <SettingsPage>
       <SecuritySection embedded />
       {!isCloud() && <DroppenSection embedded />}
-    </Sheet>
+    </SettingsPage>
   );
 }
