@@ -83,8 +83,8 @@
 //! The failure this buys is a lockout rather than an exposure: an account in the
 //! file with no row behind it keeps the door shut and says so loudly.
 
+mod account;
 mod password;
-mod types;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -97,17 +97,18 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, SaltString};
 #[cfg(test)]
 use argon2::{Algorithm, Argon2, Params, Version};
 use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
 
 use droppen_base::time::iso8601;
 use droppen_instance::db::{self, Db};
 use droppen_instance::paths::Paths;
 
+use account::is_false;
+pub use account::{StoredUser, UserError, UserSummary, UsersFile, Verdict};
 use password::{check_name, needs_rehash, verify_sync, FAKE_PHC};
 pub use password::{
     check_password, hash_password, valid_name, MAX_PASSWORD_BYTES, MAX_USERNAME, MEMORY_KIB, MIN_PASSWORD_CHARS, PARALLELISM, TIME_COST,
 };
-use types::Stamps;
-pub use types::{StoredUser, UserError, UserSummary, UsersFile, Verdict};
 
 /// The name this store's own JSON file goes by in `kv`'s record of what has
 /// already been drained. Also the scope its rows are staged in on the way
@@ -136,6 +137,21 @@ const SEED_MARKER: &str = "machine-wide-users";
 /// what `user list` prints and what `GET /api/auth/users` returns, and a
 /// round-trip through whole seconds would move a time somebody had read.
 const STAMPS_SCOPE: &str = "users";
+
+/// The two stamps that have no column of their own; see [`STAMPS_SCOPE`] —
+/// and, beside them, the one fact about an account that is not a time: whether
+/// it is app-internal. In the payload rather than a column for the same reason
+/// the stamps are: the schema is append-only, and nothing ever selects on it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stamps {
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    app: bool,
+}
 
 /// The account store, owning its database handle and its two locks.
 ///
@@ -627,12 +643,14 @@ fn store_error(error: rusqlite::Error) -> UserError {
 /// will not parse falls back to now rather than dropping an account, which is
 /// the one outcome this file must never produce.
 fn epoch_seconds(stamp: &str) -> i64 {
-    droppen_base::time::parse_iso_ms(stamp).map(|millis| millis / 1_000).unwrap_or_else(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|since| since.as_secs() as i64)
-            .unwrap_or_default()
-    })
+    droppen_base::time::parse_iso_ms(stamp)
+        .map(|millis| millis / 1_000)
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|since| since.as_secs() as i64)
+                .unwrap_or_default()
+        })
 }
 
 /// The stamps payload, written beside a `users` row in the same transaction.

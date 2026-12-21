@@ -1,8 +1,13 @@
+//! Argon2id cost parameters, password hashing and verification, and the user
+//! name and password validation rules.
+//!
+//! Stateless policy only: nothing here touches SQLite or `users.json`.
+
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 
-use super::types::UserError;
+use super::account::UserError;
 
 /// Memory cost, in KiB. 64 MiB — the OWASP baseline for argon2id at `t=3`.
 pub const MEMORY_KIB: u32 = 65536;

@@ -1,7 +1,12 @@
+//! On-disk and API shapes for a local account: the stored record and mirror
+//! file ([`StoredUser`], [`UsersFile`]), the secret-free summary
+//! ([`UserSummary`]), why an account operation was refused ([`UserError`]),
+//! and the login verdict ([`Verdict`]).
+
 use serde::{Deserialize, Serialize};
 
 #[cfg(doc)]
-use super::{valid_name, UsersStore, STAMPS_SCOPE};
+use super::{valid_name, UsersStore};
 
 /// Why a user operation was refused.
 #[derive(Debug, thiserror::Error)]
@@ -38,7 +43,7 @@ pub struct StoredUser {
     pub app: bool,
 }
 
-fn is_false(value: &bool) -> bool {
+pub(super) fn is_false(value: &bool) -> bool {
     !*value
 }
 
@@ -62,21 +67,6 @@ pub struct UserSummary {
     pub updated_at: String,
     /// Whether it is an app-internal account ([`UsersStore::add_app`]).
     pub app: bool,
-}
-
-/// The two stamps that have no column of their own; see [`STAMPS_SCOPE`] —
-/// and, beside them, the one fact about an account that is not a time: whether
-/// it is app-internal. In the payload rather than a column for the same reason
-/// the stamps are: the schema is append-only, and nothing ever selects on it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Stamps {
-    #[serde(default)]
-    pub(super) created_at: String,
-    #[serde(default)]
-    pub(super) updated_at: String,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub(super) app: bool,
 }
 
 /// What a login attempt found.
