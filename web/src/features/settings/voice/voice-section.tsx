@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { SETTING_LABEL_CLASS, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SettingsPage } from "@/features/settings/settings-page";
 import { cn } from "@/lib/cn";
 import { voiceErrorText } from "./voice-errors";
 import {
@@ -136,8 +137,8 @@ export function VoiceProvidersView({
     </Button>
   );
   return (
-    <div data-voice-section="" className="px-3 pt-3 pb-6">
-      <SettingsColumn className="flex flex-col gap-3">
+    <SettingsPage frame="none" padding="page">
+      <SettingsColumn data-voice-section="" className="flex flex-col gap-3">
         <SettingsHint>
           {t("Voice input turns what you say into text with a speech-to-text provider; the default one is used. API keys are kept on this device and never shown again.")}
         </SettingsHint>
@@ -208,7 +209,7 @@ export function VoiceProvidersView({
             </div>
           ))}
       </SettingsColumn>
-    </div>
+    </SettingsPage>
   );
 }
 

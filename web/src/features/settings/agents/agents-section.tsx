@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { useTranslation } from "react-i18next";
 import { useMachineNavigate } from "@/app/machine-route";
 import { GlyphIcon } from "@/components/glyph";
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
 import { CLI_PROVIDERS, isCliProvider } from "@/features/accounts/providers";
@@ -437,7 +437,7 @@ export function AgentsSection() {
         : t("{{n}} agents", { n: acp.agents.length });
 
   return (
-    <Sheet>
+    <SettingsPage>
       <div ref={containerRef}>
         <AgentsPageHeader
           countText={totalAccountsText}
@@ -473,6 +473,6 @@ export function AgentsSection() {
           <ChatProviderSection />
         </ProviderSection>
       </div>
-    </Sheet>
+    </SettingsPage>
   );
 }

@@ -15,7 +15,7 @@ import { formatRelative, formatTime, formatUntil } from "@/lib/format";
 import { droppenCommand } from "@/lib/droppen-command";
 import { cn } from "@/lib/cn";
 import { disablePushOnSignOut } from "@/lib/push";
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import {
   SettingField,
   SettingsColumn,
@@ -296,7 +296,7 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
   const { t } = useTranslation();
   // Inside the access tab the sheet is the caller's; a second one would nest
   // scroll areas that each carry their own frame and registration marks.
-  const Page = embedded ? Fragment : Sheet;
+  const Page = embedded ? Fragment : SettingsPage;
   // Asked fresh rather than read from the module cache in `lib/auth`: this is
   // the page where the answer can change while it is open.
   const {

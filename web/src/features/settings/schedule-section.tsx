@@ -48,7 +48,7 @@ import {
 import { DirBrowser } from "@/features/sessions/dir-browser";
 import { cn } from "@/lib/cn";
 import { formatUntil, shortenHome } from "@/lib/format";
-import { Sheet } from "@/components/sheet";
+import { SettingsPage } from "@/features/settings/settings-page";
 import {
   SettingField,
   SettingsColumn,
@@ -800,7 +800,7 @@ export function ScheduleSection() {
   const tasks = data?.tasks ?? [];
 
   return (
-    <Sheet className="p-3">
+    <SettingsPage padding="all">
       <SettingsColumn>
         <SettingsHint>
           {t(
@@ -833,6 +833,6 @@ export function ScheduleSection() {
           </Button>
         )}
       </SettingsColumn>
-    </Sheet>
+    </SettingsPage>
   );
 }

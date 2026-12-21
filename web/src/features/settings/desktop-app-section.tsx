@@ -13,6 +13,7 @@ import {
   startAtLoginOffered,
 } from "@/lib/desktop-app";
 import { SettingRow, SettingsNote, SettingsSection } from "./layout";
+import { SettingsPage } from "./settings-page";
 
 /** The app's Start at Login state, following what it pushes; null before the first push. */
 function useDesktopSettings(): DesktopSettingsState | null {
@@ -56,7 +57,8 @@ export function DesktopAppSection() {
   const offered = startAtLoginOffered();
   const blocked = state ? !state.enabled : true;
   return (
-    <SettingsSection title={t("Desktop app")} data-testid="desktop-app-section">
+    <SettingsPage frame="none">
+      <SettingsSection title={t("Desktop app")} data-testid="desktop-app-section">
       <SettingRow
         data-audit-row="desktop-open"
         data-testid="desktop-open-in-browser"
@@ -102,5 +104,6 @@ export function DesktopAppSection() {
         </SettingRow>
       )}
     </SettingsSection>
+    </SettingsPage>
   );
 }
