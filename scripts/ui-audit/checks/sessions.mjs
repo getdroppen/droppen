@@ -479,6 +479,13 @@ async function auditSessionFromCopy(theme, view, context) {
  */
 async function auditSessionFromCopyState(page, theme, view, lang, variant, fail) {
   const live = variant === "live";
+  if (live && view.name === "mobile") {
+    const collapsedTa = page.locator("[data-session-view] [data-composer-collapsed] textarea");
+    if ((await collapsedTa.count()) > 0) {
+      await collapsedTa.click();
+      await page.waitForTimeout(80);
+    }
+  }
   const state = await page.evaluate(() => {
     const rect = (e) => {
       if (!e) return null;
@@ -2118,9 +2125,14 @@ async function auditComposerLayout(theme, view, context) {
       };
     });
 
-  // 1b. Session long-paths: desktop (1440/1280) keeps full model name untruncated; mobile (390) keeps summary beside effort and truncates model cleanly without overflow.
+  // 1b. Session long-paths: desktop (1440/1280) keeps full model name untruncated; mobile (390) expands from idle collapse, keeps summary beside effort, and truncates model cleanly without overflow.
   await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=long-paths&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
+  if (view.name === "mobile") {
+    await page.waitForSelector("[data-composer] textarea", { timeout: 5_000 });
+    await page.locator("[data-composer] textarea").click();
+    await page.waitForTimeout(80);
+  }
   await page.waitForFunction(
     () =>
       document.querySelector('[data-composer-bar] [role="combobox"][aria-label="model"]')?.textContent?.includes("Model Alpha Extended 2026"),
@@ -2431,11 +2443,48 @@ async function auditComposerLayout(theme, view, context) {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(100);
 
-    // 4b. Narrow squeeze check at 360, 375, and 390 (single row via <25rem icon-only permission + caret-less summary)
-    //     plus 430 (>=25rem tray: full permission text + summary caret kept, still single row).
+    // 4b. Mobile idle collapse + narrow squeeze check at 360, 375, 390, and 430.
+    //     First verify collapsed idle state (44px single-row bar, Turbo danger shield, Mic visible, toolbar hidden+inert, V1-V5 clean),
+    //     then click textarea to expand and assert single-row squeeze invariants.
     await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&theme=${theme}`);
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    await page.waitForSelector("[data-composer-collapsed] textarea", { timeout: 5_000 });
+    await page.waitForTimeout(80);
+    const collapsedVisuals = await inspectVisualInvariants(page, { only: "[data-composer], [data-collapsed-danger], [data-voice-button]" });
+    const collapsedCheck = await page.evaluate(() => {
+      const card = document.querySelector("[data-composer]");
+      const bar = document.querySelector("[data-composer-bar]");
+      const danger = document.querySelector("[data-collapsed-danger]");
+      const voice = document.querySelector("[data-voice-button]");
+      const cr = card?.getBoundingClientRect() ?? null;
+      return {
+        collapsed: card?.hasAttribute("data-composer-collapsed") ?? false,
+        cardH: cr ? +cr.height.toFixed(1) : 0,
+        barHidden: bar ? bar.hasAttribute("hidden") && getComputedStyle(bar).display === "none" : false,
+        barInert: bar ? bar.inert : false,
+        dangerSignal: danger?.getAttribute("data-signal") ?? null,
+        dangerLabel: danger?.getAttribute("aria-label") ?? "",
+        voiceCount: document.querySelectorAll("[data-voice-button]").length,
+        voiceVisible: Boolean(voice && voice.getBoundingClientRect().width >= 29 && voice.getBoundingClientRect().height >= 29),
+      };
+    });
+    if (
+      !collapsedCheck.collapsed ||
+      collapsedCheck.cardH > 46 ||
+      collapsedCheck.cardH < 40 ||
+      !collapsedCheck.barHidden ||
+      !collapsedCheck.barInert ||
+      collapsedCheck.dangerSignal !== "danger" ||
+      !collapsedCheck.dangerLabel.includes("Turbo") ||
+      collapsedCheck.voiceCount !== 1 ||
+      !collapsedCheck.voiceVisible ||
+      collapsedVisuals.invalidRadiusShadow.length > 0 ||
+      collapsedVisuals.invalidColor.length > 0
+    ) {
+      fail("composer.mobile-idle-collapse", { collapsedCheck, collapsedVisuals }, "mobile idle existing session collapses to ~44px bar with hidden+inert toolbar, 1 visible mic button, Turbo danger shield, and V1-V5 compliance");
+    }
+    await page.locator("[data-composer] textarea").click();
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]:visible", { timeout: 5_000 });
     for (const width of [360, 375, 390, 430]) {
       await page.setViewportSize({ width, height: view.height });
       await page.waitForTimeout(80);
@@ -2508,7 +2557,9 @@ async function auditComposerLayout(theme, view, context) {
     // 4b-2. Ultra-narrow mobile 50/50 split pane (195px inside 390px phone): left controls wrap cleanly with zero overlap and model icon+caret strictly inside model trigger.
     await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=squeeze&paneWidth=195&theme=${theme}`);
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForSelector("[data-composer-bar] [data-tray-summary]", { timeout: 5_000 });
+    await page.waitForSelector("[data-composer] textarea", { timeout: 5_000 });
+    await page.locator("[data-composer] textarea").click();
+    await page.waitForSelector("[data-composer-bar] [data-tray-summary]:visible", { timeout: 5_000 });
     await page.waitForTimeout(80);
     const pane195Tray = await measureTrayTop();
     const pane195Bar = await measureToolbarGeometry();
@@ -3326,11 +3377,20 @@ async function auditPermissionPending(theme, view, context) {
   const load = async (scenario) => {
     await page.goto(`${base}ui-audit/index.html?fixture=permission-pending&scenario=${scenario}&theme=${theme}&lang=en`);
     await page.evaluate(() => document.fonts.ready);
+    if (isMobile) {
+      await page.waitForSelector("[data-composer] textarea", { timeout: 10_000 });
+      const collapsedTa = page.locator("[data-composer-collapsed] textarea");
+      if ((await collapsedTa.count()) > 0) {
+        await collapsedTa.click();
+        await page.waitForTimeout(80);
+      }
+    }
     await page.locator('[role="combobox"][aria-label^="permission"]').first().waitFor({ timeout: 10_000 });
     await page.waitForTimeout(150);
   };
 
   const checkBarAndVisuals = async (tag, opts = {}) => {
+    if (isMobile) await page.waitForTimeout(200);
     const visuals = await inspectVisualInvariants(page);
     const metrics = await page.evaluate(() => {
       const bar = document.querySelector("[data-permission-pending-bar]");

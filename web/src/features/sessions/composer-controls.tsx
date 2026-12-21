@@ -819,6 +819,7 @@ export function ModelSelect({
         onBlur={() => finish(draft)}
         autoComplete="off"
         spellCheck={false}
+        data-custom-model-input=""
         aria-label={t("custom model id")}
         placeholder="GLM-4.6 / claude-opus-5 …"
         className={cn(
