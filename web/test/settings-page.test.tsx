@@ -10,10 +10,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { I18nextProvider } from "react-i18next";
 import { SettingsPage } from "../src/features/settings/settings-page.js";
+import { VoiceProvidersView } from "../src/features/settings/voice/voice-section.js";
+import { makeI18n } from "./render.js";
 
 const src = fileURLToPath(new URL("../src", import.meta.url));
 const read = (rel: string) => readFileSync(`${src}/${rel}`, "utf8");
+const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } } });
 
 test("framed SettingsPage renders the drafting Sheet with optional uniform padding", () => {
   const plain = renderToStaticMarkup(
@@ -37,7 +41,7 @@ test("framed SettingsPage renders the drafting Sheet with optional uniform paddi
   assert.match(padded, /<p>schedule body<\/p>/);
 });
 
-test("unframed SettingsPage omits Sheet and adds a wrapper only when padding or className is requested", () => {
+test("unframed SettingsPage omits Sheet and adds a wrapper only when padding is requested", () => {
   const bare = renderToStaticMarkup(
     <SettingsPage frame="none">
       <section data-testid="desktop-app-section">desktop body</section>
@@ -47,14 +51,30 @@ test("unframed SettingsPage omits Sheet and adds a wrapper only when padding or 
   assert.doesNotMatch(bare, /sheet-mark/);
   assert.equal(bare, '<section data-testid="desktop-app-section">desktop body</section>');
 
-  const voice = renderToStaticMarkup(
-    <SettingsPage frame="none" padding="page">
-      <div data-voice-section="">voice body</div>
+  const padded = renderToStaticMarkup(
+    <SettingsPage frame="none" padding="all">
+      <p>padded body</p>
     </SettingsPage>,
   );
-  assert.doesNotMatch(voice, /data-sheet/);
-  assert.doesNotMatch(voice, /sheet-mark/);
-  assert.equal(voice, '<div class="px-3 pt-3 pb-6"><div data-voice-section="">voice body</div></div>');
+  assert.doesNotMatch(padded, /data-sheet/);
+  assert.doesNotMatch(padded, /sheet-mark/);
+  assert.equal(padded, '<div class="p-3"><p>padded body</p></div>');
+});
+
+test("VoiceProvidersView keeps data-voice-section on the outer px-3 pt-3 pb-6 wrapper", () => {
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <VoiceProvidersView
+        state={{ kind: "ready", providers: [], defaultId: null }}
+        onAdd={() => undefined}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        onSetDefault={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.doesNotMatch(html, /data-sheet/);
+  assert.match(html, /^<div data-voice-section="" class="px-3 pt-3 pb-6"><div class="w-full max-w-3xl flex flex-col gap-3">/);
 });
 
 test("all eight settings categories render through SettingsPage and do not import Sheet directly", () => {

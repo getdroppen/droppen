@@ -1,14 +1,12 @@
 import type { ReactNode } from "react";
 import { Sheet } from "@/components/sheet";
-import { cn } from "@/lib/cn";
 
 export type SettingsPageFrame = "sheet" | "none";
-export type SettingsPagePadding = "none" | "all" | "page";
+export type SettingsPagePadding = "none" | "all";
 
 const PADDING_CLASS: Record<SettingsPagePadding, string | undefined> = {
   none: undefined,
   all: "p-3",
-  page: "px-3 pt-3 pb-6",
 };
 
 export interface SettingsPageProps {
@@ -22,11 +20,8 @@ export interface SettingsPageProps {
    * Outer padding applied to the page container.
    * - `"none"` (default): sections own their inner spacing.
    * - `"all"`: uniform 12px padding (`p-3`).
-   * - `"page"`: 12px horizontal/top and 24px bottom padding (`px-3 pt-3 pb-6`).
    */
   padding?: SettingsPagePadding;
-  className?: string;
-  scrollClassName?: string;
   children: ReactNode;
 }
 
@@ -40,18 +35,11 @@ export interface SettingsPageProps {
 export function SettingsPage({
   frame = "sheet",
   padding = "none",
-  className,
-  scrollClassName,
   children,
 }: SettingsPageProps) {
   const paddingClass = PADDING_CLASS[padding];
   if (frame === "none") {
-    const outerClass = cn(paddingClass, className);
-    return outerClass ? <div className={outerClass}>{children}</div> : <>{children}</>;
+    return paddingClass ? <div className={paddingClass}>{children}</div> : <>{children}</>;
   }
-  return (
-    <Sheet className={cn(paddingClass, className)} scrollClassName={scrollClassName}>
-      {children}
-    </Sheet>
-  );
+  return <Sheet className={paddingClass}>{children}</Sheet>;
 }

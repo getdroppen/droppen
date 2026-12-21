@@ -137,78 +137,80 @@ export function VoiceProvidersView({
     </Button>
   );
   return (
-    <SettingsPage frame="none" padding="page">
-      <SettingsColumn data-voice-section="" className="flex flex-col gap-3">
-        <SettingsHint>
-          {t("Voice input turns what you say into text with a speech-to-text provider; the default one is used. API keys are kept on this device and never shown again.")}
-        </SettingsHint>
+    <SettingsPage frame="none">
+      <div data-voice-section="" className="px-3 pt-3 pb-6">
+        <SettingsColumn className="flex flex-col gap-3">
+          <SettingsHint>
+            {t("Voice input turns what you say into text with a speech-to-text provider; the default one is used. API keys are kept on this device and never shown again.")}
+          </SettingsHint>
 
-        {state.kind === "loading" && (
-          <p data-voice-loading="" className="font-mono text-2xs text-faint">
-            {t("loading…")}
-          </p>
-        )}
+          {state.kind === "loading" && (
+            <p data-voice-loading="" className="font-mono text-2xs text-faint">
+              {t("loading…")}
+            </p>
+          )}
 
-        {state.kind === "unsupported" && (
-          <div data-voice-unsupported="">
-            <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
-              {t("This device’s Droppen version does not support voice input yet. Update Droppen on the device to set it up.")}
-            </SettingsNote>
-          </div>
-        )}
-
-        {state.kind === "forbidden" && (
-          <div data-voice-forbidden="">
-            <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
-              {state.message || t("Voice input settings need a primary account login on a full device.")}
-            </SettingsNote>
-          </div>
-        )}
-
-        {state.kind === "error" && (
-          <div data-voice-error="" className="flex flex-wrap items-center gap-2">
-            <SettingsNote as="span" tone="danger" mono={false} className="text-xs">
-              {state.message}
-            </SettingsNote>
-            {onRetry && <Button onClick={onRetry}>{t("retry")}</Button>}
-          </div>
-        )}
-
-        {state.kind === "ready" &&
-          (state.providers.length > 0 ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {addButton(state.providers.length >= MAX_VOICE_PROVIDERS)}
-                {state.providers.length >= MAX_VOICE_PROVIDERS && (
-                  <span className="font-mono text-2xs text-faint">
-                    {t("limit reached ({{n}} providers)", { n: MAX_VOICE_PROVIDERS })}
-                  </span>
-                )}
-              </div>
-              <ul data-voice-list="" className="flex flex-col gap-2.5">
-                {state.providers.map((provider) => (
-                  <VoiceProviderRow
-                    key={provider.id}
-                    provider={provider}
-                    isDefault={provider.id === state.defaultId}
-                    busy={busyIds.has(provider.id)}
-                    error={rowErrors[provider.id] ?? null}
-                    onEdit={() => onEdit(provider)}
-                    onDelete={() => onDelete(provider)}
-                    onSetDefault={() => onSetDefault(provider)}
-                  />
-                ))}
-              </ul>
-            </>
-          ) : (
-            <div data-voice-empty="" className="flex flex-col items-start gap-2.5 rounded-md border border-border p-3">
-              <p className="text-xs leading-[18px] text-muted">
-                {t("No voice providers yet. Add OpenAI, OpenRouter, Gemini, Fish Audio or an OpenAI-compatible address to use voice input.")}
-              </p>
-              {addButton()}
+          {state.kind === "unsupported" && (
+            <div data-voice-unsupported="">
+              <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
+                {t("This device’s Droppen version does not support voice input yet. Update Droppen on the device to set it up.")}
+              </SettingsNote>
             </div>
-          ))}
-      </SettingsColumn>
+          )}
+
+          {state.kind === "forbidden" && (
+            <div data-voice-forbidden="">
+              <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
+                {state.message || t("Voice input settings need a primary account login on a full device.")}
+              </SettingsNote>
+            </div>
+          )}
+
+          {state.kind === "error" && (
+            <div data-voice-error="" className="flex flex-wrap items-center gap-2">
+              <SettingsNote as="span" tone="danger" mono={false} className="text-xs">
+                {state.message}
+              </SettingsNote>
+              {onRetry && <Button onClick={onRetry}>{t("retry")}</Button>}
+            </div>
+          )}
+
+          {state.kind === "ready" &&
+            (state.providers.length > 0 ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {addButton(state.providers.length >= MAX_VOICE_PROVIDERS)}
+                  {state.providers.length >= MAX_VOICE_PROVIDERS && (
+                    <span className="font-mono text-2xs text-faint">
+                      {t("limit reached ({{n}} providers)", { n: MAX_VOICE_PROVIDERS })}
+                    </span>
+                  )}
+                </div>
+                <ul data-voice-list="" className="flex flex-col gap-2.5">
+                  {state.providers.map((provider) => (
+                    <VoiceProviderRow
+                      key={provider.id}
+                      provider={provider}
+                      isDefault={provider.id === state.defaultId}
+                      busy={busyIds.has(provider.id)}
+                      error={rowErrors[provider.id] ?? null}
+                      onEdit={() => onEdit(provider)}
+                      onDelete={() => onDelete(provider)}
+                      onSetDefault={() => onSetDefault(provider)}
+                    />
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <div data-voice-empty="" className="flex flex-col items-start gap-2.5 rounded-md border border-border p-3">
+                <p className="text-xs leading-[18px] text-muted">
+                  {t("No voice providers yet. Add OpenAI, OpenRouter, Gemini, Fish Audio or an OpenAI-compatible address to use voice input.")}
+                </p>
+                {addButton()}
+              </div>
+            ))}
+        </SettingsColumn>
+      </div>
     </SettingsPage>
   );
 }

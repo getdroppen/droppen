@@ -59,51 +59,51 @@ export function DesktopAppSection() {
   return (
     <SettingsPage frame="none">
       <SettingsSection title={t("Desktop app")} data-testid="desktop-app-section">
-      <SettingRow
-        data-audit-row="desktop-open"
-        data-testid="desktop-open-in-browser"
-        label={t("Open in Browser")}
-        hint={t("Open this device's Droppen page in your browser, signed in.")}
-      >
-        <Button variant="secondary" onClick={() => openInBrowser()}>
-          {t("Open in Browser")}
-        </Button>
-      </SettingRow>
-      {offered && state && (
         <SettingRow
-          data-audit-row="desktop-login"
-          data-testid="desktop-start-at-login-row"
-          label={t("Start Droppen at login")}
-          hint={t("Starts Droppen when you log in, so this device stays reachable after a restart.")}
-          labelExtra={
-            <>
-              {!state.enabled && (
-                <SettingsNote mono={false} className="mt-0.5 block">
-                  {t("Move Droppen to Applications first.")}
-                </SettingsNote>
-              )}
-              {state.note && (
-                <SettingsNote tone="warn" mono={false} className="mt-1 flex flex-wrap items-center gap-2">
-                  {t("Allow Droppen in Login Items.")}
-                  <Button variant="secondary" onClick={() => openLoginItems()}>
-                    {t("Open Login Items")}
-                  </Button>
-                </SettingsNote>
-              )}
-            </>
-          }
+          data-audit-row="desktop-open"
+          data-testid="desktop-open-in-browser"
+          label={t("Open in Browser")}
+          hint={t("Open this device's Droppen page in your browser, signed in.")}
         >
-          <Switch
-            on={state.checked}
-            blocked={blocked}
-            label={t("Start Droppen at login")}
-            labelHidden
-            onChange={(on) => setDesktopStartAtLogin(on)}
-            testId="desktop-start-at-login"
-          />
+          <Button variant="secondary" onClick={() => openInBrowser()}>
+            {t("Open in Browser")}
+          </Button>
         </SettingRow>
-      )}
-    </SettingsSection>
+        {offered && state && (
+          <SettingRow
+            data-audit-row="desktop-login"
+            data-testid="desktop-start-at-login-row"
+            label={t("Start Droppen at login")}
+            hint={t("Starts Droppen when you log in, so this device stays reachable after a restart.")}
+            labelExtra={
+              <>
+                {!state.enabled && (
+                  <SettingsNote mono={false} className="mt-0.5 block">
+                    {t("Move Droppen to Applications first.")}
+                  </SettingsNote>
+                )}
+                {state.note && (
+                  <SettingsNote tone="warn" mono={false} className="mt-1 flex flex-wrap items-center gap-2">
+                    {t("Allow Droppen in Login Items.")}
+                    <Button variant="secondary" onClick={() => openLoginItems()}>
+                      {t("Open Login Items")}
+                    </Button>
+                  </SettingsNote>
+                )}
+              </>
+            }
+          >
+            <Switch
+              on={state.checked}
+              blocked={blocked}
+              label={t("Start Droppen at login")}
+              labelHidden
+              onChange={(on) => setDesktopStartAtLogin(on)}
+              testId="desktop-start-at-login"
+            />
+          </SettingRow>
+        )}
+      </SettingsSection>
     </SettingsPage>
   );
 }
