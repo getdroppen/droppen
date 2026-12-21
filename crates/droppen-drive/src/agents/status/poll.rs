@@ -14,7 +14,7 @@ use crate::Drive;
 
 use super::super::token::AgentsCaller;
 use super::delivery::{one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot};
-use super::store::{forget_held, parent_of, persist_held, prune_rows, read_last, watchers_of, watching, Held, Watcher, Watching};
+use super::store::{forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching};
 use super::{
     classify_error, Drove, ErrorKind, Rotated, StatusEvent, TurnEnded, ANCESTORS_MAX, DEPTH_FADES_AFTER, DETAIL_CHARS, EXIT_ECHO_WINDOW_MS,
     INDEX_REFRESH_TICKS, PRUNE_EVERY_TICKS, ROTATION_POLL, STALE_INPUT,
@@ -70,7 +70,7 @@ pub(super) async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, 
         // with its lineage or kept until the lineage lands.
         let mut tracker = drive.agent_status.tracker();
         ended.drove = tracker.close_turn(&subject, &queued, ended.at);
-        let found = watchers_of(&drive.paths, &subject);
+        let found = WatchStore(&drive.paths).watchers_of(&subject);
         if found.is_empty() {
             tracker.stash(subject.clone(), ended, Instant::now());
             None
@@ -112,7 +112,7 @@ pub(in crate::agents) async fn adopt(drive: &Arc<Drive>, source: Source, id: &st
             ended.drove.depth = ended.drove.depth.max(opening);
             track.inputs.clear();
         }
-        let found = watchers_of(&drive.paths, &subject);
+        let found = WatchStore(&drive.paths).watchers_of(&subject);
         if found.is_empty() {
             return;
         }
@@ -185,7 +185,7 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
     let watched = match watched.filter(|_| !prune) {
         Some(watched) => watched,
         None => {
-            let built = Arc::new(watching(&drive.paths));
+            let built = Arc::new(WatchStore(&drive.paths).watching());
             let mut tracker = drive.agent_status.tracker();
             let ticks = tracker.ticks;
             tracker.index = Some((built.clone(), ticks));
@@ -302,7 +302,7 @@ impl StatusPoller<'_> {
             .or_else(|| drive.providers.injection_for(source, id).and_then(|injection| injection.finished_at.0))
             .unwrap_or_else(|| format!("@{}", ended.at_ms));
         let key = format!("{}|{}|{length}", event.as_str(), kind.map(ErrorKind::as_str).unwrap_or("-"));
-        let repeated = read_last(&drive.paths, subject).turn.as_deref() == Some(key.as_str())
+        let repeated = WatchStore(&drive.paths).read_last(subject).turn.as_deref() == Some(key.as_str())
             || drive.agent_status.tracker().held.get(subject).is_some_and(|held| held.key == key);
         if repeated {
             tracing::debug!(session = %subject, %key, "agents: status unchanged; no receipt");
@@ -370,7 +370,7 @@ impl StatusPoller<'_> {
         };
         linked
             .into_iter()
-            .filter(|child| parent_of(&drive.paths, child).as_deref() == Some(parent))
+            .filter(|child| WatchStore(&drive.paths).parent_of(child).as_deref() == Some(parent))
             .collect()
     }
 
@@ -447,7 +447,9 @@ impl StatusPoller<'_> {
         let drive = self.0;
         let mut current = subject.to_string();
         for _ in 0..ANCESTORS_MAX {
-            let Some(parent) = parent_of(&drive.paths, &current) else { return };
+            let Some(parent) = WatchStore(&drive.paths).parent_of(&current) else {
+                return;
+            };
             if !drive.agent_status.tracker().held.contains_key(&parent) || !self.report_up_ready(&parent).await {
                 return;
             }
@@ -504,7 +506,8 @@ impl StatusPoller<'_> {
     async fn fire_held(&self, subject: &str, held: Held, capped: Option<HeldFor>) {
         let drive = self.0;
         let Some(parsed) = AgentsCaller::parse(subject) else { return };
-        let receivers: Vec<String> = watchers_of(&drive.paths, subject)
+        let receivers: Vec<String> = WatchStore(&drive.paths)
+            .watchers_of(subject)
             .into_iter()
             .filter(|w| w.report_to && w.events.contains(&StatusEvent::TurnEnd))
             .map(|w| w.receiver)
@@ -573,7 +576,7 @@ impl StatusPoller<'_> {
     async fn report_exit(&self, subject: &str, found: &[Watcher], now: i64) {
         let drive = self.0;
         let Some(parsed) = AgentsCaller::parse(subject) else { return };
-        let last = read_last(&drive.paths, subject);
+        let last = WatchStore(&drive.paths).read_last(subject);
         let reported_death = last.turn.as_deref().is_some_and(|key| key.starts_with("error|process_exit|"));
         if reported_death && now.saturating_sub(last.turn_at) < EXIT_ECHO_WINDOW_MS {
             tracing::debug!(session = %subject, "agents: the failed turn already reported this exit");
@@ -609,7 +612,7 @@ impl StatusPoller<'_> {
             if now.saturating_sub(pending.created_ms) < after_ms {
                 continue;
             }
-            if read_last(&drive.paths, subject).waiting.as_deref() == Some(pending.request_id.as_str()) {
+            if WatchStore(&drive.paths).read_last(subject).waiting.as_deref() == Some(pending.request_id.as_str()) {
                 continue;
             }
             let facts = Facts::read(drive, parsed.source(), parsed.id()).await;

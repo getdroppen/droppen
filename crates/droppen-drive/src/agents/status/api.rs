@@ -26,7 +26,7 @@ use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
 use super::delivery::{dispatch, send_receipts, Facts, Sending, Slot, SEND_PREFIX};
 use super::poll::{busy_after, queued_of, tick, turn_ended_as, turn_notice};
-use super::store::{set_muted, set_subscription, watchers_of, Held, HELD_PREFIX};
+use super::store::{Held, WatchStore, HELD_PREFIX};
 use super::{Drove, ErrorKind, InputKind, StatusEvent, TurnEnded, POLL_INTERVAL};
 
 /// Choose which status events of another session the caller receives.
@@ -145,7 +145,7 @@ impl Alerts for StatusAlerts {
 
 async fn report_retire_timeout(drive: &Arc<Drive>, source: Source, id: &str, message: &str) {
     let subject = key_of(source, id);
-    let found = watchers_of(&drive.paths, &subject);
+    let found = WatchStore(&drive.paths).watchers_of(&subject);
     let receivers: Vec<String> = found
         .iter()
         .filter(|w| w.events.contains(&StatusEvent::Error))
@@ -305,7 +305,7 @@ pub async fn subscribe_agent_status(
         return Err(ApiError::bad_request("cannot subscribe to your own status"));
     }
     let report_to = all_meta.get(&target).is_some_and(|meta| meta.report_to.trim() == caller_ref);
-    set_subscription(&drive.paths, &target, &caller_ref, &events, report_to);
+    WatchStore(&drive.paths).set_subscription(&target, &caller_ref, &events, report_to);
     drive.agent_status.invalidate();
 
     let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
@@ -339,7 +339,7 @@ pub async fn set_agent_status_receipts(
     let drive = &state.drive;
     validate_caller(drive, &caller, None).await?;
     let caller_ref = caller.key();
-    set_muted(&drive.paths, &caller_ref, !body.enabled);
+    WatchStore(&drive.paths).set_muted(&caller_ref, !body.enabled);
     drive.agent_status.invalidate();
     store::record_audit(
         &drive.paths,
