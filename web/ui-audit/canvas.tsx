@@ -187,6 +187,8 @@ export async function mountCanvas(query: URLSearchParams): Promise<void> {
       <PaneTreeView api={SPLIT_API} renderLeaf={renderLeaf} />
     ) : part === "solo" ? (
       <SoloView />
+    ) : part === "list-long" ? (
+      <RoutedView earlier={100_400} />
     ) : (
       <RoutedView earlier={99_400} />
     );
