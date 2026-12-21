@@ -7,6 +7,7 @@ export type PreviewScenarioId =
   | "workspace-default"
   | "session-streaming"
   | "session-tools"
+  | "session-turn-running"
   | "session-background"
   | "session-approvals"
   | "session-cross-agent"
@@ -133,6 +134,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "Collapsed StepGroup, Claude/MCP/Codex/ACP tools, failed/rejected/running/background, 35-line fold",
     defaultRoute: "/sessions/claude/sess-tool-matrix",
+  },
+  {
+    id: "session-turn-running",
+    label: "Session · Active turn call",
+    group: "sessions",
+    description: "Interrupted previous turn with an orphaned call beside a running call in the active turn",
+    defaultRoute: "/sessions/acp/sess-turn-running",
   },
   {
     id: "session-background",
