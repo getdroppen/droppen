@@ -504,7 +504,7 @@ const MOBILE_NAV = [
   { label: "Settings", icon: GearIcon, active: false },
 ] as const;
 
-function MobileNoticesPart({ show }: { show: "toast" | "downloads" | "both" | "dynamic" }) {
+function MobileNoticesPart({ show, hasDock = true }: { show: "toast" | "downloads" | "both" | "dynamic"; hasDock?: boolean }) {
   const { t } = useTranslation();
   const dynamic = show === "dynamic";
   const [draft, setDraft] = useState(
@@ -550,47 +550,49 @@ function MobileNoticesPart({ show }: { show: "toast" | "downloads" | "both" | "d
               The repository separates shared protocol types from the runtime services. Run the workspace checks before opening a pull request.
             </p>
           </div>
-          <div data-testid="composer-bottom-dock" className="pb-safe shrink-0 border-t border-border bg-panel">
-            <ActivityBar
-              banner={{ kind: "working", queued: QUEUED_MESSAGES.length }}
-              subtask={null}
-              progress={{ startedAtMs: Date.now() - 42_000, lastActivityMs: Date.now() - 2_000, items: 4 }}
-              stopping={false}
-              onStop={noop}
-            />
-            <ServerQueueList
-              source="claude"
-              messages={QUEUED_MESSAGES}
-              pendingId={null}
-              restartId={null}
-              notice={null}
-              onSteer={noop}
-              onDrop={noop}
-            />
-            <div className="px-3 pt-2 pb-3 max-md:px-2 max-md:pb-2">
-              <ComposerBox
-                tray={
-                  <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1 font-mono text-2xs text-muted">
-                    <span>Studio Workstation</span>
-                    <span className="text-faint">~/workspace/shop-api</span>
-                    {dynamic && <span className="text-faint">feat/layout · 32 ms</span>}
-                  </div>
-                }
-                attachments={NO_ATTACHMENTS}
-                allowVoice={false}
-                text={draft}
-                onText={setDraft}
-                placeholder="Write a message"
-                onSubmit={noop}
-                chips={
-                  <span className="inline-flex h-7.5 items-center rounded-sm px-2 font-mono text-2xs text-muted">
-                    Model A · High
-                  </span>
-                }
-                send={{ disabled: false, label: t("send"), busy: false }}
+          {hasDock && (
+            <div data-testid="composer-bottom-dock" className="pb-safe shrink-0 border-t border-border bg-panel">
+              <ActivityBar
+                banner={{ kind: "working", queued: QUEUED_MESSAGES.length }}
+                subtask={null}
+                progress={{ startedAtMs: Date.now() - 42_000, lastActivityMs: Date.now() - 2_000, items: 4 }}
+                stopping={false}
+                onStop={noop}
               />
+              <ServerQueueList
+                source="claude"
+                messages={QUEUED_MESSAGES}
+                pendingId={null}
+                restartId={null}
+                notice={null}
+                onSteer={noop}
+                onDrop={noop}
+              />
+              <div className="px-3 pt-2 pb-3 max-md:px-2 max-md:pb-2">
+                <ComposerBox
+                  tray={
+                    <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1 font-mono text-2xs text-muted">
+                      <span>Studio Workstation</span>
+                      <span className="text-faint">~/workspace/shop-api</span>
+                      {dynamic && <span className="text-faint">feat/layout · 32 ms</span>}
+                    </div>
+                  }
+                  attachments={NO_ATTACHMENTS}
+                  allowVoice={false}
+                  text={draft}
+                  onText={setDraft}
+                  placeholder="Write a message"
+                  onSubmit={noop}
+                  chips={
+                    <span className="inline-flex h-7.5 items-center rounded-sm px-2 font-mono text-2xs text-muted">
+                      Model A · High
+                    </span>
+                  }
+                  send={{ disabled: false, label: t("send"), busy: false }}
+                />
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
       <SetupToasts />
@@ -705,13 +707,14 @@ export async function mountSetupCorners(query: URLSearchParams): Promise<void> {
   if (part === "mobile-notices") {
     mountMockMachine();
     const show = (query.get("show") as "toast" | "downloads" | "both" | "dynamic" | null) ?? "both";
+    const hasDock = query.get("dock") !== "0";
     dismissSetupToast();
     if (show === "toast" || show === "both") {
       showSetupToast(LANDED, undefined, 3_600_000);
     } else if (show === "dynamic") {
       showSetupToast(LONG_TOAST, undefined, 3_600_000);
     }
-    renderAuditApp(<MobileNoticesPart show={show} />, { queryClient: client, icons: true });
+    renderAuditApp(<MobileNoticesPart show={show} hasDock={hasDock} />, { queryClient: client, icons: true });
     return;
   }
 

@@ -308,7 +308,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
       });
       await snap(page, { path: `${out}/setup-corners-errors-${theme}-${view.name}.png`, animations: "disabled" });
 
-      // 11. Mobile 390 elevation over full bottom dock (ActivityBar + ServerQueue + Composer + Nav) & desktop invariance
+      // 11. Elevation over full bottom dock (ActivityBar + ServerQueue + Composer + Nav on mobile) on both mobile and desktop
       for (const show of ["toast", "downloads", "both"]) {
         await visit(`part=mobile-notices&show=${show}`);
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -324,67 +324,104 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
           continue;
         }
 
-        const checkClearsDock = (label, rect) => {
-          if (rect.left < -0.5 || rect.right > geom.win.w + 0.5 || rect.top < -0.5 || rect.bottom > geom.win.h + 0.5) {
-            fail(`${label}.inside`, { rect, win: geom.win }, "strictly inside viewport");
+        const checkClearsDock = (label, rect, g = geom) => {
+          if (rect.left < -0.5 || rect.right > g.win.w + 0.5 || rect.top < -0.5 || rect.bottom > g.win.h + 0.5) {
+            fail(`${label}.inside`, { rect, win: g.win }, "strictly inside viewport");
           }
-          if (rectsOverlap(rect, geom.dock) || rectsOverlap(rect, geom.activity) || rectsOverlap(rect, geom.composer) || rectsOverlap(rect, geom.send)) {
-            fail(`${label}.overlaps-dock`, { rect, dock: geom.dock, activity: geom.activity, composer: geom.composer }, "does not overlap full bottom dock (ActivityBar, ServerQueue, Composer)");
+          if (rectsOverlap(rect, g.dock) || rectsOverlap(rect, g.activity) || rectsOverlap(rect, g.composer) || rectsOverlap(rect, g.send)) {
+            fail(`${label}.overlaps-dock`, { rect, dock: g.dock, activity: g.activity, composer: g.composer }, "does not overlap full bottom dock (ActivityBar, ServerQueue, Composer)");
           }
-          if (geom.stopBtn && rectsOverlap(rect, geom.stopBtn)) {
-            fail(`${label}.overlaps-stop`, { rect, stopBtn: geom.stopBtn }, "does not overlap ActivityBar Stop button");
+          if (g.stopBtn && rectsOverlap(rect, g.stopBtn)) {
+            fail(`${label}.overlaps-stop`, { rect, stopBtn: g.stopBtn }, "does not overlap ActivityBar Stop button");
           }
-          for (const qb of geom.queueBtns) {
+          for (const qb of g.queueBtns) {
             if (rectsOverlap(rect, qb)) {
               fail(`${label}.overlaps-queue-btn`, { rect, qb }, "does not overlap ServerQueue action buttons");
               break;
             }
           }
-          if (geom.nav && rectsOverlap(rect, geom.nav)) {
-            fail(`${label}.overlaps-nav`, { rect, nav: geom.nav }, "does not overlap mobile bottom nav");
+          if (mobile && g.nav && rectsOverlap(rect, g.nav)) {
+            fail(`${label}.overlaps-nav`, { rect, nav: g.nav }, "does not overlap mobile bottom nav");
           }
-          if (rect.bottom > geom.dock.top + 0.5) {
-            fail(`${label}.above-dock`, { rectBottom: rect.bottom, dockTop: geom.dock.top }, "sits above the entire bottom dock");
+          if (rect.bottom > g.dock.top + 0.5) {
+            fail(`${label}.above-dock`, { rectBottom: rect.bottom, dockTop: g.dock.top }, "sits above the entire bottom dock");
           }
         };
 
         if (show === "toast" || show === "both") {
           if (!geom.toast) fail(`notices-${show}.toast-found`, null, "setup toast rendered");
-          else if (mobile) checkClearsDock(`notices-${show}.toast`, geom.toast);
-          else if (geom.toastInlineBottom !== "" || geom.toastBottomCss !== "64px") {
-            fail(`notices-${show}.desktop-toast-pos`, { inline: geom.toastInlineBottom, css: geom.toastBottomCss }, "desktop toast untouched (bottom-16 / 64px, no inline override)");
-          }
+          else checkClearsDock(`notices-${show}.toast`, geom.toast);
         }
 
         if (show === "downloads" || show === "both") {
           if (!geom.transfers) fail(`notices-${show}.downloads-found`, null, "blob transfers rendered");
-          else if (mobile) checkClearsDock(`notices-${show}.downloads`, geom.transfers);
-          else if (geom.transfersInlineBottom !== "" || geom.transfersBottomCss !== "12px" || geom.transfersRightCss !== "12px") {
-            fail(`notices-${show}.desktop-downloads-pos`, { inline: geom.transfersInlineBottom, bottom: geom.transfersBottomCss, right: geom.transfersRightCss }, "desktop downloads untouched (bottom-3 right-3, no inline override)");
+          else checkClearsDock(`notices-${show}.downloads`, geom.transfers);
+        }
+
+        if (show === "both" && geom.toast && geom.transfers) {
+          if (rectsOverlap(geom.toast, geom.transfers)) {
+            fail("notices-both.overlap", { toast: geom.toast, transfers: geom.transfers }, "toast and downloads do not overlap");
+          }
+          if (geom.transfers.bottom > geom.toast.top + 0.5) {
+            fail("notices-both.stack-order", { toastTop: geom.toast.top, transfersBottom: geom.transfers.bottom }, "downloads stack above toast");
           }
         }
 
-        if (show === "both" && mobile && geom.toast && geom.transfers && rectsOverlap(geom.toast, geom.transfers)) {
-          fail("notices-both.overlap", { toast: geom.toast, transfers: geom.transfers }, "toast and downloads do not overlap on mobile");
-        }
-
-        if (mobile) {
-          await snap(page, { path: `${out}/setup-corners-notices-${show}-${theme}-${view.name}.png`, animations: "disabled" });
-        }
+        await snap(page, { path: `${out}/setup-corners-notices-${show}-${theme}-${view.name}.png`, animations: "disabled" });
       }
 
-      // 12. Desktop invariance at 1225px & 1280px (floating-bottom.ts stays completely inert)
+      // 12. Desktop elevation at 1225px & 1280px (above composer, stacked, dismiss fallback) + non-composer page invariance
       if (!mobile) {
         await visit("part=mobile-notices&show=both");
         for (const width of [1225, 1280]) {
           await page.setViewportSize({ width, height: 860 });
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
           const g = await readNoticesGeom();
+          if (!g.dock || !g.toast || !g.transfers) {
+            fail(`desktop-${width}.mounted`, g, "dock, toast and downloads rendered");
+            continue;
+          }
+          if (g.toast.bottom > g.dock.top + 0.5 || rectsOverlap(g.toast, g.dock)) {
+            fail(`desktop-${width}.toast-above-dock`, { toast: g.toast, dock: g.dock }, "desktop toast sits above composer dock");
+          }
+          if (g.transfers.bottom > g.dock.top + 0.5 || rectsOverlap(g.transfers, g.dock)) {
+            fail(`desktop-${width}.downloads-above-dock`, { transfers: g.transfers, dock: g.dock }, "desktop downloads sit above composer dock");
+          }
+          if (g.transfers.bottom > g.toast.top + 0.5 || rectsOverlap(g.toast, g.transfers)) {
+            fail(`desktop-${width}.stack-above-toast`, { toast: g.toast, transfers: g.transfers }, "desktop downloads stack above toast");
+          }
+        }
+        // Dismiss toast at 1225px -> downloads drop back down right above the composer dock.
+        await page.setViewportSize({ width: 1225, height: 860 });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const beforeDismiss = await readNoticesGeom();
+        await page.locator('[data-testid="setup-toast"] button').click();
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const afterDismiss = await readNoticesGeom();
+        if (afterDismiss.toast !== null) {
+          fail("desktop-dismiss.toast-gone", afterDismiss.toast, "toast dismissed on desktop");
+        } else if (!afterDismiss.transfers || !afterDismiss.dock || !beforeDismiss.transfers) {
+          fail("desktop-dismiss.downloads-stay", afterDismiss, "downloads stay visible on desktop");
+        } else if (afterDismiss.transfers.bottom <= beforeDismiss.transfers.bottom + 10) {
+          fail("desktop-dismiss.fallback", { beforeBottom: beforeDismiss.transfers.bottom, afterBottom: afterDismiss.transfers.bottom }, "desktop downloads drop back down after toast closes");
+        } else if (afterDismiss.transfers.bottom > afterDismiss.dock.top + 0.5 || rectsOverlap(afterDismiss.transfers, afterDismiss.dock)) {
+          fail("desktop-dismiss.clears-dock", afterDismiss, "desktop downloads still clear composer dock after falling back");
+        }
+
+        // Pages without a composer keep static desktop positions (toast bottom-16 / 64px, downloads bottom-3 right-3 / 12px).
+        await visit("part=mobile-notices&show=both&dock=0");
+        for (const width of [1225, 1440]) {
+          await page.setViewportSize({ width, height: 860 });
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+          const g = await readNoticesGeom();
+          if (g.dock !== null) {
+            fail(`desktop-no-composer-${width}.no-dock`, g.dock, "no composer dock rendered");
+          }
           if (g.toastInlineBottom !== "" || g.toastBottomCss !== "64px") {
-            fail(`desktop-${width}.toast-pos`, { inline: g.toastInlineBottom, css: g.toastBottomCss }, "no inline override, bottom 64px");
+            fail(`desktop-no-composer-${width}.toast-pos`, { inline: g.toastInlineBottom, css: g.toastBottomCss }, "non-composer desktop toast stays at bottom-16 (64px) with no inline override");
           }
           if (g.transfersInlineBottom !== "" || g.transfersBottomCss !== "12px" || g.transfersRightCss !== "12px") {
-            fail(`desktop-${width}.downloads-pos`, { inline: g.transfersInlineBottom, bottom: g.transfersBottomCss, right: g.transfersRightCss }, "no inline override, bottom 12px right 12px");
+            fail(`desktop-no-composer-${width}.downloads-pos`, { inline: g.transfersInlineBottom, bottom: g.transfersBottomCss, right: g.transfersRightCss }, "non-composer desktop downloads stay at bottom-3 right-3 (12px) with no inline override");
           }
         }
         await page.setViewportSize({ width: view.width, height: view.height });
