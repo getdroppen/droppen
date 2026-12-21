@@ -27,11 +27,16 @@ import i18n, {
 import { forgetAuthStatus } from "@/lib/auth";
 import { ICON_CONTEXT } from "@/lib/icon";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
-import { closeMachine, openMachine, setShell } from "@/lib/machines/registry";
+import { closeMachine, openMachine, openMachines, setShell, type MachineDriver } from "@/lib/machines/registry";
+import type { MachineInfo } from "@/lib/machines/runtime";
 import { constantStore, useStore } from "@/lib/machines/store";
 import { PortalHost } from "@/lib/portal-host";
 import { applyThemeMode, storedThemeMode, useDarkTheme } from "@/lib/theme";
 import { hostBlobs } from "@/lib/transport/blob";
+import {
+  createMultiDeviceSettingsState,
+  MULTI_DEVICE_TARGETS,
+} from "../fixtures/datasets/settings-multi-device";
 import { createMockCloud, type MockCloudHandle } from "../fixtures/mock-cloud";
 import { installMockDesktopBridge, type MockDesktopHandle } from "../fixtures/mock-desktop";
 import {
@@ -76,6 +81,7 @@ function makeQueryClient(): QueryClient {
 }
 
 let activeServer: MockServerHandle | null = null;
+let activeExtraServers: MockServerHandle[] = [];
 let activeDesktop: MockDesktopHandle | null = null;
 let activeCloud: MockCloudHandle | null = null;
 let cloudPartsRegistered = false;
@@ -227,6 +233,8 @@ async function mountScenario(
   activeCloud = null;
   activeServer?.dispose();
   activeServer = null;
+  for (const extra of activeExtraServers) extra.dispose();
+  activeExtraServers = [];
   activeDesktop?.dispose();
   activeDesktop = null;
   clearGuardDiagnostics();
@@ -234,7 +242,9 @@ async function mountScenario(
   storage.reset(["rh.theme", "rh.lang"]);
   resetKnownFeedIndexes();
   forgetAuthStatus();
-  closeMachine(LOCAL, { evenTheHome: true });
+  for (const key of openMachines()) {
+    closeMachine(key, { evenTheHome: true });
+  }
 
   const scenario = getScenario(scenarioId);
   previewMicrophone = scenario.voice?.microphone ?? "granted";
@@ -269,6 +279,54 @@ async function mountScenario(
       : {}),
   });
   activeServer = server;
+  if (scenario.multiDevice) {
+    const secondary = createMockServer(
+      createMultiDeviceSettingsState(undefined, MULTI_DEVICE_TARGETS.secondary.name),
+      {
+        ...(opts.reconnectHoldMs !== null && opts.reconnectHoldMs !== undefined
+          ? { reconnectHoldMs: opts.reconnectHoldMs }
+          : {}),
+      },
+    );
+    activeExtraServers = [secondary];
+    const makeDriver = (key: MachineKey, name: string): MachineDriver => ({
+      info: constantStore<MachineInfo>({
+        key,
+        name,
+        state: "online",
+        since: 0,
+        canManage: true,
+        live: "live",
+      }),
+      ensureLive: () => undefined,
+      dispose: () => undefined,
+    });
+    openMachine(LOCAL, server.transport, {
+      info: constantStore<MachineInfo>({
+        key: LOCAL,
+        name: "local-gateway",
+        state: "online",
+        since: 0,
+        canManage: false,
+        live: "live",
+        readOnly: true,
+      }),
+      ensureLive: () => undefined,
+      dispose: () => undefined,
+    });
+    openMachine(
+      MULTI_DEVICE_TARGETS.primary.key,
+      server.transport,
+      makeDriver(MULTI_DEVICE_TARGETS.primary.key, MULTI_DEVICE_TARGETS.primary.name),
+    );
+    openMachine(
+      MULTI_DEVICE_TARGETS.secondary.key,
+      secondary.transport,
+      makeDriver(MULTI_DEVICE_TARGETS.secondary.key, MULTI_DEVICE_TARGETS.secondary.name),
+    );
+    setShell("gateway", MULTI_DEVICE_TARGETS.primary.key);
+    return { server, cloud: null };
+  }
   openMachine(LOCAL, server.transport, server.driver);
   setShell("local", LOCAL);
   return { server, cloud: null };
@@ -814,9 +872,13 @@ export async function bootPreview(
     activeCloud = null;
     activeServer?.dispose();
     activeServer = null;
+    for (const extra of activeExtraServers) extra.dispose();
+    activeExtraServers = [];
     activeDesktop?.dispose();
     activeDesktop = null;
     clearGuardDiagnostics();
-    closeMachine(LOCAL, { evenTheHome: true });
+    for (const key of openMachines()) {
+      closeMachine(key, { evenTheHome: true });
+    }
   };
 }
