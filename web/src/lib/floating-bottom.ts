@@ -1,10 +1,16 @@
 /*
- * Mobile (< 768px) bottom-edge positioning for floating notices (setup toasts
- * and cloud blob download progress) so they lift cleanly above the entire
- * bottom dock (mobile bottom nav, ActivityBar, PendingPermissions, ServerQueue,
- * OutboxList, ComposerBox, setup action bar) and any active soft keyboard
- * (`visualViewport`), stay within the visible viewport, and never overlap each
- * other when both are visible. Desktop (>= 768px) is completely untouched.
+ * Bottom-edge positioning for floating notices (setup toasts and cloud blob
+ * download progress) so they lift cleanly above the bottom dock (mobile bottom
+ * nav, ActivityBar, PendingPermissions, ServerQueue, OutboxList, ComposerBox,
+ * setup action bar) and any active soft keyboard (`visualViewport`), stay
+ * within the visible viewport, and never overlap each other when both are
+ * visible.
+ *
+ * On mobile (< 768px), notices always apply safe-area positioning and lift
+ * above all bottom-docked chrome. On desktop (>= 768px), notices lift above
+ * bottom-docked composers (using the tallest bottom-docked composer across
+ * split panes), stack downloads above a visible toast, and leave pages without
+ * a bottom-docked composer (Settings, Devices, etc.) at their static positions.
  *
  * Measures live heights via ResizeObserver + MutationObserver + visualViewport
  * on existing DOM elements, without modifying layout or composer files.
@@ -16,6 +22,19 @@ const MOBILE_QUERY = "(max-width: 767px)";
 const FLOATING_GAP = 8;
 const VIEWPORT_TOP_MARGIN = 8;
 const DEFAULT_BOTTOM_GAP = 12;
+/**
+ * Maximum distance from the viewport bottom for a desktop composer dock to
+ * count as bottom-docked. Bottom-edge panes sit 0–8px above the viewport
+ * bottom (`md:m-2`); mid-page composers (new-session, upper vertical split
+ * panes) sit much higher and stay clear of bottom notices.
+ */
+const DESKTOP_BOTTOM_DOCK_THRESHOLD = 64;
+/**
+ * Maximum vertical gap (px) between a transcript jump control strip
+ * (`[data-composer-band]`) and the top edge of a measured bottom dock for it
+ * to extend bottom clearance.
+ */
+const BAND_ADJACENCY_TOLERANCE = 2;
 
 /**
  * Matches the full bottom dock wrappers (`div.pb-safe` in composer / new-session
@@ -25,6 +44,22 @@ const DEFAULT_BOTTOM_GAP = 12;
  */
 export const BOTTOM_CHROME_SELECTOR =
   "nav.pb-safe, .pb-safe, [data-activity-bar], [data-permissions-dock], [data-composer-tray], [data-composer], [data-testid='composer-read-only'], [data-testid='action-bar']";
+
+/**
+ * Composer-specific bottom dock markers measured on desktop (>= 768px),
+ * excluding the vertical left rail (`nav.pb-safe`) and non-composer footers.
+ */
+export const DESKTOP_COMPOSER_SELECTOR =
+  "[data-activity-bar], [data-permissions-dock], [data-composer-tray], [data-composer], [data-testid='composer-read-only']";
+
+/**
+ * Control strip sitting flush above the composer ("jump to newest" / "jump to
+ * first unread"), counted whenever its bottom edge touches a measured bottom
+ * dock.
+ */
+export const COMPOSER_BAND_SELECTOR = "[data-composer-band]";
+
+const DESKTOP_CANDIDATE_SELECTOR = `.pb-safe, ${DESKTOP_COMPOSER_SELECTOR}`;
 
 let toastHeight = 0;
 const toastListeners = new Set<() => void>();
@@ -54,8 +89,14 @@ interface ViewportMeasurement {
   elements: Element[];
 }
 
-/** Measure visible bottom-docked chrome and active visualViewport inset. */
-export function measureBottomChrome(): ViewportMeasurement {
+/**
+ * Measure visible bottom-docked chrome and active visualViewport inset.
+ * On mobile (`mobile: true`), measures all bottom chrome including the mobile
+ * bottom nav and soft keyboard inset. On desktop (`mobile: false`), measures
+ * only bottom-docked composer chrome so non-composer pages keep their static
+ * notice positions.
+ */
+export function measureBottomChrome({ mobile = true }: { mobile?: boolean } = {}): ViewportMeasurement {
   if (typeof document === "undefined" || typeof window === "undefined") {
     return { clearance: 0, visibleTop: 0, viewportHeight: 0, elements: [] };
   }
@@ -66,26 +107,59 @@ export function measureBottomChrome(): ViewportMeasurement {
   const visibleTop = vv ? Math.max(0, Math.ceil(vv.offsetTop)) : 0;
   const keyboardInset = vv ? Math.max(0, Math.ceil(vh - (vv.offsetTop + vv.height))) : 0;
 
-  let clearance = keyboardInset;
+  let clearance = mobile ? keyboardInset : 0;
   const elements: Element[] = [];
-  for (const el of document.querySelectorAll(BOTTOM_CHROME_SELECTOR)) {
+  const dockRects: DOMRect[] = [];
+  const selector = mobile ? BOTTOM_CHROME_SELECTOR : DESKTOP_CANDIDATE_SELECTOR;
+  for (const el of document.querySelectorAll(selector)) {
     if (el.closest("[role='dialog'], [data-bottom-sheet], [data-testid='setup-toast'], [data-testid='blob-transfers']")) {
       continue;
+    }
+    if (!mobile) {
+      // On desktop, `nav.pb-safe` is the vertical left rail, not bottom chrome.
+      if (el.tagName === "NAV") continue;
+      if (!el.matches(DESKTOP_COMPOSER_SELECTOR) && !el.querySelector(DESKTOP_COMPOSER_SELECTOR)) {
+        continue;
+      }
     }
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
     if (getComputedStyle(el).visibility === "hidden") continue;
     // Skip full-viewport wrappers; allow tall bottom docks (activity bar + queue + multiline composer).
     if (r.top <= visibleTop + 24 || r.bottom > vh + 2 || r.height >= vh - 48) continue;
+    // On desktop, ignore mid-page composers (new-session, upper split panes).
+    if (!mobile && vh - r.bottom > DESKTOP_BOTTOM_DOCK_THRESHOLD) continue;
     elements.push(el);
+    dockRects.push(r);
     clearance = Math.max(clearance, Math.ceil(vh - r.top));
+  }
+  // Include any jump/unread control strip sitting flush above a measured bottom dock.
+  if (dockRects.length > 0) {
+    for (const band of document.querySelectorAll(COMPOSER_BAND_SELECTOR)) {
+      if (band.closest("[role='dialog'], [data-bottom-sheet], [data-testid='setup-toast'], [data-testid='blob-transfers']")) {
+        continue;
+      }
+      const r = band.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (getComputedStyle(band).visibility === "hidden") continue;
+      if (r.top <= visibleTop + 24 || r.bottom > vh + 2 || r.height >= vh - 48) continue;
+      const touchesDock = dockRects.some(
+        (dock) => Math.abs(r.bottom - dock.top) <= BAND_ADJACENCY_TOLERANCE && r.left < dock.right && r.right > dock.left,
+      );
+      if (!touchesDock) continue;
+      elements.push(band);
+      clearance = Math.max(clearance, Math.ceil(vh - r.top));
+    }
+  }
+  if (!mobile && elements.length > 0) {
+    clearance = Math.max(clearance, keyboardInset);
   }
   return { clearance, visibleTop, viewportHeight: vh, elements };
 }
 
 /**
  * Report the live height of the visible setup toast so download progress can
- * stack cleanly above it on mobile without overlapping.
+ * stack cleanly above it without overlapping.
  */
 export function useObserveFloatingToast(ref: RefObject<HTMLElement | null>, active: boolean): void {
   useLayoutEffect(() => {
@@ -112,15 +186,17 @@ export function useObserveFloatingToast(ref: RefObject<HTMLElement | null>, acti
   }, [ref, active]);
 }
 
-export interface MobileFloatingStyle {
+export interface FloatingBottomStyle {
   bottom: string;
   maxHeight?: string;
   availablePx?: number;
 }
 
 /**
- * Pure calculation for mobile (`< 768px`) floating notice positioning.
- * Returns `null` when desktop (`mobile === false`) so static classes stay intact.
+ * Pure calculation for floating notice positioning.
+ * Returns `null` when inactive, or on desktop (`mobile === false`) when no
+ * bottom-docked composer is present (`clearance <= 0`) so static classes stay
+ * intact on non-composer pages.
  */
 export function computeFloatingBottomStyle({
   mobile,
@@ -138,8 +214,9 @@ export function computeFloatingBottomStyle({
   viewportHeight: number;
   toastHeight: number;
   stackAboveToast?: boolean;
-}): MobileFloatingStyle | null {
-  if (!mobile || !active) return null;
+}): FloatingBottomStyle | null {
+  if (!active) return null;
+  if (!mobile && clearance <= 0) return null;
 
   const basePx = clearance > 0 ? clearance + FLOATING_GAP : DEFAULT_BOTTOM_GAP;
   const base =
@@ -148,11 +225,19 @@ export function computeFloatingBottomStyle({
       : `calc(${DEFAULT_BOTTOM_GAP}px + env(safe-area-inset-bottom, 0px))`;
 
   const stackOffset = stackAboveToast && currentToastHeight > 0 ? currentToastHeight + FLOATING_GAP : 0;
-  const bottom = stackOffset > 0 ? `calc(${base} + ${stackOffset}px)` : base;
+  const maxBottomPx = viewportHeight > 0 ? Math.max(0, viewportHeight - visibleTop) : null;
+  const clampedBottomPx = maxBottomPx !== null ? Math.min(basePx + stackOffset, maxBottomPx) : basePx + stackOffset;
+  const effectiveStackOffset = Math.max(0, clampedBottomPx - basePx);
+  const bottom =
+    maxBottomPx !== null && basePx > maxBottomPx
+      ? `${maxBottomPx}px`
+      : effectiveStackOffset > 0
+        ? `calc(${base} + ${effectiveStackOffset}px)`
+        : base;
 
   const available =
     viewportHeight > 0
-      ? Math.max(0, viewportHeight - visibleTop - basePx - stackOffset - VIEWPORT_TOP_MARGIN)
+      ? Math.max(0, viewportHeight - visibleTop - clampedBottomPx - VIEWPORT_TOP_MARGIN)
       : null;
 
   return available !== null ? { bottom, maxHeight: `${available}px`, availablePx: available } : { bottom };
@@ -160,17 +245,17 @@ export function computeFloatingBottomStyle({
 
 /**
  * Returns inline positioning (`bottom`, plus `maxHeight` when clamped inside
- * the visible viewport) on mobile (`< 768px`) so floating notices clear the
- * entire bottom dock, soft keyboard, safe-area inset, and (when
- * `stackAboveToast` is true) any visible setup toast.
+ * the visible viewport) so floating notices clear the bottom dock (mobile nav,
+ * composer, soft keyboard, safe-area inset) and (when `stackAboveToast` is
+ * true) any visible setup toast.
  *
- * Returns `null` on desktop (`>= 768px`) so static desktop classes stay active
- * with zero observers attached.
+ * Returns `null` when inactive, or on desktop (`>= 768px`) pages without a
+ * bottom-docked composer so static desktop classes stay active.
  */
-export function useMobileFloatingBottom(
+export function useFloatingBottom(
   active: boolean,
   { stackAboveToast = false }: { stackAboveToast?: boolean } = {},
-): MobileFloatingStyle | null {
+): FloatingBottomStyle | null {
   const mobile = useMediaQuery(MOBILE_QUERY, { defaultValue: false });
   const currentToastHeight = useSyncExternalStore(subscribeToastHeight, getToastHeight, () => 0);
   const [metrics, setMetrics] = useState<{ clearance: number; visibleTop: number; viewportHeight: number }>({
@@ -179,10 +264,8 @@ export function useMobileFloatingBottom(
     viewportHeight: 0,
   });
 
-  const enabled = active && mobile;
-
   useLayoutEffect(() => {
-    if (!enabled) {
+    if (!active) {
       setMetrics({ clearance: 0, visibleTop: 0, viewportHeight: 0 });
       return;
     }
@@ -197,7 +280,7 @@ export function useMobileFloatingBottom(
 
     const sync = () => {
       raf = 0;
-      const { clearance, visibleTop, viewportHeight, elements } = measureBottomChrome();
+      const { clearance, visibleTop, viewportHeight, elements } = measureBottomChrome({ mobile });
       setMetrics((prev) =>
         prev.clearance === clearance && prev.visibleTop === visibleTop && prev.viewportHeight === viewportHeight
           ? prev
@@ -249,7 +332,7 @@ export function useMobileFloatingBottom(
       vv?.removeEventListener("resize", schedule);
       vv?.removeEventListener("scroll", schedule);
     };
-  }, [enabled]);
+  }, [active, mobile]);
 
   return computeFloatingBottomStyle({
     mobile,

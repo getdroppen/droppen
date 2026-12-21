@@ -461,6 +461,7 @@ test("streaming deltas commit once, skip lastContentBottom while pinned, and sta
   assert.ok(qsaDataTi > 0, "unpinned scroll still measures lastContentBottom");
   const jumpBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]');
   assert.ok(jumpBtn && !jumpBtn.className.includes("invisible"), "jump-to-bottom button still appears when scrolled up");
+  assert.ok(jumpBtn.closest("[data-composer-band]"), "jump control strip carries data-composer-band for floating notice clearance");
 
   // 4. OPEN_FOLD_EVENT still expands a collapsed StepGroup for search jumps.
   const closedGroup = view.host.querySelector<HTMLDetailsElement>("details[data-step-group]:not([open])");
