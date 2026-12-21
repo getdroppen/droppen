@@ -68,8 +68,8 @@ export interface MockDesktopHandle {
 const RELEASE_NOTES = {
   version: "0.2.154",
   english: [
-    "### What changed in 0.2.154",
-    "- Standalone frontend preview with typed in-memory fixtures.",
+    "### Workspace and previews",
+    "- Release 0.2.154 adds a standalone frontend preview with typed in-memory fixtures.",
     "- Faster session transcript search jump across paginated history.",
     "- Clearer account quota staleness and login-expiry notices.",
     "- `droppen agent status` says whether this device is in an account.",
@@ -81,8 +81,8 @@ const RELEASE_NOTES = {
     "```",
   ].join("\n"),
   chinese: [
-    "### 0.2.154 更新内容",
-    "- 新增纯前端预览模式与强类型合成数据集。",
+    "### 工作区与预览",
+    "- 0.2.154 新增纯前端预览模式与强类型合成数据集。",
     "- 优化长历史分页中的搜索跳转速度。",
     "- 优化账号额度过期与登录失效提醒。",
     "- `droppen agent status` 会说明这台设备是否已加入账号。",
@@ -98,13 +98,13 @@ const RELEASE_NOTES = {
 const CURRENT_RELEASE_NOTES = {
   version: "0.2.153",
   english: [
-    "### What changed in 0.2.153",
+    "### Settings",
     "- Framed single-column layout across settings categories.",
     "- Faster startup when restoring multi-device workspaces.",
     "- `droppen status` prints the active listener address.",
   ].join("\n"),
   chinese: [
-    "### 0.2.153 更新内容",
+    "### 设置",
     "- 设置页各分类统一为单列分组框样式。",
     "- 优化多设备工作区恢复时的启动速度。",
     "- `droppen status` 会输出当前监听地址。",
@@ -254,6 +254,7 @@ export function createDesktopUpdateStatus(
         ...base,
         state: "idle",
         problem: "signature",
+        notes: CURRENT_RELEASE_NOTES,
       };
   }
 }

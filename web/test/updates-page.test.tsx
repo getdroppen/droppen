@@ -238,6 +238,12 @@ test("UpdatesPage uses the shared 48rem framed-group skeleton for desktop and we
   assert.doesNotMatch(readyHtml, /sheet-mark/);
   assert.doesNotMatch(readyHtml, /label-caps/);
   assert.doesNotMatch(readyHtml, /shadow-card/);
+  assert.doesNotMatch(readyHtml, /class="[^"]*font-mono[^"]*"[^>]*>Read the release notes on GitHub</);
+
+  const checkingHtml = await html({ ...base, state: "checking" });
+  assert.match(checkingHtml, /class="[^"]*\bp-0\b[^"]*"[^>]*><svg/);
+  const restartingHtml = await html({ ...base, state: "restarting", release: release(), notes });
+  assert.match(restartingHtml, /class="[^"]*\bp-0\b[^"]*"[^>]*><svg/);
 
   const webHtml = await html(null);
   assert.equal(webHtml.match(/data-settings-page=""/g)?.length, 1);

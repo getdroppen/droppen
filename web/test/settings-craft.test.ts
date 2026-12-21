@@ -48,7 +48,7 @@ test("the settings skeleton is one shared set of framed-group measurements", () 
   assert.match(layout, /min-h-11/, "44px tight rows");
   assert.match(layout, /text-ui font-semibold text-fg first-letter:uppercase/, "13px/600 sentence-case sans group heading");
   assert.match(layout, /mb-2/, "8px under a section heading");
-  assert.doesNotMatch(layout, /components\/ui\/section-title/, "settings uses its own heading, leaving SectionTitle for Updates");
+  assert.doesNotMatch(layout, /components\/ui\/section-title/, "settings uses its own heading");
 
   const field = read("components/ui/input.tsx");
   assert.match(field, /h-8/, "32px fields");

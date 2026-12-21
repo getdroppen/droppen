@@ -235,7 +235,7 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
                     </>
                   ) : status.state === "installing" || status.state === "restarting" ? (
                     <p className="text-ui mt-1 flex items-center gap-2 font-semibold text-fg">
-                      <Spinner />
+                      <Spinner className="p-0" />
                       {status.state === "installing" ? t("Installing…") : t("Restarting…")}
                     </p>
                   ) : (
@@ -245,7 +245,7 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
                       </p>
                       {checking && (
                         <p className="mt-0.5 flex items-center gap-2 text-xs leading-[18px] text-muted">
-                          <Spinner />
+                          <Spinner className="p-0" />
                           {t("Checking for updates…")}
                         </p>
                       )}
@@ -288,7 +288,7 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
                 href={release}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono text-2xs text-faint underline-offset-2 hover:text-fg hover:underline"
+                className="text-2xs text-faint underline-offset-2 hover:text-fg hover:underline"
               >
                 {t("Read the release notes on GitHub")}
               </a>
