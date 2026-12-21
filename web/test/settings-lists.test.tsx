@@ -6,6 +6,8 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -13,12 +15,14 @@ import { I18nextProvider } from "react-i18next";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
 import { makeI18n } from "./render.js";
+import { List, ListRow } from "../src/components/ui/list.js";
 import { AccessSection } from "../src/features/settings/access-section.js";
 import { McpServersView } from "../src/features/settings/mcp/mcp-servers-section.js";
 import { cloudKey } from "../src/features/link/link-settings.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { mq } from "../src/lib/machines/query.js";
 
+const srcDir = fileURLToPath(new URL("../src", import.meta.url));
 const harness = await bootLiveTest({ act: true, queryBody: true, localStorage: true });
 const { act } = await import("react");
 const { AccountsSection } = await import("../src/features/settings/accounts-section.js");
@@ -63,7 +67,7 @@ function renderAccessWithSessions(sessions: Array<{
   return html;
 }
 
-test("signed-in devices use a framed List/ListRow with no table and preserve screen-reader semantics", () => {
+test("signed-in devices use a framed List/ListRow with no table, mono timestamps, and screen-reader semantics", () => {
   const html = renderAccessWithSessions([
     {
       id: "sess-1",
@@ -93,7 +97,7 @@ test("signed-in devices use a framed List/ListRow with no table and preserve scr
   assert.match(html, /Desktop Browser \(workstation\)/);
   assert.match(html, /this device/);
   assert.match(html, /since /);
-  assert.match(html, /seen /);
+  assert.match(html, /data-session-seen="" class="font-mono text-2xs text-muted">seen /);
   assert.match(html, /expires in /);
   assert.match(html, /aria-label="sign this device out: Desktop Browser \(workstation\)"/);
   assert.match(html, /aria-label="revoke this session: Mobile Safari"/);
@@ -120,6 +124,22 @@ test("empty signed-in sessions list uses shared ListState inside the framed grou
   const html = renderAccessWithSessions([]);
   assert.match(html, /data-list-state="empty"/);
   assert.match(html, /no other logins/);
+});
+
+test("ListRow with custom main keeps a valid aria-labelledby target and omits per-slot class escape hatches", () => {
+  const html = renderToStaticMarkup(
+    <List label="Custom rows" density="relaxed">
+      <ListRow main={<span>Custom main title</span>} details={<span>Row details</span>} />
+    </List>,
+  );
+  const labelledBy = html.match(/aria-labelledby="([^"]+)"/)?.[1];
+  assert.ok(labelledBy, "disclosure button sets aria-labelledby when detailsLabel is omitted");
+  assert.ok(html.includes(`id="${labelledBy}"`), "aria-labelledby resolves to an existing DOM id");
+  assert.match(html, /data-density="relaxed"/);
+
+  const listSource = readFileSync(`${srcDir}/components/ui/list.tsx`, "utf8");
+  assert.doesNotMatch(listSource, /\bsummaryClassName\b/, "ListRow should not expose summaryClassName");
+  assert.doesNotMatch(listSource, /\bstatusClassName\b/, "ListRow should not expose statusClassName");
 });
 
 test("MCP servers list shares the exact flat framed group box and List/ListRow structure", () => {
@@ -159,7 +179,7 @@ test("MCP servers list shares the exact flat framed group box and List/ListRow s
   assert.doesNotMatch(html, /shadow-card/);
 });
 
-test("ScheduleSection renders tasks in a framed List/ListRow and keeps inline edit free of nested boxes", async (t) => {
+test("ScheduleSection renders tasks in a framed List/ListRow, places errors in panel, and keeps add/edit forms unnested", async (t) => {
   const tasks = [
     {
       id: "task-1",
@@ -170,7 +190,8 @@ test("ScheduleSection renders tasks in a framed List/ListRow and keeps inline ed
       prompt: "Run checks",
       enabled: true,
       skipIfBusy: true,
-      lastStatus: "ok",
+      lastStatus: "failed",
+      lastError: "Benchmark runner exited with code 1.",
       nextRunAt: "2099-01-01T02:00:00Z",
       createdAt: "2026-10-01T00:00:00Z",
       updatedAt: "2026-10-01T00:00:00Z",
@@ -214,6 +235,12 @@ test("ScheduleSection renders tasks in a framed List/ListRow and keeps inline ed
   assert.match(box.className, /\bbg-card\b/);
   assert.ok(document.querySelector("[data-scheduled-task='task-1'] [data-list-summary]"), "task row uses ListRow summary");
 
+  // Long task error renders in full-width panel, never inside the narrow status column.
+  const taskError = document.querySelector<HTMLElement>("[data-scheduled-task='task-1'] [data-task-error]");
+  assert.ok(taskError, "loud task error is rendered");
+  assert.ok(taskError.closest("[data-list-panel]"), "task error mounts inside full-width ListRow panel");
+  assert.equal(taskError.closest("[data-list-status]"), null, "task error does not crowd the narrow status column");
+
   // Open inline edit form: mounts inside ListRow panel with zero nested box border/radius.
   const editBtn = document.querySelector<HTMLButtonElement>('button[aria-label="edit task"]')!;
   await act(async () => {
@@ -226,7 +253,7 @@ test("ScheduleSection renders tasks in a framed List/ListRow and keeps inline ed
   assert.doesNotMatch(editForm.className, /\brounded-md\b/, "inline edit form must not draw a nested rounded box");
   assert.doesNotMatch(editForm.className, /\bborder\b/, "inline edit form must not draw a nested border");
 
-  // Open add-new form outside the list box: draws its own framed box, not nested inside any group box.
+  // Open add-new form outside the list box: keeps bg-panel p-2 chrome and is not nested inside any group box.
   const addBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
     /add scheduled task/i.test(b.textContent ?? ""),
   )!;
@@ -238,9 +265,11 @@ test("ScheduleSection renders tasks in a framed List/ListRow and keeps inline ed
   assert.equal(addForm.closest("[data-settings-group-box]"), null, "add form sits outside the list box");
   assert.match(addForm.className, /\brounded-md\b/);
   assert.match(addForm.className, /\bborder\b/);
+  assert.match(addForm.className, /\bbg-panel\b/, "add form keeps bg-panel");
+  assert.match(addForm.className, /\bp-2\b/, "add form keeps p-2");
 });
 
-test("AccountsSection renders unified sortable accounts inside a framed List/ListRow", async (t) => {
+test("AccountsSection renders unified sortable accounts in a framed relaxed List with fixed type width and guards idle query state", async (t) => {
   const transport: Transport = {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
@@ -286,6 +315,7 @@ test("AccountsSection renders unified sortable accounts inside a framed List/Lis
   const list = document.querySelector<HTMLElement>("[data-account-list]");
   assert.ok(list, "accounts list renders shared List");
   assert.equal(list.tagName, "UL");
+  assert.equal(list.getAttribute("data-density"), "relaxed");
   const box = list.closest<HTMLElement>("[data-settings-group-box]");
   assert.ok(box, "accounts list sits inside framed group box");
   assert.match(box.className, /rounded-md/);
@@ -293,5 +323,16 @@ test("AccountsSection renders unified sortable accounts inside a framed List/Lis
   assert.match(box.className, /\bbg-card\b/);
   assert.ok(document.querySelector('[data-account-row="acc-1"] [data-list-summary]'), "account row uses ListRow summary");
   assert.ok(document.querySelector('[data-account-row="acc-1"] [data-drag-handle="acc-1"]'), "sortable handle preserved");
-  assert.ok(document.querySelector('[data-account-row="acc-1"] [data-account-type="claude:oauth_token"]'), "leading type column preserved");
+
+  const typeCell = document.querySelector<HTMLElement>('[data-account-row="acc-1"] [data-account-type="claude:oauth_token"]');
+  assert.ok(typeCell, "leading type column preserved");
+  assert.match(typeCell.className, /@min-\[44rem\]\/list:w-\[8\.5rem\]/, "desktop type column keeps fixed 8.5rem width");
+  assert.match(typeCell.className, /@min-\[44rem\]\/list:mr-1/, "desktop type column adds 4px to leading's 8px for 12px gap");
+
+  const rowSource = readFileSync(`${srcDir}/features/settings/account-row.tsx`, "utf8");
+  assert.doesNotMatch(rowSource, /pl-\[11\.5rem\]/, "account sub-panel aligns via track 3 subgrid instead of hardcoded padding");
+  assert.match(rowSource, /panelAlign="main"/, "account row aligns its inline panel to the main column track");
+
+  const sectionSource = readFileSync(`${srcDir}/features/settings/accounts-section.tsx`, "utf8");
+  assert.match(sectionSource, /\{\(data \|\| isPending \|\| isError\) && \(/, "accounts box is omitted when query is idle with no data/pending/error");
 });

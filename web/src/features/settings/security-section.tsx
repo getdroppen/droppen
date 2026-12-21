@@ -192,7 +192,11 @@ function SessionRow({ session, onRevoke, busy }: { session: AuthSession; onRevok
         </span>
       }
       secondary={t("since {{when}}", { when: formatTime(session.createdAt) })}
-      status={t("seen {{ago}} ago", { ago: formatRelative(session.lastSeenAt) })}
+      status={
+        <span data-session-seen="" className="font-mono text-2xs text-muted">
+          {t("seen {{ago}} ago", { ago: formatRelative(session.lastSeenAt) })}
+        </span>
+      }
       meta={t("expires in {{left}}", { left: formatUntil(session.expiresAt) })}
       actions={
         <Button

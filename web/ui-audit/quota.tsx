@@ -131,7 +131,7 @@ function QuotaFixture() {
         <section data-audit-row="settings-accounts" className="flex flex-col gap-3">
           <div className="font-mono text-2xs text-muted">Settings account rows</div>
           <div className={SETTINGS_GROUP_BOX_CLASS}>
-            <List label="Settings account rows">
+            <List label="Settings account rows" density="relaxed">
               {ACCOUNTS.map((a) => {
                 const live = activeWindows(a.windows);
                 const usage = accountUsageState(a.kind, a.usageEnabled, a.error);

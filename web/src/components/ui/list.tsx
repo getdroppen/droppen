@@ -7,7 +7,7 @@ import { Spinner } from "./spinner";
 type ListProps = {
   [key: `data-${string}`]: string | undefined;
   label: string;
-  density?: "normal" | "compact";
+  density?: "normal" | "compact" | "relaxed";
   /** Optional ref to the underlying `<ul>` (e.g. for drag-and-drop sorting). */
   listRef?: Ref<HTMLUListElement>;
   /** Replaces the entire list, so a pending request cannot also show stale rows. */
@@ -38,8 +38,6 @@ export function List({ label, density = "normal", listRef, state, children, ...a
 type ListRowProps = {
   [key: `data-${string}`]: string | undefined;
   className?: string;
-  summaryClassName?: string;
-  statusClassName?: string;
   /**
    * Below 44rem, `stacked-mobile` keeps leading + actions on row 1 and moves
    * rich multi-line main content and status to rows 2–3, while desktop >= 44rem
@@ -52,6 +50,8 @@ type ListRowProps = {
   main?: ReactNode;
   /** Optional inline panel below the summary row with a 1px top divider (no nested box). */
   panel?: ReactNode;
+  /** Aligns `panel` either across the full row (`full`) or starting at the main column track (`main`). */
+  panelAlign?: "full" | "main";
   /** Optional overlay children inside the `<li>` (e.g. drag drop indicators). */
   overlay?: ReactNode;
   title?: ReactNode;
@@ -77,7 +77,7 @@ function present(node: ReactNode): boolean {
 }
 
 export function ListRow({
-  className, summaryClassName, statusClassName, layout = "default", prepend, main, panel, overlay,
+  className, layout = "default", prepend, main, panel, panelAlign = "full", overlay,
   title, leading, badges, secondary, status, meta, toggle, actions, error, details,
   detailsLabel, defaultExpanded = false, expanded, onExpandedChange, ...attributes
 }: ListRowProps) {
@@ -86,6 +86,7 @@ export function ListRow({
   const shown = expanded ?? open;
   const hasStatus = present(status) || present(meta) || present(error);
   const stackedMobile = layout === "stacked-mobile";
+  const hasCustomMain = present(main);
 
   return (
     <li
@@ -98,10 +99,7 @@ export function ListRow({
       {overlay}
       <div
         data-list-summary=""
-        className={cn(
-          "col-span-full grid min-h-14 min-w-0 grid-cols-subgrid items-center gap-y-1.5 px-3 py-2 hover:bg-hover group-data-[density=compact]/list:min-h-11 group-data-[density=compact]/list:py-1.5",
-          summaryClassName,
-        )}
+        className="col-span-full grid min-h-14 min-w-0 grid-cols-subgrid items-center gap-y-1.5 px-3 py-2 hover:bg-hover group-data-[density=compact]/list:min-h-11 group-data-[density=compact]/list:py-1.5 group-data-[density=relaxed]/list:py-3"
       >
         {present(details) ? (
           <Button
@@ -128,13 +126,14 @@ export function ListRow({
             data-list-leading=""
             className={cn(
               "col-start-2 row-start-1 mr-2 flex min-w-0 items-center wrap-anywhere [&>*]:whitespace-normal",
-              stackedMobile && "col-span-2 @min-[44rem]/list:col-span-1",
+              stackedMobile && "col-span-2 @min-[44rem]/list:col-span-1 @min-[44rem]/list:min-w-max",
             )}
           >
             {leading}
           </div>
         )}
         <div
+          id={hasCustomMain ? id : undefined}
           data-list-main=""
           className={cn(
             "min-w-0",
@@ -143,7 +142,7 @@ export function ListRow({
               : "col-start-3 row-start-1",
           )}
         >
-          {present(main) ? (
+          {hasCustomMain ? (
             main
           ) : (
             <>
@@ -169,10 +168,7 @@ export function ListRow({
             {hasStatus && (
               <div
                 data-list-status=""
-                className={cn(
-                  "col-start-2 col-span-3 row-start-3 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:col-start-4 @min-[44rem]/list:col-span-1 @min-[44rem]/list:row-start-1 @min-[44rem]/list:ml-2",
-                  statusClassName,
-                )}
+                className="col-start-2 col-span-3 row-start-3 min-w-0 wrap-anywhere text-xs tabular-nums @max-[44rem]/list:has-[>div>.hidden]:hidden @min-[44rem]/list:col-start-4 @min-[44rem]/list:col-span-1 @min-[44rem]/list:row-start-1 @min-[44rem]/list:ml-2"
               >
                 {present(status) && <div>{status}</div>}
                 {present(error) && <div data-signal="failed" className="text-danger">{error}</div>}
@@ -193,10 +189,7 @@ export function ListRow({
             {hasStatus && (
               <div
                 data-list-status=""
-                className={cn(
-                  "col-start-4 row-start-1 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:ml-2",
-                  statusClassName,
-                )}
+                className="col-start-4 row-start-1 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:ml-2"
               >
                 {present(status) && <div>{status}</div>}
                 {present(error) && <div data-signal="failed" className="text-danger">{error}</div>}
@@ -217,9 +210,18 @@ export function ListRow({
       {present(panel) && (
         <div
           data-list-panel=""
-          className="col-span-full min-w-0 border-t border-border px-3 py-2.5"
+          className={cn(
+            "col-span-full min-w-0 border-t border-border px-3 py-2.5",
+            panelAlign === "main" && "grid grid-cols-subgrid",
+          )}
         >
-          {panel}
+          {panelAlign === "main" ? (
+            <div className="col-start-2 col-span-3 min-w-0 @min-[44rem]/list:col-start-3 @min-[44rem]/list:col-span-4">
+              {panel}
+            </div>
+          ) : (
+            panel
+          )}
         </div>
       )}
       {present(details) && (

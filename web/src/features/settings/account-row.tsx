@@ -275,11 +275,11 @@ export function AccountRow({
   ];
 
   const hasRowErrors = remove.isError || clearRest.isError || rotate.isError;
-  const subPanelIndent = sortable ? "pl-8 @min-[44rem]/list:pl-[11.5rem]" : "@min-[44rem]/list:pl-[9.25rem]";
 
   return (
     <ListRow
       layout="stacked-mobile"
+      panelAlign="main"
       data-account-row={account.id}
       data-provider={provider}
       data-dragging={isDragging ? "true" : undefined}
@@ -291,8 +291,6 @@ export function AccountRow({
         isKeyboardGrabbed && "bg-hover shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
         highlighted && !isDragging && !isKeyboardGrabbed && "bg-hover shadow-[inset_2px_0_0_0_var(--color-fg)]",
       )}
-      summaryClassName="py-3"
-      statusClassName={!hasRotation ? "hidden @min-[44rem]/list:block" : undefined}
       overlay={
         <>
           {dropBefore && (
@@ -334,8 +332,11 @@ export function AccountRow({
         ) : undefined
       }
       leading={
-        /* Type column: provider icon + name and auth kind (local / OAuth / login / env). */
-        <div data-account-type={`${provider}:${account.kind}`} className="min-w-0">
+        /* Type column: fixed 8.5rem on desktop with 12px total gap before the main column. */
+        <div
+          data-account-type={`${provider}:${account.kind}`}
+          className="min-w-0 @min-[44rem]/list:mr-1 @min-[44rem]/list:w-[8.5rem] @min-[44rem]/list:shrink-0"
+        >
           <div className="flex min-w-0 items-center gap-1.5 @min-[44rem]/list:flex-col @min-[44rem]/list:items-start @min-[44rem]/list:gap-0">
             <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium leading-5 text-fg">
               <SourceIcon source={provider} className="size-3.5 shrink-0 text-fg" />
@@ -468,7 +469,10 @@ export function AccountRow({
         /* Auto-rotation column: Switch for Claude & Antigravity (including local), quiet dash on desktop for Codex. */
         <div
           data-account-rotation=""
-          className="flex items-center @min-[44rem]/list:min-h-7"
+          className={cn(
+            hasRotation ? "flex items-center" : "hidden @min-[44rem]/list:flex @min-[44rem]/list:items-center",
+            "@min-[44rem]/list:min-h-7",
+          )}
         >
           {hasRotation ? (
             /* Keep the label visible on phones too (a bare switch says nothing there): clicking the label toggles it. */
@@ -533,7 +537,7 @@ export function AccountRow({
       }
       panel={
         confirming || hasRowErrors ? (
-          <div className={cn("flex flex-col gap-2", subPanelIndent)}>
+          <div className="flex flex-col gap-2">
             {confirming && (
               <div
                 id={confirmId}

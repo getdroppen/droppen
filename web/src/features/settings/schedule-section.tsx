@@ -391,7 +391,7 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
       data-task-form={initial ? "edit" : "add"}
       className={cn(
         "flex w-full flex-col gap-2",
-        framed && "mt-2 rounded-md border border-border bg-card p-3",
+        framed && "mt-2 rounded-md border border-border bg-panel p-2",
       )}
     >
       <Tabs value={source} onValueChange={(v) => switchSource(v as Source)}>
@@ -758,16 +758,6 @@ function TaskRow({ task }: { task: ScheduledTask }) {
           <StatusDot task={task} />
         </span>
       }
-      error={
-        rowErrors.length > 0 ? (
-          /* A failure has to be readable without a hover: on a phone there is none. */
-          <div className="flex flex-col gap-0.5 wrap-anywhere text-2xs font-mono">
-            {rowErrors.map((message, idx) => (
-              <span key={idx}>{message}</span>
-            ))}
-          </div>
-        ) : undefined
-      }
       actions={
         <>
           <Button
@@ -813,7 +803,25 @@ function TaskRow({ task }: { task: ScheduledTask }) {
           )}
         </>
       }
-      panel={editing ? <TaskForm initial={task} framed={false} onDone={() => setEditing(false)} /> : undefined}
+      panel={
+        rowErrors.length > 0 || editing ? (
+          <div className="flex flex-col gap-2">
+            {rowErrors.length > 0 && (
+              /* A failure has to be readable without a hover: on a phone there is none. */
+              <div
+                data-signal="failed"
+                data-task-error=""
+                className="flex flex-col gap-0.5 wrap-anywhere font-mono text-2xs text-danger"
+              >
+                {rowErrors.map((message, idx) => (
+                  <span key={idx}>{message}</span>
+                ))}
+              </div>
+            )}
+            {editing && <TaskForm initial={task} framed={false} onDone={() => setEditing(false)} />}
+          </div>
+        ) : undefined
+      }
     />
   );
 }
