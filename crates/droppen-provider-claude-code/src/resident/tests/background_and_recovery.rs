@@ -1418,13 +1418,9 @@ async fn deliver_with_cold_uses_cold_recipe_when_exiting_resident_drops_message(
         .deliver_with_cold(
             harness.providers().gate(),
             SESSION,
-            "after-exit",
-            Vec::new(),
-            Vec::new(),
+            Outbound::text("after-exit"),
             live_recipe,
             cold_recipe,
-            None,
-            Placement::default(),
         )
         .await
         .expect("cold spawn succeeds on retry");

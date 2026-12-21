@@ -110,12 +110,8 @@ async fn applying_retires_an_idle_process_and_the_next_message_starts_under_the_
         .deliver(
             harness.providers.gate(),
             SESSION,
-            "the next message",
-            Vec::new(),
-            Vec::new(),
+            Outbound::text("the next message"),
             under_plan(&harness),
-            None,
-            Placement::default(),
         )
         .await
         .expect("the next message starts a process");
@@ -501,12 +497,8 @@ done
         let sent = harness.registry.deliver(
             harness.providers.gate(),
             SESSION,
-            "sent while applying",
-            Vec::new(),
-            Vec::new(),
+            Outbound::text("sent while applying"),
             under_plan(&harness),
-            None,
-            Placement::default(),
         );
         let leave = async {
             tokio::time::sleep(Duration::from_millis(200)).await;

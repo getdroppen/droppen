@@ -584,6 +584,22 @@ test("runningCallIds scans the whole window when the current turn's user prompt 
   );
 });
 
+test("runningCallIds treats a slash command as a turn boundary, while mid-turn system notices do not split a turn", () => {
+  const items = [
+    text("user", "turn 1"),
+    call("old-orphan", "Bash"),
+    item({ role: "system", kind: "command", text: "/review" }),
+    call("after-cmd-1", "Bash"),
+    notice("background task finished"),
+    call("after-cmd-2", "Read"),
+  ];
+  const pairing = pairToolResults(items);
+  assert.deepEqual(
+    [...runningCallIds(items, pairing, { live: true, hasMoreAfter: false, source: "claude" })].sort(),
+    ["after-cmd-1", "after-cmd-2"],
+    "slash command cuts off earlier turn's orphan call, while mid-turn system notice does not cut off active calls",
+  );
+});
 test("runningCallIds excludes answered, background, subagent, question, errored, and id-less calls", () => {
   const items = [
     text("user", "check"),
@@ -695,7 +711,6 @@ test("runningCallIds for agy and acp counts all unanswered shell calls but exclu
     );
   }
 });
-
 test("countRunningCalls stays aligned with runningCallIds even when prose follows a collapsed group", () => {
   const items = [
     text("user", "run checks in parallel and explain"),

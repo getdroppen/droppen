@@ -133,6 +133,7 @@ import {
   QuestionsContext,
   RunningCallsContext,
   RunningTasksContext,
+  StateLiveContext,
   type SubagentCtx,
   type TranscriptItem,
   type TranscriptStyle,
@@ -608,9 +609,7 @@ export function SessionDetailInner({
   const subtasks =
     data?.summary && residentAbsenceIsFinal(data.summary) ? NO_SUBTASKS : scanned;
   // Which children the resident is minding, for the ✓/⊘ on each subagent card.
-  const residentTasks = useStableIdSet(
-    useMemo(() => runningTaskIds(residentOf(data?.summary ?? { status: "idle" })), [data?.summary]),
-  );
+  const residentTasks = useStableIdSet(useMemo(() => runningTaskIds(residentOf(data?.summary ?? { status: "idle" })), [data?.summary]));
   // `status` is a guess derived from file mtimes; `activity` (through the same
   // banner decision the composer draws) is the driver's own answer. The old
   // reading meant that during the exact 37 minutes a session spent working
@@ -624,18 +623,16 @@ export function SessionDetailInner({
   // on tool calls of a session that had stopped working.
   const live =
     activityBanner(data?.summary ?? { status: "idle" }, data?.injection?.state === "running")?.kind === "working";
-  // Unanswered calls still in flight in the current turn (gated on `stateLive`
-  // so disconnected or unconfirmed cached copies never flash as running).
+  // Unanswered in-flight calls in the current turn (gated on `stateLive`).
   const runningCalls = useStableIdSet(
-    useMemo(
-      () =>
-        runningCallIds(data?.items ?? [], pairing, {
-          live: live && stateLive,
-          hasMoreAfter: windowHasMoreAfter,
-          source,
-        }),
-      [data?.items, pairing, live, stateLive, windowHasMoreAfter, source],
-    ),
+    useMemo(() => runningCallIds(data?.items ?? [], pairing, { live: live && stateLive, hasMoreAfter: windowHasMoreAfter, source }), [
+      data?.items,
+      pairing,
+      live,
+      stateLive,
+      windowHasMoreAfter,
+      source,
+    ]),
   );
   // Stable identity, so the memoized rows below are not handed a fresh object
   // on every frame the socket delivers.
@@ -1760,6 +1757,7 @@ export function SessionDetailInner({
         <RunningCallsContext.Provider value={runningCalls}>
         <QuestionsContext.Provider value={questionIndex}>
         <LiveContext.Provider value={live}>
+        <StateLiveContext.Provider value={stateLive}>
         <MathRendering.Provider value={renderMath}>
         <DiagramRendering.Provider value={renderDiagrams}>
         {items.length === 0 && (pendingSends > 0 ? (
@@ -1830,6 +1828,7 @@ export function SessionDetailInner({
         )}
         </DiagramRendering.Provider>
         </MathRendering.Provider>
+        </StateLiveContext.Provider>
         </LiveContext.Provider>
         </QuestionsContext.Provider>
         </RunningCallsContext.Provider>

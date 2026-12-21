@@ -25,6 +25,7 @@ import {
   LiveContext,
   PairingContext,
   RunningCallsContext,
+  StateLiveContext,
 } from "../src/features/sessions/transcript-context.js";
 import { externalResultsForGroup, pairToolResults, runningCallIds } from "../src/features/sessions/transcript-groups.js";
 import { AgentTranscriptBody, ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
@@ -381,6 +382,17 @@ test("AgentTranscriptBody marks its own active-turn call as running without inhe
   const liveRow = html.slice(html.indexOf("active subagent call"));
   assert.doesNotMatch(oldRow, /data-live/, "earlier subagent turn orphan must not light up even if parent set had its id");
   assert.match(liveRow, /data-live/, "active subagent turn unanswered call shows running dot");
+
+  // When StateLiveContext is false (disconnected or unconfirmed copy), the
+  // subagent's own calls stay quiet even while LiveContext still says true.
+  const staleHtml = draw(
+    <StateLiveContext.Provider value={false}>
+      <LiveContext.Provider value={true}>
+        <AgentTranscriptBody query={fakeQuery} session={session} />
+      </LiveContext.Provider>
+    </StateLiveContext.Provider>,
+  );
+  assert.doesNotMatch(staleHtml, /data-live/, "disconnected StateLiveContext clears subagent running dots");
 });
 
 /* ── boilerplate results, in words ──────────────────────────────────────── */

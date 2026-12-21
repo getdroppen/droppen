@@ -66,6 +66,16 @@ export const PairingContext = createContext<ToolPairing>(EMPTY_PAIRING);
 export const LiveContext = createContext(false);
 
 /**
+ * Whether the session feed's state is known to be current (`FeedView.stateLive`).
+ *
+ * Defaults to `true` for standalone fixtures and tests outside a live feed;
+ * `SessionDetailInner` provides the feed's actual `stateLive`, so running-call
+ * indicators (including inside expanded subagent drill-downs) clear while
+ * disconnected or showing an unconfirmed cached copy.
+ */
+export const StateLiveContext = createContext(true);
+
+/**
  * The launching `tool_use` ids the resident is minding right now.
  *
  * Read in [`ItemBlock`] only, and rebuilt only when the ids themselves change
