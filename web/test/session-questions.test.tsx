@@ -19,7 +19,7 @@ import type { components } from "../src/api/schema.js";
 import { ApiError } from "../src/api/errors.js";
 import { formatTime } from "../src/lib/format.js";
 import { AnswerNotice, QuestionCard, QuestionCardView } from "../src/features/sessions/question-card.js";
-import { questionDraftKey, writeQuestionDraft } from "../src/features/sessions/question-draft.js";
+import { requestDraftKey, writeRequestDraft } from "../src/features/sessions/question-draft.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { MemoryStorage } from "./storage.js";
 import {
@@ -284,12 +284,12 @@ test("a pending question offers its options, an Other field and a way to decline
   assert.match(html, /<button[^>]*disabled=""[^>]*aria-label="send answer"|<button[^>]*aria-label="send answer"[^>]*disabled=""/);
 });
 
-test("a draft is restored by the call's id when the card is rebuilt", () => {
+test("a draft is restored by the request's id when the card is rebuilt", () => {
   // A switch away rebuilds the detail (and so every card) from scratch; what
   // was typed and ticked has to come back with it.
   const storage = new MemoryStorage();
   const draft = typeOther(togglePick(EMPTY_DRAFT, 1, 0, true), 0, "Green", false);
-  writeQuestionDraft(storage, questionDraftKey(LOCAL, session, "toolu_1"), draft);
+  writeRequestDraft(storage, requestDraftKey(LOCAL, session, "req-1"), draft, Date.now());
   Object.assign(globalThis, { localStorage: storage });
   try {
     const html = draw(
