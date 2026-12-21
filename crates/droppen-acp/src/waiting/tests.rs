@@ -205,3 +205,26 @@ fn an_mcp_tool_call_is_not_a_command_the_turn_waits_on() {
     assert!(!open.note(&again, start + DEFAULT_WAIT));
     assert!(!open.show_due(start + Duration::from_secs(3600)), "and not kept again");
 }
+
+/// A turn that leaves hundreds of calls open keeps a bounded table, and lists
+/// no more reported calls than Claude Code's driver does.
+#[test]
+fn the_calls_kept_and_the_tasks_listed_are_bounded() {
+    let start = Instant::now();
+    let mut open = OpenCommands::default();
+    for n in 0..300 {
+        open.note(&call(&format!("c{n}"), "execute", json!({"WaitMsBeforeAsync": 500})), start);
+    }
+    assert!(open.show_due(start + Duration::from_secs(1)));
+    assert_eq!(open.count(), super::MOST_KEPT, "the calls past the table are not kept");
+    let tasks = open.tasks();
+    assert_eq!(tasks.len(), super::TASKS_ON_THE_WIRE);
+    assert_eq!((tasks[0].id.as_str(), tasks[99].id.as_str()), ("c0", "c99"), "the oldest");
+
+    // A kept call that ends makes room for the next.
+    open.note(&ended("c0", "completed"), start);
+    open.note(&call("c300", "execute", json!({"WaitMsBeforeAsync": 500})), start + Duration::from_secs(1));
+    assert!(open.show_due(start + Duration::from_secs(2)));
+    assert_eq!(open.count(), super::MOST_KEPT);
+    assert_eq!(open.tasks()[0].id, "c1");
+}

@@ -35,6 +35,15 @@ pub const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 /// a background shell command.
 const TASK_TYPE: &str = "local_bash";
 
+/// How many open calls are kept. A turn with more open at once is an agent
+/// gone wrong: the calls past it are not kept, until kept ones end.
+const MOST_KEPT: usize = 256;
+
+/// How many reported calls [`OpenCommands::tasks`] lists, as Claude Code's
+/// driver caps its own (`TASKS_ON_THE_WIRE`): [`OpenCommands::count`] still
+/// counts them all.
+const TASKS_ON_THE_WIRE: usize = 100;
+
 /// The `execute` calls of the turn in flight that have not ended, oldest first.
 ///
 /// The driver feeds it the turn's updates ([`OpenCommands::note`]), shows the
@@ -77,6 +86,7 @@ impl OpenCommands {
                 if call.kind == ToolKind::Execute
                     && !ended
                     && !is_mcp_call(call.raw_input.as_ref())
+                    && self.calls.len() < MOST_KEPT
                     && !self.calls.iter().any(|open| open.id == call.tool_call_id)
                 {
                     self.calls.push(OpenCommand {
@@ -156,16 +166,18 @@ impl OpenCommands {
         self.calls.clear();
     }
 
-    /// How many calls are reported.
+    /// How many calls are reported, those [`OpenCommands::tasks`] leaves out too.
     pub fn count(&self) -> usize {
         self.calls.iter().filter(|open| open.shown).count()
     }
 
-    /// The reported calls as background tasks, oldest first.
+    /// The first [`TASKS_ON_THE_WIRE`] reported calls as background tasks,
+    /// oldest first.
     pub fn tasks(&self) -> Vec<BackgroundTask> {
         self.calls
             .iter()
             .filter(|open| open.shown)
+            .take(TASKS_ON_THE_WIRE)
             .map(|open| BackgroundTask {
                 id: open.id.clone(),
                 tool_use_id: Some(open.id.clone()).into(),
