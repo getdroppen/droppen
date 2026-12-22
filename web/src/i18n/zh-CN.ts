@@ -776,6 +776,8 @@ export const zhCN: Record<string, string> = {
   "until cleared": "直到手动清除",
   "{{n}} min": "{{n}} 分钟",
   "resumes {{at}}": "{{at}} 恢复",
+  "resets {{at}}": "{{at}} 重置",
+  "account {{label}}": "账号 {{label}}",
   "session: {{id}}": "会话：{{id}}",
   "observed: {{at}}": "记录于：{{at}}",
   "clear this rest so the account is used again": "清除休息状态，让该账号重新可用",

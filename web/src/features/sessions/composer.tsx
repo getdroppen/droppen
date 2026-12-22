@@ -841,7 +841,7 @@ export const Composer = memo(function Composer({
   }
 
   return (
-    <div className="pb-safe shrink-0 border-t border-border bg-panel">
+    <div className="pb-safe relative shrink-0 border-t border-border bg-panel">
       <ActivityBar
         source={source}
         background={resident?.background}

@@ -944,6 +944,25 @@ export function quotaDoubt(
   return age;
 }
 
+/** Shared doubt state for the active quota reading (account, legacy codex, or legacy local). */
+export function activeQuotaDoubt(
+  reading: {
+    active?: Pick<AccountQuota, "kind" | "usageEnabled" | "error" | "updatedAt"> | null;
+    legacyCodex?: { updatedAt?: string | null } | null;
+    legacyLocal?: { updatedAt?: string | null } | null;
+  },
+  now = Date.now(),
+): QuotaDoubt | null {
+  if (reading.legacyCodex) {
+    const age = quotaAge(reading.legacyCodex.updatedAt, now);
+    return age === "stale" || age === "unknown" ? age : null;
+  }
+  const usage = reading.active
+    ? accountUsageState(reading.active.kind, reading.active.usageEnabled, reading.active.error)
+    : "ready";
+  return quotaDoubt(usage, reading.active ? reading.active.updatedAt : (reading.legacyLocal?.updatedAt ?? null), now);
+}
+
 /** An enabled account the server has not finished probing yet. */
 function quotaIsWarmingUp(data: Quota | undefined): boolean {
   return (data?.accounts ?? []).some((a) => a.usageEnabled && a.updatedAt === null && !a.error);
