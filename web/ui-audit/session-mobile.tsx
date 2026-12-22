@@ -2,7 +2,7 @@
  * Synthetic session & mobile visual fixture (`?fixture=session-mobile`):
  * covers PermissionCard (pending + settled), QuestionCard (single-tap +
  * multi-select + settled), SessionHeader metadata chips (AgentNameChip,
- * SessionMetaChip), ActivityBar + real SessionDetail jump-to-newest strip,
+ * SessionMetaChip), ActivityBar + real SessionDetail floating jump-to-newest overlay,
  * BackgroundTaskPanel (3 tasks + foldable 5 tasks), and SecondaryPane
  * PanePicker / SessionPickerPanel.
  *
@@ -305,12 +305,12 @@ function HeaderSection() {
 function ControlsSection() {
   return (
     <div data-audit-case="controls" className="flex flex-col gap-3 bg-bg">
-      <div data-audit-case="first-unread-strip" className="relative flex h-8 shrink-0 items-center border-y border-border bg-bg px-3">
+      <div data-audit-case="first-unread-floating" className="flex justify-center px-3 py-2">
         <FirstUnreadButton
           view={{ kind: "offer", target: { index: 4, count: 12 } }}
           onJump={noop}
           onCancel={noop}
-          className="mx-auto"
+          className="shadow-popover"
         />
       </div>
       <div data-audit-case="activity-working" className="bg-panel">

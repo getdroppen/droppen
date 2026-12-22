@@ -461,7 +461,23 @@ test("streaming deltas commit once, skip lastContentBottom while pinned, and sta
   assert.ok(qsaDataTi > 0, "unpinned scroll still measures lastContentBottom");
   const jumpBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]');
   assert.ok(jumpBtn && !jumpBtn.className.includes("invisible"), "jump-to-bottom button still appears when scrolled up");
-  assert.ok(jumpBtn.closest("[data-composer-band]"), "jump control strip carries data-composer-band for floating notice clearance");
+  const band = jumpBtn.closest<HTMLElement>("[data-composer-band]");
+  assert.ok(band, "floating jump overlay carries data-composer-band for floating notice clearance");
+  assert.ok(
+    band.className.includes("absolute") && band.className.includes("pointer-events-none"),
+    "floating jump overlay is absolutely positioned with pointer-events-none",
+  );
+  assert.ok(
+    !band.className.includes("h-8") && !band.className.includes("border-t"),
+    "floating jump overlay does not render a full-width strip",
+  );
+  assert.ok(
+    jumpBtn.className.includes("pointer-events-auto") &&
+      jumpBtn.className.includes("rounded-md") &&
+      jumpBtn.className.includes("bg-pop") &&
+      jumpBtn.className.includes("shadow-popover"),
+    "jump button uses floating popover surface and re-enables pointer events",
+  );
 
   // 4. OPEN_FOLD_EVENT still expands a collapsed StepGroup for search jumps.
   const closedGroup = view.host.querySelector<HTMLDetailsElement>("details[data-step-group]:not([open])");
@@ -601,7 +617,16 @@ test("state frames that mount or resize BackgroundTaskPanel keep a pinned transc
   const panel = view.host.querySelector<HTMLElement>("[data-background-panel]")!;
   assert.ok(panel, "BackgroundTaskPanel root is mounted");
   assert.equal(scroller.contains(panel), false, "BackgroundTaskPanel must render outside .transcript-scroll");
-  assert.equal(panel.nextElementSibling, scroller, "BackgroundTaskPanel sits directly above .transcript-scroll");
+  assert.equal(
+    panel.nextElementSibling,
+    scroller.parentElement,
+    "BackgroundTaskPanel sits directly above the transcript overlay container",
+  );
+  assert.equal(
+    scroller.parentElement?.firstElementChild,
+    scroller,
+    ".transcript-scroll is the first child of the transcript overlay container",
+  );
   assert.equal(panel.className.includes("sticky"), false, "BackgroundTaskPanel must not use position: sticky");
   const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller));
   assert.ok(ro, "scroller ResizeObserver is active");
