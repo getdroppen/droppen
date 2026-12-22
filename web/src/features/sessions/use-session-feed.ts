@@ -10,7 +10,7 @@ import { isSessionSource } from "@/features/sessions/new-session-flow";
 import { registerSessionPrefetcher } from "@/features/sessions/session-prefetch";
 import type { DraftStore } from "@/features/sessions/stream-draft";
 import { feedHubFor } from "@/app/global-feed";
-import { usePaneVisible } from "@/lib/pane-visibility";
+import { usePaneTreeVisible, usePaneVisible } from "@/lib/pane-visibility";
 import { devicePersistFor } from "@/features/sessions/feed-persist";
 import { useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
@@ -155,13 +155,20 @@ export function useSessionFeed(
 ): SessionFeedResult {
   const sessionFeeds = sessionFeedsFor(useMachine());
   const visible = usePaneVisible();
+  const treeVisible = usePaneTreeVisible();
   // Looked up during the render so that a session read a moment ago is drawn
   // from its kept window on the very first frame, with no spinner between.
   const feed = useMemo(() => sessionFeeds.feed(source, id), [sessionFeeds, source, id]);
+  /** Latest pane-tree visibility (ignoring browser tab backgrounding): written on render, read by `acquire` on mount/feed change. */
+  const treeVisibleRef = useRef(treeVisible);
+  treeVisibleRef.current = treeVisible;
   useEffect(
-    () => sessionFeeds.acquire(feed, pinnedRef, anchorSource),
+    () => sessionFeeds.acquire(feed, pinnedRef, anchorSource, { visible: treeVisibleRef.current }),
     [sessionFeeds, feed, pinnedRef, anchorSource],
   );
+  useEffect(() => {
+    feed.setViewerVisible(pinnedRef, treeVisible);
+  }, [feed, pinnedRef, treeVisible]);
   // While hidden (keep-alive screen behind another route, or backgrounded tab),
   // the socket stays attached so the feed keeps accumulating deltas/state in
   // memory, while React renders for this view are paused until `visible` flips

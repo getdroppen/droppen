@@ -472,6 +472,13 @@ export class SessionFeed {
   };
   private readonly listeners = new Set<() => void>();
   private readonly viewers = new Set<PinSource>();
+  /**
+   * Mounted views currently visible in the pane tree (subset of `viewers`):
+   * written by `attach`, `setViewerVisible`, and `detach`; read by `attach`,
+   * `patch`, `setViewerVisible`, and `detach` to gate periodic device-copy
+   * writes.
+   */
+  private readonly visibleViewers = new Set<PinSource>();
   private readonly anchorSources = new Map<PinSource, AnchorSource>();
   private readonly historyTimeoutMs: number;
   private readonly resyncTimeoutMs: number;
@@ -525,6 +532,12 @@ export class SessionFeed {
   /** The device copy being read, which the first attach waits for. */
   private hydrating: Promise<void> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Whether the live tail window changed since it was last persisted: written
+   * by `patch`, `persistNow`, and `reattach`; read by `attach` and
+   * `setViewerVisible` to flush one catch-up copy when a feed becomes visible.
+   */
+  private persistDirty = false;
 
   constructor(
     readonly source: string,
@@ -607,10 +620,17 @@ export class SessionFeed {
         merged.data.summary.title !== prevData.summary.title ||
         merged.data.summary.updatedAt !== prevData.summary.updatedAt);
     this.view = merged;
-    // Only a window somebody is reading: a pooled feed in the background moves
-    // too, and saving it would push out of the kept few a session that was
-    // actually read. Its copy is the one it had when it was last shown.
-    if (persistWorthy && this.viewers.size > 0) this.schedulePersist();
+    // Only a window somebody is visibly reading: a pooled or hidden feed moves
+    // too, and saving it would push out of the kept few a session that is
+    // actually on screen. Remember it moved so becoming visible flushes once.
+    if (persistWorthy) {
+      if (merged.data === null) {
+        this.persistDirty = false;
+      } else if (!merged.awaitingLive && !windowHasMoreAfter(merged.data)) {
+        this.persistDirty = true;
+        if (this.visibleViewers.size > 0) this.schedulePersist();
+      }
+    }
     for (const listener of [...this.listeners]) listener();
   }
 
@@ -628,6 +648,7 @@ export class SessionFeed {
     // detached from the live tail (reading older history must not overwrite
     // the device's cold-start tail copy).
     if (data && !this.view.awaitingLive && !windowHasMoreAfter(data)) {
+      this.persistDirty = false;
       this.deps.persist?.save(this.key, persistable(data));
     }
   }
@@ -778,14 +799,43 @@ export class SessionFeed {
    * The first view back on a socket kept open while nobody looked asks for
    * the state not told since: an idle session sends no frame to ask it.
    */
-  attach(pinned: PinSource, anchorSource?: AnchorSource): void {
+  attach(pinned: PinSource, anchorSource?: AnchorSource, visible = true): void {
     const first = this.viewers.size === 0;
+    const wasHidden = this.visibleViewers.size === 0;
     this.viewers.add(pinned);
+    if (visible) this.visibleViewers.add(pinned);
     if (anchorSource) this.anchorSources.set(pinned, anchorSource);
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     this.start();
+    if (visible && wasHidden && this.persistDirty) this.persistNow();
     if (first) this.askStateIfStale();
+  }
+
+  /**
+   * Update whether a mounted viewer is currently visible in the pane tree.
+   * Hidden viewers keep the feed alive without scheduling periodic device-copy
+   * writes; hiding the last visible viewer flushes any unseen pending save once
+   * so content already viewed is kept, and becoming visible flushes one
+   * catch-up copy if the window moved while hidden.
+   */
+  setViewerVisible(pinned: PinSource, visible: boolean): void {
+    if (!this.viewers.has(pinned)) return;
+    if (visible) {
+      const wasHidden = this.visibleViewers.size === 0;
+      this.visibleViewers.add(pinned);
+      if (wasHidden && this.persistDirty) this.persistNow();
+    } else {
+      const wasVisible = this.visibleViewers.delete(pinned);
+      if (wasVisible && this.visibleViewers.size === 0) {
+        if (this.persistDirty) {
+          this.persistNow();
+        } else if (this.saveTimer !== undefined) {
+          clearTimeout(this.saveTimer);
+          this.saveTimer = undefined;
+        }
+      }
+    }
   }
 
   /**
@@ -807,17 +857,18 @@ export class SessionFeed {
    * answers for nobody: whatever it says is not folded in.
    */
   detach(pinned: PinSource, idleMs: number): void {
+    const wasVisible = this.visibleViewers.delete(pinned);
     this.viewers.delete(pinned);
     this.anchorSources.delete(pinned);
+    // The last visible reader left: save what they saw rather than leaving a
+    // timer to fire after nobody is visibly reading.
+    if (wasVisible && this.visibleViewers.size === 0 && this.saveTimer !== undefined) this.persistNow();
     if (this.viewers.size > 0) return;
     clearTimeout(this.stateRetry);
     this.stateRetry = undefined;
     this.stateRetries = 0;
     this.liveGeneration++;
     this.dropStateReads();
-    // The window as the reader left it, rather than a save that would now be
-    // skipped because nobody is reading.
-    if (this.saveTimer !== undefined) this.persistNow();
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => this.stop(), idleMs);
   }
@@ -874,6 +925,7 @@ export class SessionFeed {
    */
   reattach(): void {
     this.stop();
+    this.persistDirty = false;
     this.epoch++;
     this.historyGeneration++;
     this.savedScroll = null;
@@ -1525,7 +1577,12 @@ export interface SessionFeedPool {
   /** The feed for a session, created on first ask. Showing it is [`acquire`]'s job. */
   feed(source: string, id: string): SessionFeed;
   /** A view starts showing `feed`; the call returned is the view going away. */
-  acquire(feed: SessionFeed, pinned: PinSource, anchorSource?: AnchorSource): () => void;
+  acquire(
+    feed: SessionFeed,
+    pinned: PinSource,
+    anchorSource?: AnchorSource,
+    options?: { visible?: boolean },
+  ): () => void;
   /** Warm a session feed ahead of a switch using one dedicated slot outside the viewed LRU; disabled when `idleSockets <= 0`. */
   prefetch(source: string, id: string, idleMs?: number): void;
   /** The feeds held, oldest first; for tests and diagnostics. */
@@ -1601,7 +1658,7 @@ export function createSessionFeedPool(
       }
       return feed;
     },
-    acquire(feed, pinned, anchorSource) {
+    acquire(feed, pinned, anchorSource, options) {
       // Most recently shown last. A feed evicted between the render that
       // looked it up and the view that shows it is simply taken back.
       if (prefetchedFeed === feed) prefetchedFeed = null;
@@ -1609,7 +1666,7 @@ export function createSessionFeedPool(
       if (other && other !== feed) other.stop();
       feeds.delete(feed.key);
       feeds.set(feed.key, feed);
-      feed.attach(pinned, anchorSource);
+      feed.attach(pinned, anchorSource, options?.visible ?? true);
       let done = false;
       return () => {
         if (done) return;

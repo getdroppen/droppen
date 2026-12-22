@@ -1031,3 +1031,134 @@ test("flush 5-char input rail counts tighten letter-spacing while 1–4 char and
     probe.remove();
   }
 });
+
+test("when a live trailing window trims past page.upTo, the index backfills so earlier inputs and the rail do not disappear", async () => {
+  holdClock();
+  // Initial transcript: 100 items with only 1 person input at index 0.
+  const initial: TranscriptItem[] = [prompt(0), ...Array.from({ length: 99 }, (_, i) => reply(i + 1))];
+  serve(initial);
+  await mount("trailing-gap", { ready: true, window: windowOf(initial, 100) });
+  assert.equal(inputRequests().length, 1);
+  assert.ok(!rail(), "one input alone does not draw the rail");
+
+  // Session stays live and adds a second person input at index 110, then grows to 800 items.
+  const grown800: TranscriptItem[] = [
+    ...initial,
+    ...Array.from({ length: 10 }, (_, i) => reply(100 + i)),
+    prompt(110),
+    ...Array.from({ length: 689 }, (_, i) => reply(111 + i)),
+  ];
+  serve(grown800);
+  await update({ window: windowOf(grown800, 800) });
+  assert.equal(inputRequests().length, 1, "still covered by page + window, no extra request");
+  assert.ok(rail(), "both inputs are visible in the rail");
+  assert.deepEqual(dots().map((d) => Number(d.dataset.inputDot)), [0, 110]);
+
+  // Item 801 trims the trailing window to [201, 801): index 110 falls into the gap [100, 201).
+  const grown801: TranscriptItem[] = [...grown800, reply(800)];
+  serve(grown801);
+  clock = REASK_MS + 1;
+  await update({ window: windowOf(grown801, 600) });
+  assert.equal(inputRequests().length, 2, "window start moving past page.upTo triggers a backfill");
+  assert.ok(rail(), "the rail does not disappear after the window trims past index 110");
+  assert.deepEqual(dots().map((d) => Number(d.dataset.inputDot)), [0, 110]);
+});
+
+test("trailing-window backfill is throttled to the reask interval and coalesces rapid trims", async () => {
+  holdClock();
+  const initial: TranscriptItem[] = [prompt(0), ...Array.from({ length: 99 }, (_, i) => reply(i + 1))];
+  serve(initial);
+  await mount("trailing-throttle", { ready: true, window: windowOf(initial, 100) });
+  assert.equal(inputRequests().length, 1);
+
+  const grown801: TranscriptItem[] = [
+    ...initial,
+    ...Array.from({ length: 10 }, (_, i) => reply(100 + i)),
+    prompt(110),
+    ...Array.from({ length: 690 }, (_, i) => reply(111 + i)),
+  ];
+  serve(grown801);
+  // Still inside the throttle window: should defer rather than fire immediately.
+  clock = REASK_MS - 350;
+  await update({ window: windowOf(grown801, 600) });
+  assert.equal(inputRequests().length, 1, "deferred while inside the throttle interval");
+
+  // Another trim before the timer fires must coalesce into the single pending backfill.
+  const grown802: TranscriptItem[] = [...grown801, reply(801)];
+  serve(grown802);
+  await update({ window: windowOf(grown802, 600) });
+  assert.equal(inputRequests().length, 1, "rapid trims coalesce into one scheduled backfill");
+
+  await settle(500);
+  assert.equal(inputRequests().length, 2, "fires once after the throttle interval elapses");
+  assert.ok(rail(), "rail recovers once backfill resolves");
+  assert.deepEqual(dots().map((d) => Number(d.dataset.inputDot)), [0, 110]);
+});
+
+test("trailing-window backfill on a peer-driven session refreshes the active peer page without looping", async () => {
+  holdClock();
+  // One person input + two peer inputs so autoOrigin selects peer while chosen remains null.
+  const initial: TranscriptItem[] = [
+    prompt(0),
+    reply(1),
+    peerMessage(2),
+    reply(3),
+    peerMessage(4),
+    ...Array.from({ length: 95 }, (_, i) => reply(5 + i)),
+  ];
+  serve(initial);
+  await mount("trailing-peer", { ready: true, window: windowOf(initial, 100) });
+  // Initial fetch (origin=null -> person) + peer page fetch (origin=peer).
+  assert.equal(rail()?.getAttribute("data-input-rail"), "peer");
+  const beforeBackfill = inputRequests().length;
+
+  const grown801: TranscriptItem[] = [
+    ...initial,
+    ...Array.from({ length: 10 }, (_, i) => reply(100 + i)),
+    peerMessage(110),
+    ...Array.from({ length: 690 }, (_, i) => reply(111 + i)),
+  ];
+  serve(grown801);
+  clock = REASK_MS + 1;
+  await update({ window: windowOf(grown801, 600) });
+  assert.equal(inputRequests().length, beforeBackfill + 1, "one backfill request for the active peer page");
+  assert.equal(inputRequests().at(-1)!.query.get("origin"), "peer");
+  assert.deepEqual(dots().map((d) => Number(d.dataset.inputDot)), [2, 4, 110]);
+
+  clock = 3 * REASK_MS;
+  await settle(150);
+  assert.equal(inputRequests().length, beforeBackfill + 1, "no loop after peer page catches up");
+});
+
+test("further trailing trims while a backfill request is in flight do not schedule a redundant follow-up request", async () => {
+  holdClock();
+  const initial: TranscriptItem[] = [prompt(0), ...Array.from({ length: 99 }, (_, i) => reply(i + 1))];
+  serve(initial);
+  await mount("trailing-inflight", { ready: true, window: windowOf(initial, 100) });
+  assert.equal(inputRequests().length, 1);
+
+  // First trim past page.upTo (100) starts request #2, held in flight.
+  const grown750: TranscriptItem[] = [
+    ...initial,
+    ...Array.from({ length: 10 }, (_, i) => reply(100 + i)),
+    prompt(110),
+    ...Array.from({ length: 639 }, (_, i) => reply(111 + i)),
+  ];
+  const held = heldAnswer();
+  clock = REASK_MS + 1;
+  await update({ window: windowOf(grown750, 600) });
+  assert.equal(inputRequests().length, 2, "backfill request #2 is in flight");
+
+  // While request #2 is still in flight, another trim advances startIndex further past page.upTo.
+  // Advance the clock close to askedAt + REASK_MS so any wrongly scheduled timer would fire soon.
+  const grown801: TranscriptItem[] = [...grown750, ...Array.from({ length: 51 }, (_, i) => reply(750 + i))];
+  clock = 2 * REASK_MS - 250;
+  await update({ window: windowOf(grown801, 600) });
+  assert.equal(inputRequests().length, 2, "in-flight request is not aborted or duplicated");
+
+  // Request #2 resolves with upTo=801, covering startIndex=201.
+  held.release(Response.json(answerInputs(grown801, 0, `sig-${grown801.length}`, grown801.length, { origin: "person" })));
+  await settle(450);
+  assert.equal(inputRequests().length, 2, "no redundant follow-up request fires after the in-flight backfill resolves");
+  assert.deepEqual(dots().map((d) => Number(d.dataset.inputDot)), [0, 110]);
+});
