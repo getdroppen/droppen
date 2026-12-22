@@ -2,7 +2,7 @@
  * The transcript's rows: one item, a folded group of steps, and a subagent's
  * tool call with its own transcript under it.
  */
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretRightIcon, ProhibitIcon, XCircleIcon } from "@phosphor-icons/react";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -349,11 +349,16 @@ export function useAgentTranscript(
 ) {
   const api = useApi();
   const machine = useMachine();
+  const qc = useQueryClient();
   const visible = usePaneVisible();
   const enabled = open && !!agentId;
+  const queryKey = useMemo(
+    () => mq(machine, "subagent", session.source, session.id, agentId),
+    [machine, session.source, session.id, agentId],
+  );
   const query = useQuery({
     enabled,
-    queryKey: mq(machine, "subagent", session.source, session.id, agentId),
+    queryKey,
     queryFn: async () => {
       const res = await api.GET("/api/sessions/{source}/{id}/agents/{agentId}", {
         params: { path: { source: session.source, id: session.id, agentId: agentId! } },
@@ -394,9 +399,11 @@ export function useAgentTranscript(
     } else if (prev.everEnabled && (settled || revised)) {
       prev.pendingFinal = true;
     }
-    if (justEnabled) {
-      // Re-enabling `useQuery` handles fetching on mount; avoid firing a
-      // duplicate `refetch()` right behind it.
+    if (justEnabled && qc.getQueryState(queryKey)?.fetchStatus === "fetching") {
+      // Re-enabling `useQuery` already started a fetch (stale data); avoid
+      // firing a duplicate `refetch()` right behind it. When cached data is
+      // still fresh (within `staleTime`), `useQuery` skips fetching so we keep
+      // `pendingFinal` to pull any trailing steps written while collapsed.
       prev.pendingFinal = false;
     }
     if (enabled) prev.everEnabled = true;
@@ -408,7 +415,7 @@ export function useAgentTranscript(
       prev.pendingFinal = false;
       void refetchRef.current();
     }
-  }, [enabled, visible, targetKey, active, revision]);
+  }, [enabled, visible, targetKey, active, revision, qc, queryKey]);
 
   return query;
 }

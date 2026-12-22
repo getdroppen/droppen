@@ -520,6 +520,120 @@ test("re-expanding a SubagentTool that finished while collapsed issues only one 
   assert.equal(timerSpy.activePollTimers(), 0, "no poll timer scheduled after completion");
 });
 
+test("re-expanding within staleTime after finishing while collapsed fetches trailing steps once", async (t) => {
+  const timerSpy = installPollTimerSpy();
+  fetchLog.length = 0;
+  agentResponses = new Map();
+
+  let serverStepCount = 1;
+  agentResponses.set("ag-collapse-fresh", () => {
+    const items = Array.from({ length: serverStepCount }, (_, i) =>
+      item({
+        role: "assistant",
+        kind: "text",
+        text: `fresh collapse step ${i + 1}`,
+        timestamp: `2026-11-01T00:03:0${i}Z`,
+      }),
+    );
+    return {
+      agentId: "ag-collapse-fresh",
+      agentType: "Explore",
+      description: "collapsed finish within staleTime",
+      items,
+      omittedItems: 0,
+      totalItems: items.length,
+    };
+  });
+
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const root = createRoot(host);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5_000 } } });
+  t.after(async () => {
+    timerSpy.restore();
+    await React.act(async () => root.unmount());
+    host.remove();
+  });
+
+  const session = { source: "claude" as const, id: "s-collapse-fresh" };
+  const agentCall = item({
+    kind: "tool_use",
+    toolName: "Task",
+    toolUseId: "tu-collapse-fresh",
+    agent: "ag-collapse-fresh",
+    text: "collapsed finish within staleTime",
+  });
+
+  let finishCard!: () => void;
+  function Harness() {
+    const [running, setRunning] = React.useState(true);
+    finishCard = () => setRunning(false);
+    return (
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <LiveContext.Provider value={running}>
+            <StateLiveContext.Provider value={true}>
+              <SubagentTool
+                item={agentCall}
+                session={session}
+                residentRunning={running}
+                taskStatus={running ? undefined : "completed"}
+              />
+            </StateLiveContext.Provider>
+          </LiveContext.Provider>
+        </MachineProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  await React.act(async () => {
+    root.render(<Harness />);
+  });
+
+  const toggleBtn = host.querySelector("[data-subagent-card] > button") as HTMLButtonElement;
+  assert.ok(toggleBtn, "subagent card toggle button exists");
+
+  // 1. Expand while running -> initial GET (#1); cached data stays fresh for 5s.
+  await React.act(async () => {
+    propsOf(toggleBtn).onClick?.({});
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  await waitFor(() => host.textContent?.includes("fresh collapse step 1") ?? false);
+  assert.equal(fetchLog.filter((id) => id === "ag-collapse-fresh").length, 1, "initial open fetches once");
+
+  // 2. Collapse card while running.
+  await React.act(async () => {
+    propsOf(toggleBtn).onClick?.({});
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  // 3. Subagent finishes while card is collapsed -> must not fetch while closed.
+  serverStepCount = 2;
+  await React.act(async () => {
+    finishCard();
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  assert.equal(fetchLog.filter((id) => id === "ag-collapse-fresh").length, 1, "no fetch while card is collapsed");
+
+  // 4. Re-expand within 5s staleTime -> useQuery skips mount fetch, so pendingFinal
+  // must issue the single final GET and render the trailing step.
+  await React.act(async () => {
+    propsOf(toggleBtn).onClick?.({});
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  await waitFor(() => host.textContent?.includes("fresh collapse step 2") ?? false, 400).catch(() => {});
+  assert.equal(
+    fetchLog.filter((id) => id === "ag-collapse-fresh").length,
+    2,
+    "re-expanding within staleTime must issue exactly one final GET",
+  );
+  assert.ok(
+    host.textContent?.includes("fresh collapse step 2"),
+    "trailing step written while collapsed must appear after re-expanding",
+  );
+  assert.equal(timerSpy.activePollTimers(), 0, "no poll timer scheduled after completion");
+});
+
 function findSessionPropOnFiber(domNode: Element): unknown {
   const fiberKey = Object.keys(domNode).find((k) => k.startsWith("__reactFiber$"));
   assert.ok(fiberKey, "expected React fiber on DOM node");
