@@ -538,6 +538,31 @@ async fn a_push_endpoint_redirect_is_never_followed_to_a_loopback_canary() {
     probe.stop().await;
 }
 
+/// A schedule that waits for a person says so in fixed words and its name, and
+/// opens where it can be approved. The payload is all a lock screen gets.
+#[tokio::test]
+async fn a_schedule_that_waits_is_announced_by_its_name_alone() {
+    allow_loopback_endpoints();
+    let server = common::TestServer::start().await;
+    let endpoint = FakeEndpoint::start(201).await;
+    let browser = Browser::new();
+    let (status, said) = server
+        .json("POST", "/api/push/subscriptions", &browser.subscription(&endpoint.url))
+        .await;
+    assert_eq!(status, 201, "{said}");
+
+    droppen_notify::push::notify_schedule_approval(Arc::new(server.paths.clone()), "s-1".into(), "nightly check".into());
+
+    endpoint.wait_for(1).await;
+    let captured = endpoint.take();
+    assert_eq!(captured.len(), 1, "one notice");
+    assert_eq!(
+        browser.plaintext(&captured[0]),
+        r#"{"title":"A schedule needs your approval","body":"A session set up or changed \"nightly check\". It does not run until you approve it.","tag":"schedule/s-1","url":"/settings"}"#
+    );
+    server.stop().await;
+}
+
 /* ── the other channel ───────────────────────────────────────────────── */
 
 /// A Bark nudge goes out under the name Web Push's does: `remote-hand/` and
