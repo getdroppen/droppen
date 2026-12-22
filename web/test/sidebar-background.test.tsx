@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { JSDOM } from "jsdom";
+import { jsdomFragment } from "./jsdom.js";
 import * as React from "react";
 import { createResident, createSessionSummary, type SessionSummary } from "../fixtures/datasets/sessions.js";
 import { GroupHeader, SessionRow } from "../src/features/sessions/sessions-layout.js";
@@ -36,14 +36,14 @@ const queued = session("test", { status: "running", activity: "queued", resident
 const asking = { ...working, id: "question", asking: true };
 
 function header(list: SessionSummary[], isOpen: boolean, lang = "en") {
-  return JSDOM.fragment(draw(
+  return jsdomFragment(draw(
     <GroupHeader dir="/demo" collapseKey="owned:/demo" list={list} isOpen={isOpen} onToggle={() => {}} />,
     lang,
   ));
 }
 
 function row(summary: SessionSummary) {
-  return JSDOM.fragment(draw(<SessionRow session={summary} dirLabel="/demo" nested />));
+  return jsdomFragment(draw(<SessionRow session={summary} dirLabel="/demo" nested />));
 }
 
 function titleLine(view: DocumentFragment, title: string) {

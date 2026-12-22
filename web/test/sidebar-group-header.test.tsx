@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { JSDOM } from "jsdom";
+import { jsdomFragment } from "./jsdom.js";
 import * as React from "react";
 import { createResident, createSessionSummary, type SessionSummary } from "../fixtures/datasets/sessions.js";
 import { GroupHeader, SESSION_LIST_SCROLLER_CLASS } from "../src/features/sessions/sessions-layout.js";
@@ -26,7 +26,7 @@ function renderHeader(props: {
   device?: string | null;
   menuOpen?: boolean;
 }) {
-  const frag = JSDOM.fragment(
+  const frag = jsdomFragment(
     draw(
       <GroupHeader
         dir="/workspace/shop-api"
