@@ -29,9 +29,9 @@ import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 import { schedulesKey, type Schedule } from "@/features/schedule/approval-model";
 import { usePendingScheduleApproval } from "@/features/schedule/pending-approvals";
+import { formatCronSummary, hhmm, WEEKDAY_KEYS } from "@/features/schedule/cron-format";
 import {
   checkCron,
-  describeCron,
   DEFAULT_PRESET,
   matchPreset,
   nextOccurrences,
@@ -83,9 +83,6 @@ export function schedulePermissionOptions(source: "claude" | "codex"): string[] 
     : PERMISSION_OPTIONS[source];
 }
 
-/** Sunday first, because `Date.getDay` and cron both number it zero. */
-const WEEKDAY_KEYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 /**
  * How loudly the last outcome reads.
  *
@@ -103,10 +100,6 @@ const STATUS_TONE: Record<NonNullable<TaskStatus>, string> = {
 
 function isLoud(status: TaskStatus): boolean {
   return status === "failed" || status === "invalidExpression";
-}
-
-function hhmm(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
 function parseHhmm(text: string): { hour: number; minute: number } | null {
@@ -178,7 +171,10 @@ function TaskName({ task }: { task: ScheduledTask }) {
       if (res.error) throw new Error(res.error.error);
       return res.data;
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+    },
   });
 
   return (
@@ -194,30 +190,7 @@ function TaskName({ task }: { task: ScheduledTask }) {
 /** The expression in words, in the current language, or an admission that it is not. */
 function ScheduleSummary({ expr }: { expr: string }) {
   const { t } = useTranslation();
-  const described = describeCron(expr);
-  if (!described) return t("this expression cannot be previewed here");
-  switch (described.kind) {
-    case "everyMinute":
-      return t("every minute");
-    case "everyNMinutes":
-      return t("every {{n}} minutes", { n: described.n });
-    case "hourly":
-      return t("every hour at :{{minute}}", { minute: String(described.minute).padStart(2, "0") });
-    case "everyNHours":
-      return t("every {{n}} hours, at :{{minute}}", {
-        n: described.n,
-        minute: String(described.minute).padStart(2, "0"),
-      });
-    case "daily":
-      return t("every day at {{time}}", { time: hhmm(described.hour, described.minute) });
-    case "weekly":
-      return t("every {{weekday}} at {{time}}", {
-        weekday: t(WEEKDAY_KEYS[described.weekday] ?? ""),
-        time: hhmm(described.hour, described.minute),
-      });
-    default:
-      return t("a custom schedule");
-  }
+  return formatCronSummary(expr, t);
 }
 
 /**
@@ -680,10 +653,12 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
 function TaskRow({
   task,
   pendingApproval,
+  schedulesPending,
   onReviewApproval,
 }: {
   task: ScheduledTask;
   pendingApproval?: Schedule;
+  schedulesPending?: boolean;
   onReviewApproval?: (schedule: Schedule) => void;
 }) {
   const machine = useMachine();
@@ -701,7 +676,12 @@ function TaskRow({
         params: { path: { id: task.id } },
         body: { enabled: !task.enabled },
       });
-      if (res.error) throw new Error(res.error.error);
+      if (res.error) {
+        if (res.response.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+        }
+        throw new Error(res.error.error);
+      }
       return res.data;
     },
     onSuccess: () => {
@@ -743,7 +723,7 @@ function TaskRow({
         <div className="flex items-center gap-1.5">
           <Button
             variant="ghost"
-            disabled={toggle.isPending}
+            disabled={toggle.isPending || (!task.enabled && Boolean(schedulesPending))}
             onClick={() => {
               if (waitingApproval && pendingApproval && onReviewApproval) {
                 onReviewApproval(pendingApproval);
@@ -784,7 +764,7 @@ function TaskRow({
             {" · "}
             {waitingApproval ? (
               <span data-signal="warn" className="text-warn-fg">
-                {t("Waiting for approval")}
+                {t("waiting for approval")}
               </span>
             ) : !task.enabled ? (
               t("paused")
@@ -910,6 +890,7 @@ export function ScheduleSection() {
               key={task.id}
               task={task}
               pendingApproval={approval.pendingById.get(task.id)}
+              schedulesPending={approval.schedulesPending}
               onReviewApproval={approval.openReview}
             />
           ))}

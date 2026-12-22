@@ -1,19 +1,19 @@
 /*
- * Data fetching, classification, diffing and untrusted-text sanitization for
- * schedules waiting for human approval (`GET /api/schedules`,
+ * Data fetching, narrowing, classification, diffing and untrusted-text
+ * sanitization for schedules waiting for human approval (`GET /api/schedules`,
  * `POST /api/schedules/{id}/approve`).
  */
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { ApiError, errorText, hostRefusalText } from "@/api/errors";
-import { describeCron } from "@/features/schedule/cron-model";
 import { PERMISSION_OPTIONS } from "@/features/sessions/composer-controls";
 import { DANGER_PERMISSIONS, TURBO_PERMISSION } from "@/features/sessions/permission-status";
 import { useApi, useMachine, useMachineInfo } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
 import { PROVIDER_NAME } from "@/lib/provider-name";
+import { formatCronSummary } from "./cron-format";
 
 export type Schedule = components["schemas"]["Schedule"];
 export type ScheduleAction = components["schemas"]["ScheduleAction"];
@@ -23,30 +23,74 @@ export type ScheduleApprovedRun = components["schemas"]["ScheduleApprovedRun"];
 export type ScheduleTrigger = components["schemas"]["ScheduleTrigger"];
 export type Source = components["schemas"]["Source"];
 
-/** A schedule whose action this web version knows how to inspect and approve. */
+export const schedulesKey = (machine: MachineKey) => mq(machine, "schedules");
+
+/**
+ * Known schedulable permissions per provider — kept in sync with the server's
+ * `Models::permission_is_known` implementations (Claude deliberately omits
+ * interactive `default` for unattended schedules).
+ */
+const CLAUDE_KNOWN_PERMISSIONS: readonly string[] = PERMISSION_OPTIONS.claude.filter((p) => p !== "default");
+const AGY_KNOWN_PERMISSIONS: readonly string[] = ["accept-edits", "auto", "plan", "default", TURBO_PERMISSION];
+const DANGER_PERMISSIONS_LOWER = new Set([...DANGER_PERMISSIONS].map((p) => p.toLowerCase()));
+
+const KNOWN_SOURCES = new Set<string>(["claude", "codex", "agy", "acp"]);
+const KNOWN_START_SESSION_ACTION_KEYS = new Set<string>([
+  "kind",
+  "source",
+  "acpAgent",
+  "account",
+  "model",
+  "effort",
+  "permission",
+  "cwd",
+  "prompt",
+  "title",
+  "reportTo",
+  "statusReceipts",
+  "afterRun",
+]);
+
+/** Matches server `schedule/timing.rs`: 5 min grace, 24h catch-up window. */
+const LATE_GRACE_MS = 5 * 60_000;
+const CATCH_UP_WINDOW_MS = 24 * 3_600_000;
+
+const SESSION_REF_RE = /^(claude|codex|acp|agy)\/([^\s/]+)$/;
+
+/** A schedule whose trigger, source, and action fields this web version understands. */
 export type StartSessionSchedule = Schedule & {
   action: ScheduleAction & { kind: "start_session" };
 };
 
-/**
- * Narrow `schedule` to one whose action this version understands (`start_session`).
- * Newer server versions may introduce additional action kinds without `source`,
- * `cwd`, or `prompt`; callers narrow once here before reading any action field.
- */
-export function asStartSessionSchedule(schedule: Schedule): StartSessionSchedule | null {
-  const action = schedule.action as { kind?: unknown } | null | undefined;
-  if (!action || action.kind !== "start_session") return null;
-  return schedule as StartSessionSchedule;
+function isKnownTrigger(trigger: unknown): trigger is ScheduleTrigger {
+  if (!trigger || typeof trigger !== "object" || Array.isArray(trigger)) return false;
+  const keys = Object.keys(trigger as Record<string, unknown>);
+  if (keys.length !== 1) return false;
+  const key = keys[0];
+  const value = (trigger as Record<string, unknown>)[key!];
+  return (key === "cron" || key === "at") && typeof value === "string";
 }
 
-export const schedulesKey = (machine: MachineKey) => mq(machine, "schedules");
-
-/** Known Antigravity permission modes (`crates/droppen-provider-agy/src/models.rs`). */
-const AGY_KNOWN_PERMISSIONS: readonly string[] = ["accept-edits", "auto", "plan", "default", TURBO_PERMISSION];
-
-const WEEKDAY_KEYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-const SESSION_REF_RE = /^(claude|codex|acp|agy)\/([^\s/]+)$/;
+/**
+ * Narrow `schedule` to one whose trigger, source, and action this version fully
+ * understands (`start_session`, known trigger/source, no unknown action fields).
+ * Newer server versions may introduce additional action kinds, trigger kinds,
+ * sources, or action fields; callers narrow once here before reading any field.
+ */
+export function asStartSessionSchedule(schedule: Schedule): StartSessionSchedule | null {
+  if (!isKnownTrigger(schedule.trigger)) return null;
+  const action = schedule.action as Record<string, unknown> | null | undefined;
+  if (!action || typeof action !== "object" || Array.isArray(action)) return null;
+  if (action.kind !== "start_session") return null;
+  if (typeof action.source !== "string" || !KNOWN_SOURCES.has(action.source)) return null;
+  if (typeof action.cwd !== "string" || typeof action.prompt !== "string") return null;
+  for (const [key, value] of Object.entries(action)) {
+    if (value !== undefined && !KNOWN_START_SESSION_ACTION_KEYS.has(key)) {
+      return null;
+    }
+  }
+  return schedule as StartSessionSchedule;
+}
 
 export type SchedulesQueryResult =
   | { status: "ok"; schedules: Schedule[] }
@@ -88,7 +132,9 @@ export function classifyScheduleFailure(
   if (status === 409) {
     return {
       kind: "conflict",
-      message: body ? errorText(new ApiError(body)) : t("this schedule changed since you read it; look at it again before approving"),
+      message: body
+        ? errorText(new ApiError(body))
+        : t("this schedule changed since you read it; look at it again before approving"),
     };
   }
   if (status === 403) {
@@ -112,9 +158,10 @@ export function classifyScheduleFailure(
     const detail = body ? errorText(new ApiError(body)) : null;
     return {
       kind: "offline",
-      message: detail && detail !== "machine_offline" && detail !== "request failed"
-        ? detail
-        : t("this device is offline; reconnect to review and approve schedules"),
+      message:
+        detail && detail !== "machine_offline" && detail !== "request failed"
+          ? detail
+          : t("this device is offline; reconnect to review and approve schedules"),
     };
   }
   if (body) {
@@ -126,7 +173,14 @@ export function classifyScheduleFailure(
   };
 }
 
-/** Fetch schedules from `GET /api/schedules` on the active device. */
+/**
+ * Fetch schedules from `GET /api/schedules` on the active device.
+ *
+ * Includes `machineInfo.state` in the query key (as a suffix under
+ * `schedulesKey(machine)`) so returning from `offline` to `online` triggers a
+ * fresh fetch immediately while `invalidateQueries({ queryKey: schedulesKey(machine) })`
+ * still matches by prefix.
+ */
 export function useSchedules() {
   const api = useApi();
   const machine = useMachine();
@@ -134,7 +188,7 @@ export function useSchedules() {
   const { t } = useTranslation();
 
   return useQuery<SchedulesQueryResult>({
-    queryKey: schedulesKey(machine),
+    queryKey: mq(machine, "schedules", machineInfo.state),
     queryFn: async () => {
       if (machineInfo.state === "offline") {
         return {
@@ -190,7 +244,11 @@ export function parseScheduleSessionRef(ref: string | null | undefined): { sourc
 
 export type PermissionKind = "dangerous" | "unknown" | "cli_default" | "safe";
 
-/** Classify a schedule's permission mode using the same rules as the server. */
+/**
+ * Classify a schedule's permission mode using the same rules as the server:
+ * dangerous checks are case-insensitive (matching `composer_prefs::is_dangerous`),
+ * and Claude's interactive `default` is not a known unattended schedule mode.
+ */
 export function classifyPermission(
   source: Source,
   permission: string | null | undefined,
@@ -200,11 +258,11 @@ export function classifyPermission(
   if (trimmed === "") {
     return legacyStart ? "cli_default" : "safe";
   }
-  if (DANGER_PERMISSIONS.has(trimmed)) {
+  if (DANGER_PERMISSIONS_LOWER.has(trimmed.toLowerCase())) {
     return "dangerous";
   }
   if (source === "claude") {
-    return PERMISSION_OPTIONS.claude.includes(trimmed) ? "safe" : "unknown";
+    return CLAUDE_KNOWN_PERMISSIONS.includes(trimmed) ? "safe" : "unknown";
   }
   if (source === "codex") {
     return PERMISSION_OPTIONS.codex.includes(trimmed) ? "safe" : "unknown";
@@ -227,14 +285,23 @@ export type TextSegment =
   | { kind: "text"; value: string }
   | { kind: "control"; code: string; raw: string };
 
-function isVisibleControlCodePoint(cp: number, multiline: boolean): boolean {
+const DEFAULT_IGNORABLE_RE = /\p{Default_Ignorable_Code_Point}/u;
+const FORMAT_OR_CONTROL_RE = /[\p{Cf}\p{Cc}]/u;
+const SPACE_SEPARATOR_RE = /\p{Zs}/u;
+const EMOJI_BASE_RE = /\p{Extended_Pictographic}/u;
+
+function isFlaggedInvisibleChar(ch: string, cp: number, multiline: boolean, prevChar: string | null): boolean {
   if (multiline && (cp === 0x0a || cp === 0x09)) return false;
-  if (cp <= 0x1f || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) return true;
-  if (cp === 0x00ad || cp === 0x034f || cp === 0x061c || cp === 0x180e || cp === 0xfeff) return true;
-  if (cp >= 0x200b && cp <= 0x200f) return true;
-  if (cp >= 0x2028 && cp <= 0x202e) return true;
-  if (cp >= 0x2060 && cp <= 0x2069) return true;
-  if (cp >= 0xe0000 && cp <= 0xe007f) return true;
+  // Allow a single VS-16 (U+FE0F) immediately after an emoji pictograph so
+  // ordinary emoji display normally, while flagging standalone/repeated VS-16
+  // and all other variation selectors (including U+E0100..U+E01EF).
+  if (cp === 0xfe0f && prevChar !== null && EMOJI_BASE_RE.test(prevChar)) {
+    return false;
+  }
+  if (cp === 0x2800) return true;
+  if (cp === 0x2028 || cp === 0x2029) return true;
+  if (cp !== 0x20 && SPACE_SEPARATOR_RE.test(ch)) return true;
+  if (DEFAULT_IGNORABLE_RE.test(ch) || FORMAT_OR_CONTROL_RE.test(ch)) return true;
   return false;
 }
 
@@ -244,8 +311,8 @@ function formatCodePoint(cp: number): string {
 
 /**
  * Split session-supplied untrusted text into plain text runs and explicit
- * markers for zero-width, BiDi override, and control characters so hidden
- * characters cannot disguise content.
+ * markers for invisible, zero-width, BiDi, variation-selector, control, and
+ * non-ASCII space characters so hidden text cannot disguise a schedule.
  */
 export function tokenizeUntrustedText(
   input: string,
@@ -255,17 +322,20 @@ export function tokenizeUntrustedText(
   const normalized = multiline ? input.replace(/\r\n/g, "\n") : input;
   const segments: TextSegment[] = [];
   let buffer = "";
+  let prevChar: string | null = null;
 
   for (const ch of normalized) {
     const cp = ch.codePointAt(0);
-    if (cp !== undefined && isVisibleControlCodePoint(cp, multiline)) {
+    if (cp !== undefined && isFlaggedInvisibleChar(ch, cp, multiline, prevChar)) {
       if (buffer.length > 0) {
         segments.push({ kind: "text", value: buffer });
         buffer = "";
       }
       segments.push({ kind: "control", code: formatCodePoint(cp), raw: ch });
+      prevChar = null;
     } else {
       buffer += ch;
+      prevChar = ch;
     }
   }
   if (buffer.length > 0) {
@@ -282,8 +352,13 @@ export function countPromptStats(prompt: string): { lines: number; chars: number
   return { lines, chars };
 }
 
-function hhmm(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+/** Current browser IANA time zone name (e.g. "Asia/Tokyo"), or "UTC" fallback. */
+export function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
 }
 
 /** Format an ISO-8601 timestamp dynamically in the user's locale. */
@@ -322,30 +397,25 @@ export function formatTriggerSummary(
   if ("at" in trigger) {
     return t("once on {{when}}", { when: formatScheduleDateTime(trigger.at, lang) });
   }
-  const described = describeCron(trigger.cron);
-  if (!described) return trigger.cron;
-  switch (described.kind) {
-    case "everyMinute":
-      return t("every minute");
-    case "everyNMinutes":
-      return t("every {{n}} minutes", { n: described.n });
-    case "hourly":
-      return t("every hour at :{{minute}}", { minute: String(described.minute).padStart(2, "0") });
-    case "everyNHours":
-      return t("every {{n}} hours, at :{{minute}}", {
-        n: described.n,
-        minute: String(described.minute).padStart(2, "0"),
-      });
-    case "daily":
-      return t("every day at {{time}}", { time: hhmm(described.hour, described.minute) });
-    case "weekly":
-      return t("every {{weekday}} at {{time}}", {
-        weekday: t(WEEKDAY_KEYS[described.weekday] ?? ""),
-        time: hhmm(described.hour, described.minute),
-      });
-    default:
-      return t("a custom schedule");
-  }
+  return formatCronSummary(trigger.cron, t, trigger.cron);
+}
+
+/**
+ * Predict what happens when approving a one-shot whose scheduled time is already
+ * in the past, matching `crates/droppen-drive/src/schedule/timing.rs`.
+ */
+export type PastOneShotEffect = "runs_now" | "will_not_run" | null;
+
+export function pastOneShotEffect(schedule: StartSessionSchedule, nowMs = Date.now()): PastOneShotEffect {
+  if (!("at" in schedule.trigger)) return null;
+  if (schedule.approval && schedule.approval.then !== "active") return null;
+  const atMs = Date.parse(schedule.trigger.at);
+  if (Number.isNaN(atMs)) return null;
+  const lateMs = nowMs - atMs;
+  if (lateMs <= 0) return null;
+  if (lateMs <= LATE_GRACE_MS) return "runs_now";
+  if (schedule.missed === "run_once" && lateMs <= CATCH_UP_WINDOW_MS) return "runs_now";
+  return "will_not_run";
 }
 
 /** Format a schedule's end condition in plain language. */
@@ -355,7 +425,12 @@ export function formatEndCondition(schedule: Schedule, t: TranslateFn, lang?: st
   }
   const parts: string[] = [];
   if (schedule.expiresAt) {
-    parts.push(t("until {{when}}", { when: formatScheduleDateTime(schedule.expiresAt, lang) }));
+    parts.push(
+      t("until {{when}} ({{zone}})", {
+        when: formatScheduleDateTime(schedule.expiresAt, lang),
+        zone: browserTimeZone(),
+      }),
+    );
   }
   if (schedule.maxRuns != null) {
     parts.push(
@@ -445,13 +520,18 @@ export type ScheduleDiffField =
   | "maxRuns"
   | "missed"
   | "overlap"
+  | "jitterSeconds"
   | "afterRun"
-  | "statusReceipts";
+  | "statusReceipts"
+  | "then";
 
-function sameTrigger(a: ScheduleTrigger, b: ScheduleTrigger): boolean {
-  if ("cron" in a && "cron" in b) return a.cron === b.cron;
-  if ("at" in a && "at" in b) return a.at === b.at;
-  return false;
+function sameTrigger(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  if ("cron" in ra && "cron" in rb) return ra.cron === rb.cron;
+  if ("at" in ra && "at" in rb) return ra.at === rb.at;
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** Identify which user-visible fields changed between two snapshots of a schedule (e.g. after 409). */
@@ -483,6 +563,8 @@ export function diffSchedules(before: Schedule, after: Schedule): ScheduleDiffFi
   if (before.maxRuns !== after.maxRuns) diff.push("maxRuns");
   if (before.missed !== after.missed) diff.push("missed");
   if (before.overlap !== after.overlap) diff.push("overlap");
+  if (before.jitterSeconds !== after.jitterSeconds) diff.push("jitterSeconds");
+  if ((before.approval?.then ?? null) !== (after.approval?.then ?? null)) diff.push("then");
   return diff;
 }
 
@@ -523,10 +605,14 @@ export function formatDiffField(field: ScheduleDiffField, t: TranslateFn): strin
       return t("missed run rule");
     case "overlap":
       return t("overlap rule");
+    case "jitterSeconds":
+      return t("jitter");
     case "afterRun":
       return t("after run");
     case "statusReceipts":
       return t("status receipts");
+    case "then":
+      return t("after approval");
   }
 }
 
@@ -549,6 +635,9 @@ export function formatApprovalOutcome(
     case "missed":
       return t("Approved — time already passed, will not run");
     case "never":
+      if (schedule.state === "paused") {
+        return t("Approved — currently paused; it will run once turned on");
+      }
       return t("Approved — will not run again");
   }
 }

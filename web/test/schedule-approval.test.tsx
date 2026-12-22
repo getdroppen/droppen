@@ -1,5 +1,6 @@
 // Pending schedule approval list, confirmation dialog, untrusted text
-// rendering, 409 conflict safety, legacy row integration, and dynamic dates.
+// rendering, 409 anti-misclick flow, execution fields, forward compatibility,
+// legacy row synchronization, and dynamic dates.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -12,6 +13,7 @@ import { bootLiveTest } from "./live-harness.js";
 const harness = await bootLiveTest({ act: true, queryBody: true, localStorage: true });
 const { act } = await import("react");
 const {
+  asStartSessionSchedule,
   classifyPermission,
   countPromptStats,
   diffSchedules,
@@ -19,13 +21,18 @@ const {
   formatChangedReasons,
   formatEndCondition,
   formatTriggerSummary,
+  pastOneShotEffect,
   tokenizeUntrustedText,
 } = await import("../src/features/schedule/approval-model.js");
 const { ScheduleSection } = await import("../src/features/settings/schedule-section.js");
+const { closeMachine, openMachine, setShell } = await import("../src/lib/machines/registry.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+const { createStore } = await import("../src/lib/machines/store.js");
 
 type Schedule = import("../src/api/schema.js").components["schemas"]["Schedule"];
 type ScheduledTask = import("../src/api/schema.js").components["schemas"]["ScheduledTask"];
 type ScheduleApprovedRun = import("../src/api/schema.js").components["schemas"]["ScheduleApprovedRun"];
+type MachineInfo = import("../src/lib/machines/runtime.js").MachineInfo;
 type Transport = import("../src/lib/transport/index.js").Transport;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -110,6 +117,7 @@ function makeTransport(handlers: {
   approve?: (id: string, body: { updatedAt: string }) => Promise<Response> | Response;
   deleteSchedule?: (id: string) => Promise<Response> | Response;
   patchLegacy?: (id: string, body: unknown) => Promise<Response> | Response;
+  accountsDelayMs?: number;
 }): Transport {
   return {
     fetch: async (request: Request) => {
@@ -143,6 +151,7 @@ function makeTransport(handlers: {
           : Response.json({ error: "unexpected legacy patch" }, { status: 409 });
       }
       if (url.pathname === "/api/accounts") {
+        if (handlers.accountsDelayMs) await sleep(handlers.accountsDelayMs);
         return Response.json({
           accounts: [{ id: "acc-1", label: "Work Primary", kind: "oauth", provider: "claude" }],
           defaultAccountId: "acc-1",
@@ -162,30 +171,62 @@ function makeTransport(handlers: {
   };
 }
 
-test("pure helpers classify permissions, tokenize untrusted control chars, diff schedules, and work +1 year ahead", () => {
+test("pure helpers: case-insensitive permissions, comprehensive invisible chars (M1), past one-shot (M2), paused outcome (M3), +1 year clock", () => {
+  // L7: case-insensitive dangerous checks + Claude default omitted from known schedulable modes
   assert.equal(classifyPermission("claude", "bypassPermissions", false), "dangerous");
+  assert.equal(classifyPermission("acp", "YOLO", false), "dangerous");
+  assert.equal(classifyPermission("claude", "BypassPermissions", false), "dangerous");
   assert.equal(classifyPermission("codex", "full-access", false), "dangerous");
   assert.equal(classifyPermission("agy", "turbo", false), "dangerous");
+  assert.equal(classifyPermission("claude", "default", false), "unknown");
   assert.equal(classifyPermission("claude", "mystery-flag", false), "unknown");
   assert.equal(classifyPermission("acp", "custom-agent-mode", false), "unknown");
   assert.equal(classifyPermission("claude", "acceptEdits", false), "safe");
   assert.equal(classifyPermission("claude", null, true), "cli_default");
   assert.equal(classifyPermission("claude", null, false), "safe");
 
-  const tokens = tokenizeUntrustedText("safe\u202Eevil\u200B\u0007\u{E0001}");
+  // M1: Default_Ignorable, Cf, Cc, U+2800, non-ASCII Zs spaces, variation selectors, tags; emoji VS-16 allowed
+  const tricky =
+    "a\u202E\u200B\u0007\u{E0001}\u3164\u115F\u1160\uFFA0\u2800\u206A\uFE00\u{E0100}\uFFF9\u17B4\u180B\u{1D173}\u00A0\u2003\u3000b";
+  const flagged = tokenizeUntrustedText(tricky)
+    .filter((s) => s.kind === "control")
+    .map((s) => s.code);
+  assert.deepEqual(flagged, [
+    "U+202E",
+    "U+200B",
+    "U+0007",
+    "U+E0001",
+    "U+3164",
+    "U+115F",
+    "U+1160",
+    "U+FFA0",
+    "U+2800",
+    "U+206A",
+    "U+FE00",
+    "U+E0100",
+    "U+FFF9",
+    "U+17B4",
+    "U+180B",
+    "U+1D173",
+    "U+00A0",
+    "U+2003",
+    "U+3000",
+  ]);
+  // Emoji + single VS-16 passes through, while standalone VS-16 is flagged.
   assert.deepEqual(
-    tokens.filter((s) => s.kind === "control").map((s) => s.code),
-    ["U+202E", "U+200B", "U+0007", "U+E0001"],
+    tokenizeUntrustedText("ok \u26A0\uFE0F bare\uFE0F").filter((s) => s.kind === "control").map((s) => s.code),
+    ["U+FE0F"],
   );
-  // Multiline prompt keeps \n readable while flagging bare \r and BiDi overrides.
-  const multi = tokenizeUntrustedText("line1\r\nline2\rline3\u202E", { multiline: true });
+  // Multiline keeps \n readable while flagging bare \r and BiDi overrides.
   assert.deepEqual(
-    multi.filter((s) => s.kind === "control").map((s) => s.code),
+    tokenizeUntrustedText("line1\r\nline2\rline3\u202E", { multiline: true })
+      .filter((s) => s.kind === "control")
+      .map((s) => s.code),
     ["U+000D", "U+202E"],
   );
   assert.deepEqual(countPromptStats("a\nb\nc"), { lines: 3, chars: 5 });
 
-  // Dynamic date formatting stays valid when the clock is pushed 1 year forward.
+  // Dynamic date formatting + pastOneShotEffect + paused outcome + jitter diff (clock +1 year)
   const oneYearLater = Date.now() + 365 * 86_400_000;
   const futureOnce = makeSchedule(
     {
@@ -205,17 +246,45 @@ test("pure helpers classify permissions, tokenize untrusted control chars, diff 
   assert.deepEqual(formatChangedReasons(["state", "runCount", "prompt"], t), ["finished and restarting", "prompt"]);
   assert.match(formatApprovalOutcome({ run: "scheduled", schedule: futureOnce }, t, "en"), /Approved — scheduled/);
 
-  const modified = makeSchedule({
-    name: "Changed name",
-    expiresAt: null,
-    maxRuns: null,
-    action: { ...futureOnce.action, prompt: "New prompt", permission: "yolo" },
-  });
-  assert.deepEqual(diffSchedules(futureOnce, modified), ["name", "permission", "prompt", "trigger"]);
+  // M2: past one-shot effect prediction
+  const pastCatchUp = asStartSessionSchedule(
+    makeSchedule({ trigger: { at: isoFromNow(-30 * 60_000, oneYearLater) }, missed: "run_once" }, oneYearLater),
+  )!;
+  assert.equal(pastOneShotEffect(pastCatchUp, oneYearLater), "runs_now");
+  const pastSkip = asStartSessionSchedule(
+    makeSchedule({ trigger: { at: isoFromNow(-30 * 60_000, oneYearLater) }, missed: "skip" }, oneYearLater),
+  )!;
+  assert.equal(pastOneShotEffect(pastSkip, oneYearLater), "will_not_run");
+  const pastTooOld = asStartSessionSchedule(
+    makeSchedule({ trigger: { at: isoFromNow(-26 * 3_600_000, oneYearLater) }, missed: "run_once" }, oneYearLater),
+  )!;
+  assert.equal(pastOneShotEffect(pastTooOld, oneYearLater), "will_not_run");
+
+  // M3: paused vs completed outcome for run === "never"
+  assert.match(
+    formatApprovalOutcome({ run: "never", schedule: makeSchedule({ state: "paused", approval: null }) }, t, "en"),
+    /currently paused; it will run once turned on/i,
+  );
+  assert.match(
+    formatApprovalOutcome({ run: "never", schedule: makeSchedule({ state: "completed", approval: null }) }, t, "en"),
+    /will not run again/i,
+  );
+
+  // Diff includes jitterSeconds
+  const modified = makeSchedule(
+    {
+      name: "Changed name",
+      expiresAt: null,
+      maxRuns: null,
+      jitterSeconds: 180,
+      action: { ...futureOnce.action, prompt: "New prompt", permission: "yolo" },
+    },
+    oneYearLater,
+  );
+  assert.deepEqual(diffSchedules(futureOnce, modified), ["name", "permission", "prompt", "trigger", "jitterSeconds"]);
 });
 
 test("hides pending approval group when none exist or on 404 from older server", async (t) => {
-  // Case 1: 0 pending schedules
   harness.openLocalMachine(
     makeTransport({
       schedules: () =>
@@ -231,7 +300,6 @@ test("hides pending approval group when none exist or on 404 from older server",
   assert.equal(document.querySelector("[data-pending-schedule-approvals]"), null);
   page1.unmount();
 
-  // Case 2: 404 unsupported
   harness.openLocalMachine(
     makeTransport({
       schedules: () => Response.json({ error: "not found" }, { status: 404 }),
@@ -243,8 +311,7 @@ test("hides pending approval group when none exist or on 404 from older server",
   assert.equal(document.querySelector("[data-pending-schedule-approvals]"), null);
 });
 
-test("shows clear reasons on 403 and offline instead of blank screen", async (t) => {
-  // 403 forbidden
+test("shows clear reasons on 403 and offline, and refetches when device comes back online (L5)", async (t) => {
   harness.openLocalMachine(
     makeTransport({
       schedules: () => Response.json({ error: "limited_device" }, { status: 403 }),
@@ -252,29 +319,55 @@ test("shows clear reasons on 403 and offline instead of blank screen", async (t)
   );
   const page1 = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
   await until("403 error rendered", () => document.querySelector('[data-pending-schedule-approvals="forbidden"]') !== null);
-  assert.match(document.querySelector('[data-pending-schedule-approvals="forbidden"]')?.textContent ?? "", /permission|limited device/i);
+  assert.match(document.querySelector('[data-pending-schedule-approvals="forbidden"]')?.textContent ?? "", /limited device/i);
   page1.unmount();
 
-  // 503 offline
-  harness.openLocalMachine(
-    makeTransport({
-      schedules: () => Response.json({ error: "machine_offline", message: "device is offline" }, { status: 503 }),
-    }),
-  );
+  // Dynamic MachineInfo store: starts offline, then transitions to online -> automatically refetches!
+  const infoStore = createStore<MachineInfo>({
+    key: LOCAL,
+    name: "workstation",
+    state: "offline",
+    since: 0,
+    canManage: true,
+    live: "copy",
+  });
+  let fetches = 0;
+  const sched = makeSchedule({ id: "sched-after-reconnect", name: "Reconnected task" });
+  const transport = makeTransport({
+    schedules: () => {
+      fetches += 1;
+      return Response.json({ schedules: [sched], total: 1, unsupported: [] });
+    },
+  });
+  closeMachine(LOCAL, { evenTheHome: true });
+  openMachine(LOCAL, transport, { info: infoStore, ensureLive: () => undefined, dispose: () => undefined });
+  setShell("local", LOCAL);
+
   const page2 = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
   t.after(() => page2.unmount());
-  await until("offline state rendered", () => document.querySelector('[data-pending-schedule-approvals="offline"]') !== null);
-  assert.match(document.querySelector('[data-pending-schedule-approvals="offline"]')?.textContent ?? "", /offline/i);
+  await until("offline banner shown", () => document.querySelector('[data-pending-schedule-approvals="offline"]') !== null);
+  assert.equal(fetches, 0, "does not hit network while device info says offline");
+
+  // Device comes back online -> automatically fetches and renders pending schedule!
+  await act(async () => {
+    infoStore.set({ key: LOCAL, name: "workstation", state: "online", since: 1, canManage: true, live: "live" });
+    await sleep(40);
+  });
+  await until("pending row appears after reconnect", () => document.querySelector('[data-pending-schedule="sched-after-reconnect"]') !== null);
+  assert.ok(fetches >= 1);
 });
 
-test("renders modal details, full untruncated prompt, untrusted text isolation, and visible control chars", async (t) => {
+test("renders modal section order, full prompt with scroll chaining, untrusted text, ACP/legacy defaults, and M2/M3 fields", async (t) => {
   const longLines = Array.from({ length: 45 }, (_, i) => `Step ${i + 1}: inspect artifact #${i + 1}`).join("\n");
   const tailMarker = "FINAL_UNTRUNCATED_PROMPT_TAIL_999";
-  const hostilePrompt = `**bold** [click](https://evil.example) <img src=x onerror=alert(1)>\nHidden:\u202Eflip\u200Bzw\n${longLines}\n${tailMarker}`;
+  const hostilePrompt = `**bold** [click](https://evil.example) <img src=x onerror=alert(1)>\nHidden:\u202Eflip\u200Bzw\u3164\u{E0100}\n${longLines}\n${tailMarker}`;
   const schedule = makeSchedule({
     id: "sched-untrusted",
-    name: "Deploy \u202E**prod** <script>alert(1)</script>",
-    trigger: { at: isoFromNow(2 * 3_600_000) },
+    name: "Deploy  \u202E**prod** <script>alert(1)</script>",
+    trigger: { at: isoFromNow(-20 * 60_000) },
+    missed: "run_once",
+    overlap: "allow",
+    jitterSeconds: 120,
     expiresAt: null,
     maxRuns: null,
     action: {
@@ -284,11 +377,10 @@ test("renders modal details, full untruncated prompt, untrusted text isolation, 
       cwd: "/srv/\u200Bproject/app",
       prompt: hostilePrompt,
       permission: "super-unknown\u202E",
-      model: "model-x",
-      effort: "high",
-      account: "acc-1",
       title: "Title [link](https://evil.example)",
       reportTo: "claude/99999999-aaaa-bbbb-cccc-dddddddddddd",
+      statusReceipts: false,
+      afterRun: "archive",
     },
     approval: {
       askedAt: isoFromNow(-60_000),
@@ -298,8 +390,10 @@ test("renders modal details, full untruncated prompt, untrusted text isolation, 
     },
   });
 
+  // Deliberately delay /api/accounts by 150ms to verify no flakiness (L9).
   harness.openLocalMachine(
     makeTransport({
+      accountsDelayMs: 150,
       schedules: () => Response.json({ schedules: [schedule], total: 1, unsupported: [] }),
     }),
   );
@@ -309,7 +403,6 @@ test("renders modal details, full untruncated prompt, untrusted text isolation, 
   await until("pending row rendered", () => document.querySelector('[data-pending-schedule="sched-untrusted"]') !== null);
   const row = document.querySelector('[data-pending-schedule="sched-untrusted"]')!;
   assert.ok(row.querySelector('[data-permission-kind="unknown"]'), "marks unknown permission");
-  assert.match(row.textContent ?? "", /unknown permission/i);
   assert.ok(row.querySelector('a[href*="/sessions/claude/11111111-2222-3333-4444-555555555555"]'), "askedBy links to session");
   assert.ok(row.querySelector('[data-invisible-char="U+202E"]'), "renders BiDi control char visibly in row");
 
@@ -318,50 +411,153 @@ test("renders modal details, full untruncated prompt, untrusted text isolation, 
   await until("approval dialog open", () => document.querySelector('[data-approval-dialog="sched-untrusted"]') !== null);
 
   const dialog = document.querySelector('[data-approval-dialog="sched-untrusted"]')!;
-  // Full prompt is present without truncation, with line/char count and scroll hint.
-  const promptBox = dialog.querySelector("[data-approval-prompt]")!;
+
+  // Modal section order: askedBy/changed -> core (name/permission/cwd/schedule) -> prompt -> extra
+  const changedSection = dialog.querySelector("[data-approval-changed]")!;
+  const coreSection = dialog.querySelector("[data-approval-core]")!;
+  const promptSection = dialog.querySelector("[data-approval-prompt-section]")!;
+  const extraSection = dialog.querySelector("[data-approval-extra]")!;
+  assert.ok(Boolean(changedSection.compareDocumentPosition(coreSection) & window.Node.DOCUMENT_POSITION_FOLLOWING));
+  assert.ok(Boolean(coreSection.compareDocumentPosition(promptSection) & window.Node.DOCUMENT_POSITION_FOLLOWING));
+  assert.ok(Boolean(promptSection.compareDocumentPosition(extraSection) & window.Node.DOCUMENT_POSITION_FOLLOWING));
+
+  // Full prompt untruncated + vertical scroll chaining + M1 invisible chars
+  const promptBox = dialog.querySelector<HTMLElement>("[data-approval-prompt]")!;
   assert.ok(promptBox.textContent?.includes(tailMarker), "full prompt must not be truncated");
+  assert.equal(promptBox.style.overscrollBehaviorY, "auto", "prompt box chains vertical scroll to outer modal");
   assert.match(dialog.querySelector("[data-prompt-stats]")?.textContent ?? "", /48 lines/);
   assert.ok(dialog.querySelector("[data-prompt-scroll-hint]"), "long prompt shows scroll hint");
-
-  // Untrusted text is plain text inside <bdi> with visible control chars and NO HTML/Markdown links.
-  assert.equal(promptBox.querySelectorAll("a, img, script, strong").length, 0, "no HTML or Markdown rendered in prompt");
+  assert.equal(promptBox.querySelectorAll("a, img, script, strong").length, 0, "no HTML or Markdown rendered");
   assert.ok(promptBox.querySelector("bdi"), "prompt uses <bdi> isolation");
-  assert.ok(promptBox.querySelector('[data-invisible-char="U+202E"]'), "shows U+202E in prompt");
-  assert.ok(promptBox.querySelector('[data-invisible-char="U+200B"]'), "shows U+200B in prompt");
+  assert.ok(promptBox.querySelector('[data-invisible-char="U+202E"]'));
+  assert.ok(promptBox.querySelector('[data-invisible-char="U+3164"]'));
+  assert.ok(promptBox.querySelector('[data-invisible-char="U+E0100"]'));
 
-  // reportTo is plain text (not a link), and changed shows human-readable restart reason.
-  assert.equal(dialog.querySelector('a[href*="99999999"]'), null, "reportTo must not be rendered as a link");
-  assert.match(dialog.textContent ?? "", /Work Primary/);
-  assert.match(dialog.textContent ?? "", /ACP \(custom-runner\)/);
-  assert.match(dialog.textContent ?? "", /finished and restarting/i);
-  assert.match(dialog.textContent ?? "", /runs once/i);
-  assert.match(dialog.textContent ?? "", /runs automatically on time without asking again/i);
+  // Specific field assertions (L9 — checking concrete field slots, not row labels)
+  assert.ok(dialog.querySelector('[data-detail-field="cwd"]')?.textContent?.includes("/srv/"));
+  assert.ok(dialog.querySelector('[data-detail-field="cwd"] [data-invisible-char="U+200B"]'));
+  assert.ok(dialog.querySelector('[data-detail-field="title"]')?.textContent?.includes("Title [link](https://evil.example)"));
+  assert.equal(dialog.querySelector('[data-detail-field="title"] a'), null);
+  assert.ok(dialog.querySelector('[data-detail-field="reportTo"]')?.textContent?.includes("claude/99999999"));
+  assert.equal(dialog.querySelector('[data-detail-field="reportTo"] a'), null, "reportTo must not be a link");
+
+  // L2: ACP defaults (not applicable account + agent default model)
+  assert.match(dialog.querySelector('[data-detail-field="account"]')?.textContent ?? "", /not applicable \(ACP\)/i);
+  assert.match(dialog.querySelector('[data-detail-field="model"]')?.textContent ?? "", /agent default/i);
+
+  // M2: past one-shot warning, overlap, jitter, statusReceipts, afterRun
+  assert.match(dialog.querySelector('[data-detail-field="trigger"]')?.textContent ?? "", /approving runs it right away/i);
+  assert.match(dialog.querySelector('[data-detail-field="trigger"]')?.textContent ?? "", /browser time zone/i);
+  assert.match(dialog.querySelector('[data-detail-field="overlap"]')?.textContent ?? "", /allow overlapping runs/i);
+  assert.match(dialog.querySelector('[data-detail-field="jitterSeconds"]')?.textContent ?? "", /120s delay/i);
+  assert.match(dialog.querySelector('[data-detail-field="statusReceipts"]')?.textContent ?? "", /will not receive automatic status receipts/i);
+  assert.match(dialog.querySelector('[data-detail-field="afterRun"]')?.textContent ?? "", /archive session/i);
+
+  // Lowercase action buttons consistent with the app
+  const footerTexts = [...dialog.querySelectorAll("[data-approval-footer] button")].map((b) => b.textContent?.trim());
+  assert.deepEqual(footerTexts, ["delete task", "not now", "approve"]);
+
+  // Concrete guarded() wording
+  assert.match(dialog.textContent ?? "", /changing only the recurring schedule, model, or session title will not/i);
 });
 
-test("409 never auto-retries, disables Approve until reloaded, highlights diffs, and keeps disabled if reload fails", async (t) => {
-  const v1 = makeSchedule({
-    id: "sched-409",
-    updatedAt: isoFromNow(-300_000),
+test("M3 & L2: paused approval.then warning, legacy default account, and server timezone on cron", async (t) => {
+  const pausedSched = makeSchedule({
+    id: "sched-paused-then",
+    name: "Paused armed task",
+    legacyStart: true,
+    trigger: { cron: "0 9 * * *" },
     action: {
       kind: "start_session",
       source: "claude",
-      cwd: "/home/dev/app",
-      prompt: "Original prompt v1",
+      cwd: "/home/dev/repo",
+      prompt: "Run checks.",
       permission: "bypassPermissions",
+      account: undefined,
+      model: undefined,
+    },
+    approval: {
+      askedAt: isoFromNow(-60_000),
+      askedBy: "claude/11111111-2222-3333-4444-555555555555",
+      changed: ["created"],
+      then: "paused",
     },
   });
-  const v2 = makeSchedule({
-    id: "sched-409",
-    updatedAt: isoFromNow(-10_000),
-    action: {
-      kind: "start_session",
-      source: "claude",
-      cwd: "/home/dev/other",
-      prompt: "Modified prompt v2",
-      permission: "bypassPermissions",
+
+  harness.openLocalMachine(
+    makeTransport({
+      accountsDelayMs: 60,
+      schedules: () => Response.json({ schedules: [pausedSched], total: 1, unsupported: [] }),
+      approve: () =>
+        Response.json({
+          run: "never",
+          schedule: { ...pausedSched, state: "paused", approval: null },
+        }),
+    }),
+  );
+  const page = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
+  t.after(() => page.unmount());
+
+  await until("row ready", () => document.querySelector('[data-pending-schedule="sched-paused-then"]') !== null);
+  const reviewBtn = [...document.querySelectorAll('[data-pending-schedule="sched-paused-then"] button')].find((b) =>
+    /review/i.test(b.textContent ?? ""),
+  )!;
+  await click(reviewBtn);
+  await until("dialog open", () => document.querySelector('[data-approval-dialog="sched-paused-then"]') !== null);
+
+  const dialog = document.querySelector('[data-approval-dialog="sched-paused-then"]')!;
+  // L2: legacy task without account uses default account (NOT CLI default)
+  assert.match(dialog.querySelector('[data-detail-field="account"]')?.textContent ?? "", /default account/i);
+  assert.match(dialog.querySelector('[data-detail-field="model"]')?.textContent ?? "", /CLI default/i);
+  // L6: cron displays server time zone
+  assert.match(dialog.querySelector('[data-detail-field="trigger"]')?.textContent ?? "", /server time zone/i);
+  // M3: warns that approving starts paused and a session can turn it on without re-approval
+  assert.match(dialog.querySelector('[data-detail-field="then"]')?.textContent ?? "", /Starts paused/i);
+
+  await click(document.querySelector<HTMLButtonElement>("[data-approve-submit]")!);
+  await until("paused outcome banner", () => document.querySelector('[data-approval-outcome="never"]') !== null);
+  assert.match(
+    document.querySelector('[data-approval-outcome="never"]')?.textContent ?? "",
+    /currently paused; it will run once turned on/i,
+  );
+});
+
+test("H1 & M2: 409 resets scroll, focuses banner, requires 'i've seen the changes' ack, shows cleared fields, and stays disabled on reload failure", async (t) => {
+  const now = Date.now();
+  const v1 = makeSchedule(
+    {
+      id: "sched-409",
+      updatedAt: isoFromNow(-300_000, now),
+      jitterSeconds: 0,
+      action: {
+        kind: "start_session",
+        source: "claude",
+        cwd: "/home/dev/app",
+        prompt: "Original prompt v1",
+        permission: "bypassPermissions",
+        title: "Old title",
+        reportTo: "claude/aaaabbbb",
+        afterRun: "archive",
+      },
     },
-  });
+    now,
+  );
+  const v2 = makeSchedule(
+    {
+      id: "sched-409",
+      updatedAt: isoFromNow(-10_000, now),
+      jitterSeconds: 300,
+      action: {
+        kind: "start_session",
+        source: "claude",
+        cwd: "/home/dev/other",
+        prompt: "Modified prompt v2",
+        permission: "bypassPermissions",
+        afterRun: "keep",
+      },
+    },
+    now,
+  );
 
   let currentVersion = v1;
   let releaseReload: (() => void) | null = null;
@@ -375,7 +571,6 @@ test("409 never auto-retries, disables Approve until reloaded, highlights diffs,
           await new Promise<void>((resolve) => {
             const done = releaseReload;
             releaseReload = null;
-            // Store resolver for test control
             (globalThis as Record<string, unknown>).__resumeReload = () => {
               done?.();
               resolve();
@@ -394,7 +589,7 @@ test("409 never auto-retries, disables Approve until reloaded, highlights diffs,
         }
         return Response.json({
           run: "scheduled",
-          schedule: { ...currentVersion, state: "active", approval: null, nextRunAt: isoFromNow(3_600_000) },
+          schedule: { ...currentVersion, state: "active", approval: null, nextRunAt: isoFromNow(3_600_000, now) },
         });
       },
     }),
@@ -410,49 +605,143 @@ test("409 never auto-retries, disables Approve until reloaded, highlights diffs,
   await click(reviewBtn);
   await until("dialog open", () => document.querySelector('[data-approval-dialog="sched-409"]') !== null);
 
-  // Server updates schedule behind the scenes, AND reload pauses so we can inspect the disabled state.
+  // Simulate user having scrolled down both outer modal body and prompt box
+  const bodyScroll = document.querySelector<HTMLElement>("[data-approval-body]")!;
+  const promptBox = document.querySelector<HTMLElement>("[data-approval-prompt]")!;
+  bodyScroll.scrollTop = 400;
+  promptBox.scrollTop = 180;
+
   currentVersion = v2;
   releaseReload = () => undefined;
 
-  const approveBtn = document.querySelector<HTMLButtonElement>("[data-approve-submit]")!;
-  await click(approveBtn);
-
-  // Must send v1.updatedAt once and NOT auto-retry; Approve button must be disabled while refreshing!
+  await click(document.querySelector<HTMLButtonElement>("[data-approve-submit]")!);
   await until("refreshing banner shown", () => document.querySelector('[data-approval-conflict="refreshing"]') !== null);
   assert.deepEqual(approveCalls, [v1.updatedAt], "must send displayed updatedAt and never auto-retry on 409");
-  assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, true, "Approve disabled while reloading");
+  assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, true);
 
-  // First test reload failure: Approve must STAY disabled!
+  // Reload fails -> Approve stays disabled!
   failReload = true;
   await act(async () => {
     ((globalThis as Record<string, unknown>).__resumeReload as (() => void))();
     await sleep(30);
   });
   await until("refresh failed banner", () => document.querySelector('[data-approval-conflict="refresh_failed"]') !== null);
-  assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, true, "Approve stays disabled when reload fails");
-  assert.equal(approveCalls.length, 1, "still no auto-retry");
+  assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, true);
+  assert.equal(approveCalls.length, 1);
 
-  // Now allow reload to succeed via Reload button
+  // Reload succeeds -> enters needs_ack gate!
   failReload = false;
   const reloadBtn = [...document.querySelectorAll("button")].find((b) => /reload latest/i.test(b.textContent ?? ""))!;
   await click(reloadBtn);
 
-  await until("refreshed banner shown", () => document.querySelector('[data-approval-conflict="refreshed"]') !== null);
+  await until("needs_ack banner shown", () => document.querySelector('[data-approval-conflict="needs_ack"]') !== null);
   const dialog = document.querySelector('[data-approval-dialog="sched-409"]')!;
-  assert.match(dialog.textContent ?? "", /Modified prompt v2/);
-  assert.match(dialog.textContent ?? "", /working directory/i);
-  assert.match(dialog.textContent ?? "", /prompt/i);
-  assert.ok(dialog.querySelectorAll('[data-diff-changed="true"]').length >= 2, "changed fields marked");
-  assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, false, "Approve re-enabled after fresh version renders");
-  assert.equal(approveCalls.length, 1, "still waits for explicit human click");
+  const conflictBanner = dialog.querySelector<HTMLElement>('[data-approval-conflict="needs_ack"]')!;
 
-  // Explicit second click sends v2.updatedAt and succeeds!
-  await click(document.querySelector<HTMLButtonElement>("[data-approve-submit]")!);
+  // H1 assertions: both scrollers reset to 0, focus moved to conflict banner, Approve replaced by "i've seen the changes"
+  assert.equal(bodyScroll.scrollTop, 0, "outer modal body scrolled back to top");
+  assert.equal(promptBox.scrollTop, 0, "prompt box scrolled back to top");
+  assert.equal(document.activeElement, conflictBanner, "focus moved to conflict banner");
+  assert.equal(dialog.querySelector("[data-approve-submit]"), null, "Approve button hidden behind ack gate");
+  assert.ok(dialog.querySelector("[data-footer-conflict-hint]"), "reminder shown next to button");
+  assert.match(dialog.querySelector("[data-footer-conflict-hint]")?.textContent ?? "", /content just changed/i);
+  const ackBtn = dialog.querySelector<HTMLButtonElement>("[data-approve-ack]")!;
+  assert.equal(ackBtn.textContent?.trim(), "i've seen the changes");
+
+  // Banner explicitly names changed fields (checked on banner itself, not whole dialog!)
+  assert.match(conflictBanner.textContent ?? "", /working directory/i);
+  assert.match(conflictBanner.textContent ?? "", /prompt/i);
+  assert.match(conflictBanner.textContent ?? "", /jitter/i);
+
+  // M2: cleared fields (title, reportTo, afterRun) STILL render rows with data-diff-changed="true"!
+  assert.equal(dialog.querySelector('[data-detail-field="title"]')?.getAttribute("data-diff-changed"), "true");
+  assert.equal(dialog.querySelector('[data-detail-field="reportTo"]')?.getAttribute("data-diff-changed"), "true");
+  assert.equal(dialog.querySelector('[data-detail-field="afterRun"]')?.getAttribute("data-diff-changed"), "true");
+  assert.equal(dialog.querySelector('[data-detail-field="jitterSeconds"]')?.getAttribute("data-diff-changed"), "true");
+  assert.match(dialog.querySelector('[data-detail-field="afterRun"]')?.textContent ?? "", /keep session open/i);
+  assert.equal(approveCalls.length, 1, "still no auto-retry");
+
+  // Click "i've seen the changes" -> swaps back to "approve" button (still no request yet!)
+  await click(ackBtn);
+  await until("approve button re-enabled", () => dialog.querySelector<HTMLButtonElement>("[data-approve-submit]") !== null);
+  assert.equal(approveCalls.length, 1, "acknowledging changes does not submit approval yet");
+
+  // Explicit click on Approve sends v2.updatedAt!
+  await click(dialog.querySelector<HTMLButtonElement>("[data-approve-submit]")!);
   await until("dialog closed after approval", () => document.querySelector('[data-approval-dialog="sched-409"]') === null);
   assert.deepEqual(approveCalls, [v1.updatedAt, v2.updatedAt]);
 });
 
-test("keeps modal snapshot stable across background refetches and prevents duplicate requests on double click", async (t) => {
+test("L4 & L9: 409 transitioning to unsupported / resolved / deleted, and 404 on approve", async (t) => {
+  const variants: Array<{
+    name: string;
+    approveStatus: number;
+    reloadBody: unknown;
+    expectedConflict: string;
+  }> = [
+    {
+      name: "unsupported after 409",
+      approveStatus: 409,
+      reloadBody: { schedules: [], total: 0, unsupported: [{ id: "sched-edge", name: "Upgraded task", reason: "unknown" }] },
+      expectedConflict: "unsupported",
+    },
+    {
+      name: "already approved after 409",
+      approveStatus: 409,
+      reloadBody: { schedules: [makeSchedule({ id: "sched-edge", state: "active", approval: null })], total: 1, unsupported: [] },
+      expectedConflict: "resolved",
+    },
+    {
+      name: "deleted after 409",
+      approveStatus: 409,
+      reloadBody: { schedules: [], total: 0, unsupported: [] },
+      expectedConflict: "gone",
+    },
+    {
+      name: "404 directly on approve",
+      approveStatus: 404,
+      reloadBody: { schedules: [], total: 0, unsupported: [] },
+      expectedConflict: "gone",
+    },
+  ];
+
+  for (const v of variants) {
+    const sched = makeSchedule({ id: "sched-edge", name: v.name });
+    let phase: "initial" | "reloaded" = "initial";
+    harness.openLocalMachine(
+      makeTransport({
+        schedules: () =>
+          phase === "initial"
+            ? Response.json({ schedules: [sched], total: 1, unsupported: [] })
+            : Response.json(v.reloadBody),
+        approve: () => {
+          phase = "reloaded";
+          return Response.json({ error: "conflict or gone" }, { status: v.approveStatus });
+        },
+      }),
+    );
+
+    const page = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
+    t.after(() => page.unmount());
+
+    await until(`row ${v.name}`, () => document.querySelector('[data-pending-schedule="sched-edge"]') !== null);
+    const reviewBtn = [...document.querySelectorAll('[data-pending-schedule="sched-edge"] button')].find((b) =>
+      /review/i.test(b.textContent ?? ""),
+    )!;
+    await click(reviewBtn);
+    await until(`dialog ${v.name}`, () => document.querySelector('[data-approval-dialog="sched-edge"]') !== null);
+
+    await click(document.querySelector<HTMLButtonElement>("[data-approve-submit]")!);
+    await until(
+      `conflict ${v.expectedConflict}`,
+      () => document.querySelector(`[data-approval-conflict="${v.expectedConflict}"]`) !== null,
+    );
+    assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, true);
+    page.unmount();
+  }
+});
+
+test("keeps modal snapshot stable across background refetches, blocks double-click, and blocks closing while busy (L3)", async (t) => {
   const v1 = makeSchedule({
     id: "sched-snap",
     updatedAt: isoFromNow(-300_000),
@@ -491,17 +780,17 @@ test("keeps modal snapshot stable across background refetches and prevents dupli
   await click(reviewBtn);
   await until("dialog open", () => document.querySelector('[data-approval-dialog="sched-snap"]') !== null);
 
-  // Trigger a background refetch with v2 while modal is open: displayed content MUST stay v1!
+  // Background refetch with v2 does not swap modal snapshot
   serverSchedules = [v2];
   await act(async () => {
     await page.queryClient.invalidateQueries();
     await sleep(40);
   });
   const dialog = document.querySelector('[data-approval-dialog="sched-snap"]')!;
-  assert.match(dialog.textContent ?? "", /Prompt v1/, "background refetch must not silently replace modal snapshot");
+  assert.match(dialog.textContent ?? "", /Prompt v1/);
   assert.doesNotMatch(dialog.textContent ?? "", /Prompt v2/);
 
-  // Rapid double-click must send only ONE request, using v1.updatedAt!
+  // Rapid double-click sends only ONE request with v1.updatedAt
   const approveBtn = document.querySelector<HTMLButtonElement>("[data-approve-submit]")!;
   await act(async () => {
     approveBtn.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 }));
@@ -509,7 +798,12 @@ test("keeps modal snapshot stable across background refetches and prevents dupli
     approveBtn.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 }));
     await sleep(20);
   });
-  assert.deepEqual(approveCalls, [v1.updatedAt], "double click sends only one approve request with displayed updatedAt");
+  assert.deepEqual(approveCalls, [v1.updatedAt]);
+
+  // L3: clicking Close / Esc while in-flight cannot dismiss modal while submitting
+  const closeBtn = document.querySelector<HTMLButtonElement>('button[aria-label="close"]');
+  if (closeBtn) await click(closeBtn);
+  assert.ok(document.querySelector('[data-approval-dialog="sched-snap"]'), "modal stays open while approval is in flight");
 
   await act(async () => {
     resolveApprove?.();
@@ -518,16 +812,19 @@ test("keeps modal snapshot stable across background refetches and prevents dupli
   await until("outcome shown", () => document.querySelector('[data-approval-outcome="now"]') !== null);
 });
 
-test("displays all four post-approval run outcomes and refreshes both lists", async (t) => {
-  const cases: Array<{ run: ScheduleApprovedRun; pattern: RegExp }> = [
-    { run: "scheduled", pattern: /scheduled/i },
-    { run: "now", pattern: /running now/i },
-    { run: "missed", pattern: /already passed/i },
-    { run: "never", pattern: /will not run again/i },
+test("displays all four post-approval run outcomes with untrusted task name and refreshes both lists", async (t) => {
+  const cases: Array<{ run: ScheduleApprovedRun; state: Schedule["state"]; pattern: RegExp }> = [
+    { run: "scheduled", state: "active", pattern: /scheduled/i },
+    { run: "now", state: "active", pattern: /running now/i },
+    { run: "missed", state: "completed", pattern: /already passed/i },
+    { run: "never", state: "completed", pattern: /will not run again/i },
   ];
 
   for (const item of cases) {
-    const schedule = makeSchedule({ id: `sched-${item.run}` });
+    const schedule = makeSchedule({
+      id: `sched-${item.run}`,
+      name: `Task ${item.run} \u202E**check**`,
+    });
     let schedulesFetchCount = 0;
     let tasksFetchCount = 0;
     let approved = false;
@@ -537,7 +834,7 @@ test("displays all four post-approval run outcomes and refreshes both lists", as
         schedules: () => {
           schedulesFetchCount += 1;
           return Response.json({
-            schedules: approved ? [{ ...schedule, state: "active", approval: null }] : [schedule],
+            schedules: approved ? [{ ...schedule, state: item.state, approval: null }] : [schedule],
             total: 1,
             unsupported: [],
           });
@@ -552,7 +849,7 @@ test("displays all four post-approval run outcomes and refreshes both lists", as
             run: item.run,
             schedule: {
               ...schedule,
-              state: "active",
+              state: item.state,
               approval: null,
               nextRunAt: item.run === "scheduled" ? isoFromNow(3_600_000) : null,
             },
@@ -576,21 +873,34 @@ test("displays all four post-approval run outcomes and refreshes both lists", as
     await click(document.querySelector<HTMLButtonElement>("[data-approve-submit]")!);
 
     await until(`outcome ${item.run}`, () => document.querySelector(`[data-approval-outcome="${item.run}"]`) !== null);
-    assert.match(document.querySelector(`[data-approval-outcome="${item.run}"]`)?.textContent ?? "", item.pattern);
+    const outcome = document.querySelector(`[data-approval-outcome="${item.run}"]`)!;
+    assert.match(outcome.textContent ?? "", item.pattern);
+    const nameEl = outcome.querySelector("[data-approval-outcome-name]")!;
+    assert.ok(nameEl.querySelector("bdi"), "outcome schedule name uses <bdi>");
+    assert.ok(nameEl.querySelector('[data-invisible-char="U+202E"]'), "outcome schedule name flags BiDi char");
+    assert.ok(nameEl.className.includes("truncate"), "outcome schedule name truncates");
     assert.ok(schedulesFetchCount > beforeSchedules, "refreshes /api/schedules after approval");
     assert.ok(tasksFetchCount > beforeTasks, "refreshes /api/scheduled-tasks after approval");
     page.unmount();
   }
 });
 
-test("legacy list row shows 'waiting for approval' instead of 'paused' and opens modal on enable without hitting 409", async (t) => {
+test("legacy list row: disabled while schedules load (L5), shows 'waiting for approval', opens modal without PATCH 409", async (t) => {
   const schedule = makeSchedule({ id: "sched-legacy", name: "Legacy waiting task" });
   const legacyTask = makeLegacyTask(schedule);
   let legacyPatchCalls = 0;
+  let releaseSchedules: (() => void) | null = null;
 
   harness.openLocalMachine(
     makeTransport({
-      schedules: () => Response.json({ schedules: [schedule], total: 1, unsupported: [] }),
+      schedules: async () => {
+        if (!releaseSchedules) {
+          await new Promise<void>((resolve) => {
+            releaseSchedules = resolve;
+          });
+        }
+        return Response.json({ schedules: [schedule], total: 1, unsupported: [] });
+      },
       tasks: () => Response.json({ tasks: [legacyTask] }),
       patchLegacy: () => {
         legacyPatchCalls += 1;
@@ -603,83 +913,123 @@ test("legacy list row shows 'waiting for approval' instead of 'paused' and opens
   t.after(() => page.unmount());
 
   await until("legacy task row rendered", () => document.querySelector('[data-scheduled-task="sched-legacy"]') !== null);
-  await until("waiting for approval label rendered", () => {
-    const row = document.querySelector('[data-scheduled-task="sched-legacy"]');
-    return /waiting for approval/i.test(row?.textContent ?? "");
+  // L5: while GET /api/schedules is still loading, paused toggle button is disabled so clicking cannot hit 409
+  const initialBtn = document.querySelector<HTMLButtonElement>('[data-scheduled-task="sched-legacy"] button')!;
+  assert.equal(initialBtn.disabled, true, "paused legacy toggle disabled while /api/schedules is loading");
+
+  await act(async () => {
+    releaseSchedules?.();
+    await sleep(40);
   });
+
+  await until("waiting for approval label rendered", () =>
+    /waiting for approval/i.test(document.querySelector('[data-scheduled-task="sched-legacy"]')?.textContent ?? ""),
+  );
 
   const legacyRow = document.querySelector('[data-scheduled-task="sched-legacy"]')!;
   assert.doesNotMatch(legacyRow.textContent ?? "", /\bpaused\b/i, "must not display as paused while waiting for approval");
 
   const enableBtn = legacyRow.querySelector<HTMLButtonElement>('button[aria-label*="waiting for approval"]')!;
-  assert.ok(enableBtn, "enable button carries waiting-for-approval aria-label");
   await click(enableBtn);
 
   await until("approval modal opened from legacy row", () => document.querySelector('[data-approval-dialog="sched-legacy"]') !== null);
   assert.equal(legacyPatchCalls, 0, "clicking enable on waiting legacy row must open modal directly without PATCH 409");
 });
 
-test("handles unrecognized future action.kind without crashing, showing only task name and update message", async (t) => {
+test("L1: handles unrecognized future action.kind, trigger, source, and unknown action fields without crashing", async (t) => {
   const now = Date.now();
-  const futureSchedule = makeSchedule(
+  const futureKind = makeSchedule(
     {
       id: "sched-future-kind",
       name: "Future message task",
-      // Simulate a newer server action kind that has no cwd, source, or prompt.
       action: { kind: "send_message", target: "claude/abc", message: "ping" } as unknown as Schedule["action"],
     },
     now,
   );
-  const knownSchedule = makeSchedule(
+  const futureTrigger = makeSchedule(
     {
-      id: "sched-known-kind",
-      name: "Normal start-session task",
+      id: "sched-future-trigger",
+      name: "Future interval task",
+      trigger: { everySeconds: 300 } as unknown as Schedule["trigger"],
     },
     now,
   );
+  const futureSource = makeSchedule(
+    {
+      id: "sched-future-source",
+      name: "Future CLI task",
+      action: { ...makeSchedule({}, now).action, source: "future-cli" as unknown as Schedule["action"]["source"] },
+    },
+    now,
+  );
+  const extraField = makeSchedule(
+    {
+      id: "sched-extra-field",
+      name: "Extra action field task",
+      action: { ...makeSchedule({}, now).action, networkAccess: "unrestricted" } as unknown as Schedule["action"],
+    },
+    now,
+  );
+  const knownSchedule = makeSchedule({ id: "sched-known-kind", name: "Normal start-session task" }, now);
 
-  // diffSchedules must also handle unknown action.kind safely without throwing.
-  assert.deepEqual(diffSchedules(knownSchedule, futureSchedule), ["name", "action"]);
+  assert.equal(asStartSessionSchedule(futureKind), null);
+  assert.equal(asStartSessionSchedule(futureTrigger), null);
+  assert.equal(asStartSessionSchedule(futureSource), null);
+  assert.equal(asStartSessionSchedule(extraField), null);
+  assert.deepEqual(diffSchedules(knownSchedule, futureKind), ["name", "action"]);
 
   harness.openLocalMachine(
     makeTransport({
-      schedules: () => Response.json({ schedules: [futureSchedule, knownSchedule], total: 2, unsupported: [] }),
+      schedules: () =>
+        Response.json({
+          schedules: [futureKind, futureTrigger, futureSource, extraField, knownSchedule],
+          total: 5,
+          unsupported: [],
+        }),
     }),
   );
 
   const page = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
   t.after(() => page.unmount());
 
-  await until("unsupported row rendered", () => document.querySelector('[data-pending-schedule="sched-future-kind"]') !== null);
-  const futureRow = document.querySelector('[data-pending-schedule="sched-future-kind"]')!;
-  assert.match(futureRow.textContent ?? "", /Future message task/);
-  assert.match(futureRow.textContent ?? "", /cannot read this schedule yet; update before approving/i);
-  assert.equal(futureRow.querySelectorAll("button").length, 0, "no review or approve button for unsupported action.kind");
+  for (const id of ["sched-future-kind", "sched-future-trigger", "sched-future-source", "sched-extra-field"]) {
+    await until(`unsupported row ${id}`, () => document.querySelector(`[data-pending-schedule="${id}"]`) !== null);
+    const row = document.querySelector(`[data-pending-schedule="${id}"]`)!;
+    assert.match(row.textContent ?? "", /cannot read this schedule yet; update before approving/i);
+    assert.equal(row.querySelectorAll("button").length, 0, `no review or approve button for ${id}`);
+  }
 
-  // Sibling known schedule still renders normally beside it.
   const knownRow = document.querySelector('[data-pending-schedule="sched-known-kind"]')!;
   assert.ok(knownRow.querySelector("button"), "known sibling still offers review");
 });
 
-test("shows clear error on 403 approve and supports inline two-step delete in modal", async (t) => {
+test("L9: 403 approve error in alert slot, offline disables approve inside open modal, and inline delete works", async (t) => {
   const schedule = makeSchedule({ id: "sched-403-del", name: "Delete or 403 task" });
   const deletedIds: string[] = [];
-
-  harness.openLocalMachine(
-    makeTransport({
-      schedules: () =>
-        Response.json({
-          schedules: deletedIds.includes(schedule.id) ? [] : [schedule],
-          total: deletedIds.includes(schedule.id) ? 0 : 1,
-          unsupported: [],
-        }),
-      approve: () => Response.json({ error: "limited_device" }, { status: 403 }),
-      deleteSchedule: (id) => {
-        deletedIds.push(id);
-        return new Response(null, { status: 204 });
-      },
-    }),
-  );
+  const infoStore = createStore<MachineInfo>({
+    key: LOCAL,
+    name: "workstation",
+    state: "online",
+    since: 0,
+    canManage: true,
+    live: "live",
+  });
+  const transport = makeTransport({
+    schedules: () =>
+      Response.json({
+        schedules: deletedIds.includes(schedule.id) ? [] : [schedule],
+        total: deletedIds.includes(schedule.id) ? 0 : 1,
+        unsupported: [],
+      }),
+    approve: () => Response.json({ error: "limited_device" }, { status: 403 }),
+    deleteSchedule: (id) => {
+      deletedIds.push(id);
+      return new Response(null, { status: 204 });
+    },
+  });
+  closeMachine(LOCAL, { evenTheHome: true });
+  openMachine(LOCAL, transport, { info: infoStore, ensureLive: () => undefined, dispose: () => undefined });
+  setShell("local", LOCAL);
 
   const page = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
   t.after(() => page.unmount());
@@ -691,13 +1041,24 @@ test("shows clear error on 403 approve and supports inline two-step delete in mo
   await click(reviewBtn);
   await until("dialog open", () => document.querySelector('[data-approval-dialog="sched-403-del"]') !== null);
 
-  // Clicking Approve receives 403 and displays clear reason without closing dialog.
+  // Clicking Approve receives 403 -> specific error slot shows limited device refusal (NOT checking row labels!).
   await click(document.querySelector<HTMLButtonElement>("[data-approve-submit]")!);
-  await until("403 error inside dialog", () =>
-    /permission|limited device/i.test(document.querySelector('[data-approval-dialog="sched-403-del"]')?.textContent ?? ""),
-  );
+  await until("403 alert slot", () => document.querySelector("[data-approval-action-error]") !== null);
+  assert.match(document.querySelector("[data-approval-action-error]")?.textContent ?? "", /limited device/i);
 
-  // Two-step inline delete inside modal footer.
+  // Going offline while dialog is open shows offline banner and disables Approve
+  await act(async () => {
+    infoStore.set({ key: LOCAL, name: "workstation", state: "offline", since: 1, canManage: true, live: "copy" });
+    await sleep(30);
+  });
+  await until("offline banner inside dialog", () => document.querySelector("[data-approval-offline]") !== null);
+  assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, true);
+
+  // Come back online and test inline two-step delete
+  await act(async () => {
+    infoStore.set({ key: LOCAL, name: "workstation", state: "online", since: 2, canManage: true, live: "live" });
+    await sleep(30);
+  });
   const deleteBtn = [...document.querySelectorAll("[data-approval-footer] button")].find((b) =>
     /delete task/i.test(b.textContent ?? ""),
   )!;

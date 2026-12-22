@@ -21,6 +21,7 @@ type CloudStatus = components["schemas"]["CloudStatus"];
 type NotifyConfigInfo = components["schemas"]["NotifyConfigInfo"];
 type PluginList = components["schemas"]["PluginList"];
 type Quota = components["schemas"]["Quota"];
+type ScheduleList = components["schemas"]["ScheduleList"];
 type ScheduledTaskList = components["schemas"]["ScheduledTaskList"];
 type ScreenList = components["schemas"]["ScreenList"];
 type TerminalList = components["schemas"]["TerminalList"];
@@ -927,6 +928,86 @@ export function createFullScheduledTasks(clock: Clock = createClock()): Schedule
       },
     ],
   };
+}
+
+export function createFullSchedules(clock: Clock = createClock()): ScheduleList {
+  const schedules: ScheduleList["schedules"] = [
+    {
+      id: "sched-pending-release",
+      name: "Nightly release check",
+      state: "needs_approval",
+      trigger: { cron: "0 9 * * *" },
+      action: {
+        kind: "start_session",
+        source: "claude",
+        cwd: SYNTHETIC_PROJECTS.shopApi,
+        prompt: "Verify release artifacts, check dependency audit status, and summarize any blocking errors.",
+        permission: "bypassPermissions",
+        model: "model-alpha",
+        effort: "high",
+        account: "acct-claude-work",
+      },
+      createdAt: clock.hoursAgo(2),
+      updatedAt: clock.minutesAgo(18),
+      createdBy: "claude/sess-checkout-retry",
+      expiresAt: clock.hoursFromNow(24 * 30),
+      finishedAt: null,
+      jitterSeconds: 0,
+      lastRun: null,
+      legacyStart: false,
+      maxRuns: 30,
+      missed: "skip",
+      nextRunAt: null,
+      overlap: "skip",
+      problem: null,
+      runCount: 0,
+      approval: {
+        askedAt: clock.minutesAgo(18),
+        askedBy: "claude/sess-checkout-retry",
+        changed: ["created"],
+        // biome-ignore lint/suspicious/noThenProperty: OpenAPI ScheduleApproval schema field is named "then"
+        then: "active",
+      },
+    },
+    {
+      id: "sched-pending-migration",
+      name: "One-time docs migration check",
+      state: "needs_approval",
+      trigger: { at: clock.hoursFromNow(2) },
+      action: {
+        kind: "start_session",
+        source: "acp",
+        acpAgent: "build-runner",
+        cwd: SYNTHETIC_PROJECTS.docsSite,
+        prompt: "Run the link and schema migration dry run and report any broken references.",
+        permission: "custom-unrestricted",
+        model: null,
+        account: "local",
+      },
+      createdAt: clock.hoursAgo(5),
+      updatedAt: clock.minutesAgo(7),
+      createdBy: "codex/sess-docs-check",
+      expiresAt: null,
+      finishedAt: null,
+      jitterSeconds: 0,
+      lastRun: null,
+      legacyStart: false,
+      maxRuns: null,
+      missed: "run_once",
+      nextRunAt: null,
+      overlap: "skip",
+      problem: null,
+      runCount: 0,
+      approval: {
+        askedAt: clock.minutesAgo(7),
+        askedBy: "codex/sess-docs-check",
+        changed: ["prompt", "permission", "cwd"],
+        // biome-ignore lint/suspicious/noThenProperty: OpenAPI ScheduleApproval schema field is named "then"
+        then: "active",
+      },
+    },
+  ];
+  return { schedules, total: schedules.length, unsupported: [] };
 }
 
 export function createFullNotifyConfig(): NotifyConfigInfo {
