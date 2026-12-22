@@ -29,6 +29,8 @@
 //! # Layout
 //!
 //! * [`model`] — the wire shapes and the stored body;
+//! * [`compat`] — what of a stored schedule only a newer binary knows, and why
+//!   it then does not run;
 //! * [`store`] — the rows, and what they mean;
 //! * [`legacy`] — the tasks of the routes before schedules, kept for the
 //!   binary before this one, and taken in when this one starts;
@@ -57,6 +59,7 @@
 pub(crate) mod after_run;
 pub mod alerts;
 pub mod api;
+pub(crate) mod compat;
 pub mod cron;
 pub(crate) mod launch;
 pub(crate) mod legacy;

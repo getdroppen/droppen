@@ -23,8 +23,10 @@
 //! created — and takes back what an older binary did to a mirrored one:
 //! an edit (its `updatedAt` moved), a run (its `lastRunAt` moved) or a
 //! removal (the row is gone, and only that binary removes a mirrored row
-//! without clearing `mirrored` in the same transaction). It never changes the
-//! task rows on its own account, so a failure costs nothing but a retry.
+//! without clearing `mirrored` in the same transaction). A schedule this
+//! binary does not know all of ([`super::compat`]) it leaves as it is, even
+//! where its row is gone. It never changes the task rows on its own account,
+//! so a failure costs nothing but a retry.
 
 use std::collections::HashSet;
 use std::time::SystemTime;
@@ -205,7 +207,7 @@ pub(crate) fn project(stored: &Stored, newest: Option<&Run>, started: Option<&Ru
         last_error: Nullable(
             newest
                 .filter(|_| newest_status == Some(ScheduleRunStatus::Failed))
-                .and_then(|run| run.body.error.clone()),
+                .and_then(|run| run.body().error.clone()),
         ),
         last_session_id: Nullable(
             started
@@ -358,7 +360,8 @@ pub(crate) fn reconcile(db: &Db) -> StoreResult<Reconciled> {
         for row in s.all()? {
             let stored = Stored::from_row(row);
             let mirrored = stored.body.as_ref().is_some_and(|body| body.mirrored);
-            if mirrored && !present.contains(stored.id()) {
+            // Not known whole, it is for a binary that knows it, or a person.
+            if stored.is_known() && mirrored && !present.contains(stored.id()) {
                 s.delete(stored.id())?;
                 done.deleted += 1;
             }

@@ -277,9 +277,9 @@ impl Claim {
         })
     }
 
-    /// A claim on `stored`, which [`Stored::is_known`] said yes to.
+    /// A claim on `stored`; none on one this binary does not know all of.
     fn of(stored: &Stored, trigger: ScheduleRunTrigger, scheduled_for: SystemTime, now: SystemTime) -> Option<Self> {
-        let body = stored.body.as_ref()?;
+        let body = stored.body.as_ref().filter(|_| stored.is_known())?;
         Some(Self {
             schedule_id: stored.id().to_string(),
             name: body.name.clone(),

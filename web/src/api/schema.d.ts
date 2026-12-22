@@ -1789,7 +1789,7 @@ export interface paths {
         };
         /**
          * List schedules
-         * @description Every schedule this instance runs.
+         * @description Every schedule of this instance.
          */
         get: operations["list_schedules"];
         put?: never;
@@ -6171,7 +6171,13 @@ export interface components {
          * @enum {string}
          */
         ScheduleAfterRun: "keep" | "archive";
-        /** @description The body of `POST /api/schedules`. */
+        /**
+         * @description The body of `POST /api/schedules`.
+         *
+         *     A field this version does not know is refused, here, in the trigger and in
+         *     the action: a schedule stored without it would run as something nobody
+         *     asked for.
+         */
         ScheduleCreate: {
             /** @description What it does. */
             action: components["schemas"]["ScheduleAction"];
@@ -6201,6 +6207,11 @@ export interface components {
             schedules: components["schemas"]["Schedule"][];
             /** @description How many there are. */
             total: number;
+            /**
+             * @description The schedules it does not, oldest first: a newer version wrote them,
+             *     and they do not run here.
+             */
+            unsupported: components["schemas"]["UnsupportedSchedule"][];
         };
         /**
          * @description What a schedule does about a time that went by while nothing could run it.
@@ -6295,7 +6306,8 @@ export interface components {
          * @description The body of `PATCH /api/schedules/{id}`; every field is a patch.
          *
          *     Changing `trigger`, or switching the schedule back on, reschedules it from
-         *     now; switching on a completed or expired one starts it over.
+         *     now; switching on a completed or expired one starts it over. A field this
+         *     version does not know is refused, as in the body of a create.
          */
         ScheduleUpdate: {
             /** @description New action, whole. */
@@ -7993,6 +8005,25 @@ export interface components {
         UnsubscribeBody: {
             /** @description The endpoint of the subscription to remove. */
             endpoint: string;
+        };
+        /**
+         * @description A schedule that uses something this version does not know. It is kept as it
+         *     is and does not run; it can only be deleted. A version that knows it runs it
+         *     again.
+         */
+        UnsupportedSchedule: {
+            /** @description Stable id, a uuid v4. */
+            id: string;
+            /** @description Display name. */
+            name: string;
+            /** @description The same as a sentence, for a person to read. */
+            reason: string;
+            /**
+             * @description What is not known, each as a path into the schedule, with the value
+             *     where it is the value that is not known: `action.timezone`,
+             *     `overlap "queue"`.
+             */
+            unknown: string[];
         };
         /** @description `POST /api/accounts/{id}/usage-login` response. */
         UsageLoginStarted: {
@@ -11755,7 +11786,13 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description The body of `POST /api/schedules`. */
+        /**
+         * @description The body of `POST /api/schedules`.
+         *
+         *     A field this version does not know is refused, here, in the trigger and in
+         *     the action: a schedule stored without it would run as something nobody
+         *     asked for.
+         */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ScheduleCreate"];
@@ -11835,7 +11872,8 @@ export interface operations {
          * @description The body of `PATCH /api/schedules/{id}`; every field is a patch.
          *
          *     Changing `trigger`, or switching the schedule back on, reschedules it from
-         *     now; switching on a completed or expired one starts it over.
+         *     now; switching on a completed or expired one starts it over. A field this
+         *     version does not know is refused, as in the body of a create.
          */
         requestBody: {
             content: {
@@ -11870,7 +11908,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules */
+            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the schedule uses something this version does not know */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11903,6 +11941,15 @@ export interface operations {
             };
             /** @description Schedule not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The schedule uses something this version does not know */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -52,10 +52,10 @@ pub(crate) fn turn_ended(db: &Db, session_ref: &str, at_ms: i64) -> StoreResult<
         };
         let mut run = Run::from_row(row);
         let due = at_ms.saturating_add(millis(ARCHIVE_AFTER));
-        if run.body.archive != Some(ScheduleRunArchive::Pending) || run.body.archive_due_ms.is_some_and(|already| already >= due) {
+        if run.body().archive != Some(ScheduleRunArchive::Pending) || run.body().archive_due_ms.is_some_and(|already| already >= due) {
             return Ok(false);
         }
-        run.body.archive_due_ms = Some(due);
+        run.set_archive_due(Some(due));
         store::put_run(s, &run)?;
         Ok(true)
     })
@@ -71,8 +71,8 @@ pub(crate) fn resume(db: &Db, now: SystemTime) -> StoreResult<usize> {
         let mut resumed = 0;
         for row in s.runs_waiting_to_archive()? {
             let mut run = Run::from_row(row);
-            if run.row.outcome.is_some() && run.body.archive_due_ms.is_none() {
-                run.body.archive_due_ms = Some(due);
+            if run.row.outcome.is_some() && run.body().archive_due_ms.is_none() {
+                run.set_archive_due(Some(due));
                 store::put_run(s, &run)?;
                 resumed += 1;
             }
@@ -91,11 +91,11 @@ pub(crate) fn take_due(db: &Db, now: SystemTime) -> StoreResult<Vec<Run>> {
         for row in s.runs_waiting_to_archive()? {
             let mut run = Run::from_row(row);
             if now_ms.saturating_sub(run.row.fired_ms) > millis(GIVE_UP_AFTER) {
-                run.body.archive = Some(ScheduleRunArchive::GaveUp);
-                run.body.archive_due_ms = None;
+                run.set_archive(Some(ScheduleRunArchive::GaveUp));
+                run.set_archive_due(None);
                 store::put_run(s, &run)?;
-            } else if run.body.archive_due_ms.is_some_and(|due| due <= now_ms) {
-                run.body.archive_due_ms = None;
+            } else if run.body().archive_due_ms.is_some_and(|due| due <= now_ms) {
+                run.set_archive_due(None);
                 store::put_run(s, &run)?;
                 taken.push(run);
             }
@@ -148,16 +148,16 @@ fn write_down(db: &Db, taken: &Run, outcome: Result<(), NotYet>, now: SystemTime
         }
         match outcome {
             Ok(()) => {
-                run.body.archive = Some(ScheduleRunArchive::Archived);
-                run.body.archive_due_ms = None;
-                run.body.archive_error = None;
+                run.set_archive(Some(ScheduleRunArchive::Archived));
+                run.set_archive_due(None);
+                run.set_archive_error(None);
             }
-            Err(_) if run.body.archive != Some(ScheduleRunArchive::Pending) => return Ok(()),
-            Err(NotYet::Refused(refusal)) => run.body.archive_error = Some(super::launch::refusal_text(&refusal)),
+            Err(_) if run.body().archive != Some(ScheduleRunArchive::Pending) => return Ok(()),
+            Err(NotYet::Refused(refusal)) => run.set_archive_error(Some(super::launch::refusal_text(&refusal))),
             Err(NotYet::Outstanding(why)) => {
                 let again = ms(now).saturating_add(millis(ARCHIVE_AFTER));
-                run.body.archive_due_ms = run.body.archive_due_ms.max(Some(again));
-                run.body.archive_error = Some(why);
+                run.set_archive_due(run.body().archive_due_ms.max(Some(again)));
+                run.set_archive_error(Some(why));
             }
         }
         store::put_run(s, &run)

@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 use super::*;
 use crate::schedule::testing::{self, paths, schedule, task};
 use droppen_base::time::iso8601;
-use droppen_instance::db::SCHEMA;
+use droppen_instance::db::{ScheduleRow, SCHEMA};
 
 /// Put raw task payloads in the table, as a build that wrote them did.
 fn seed(db: &Db, rows: &[(&str, &str)]) {
@@ -262,6 +262,52 @@ fn a_schedule_on_a_cli_an_older_binary_cannot_name_is_not_mirrored() {
     assert!(tasks(&db).expect("tasks").is_empty());
 }
 
+/// A mirrored schedule this binary does not know all of stays, byte for byte,
+/// where the row an older binary has for it is gone or was edited: a binary
+/// that knows it, or a person, decides about it.
+#[test]
+fn a_mirrored_schedule_this_binary_does_not_know_is_not_taken_back() {
+    let with = |state: &str, extra: &str| ScheduleRow {
+        id: "newer".into(),
+        state: state.into(),
+        next_run_ms: Some(1),
+        action_kind: "start_session".into(),
+        target_ref: None,
+        created_ms: 0,
+        updated_ms: 0,
+        finished_ms: None,
+        payload: format!(
+            r#"{{ "mirrored":true, "updatedAt":"2027-01-01T00:00:00.000Z", {extra} "name":"later", "trigger":{{"cron":"0 9 * * *"}}, "action":{{"kind":"start_session","source":"claude","cwd":"/w","prompt":"go"}} }}"#
+        ),
+    };
+    let edited = LegacyRow {
+        id: "newer".into(),
+        payload: old_row("newer", false, "2027-02-01T00:00:00.000Z"),
+    };
+    for (row, known) in [
+        (with("active", r#""onlyOnPower":true,"#), false),
+        (with("suspended", ""), false),
+        (with("active", ""), true),
+    ] {
+        for left in [None, Some(&edited)] {
+            let (_dir, paths) = paths();
+            let db = store::db(&paths);
+            db.schedules(|s| {
+                s.put(&row)?;
+                left.map_or(Ok(()), |left| s.put_legacy(left))
+            })
+            .expect("seed");
+            for _ in 0..2 {
+                reconcile(&db).expect("a start");
+            }
+            let after = db.schedules_read(|s| s.get("newer")).expect("read");
+            let gone = known && left.is_none();
+            assert_eq!(after.is_none(), gone, "{}: only one this binary knows is taken back", row.state);
+            assert_eq!(after.as_ref() == Some(&row), !known, "{}", row.state);
+        }
+    }
+}
+
 /// While an older binary ran, it created a task, edited one, deleted one and
 /// ran one; when this binary comes back, all four are taken in — and a
 /// schedule deleted here before the demotion stays deleted.
@@ -351,7 +397,7 @@ fn what_an_older_binary_did_is_taken_back() {
         .expect("read")
         .expect("the run it made");
     assert_eq!(failed.status(), Some(ScheduleRunStatus::Failed));
-    assert_eq!(failed.body.error.as_deref(), Some("the working directory is gone"));
+    assert_eq!(failed.body().error.as_deref(), Some("the working directory is gone"));
     assert_eq!(failed.row.fired_ms, ms_of(&ran_at).expect("a stamp"));
     assert!(testing::get(&db, "created").body.expect("body").legacy_start);
     assert!(
