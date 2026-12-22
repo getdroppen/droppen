@@ -36,6 +36,7 @@ import {
   createFullNotifyConfig,
   createFullPlugins,
   createFullQuota,
+  createFullSchedules,
   createFullScheduledTasks,
   createInstantChatData,
   createLinkedCloudStatus,
@@ -106,6 +107,7 @@ function populateRichSettings(state: MockServerState, clock: Clock): MockServerS
   state.plugins = plugins;
   state.settings = { ...state.settings, plugins: plugins.plugins };
   state.serverInfo = { ...state.serverInfo, plugins: plugins.plugins };
+  state.schedules = createFullSchedules(clock);
   state.scheduledTasks = createFullScheduledTasks(clock);
   state.notifyConfig = createFullNotifyConfig();
   state.chatProvider = chat.provider;
@@ -330,6 +332,7 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
 
   "settings-schedules-empty": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
+    state.schedules = { schedules: [], total: 0, unsupported: [] };
     state.scheduledTasks = { tasks: [] };
     return state;
   },
@@ -365,6 +368,7 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.chats = { chats: [] };
     state.apiChats.clear();
     state.plugins = { plugins: [] };
+    state.schedules = { schedules: [], total: 0, unsupported: [] };
     state.scheduledTasks = { tasks: [] };
     state.screens = { listRevision: 1, screens: [] };
     state.settings = { ...state.settings, claudeSessionCount: 0, codexSessionCount: 0, plugins: [] };
