@@ -549,6 +549,79 @@ async fn a_schedule_from_a_newer_version_is_listed_refused_and_deletable() {
     assert!(list_schedules(State(state)).await.expect("listed").0.unsupported.is_empty());
 }
 
+/// Each CLI's modes are the ones its provider knows, spelled as they are
+/// there. Another word is refused at the door by the three whose modes are
+/// known here, whoever sends it. An ACP agent's modes are its own, so one that
+/// a plugin names waits; and so does a schedule that has such a word already,
+/// whichever CLI it is for, once a plugin changes what it does.
+#[tokio::test]
+async fn a_permission_no_provider_knows_waits_unless_a_person_wrote_it() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let plugin = || caller(Some("cloud:phone"), None, true);
+    let db = droppen_instance::db::at(state.paths.instance_db());
+    let one = serde_json::from_value(serde_json::json!({"command": "one"})).expect("an agent");
+    droppen_provider_acp::testing::configure(&state.paths, "one", &one).expect("saved");
+    for (source, safe, words) in [
+        ("claude", Some("auto"), ["unheard-of", "Auto", "ACCEPTEDITS"]),
+        ("codex", Some("auto"), ["unheard-of", "AUTO", "Read-Only"]),
+        ("agy", Some("auto"), ["unheard-of", "Auto", "PLAN"]),
+        ("acp", None, ["auto", "code", "Default"]),
+    ] {
+        let agent = (source == "acp").then_some("one");
+        let create = |who: PrimaryCaller, permission: Option<&str>| {
+            let action = serde_json::json!({"kind": "start_session", "source": source, "acpAgent": agent, "cwd": cwd, "prompt": "hi", "permission": permission});
+            create_schedule(
+                State(state.clone()),
+                who,
+                ApiJson(schedule_body(&cwd, serde_json::json!({"action": action}))),
+            )
+        };
+        let update = |who: PrimaryCaller, id: &str, change: serde_json::Value| {
+            let patch: ScheduleUpdate = serde_json::from_value(change).expect("a patch");
+            update_schedule(State(state.clone()), who, ApiPath(id.to_string()), ApiJson(patch))
+        };
+        for word in words {
+            for (who, waits) in [(plugin(), true), (person(), false)] {
+                let made = create(who, Some(word)).await;
+                match safe {
+                    Some(_) => {
+                        let refused = refusal(made.expect_err("refused"));
+                        assert_eq!(refused, (400, format!("unknown {source} permission mode: {word}")));
+                    }
+                    None => assert_eq!(made.expect("created").state == ScheduleStatus::NeedsApproval, waits, "{source} {word}"),
+                }
+            }
+            // One that has the word already, whoever put it there.
+            let stored = || async {
+                let made = create(person(), safe).await.expect("created").0;
+                let mut row = db.schedules_read(|s| s.get(&made.id)).expect("read").expect("there");
+                let mut payload: serde_json::Value = serde_json::from_str(&row.payload).expect("json");
+                payload["action"]["permission"] = word.into();
+                row.payload = payload.to_string();
+                db.schedules(|s| s.put(&row)).expect("written");
+                made
+            };
+            let id = stored().await.id;
+            let renamed = update(person(), &id, serde_json::json!({"name": "mine"})).await.expect("renamed").0;
+            assert_eq!(renamed.state, ScheduleStatus::Active, "{source} {word} by a person");
+            let renamed = update(plugin(), &id, serde_json::json!({"name": "theirs"})).await.expect("renamed").0;
+            assert_eq!(renamed.state, ScheduleStatus::NeedsApproval, "{source} {word} by a plugin");
+            let run = run_schedule(State(state.clone()), person(), ApiPath(id.clone()));
+            let refused = refusal(run.await.expect_err("refused"));
+            assert!(refused.0 == 409 && refused.1.contains("Droppen does not know"), "{refused:?}");
+
+            // Made safe it goes on at once, waiting or not.
+            for id in [id, stored().await.id] {
+                let action =
+                    serde_json::json!({"kind": "start_session", "source": source, "acpAgent": agent, "cwd": cwd, "prompt": "hi", "permission": safe});
+                let made_safe = update(plugin(), &id, serde_json::json!({"action": action})).await.expect("changed").0;
+                assert_eq!(made_safe.state, ScheduleStatus::Active, "{source} {word}");
+                assert!(made_safe.next_run_at.0.is_some() && made_safe.approval.0.is_none());
+            }
+        }
+    }
+}
+
 /// What a plugin's frame asks for with a dangerous permission waits for a
 /// person, over both sets of routes: it does not run by hand, is shown as
 /// switched off by the scheduled-task routes, and none of what the current

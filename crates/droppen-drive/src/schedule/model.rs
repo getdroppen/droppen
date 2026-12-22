@@ -36,8 +36,9 @@ pub enum ScheduleStatus {
     Completed,
     /// A recurring schedule whose `expiresAt` went by.
     Expired,
-    /// A session asked for it to run with a dangerous permission, and no
-    /// person has approved that yet. It does not run, not by hand either.
+    /// A session asked for it to run with a permission that is dangerous, or
+    /// not known to be safe, and no person has approved that yet. It does not
+    /// run, not by hand either.
     NeedsApproval,
 }
 

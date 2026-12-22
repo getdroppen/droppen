@@ -387,8 +387,9 @@ impl Models for MockProvider {
     fn accepted_efforts<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
         Box::pin(std::future::ready(None))
     }
-    fn permission_is_known(&self, _: &str) -> bool {
-        true
+    // An ACP agent's modes are its own: nothing here knows them.
+    fn permission_is_known(&self, permission: &str) -> bool {
+        self.source != Source::Acp && permission != "unheard-of"
     }
     fn account_model<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))

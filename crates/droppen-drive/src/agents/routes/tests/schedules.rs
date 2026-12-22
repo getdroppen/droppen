@@ -213,6 +213,31 @@ async fn a_dangerous_schedule_of_a_session_waits_and_a_change_makes_it_wait_agai
     assert_eq!((&safe["state"], &safe["approval"]), (&json!("active"), &Value::Null));
 }
 
+/// A mode an ACP agent names itself is one nothing here knows: it waits, the
+/// session is told that this is why, and taking it away is enough.
+#[tokio::test]
+async fn a_mode_that_is_not_known_waits_and_the_session_is_told_so() {
+    let (_dir, state, cfg, cwd) = with_boss();
+    let action = json!({"source": "acp", "acpAgent": "one", "cwd": cwd, "prompt": "go", "permission": "code"});
+    let made = create(&state, json!({"trigger": {"cron": "0 9 * * *"}, "action": action}))
+        .await
+        .expect("created");
+    assert_eq!(made["state"], "needs_approval");
+    let id = id_of(&made);
+    for told in [&made, &list(&state, json!({"id": id})).await.expect("listed")["schedules"][0]] {
+        let notice = told["notice"].as_str().expect("a notice");
+        assert!(notice.contains("does not know") && !notice.contains("dangerous permission"), "{notice}");
+        assert!(notice.contains("`permission` away (null)"), "{notice}");
+    }
+    refused(&run(&state, &id).await.expect_err("refused"), 409, "does not know");
+    assert!(cfg.lock().unwrap().starts.is_empty(), "nothing was started");
+    let safe = update(&state, &id, json!({"action": {"permission": null}})).await.expect("changed");
+    assert_eq!(
+        (&safe["state"], &safe["approval"], &safe["notice"]),
+        (&json!("active"), &Value::Null, &Value::Null)
+    );
+}
+
 #[tokio::test]
 async fn what_a_session_may_not_ask_for_is_refused_and_nothing_is_stored() {
     let (_dir, state, _cfg, cwd) = with_boss();

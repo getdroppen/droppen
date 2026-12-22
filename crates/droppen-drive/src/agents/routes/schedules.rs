@@ -3,7 +3,7 @@
 //! The same schedules, checks and store as `/api/schedules`
 //! (`crate::schedule::api`). What differs is who writes:
 //!
-//! * a session's dangerous schedule waits for a person
+//! * a session's schedule that is not known to be safe waits for a person
 //!   ([`crate::schedule::approval`]), and there is no route here to approve one;
 //! * a recurring one leaves five minutes between its runs;
 //! * a run by hand counts against the hour's scheduled starts;
@@ -24,7 +24,7 @@ use droppen_http::error::ApiError;
 use droppen_http::extract::{deserialize_json, ApiJson, ApiPath, ApiQuery};
 use droppen_http::SendResult;
 
-use crate::schedule::approval::Writer;
+use crate::schedule::approval::{self, Writer};
 use crate::schedule::model::{
     Schedule, ScheduleAction, ScheduleRun, ScheduleRunList, ScheduleRunsQuery, ScheduleStatus, StartSessionAction, UnsupportedSchedule,
 };
@@ -50,8 +50,6 @@ pub(super) const FIELDS: [&str; 9] = [
     "expiresAt",
     "maxRuns",
 ];
-/// What a session is told of a schedule that waits.
-const WAITS: &str = "waiting for approval: it asks for a dangerous permission, so it does not run until a person approves it in the Droppen web app. You cannot approve it. Giving it a safe permission makes it run without approval.";
 
 /// The query of `GET /api/agents/schedules`. `self` is the calling session.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -88,7 +86,7 @@ pub struct AgentSchedule {
     duplicate: bool,
     /// What the session has to know about it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    notice: Option<&'static str>,
+    notice: Option<String>,
 }
 
 /// The answer of `GET /api/agents/schedules`.
@@ -107,13 +105,14 @@ impl AgentSchedule {
     /// `schedule`, whole or with its prompt clipped.
     fn new(mut schedule: Schedule, whole: bool) -> Self {
         let ScheduleAction::StartSession(start) = &mut schedule.action;
+        let notice = (schedule.state == ScheduleStatus::NeedsApproval).then(|| approval::notice(start, schedule.legacy_start));
         let end = start.prompt.char_indices().nth(PROMPT_SHOWN).map(|(at, _)| at);
         let clipped = end.filter(|_| !whole);
         if let Some(end) = clipped {
             start.prompt.truncate(end);
         }
         Self {
-            notice: (schedule.state == ScheduleStatus::NeedsApproval).then_some(WAITS),
+            notice,
             schedule,
             prompt_truncated: clipped.is_some(),
             duplicate: false,

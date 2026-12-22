@@ -74,7 +74,7 @@ fn changing() -> [ToolDef; 4] {
     [
         ToolDef {
             name: "create_schedule",
-            description: "Create a schedule that starts a new session at a time or on a cron, and goes on doing so when this session is gone. One with a dangerous permission mode is stored as needs_approval and does not run until a person approves it in the Droppen web app: tell them so.",
+            description: "Create a schedule that starts a new session at a time or on a cron, and goes on doing so when this session is gone. One whose permission mode is dangerous or not known (any an ACP agent has) is stored as needs_approval and does not run until a person approves it in the Droppen web app: tell them so.",
             input_schema: json!({
                 "type": "object",
                 "required": ["trigger", "action"],
@@ -95,7 +95,7 @@ fn changing() -> [ToolDef; 4] {
         },
         ToolDef {
             name: "update_schedule",
-            description: "Change a schedule; what you leave out stays. enabled pauses or resumes it. action changes the fields it names, null taking one away, e.g. {\"action\": {\"reportTo\": \"self\"}}. Changing what a dangerous schedule runs, its name or how long it goes on makes it wait for approval again.",
+            description: "Change a schedule; what you leave out stays. enabled pauses or resumes it. action changes the fields it names, null taking one away, e.g. {\"action\": {\"reportTo\": \"self\"}}. Changing what such a schedule runs, its name or how long it goes on makes it wait for approval again.",
             input_schema: json!({
                 "type": "object",
                 "required": ["id"],

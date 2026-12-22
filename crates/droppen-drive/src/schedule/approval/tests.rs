@@ -1,3 +1,4 @@
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use super::*;
@@ -16,6 +17,22 @@ fn agent() -> Writer {
 
 fn person() -> Writer {
     Writer::Person("user:ada".into())
+}
+
+/// The providers of the fake drive: Claude's, which knows `plan`,
+/// `acceptEdits` and `bypassPermissions`, and none for the other CLIs.
+static PROVIDERS: LazyLock<Arc<ProviderRegistry>> = LazyLock::new(|| {
+    let dir = tempfile::tempdir().expect("tempdir");
+    testing::state(dir.path()).drive.providers.clone()
+});
+
+/// A write by `writer` at `now`.
+fn by(writer: &Writer, now: SystemTime) -> Write<'_> {
+    Write {
+        writer,
+        now,
+        providers: &PROVIDERS,
+    }
 }
 
 /// A start with `permission` and what `set` sets.
@@ -38,7 +55,7 @@ fn approved() -> Stored {
 
 /// `stored` after `writer` did `edit` to it.
 fn after(mut stored: Stored, writer: &Writer, edit: impl FnOnce(&mut Stored)) -> Stored {
-    let done = change(&mut stored, writer, SystemTime::now(), false, |stored| {
+    let done = change(&mut stored, &by(writer, SystemTime::now()), false, |stored| {
         edit(stored);
         Ok(Some(()))
     });
@@ -71,7 +88,7 @@ fn a_dangerous_schedule_a_session_makes_waits() {
         let action = start(permission, |start| start.source = source);
         let mut stored = schedule("s", ScheduleTrigger::Cron(DAILY.into()), action, ScheduleStatus::Active);
         stored.row.next_run_ms = Some(1);
-        created(&mut stored, writer, SystemTime::now());
+        created(&mut stored, &by(writer, SystemTime::now()));
         stored
     };
     for (source, permission) in [
@@ -99,8 +116,91 @@ fn a_dangerous_schedule_a_session_makes_waits() {
             "{source} {permission} from a person"
         );
     }
-    for permission in [None, Some("auto"), Some("plan"), Some("acceptEdits")] {
+    for permission in [None, Some("plan"), Some("acceptEdits")] {
         assert!(!is_waiting(&made(Source::Claude, permission, &agent())), "{permission:?}");
+    }
+}
+
+/// A mode is safe when its CLI is known to have it, spelled as it is there.
+/// Any other word waits where a session has a hand in it: a CLI nothing here
+/// knows the modes of has none that is safe.
+#[test]
+fn a_mode_nothing_knows_is_not_taken_to_be_safe() {
+    let on = |source: Source, permission: Option<&str>| {
+        let action = start(permission, |start| start.source = source);
+        schedule("s", ScheduleTrigger::Cron(DAILY.into()), action, ScheduleStatus::Active)
+    };
+    for (source, permission) in [
+        (Source::Claude, "unheard-of"),
+        (Source::Claude, "Plan"),
+        (Source::Claude, "PLAN"),
+        (Source::Claude, "acceptedits"),
+        (Source::Claude, " plan"),
+        (Source::Claude, ""),
+        (Source::Codex, "plan"),
+        (Source::Agy, "plan"),
+        (Source::Acp, "plan"),
+        (Source::Acp, "code"),
+    ] {
+        let said = format!("{source} {permission:?}");
+        let stored = || on(source, Some(permission));
+        let mut made = stored();
+        created(&mut made, &by(&agent(), SystemTime::now()));
+        assert!(is_waiting(&made), "{said} made by a session");
+        let mut mine = stored();
+        created(&mut mine, &by(&person(), SystemTime::now()));
+        assert!(!is_waiting(&mine), "{said} made by a person");
+
+        let other = |s: &mut Stored| with_start(s, |start| start.prompt = "other".into());
+        assert!(is_waiting(&after(stored(), &agent(), other)), "{said} changed by a session");
+        assert!(!is_waiting(&after(stored(), &person(), other)), "{said} changed by a person");
+        let moved = after(stored(), &agent(), |s| s.body_mut().jitter_seconds = 60);
+        assert!(!is_waiting(&moved), "{said}: a change that is not about what it does");
+
+        // To a mode that is known to be safe, or for an agent of its own, none.
+        let safe = |s: &mut Stored| {
+            with_start(s, |start| match source {
+                Source::Acp => start.permission = Nullable(None),
+                _ => (start.source, start.permission) = (Source::Claude, Nullable(Some("plan".into()))),
+            });
+        };
+        for from in [stored(), made] {
+            let changed = after(from, &agent(), safe);
+            assert_eq!(changed.status(), Some(ScheduleStatus::Active), "{said} made safe by a session");
+        }
+    }
+    let armed = after(on(Source::Claude, Some("plan")), &agent(), |s| {
+        with_start(s, |start| start.permission = Nullable(Some("unheard-of".into())))
+    });
+    assert_eq!(waits_for(&armed), ["permission"]);
+}
+
+/// Who is told that a schedule waits is told why: a dangerous mode, one that
+/// is not known, or none at all; and a session, what it can do about it.
+#[test]
+fn why_it_waits_is_said() {
+    let dangerous = "it asks for a dangerous permission";
+    let unknown = "a permission mode Droppen does not know";
+    for (permission, why) in [
+        (Some("bypassPermissions"), dangerous),
+        (Some("YOLO"), dangerous),
+        (Some("unheard-of"), unknown),
+        (Some("Plan"), unknown),
+        (None, "it names no permission mode"),
+    ] {
+        let action = start(permission, |_| {});
+        let ScheduleAction::StartSession(start) = &action;
+        let told = notice(start, permission.is_none());
+        assert!(told.contains(why), "{permission:?}: {told}");
+        assert_eq!(told.contains("`permission` away (null)"), permission.is_some(), "{permission:?}: {told}");
+        let stored = schedule("s", ScheduleTrigger::Cron(DAILY.into()), action, ScheduleStatus::NeedsApproval);
+        let refused = refusal(&stored);
+        assert_eq!(refused.status().as_u16(), 409);
+        let words = refused.body()["error"].as_str().expect("words").to_string();
+        assert!(words.contains("waiting for approval") && words.contains(why), "{words}");
+        for said in [told, words] {
+            assert!(!permission.is_some_and(|word| said.contains(word)), "it repeats the word: {said}");
+        }
     }
 }
 
@@ -190,7 +290,7 @@ fn what_an_approval_was_about_takes_another_one() {
     let safe = schedule(
         "s",
         ScheduleTrigger::Cron(DAILY.into()),
-        start(Some("auto"), |_| {}),
+        start(Some("plan"), |_| {}),
         ScheduleStatus::Active,
     );
     let changed = after(safe, &agent(), |s| with_start(s, |start| start.prompt = "other".into()));
@@ -210,7 +310,7 @@ fn a_task_that_leaves_its_permission_to_the_cli_counts_as_dangerous() {
     let safe = after(task("t", DAILY, "/w"), &agent(), |s| {
         with_start(s, |start| {
             start.prompt = "other".into();
-            start.permission = Nullable(Some("auto".into()));
+            start.permission = Nullable(Some("plan".into()));
         });
     });
     assert!(!is_waiting(&safe), "one that names a safe mode does not");
@@ -235,7 +335,7 @@ fn only_an_approval_or_a_safe_permission_lets_a_waiting_one_go() {
             assert_eq!(still.row.next_run_ms, None);
         }
         let safe = after(waiting.clone(), &writer, |s| {
-            with_start(s, |start| start.permission = Nullable(Some("auto".into())));
+            with_start(s, |start| start.permission = Nullable(Some("plan".into())));
         });
         assert_eq!(safe.status(), Some(ScheduleStatus::Active), "made safe by {writer:?}");
         assert!(safe.row.next_run_ms.is_some(), "it has its next time at once");
@@ -243,7 +343,7 @@ fn only_an_approval_or_a_safe_permission_lets_a_waiting_one_go() {
     }
 
     let on = |writer: &Writer, stored: &mut Stored| {
-        change(stored, writer, SystemTime::now(), true, |stored| {
+        change(stored, &by(writer, SystemTime::now()), true, |stored| {
             crate::schedule::switch(stored, true, 1);
             Ok(Some(()))
         })
@@ -264,7 +364,7 @@ fn a_session_cannot_pause_its_way_past_an_approval() {
     let now = SystemTime::now();
     let mut stored = after(approved(), &agent(), |s| with_start(s, |start| start.prompt = "other".into()));
     for (enabled, then) in [(false, ScheduleStatus::Paused), (true, ScheduleStatus::Active)] {
-        change(&mut stored, &agent(), now, enabled, |stored| {
+        change(&mut stored, &by(&agent(), now), enabled, |stored| {
             crate::schedule::switch(stored, enabled, ms(now));
             Ok(Some(()))
         })
@@ -314,7 +414,7 @@ fn an_approval_is_of_what_was_read() {
         let at = ScheduleTrigger::At(iso8601(now - Duration::from_secs(ago)));
         let mut stored = schedule("s", at, start(Some("yolo"), |_| {}), status);
         stored.body_mut().missed = Some(missed);
-        created(&mut stored, &agent(), now);
+        created(&mut stored, &by(&agent(), now));
         let read = seen(&stored);
         approve(&mut stored, &read, now).expect("approved")
     };
@@ -332,7 +432,7 @@ async fn a_waiting_schedule_does_not_run() {
     let db = store::db(&state.paths);
     let now = SystemTime::now();
     let mut whole = approved();
-    created(&mut whole, &agent(), now);
+    created(&mut whole, &by(&agent(), now));
     let mut no_state = whole.clone();
     no_state.row.id = "no-state".into();
     no_state.row.state = ScheduleStatus::Active.as_str().into();
@@ -370,7 +470,7 @@ fn a_waiting_task_has_no_row_for_an_older_binary() {
     assert_eq!(rows(&db), 1);
 
     store::update(&db, "t", |stored| {
-        change(stored, &agent(), SystemTime::now(), false, |stored| {
+        change(stored, &by(&agent(), SystemTime::now()), false, |stored| {
             with_start(stored, |start| start.prompt = "other".into());
             Ok(Some(()))
         })

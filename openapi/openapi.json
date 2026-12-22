@@ -14217,7 +14217,7 @@
     "/api/schedules/{id}/approve": {
       "post": {
         "deprecated": false,
-        "description": "Approve a schedule that a session made or changed to run with a dangerous\npermission.\n\nOnly a person can, and only the schedule as they read it: `updatedAt` is\nthe one they saw, and a schedule that has changed since is refused.",
+        "description": "Approve a schedule that a session made or changed to run with a permission\nthat is dangerous, or not known to be safe.\n\nOnly a person can, and only the schedule as they read it: `updatedAt` is\nthe one they saw, and a schedule that has changed since is refused.",
         "operationId": "approve_schedule",
         "parameters": [
           {

@@ -259,7 +259,14 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     };
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
     reschedule(&mut stored, now);
-    approval::created(&mut stored, writer, now);
+    approval::created(
+        &mut stored,
+        &approval::Write {
+            writer,
+            now,
+            providers: &state.drive.providers,
+        },
+    );
 
     let id = stored.id().to_string();
     let name = body.name.0;
@@ -355,6 +362,11 @@ pub(crate) async fn update(
         expires_at,
         max_runs,
     };
+    let write = approval::Write {
+        writer,
+        now,
+        providers: &state.drive.providers,
+    };
     let updated = store::update(&db, id, |stored| {
         if read.is_some_and(|read| stored.body.as_ref().is_none_or(|body| body.action != *read)) {
             return Err(ApiError::conflict(
@@ -362,7 +374,7 @@ pub(crate) async fn update(
             ));
         }
         let switches_on = change.patch.enabled.0 == Some(true);
-        approval::change(stored, writer, now, switches_on, |stored| apply_update(stored, &change, now))
+        approval::change(stored, &write, switches_on, |stored| apply_update(stored, &change, now))
     })
     .map_err(write_failed)??;
     let (before, after) = updated.ok_or_else(|| ApiError::not_found("schedule not found"))?;
@@ -370,8 +382,8 @@ pub(crate) async fn update(
     read_back(state, id)
 }
 
-/// Approve a schedule that a session made or changed to run with a dangerous
-/// permission.
+/// Approve a schedule that a session made or changed to run with a permission
+/// that is dangerous, or not known to be safe.
 ///
 /// Only a person can, and only the schedule as they read it: `updatedAt` is
 /// the one they saw, and a schedule that has changed since is refused.
@@ -571,7 +583,7 @@ pub async fn run_schedule(
 pub(crate) async fn run(state: &ScheduleState, writer: &Writer, id: &str) -> Result<ScheduleRun, ApiError> {
     let stored = known(&store::db(&state.paths), id)?;
     if approval::is_waiting(&stored) {
-        return Err(ApiError::conflict(approval::WAITING));
+        return Err(approval::refusal(&stored));
     }
     let run = runner::run_now(state, &stored);
     let run = match (writer, stored.body.as_ref().is_some_and(|body| body.legacy_start)) {

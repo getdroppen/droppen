@@ -599,7 +599,14 @@ pub async fn create_scheduled_task(
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
     reschedule(&mut stored, now);
     let writer = Writer::of(&caller);
-    approval::created(&mut stored, &writer, now);
+    approval::created(
+        &mut stored,
+        &approval::Write {
+            writer: &writer,
+            now,
+            providers: &state.drive.providers,
+        },
+    );
 
     let name = body.name.0;
     let db = store::db(paths);
@@ -732,11 +739,16 @@ pub async fn update_scheduled_task(
         }
         Ok::<_, ApiError>(Some(()))
     };
+    let write = approval::Write {
+        writer: &writer,
+        now,
+        providers: &state.drive.providers,
+    };
     let updated = store::update(&db, &id, |stored| {
         // A task that waits is shown as switched off, and that is no request
         // to leave it off once it is approved.
         let enabled = body.enabled.0.filter(|enabled| *enabled || !approval::is_waiting(stored));
-        approval::change(stored, &writer, now, enabled == Some(true), |stored| apply(stored, enabled))
+        approval::change(stored, &write, enabled == Some(true), |stored| apply(stored, enabled))
     })
     .map_err(write_failed)??;
     let (before, after) = updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;

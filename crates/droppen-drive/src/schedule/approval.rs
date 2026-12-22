@@ -1,14 +1,26 @@
 //! A person's word before a schedule runs with its guard rails off.
 //!
 //! A schedule outlives the session that made it: what it may do, it may do
-//! every night. So where a session asks for one that runs with a dangerous
-//! permission mode, the schedule waits ([`ScheduleStatus::NeedsApproval`])
-//! until a person has said yes to it as it is.
+//! every night. So where a session asks for one that is not known to be safe,
+//! the schedule waits ([`ScheduleStatus::NeedsApproval`]) until a person has
+//! said yes to it as it is.
+//!
+//! # What is safe
+//!
+//! Its permission mode is one its CLI is known to have
+//! ([`Models::permission_is_known`]) and not one that drops the guard rails.
+//! Or it names none, and its sessions start as those of `start_session` do
+//! that name none; a task of the scheduled-task routes leaves that to the CLI
+//! instead, whose own settings may say anything.
+//!
+//! A word nothing here can place is not safe: a newer CLI may take it to skip
+//! every question. An ACP agent has modes of its own, none of which are known
+//! here, so whichever a session names is looked at by a person.
 //!
 //! # The rule
 //!
 //! [`change`] applies every write to an existing schedule, and [`created`]
-//! looks at a new one. After the write, a dangerous schedule waits when
+//! looks at a new one. After the write, a schedule that is not safe waits when
 //!
 //! * a session made it;
 //! * a session changed something the approval was about ([`guarded`]): what is
@@ -16,11 +28,12 @@
 //!   long;
 //! * it was waiting already, whoever wrote.
 //!
-//! What a person writes never makes a schedule wait. It does not let a waiting
-//! one go either, short of a safe permission: renaming it, moving its time or
-//! saving a whole form says nothing about what it will run. Only [`approve`]
-//! does, and it names the `updatedAt` it has read, so what is approved is what
-//! was looked at. [`touch`] therefore gives every change its own.
+//! What a person writes never makes a schedule wait, whatever its permission.
+//! It does not let a waiting one go either, short of a safe permission:
+//! renaming it, moving its time or saving a whole form says nothing about what
+//! it will run. Only [`approve`] does, and it names the `updatedAt` it has
+//! read, so what is approved is what was looked at. [`touch`] therefore gives
+//! every change its own.
 //!
 //! While it waits, a schedule has no next time, is refused when it is run by
 //! hand, and has no row for an older binary. The state it had, or was given
@@ -33,19 +46,18 @@
 //! same user can write to the instance's database, or use `crontab`. Nor does
 //! it look into prompts: a schedule with a safe permission may still ask its
 //! session to call `start_session` with a dangerous one, as any session may.
+//!
+//! [`Models::permission_is_known`]: droppen_provider::models::Models::permission_is_known
 
 use std::time::SystemTime;
 
 use droppen_http::error::ApiError;
+use droppen_provider::ProviderRegistry;
 
 use super::model::{Body, ScheduleAction, ScheduleApproval, ScheduleApprovedRun, ScheduleStatus, ScheduleTrigger, StartSessionAction};
 use super::store::{iso_ms, ms, ms_of, Stored};
 use super::{runner, timing};
 use crate::credential_settings::PrimaryCaller;
-
-/// Why a waiting schedule is not run, nor switched on.
-pub(crate) const WAITING: &str =
-    "this schedule is waiting for approval: it runs with a dangerous permission a session asked for. It runs once a person approves it, or it is given a safe permission";
 
 /// Who writes to a schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,18 +86,65 @@ impl Writer {
     }
 }
 
-/// Whether the sessions of `body` run with their CLI's guard rails off, as far
-/// as can be told: a dangerous mode by name; an action this binary does not
-/// know; or no mode at all on a task that leaves it to the CLI, whose own
-/// settings may say anything.
-pub(crate) fn is_dangerous(body: &Body) -> bool {
+/// A write to a schedule: who makes it, when, and the CLIs, which know their
+/// own permission modes.
+#[derive(Clone, Copy)]
+pub(crate) struct Write<'a> {
+    pub(crate) writer: &'a Writer,
+    pub(crate) now: SystemTime,
+    pub(crate) providers: &'a ProviderRegistry,
+}
+
+/// Whether the sessions of `body` are known to keep their CLI's guard rails
+/// (see the [module](self)). Those of an action this binary does not know are
+/// not.
+fn is_safe(body: &Body, providers: &ProviderRegistry) -> bool {
     let Some(ScheduleAction::StartSession(start)) = body.action() else {
-        return true;
+        return false;
     };
     match start.permission.0.as_deref() {
-        Some(permission) => crate::composer_prefs::is_dangerous(permission),
-        None => body.legacy_start,
+        Some(permission) => {
+            let known = providers
+                .models(start.source)
+                .is_some_and(|models| models.permission_is_known(permission));
+            known && !crate::composer_prefs::is_dangerous(permission)
+        }
+        None => !body.legacy_start,
     }
+}
+
+/// Why a schedule that makes `start` waits.
+fn reason(start: &StartSessionAction) -> &'static str {
+    match start.permission.0.as_deref() {
+        Some(permission) if crate::composer_prefs::is_dangerous(permission) => "it asks for a dangerous permission",
+        Some(_) => "it asks for a permission mode Droppen does not know, which may be a dangerous one",
+        None => "it names no permission mode, which leaves that to the CLI's own settings",
+    }
+}
+
+/// What a session is told of a waiting schedule that makes `start`: why it
+/// waits, and what can be done about it. A task that starts as those of the
+/// scheduled-task routes do (`legacy_start`) has to name a mode.
+pub(crate) fn notice(start: &StartSessionAction, legacy_start: bool) -> String {
+    let safe = match legacy_start {
+        true => "Giving it a permission that is known to be safe",
+        false => "Taking its `permission` away (null), or giving it one that is known to be safe,",
+    };
+    format!(
+        "waiting for approval: {}, so it does not run until a person approves it in the Droppen web app. You cannot approve it. {safe} makes it run without approval.",
+        reason(start)
+    )
+}
+
+/// The refusal to run a waiting schedule, or to switch it on.
+pub(crate) fn refusal(stored: &Stored) -> ApiError {
+    let reason = match stored.action() {
+        Some(ScheduleAction::StartSession(start)) => reason(&start),
+        None => "it does something this version does not know",
+    };
+    ApiError::conflict(format!(
+        "this schedule is waiting for approval: {reason}. It runs once a person approves it, or its permission is one that is known to be safe"
+    ))
 }
 
 /// What differs between `before` and `after` that an approval is about, by
@@ -146,28 +205,27 @@ pub(crate) fn touch(stored: &mut Stored, now: SystemTime) {
     body.updated_at = iso_ms(ms(now).max(last.saturating_add(1)));
 }
 
-/// Make a new schedule wait, if a session made it and it is dangerous.
-pub(crate) fn created(stored: &mut Stored, writer: &Writer, now: SystemTime) {
-    if let Writer::Agent(who) = writer {
-        if stored.body.as_ref().is_none_or(is_dangerous) {
-            hold(stored, asked(who, vec!["created".to_string()], now));
+/// Make a new schedule wait, if a session made it and it is not safe.
+pub(crate) fn created(stored: &mut Stored, write: &Write) {
+    if let Writer::Agent(who) = write.writer {
+        if !stored.body.as_ref().is_some_and(|body| is_safe(body, write.providers)) {
+            hold(stored, asked(who, vec!["created".to_string()], write.now));
         }
     }
 }
 
-/// Apply `change` to a schedule for `writer`, and decide whether it waits
-/// after it. `change` sees the schedule in the state it has once approved, and
-/// says `None` for nothing to do; the answer is the schedule before and after.
-/// `switches_on` is whether the request asks
-/// for the schedule to be on: a person who does that to a waiting one is told
-/// what it waits for.
+/// Apply `change` to a schedule, and decide whether it waits after it.
+/// `change` sees the schedule in the state it has once approved, and says
+/// `None` for nothing to do; the answer is the schedule before and after.
+/// `switches_on` is whether the request asks for the schedule to be on: a
+/// person who does that to a waiting one is told what it waits for.
 pub(crate) fn change(
     stored: &mut Stored,
-    writer: &Writer,
-    now: SystemTime,
+    write: &Write,
     switches_on: bool,
     change: impl FnOnce(&mut Stored) -> Result<Option<()>, ApiError>,
 ) -> Result<Option<(Stored, Stored)>, ApiError> {
+    let Write { writer, now, providers } = *write;
     let was = stored.clone();
     let before = was.body.clone().unwrap_or_default();
     let waiting = release(stored, now);
@@ -180,14 +238,14 @@ pub(crate) fn change(
         Writer::Person(_) => Vec::new(),
         Writer::Agent(_) => guarded(&before, &after),
     };
-    if !is_dangerous(&after) || (waiting.is_none() && news.is_empty()) {
+    if is_safe(&after, providers) || (waiting.is_none() && news.is_empty()) {
         if waiting.is_some() {
             super::reschedule(stored, now);
         }
         return Ok(Some((was, stored.clone())));
     }
     if switches_on && waiting.is_some() && matches!(writer, Writer::Person(_)) {
-        return Err(ApiError::conflict(WAITING));
+        return Err(refusal(stored));
     }
     let approval = match waiting {
         Some(waiting) if news.is_empty() => waiting,

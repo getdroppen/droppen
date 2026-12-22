@@ -1839,8 +1839,8 @@ export interface paths {
         put?: never;
         /**
          * Approve a schedule
-         * @description Approve a schedule that a session made or changed to run with a dangerous
-         *     permission.
+         * @description Approve a schedule that a session made or changed to run with a permission
+         *     that is dangerous, or not known to be safe.
          *
          *     Only a person can, and only the schedule as they read it: `updatedAt` is
          *     the one they saw, and a schedule that has changed since is refused.
