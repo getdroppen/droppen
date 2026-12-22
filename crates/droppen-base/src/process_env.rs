@@ -36,6 +36,12 @@ pub const AGENTS_TOKEN_ENV: &str = "DROPPEN_AGENTS_TOKEN";
 /// is learned immediately after spawning `codex app-server`).
 pub const AGENTS_CONFIG_ENV: &str = "DROPPEN_AGENTS_CONFIG";
 
+/// What `droppen mcp-agents` offers of the schedule tools: `manage`, `read` or
+/// `off`, and `off` when it is not set. Only the list of tools goes by it; the
+/// server checks every call for itself. An environment variable rather than an
+/// argument, which a `droppen` that does not know it would refuse to start on.
+pub const AGENTS_SCHEDULES_ENV: &str = "DROPPEN_AGENTS_SCHEDULES";
+
 /// Loopback proxy URL (`http://127.0.0.1:<port>/api/mcp-proxy/<id>`) passed to
 /// `droppen mcp-bridge` for an extra HTTP MCP server. Server-only otherwise
 /// (`is_server_only_variable`), so terminals and unrelated children never
@@ -100,6 +106,7 @@ fn is_server_only_variable(key: &str) -> bool {
         || key == AGENTS_URL_ENV
         || key == AGENTS_TOKEN_ENV
         || key == AGENTS_CONFIG_ENV
+        || key == AGENTS_SCHEDULES_ENV
         || key == MCP_URL_ENV
         || key == MCP_TOKEN_ENV
         || key == MCP_CONFIG_ENV
@@ -505,6 +512,7 @@ mod tests {
             is_server_only_variable(AGENTS_URL_ENV)
                 && is_server_only_variable(AGENTS_TOKEN_ENV)
                 && is_server_only_variable(AGENTS_CONFIG_ENV)
+                && is_server_only_variable(AGENTS_SCHEDULES_ENV)
                 && is_server_only_variable(MCP_URL_ENV)
                 && is_server_only_variable(MCP_TOKEN_ENV)
                 && is_server_only_variable(MCP_CONFIG_ENV)

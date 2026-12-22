@@ -274,6 +274,12 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("POST", "/api/agents/status/receipts", Never),
         ("POST", "/api/agents/sessions/archive", Never),
         ("POST", "/api/agents/sessions/unarchive", Never),
+        ("GET", "/api/agents/schedules", Never),
+        ("POST", "/api/agents/schedules", Never),
+        ("PATCH", "/api/agents/schedules/{id}", Never),
+        ("DELETE", "/api/agents/schedules/{id}", Never),
+        ("GET", "/api/agents/schedules/{id}/runs", Never),
+        ("POST", "/api/agents/schedules/{id}/run", Never),
         // Loopback Streamable HTTP proxy for extra MCP servers: rhm1 capability
         // tokens are accepted on direct loopback only, never over the cloud bridge.
         ("POST", "/api/mcp-proxy/{id}", Never),
@@ -297,6 +303,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("DELETE", "/api/schedules/{id}", Use),
         ("GET", "/api/schedules/{id}/runs", Use),
         ("POST", "/api/schedules/{id}/run", Use),
+        ("POST", "/api/schedules/{id}/approve", Use),
         ("GET", "/api/screens", Use),
         ("POST", "/api/screens", Use),
         ("PUT", "/api/screens/order", Use),

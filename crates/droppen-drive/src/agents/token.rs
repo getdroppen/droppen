@@ -10,7 +10,8 @@ use gotcha::axum::extract::FromRequestParts;
 use gotcha::axum::http::request::Parts;
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 
-use droppen_base::process_env::{AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_base::process_env::{AGENTS_SCHEDULES_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_http::config::AgentSchedules;
 use droppen_http::error::ApiError;
 use droppen_http::identity::AgentsGrant;
 use droppen_instance::instance::InstanceDirs;
@@ -20,9 +21,9 @@ use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
 use super::routes::{
-    AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH,
-    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH,
-    AGENTS_SESSIONS_PATH, AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+    AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
+    AGENTS_QUEUE_CANCEL_PATH, AGENTS_SCHEDULES_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH, AGENTS_SESSIONS_PATH,
+    AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 use super::status::{AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH};
 
@@ -113,6 +114,9 @@ pub fn is_agents_request(method: &Method, path: &str) -> bool {
     {
         return true;
     }
+    if is_schedules_request(method, path) {
+        return true;
+    }
     if method == Method::GET {
         if let Some(rest) = path.strip_prefix("/api/agents/") {
             if let Some(mid) = rest.strip_suffix("/transcript") {
@@ -129,6 +133,27 @@ pub fn is_agents_request(method: &Method, path: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether `method` and `path` target one of the schedule routes of the bus.
+fn is_schedules_request(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(AGENTS_SCHEDULES_PATH) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return matches!(*method, Method::GET | Method::POST);
+    }
+    let Some(rest) = rest.strip_prefix('/') else {
+        return false;
+    };
+    let (id, allowed) = if let Some(id) = rest.strip_suffix("/runs") {
+        (id, *method == Method::GET)
+    } else if let Some(id) = rest.strip_suffix("/run") {
+        (id, *method == Method::POST)
+    } else {
+        (rest, matches!(*method, Method::PATCH | Method::DELETE))
+    };
+    allowed && !id.is_empty() && !id.contains('/')
 }
 
 /// Mint a stateless `rha1` capability token for `(source, id)` on `instance`.
@@ -155,7 +180,8 @@ pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Optio
 ///
 /// Returns `None` when the server has not written its loopback port file (for
 /// instance in lock-less unit tests) or when no signing secret can be obtained.
-pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str) -> Option<StdioMcpServer> {
+/// `schedules` is which of the schedule tools it offers.
+pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, schedules: AgentSchedules, source: Source, id: &str) -> Option<StdioMcpServer> {
     let port: u16 = tokio::fs::read_to_string(instance.port_file()).await.ok()?.trim().parse().ok()?;
     let secret = match droppen_notify::notify::store::secret(paths).await {
         Ok(secret) => secret,
@@ -173,6 +199,7 @@ pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, source: Sour
         env: vec![
             (AGENTS_URL_ENV.to_string(), format!("http://127.0.0.1:{port}")),
             (AGENTS_TOKEN_ENV.to_string(), token),
+            (AGENTS_SCHEDULES_ENV.to_string(), schedules.as_str().to_string()),
         ],
     })
 }
@@ -183,7 +210,7 @@ pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, source: Sour
 /// Used when a provider (such as Codex `thread/start`) must register the MCP
 /// server command line before the canonical session id is known, avoiding a
 /// throwaway token mint.
-pub async fn pending_mcp_server_for(paths: &Paths, instance: &InstanceDirs) -> Option<StdioMcpServer> {
+pub async fn pending_mcp_server_for(paths: &Paths, instance: &InstanceDirs, schedules: AgentSchedules) -> Option<StdioMcpServer> {
     let _port: u16 = tokio::fs::read_to_string(instance.port_file()).await.ok()?.trim().parse().ok()?;
     if let Err(error) = droppen_notify::notify::store::secret(paths).await {
         tracing::warn!(%error, "agents: no usable token secret; skipping droppen-agents MCP server");
@@ -194,7 +221,7 @@ pub async fn pending_mcp_server_for(paths: &Paths, instance: &InstanceDirs) -> O
         name: MCP_SERVER_NAME.to_string(),
         command: binary,
         args: vec!["mcp-agents".to_string()],
-        env: Vec::new(),
+        env: vec![(AGENTS_SCHEDULES_ENV.to_string(), schedules.as_str().to_string())],
     })
 }
 
@@ -251,6 +278,35 @@ mod tests {
         assert!(!is_agents_request(&Method::GET, "/api/agents/questions/answer"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/unknown/abc/transcript"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/claude//transcript"));
+        for (method, path) in [
+            (Method::GET, "/api/agents/schedules"),
+            (Method::POST, "/api/agents/schedules"),
+            (Method::PATCH, "/api/agents/schedules/s-1"),
+            (Method::DELETE, "/api/agents/schedules/s-1"),
+            (Method::GET, "/api/agents/schedules/s-1/runs"),
+            (Method::POST, "/api/agents/schedules/s-1/run"),
+        ] {
+            assert!(is_agents_request(&method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            (Method::DELETE, "/api/agents/schedules"),
+            (Method::PATCH, "/api/agents/schedules/"),
+            (Method::GET, "/api/agents/schedules/s-1"),
+            (Method::GET, "/api/agents/schedules/s-1/run"),
+            (Method::GET, "/api/agents/schedules//runs"),
+            (Method::POST, "/api/agents/schedules/s-1/approve"),
+            (Method::PATCH, "/api/agents/schedules/s-1/approve"),
+            (Method::GET, "/api/agents/schedulesx"),
+            // A session's token is no login: none of a person's routes takes it.
+            (Method::GET, "/api/schedules"),
+            (Method::POST, "/api/schedules"),
+            (Method::PATCH, "/api/schedules/s-1"),
+            (Method::POST, "/api/schedules/s-1/run"),
+            (Method::POST, "/api/schedules/s-1/approve"),
+            (Method::PATCH, "/api/scheduled-tasks/s-1"),
+        ] {
+            assert!(!is_agents_request(&method, path), "{method} {path}");
+        }
         assert!(!is_agents_request(&Method::GET, "/api/sessions"));
         assert!(!is_agents_request(&Method::POST, "/api/sessions/new"));
         assert!(!is_agents_request(&Method::POST, "/api/sessions/claude/a/permissions/r1"));

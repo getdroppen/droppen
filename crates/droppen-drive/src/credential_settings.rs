@@ -74,6 +74,16 @@ impl PrimaryCaller {
         Ok(())
     }
 
+    /// Whether this is a person's own login, on this machine or over the
+    /// cloud: nothing narrower, no plugin frame and not `cloud:agent-sync`.
+    /// With authentication off nobody can be told apart, and it is.
+    pub(crate) fn is_primary(&self) -> bool {
+        !self.has_scoped_grant
+            && !self.has_scoped_bearer
+            && !self.has_plugin_caller
+            && self.identity.as_ref().is_none_or(|id| id.username != "cloud:agent-sync")
+    }
+
     /// Whether the caller arrived over the cloud bridge (`cloud:<device>`).
     pub(crate) fn is_cloud(&self) -> bool {
         self.identity.as_ref().is_some_and(|id| id.username.starts_with("cloud:"))

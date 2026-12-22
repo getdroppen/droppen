@@ -11,9 +11,18 @@ fn codex_mcp_args_carry_only_the_config_path_and_never_the_token() {
         env: vec![
             (AGENTS_URL_ENV.to_string(), "http://127.0.0.1:9999".to_string()),
             (AGENTS_TOKEN_ENV.to_string(), "rha1.secret-token".to_string()),
+            (AGENTS_SCHEDULES_ENV.to_string(), "read".to_string()),
         ],
     };
     let args = codex_mcp_args(&server, &cfg);
+    assert_eq!(
+        args[5],
+        format!(
+            "mcp_servers.droppen_agents.env={{{AGENTS_CONFIG_ENV}={},{AGENTS_SCHEDULES_ENV}=\"read\"}}",
+            toml_string(&cfg.to_string_lossy())
+        ),
+        "which tools it lists is known before there are credentials"
+    );
     assert!(
         args.iter().all(|a| !a.contains("rha1.secret-token")),
         "token must stay out of argv: {args:?}"
