@@ -145,7 +145,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "your recovery words": "你的復原詞",
   "devices": "裝置",
   "active": "有效",
-  "waiting for approval": "等待核准",
   "add a device": "新增裝置",
   "this account has no recovery words": "此帳號沒有復原詞",
   "Without them, losing every device means losing everything encrypted. (Words are cleared when the device that made them, or one that came back with them, is removed.)":
@@ -183,7 +182,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "A device is coming back into this account with the recovery words:": "有裝置正在以復原詞重新加入此帳號：",
   "If that was not you, remove it now; otherwise approve it (or it activates itself after 24 hours).": "如果不是你本人，請立即移除；否則請核准（或它在 24 小時後自行啟用）。",
   "The hub says it already activated itself, but this browser only just saw it come back and holds it back until {{time}}. If that was not you, remove it now; otherwise approve it.": "hub 說它已經自行啟用，但本瀏覽器剛剛才看到它回來，會把啟用壓到 {{time}}。如果不是你本人，請立即移除；否則請核准。",
-  "approve": "核准",
   "paired": "已配對",
   "This browser is now a device of the account, with its keys.": "這個瀏覽器現在是該帳號的裝置，並已取得金鑰。",
   "keys received; checking the account's device chain…": "已收到金鑰，正在驗證帳號的裝置鏈…",
