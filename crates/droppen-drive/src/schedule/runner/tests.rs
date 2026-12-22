@@ -565,6 +565,12 @@ fn the_alert_budget_is_spent_and_then_refilled() {
     for _ in 0..ALERT_BURST {
         assert!(RECENT_ALERTS.take(base));
     }
-    assert!(!RECENT_ALERTS.take(base), "a schedule failing every minute is not a notification a minute");
-    assert!(RECENT_ALERTS.take(base + ALERT_WINDOW + Duration::from_secs(1)), "the window rolls forward");
+    assert!(
+        !RECENT_ALERTS.take(base),
+        "a schedule failing every minute is not a notification a minute"
+    );
+    assert!(
+        RECENT_ALERTS.take(base + ALERT_WINDOW + Duration::from_secs(1)),
+        "the window rolls forward"
+    );
 }

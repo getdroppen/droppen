@@ -546,9 +546,7 @@ async fn a_schedule_that_waits_is_announced_by_its_name_alone() {
     let server = common::TestServer::start().await;
     let endpoint = FakeEndpoint::start(201).await;
     let browser = Browser::new();
-    let (status, said) = server
-        .json("POST", "/api/push/subscriptions", &browser.subscription(&endpoint.url))
-        .await;
+    let (status, said) = server.json("POST", "/api/push/subscriptions", &browser.subscription(&endpoint.url)).await;
     assert_eq!(status, 201, "{said}");
 
     droppen_notify::push::notify_schedule_approval(Arc::new(server.paths.clone()), "s-1".into(), "nightly check".into());
