@@ -394,8 +394,20 @@ fn an_approval_is_of_what_was_read() {
     let now = SystemTime::now();
     let waiting = after(approved(), &agent(), |s| with_start(s, |start| start.prompt = "other".into()));
     let read = seen(&waiting);
-    let changed = after(waiting.clone(), &agent(), |s| with_start(s, |start| start.prompt = "worse".into()));
-    assert!(ms_of(&seen(&changed)) > ms_of(&read), "a change in the same millisecond is told apart");
+    let mut changed = waiting.clone();
+    let last = SystemTime::UNIX_EPOCH + Duration::from_millis(ms_of(&read).expect("a time").unsigned_abs());
+    for clock in [last, last - Duration::from_secs(60)] {
+        let before = seen(&changed);
+        change(&mut changed, &by(&agent(), clock), false, |stored| {
+            with_start(stored, |start| start.prompt.push_str(", worse"));
+            Ok(Some(()))
+        })
+        .expect("not refused");
+        assert!(
+            ms_of(&seen(&changed)) > ms_of(&before),
+            "told apart in the same millisecond, and with a clock set back"
+        );
+    }
     let refused = approve(&mut changed.clone(), &read, now).expect_err("refused");
     assert_eq!(refused.status().as_u16(), 409);
     for stale in ["", "not a time"] {
