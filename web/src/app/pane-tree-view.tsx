@@ -1,4 +1,4 @@
-import { Component, createContext, memo, useCallback, useContext, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useRouterState } from "@tanstack/react-router";
 import type { components } from "@/api/schema";
@@ -35,12 +35,15 @@ function SplitDivider({
   onResize: (splitId: string, ratio: number) => void;
 }) {
   const direction = split.direction;
+  const cleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanupRef.current?.(), []);
   return (
     <div
       onPointerDown={(e) => {
         e.preventDefault();
         const container = e.currentTarget.parentElement;
         if (!container) return;
+        cleanupRef.current?.();
         const rect = container.getBoundingClientRect();
         const total = direction === "row" ? rect.width : rect.height;
         const origin = direction === "row" ? rect.left : rect.top;
@@ -66,16 +69,30 @@ function SplitDivider({
           pendingRatio = (pos - origin) / total;
           if (rafId === null) rafId = requestAnimationFrame(flush);
         };
-        const onUp = () => {
+        const detach = () => {
           if (rafId !== null) {
             cancelAnimationFrame(rafId);
-            flush();
+            rafId = null;
           }
           target.removeEventListener("pointermove", onMove);
-          target.removeEventListener("pointerup", onUp);
+          target.removeEventListener("pointerup", onEnd);
+          target.removeEventListener("pointercancel", onEnd);
+          target.removeEventListener("lostpointercapture", onEnd);
+          if (cleanupRef.current === detach) cleanupRef.current = null;
         };
+        let done = false;
+        const onEnd = () => {
+          if (done) return;
+          done = true;
+          const hadPending = rafId !== null;
+          detach();
+          if (hadPending) flush();
+        };
+        cleanupRef.current = detach;
         target.addEventListener("pointermove", onMove);
-        target.addEventListener("pointerup", onUp);
+        target.addEventListener("pointerup", onEnd);
+        target.addEventListener("pointercancel", onEnd);
+        target.addEventListener("lostpointercapture", onEnd);
       }}
       // On desktop the gap between two floating canvases is the seam: a 1px
       // line seen only under the pointer, with a 7px band you can grab. A

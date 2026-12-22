@@ -40,9 +40,14 @@ export function Panel({
   });
   const [width, setWidth] = useState(() => loadWidth(collapseKey));
   const resizeRafRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(
     () => () => {
-      if (resizeRafRef.current !== null) cancelAnimationFrame(resizeRafRef.current);
+      dragCleanupRef.current?.();
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
     },
     [],
   );
@@ -62,6 +67,7 @@ export function Panel({
 
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     const target = e.currentTarget;
     const startX = e.clientX;
     const startWidth = width;
@@ -79,13 +85,22 @@ export function Panel({
         setWidth(latest);
       });
     };
-    const onUp = () => {
+    const detach = () => {
       target.removeEventListener("pointermove", onMove);
-      target.removeEventListener("pointerup", onUp);
+      target.removeEventListener("pointerup", onEnd);
+      target.removeEventListener("pointercancel", onEnd);
+      target.removeEventListener("lostpointercapture", onEnd);
       if (resizeRafRef.current !== null) {
         cancelAnimationFrame(resizeRafRef.current);
         resizeRafRef.current = null;
       }
+      if (dragCleanupRef.current === detach) dragCleanupRef.current = null;
+    };
+    let done = false;
+    const onEnd = () => {
+      if (done) return;
+      done = true;
+      detach();
       setWidth(latest);
       try {
         if (collapseKey) safeLocalStorage()?.setItem(`rh.panel.width.${collapseKey}`, String(latest));
@@ -93,8 +108,11 @@ export function Panel({
         // storage unavailable: width still applies for this page
       }
     };
+    dragCleanupRef.current = detach;
     target.addEventListener("pointermove", onMove);
-    target.addEventListener("pointerup", onUp);
+    target.addEventListener("pointerup", onEnd);
+    target.addEventListener("pointercancel", onEnd);
+    target.addEventListener("lostpointercapture", onEnd);
   };
 
   const isCollapsed = !!collapseKey && collapsed;
