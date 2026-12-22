@@ -181,6 +181,7 @@ export const zhTW: Record<string, string> = {
   "dark": "深色",
   "default model": "預設模型",
   "delete chat": "刪除聊天",
+  'Delete "{{title}}"? This cannot be undone.': "要刪除「{{title}}」嗎？刪除後無法復原。",
   "directory": "依目錄",
   "dismiss": "忽略",
   "closes by itself in {{n}} s": "{{n}} 秒後自動關閉",
