@@ -21,23 +21,32 @@ export function useCopy({
   onError,
 }: {
   onSuccess?: () => void;
-  onError?: () => void;
+  onError?: (text: string) => void;
 } = {}): { copied: boolean; copy: (text: string) => void } {
   const [copied, setCopied] = useState(false);
   const [, write] = useCopyToClipboard();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
   return {
     copied,
     copy: (text) => {
       void write(text).then((ok) => {
         if (!ok) {
-          onError?.();
+          onError?.(text);
           return;
         }
-        setCopied(true);
-        clearTimeout(timer.current);
-        timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+        if (mounted.current) {
+          setCopied(true);
+          clearTimeout(timer.current);
+          timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+        }
         onSuccess?.();
       });
     },

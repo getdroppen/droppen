@@ -52,15 +52,20 @@ export function Notice({
 export function NoticeBar({
   signal,
   message,
+  copyValue,
+  role,
   onDismiss,
 }: {
   signal: NoticeSignal;
   message: string;
+  copyValue?: string;
+  role?: "status" | "alert";
   onDismiss: () => void;
 }) {
   const { t } = useTranslation();
   return (
     <div
+      role={role}
       data-signal={signal}
       data-audit-row="notice-bar"
       className={cn(
@@ -68,7 +73,14 @@ export function NoticeBar({
         signal === "warn" ? SIGNAL_CLASS.warn : SIGNAL_CLASS.danger,
       )}
     >
-      <span className="min-w-0 flex-1 break-words">{message}</span>
+      <span className="min-w-0 flex-1 break-words">
+        {message}
+        {copyValue && (
+          <span data-copy-fallback="" className="mt-0.5 block break-all text-fg select-all">
+            {copyValue}
+          </span>
+        )}
+      </span>
       <button
         type="button"
         aria-label={t("dismiss")}
