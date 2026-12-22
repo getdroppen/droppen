@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { DownloadLink } from "@/components/host-file";
 import { LightboxImage } from "@/components/image-lightbox";
-import { splitMarkdownBlocks } from "@/components/markdown-blocks";
+import { createMarkdownBlockSplitter } from "@/components/markdown-blocks";
 import { gfm } from "@/components/markdown-gfm";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { ImageFallback } from "@/components/source-image";
@@ -422,6 +422,24 @@ const MarkdownBlock = memo(function MarkdownBlock({
 });
 
 /**
+ * Thresholds above which an unclosed trailing streaming block (such as a long
+ * GFM table) throttles `ReactMarkdown` re-parses while keeping genuine rendered
+ * Markdown nodes on screen and flushing immediately on block close or stream end.
+ */
+export const LARGE_STREAM_TAIL_CHARS = 2048;
+export const LARGE_STREAM_TAIL_LINES = 40;
+export const LARGE_STREAM_TAIL_THROTTLE_MS = 250;
+
+function isLargeTailBlock(block: string): boolean {
+  if (block.length >= LARGE_STREAM_TAIL_CHARS) return true;
+  let lines = 1;
+  for (let pos = block.indexOf("\n"); pos >= 0; pos = block.indexOf("\n", pos + 1)) {
+    if (++lines >= LARGE_STREAM_TAIL_LINES) return true;
+  }
+  return false;
+}
+
+/**
  * `lineBreaks` keeps every newline the writer typed as a new line: a person's
  * message, where Enter means one. An agent's reply is markdown as written,
  * its single newlines soft.
@@ -468,7 +486,59 @@ export const Markdown = memo(function Markdown({
     streamedTextRef.current = null;
   }
   const useBlocks = streaming || streamedTextRef.current === text;
-  const blocks = useMemo(() => (useBlocks ? splitMarkdownBlocks(text) : null), [useBlocks, text]);
+  const splitterRef = useRef<((value: string) => string[]) | null>(null);
+  const blocks = useMemo(() => {
+    if (!useBlocks) {
+      splitterRef.current = null;
+      return null;
+    }
+    splitterRef.current ??= createMarkdownBlockSplitter();
+    return splitterRef.current(text);
+  }, [useBlocks, text]);
+
+  // Throttle re-parses of an oversized, still-open tail block during streaming
+  // without changing its rendered node structure; flush immediately when the
+  // block closes or streaming ends.
+  const [, setTailFlushTick] = useState(0);
+  const tailThrottleRef = useRef<{ blockIndex: number; displayedTail: string; lastCommitAt: number } | null>(null);
+  let displayedTail: string | null = null;
+  let pendingThrottleDelayMs: number | null = null;
+
+  if (streaming && blocks && blocks.length > 0) {
+    const tailIndex = blocks.length - 1;
+    const rawTail = blocks[tailIndex]!;
+    const prev = tailThrottleRef.current;
+    const now = Date.now();
+    const canThrottle =
+      prev !== null &&
+      prev.blockIndex === tailIndex &&
+      isLargeTailBlock(rawTail) &&
+      rawTail.startsWith(prev.displayedTail);
+    if (!canThrottle) {
+      tailThrottleRef.current = { blockIndex: tailIndex, displayedTail: rawTail, lastCommitAt: now };
+      displayedTail = rawTail;
+    } else if (rawTail === prev.displayedTail) {
+      displayedTail = prev.displayedTail;
+    } else {
+      const elapsed = now - prev.lastCommitAt;
+      if (elapsed >= LARGE_STREAM_TAIL_THROTTLE_MS) {
+        tailThrottleRef.current = { blockIndex: tailIndex, displayedTail: rawTail, lastCommitAt: now };
+        displayedTail = rawTail;
+      } else {
+        displayedTail = prev.displayedTail;
+        pendingThrottleDelayMs = Math.max(1, LARGE_STREAM_TAIL_THROTTLE_MS - elapsed);
+      }
+    }
+  } else {
+    tailThrottleRef.current = null;
+  }
+
+  useEffect(() => {
+    if (pendingThrottleDelayMs === null) return;
+    const id = setTimeout(() => setTailFlushTick((n) => n + 1), pendingThrottleDelayMs);
+    return () => clearTimeout(id);
+  }, [pendingThrottleDelayMs, text]);
+
   return (
     <div
       className={cn("min-w-0 text-transcript leading-transcript break-words max-md:text-sm max-md:leading-5.5", className)}
@@ -479,7 +549,7 @@ export const Markdown = memo(function Markdown({
         blocks.map((block, i) => (
           <MarkdownBlock
             key={i}
-            text={block}
+            text={displayedTail !== null && i === blocks.length - 1 ? displayedTail : block}
             remarkPlugins={remarkPlugins}
             rehypePlugins={rehypePlugins}
             prepareMath={math?.prepareMath}
