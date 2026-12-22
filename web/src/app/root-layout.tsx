@@ -361,8 +361,8 @@ function PaneHotkeys() {
       if (!(isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
       const latin = /^[a-z]$/i.test(e.key);
       if (latin ? e.key.toLowerCase() !== "d" : e.code !== "KeyD") return;
-      // Leave terminal shortcuts alone (Ctrl+D is EOF there).
-      if (e.target instanceof Element && e.target.closest(".xterm")) return;
+      // Leave plain Ctrl+D to terminals off macOS (EOF); Cmd+D and Ctrl+Shift+D still split.
+      if (!isMac && !e.shiftKey && e.target instanceof Element && e.target.closest(".xterm")) return;
       e.preventDefault();
       // Not from behind the recording modal: the composer it fills would go.
       if (viewHeld()) return;
@@ -515,7 +515,7 @@ function RootLayoutInner() {
           {/* On a short window the screens and apps scroll under the fixed
               brand and status ends instead of pushing them off; no scrollbar
               on a 44px rail. Entries keep their size rather than squeeze. */}
-          <div className="flex min-w-0 gap-1 max-[480px]:gap-0 max-md:flex-1 max-md:flex-row max-md:justify-evenly md:min-h-0 md:flex-1 md:flex-col md:items-center scrollbar-hidden md:overflow-y-auto md:overscroll-contain md:[&>*]:shrink-0">
+          <div className="flex min-w-0 gap-1 max-[480px]:gap-0 max-md:flex-1 max-md:flex-row max-md:justify-evenly md:min-h-0 md:w-full md:flex-1 md:flex-col md:items-center scrollbar-hidden md:overflow-y-auto md:overscroll-contain md:[&>*]:shrink-0">
             {NAV.map(({ to, label, icon: Icon }) => (
               <RailHint
                 key={to}

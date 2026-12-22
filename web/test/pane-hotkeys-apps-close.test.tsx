@@ -226,20 +226,52 @@ test("narrow viewport (<768px) does not split or mark split-panes unsaved", asyn
   );
 });
 
-test("split hotkey ignores events originating inside .xterm", async (t) => {
+test("inside .xterm, macOS Cmd+D and Linux Ctrl+Shift+D still split while Linux Ctrl+D is left to the terminal", async (t) => {
+  // macOS: Cmd+D and Cmd+Shift+D split even when focus is inside .xterm.
   setPlatform("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-  const app = await mountRoot(true);
-  t.after(() => app.unmount());
+  const macApp = await mountRoot(true);
+  try {
+    const macXterm = macApp.host.querySelector<HTMLTextAreaElement>('[data-testid="xterm-input"]')!;
+    assert.ok(macXterm);
+    let macSplit!: ReturnType<typeof fireKey>;
+    await React.act(async () => {
+      macSplit = fireKey(macXterm, { key: "d", code: "KeyD", metaKey: true, ctrlKey: false });
+    });
+    assert.equal(macSplit.event.defaultPrevented, true, "Cmd+D inside .xterm on macOS splits panes");
+    assert.equal(macApp.paneCount(), 2);
 
-  const xtermInput = app.host.querySelector<HTMLTextAreaElement>('[data-testid="xterm-input"]')!;
-  assert.ok(xtermInput);
+    const macXtermAfterSplit = macApp.host.querySelector<HTMLTextAreaElement>('[data-testid="xterm-input"]')!;
+    assert.ok(macXtermAfterSplit);
+    let macStack!: ReturnType<typeof fireKey>;
+    await React.act(async () => {
+      macStack = fireKey(macXtermAfterSplit, { key: "D", code: "KeyD", metaKey: true, shiftKey: true, ctrlKey: false });
+    });
+    assert.equal(macStack.event.defaultPrevented, true, "Cmd+Shift+D inside .xterm on macOS stacks panes");
+    assert.equal(macApp.paneCount(), 3);
+  } finally {
+    await macApp.unmount();
+  }
 
-  let result!: ReturnType<typeof fireKey>;
+  // Linux/non-macOS: plain Ctrl+D is left to .xterm (EOF), while Ctrl+Shift+D still splits.
+  setPlatform("Linux x86_64", "Mozilla/5.0 (X11; Linux x86_64)");
+  const linuxApp = await mountRoot(true);
+  t.after(() => linuxApp.unmount());
+
+  const linuxXterm = linuxApp.host.querySelector<HTMLTextAreaElement>('[data-testid="xterm-input"]')!;
+  assert.ok(linuxXterm);
+  let linuxEof!: ReturnType<typeof fireKey>;
   await React.act(async () => {
-    result = fireKey(xtermInput, { key: "d", code: "KeyD", metaKey: true });
+    linuxEof = fireKey(linuxXterm, { key: "d", code: "KeyD", ctrlKey: true, shiftKey: false, metaKey: false });
   });
-  assert.equal(result.event.defaultPrevented, false, "split hotkey must exempt .xterm targets");
-  assert.equal(app.paneCount(), 1);
+  assert.equal(linuxEof.event.defaultPrevented, false, "plain Ctrl+D inside .xterm off macOS must be left to the terminal");
+  assert.equal(linuxApp.paneCount(), 1);
+
+  let linuxShiftSplit!: ReturnType<typeof fireKey>;
+  await React.act(async () => {
+    linuxShiftSplit = fireKey(linuxXterm, { key: "D", code: "KeyD", ctrlKey: true, shiftKey: true, metaKey: false });
+  });
+  assert.equal(linuxShiftSplit.event.defaultPrevented, true, "Ctrl+Shift+D inside .xterm off macOS splits panes");
+  assert.equal(linuxApp.paneCount(), 2);
 });
 
 test("xterm 6 intercepts Ctrl+D for EOF and stops propagation before window keydown listeners", async (t) => {
@@ -316,5 +348,11 @@ test("rail app close button is revealed on keyboard focus within its group", asy
   assert.ok(
     classes.includes("group-focus-within:flex"),
     `close button must reveal on group-focus-within for keyboard reachability, got: ${closeBtn.className}`,
+  );
+  const railScroll = closeBtn.closest("nav > div.overflow-y-auto, nav > div[class*='overflow-y-auto']");
+  assert.ok(railScroll, "rail scroll container renders inside nav");
+  assert.ok(
+    railScroll.className.split(/\s+/).includes("md:w-full"),
+    `desktop rail scroll container must span the full rail width so the close button and focus ring are not clipped, got: ${railScroll.className}`,
   );
 });
