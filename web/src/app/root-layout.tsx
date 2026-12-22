@@ -148,7 +148,7 @@ function AppsRail() {
                 e.preventDefault();
                 close.mutate(a.id);
               }}
-              data-signal="danger" className="absolute -top-0.5 -right-0.5 hidden size-3.5 items-center justify-center rounded-sm bg-danger text-white group-hover:flex"
+              data-signal="danger" className="absolute -top-0.5 -right-0.5 hidden size-3.5 items-center justify-center rounded-sm bg-danger text-white group-hover:flex group-focus-within:flex"
             >
               <XIcon className="size-2.5" />
             </button>
@@ -338,29 +338,40 @@ function MainOutlet() {
   );
 }
 
+function isMacPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+}
+
 /**
- * Cmd+D splits the focused pane side-by-side; Cmd+Shift+D stacks it. On a
- * screen route the shortcut edits the screen's persistent layout, elsewhere
- * it edits the ephemeral split around the routed view.
+ * Cmd+D (Ctrl+D off macOS) splits the focused pane side-by-side; with Shift it
+ * stacks it. On a screen route the shortcut edits the screen's persistent
+ * layout, elsewhere it edits the ephemeral split around the routed view.
  */
 function PaneHotkeys() {
   const panes = usePanes();
   const panesRef = useRef(panes);
   panesRef.current = panes;
+  const desktop = useMediaQuery("(min-width: 768px)");
   const { getActiveTreeApi } = useScreenActions();
   useEffect(() => {
+    if (!desktop) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
-        e.preventDefault();
-        // Not from behind the recording modal: the composer it fills would go.
-        if (viewHeld()) return;
-        const screenApi = getActiveTreeApi();
-        (screenApi ?? panesRef.current).splitFocused(e.shiftKey ? "column" : "row");
-      }
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 || e.altKey) return;
+      const isMac = isMacPlatform();
+      if (!(isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+      const latin = /^[a-z]$/i.test(e.key);
+      if (latin ? e.key.toLowerCase() !== "d" : e.code !== "KeyD") return;
+      // Leave plain Ctrl+D to terminals off macOS (EOF); Cmd+D and Ctrl+Shift+D still split.
+      if (!isMac && !e.shiftKey && e.target instanceof Element && e.target.closest(".xterm")) return;
+      e.preventDefault();
+      // Not from behind the recording modal: the composer it fills would go.
+      if (viewHeld()) return;
+      const screenApi = getActiveTreeApi();
+      (screenApi ?? panesRef.current).splitFocused(e.shiftKey ? "column" : "row");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [getActiveTreeApi]);
+  }, [desktop, getActiveTreeApi]);
   return null;
 }
 
@@ -504,7 +515,7 @@ function RootLayoutInner() {
           {/* On a short window the screens and apps scroll under the fixed
               brand and status ends instead of pushing them off; no scrollbar
               on a 44px rail. Entries keep their size rather than squeeze. */}
-          <div className="flex min-w-0 gap-1 max-[480px]:gap-0 max-md:flex-1 max-md:flex-row max-md:justify-evenly md:min-h-0 md:flex-1 md:flex-col md:items-center scrollbar-hidden md:overflow-y-auto md:overscroll-contain md:[&>*]:shrink-0">
+          <div className="flex min-w-0 gap-1 max-[480px]:gap-0 max-md:flex-1 max-md:flex-row max-md:justify-evenly md:min-h-0 md:w-full md:flex-1 md:flex-col md:items-center scrollbar-hidden md:overflow-y-auto md:overscroll-contain md:[&>*]:shrink-0">
             {NAV.map(({ to, label, icon: Icon }) => (
               <RailHint
                 key={to}
