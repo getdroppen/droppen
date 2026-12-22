@@ -195,7 +195,7 @@ impl Stored {
             max_runs: Nullable(body.max_runs),
             run_count: body.run_count,
             legacy_start: body.legacy_start,
-            created_by: Nullable(body.created_by.clone()),
+            created_by: Nullable(body.origin.created_by.clone()),
             approval: Nullable(body.approval.clone()),
             created_at: body.created_at.clone(),
             updated_at: body.updated_at.clone(),
@@ -436,7 +436,7 @@ fn created_in(s: &Schedules<'_>, who: &str, key: &str) -> StoreResult<Option<Sto
         stored
             .body
             .as_ref()
-            .is_some_and(|body| body.created_by.as_deref() == Some(who) && body.create_key.as_deref() == Some(key))
+            .is_some_and(|body| body.origin.created_by.as_deref() == Some(who) && body.origin.create_key.as_deref() == Some(key))
     }))
 }
 
@@ -446,8 +446,8 @@ fn created_in(s: &Schedules<'_>, who: &str, key: &str) -> StoreResult<Option<Sto
 /// is handed back in its place.
 pub(crate) fn insert(db: &Db, mut stored: Stored, name: impl FnOnce(usize) -> String) -> StoreResult<Result<Stored, Refused>> {
     db.schedules(|s| {
-        let body = stored.body_mut();
-        if let (Some(who), Some(key)) = (body.created_by.clone(), body.create_key.clone()) {
+        let origin = stored.body_mut().origin.clone();
+        if let (Some(who), Some(key)) = (origin.created_by, origin.create_key) {
             if let Some(made) = created_in(s, &who, &key)? {
                 return Ok(Ok(made));
             }

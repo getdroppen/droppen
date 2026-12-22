@@ -674,6 +674,18 @@ fn whole_action_if_any<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 
 /* ── the payload column ──────────────────────────────────────────────── */
 
+/// Who created a schedule, where that was a session. Its keys stand beside
+/// those of the [`Body`] it is part of.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Origin {
+    /// See [`Schedule::created_by`].
+    pub created_by: Option<String>,
+    /// The key the session gave for that, so that asking again does not make a
+    /// second one.
+    pub create_key: Option<String>,
+}
+
 /// A schedule's `payload`: its definition, and the store's own bookkeeping.
 ///
 /// Every field has a default, because a row is read field by field rather
@@ -719,11 +731,9 @@ pub struct Body {
     /// See [`Schedule::approval`]. A binary that does not know it does not run
     /// the schedule.
     pub approval: Option<ScheduleApproval>,
-    /// See [`Schedule::created_by`].
-    pub created_by: Option<String>,
-    /// The key the session that created it gave for that, so that asking again
-    /// does not make a second one.
-    pub create_key: Option<String>,
+    /// Who created it.
+    #[serde(flatten)]
+    pub origin: Origin,
     /// The paths (`action.note`) of keys a binary that does not know them may
     /// ignore: the schedule runs the same without them. Only the server writes
     /// it, never a request. This release names `createdBy` and `createKey`
@@ -777,8 +787,10 @@ impl Body {
 
     /// Note which session created the schedule, and under which key.
     pub fn set_created_by(&mut self, who: &str, key: Option<&str>) {
-        self.created_by = Some(who.to_string());
-        self.create_key = key.map(str::to_string);
+        self.origin = Origin {
+            created_by: Some(who.to_string()),
+            create_key: key.map(str::to_string),
+        };
         self.ignorable = vec!["createdBy".to_string(), "createKey".to_string()];
     }
 

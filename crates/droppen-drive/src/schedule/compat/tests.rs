@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::schedule::model::{ScheduleAfterRun, ScheduleApproval, ScheduleMissed, ScheduleOverlap, StartSessionAction};
+use crate::schedule::model::{Origin, ScheduleAfterRun, ScheduleApproval, ScheduleMissed, ScheduleOverlap, StartSessionAction};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_sessions::Source;
 
@@ -82,8 +82,10 @@ fn every_key() -> Body {
             changed: vec!["prompt".into()],
             then: ScheduleStatus::Active,
         }),
-        created_by: Some("claude/boss".into()),
-        create_key: Some("k".into()),
+        origin: Origin {
+            created_by: Some("claude/boss".into()),
+            create_key: Some("k".into()),
+        },
         ignorable: vec!["note".into()],
         extra: Map::new(),
     }
@@ -109,6 +111,32 @@ fn everything_this_binary_writes_is_known_to_it() {
         }
     }
     assert!(of(&[]).is_empty(), "a definition without the keys that are not set");
+}
+
+/// What is stored, as text: the keys and their order are what older and later
+/// releases read, however [`Body`] is put together here.
+#[test]
+fn the_stored_text_stays_as_it_is() {
+    // As written by a release without approvals, then what this one adds.
+    let start = r#"{"name":"nightly","trigger":{"cron":"0 9 * * *"},"jitterSeconds":30,"action":{"kind":"start_session","source":"claude","cwd":"/w","prompt":"go","model":"opus","effort":"high","permission":"auto","acpAgent":"agent","account":"local","title":"nightly {date}","reportTo":"claude/boss","statusReceipts":false,"afterRun":"archive"},"overlap":"allow","missed":"run_once","expiresAt":"2027-03-12T00:00:00.000Z","maxRuns":3,"runCount":1,"legacyStart":true,"mirrored":true,"createdAt":"2027-01-01T00:00:00.000Z","updatedAt":"2027-01-01T00:00:00.000Z","finishedAt":"2027-03-12T00:00:00.000Z","problem":"why","problemAt":"2027-01-01T00:00:00.000Z","#;
+    let end = r#""ignorable":["note"]}"#;
+    let ours = r#""approval":{"askedBy":"claude/boss","askedAt":"2027-01-01T00:00:00.000Z","changed":["prompt"],"then":"active"},"createdBy":"claude/boss","createKey":"k","#;
+    let unset = r#""approval":null,"createdBy":null,"createKey":null,"#;
+
+    let whole = every_key();
+    let mut before = every_key();
+    before.approval = None;
+    before.origin = Origin::default();
+    let text = |body: &Body| serde_json::to_string(body).expect("json");
+    assert_eq!(text(&whole), format!("{start}{ours}{end}"));
+    assert_eq!(text(&before), format!("{start}{unset}{end}"));
+    for (payload, body) in [
+        (format!("{start}{ours}{end}"), &whole),
+        (format!("{start}{unset}{end}"), &before),
+        (format!("{start}{end}"), &before),
+    ] {
+        assert_eq!(read("active", &payload), (Some(body.clone()), Vec::new()), "{payload}");
+    }
 }
 
 /// Whatever a key holds, a schedule reads whole or says what of it does not:
