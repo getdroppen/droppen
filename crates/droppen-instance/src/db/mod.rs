@@ -68,12 +68,14 @@ mod audit;
 mod kv;
 mod mcp;
 mod migrations;
+mod schedules;
 mod voice;
 
 pub use audit::{AgentAuditEntry, NewAgentAudit, AGENT_AUDIT_KEEP_FOR_MS, AGENT_AUDIT_MAX_ROWS, AGENT_META};
 pub use kv::scope;
 pub use kv::{kv_get_in, kv_remove_in, kv_set_in};
 pub use migrations::SCHEMA;
+pub use schedules::{LegacyRow, RunRow, ScheduleRow, Schedules, StoreResult, RUNS_KEPT_PER_SCHEDULE};
 pub use voice::VoiceProviderRows;
 
 /// One open database, and the lock that makes it usable from anywhere.

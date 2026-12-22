@@ -269,7 +269,7 @@ async fn count_active_spawned(
 /// Never reads `composer_prefs.defaults`, so a dangerous or restrictive UI default
 /// (e.g. `bypassPermissions`, `danger-full-access`, `plan`) can never silently alter
 /// an agent-spawned session (#563).
-async fn default_start_permission(drive: &crate::Drive, source: Source, acp_agent: Option<&str>) -> Option<String> {
+pub(crate) async fn default_start_permission(drive: &crate::Drive, source: Source, acp_agent: Option<&str>) -> Option<String> {
     let models = drive.providers.models(source)?;
     if let Some(agent) = acp_agent {
         let query = droppen_provider::models::ModelsQuery {
@@ -301,7 +301,7 @@ async fn default_start_permission(drive: &crate::Drive, source: Source, acp_agen
 /// The model a `start_session` that names none starts with on a CLI source:
 /// New Session's stored default for it, when the CLI would take it. Also what
 /// `list_accounts` places its defaults with, so that both name one login.
-async fn ui_default_model(drive: &crate::Drive, source: Source) -> Option<String> {
+pub(crate) async fn ui_default_model(drive: &crate::Drive, source: Source) -> Option<String> {
     let rule = drive.providers.model_rule(source);
     drive
         .composer
@@ -311,6 +311,20 @@ async fn ui_default_model(drive: &crate::Drive, source: Source) -> Option<String
         .get(source.as_str())
         .and_then(|d| d.model.0.clone())
         .filter(|m| !m.is_empty() && rule.admits(m))
+}
+
+/// The effort a `start_session` that names none starts with on a CLI source:
+/// New Session's stored default for it, when it is one the CLI's flags admit.
+pub(crate) async fn ui_default_effort(drive: &crate::Drive, source: Source) -> Option<String> {
+    let rule = drive.providers.model_rule(source);
+    drive
+        .composer
+        .read()
+        .await
+        .defaults
+        .get(source.as_str())
+        .and_then(|d| d.effort.0.clone())
+        .filter(|e| !e.is_empty() && validate_flags(rule, None, Some(e), None).is_ok())
 }
 
 async fn execute_start_session(ctx: StartSessionCtx, qid: Option<String>) -> Result<StartAgentSessionResponse, ApiError> {
@@ -323,22 +337,16 @@ async fn execute_start_session(ctx: StartSessionCtx, qid: Option<String>) -> Res
     // sources; omitted permission defaults to the provider's safe `auto` mode
     // (never inheriting stored UI defaults, dangerous or otherwise, #563).
     let model_rule = drive.providers.model_rule(ctx.source);
-    let ui_default = if ctx.acp_agent.is_none() {
-        drive.composer.read().await.defaults.get(ctx.source.as_str()).cloned()
-    } else {
-        None
-    };
     let effective_model = match ctx.model {
         Some(model) => Some(model),
         None if ctx.acp_agent.is_none() => ui_default_model(drive, ctx.source).await,
         None => None,
     };
-    let effective_effort = ctx.effort.or_else(|| {
-        ui_default
-            .as_ref()
-            .and_then(|d| d.effort.0.clone())
-            .filter(|e| !e.is_empty() && validate_flags(model_rule, None, Some(e), None).is_ok())
-    });
+    let effective_effort = match ctx.effort {
+        Some(effort) => Some(effort),
+        None if ctx.acp_agent.is_none() => ui_default_effort(drive, ctx.source).await,
+        None => None,
+    };
     let (effective_permission, permission_source) = match ctx.permission {
         Some(explicit) => (Some(explicit), StartPermissionSource::Explicit),
         None => (

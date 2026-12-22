@@ -932,5 +932,33 @@ pub fn wrap_initial_agent_prompt(
     )
 }
 
+/// The first message of a session a schedule started: the prompt in the
+/// envelope the server signs as itself (`from="droppen"`, as a status receipt
+/// is), `kind="schedule"`, naming the schedule and the run, how the run came
+/// about, the time it was for and how late it is. The session can tell a
+/// timer from a person and from another session, and a run made up after
+/// downtime says so in `trigger` and `late-by`.
+pub fn wrap_schedule_prompt(
+    schedule_id: &str,
+    schedule_name: &str,
+    run_id: &str,
+    trigger: &str,
+    scheduled_for: &str,
+    late_by: Duration,
+    prompt: &str,
+) -> String {
+    let body = neutralize_closing_tags(prompt.trim());
+    format!(
+        "<cross-session-message from=\"{}\" from-name=\"Droppen\" kind=\"schedule\" schedule=\"{}\" schedule-name=\"{}\" run=\"{}\" trigger=\"{}\" scheduled-for=\"{}\" late-by=\"{}s\">\n\n{body}\n</cross-session-message>",
+        super::status::STATUS_SENDER,
+        escape_attr(schedule_id),
+        escape_attr(schedule_name),
+        escape_attr(run_id),
+        escape_attr(trigger),
+        escape_attr(scheduled_for),
+        late_by.as_secs(),
+    )
+}
+
 #[cfg(test)]
 mod tests;

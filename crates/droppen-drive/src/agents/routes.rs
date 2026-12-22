@@ -20,6 +20,7 @@ pub(crate) use keyed::KeyedSends;
 pub use lifecycle::{archive_agent_session, unarchive_agent_session};
 pub use messaging::{cancel_agent_queued_message, list_agents, read_agent_transcript, read_agent_transcript_by_target, send_agent_message};
 pub use pending_answers::{answer_agent_permission, answer_agent_question, list_pending};
+pub(crate) use session_start::{default_start_permission, ui_default_effort, ui_default_model};
 pub use session_start::{list_agent_accounts, start_agent_session};
 pub use types::{
     AgentAccountEntry, AgentLiveState, AgentPeer, AgentQueuedMessage, AgentTranscriptItem, AnswerAgentPermissionBody, AnswerAgentPermissionResponse,

@@ -1172,27 +1172,15 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     let (status, raw) = http_plain_post(server.addr, "/api/scheduled-tasks", &create_body).await;
     assert_eq!(status, 200, "create scheduled task: {raw}");
 
-    // Bring `nextRunAt` into the past so the runner fires immediately.
+    // Bring the next run into the past so the runner fires immediately.
     {
         let conn = rusqlite::Connection::open(&instance_db_path).expect("open instance db");
-        let due = droppen_base::time::iso8601(std::time::SystemTime::now() - Duration::from_secs(1));
-        let rows: Vec<(i64, String)> = conn
-            .prepare("SELECT rowid, payload FROM scheduled_tasks")
-            .expect("query tasks")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .expect("rows")
-            .collect::<Result<_, _>>()
-            .expect("collect");
-        assert!(!rows.is_empty());
-        for (rowid, payload) in rows {
-            let mut task: Value = serde_json::from_str(&payload).expect("task json");
-            task["nextRunAt"] = json!(due);
-            conn.execute(
-                "UPDATE scheduled_tasks SET payload = ?1 WHERE rowid = ?2",
-                rusqlite::params![task.to_string(), rowid],
-            )
-            .expect("update nextRunAt");
-        }
+        let due = std::time::SystemTime::now() - Duration::from_secs(1);
+        let due_ms = due.duration_since(std::time::UNIX_EPOCH).expect("after the epoch").as_millis() as i64;
+        let brought = conn
+            .execute("UPDATE schedules SET next_run_ms = ?1 WHERE state = 'active'", [due_ms])
+            .expect("update next_run_ms");
+        assert!(brought > 0);
     }
 
     common::wait_for("scheduled task first spawn", Duration::from_secs(20), || {
