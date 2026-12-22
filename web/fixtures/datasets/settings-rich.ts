@@ -988,6 +988,7 @@ export function createFullSchedules(clock: Clock = createClock()): ScheduleList 
         // biome-ignore lint/suspicious/noThenProperty: OpenAPI ScheduleApproval schema field is named "then"
         then: "active",
       },
+      notifyOnFailure: null,
     },
     {
       id: "sched-pending-migration",
@@ -1025,6 +1026,7 @@ export function createFullSchedules(clock: Clock = createClock()): ScheduleList 
         // biome-ignore lint/suspicious/noThenProperty: OpenAPI ScheduleApproval schema field is named "then"
         then: "active",
       },
+      notifyOnFailure: null,
     },
   ];
   return { schedules, total: schedules.length, unsupported: [] };
