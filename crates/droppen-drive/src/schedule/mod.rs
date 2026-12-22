@@ -88,6 +88,7 @@ use droppen_http::SendResult;
 use droppen_instance::paths::Paths;
 use droppen_sessions::Source;
 
+use crate::agents;
 pub use crate::credential_settings::PrimaryCaller;
 
 use approval::Writer;
@@ -781,6 +782,12 @@ impl ScheduleState {
             .get("/api/schedules/{id}/runs", api::list_schedule_runs)
             .post("/api/schedules/{id}/run", api::run_schedule)
             .post("/api/schedules/{id}/approve", api::approve_schedule)
+            .get("/api/agents/schedules", agents::list_agent_schedules)
+            .post("/api/agents/schedules", agents::create_agent_schedule)
+            .patch("/api/agents/schedules/{id}", agents::update_agent_schedule)
+            .delete("/api/agents/schedules/{id}", agents::delete_agent_schedule)
+            .get("/api/agents/schedules/{id}/runs", agents::list_agent_schedule_runs)
+            .post("/api/agents/schedules/{id}/run", agents::run_agent_schedule)
     }
 }
 

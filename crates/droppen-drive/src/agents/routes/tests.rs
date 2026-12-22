@@ -31,6 +31,8 @@ use crate::Drive;
 
 /// A send's delivery, settled whatever becomes of its caller.
 mod delivery;
+/// A session's schedules, on this harness.
+mod schedules;
 /// Status receipts, on this harness.
 mod status;
 
@@ -336,6 +338,7 @@ impl Provider for MockProvider {
             questions: self.source == Source::Claude,
             permissions: matches!(self.source, Source::Claude | Source::Acp),
             rotations: self.cfg.lock().unwrap().rotations,
+            schedules: true,
             ..Capabilities::default()
         }
     }

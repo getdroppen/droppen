@@ -21,7 +21,7 @@ use droppen_sessions::Source;
 
 use super::routes::{
     AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH,
-    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH,
+    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SCHEDULES_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH,
     AGENTS_SESSIONS_PATH, AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 use super::status::{AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH};
@@ -113,6 +113,9 @@ pub fn is_agents_request(method: &Method, path: &str) -> bool {
     {
         return true;
     }
+    if is_schedules_request(method, path) {
+        return true;
+    }
     if method == Method::GET {
         if let Some(rest) = path.strip_prefix("/api/agents/") {
             if let Some(mid) = rest.strip_suffix("/transcript") {
@@ -129,6 +132,27 @@ pub fn is_agents_request(method: &Method, path: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether `method` and `path` target one of the schedule routes of the bus.
+fn is_schedules_request(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(AGENTS_SCHEDULES_PATH) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return matches!(*method, Method::GET | Method::POST);
+    }
+    let Some(rest) = rest.strip_prefix('/') else {
+        return false;
+    };
+    let (id, allowed) = if let Some(id) = rest.strip_suffix("/runs") {
+        (id, *method == Method::GET)
+    } else if let Some(id) = rest.strip_suffix("/run") {
+        (id, *method == Method::POST)
+    } else {
+        (rest, matches!(*method, Method::PATCH | Method::DELETE))
+    };
+    allowed && !id.is_empty() && !id.contains('/')
 }
 
 /// Mint a stateless `rha1` capability token for `(source, id)` on `instance`.
@@ -251,6 +275,35 @@ mod tests {
         assert!(!is_agents_request(&Method::GET, "/api/agents/questions/answer"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/unknown/abc/transcript"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/claude//transcript"));
+        for (method, path) in [
+            (Method::GET, "/api/agents/schedules"),
+            (Method::POST, "/api/agents/schedules"),
+            (Method::PATCH, "/api/agents/schedules/s-1"),
+            (Method::DELETE, "/api/agents/schedules/s-1"),
+            (Method::GET, "/api/agents/schedules/s-1/runs"),
+            (Method::POST, "/api/agents/schedules/s-1/run"),
+        ] {
+            assert!(is_agents_request(&method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            (Method::DELETE, "/api/agents/schedules"),
+            (Method::PATCH, "/api/agents/schedules/"),
+            (Method::GET, "/api/agents/schedules/s-1"),
+            (Method::GET, "/api/agents/schedules/s-1/run"),
+            (Method::GET, "/api/agents/schedules//runs"),
+            (Method::POST, "/api/agents/schedules/s-1/approve"),
+            (Method::PATCH, "/api/agents/schedules/s-1/approve"),
+            (Method::GET, "/api/agents/schedulesx"),
+            // A session's token is no login: none of a person's routes takes it.
+            (Method::GET, "/api/schedules"),
+            (Method::POST, "/api/schedules"),
+            (Method::PATCH, "/api/schedules/s-1"),
+            (Method::POST, "/api/schedules/s-1/run"),
+            (Method::POST, "/api/schedules/s-1/approve"),
+            (Method::PATCH, "/api/scheduled-tasks/s-1"),
+        ] {
+            assert!(!is_agents_request(&method, path), "{method} {path}");
+        }
         assert!(!is_agents_request(&Method::GET, "/api/sessions"));
         assert!(!is_agents_request(&Method::POST, "/api/sessions/new"));
         assert!(!is_agents_request(&Method::POST, "/api/sessions/claude/a/permissions/r1"));

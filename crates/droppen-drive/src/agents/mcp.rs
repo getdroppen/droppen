@@ -4,9 +4,12 @@
 //! local cross-session agent bus (`list_agents`, `send_message`,
 //! `cancel_queued_message`, `read_session`, `start_session`, `archive_session`,
 //! `unarchive_session`, `list_pending`, `answer_permission`, `answer_question`,
-//! `list_accounts`, `subscribe_status`, `set_status_receipts`).
+//! `list_accounts`, `subscribe_status`, `set_status_receipts`), and this
+//! device's schedules ([`schedules`]).
 //! Stdout carries nothing but line-delimited JSON-RPC 2.0 frames; no logs or
 //! diagnostics are ever written there.
+
+mod schedules;
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -489,7 +492,7 @@ async fn dispatch(
             )
         }
         "ping" | "server/discover" => RpcResponse::ok(id, serde_json::Map::<String, Value>::new()),
-        "tools/list" => RpcResponse::ok(id, ToolListResult { tools: tool_definitions() }),
+        "tools/list" => RpcResponse::ok(id, ToolListResult { tools: listed_tools() }),
         "tools/call" => {
             let parsed: ToolCallParams = match serde_json::from_value(params) {
                 Ok(parsed) => parsed,
@@ -511,6 +514,14 @@ async fn dispatch(
     }
 }
 
+/// Every tool a session is offered.
+fn listed_tools() -> Vec<ToolDef> {
+    let mut tools = tool_definitions();
+    tools.extend(schedules::tools());
+    tools
+}
+
+/// The tools for other sessions.
 fn tool_definitions() -> Vec<ToolDef> {
     vec![
         ToolDef {
@@ -824,7 +835,9 @@ async fn call_tool(
         }
         "subscribe_status" => post_json_tool::<SubscribeStatusBody>(client, base_url, AGENTS_STATUS_SUBSCRIBE_PATH, token, args).await,
         "set_status_receipts" => post_json_tool::<StatusReceiptsBody>(client, base_url, AGENTS_STATUS_RECEIPTS_PATH, token, args).await,
-        other => ToolCallResult::text(format!("unknown tool: {other}"), true),
+        other => schedules::call(client, base_url, token, other, &args)
+            .await
+            .unwrap_or_else(|| ToolCallResult::text(format!("unknown tool: {other}"), true)),
     }
 }
 

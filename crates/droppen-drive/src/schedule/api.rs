@@ -377,7 +377,7 @@ pub async fn approve_schedule(
 }
 
 /// A schedule this version knows all of, or the refusal for one it does not.
-fn known(db: &Db, id: &str) -> Result<Stored, ApiError> {
+pub(crate) fn known(db: &Db, id: &str) -> Result<Stored, ApiError> {
     let stored = store::get(db, id)
         .map_err(write_failed)?
         .ok_or_else(|| ApiError::not_found("schedule not found"))?;
@@ -470,10 +470,15 @@ fn apply_update(stored: &mut Stored, change: &Change<'_>, now: SystemTime) -> Re
     errors(404 = "Schedule not found")
 )]
 pub async fn delete_schedule(State(state): State<ScheduleState>, ApiPath(id): ApiPath<String>) -> Result<Json<SendResult>, ApiError> {
-    if !store::delete(&store::db(&state.paths), &id).map_err(write_failed)? {
+    delete(&state, &id).map(Json)
+}
+
+/// Delete a schedule and its runs.
+pub(crate) fn delete(state: &ScheduleState, id: &str) -> Result<SendResult, ApiError> {
+    if !store::delete(&store::db(&state.paths), id).map_err(write_failed)? {
         return Err(ApiError::not_found("schedule not found"));
     }
-    Ok(Json(SendResult { accepted: true }))
+    Ok(SendResult { accepted: true })
 }
 
 /// A schedule's runs, newest first.
