@@ -318,7 +318,7 @@ fn chosen_display_name(
 }
 
 /// Target resolved across listed sessions or freshly spawned live residents.
-pub(in crate::agents) enum ResolvedTarget {
+pub(crate) enum ResolvedTarget {
     Summary(Box<SessionSummary>),
     FreshResident {
         source: Source,
