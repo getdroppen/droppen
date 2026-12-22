@@ -32,6 +32,7 @@ import {
   formatEndCondition,
   formatScheduleDateTime,
   formatTriggerSummary,
+  isScheduleExpired,
   pastOneShotEffect,
   schedulesKey,
   sourceDisplayName,
@@ -116,10 +117,12 @@ function ApprovalDialogBody({
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [promptScrollable, setPromptScrollable] = useState(false);
+  const [ackCooldown, setAckCooldown] = useState(false);
 
   const submittingRef = useRef(false);
   const deletingRef = useRef(false);
   const mountedRef = useRef(true);
+  const ackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
   const conflictBannerRef = useRef<HTMLDivElement>(null);
@@ -128,6 +131,10 @@ function ApprovalDialogBody({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (ackTimerRef.current) {
+        clearTimeout(ackTimerRef.current);
+        ackTimerRef.current = null;
+      }
       onBusyChange(false);
     };
   }, [onBusyChange]);
@@ -161,6 +168,11 @@ function ApprovalDialogBody({
   };
 
   const reloadLatest = async (previous: Schedule) => {
+    if (ackTimerRef.current) {
+      clearTimeout(ackTimerRef.current);
+      ackTimerRef.current = null;
+    }
+    setAckCooldown(false);
     setConflictState("refreshing");
     setConflictError(null);
     setActionError(null);
@@ -204,12 +216,20 @@ function ApprovalDialogBody({
     !approving &&
     !deleting &&
     !isOffline &&
+    !ackCooldown &&
     (conflictState === "idle" || conflictState === "refreshed");
 
   const handleAckChanges = (event?: MouseEvent<HTMLButtonElement>) => {
     if (event && event.detail > 1) return;
     if (conflictState !== "needs_ack") return;
     setConflictState("refreshed");
+    setAckCooldown(true);
+    if (ackTimerRef.current) clearTimeout(ackTimerRef.current);
+    ackTimerRef.current = setTimeout(() => {
+      ackTimerRef.current = null;
+      if (mountedRef.current) setAckCooldown(false);
+    }, 500);
+    conflictBannerRef.current?.focus();
   };
 
   const handleApprove = async (event?: MouseEvent<HTMLButtonElement>) => {
@@ -225,21 +245,22 @@ function ApprovalDialogBody({
         params: { path: { id: snapshot.id } },
         body: { updatedAt: snapshot.updatedAt },
       });
-      if (!mountedRef.current) return;
       if (res.data) {
         invalidateBothLists();
+        if (!mountedRef.current) return;
         onApproved(res.data);
         onClose(snapshot.id);
         return;
       }
+      if (!mountedRef.current) return;
       if (res.response.status === 409) {
         await reloadLatest(snapshot);
         return;
       }
       const failure = classifyScheduleFailure(res.response.status, res.error, t);
       if (failure.kind === "not_found") {
-        setConflictState("gone");
         invalidateBothLists();
+        setConflictState("gone");
       } else {
         setActionError(failure.message);
       }
@@ -264,19 +285,21 @@ function ApprovalDialogBody({
       const res = await api.DELETE("/api/schedules/{id}", {
         params: { path: { id: targetId } },
       });
-      if (!mountedRef.current) return;
       if (res.error) {
         const failure = classifyScheduleFailure(res.response.status, res.error, t);
         if (failure.kind === "not_found") {
           invalidateBothLists();
+          if (!mountedRef.current) return;
           onDeleted(targetId);
           onClose(targetId);
           return;
         }
+        if (!mountedRef.current) return;
         setActionError(failure.message);
         return;
       }
       invalidateBothLists();
+      if (!mountedRef.current) return;
       onDeleted(targetId);
       onClose(targetId);
     } catch (err) {
@@ -318,11 +341,18 @@ function ApprovalDialogBody({
   })();
 
   const isOneShot = known ? "at" in known.trigger : false;
+  const startsPaused = approval?.then === "paused";
+  const isWaiting =
+    displayed.state === "needs_approval" &&
+    conflictState !== "gone" &&
+    conflictState !== "resolved" &&
+    conflictState !== "unsupported";
   const triggerHuman = known ? formatTriggerSummary(known.trigger, t, i18n.language) : "";
   const triggerRaw = known && "cron" in known.trigger ? known.trigger.cron : null;
   const triggerZone = isOneShot
     ? t("browser time zone ({{zone}})", { zone: browserTimeZone() })
     : t("server time zone");
+  const isExpired = known ? isScheduleExpired(known) : false;
   const pastEffect = known ? pastOneShotEffect(known) : null;
   const endCondition = known ? formatEndCondition(known, t, i18n.language) : "";
   const showScrollHint = promptScrollable || promptStats.lines > 8 || promptStats.chars > 320;
@@ -352,6 +382,12 @@ function ApprovalDialogBody({
         text: t("Already finished — will not run automatically"),
       };
     }
+    if (isExpired) {
+      return {
+        tone: "muted" as const,
+        text: t("End time already passed — approving will not run it"),
+      };
+    }
     if (pastEffect === "runs_now") {
       return {
         tone: "warn" as const,
@@ -370,6 +406,29 @@ function ApprovalDialogBody({
     };
   })();
 
+  const willNotRunAfterApproval =
+    !isWaiting ||
+    approval?.then === "completed" ||
+    approval?.then === "expired" ||
+    isExpired ||
+    pastEffect === "will_not_run";
+
+  const approvalNoticeText = (() => {
+    if (!known) {
+      return t("This version of the web app cannot read this schedule yet; update before approving.");
+    }
+    const second = t(
+      "If a session later changes its name, prompt, directory, account, or CLI, switches to another dangerous permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.",
+    );
+    if (willNotRunAfterApproval) return second;
+    const first = startsPaused
+      ? t("Once approved, it starts paused and runs automatically without asking again after you turn it on.")
+      : isOneShot
+        ? t("Once approved, it runs once automatically when due without asking again.")
+        : t("Once approved, it runs automatically on schedule without asking again.");
+    return t("{{first}} {{second}}", { first, second });
+  })();
+
   const showConflictBanner = conflictState === "needs_ack" || conflictState === "refreshed";
 
   return (
@@ -379,20 +438,7 @@ function ApprovalDialogBody({
         data-approval-body=""
         className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5 [&>*]:shrink-0"
       >
-        {/* Conflict & reload states */}
-        {conflictState === "refreshing" && (
-          <div
-            role="status"
-            data-approval-conflict="refreshing"
-            className="flex items-center gap-2 rounded-sm border border-border-strong bg-raised px-2.5 py-2"
-          >
-            <CircleNotchIcon className="size-3.5 shrink-0 animate-spin text-warn-fg" />
-            <SettingsNote as="span" mono={false} tone="warn" className="text-xs leading-5">
-              {t("This schedule just changed — loading the latest version…")}
-            </SettingsNote>
-          </div>
-        )}
-
+        {/* Top conflict banner listing changed fields after a 409 reload */}
         {showConflictBanner && (
           <div
             ref={conflictBannerRef}
@@ -415,69 +461,18 @@ function ApprovalDialogBody({
           </div>
         )}
 
-        {conflictState === "refresh_failed" && (
-          <div
-            role="alert"
-            data-approval-conflict="refresh_failed"
-            className="flex flex-col gap-2 rounded-sm border border-border-strong bg-raised px-2.5 py-2"
-          >
-            <SettingsNote as="p" mono={false} tone="danger" className="text-xs leading-5">
-              {t("This schedule changed, and the latest version could not be loaded: {{reason}}", {
-                reason: conflictError ?? t("could not reach this device"),
-              })}
-            </SettingsNote>
-            <div>
-              <Button variant="secondary" size="sm" onClick={() => void reloadLatest(displayed)}>
-                {t("reload latest")}
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {conflictState === "gone" && (
-          <div role="status" data-approval-conflict="gone" className="rounded-sm border border-border bg-raised px-2.5 py-2">
-            <SettingsNote as="p" mono={false} tone="warn" className="text-xs leading-5">
-              {t("This schedule was deleted and can no longer be approved.")}
-            </SettingsNote>
-          </div>
-        )}
-
-        {conflictState === "unsupported" && (
-          <div role="status" data-approval-conflict="unsupported" className="rounded-sm border border-border bg-raised px-2.5 py-2">
-            <SettingsNote as="p" mono={false} tone="warn" className="text-xs leading-5">
-              {t("This version of the web app cannot read this schedule yet; update before approving.")}
-            </SettingsNote>
-          </div>
-        )}
-
-        {conflictState === "resolved" && (
-          <div role="status" data-approval-conflict="resolved" className="rounded-sm border border-border bg-raised px-2.5 py-2">
-            <SettingsNote as="p" mono={false} tone="warn" className="text-xs leading-5">
-              {t("This schedule is no longer waiting for approval.")}
-            </SettingsNote>
-          </div>
-        )}
-
-        {isOffline && (
-          <div role="alert" data-approval-offline="" className="rounded-sm border border-border bg-raised px-2.5 py-2">
-            <SettingsNote as="p" mono={false} tone="danger" className="text-xs leading-5">
-              {t("this device is offline; reconnect to review and approve schedules")}
-            </SettingsNote>
-          </div>
-        )}
-
         {/* 1. Who asked & what changed since last approval */}
         {approval && (
           <div
             data-approval-changed=""
             className="flex flex-col gap-0.5 rounded-sm border border-border bg-raised px-2.5 py-1.5 text-xs"
           >
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted">
-              <span className="min-w-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-muted">
+              <span className="min-w-0 break-words">
                 {t("asked by")}{" "}
-                <AskedByRef askedBy={approval.askedBy} />
+                <AskedByRef askedBy={approval.askedBy} wrap />
               </span>
-              <span className="font-mono text-2xs tabular-nums text-faint">
+              <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">
                 {formatScheduleDateTime(approval.askedAt, i18n.language)}
               </span>
             </div>
@@ -528,12 +523,17 @@ function ApprovalDialogBody({
                     {triggerRaw && <span className="font-mono text-2xs text-faint">{triggerRaw}</span>}
                     <span className="text-2xs text-faint">({triggerZone})</span>
                   </div>
-                  {pastEffect === "runs_now" && (
+                  {isWaiting && isExpired && (
+                    <SettingsNote as="span" mono={false} tone="muted" className="text-xs">
+                      {t("End time already passed — approving will not run it")}
+                    </SettingsNote>
+                  )}
+                  {isWaiting && !isExpired && pastEffect === "runs_now" && (
                     <SettingsNote as="span" mono={false} tone="warn" className="text-xs font-medium">
                       {t("Time already passed — approving runs it right away")}
                     </SettingsNote>
                   )}
-                  {pastEffect === "will_not_run" && (
+                  {isWaiting && !isExpired && pastEffect === "will_not_run" && (
                     <SettingsNote as="span" mono={false} tone="muted" className="text-xs">
                       {t("Time already passed — will not run")}
                     </SettingsNote>
@@ -558,7 +558,11 @@ function ApprovalDialogBody({
                   )}
                 </div>
                 <span data-prompt-stats="" className="font-mono text-2xs tabular-nums text-faint">
-                  {t("{{lines}} lines · {{chars}} chars", promptStats)}
+                  {`${
+                    promptStats.lines === 1 ? t("1 line") : t("{{n}} lines", { n: promptStats.lines })
+                  } · ${
+                    promptStats.chars === 1 ? t("1 char") : t("{{n}} chars", { n: promptStats.chars })
+                  }`}
                 </span>
               </div>
               <div
@@ -583,15 +587,17 @@ function ApprovalDialogBody({
               data-approval-extra=""
               className="divide-y divide-border overflow-hidden rounded-sm border border-border bg-card"
             >
-              <DetailRow field="then" label={t("after approval")} changed={diffSet.has("then")}>
-                {afterApprovalText.tone === "warn" ? (
-                  <SettingsNote as="span" mono={false} tone="warn" className="text-xs font-medium">
-                    {afterApprovalText.text}
-                  </SettingsNote>
-                ) : (
-                  <span>{afterApprovalText.text}</span>
-                )}
-              </DetailRow>
+              {isWaiting && (
+                <DetailRow field="then" label={t("after approval")} changed={diffSet.has("then")}>
+                  {afterApprovalText.tone === "warn" ? (
+                    <SettingsNote as="span" mono={false} tone="warn" className="text-xs font-medium">
+                      {afterApprovalText.text}
+                    </SettingsNote>
+                  ) : (
+                    <span>{afterApprovalText.text}</span>
+                  )}
+                </DetailRow>
+              )}
               <DetailRow field="source" label={t("CLI")} changed={diffSet.has("source") || diffSet.has("acpAgent")}>
                 <span className="inline-flex items-center gap-1.5">
                   <SourceIcon
@@ -680,97 +686,189 @@ function ApprovalDialogBody({
           </>
         )}
 
-        <DialogDescription className="text-xs leading-5 text-muted">
-          {t(
-            "Once approved, it runs automatically on schedule without asking again. If a session later changes its name, prompt, directory, account, permission, CLI, or widens its end conditions, it will wait for approval again; changing only the recurring schedule, model, or session title will not.",
-          )}
+        <DialogDescription data-approval-notice="" className="text-xs leading-5 text-muted">
+          {approvalNoticeText}
         </DialogDescription>
-
-        {actionError && (
-          <div data-approval-action-error="" role="alert">
-            <SettingsNote as="p" mono={false} tone="danger" className="text-xs leading-5">
-              {actionError}
-            </SettingsNote>
-          </div>
-        )}
       </div>
 
-      {/* Pinned footer — always visible */}
+      {/* Pinned footer — always visible with one alert/status slot above buttons */}
       <div
         data-approval-footer=""
-        className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
+        className="mt-3 flex shrink-0 flex-wrap items-center gap-2 border-t border-border pt-3"
       >
         {confirmingDelete ? (
-          <div className="flex w-full flex-wrap items-center justify-end gap-2">
-            <SettingsNote tone="warn">{t("delete this task?")}</SettingsNote>
-            <Button
-              variant="danger"
-              data-signal="failed"
-              disabled={deleting}
-              onClick={handleDelete}
-              className="pointer-coarse:h-11"
-            >
-              {deleting ? t("removing…") : t("remove")}
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={deleting}
-              onClick={() => setConfirmingDelete(false)}
-              className="pointer-coarse:h-11"
-            >
-              {t("cancel")}
-            </Button>
-          </div>
+          <>
+            {actionError && (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-action-error=""
+                className="max-h-24 w-full overflow-y-auto break-words text-left"
+              >
+                <SettingsNote as="p" mono={false} tone="danger" className="text-xs leading-4">
+                  {actionError}
+                </SettingsNote>
+              </div>
+            )}
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
+              <SettingsNote tone="warn">{t("delete this task?")}</SettingsNote>
+              <Button
+                variant="danger"
+                data-signal="failed"
+                disabled={deleting}
+                onClick={handleDelete}
+                className="pointer-coarse:h-11"
+              >
+                {deleting ? t("removing…") : t("remove")}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={deleting}
+                onClick={() => setConfirmingDelete(false)}
+                className="pointer-coarse:h-11"
+              >
+                {t("cancel")}
+              </Button>
+            </div>
+          </>
         ) : (
           <>
+            {actionError ? (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-action-error=""
+                className="order-first max-h-24 basis-full overflow-y-auto break-words text-left"
+              >
+                <SettingsNote as="p" mono={false} tone="danger" className="text-xs leading-4">
+                  {actionError}
+                </SettingsNote>
+              </div>
+            ) : conflictState === "refresh_failed" ? (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-conflict="refresh_failed"
+                className="order-first flex max-h-28 basis-full flex-wrap items-center justify-between gap-2 overflow-y-auto break-words text-left"
+              >
+                <SettingsNote as="p" mono={false} tone="danger" className="min-w-0 flex-1 text-xs leading-4">
+                  {t("This schedule changed, and the latest version could not be loaded: {{reason}}", {
+                    reason: conflictError ?? t("could not reach this device"),
+                  })}
+                </SettingsNote>
+                <Button variant="secondary" size="sm" onClick={() => void reloadLatest(displayed)}>
+                  {t("reload latest")}
+                </Button>
+              </div>
+            ) : conflictState === "gone" ? (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-conflict="gone"
+                className="order-first basis-full break-words text-left"
+              >
+                <SettingsNote as="p" mono={false} tone="warn" className="text-xs leading-4">
+                  {t("This schedule was deleted and can no longer be approved.")}
+                </SettingsNote>
+              </div>
+            ) : conflictState === "resolved" ? (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-conflict="resolved"
+                className="order-first basis-full break-words text-left"
+              >
+                <SettingsNote as="p" mono={false} tone="warn" className="text-xs leading-4">
+                  {t("This schedule is no longer waiting for approval.")}
+                </SettingsNote>
+              </div>
+            ) : conflictState === "unsupported" ? (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-conflict="unsupported"
+                className="order-first basis-full break-words text-left"
+              >
+                <SettingsNote as="p" mono={false} tone="warn" className="text-xs leading-4">
+                  {t("This version of the web app cannot read this schedule yet; update before approving.")}
+                </SettingsNote>
+              </div>
+            ) : conflictState === "refreshing" ? (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-conflict="refreshing"
+                className="order-first flex basis-full items-center gap-1.5 text-left"
+              >
+                <CircleNotchIcon className="size-3.5 shrink-0 animate-spin text-warn-fg" />
+                <SettingsNote as="span" mono={false} tone="warn" className="text-xs leading-4">
+                  {t("This schedule just changed — loading the latest version…")}
+                </SettingsNote>
+              </div>
+            ) : isOffline ? (
+              <div
+                role="alert"
+                data-approval-footer-notice=""
+                data-approval-offline=""
+                className="order-first basis-full break-words text-left"
+              >
+                <SettingsNote as="p" mono={false} tone="danger" className="text-xs leading-4">
+                  {t("this device is offline; reconnect to review and approve schedules")}
+                </SettingsNote>
+              </div>
+            ) : conflictState === "needs_ack" ? (
+              <span
+                role="alert"
+                data-approval-footer-notice=""
+                data-footer-conflict-hint=""
+                className="order-first basis-full text-left sm:order-2 sm:basis-auto"
+              >
+                <SettingsNote as="span" mono={false} tone="warn" className="text-xs leading-4">
+                  {t("content just changed")}
+                </SettingsNote>
+              </span>
+            ) : null}
             <Button
               variant="danger"
               data-signal="failed"
               disabled={approving || deleting || isGone}
               onClick={() => setConfirmingDelete(true)}
-              className="pointer-coarse:h-11"
+              className="mr-auto pointer-coarse:h-11 sm:order-1"
             >
               {t("delete task")}
             </Button>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {conflictState === "needs_ack" && (
-                <span data-footer-conflict-hint="">
-                  <SettingsNote as="span" mono={false} tone="warn" className="text-xs">
-                    {t("content just changed")}
-                  </SettingsNote>
-                </span>
-              )}
+            <Button
+              variant="ghost"
+              disabled={approving || deleting}
+              onClick={() => onClose(displayed.id)}
+              className="pointer-coarse:h-11 sm:order-3"
+            >
+              {t("not now")}
+            </Button>
+            {conflictState === "needs_ack" ? (
               <Button
-                variant="ghost"
-                disabled={approving || deleting}
-                onClick={() => onClose(displayed.id)}
-                className="pointer-coarse:h-11"
+                key="approve-ack"
+                variant="primary"
+                data-approve-ack=""
+                disabled={approving || deleting || isOffline || known === null}
+                onClick={handleAckChanges}
+                className="pointer-coarse:h-11 sm:order-4"
               >
-                {t("not now")}
+                {t("i've seen the changes")}
               </Button>
-              {conflictState === "needs_ack" ? (
-                <Button
-                  variant="primary"
-                  data-approve-ack=""
-                  disabled={approving || deleting || isOffline || known === null}
-                  onClick={handleAckChanges}
-                  className="pointer-coarse:h-11"
-                >
-                  {t("i've seen the changes")}
-                </Button>
-              ) : (
-                <Button
-                  variant="primary"
-                  data-approve-submit=""
-                  disabled={!canApprove}
-                  onClick={handleApprove}
-                  className="pointer-coarse:h-11"
-                >
-                  {approving && <CircleNotchIcon className="size-3 animate-spin" />}
-                  {approving ? t("approving…") : t("approve")}
-                </Button>
-              )}
-            </div>
+            ) : (
+              <Button
+                key="approve-submit"
+                variant="primary"
+                data-approve-submit=""
+                disabled={!canApprove}
+                onClick={handleApprove}
+                className="pointer-coarse:h-11 sm:order-4"
+              >
+                {approving && <CircleNotchIcon className="size-3 animate-spin" />}
+                {approving ? t("approving…") : t("approve")}
+              </Button>
+            )}
           </>
         )}
       </div>

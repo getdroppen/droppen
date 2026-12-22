@@ -821,10 +821,20 @@ export const ja: Record<string, string> = {
   "overlap rule": "重複実行時の扱い",
   "status receipts": "ステータス通知",
   "full prompt": "プロンプト全文",
-  "{{lines}} lines · {{chars}} chars": "{{lines}} 行 · {{chars}} 文字",
+  "1 line": "1 行",
+  "1 char": "1 文字",
+  "{{n}} chars": "{{n}} 文字",
+  "{{first}} {{second}}": "{{first}}{{second}}",
   "scroll to read the full prompt": "スクロールして全文を確認してください",
-  "Once approved, it runs automatically on schedule without asking again. If a session later changes its name, prompt, directory, account, permission, CLI, or widens its end conditions, it will wait for approval again; changing only the recurring schedule, model, or session title will not.":
-    "承認すると、以後は都度確認せず予定どおり自動実行されます。セッションが名前・プロンプト・ディレクトリ・アカウント・権限・CLI を変更するか終了条件を緩和した場合は再び承認待ちになります。繰り返し時刻・モデル・セッションタイトルのみの変更では再承認は求められません。",
+  "End time already passed — approving will not run it": "終了時刻を過ぎているため、承認しても実行されません",
+  "Once approved, it runs automatically on schedule without asking again.":
+    "承認すると、確認なしで予定どおり自動実行されます。",
+  "Once approved, it runs once automatically when due without asking again.":
+    "承認すると、予定時刻に確認なしで 1 回だけ自動実行されます。",
+  "Once approved, it starts paused and runs automatically without asking again after you turn it on.":
+    "承認後は一時停止のままになり、オンにすると確認なしで自動実行されます。",
+  "If a session later changes its name, prompt, directory, account, or CLI, switches to another dangerous permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.":
+    "セッションが後から名前・プロンプト・ディレクトリ・アカウント・CLI を変更したり、別の危険な権限に切り替えたり、終了条件を緩めたり、1 回限りを繰り返しに変えたり、完了済みタスクを再開したりすると、再び承認待ちになります。その他の変更（実行時刻・モデル・報告先・オン/オフなど）では再承認を求めません。",
   "This schedule just changed — loading the latest version…": "内容が変更されたため、最新の内容を読み込んでいます…",
   "This schedule just changed — please review it again": "内容が変更されました。もう一度確認してください",
   "Changed since you opened it: {{fields}}": "開いた時点からの変更点: {{fields}}",
@@ -839,7 +849,7 @@ export const ja: Record<string, string> = {
   "Approved — scheduled": "承認しました — 予定済み",
   "Approved — running now": "承認しました — まもなく実行されます",
   "Approved — time already passed, will not run": "承認しました — 予定時刻を過ぎているため実行されません",
-  "Approved — currently paused; it will run once turned on": "承認しました — 現在オフのため、オンにすると実行されます",
+  "Approved — currently paused; it starts running after you turn it on": "承認しました — 現在オフのため、オンにすると実行されます",
   "Approved — will not run again": "承認しました — 今後は実行されません",
   "you do not have permission to approve schedules on this device": "このデバイスで定期タスクを承認する権限がありません",
   "you do not have permission to approve schedules on this device: {{reason}}":

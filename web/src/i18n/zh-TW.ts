@@ -820,10 +820,18 @@ export const zhTW: Record<string, string> = {
   "overlap rule": "忙碌策略",
   "status receipts": "狀態回執",
   "full prompt": "完整提示詞",
-  "{{lines}} lines · {{chars}} chars": "{{lines}} 行 · {{chars}} 字",
+  "1 line": "1 行",
+  "1 char": "1 字",
+  "{{n}} chars": "{{n}} 字",
+  "{{first}} {{second}}": "{{first}}{{second}}",
   "scroll to read the full prompt": "向下捲動查看完整提示詞",
-  "Once approved, it runs automatically on schedule without asking again. If a session later changes its name, prompt, directory, account, permission, CLI, or widens its end conditions, it will wait for approval again; changing only the recurring schedule, model, or session title will not.":
-    "批准後會按時自動執行，不再逐次詢問。工作階段之後改名稱、提示詞、目錄、帳號、權限、CLI，或放寬結束條件，會重新等你批准；只改循環時間、模型或工作階段標題不會。",
+  "End time already passed — approving will not run it": "截止時間已過，批准後不會執行",
+  "Once approved, it runs automatically on schedule without asking again.": "批准後會按時自動執行，不再詢問。",
+  "Once approved, it runs once automatically when due without asking again.": "批准後到時間自動執行一次，不再詢問。",
+  "Once approved, it starts paused and runs automatically without asking again after you turn it on.":
+    "批准後先關著，開啟以後自動執行，不再詢問。",
+  "If a session later changes its name, prompt, directory, account, or CLI, switches to another dangerous permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.":
+    "工作階段之後改名稱、提示詞、目錄、帳號或 CLI，換成別的危險權限，放寬結束條件，把一次性改成循環，或讓跑完的任務重新開始，都會重新等你批准。其他改動（例如執行時間、模型、回報對象、開關）不會。",
   "This schedule just changed — loading the latest version…": "內容剛被改過，正在載入最新版本…",
   "This schedule just changed — please review it again": "內容剛被改過，請再看一遍",
   "Changed since you opened it: {{fields}}": "和剛才相比改了：{{fields}}",
@@ -838,7 +846,7 @@ export const zhTW: Record<string, string> = {
   "Approved — scheduled": "已批准，已排程",
   "Approved — running now": "已批准，立即執行",
   "Approved — time already passed, will not run": "已批准，但時間已過，不會執行",
-  "Approved — currently paused; it will run once turned on": "已批准，現在是關著的，開啟後會執行",
+  "Approved — currently paused; it starts running after you turn it on": "已批准，現在是關著的，開啟後會執行",
   "Approved — will not run again": "已批准，不會再執行",
   "you do not have permission to approve schedules on this device": "目前登入沒有在這台裝置上批准排程任務的權限",
   "you do not have permission to approve schedules on this device: {{reason}}":

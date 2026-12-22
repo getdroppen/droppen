@@ -35,6 +35,9 @@ const AGY_KNOWN_PERMISSIONS: readonly string[] = ["accept-edits", "auto", "plan"
 const DANGER_PERMISSIONS_LOWER = new Set([...DANGER_PERMISSIONS].map((p) => p.toLowerCase()));
 
 const KNOWN_SOURCES = new Set<string>(["claude", "codex", "agy", "acp"]);
+const KNOWN_MISSED = new Set<string>(["skip", "run_once"]);
+const KNOWN_OVERLAP = new Set<string>(["skip", "allow"]);
+const KNOWN_AFTER_RUN = new Set<string>(["keep", "archive"]);
 const KNOWN_START_SESSION_ACTION_KEYS = new Set<string>([
   "kind",
   "source",
@@ -79,17 +82,35 @@ function isKnownTrigger(trigger: unknown): trigger is ScheduleTrigger {
  */
 export function asStartSessionSchedule(schedule: Schedule): StartSessionSchedule | null {
   if (!isKnownTrigger(schedule.trigger)) return null;
+  if (typeof schedule.missed !== "string" || !KNOWN_MISSED.has(schedule.missed)) return null;
+  if (typeof schedule.overlap !== "string" || !KNOWN_OVERLAP.has(schedule.overlap)) return null;
   const action = schedule.action as Record<string, unknown> | null | undefined;
   if (!action || typeof action !== "object" || Array.isArray(action)) return null;
   if (action.kind !== "start_session") return null;
   if (typeof action.source !== "string" || !KNOWN_SOURCES.has(action.source)) return null;
   if (typeof action.cwd !== "string" || typeof action.prompt !== "string") return null;
+  if (
+    action.afterRun !== undefined &&
+    action.afterRun !== null &&
+    (typeof action.afterRun !== "string" || !KNOWN_AFTER_RUN.has(action.afterRun))
+  ) {
+    return null;
+  }
   for (const [key, value] of Object.entries(action)) {
-    if (value !== undefined && !KNOWN_START_SESSION_ACTION_KEYS.has(key)) {
+    // Per server compat rules, unknown fields whose value is `null` are unused and safe to ignore.
+    if (value !== undefined && value !== null && !KNOWN_START_SESSION_ACTION_KEYS.has(key)) {
       return null;
     }
   }
   return schedule as StartSessionSchedule;
+}
+
+/** Whether a schedule's `expiresAt` end time has already passed (server will mark it expired on approve). */
+export function isScheduleExpired(schedule: Schedule, nowMs: number = Date.now()): boolean {
+  if (!schedule.expiresAt) return false;
+  const expiresMs = Date.parse(schedule.expiresAt);
+  if (Number.isNaN(expiresMs)) return false;
+  return expiresMs <= nowMs;
 }
 
 export type SchedulesQueryResult =
@@ -636,7 +657,7 @@ export function formatApprovalOutcome(
       return t("Approved — time already passed, will not run");
     case "never":
       if (schedule.state === "paused") {
-        return t("Approved — currently paused; it will run once turned on");
+        return t("Approved — currently paused; it starts running after you turn it on");
       }
       return t("Approved — will not run again");
   }

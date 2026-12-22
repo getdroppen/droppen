@@ -60,11 +60,17 @@ export function UntrustedText({
 }
 
 /** Clickable `<source>/<id>` session link for `askedBy`, or plain `<UntrustedText>` otherwise. */
-export function AskedByRef({ askedBy }: { askedBy: string }) {
+export function AskedByRef({ askedBy, wrap = false }: { askedBy: string; wrap?: boolean }) {
   const sessions = useFeedSessions();
   const target = parseScheduleSessionRef(askedBy);
   if (!target) {
-    return <UntrustedText text={askedBy} />;
+    return (
+      <UntrustedText
+        text={askedBy}
+        preserveSingleLine={!wrap}
+        className={wrap ? "break-words [overflow-wrap:anywhere]" : undefined}
+      />
+    );
   }
   const matched = sessions?.find((s) => s.source === target.source && s.id === target.id);
   const label = matched?.title?.trim() || shortSessionRef(askedBy);
@@ -74,9 +80,12 @@ export function AskedByRef({ askedBy }: { askedBy: string }) {
       params={{ source: target.source, id: target.id }}
       onClick={(e) => e.stopPropagation()}
       title={askedBy}
-      className="underline decoration-border-strong underline-offset-2 hover:text-fg"
+      className={cn(
+        "underline decoration-border-strong underline-offset-2 hover:text-fg",
+        wrap && "break-words [overflow-wrap:anywhere]",
+      )}
     >
-      <UntrustedText text={label} preserveSingleLine />
+      <UntrustedText text={label} preserveSingleLine={!wrap} />
     </MachineLink>
   );
 }

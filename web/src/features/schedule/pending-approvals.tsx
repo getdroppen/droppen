@@ -30,9 +30,6 @@ import {
 import { ScheduleApprovalDialog } from "./approval-dialog";
 import { AskedByRef, PermissionDisplay, UntrustedText } from "./approval-parts";
 
-export { ScheduleApprovalDialog } from "./approval-dialog";
-export { UntrustedText } from "./approval-parts";
-
 function UnsupportedPendingScheduleRow({ schedule }: { schedule: Schedule }) {
   const { t } = useTranslation();
   return (

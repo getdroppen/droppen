@@ -820,10 +820,18 @@ export const zhCN: Record<string, string> = {
   "overlap rule": "忙时策略",
   "status receipts": "状态回执",
   "full prompt": "完整提示词",
-  "{{lines}} lines · {{chars}} chars": "{{lines}} 行 · {{chars}} 字",
+  "1 line": "1 行",
+  "1 char": "1 字",
+  "{{n}} chars": "{{n}} 字",
+  "{{first}} {{second}}": "{{first}}{{second}}",
   "scroll to read the full prompt": "向下滚动看完整提示词",
-  "Once approved, it runs automatically on schedule without asking again. If a session later changes its name, prompt, directory, account, permission, CLI, or widens its end conditions, it will wait for approval again; changing only the recurring schedule, model, or session title will not.":
-    "批准后会按时自动运行，不再逐次询问。会话之后改名称、提示词、目录、账号、权限、CLI，或放宽结束条件，会重新等你批准；只改循环时间、模型或会话标题不会。",
+  "End time already passed — approving will not run it": "截止时间已过，批准后不会跑",
+  "Once approved, it runs automatically on schedule without asking again.": "批准后会按时自动运行，不再询问。",
+  "Once approved, it runs once automatically when due without asking again.": "批准后到时间自动运行一次，不再询问。",
+  "Once approved, it starts paused and runs automatically without asking again after you turn it on.":
+    "批准后先关着，打开以后自动运行，不再询问。",
+  "If a session later changes its name, prompt, directory, account, or CLI, switches to another dangerous permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.":
+    "会话之后改名称、提示词、目录、账号或 CLI，换成别的危险权限，放宽结束条件，把一次性改成循环，或让跑完的任务重新开始，都会重新等你批准。其他改动（比如运行时间、模型、汇报对象、开关）不会。",
   "This schedule just changed — loading the latest version…": "内容刚被改过，正在拉取最新内容…",
   "This schedule just changed — please review it again": "内容刚被改过，请再看一遍",
   "Changed since you opened it: {{fields}}": "和刚才相比改了：{{fields}}",
@@ -838,7 +846,7 @@ export const zhCN: Record<string, string> = {
   "Approved — scheduled": "已批准，已排上",
   "Approved — running now": "已批准，马上就跑",
   "Approved — time already passed, will not run": "已批准，但时间已过，不会跑",
-  "Approved — currently paused; it will run once turned on": "已批准，现在是关着的，打开后会跑",
+  "Approved — currently paused; it starts running after you turn it on": "已批准，现在是关着的，打开后会跑",
   "Approved — will not run again": "已批准，不会再跑",
   "you do not have permission to approve schedules on this device": "当前登录没有在这台设备上批准定时任务的权限",
   "you do not have permission to approve schedules on this device: {{reason}}":
