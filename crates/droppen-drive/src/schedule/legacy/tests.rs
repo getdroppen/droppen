@@ -154,16 +154,16 @@ fn an_older_binary_reads_the_task_as_this_one_runs_it() {
     db.schedules(|s| {
         store::put_run(
             s,
-            &Run::new(
-                "r".into(),
-                "t",
-                now,
-                now,
-                ScheduleRunTrigger::Timer,
-                ScheduleRunStatus::Started,
-                Some("claude/sess".into()),
-                None,
-            ),
+            &Run::new(NewRun {
+                id: "r".into(),
+                schedule_id: "t",
+                scheduled_ms: now,
+                fired_ms: now,
+                trigger: ScheduleRunTrigger::Timer,
+                status: ScheduleRunStatus::Started,
+                session_ref: Some("claude/sess".into()),
+                error: None,
+            }),
         )?;
         let mut stored = Stored::from_row(s.get("t")?.expect("there"));
         store::put(s, &mut stored)
@@ -205,9 +205,10 @@ fn only_what_an_older_binary_would_run_the_same_is_mirrored() {
 
     store::update(&db, "legacy", |stored| {
         stored.body_mut().jitter_seconds = 60;
-        Some(())
+        Ok::<_, store::Refused>(Some(()))
     })
-    .expect("jitter it");
+    .expect("jitter it")
+    .expect("not refused");
     assert!(
         legacy_ids(&db).is_empty(),
         "an older binary would run it on the minute, so it is not given it"
@@ -216,9 +217,10 @@ fn only_what_an_older_binary_would_run_the_same_is_mirrored() {
 
     store::update(&db, "legacy", |stored| {
         stored.body_mut().jitter_seconds = 0;
-        Some(())
+        Ok::<_, store::Refused>(Some(()))
     })
-    .expect("put it back");
+    .expect("put it back")
+    .expect("not refused");
     assert_eq!(legacy_ids(&db), ["legacy"]);
     assert!(store::delete(&db, "legacy").expect("delete"));
     assert!(legacy_ids(&db).is_empty(), "a deleted schedule is gone for an older binary too");
@@ -259,16 +261,16 @@ fn what_an_older_binary_did_is_taken_back() {
     // A run made here first: the older binary's is newer, and still comes over.
     let earlier = ms(SystemTime::now() - Duration::from_secs(3600));
     db.schedules(|s| {
-        let run = Run::new(
-            "earlier".into(),
-            "ran",
-            earlier,
-            earlier,
-            ScheduleRunTrigger::Timer,
-            ScheduleRunStatus::Started,
-            None,
-            None,
-        );
+        let run = Run::new(NewRun {
+            id: "earlier".into(),
+            schedule_id: "ran",
+            scheduled_ms: earlier,
+            fired_ms: earlier,
+            trigger: ScheduleRunTrigger::Timer,
+            status: ScheduleRunStatus::Started,
+            session_ref: None,
+            error: None,
+        });
         store::put_run(s, &run)
     })
     .expect("a run made here");
@@ -384,4 +386,106 @@ fn an_expression_an_older_binary_could_not_parse_is_kept_as_the_problem() {
     let task = tasks(&db).expect("tasks").remove(0);
     assert_eq!(task.last_status.0, Some(TaskStatus::InvalidExpression));
     assert_eq!(task.last_error.0.as_deref(), Some("bad field"));
+}
+
+/// An older binary that ran a mirrored task moved its next time on without
+/// marking the task edited. Back here, that time is taken: the one the older
+/// binary already dealt with is neither run again, if it is still within the
+/// grace, nor recorded as missed, if it is past it.
+#[test]
+fn a_time_an_older_binary_already_ran_is_not_run_again() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    let now = SystemTime::now();
+    let theirs_next = now + Duration::from_secs(20 * 60);
+    for (id, due) in [("soon", now - Duration::from_secs(2 * 60)), ("later", now - Duration::from_secs(10 * 60))] {
+        let mut stored = task(id, "*/30 * * * *", "/w");
+        stored.row.next_run_ms = Some(ms(due));
+        testing::put(&db, stored);
+        // The older binary's run of it, a second after its time.
+        let row = db
+            .schedules_read(|s| s.legacy_rows())
+            .expect("read")
+            .into_iter()
+            .find(|row| row.id == id)
+            .expect("mirrored");
+        let mut ran: Value = serde_json::from_str(&row.payload).expect("json");
+        ran["lastRunAt"] = iso8601(due + Duration::from_secs(1)).into();
+        ran["lastStatus"] = "ok".into();
+        ran["lastSessionId"] = format!("older-{id}").into();
+        ran["nextRunAt"] = iso8601(theirs_next).into();
+        db.schedules(|s| {
+            s.put_legacy(&LegacyRow {
+                id: id.into(),
+                payload: ran.to_string(),
+            })
+        })
+        .expect("the older binary's write");
+    }
+
+    assert_eq!(reconcile(&db).expect("reconcile").runs, 2);
+    for id in ["soon", "later"] {
+        assert_eq!(testing::get(&db, id).row.next_run_ms, Some(ms(theirs_next)), "{id}");
+    }
+    assert!(
+        crate::schedule::runner::claim_due(&db, now).expect("claim").is_empty(),
+        "nothing it ran is run again"
+    );
+    for id in ["soon", "later"] {
+        let runs = store::runs(&db, id, None, 10).expect("runs");
+        assert_eq!(runs.len(), 1, "{id}: only the older binary's run, no missed one");
+        assert_eq!(runs[0].status, ScheduleRunStatus::Started, "{id}");
+    }
+}
+
+/// An older binary leaves its "does not parse" status in place when the
+/// expression is fixed; the fix it made is taken, and the problem with it.
+#[test]
+fn an_expression_an_older_binary_fixed_drops_its_problem() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    let mut row: Value = serde_json::from_str(&old_row("t", true, "2026-12-01T00:00:00.000Z")).expect("json");
+    row["expr"] = "nonsense".into();
+    row["lastRunAt"] = "2026-12-20T00:00:00.000Z".into();
+    row["lastStatus"] = "invalidExpression".into();
+    row["lastError"] = "bad field".into();
+    seed(&db, &[("t", &row.to_string())]);
+    reconcile(&db).expect("reconcile");
+    assert!(testing::get(&db, "t").body.expect("body").problem.is_some());
+
+    row["expr"] = "0 9 * * *".into();
+    row["updatedAt"] = "2026-12-21T00:00:00.000Z".into();
+    row["nextRunAt"] = iso8601(SystemTime::now() + Duration::from_secs(3600)).into();
+    seed(&db, &[("t", &row.to_string())]);
+    assert_eq!(reconcile(&db).expect("reconcile").updated, 1);
+    let body = testing::get(&db, "t").body.expect("body");
+    assert_eq!((body.problem, body.problem_at), (None, None));
+    let task = tasks(&db).expect("tasks").remove(0);
+    assert_ne!(task.last_status.0, Some(TaskStatus::InvalidExpression), "{task:?}");
+}
+
+/// An expression the older binary says does not parse is not run here on a
+/// time kept from before: the schedule has no next time until it is fixed.
+#[test]
+fn a_task_an_older_binary_could_not_parse_keeps_no_next_time() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    let now = SystemTime::now();
+    let mut stored = task("t", "*/30 * * * *", "/w");
+    stored.row.next_run_ms = Some(ms(now - Duration::from_secs(60)));
+    testing::put(&db, stored);
+    let row = db.schedules_read(|s| s.legacy_rows()).expect("read").remove(0);
+    let mut said: Value = serde_json::from_str(&row.payload).expect("json");
+    // Said after the task was last edited, as a run of it is.
+    said["lastRunAt"] = iso8601(now + Duration::from_secs(5)).into();
+    said["lastStatus"] = "invalidExpression".into();
+    said["lastError"] = "bad field".into();
+    said["nextRunAt"] = Value::Null;
+    seed(&db, &[("t", &said.to_string())]);
+
+    reconcile(&db).expect("reconcile");
+    let after = testing::get(&db, "t");
+    assert_eq!(after.row.next_run_ms, None);
+    assert_eq!(after.body.and_then(|body| body.problem).as_deref(), Some("bad field"));
+    assert!(crate::schedule::runner::claim_due(&db, now).expect("claim").is_empty());
 }

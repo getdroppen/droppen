@@ -112,7 +112,9 @@ fn a_missed_recurring_time_is_recorded_and_not_made_up() {
 fn a_time_that_came_during_a_short_restart_runs_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = store::db(&testing::state(dir.path()).paths);
-    let now = SystemTime::now();
+    // Three minutes past a time, so the next is seven minutes off and the
+    // tick after cannot meet it, whatever the clock says.
+    let now = crate::schedule::cron::next_occurrence("*/10 * * * *", SystemTime::now()).expect("a time") + Duration::from_secs(3 * 60);
     stored_due(&db, task("t", "*/10 * * * *", "/w"), now - Duration::from_secs(4 * 60));
     boot(&db, now);
     let claims = claim_due(&db, now).expect("claim");
@@ -123,6 +125,67 @@ fn a_time_that_came_during_a_short_restart_runs_once() {
         claim_due(&db, now + Duration::from_secs(5)).expect("claim").is_empty(),
         "nor on the next tick"
     );
+}
+
+/// The import at startup is followed by [`boot`], so a task the older binary
+/// left with no next time gets one before anything is served.
+#[test]
+fn the_import_gives_an_imported_task_its_next_time() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = store::db(&testing::state(dir.path()).paths);
+    let now = SystemTime::now();
+    let row = serde_json::json!({"id": "t", "expr": "*/30 * * * *", "enabled": true, "cwd": "/w", "prompt": "check", "nextRunAt": null});
+    db.schedules(|s| {
+        s.put_legacy(&droppen_instance::db::LegacyRow {
+            id: "t".into(),
+            payload: row.to_string(),
+        })
+    })
+    .expect("the older binary's row");
+    take_in(&db, now).expect("take in");
+    assert!(testing::get(&db, "t").row.next_run_ms.is_some_and(|next| next > ms(now)));
+}
+
+/// What a tick decided about a schedule is not written over a change that
+/// landed meanwhile; the next tick decides about it as it is.
+#[test]
+fn a_decision_about_a_schedule_changed_meanwhile_is_dropped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = store::db(&testing::state(dir.path()).paths);
+    let now = SystemTime::now();
+    stored_due(&db, task("t", "*/10 * * * *", "/w"), now - Duration::from_secs(1));
+    let decided = decide_due(&db, now).expect("decide");
+    assert_eq!(decided.len(), 1);
+    store::update(&db, "t", |stored| {
+        stored.set_status(ScheduleStatus::Paused, ms(now));
+        Ok::<_, store::Refused>(Some(()))
+    })
+    .expect("pause it")
+    .expect("not refused");
+    assert!(take_decided(&db, decided, now).expect("take").is_empty());
+    assert_eq!(testing::get(&db, "t").status(), Some(ScheduleStatus::Paused));
+    assert!(runs_of(&db, "t").is_empty());
+}
+
+/// A schedule whose end went by while the server was down makes nothing
+/// up: the time it missed is recorded, and it is over.
+#[test]
+fn a_schedule_whose_end_went_by_makes_nothing_up() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = store::db(&testing::state(dir.path()).paths);
+    let now = SystemTime::now();
+    let first = crate::schedule::cron::next_occurrence("*/10 * * * *", now - Duration::from_secs(3 * 3600)).expect("a time");
+    let mut stored = task("t", "*/10 * * * *", "/w");
+    let body = stored.body_mut();
+    body.legacy_start = false;
+    body.missed = Some(ScheduleMissed::RunOnce);
+    body.expires_at = Some(iso8601(first + Duration::from_secs(3600)));
+    stored_due(&db, stored, first);
+    assert!(claim_due(&db, now).expect("claim").is_empty());
+    let runs = runs_of(&db, "t");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, ScheduleRunStatus::SkippedMissed);
+    assert_eq!(testing::get(&db, "t").status(), Some(ScheduleStatus::Expired));
 }
 
 #[test]
@@ -153,9 +216,9 @@ fn a_jittered_schedule_runs_after_its_time_by_its_own_offset() {
     assert_eq!(offset, Duration::from_secs(u64::from(0x3f2a_9c10_u32 % 901)));
     let base = next - offset;
     assert_eq!(
-        base.duration_since(SystemTime::UNIX_EPOCH).expect("epoch").as_secs() % 3600,
-        0,
-        "on the hour, moved by the offset"
+        crate::schedule::cron::next_occurrence("0 * * * *", base - Duration::from_secs(1)),
+        Some(base),
+        "on the hour where the server is, moved by the offset"
     );
     assert!(next > now);
 }
@@ -227,6 +290,50 @@ async fn a_task_fires_as_it_always_did_and_records_its_run() {
     assert_eq!(tasks[0].last_status.0, Some(crate::schedule::TaskStatus::Ok));
 }
 
+/// A session whose first turn is over before its run is written down still
+/// gets that turn's outcome on the run, not `exited` a minute later.
+#[tokio::test]
+async fn a_first_turn_over_before_its_run_was_written_is_still_noted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    let db = store::db(&state.paths);
+    let now = SystemTime::now();
+    for (id, session) in [("ok", "ended-1"), ("bad", "ended-2-failed")] {
+        let cwd = dir.path().join(id);
+        std::fs::create_dir_all(&cwd).expect("workspace");
+        std::fs::write(cwd.join("fake-start-ok"), session).expect("start marker");
+        let stored = stored_due(&db, task(id, "0 * * * *", &cwd.to_string_lossy()), now);
+        let run = fire(&state, Claim::of(&stored, ScheduleRunTrigger::Timer, now, now).expect("claim"))
+            .await
+            .expect("run");
+        assert_eq!(run.status, ScheduleRunStatus::Started);
+    }
+    let ok = runs_of(&db, "ok").remove(0);
+    assert_eq!(ok.outcome.0, Some(ScheduleRunOutcome::Completed));
+    let bad = runs_of(&db, "bad").remove(0);
+    assert_eq!(bad.outcome.0, Some(ScheduleRunOutcome::Error));
+    assert_eq!(bad.error.0.as_deref(), Some("the fake turn failed"));
+}
+
+/// A one-shot that started its session counts it, as a recurring schedule
+/// does: it ran once.
+#[tokio::test]
+async fn a_one_shot_that_started_a_session_counts_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    let db = store::db(&state.paths);
+    let cwd = workspace(dir.path(), "once-1");
+    let now = SystemTime::now();
+    let moment = now - Duration::from_secs(2);
+    stored_due(&db, schedule("s", at(moment), testing::start(&cwd, "go"), ScheduleStatus::Active), moment);
+    let claims = claim_due(&db, now).expect("claim");
+    let run = fire(&state, claims.into_iter().next().expect("a claim")).await.expect("a run");
+    assert_eq!(run.status, ScheduleRunStatus::Started);
+    let after = testing::get(&db, "s");
+    assert_eq!(after.status(), Some(ScheduleStatus::Completed));
+    assert_eq!(after.body.expect("body").run_count, 1);
+}
+
 /// A task's unset flags are left to the CLI, as they always were.
 #[tokio::test]
 async fn a_task_leaves_its_unset_flags_to_the_cli() {
@@ -296,9 +403,10 @@ async fn a_schedule_whose_previous_session_is_busy_skips_and_says_so() {
 
     store::update(&db, "t", |stored| {
         stored.body_mut().overlap = Some(ScheduleOverlap::Allow);
-        Some(())
+        Ok::<_, store::Refused>(Some(()))
     })
-    .expect("allow overlap");
+    .expect("allow overlap")
+    .expect("not refused");
     let stored = testing::get(&db, "t");
     let third = fire(&state, Claim::of(&stored, ScheduleRunTrigger::Timer, now, now).expect("claim"))
         .await
@@ -352,29 +460,29 @@ async fn a_started_session_that_went_away_is_marked_exited() {
     db.schedules(|s| {
         store::put_run(
             s,
-            &Run::new(
-                "gone".into(),
-                "t",
-                fired,
-                fired,
-                ScheduleRunTrigger::Timer,
-                ScheduleRunStatus::Started,
-                Some("claude/gone".into()),
-                None,
-            ),
+            &Run::new(NewRun {
+                id: "gone".into(),
+                schedule_id: "t",
+                scheduled_ms: fired,
+                fired_ms: fired,
+                trigger: ScheduleRunTrigger::Timer,
+                status: ScheduleRunStatus::Started,
+                session_ref: Some("claude/gone".into()),
+                error: None,
+            }),
         )?;
         store::put_run(
             s,
-            &Run::new(
-                "new".into(),
-                "t",
-                recent,
-                recent,
-                ScheduleRunTrigger::Timer,
-                ScheduleRunStatus::Started,
-                Some("claude/new".into()),
-                None,
-            ),
+            &Run::new(NewRun {
+                id: "new".into(),
+                schedule_id: "t",
+                scheduled_ms: recent,
+                fired_ms: recent,
+                trigger: ScheduleRunTrigger::Timer,
+                status: ScheduleRunStatus::Started,
+                session_ref: Some("claude/new".into()),
+                error: None,
+            }),
         )
     })
     .expect("runs");

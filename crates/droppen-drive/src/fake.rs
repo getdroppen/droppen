@@ -438,8 +438,18 @@ impl Run for FakeProvider {
         })
     }
 
-    fn injection(&self, _id: &str) -> Option<Injection> {
-        None
+    /// A session whose id starts `ended-` is one whose first turn is already
+    /// over, failed when the id ends `-failed`, for a test of a turn that ends
+    /// before anyone asks.
+    fn injection(&self, id: &str) -> Option<Injection> {
+        let rest = id.strip_prefix("ended-")?;
+        let error = rest.ends_with("-failed").then(|| "the fake turn failed".to_string());
+        Some(Injection::finished(
+            "2026-01-01T00:00:00Z".to_string(),
+            "2026-01-01T00:00:01Z".to_string(),
+            error,
+            false,
+        ))
     }
 
     fn resident(&self, _id: &str) -> Option<ResidentState> {

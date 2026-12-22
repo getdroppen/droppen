@@ -20,7 +20,8 @@
 //!   old, and say how late. The default for a one-shot, which has no next
 //!   time: a reminder or a check set for a moment the server slept through is
 //!   otherwise silently gone. A recurring schedule that asks for it makes up
-//!   only its newest missed time, once.
+//!   only its newest missed time, once, and nothing at all once its end has
+//!   gone by.
 //!
 //! The same decision runs at startup and on every tick, so a server that comes
 //! back within the grace of a time still honours it. It cannot run it twice:
@@ -41,23 +42,24 @@ use super::model::{ScheduleMissed, ScheduleTrigger};
 use droppen_base::time::parse_iso;
 
 /// How late a time may be and still be on time.
-pub const LATE_GRACE: Duration = Duration::from_secs(5 * 60);
+pub(crate) const LATE_GRACE: Duration = Duration::from_secs(5 * 60);
 
 /// How old a missed time may be and still be made up, for a `run_once`
 /// schedule: a day covers a restart, a machine shut overnight and a lid closed
 /// over a weekend's first night, and past it a reminder or a check is more
 /// likely to mislead than to help.
-pub const CATCH_UP_WINDOW: Duration = Duration::from_secs(24 * 3600);
+pub(crate) const CATCH_UP_WINDOW: Duration = Duration::from_secs(24 * 3600);
 
 /// The largest jitter a schedule may ask for, in seconds.
-pub const MAX_JITTER_SECONDS: u32 = 900;
+pub(crate) const MAX_JITTER_SECONDS: u32 = 900;
 
-/// How many occurrences the search for the newest missed one walks, at most:
-/// a day of a once-a-minute schedule is 1440.
-const MAX_CATCH_UP_STEPS: usize = 10_000;
+/// How many occurrences the search for the newest missed one walks, at most.
+/// The search starts at the edge of [`CATCH_UP_WINDOW`], and a day of a
+/// once-a-minute schedule is 1440, so this is a guard and not a limit.
+const MAX_CATCH_UP_STEPS: usize = 2_000;
 
 /// How far a schedule's runs are moved after their time.
-pub fn jitter_offset(id: &str, jitter_seconds: u32) -> Duration {
+pub(crate) fn jitter_offset(id: &str, jitter_seconds: u32) -> Duration {
     let jitter = jitter_seconds.min(MAX_JITTER_SECONDS);
     if jitter == 0 {
         return Duration::ZERO;
@@ -80,7 +82,7 @@ fn fnv1a(text: &str) -> u32 {
 }
 
 /// A one-shot's moment, if it is a readable RFC 3339 time with an offset.
-pub fn moment(at: &str) -> Option<SystemTime> {
+pub(crate) fn moment(at: &str) -> Option<SystemTime> {
     parse_iso(at.trim())
 }
 
@@ -88,7 +90,7 @@ pub fn moment(at: &str) -> Option<SystemTime> {
 ///
 /// A one-shot's moment when it is still ahead, and `None` once it is not: it
 /// has no time after the one it had.
-pub fn next_after(trigger: &ScheduleTrigger, offset: Duration, now: SystemTime) -> Option<SystemTime> {
+pub(crate) fn next_after(trigger: &ScheduleTrigger, offset: Duration, now: SystemTime) -> Option<SystemTime> {
     match trigger {
         ScheduleTrigger::Cron(expr) => {
             // The first occurrence after `now - offset`, moved by `offset`, is
@@ -102,7 +104,7 @@ pub fn next_after(trigger: &ScheduleTrigger, offset: Duration, now: SystemTime) 
 
 /// What a tick does about a schedule whose stored next time is `next_run`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Due {
+pub(crate) enum Due {
     /// The time has not come.
     NotYet,
     /// It came within the grace: run, for that time.
@@ -126,21 +128,36 @@ pub enum Due {
         /// How late it is.
         late: Duration,
     },
+    /// It came after the schedule's end, which it never runs past.
+    Expired,
 }
 
-/// The tick's whole decision about one schedule.
-pub fn decide(trigger: &ScheduleTrigger, offset: Duration, next_run: SystemTime, missed: ScheduleMissed, now: SystemTime) -> Due {
+/// The tick's whole decision about one schedule, which ends at `expires` if
+/// it has an end.
+pub(crate) fn decide(
+    trigger: &ScheduleTrigger,
+    offset: Duration,
+    next_run: SystemTime,
+    missed: ScheduleMissed,
+    expires: Option<SystemTime>,
+    now: SystemTime,
+) -> Due {
     // `duration_since` errs when the time is still ahead, the common case.
     let Ok(late) = now.duration_since(next_run) else {
         return Due::NotYet;
     };
+    if expires.is_some_and(|end| next_run > end) {
+        return Due::Expired;
+    }
     if late <= LATE_GRACE {
         return Due::OnTime {
             scheduled_for: next_run,
             late,
         };
     }
-    if missed == ScheduleMissed::RunOnce {
+    // Made up only while the schedule has not ended: one whose end went by
+    // while the server was down is over, and a run now would be past it.
+    if missed == ScheduleMissed::RunOnce && expires.is_none_or(|end| now <= end) {
         let newest = newest_due(trigger, offset, next_run, now);
         let late = now.duration_since(newest).unwrap_or_default();
         if late <= CATCH_UP_WINDOW {
@@ -153,13 +170,38 @@ pub fn decide(trigger: &ScheduleTrigger, offset: Duration, next_run: SystemTime,
     }
 }
 
-/// The newest time `trigger` was due at or before `now`, starting from `first`,
-/// which was.
+/// The newest time `trigger` was due at or before `now`, starting from
+/// `first`, which was.
+///
+/// Only a time inside [`CATCH_UP_WINDOW`] of `now` can be made up, so the walk
+/// starts at the window's edge when `first` is older: a once-a-minute schedule
+/// a week behind is then a day of steps, not a week of them. The expression is
+/// parsed once for the whole walk.
 fn newest_due(trigger: &ScheduleTrigger, offset: Duration, first: SystemTime, now: SystemTime) -> SystemTime {
+    let ScheduleTrigger::Cron(expr) = trigger else {
+        // A one-shot has no time after its own.
+        return first;
+    };
+    let Ok(parsed) = cron::parse(expr) else {
+        return first;
+    };
+    // A second before the edge, so a time on the edge itself is found: the
+    // search asks for the time strictly after.
+    let edge = now.checked_sub(CATCH_UP_WINDOW + Duration::from_secs(1));
+    let mut cursor = edge.map_or(first, |edge| edge.max(first));
     let mut newest = first;
     for _ in 0..MAX_CATCH_UP_STEPS {
-        match next_after(trigger, offset, newest) {
-            Some(next) if next <= now => newest = next,
+        // The first occurrence after `cursor - offset`, moved by `offset`, is
+        // the first moved occurrence after `cursor`.
+        let next = cursor
+            .checked_sub(offset)
+            .and_then(|from| cron::next_of(&parsed, from))
+            .map(|next| next + offset);
+        match next {
+            Some(next) if next <= now => {
+                newest = next;
+                cursor = next;
+            }
             _ => break,
         }
     }
@@ -189,6 +231,7 @@ mod tests {
                 Duration::ZERO,
                 now + Duration::from_secs(30),
                 ScheduleMissed::Skip,
+                None,
                 now
             ),
             Due::NotYet
@@ -199,7 +242,7 @@ mod tests {
     fn the_grace_is_inside_and_a_second_past_it_is_missed() {
         let now = SystemTime::now();
         let trigger = cron("0 9 * * *");
-        let on_time = |at| matches!(decide(&trigger, Duration::ZERO, at, ScheduleMissed::Skip, now), Due::OnTime { .. });
+        let on_time = |at| matches!(decide(&trigger, Duration::ZERO, at, ScheduleMissed::Skip, None, now), Due::OnTime { .. });
         assert!(on_time(now), "exactly due is due");
         assert!(on_time(now - FIVE_MINUTES), "the grace itself is inside");
         assert_eq!(
@@ -208,6 +251,7 @@ mod tests {
                 Duration::ZERO,
                 now - FIVE_MINUTES - Duration::from_secs(1),
                 ScheduleMissed::Skip,
+                None,
                 now
             ),
             Due::Missed {
@@ -223,7 +267,7 @@ mod tests {
         let at = now - Duration::from_secs(3 * 3600);
         let trigger = ScheduleTrigger::At(iso8601(at));
         assert_eq!(
-            decide(&trigger, Duration::ZERO, at, ScheduleMissed::RunOnce, now),
+            decide(&trigger, Duration::ZERO, at, ScheduleMissed::RunOnce, None, now),
             Due::CatchUp {
                 scheduled_for: at,
                 late: Duration::from_secs(3 * 3600)
@@ -232,20 +276,20 @@ mod tests {
         let at = now - A_DAY;
         assert!(
             matches!(
-                decide(&ScheduleTrigger::At(iso8601(at)), Duration::ZERO, at, ScheduleMissed::RunOnce, now),
+                decide(&ScheduleTrigger::At(iso8601(at)), Duration::ZERO, at, ScheduleMissed::RunOnce, None, now),
                 Due::CatchUp { .. }
             ),
             "the window itself is inside"
         );
         let at = now - A_DAY - Duration::from_secs(1);
         assert!(matches!(
-            decide(&ScheduleTrigger::At(iso8601(at)), Duration::ZERO, at, ScheduleMissed::RunOnce, now),
+            decide(&ScheduleTrigger::At(iso8601(at)), Duration::ZERO, at, ScheduleMissed::RunOnce, None, now),
             Due::Missed { .. }
         ));
         let at = now - Duration::from_secs(3 * 3600);
         assert!(
             matches!(
-                decide(&ScheduleTrigger::At(iso8601(at)), Duration::ZERO, at, ScheduleMissed::Skip, now),
+                decide(&ScheduleTrigger::At(iso8601(at)), Duration::ZERO, at, ScheduleMissed::Skip, None, now),
                 Due::Missed { .. }
             ),
             "`missed=skip` is never made up"
@@ -258,7 +302,7 @@ mod tests {
     fn a_recurring_catch_up_is_for_the_newest_missed_time() {
         let now = SystemTime::now();
         let first = cron::next_occurrence("*/10 * * * *", now - Duration::from_secs(3 * 3600)).expect("an occurrence");
-        let Due::CatchUp { scheduled_for, late } = decide(&cron("*/10 * * * *"), Duration::ZERO, first, ScheduleMissed::RunOnce, now) else {
+        let Due::CatchUp { scheduled_for, late } = decide(&cron("*/10 * * * *"), Duration::ZERO, first, ScheduleMissed::RunOnce, None, now) else {
             panic!("a run_once schedule is made up");
         };
         assert!(scheduled_for > first);
@@ -267,6 +311,66 @@ mod tests {
             "the newest missed time is within one interval of now"
         );
         assert!(scheduled_for <= now);
+    }
+
+    /// A schedule whose end went by while the server was down makes nothing
+    /// up, and a time that came after its end is not run at all.
+    #[test]
+    fn a_schedule_past_its_end_makes_nothing_up() {
+        let now = SystemTime::now();
+        let trigger = cron("*/10 * * * *");
+        let first = cron::next_occurrence("*/10 * * * *", now - Duration::from_secs(3 * 3600)).expect("an occurrence");
+        let ended = first + Duration::from_secs(3600);
+        assert_eq!(
+            decide(&trigger, Duration::ZERO, first, ScheduleMissed::RunOnce, Some(ended), now),
+            Due::Missed {
+                scheduled_for: first,
+                late: now.duration_since(first).expect("behind")
+            }
+        );
+        let ahead = now + Duration::from_secs(3600);
+        assert!(
+            matches!(
+                decide(&trigger, Duration::ZERO, first, ScheduleMissed::RunOnce, Some(ahead), now),
+                Due::CatchUp { .. }
+            ),
+            "an end still ahead makes up as any schedule does"
+        );
+        assert_eq!(
+            decide(
+                &trigger,
+                Duration::ZERO,
+                ended + Duration::from_secs(60),
+                ScheduleMissed::RunOnce,
+                Some(ended),
+                now
+            ),
+            Due::Expired
+        );
+        assert_eq!(
+            decide(
+                &trigger,
+                Duration::ZERO,
+                now - Duration::from_secs(60),
+                ScheduleMissed::Skip,
+                Some(ended),
+                now
+            ),
+            Due::Expired,
+            "nor on time"
+        );
+    }
+
+    /// The search for the newest missed time starts a day back, so a
+    /// schedule that fell a week behind still finds it.
+    #[test]
+    fn a_catch_up_a_week_behind_finds_the_newest_time() {
+        let now = SystemTime::now();
+        let first = cron::next_occurrence("* * * * *", now - 7 * A_DAY).expect("an occurrence");
+        let Due::CatchUp { late, .. } = decide(&cron("* * * * *"), Duration::ZERO, first, ScheduleMissed::RunOnce, None, now) else {
+            panic!("a run_once schedule is made up");
+        };
+        assert!(late <= Duration::from_secs(60), "{late:?}");
     }
 
     #[test]

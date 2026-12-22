@@ -186,12 +186,16 @@ pub async fn create_schedule(State(state): State<ScheduleState>, ApiJson(body): 
     group = "schedule",
     summary = "Update a schedule",
     responses(200 = "Schedule updated"),
-    errors(400 = "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take", 404 = "Schedule not found")
+    errors(
+        400 = "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take",
+        404 = "Schedule not found",
+        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
+    )
 )]
 pub async fn update_schedule(
     State(state): State<ScheduleState>,
     ApiPath(id): ApiPath<String>,
-    ApiJson(patch): ApiJson<ScheduleUpdate>,
+    ApiJson(mut patch): ApiJson<ScheduleUpdate>,
 ) -> Result<Json<Schedule>, ApiError> {
     let db = store::db(&state.paths);
     let now = SystemTime::now();
@@ -233,66 +237,96 @@ pub async fn update_schedule(
             }
         }
     }
-    let action = match patch.action.0 {
+    let action = match patch.action.0.take() {
         Some(action) => Some(validated_action(&state, action).await?),
         None => None,
     };
 
-    let now_ms = ms(now);
-    let updated = store::update(&db, &id, |stored| {
-        let mut rescheduled = false;
-        let body = stored.body_mut();
-        if let Some(name) = patch.name.as_deref() {
-            body.name = sanitize_name(Some(name), &body.name);
-        }
-        if let Some(trigger) = &trigger {
-            body.set_trigger(trigger);
-            body.problem = None;
-            body.problem_at = None;
-            rescheduled = true;
-        }
-        if let Some(action) = &action {
-            body.set_action(action);
-        }
-        if let Some(jitter) = patch.jitter_seconds.0 {
-            rescheduled |= body.jitter_seconds != jitter;
-            body.jitter_seconds = jitter;
-        }
-        if let Some(overlap) = patch.overlap.0 {
-            body.overlap = Some(overlap);
-        }
-        if let Some(missed) = patch.missed.0 {
-            body.missed = Some(missed);
-        }
-        if let Some(expires_at) = &expires_at {
-            body.expires_at = expires_at.clone();
-            rescheduled = true;
-        }
-        if let Some(max_runs) = max_runs {
-            body.max_runs = max_runs;
-            rescheduled = true;
-        }
-        body.updated_at = iso8601(now);
-        let finished = stored.status().is_some_and(ScheduleStatus::is_finished);
-        match patch.enabled.0 {
-            Some(enabled) => rescheduled |= switch(stored, enabled, now_ms),
-            // A new time for a finished schedule is a new start.
-            None if finished && trigger.is_some() => rescheduled |= switch(stored, true, now_ms),
-            None => {}
-        }
-        if rescheduled {
-            reschedule(stored, now);
-            let body = stored.body_mut();
-            let done = body.max_runs.is_some_and(|max| body.run_count >= max);
-            if done && stored.status() == Some(ScheduleStatus::Active) {
-                stored.set_status(ScheduleStatus::Completed, now_ms);
-            }
-        }
-        Some(())
-    })
-    .map_err(write_failed)?;
+    let change = Change {
+        patch: &patch,
+        trigger,
+        action,
+        expires_at,
+        max_runs,
+    };
+    let updated = store::update(&db, &id, |stored| apply_update(stored, &change, now)).map_err(write_failed)??;
     updated.ok_or_else(|| ApiError::not_found("schedule not found"))?;
     read_back(&state, &id)
+}
+
+/// A patch whose fields have been checked, to go onto the schedule as it is
+/// inside the write.
+struct Change<'a> {
+    /// The fields that need no checking.
+    patch: &'a ScheduleUpdate,
+    /// A new trigger, checked.
+    trigger: Option<ScheduleTrigger>,
+    /// A new action, checked against its CLI.
+    action: Option<ScheduleAction>,
+    /// A new end, or `Some(None)` for none.
+    expires_at: Option<Option<String>>,
+    /// A new run limit, or `Some(None)` for none.
+    max_runs: Option<Option<u32>>,
+}
+
+/// Put `change` onto `stored`, inside the write.
+fn apply_update(stored: &mut Stored, change: &Change<'_>, now: SystemTime) -> Result<Option<()>, ApiError> {
+    let (patch, now_ms) = (change.patch, ms(now));
+    let mut rescheduled = false;
+    let body = stored.body_mut();
+    if let Some(name) = patch.name.as_deref() {
+        body.name = sanitize_name(Some(name), &body.name);
+    }
+    if let Some(trigger) = &change.trigger {
+        body.set_trigger(trigger);
+        body.problem = None;
+        body.problem_at = None;
+        rescheduled = true;
+    }
+    if let Some(action) = &change.action {
+        body.set_action(action);
+    }
+    if let Some(jitter) = patch.jitter_seconds.0 {
+        rescheduled |= body.jitter_seconds != jitter;
+        body.jitter_seconds = jitter;
+    }
+    if let Some(overlap) = patch.overlap.0 {
+        body.overlap = Some(overlap);
+    }
+    if let Some(missed) = patch.missed.0 {
+        body.missed = Some(missed);
+    }
+    if let Some(expires_at) = &change.expires_at {
+        body.expires_at = expires_at.clone();
+        rescheduled = true;
+    }
+    if let Some(max_runs) = change.max_runs {
+        body.max_runs = max_runs;
+        rescheduled = true;
+    }
+    body.updated_at = iso8601(now);
+    // Again, against the schedule as it now is: the check before the write saw
+    // it as it was then, and two changes each allowed alone can together make
+    // a one-shot with a jitter or an end.
+    let rules = (body.jitter_seconds, body.expires_at.clone(), body.max_runs);
+    let Some(trigger) = stored.trigger() else { return Ok(None) };
+    check_rules(&trigger, rules.0, rules.1.as_deref(), rules.2)?;
+    let finished = stored.status().is_some_and(ScheduleStatus::is_finished);
+    match patch.enabled.0 {
+        Some(enabled) => rescheduled |= switch(stored, enabled, now_ms),
+        // A new time for a finished schedule is a new start.
+        None if finished && change.trigger.is_some() => rescheduled |= switch(stored, true, now_ms),
+        None => {}
+    }
+    if rescheduled {
+        reschedule(stored, now);
+        let body = stored.body_mut();
+        let done = body.max_runs.is_some_and(|max| body.run_count >= max);
+        if done && stored.status() == Some(ScheduleStatus::Active) {
+            stored.set_status(ScheduleStatus::Completed, now_ms);
+        }
+    }
+    Ok(Some(()))
 }
 
 /// Delete a schedule and its runs. Sessions it started are left alone.
@@ -357,4 +391,34 @@ pub async fn run_schedule(State(state): State<ScheduleState>, ApiPath(id): ApiPa
         .await
         .map(Json)
         .ok_or_else(|| ApiError::not_found("schedule not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule::testing::{self, schedule};
+
+    /// Two changes each allowed against the schedule they were checked on
+    /// can still meet in the write: a one-shot from one and a jitter from the
+    /// other is refused there.
+    #[test]
+    fn a_change_is_checked_again_against_the_schedule_as_it_is() {
+        let now = SystemTime::now();
+        let at = ScheduleTrigger::At(iso8601(now + Duration::from_secs(3600)));
+        // As the other change left it: no longer recurring.
+        let mut stored = schedule("s", at, testing::start("/w", "go"), ScheduleStatus::Active);
+        let patch = ScheduleUpdate {
+            jitter_seconds: droppen_http::openapi_ext::Optional(Some(60)),
+            ..ScheduleUpdate::default()
+        };
+        let change = Change {
+            patch: &patch,
+            trigger: None,
+            action: None,
+            expires_at: None,
+            max_runs: None,
+        };
+        let refused = apply_update(&mut stored, &change, now).expect_err("a one-shot takes no jitter");
+        assert_eq!(refused.status().as_u16(), 400);
+    }
 }

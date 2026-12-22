@@ -501,7 +501,12 @@ impl RemoteHandApp {
                 // would have each of them fire the user's real nine-o'clock
                 // task. Acting on a schedule without owning the instance is
                 // exactly the thing this block exists to prevent.
-                droppen_drive::schedule::runner::spawn(&droppen_drive::schedule::ScheduleState::from_ref(&state));
+                //
+                // Awaited, because it first takes in the tasks an older
+                // binary left and gives each schedule its next time: the
+                // listener is bound further down, so no request sees the list
+                // from before that.
+                droppen_drive::schedule::runner::spawn(&droppen_drive::schedule::ScheduleState::from_ref(&state)).await;
                 // The quota fallback probe starts CLIs as well — against the
                 // usage logins every instance on this machine shares — so it
                 // sits behind the same gate. It only probes a login nothing has

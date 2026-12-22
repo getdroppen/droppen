@@ -57,13 +57,13 @@
 pub mod alerts;
 pub mod api;
 pub mod cron;
-pub mod legacy;
+pub(crate) mod legacy;
 pub mod model;
 pub mod runner;
-pub mod store;
+pub(crate) mod store;
 #[cfg(test)]
 pub(crate) mod testing;
-pub mod timing;
+pub(crate) mod timing;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -415,6 +415,16 @@ pub(crate) fn write_failed(error: impl std::fmt::Display) -> ApiError {
     ApiError::internal(format!("failed to write scheduled tasks: {error}"))
 }
 
+/// A change that would bring back one schedule too many, which the client
+/// sees as a `409`.
+impl From<store::Refused> for ApiError {
+    fn from(refused: store::Refused) -> Self {
+        match refused {
+            store::Refused::Full => ApiError::conflict(format!("at most {} schedules that are not completed or expired", store::MAX_SCHEDULES)),
+        }
+    }
+}
+
 /// Put a schedule's next run where it belongs for `now`: the next time of an
 /// active one and none for any other, an expired end and an unreachable time
 /// said rather than guessed at.
@@ -593,7 +603,11 @@ pub async fn create_scheduled_task(
     group = "schedule",
     summary = "Update a scheduled task",
     responses(200 = "Scheduled task updated"),
-    errors(400 = "Unusable schedule, working directory, prompt, or a flag value this CLI does not take", 404 = "Scheduled task not found")
+    errors(
+        400 = "Unusable schedule, working directory, prompt, or a flag value this CLI does not take",
+        404 = "Scheduled task not found",
+        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
+    )
 )]
 pub async fn update_scheduled_task(
     State(state): State<ScheduleState>,
@@ -633,13 +647,13 @@ pub async fn update_scheduled_task(
     let now = SystemTime::now();
     let updated = store::update(&db, &id, |stored| {
         if !legacy::drawable(stored) {
-            return None;
+            return Ok(None);
         }
         let Some(ScheduleTrigger::Cron(mut task_expr)) = stored.trigger() else {
-            return None;
+            return Ok(None);
         };
         let Some(ScheduleAction::StartSession(mut action)) = stored.action() else {
-            return None;
+            return Ok(None);
         };
         // Both of these move the next occurrence, and both must move it from
         // *now* rather than from whatever was stored: a task re-enabled at noon
@@ -652,7 +666,9 @@ pub async fn update_scheduled_task(
         }
         if let Some(expr) = expr {
             task_expr = expr;
-            stored.body_mut().problem = None;
+            let stored_body = stored.body_mut();
+            stored_body.problem = None;
+            stored_body.problem_at = None;
         }
         action.source = source;
         if let Some(cwd) = cwd {
@@ -677,9 +693,9 @@ pub async fn update_scheduled_task(
         if rescheduled {
             reschedule(stored, now);
         }
-        Some(())
+        Ok::<_, ApiError>(Some(()))
     })
-    .map_err(write_failed)?;
+    .map_err(write_failed)??;
     updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
 
     legacy::task(&db, &id)

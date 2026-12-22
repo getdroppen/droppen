@@ -28,13 +28,20 @@ struct ScheduleAlerts {
     inner: Arc<dyn Alerts>,
 }
 
-/// What a turn's end means for the run that started the session.
-fn outcome_of(outcome: InjectionRunState, interrupted: bool) -> Option<ScheduleRunOutcome> {
-    match outcome {
-        InjectionRunState::Running => None,
-        InjectionRunState::Ok if !interrupted => Some(ScheduleRunOutcome::Completed),
-        InjectionRunState::Ok | InjectionRunState::Failed => Some(ScheduleRunOutcome::Error),
-    }
+/// What a turn's end means for the run that started the session: how it
+/// ended, and why if it went wrong. `None` while it is still going.
+pub(crate) fn ended(outcome: InjectionRunState, error: Option<String>, interrupted: bool) -> Option<(ScheduleRunOutcome, Option<String>)> {
+    let ended = match outcome {
+        InjectionRunState::Running => return None,
+        InjectionRunState::Ok if !interrupted => ScheduleRunOutcome::Completed,
+        InjectionRunState::Ok | InjectionRunState::Failed => ScheduleRunOutcome::Error,
+    };
+    let why = match (error, interrupted) {
+        (Some(error), _) => Some(error),
+        (None, true) => Some("the turn was stopped".to_string()),
+        (None, false) => None,
+    };
+    Some((ended, why))
 }
 
 impl Alerts for ScheduleAlerts {
@@ -48,12 +55,7 @@ impl Alerts for ScheduleAlerts {
         interrupted: bool,
         driver: DriverStates,
     ) {
-        if let Some(ended) = outcome_of(outcome, interrupted) {
-            let why = match (&error, interrupted) {
-                (Some(error), _) => Some(error.clone()),
-                (None, true) => Some("the turn was stopped".to_string()),
-                (None, false) => None,
-            };
+        if let Some((ended, why)) = ended(outcome, error.clone(), interrupted) {
             let (paths, session) = (paths.clone(), key_of(source, &id));
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn_blocking(move || {
@@ -90,7 +92,7 @@ mod tests {
 
     use super::*;
     use crate::schedule::model::{ScheduleRunStatus, ScheduleRunTrigger};
-    use crate::schedule::store::Run;
+    use crate::schedule::store::{NewRun, Run};
 
     /// Every alert that reached the inner channel, by name.
     #[derive(Default)]
@@ -158,16 +160,16 @@ mod tests {
     async fn a_first_turn_end_is_written_onto_the_run_that_started_the_session() {
         let (_dir, paths) = paths();
         let db = store::db(&paths);
-        let run = Run::new(
-            "r1".into(),
-            "s1",
-            1_000,
-            1_000,
-            ScheduleRunTrigger::Timer,
-            ScheduleRunStatus::Started,
-            Some("claude/abc".into()),
-            None,
-        );
+        let run = Run::new(NewRun {
+            id: "r1".into(),
+            schedule_id: "s1",
+            scheduled_ms: 1_000,
+            fired_ms: 1_000,
+            trigger: ScheduleRunTrigger::Timer,
+            status: ScheduleRunStatus::Started,
+            session_ref: Some("claude/abc".into()),
+            error: None,
+        });
         db.schedules(|s| store::put_run(s, &run)).expect("seed");
 
         let wrapped = alerts(Arc::new(Recorder::default()));
@@ -198,9 +200,15 @@ mod tests {
 
     #[test]
     fn a_turn_still_going_says_nothing_and_a_stopped_one_is_an_error() {
-        assert_eq!(outcome_of(InjectionRunState::Running, false), None);
-        assert_eq!(outcome_of(InjectionRunState::Ok, false), Some(ScheduleRunOutcome::Completed));
-        assert_eq!(outcome_of(InjectionRunState::Ok, true), Some(ScheduleRunOutcome::Error));
-        assert_eq!(outcome_of(InjectionRunState::Failed, false), Some(ScheduleRunOutcome::Error));
+        assert_eq!(ended(InjectionRunState::Running, None, false), None);
+        assert_eq!(ended(InjectionRunState::Ok, None, false), Some((ScheduleRunOutcome::Completed, None)));
+        assert_eq!(
+            ended(InjectionRunState::Ok, None, true),
+            Some((ScheduleRunOutcome::Error, Some("the turn was stopped".to_string())))
+        );
+        assert_eq!(
+            ended(InjectionRunState::Failed, Some("no login".to_string()), false),
+            Some((ScheduleRunOutcome::Error, Some("no login".to_string())))
+        );
     }
 }

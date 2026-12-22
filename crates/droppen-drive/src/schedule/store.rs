@@ -22,58 +22,58 @@ use super::model::{
 /// How many schedules that are not yet completed or expired one instance may
 /// hold. Finished ones do not count: a one-shot a week is fifty a year, and
 /// they are removed ninety days after they finish ([`FINISHED_KEPT_FOR`]).
-pub const MAX_SCHEDULES: usize = 200;
+pub(crate) const MAX_SCHEDULES: usize = 200;
 
 /// How long a run is kept, whatever its schedule.
-pub const RUNS_KEPT_FOR: Duration = Duration::from_secs(90 * 24 * 3600);
+pub(crate) const RUNS_KEPT_FOR: Duration = Duration::from_secs(90 * 24 * 3600);
 
 /// How long a completed or expired schedule is kept, with its runs.
-pub const FINISHED_KEPT_FOR: Duration = Duration::from_secs(90 * 24 * 3600);
+pub(crate) const FINISHED_KEPT_FOR: Duration = Duration::from_secs(90 * 24 * 3600);
 
 /// This instance's database.
-pub fn db(paths: &Paths) -> Arc<Db> {
+pub(crate) fn db(paths: &Paths) -> Arc<Db> {
     droppen_instance::db::at(paths.instance_db())
 }
 
 /// `time` in milliseconds since the epoch.
-pub fn ms(time: SystemTime) -> i64 {
+pub(crate) fn ms(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The instant `ms` milliseconds after the epoch.
-pub fn time_of(ms: i64) -> SystemTime {
+pub(crate) fn time_of(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
 /// `ms` as the ISO-8601 every other stamp in this server is.
-pub fn iso_ms(ms: i64) -> String {
+pub(crate) fn iso_ms(ms: i64) -> String {
     iso8601(time_of(ms))
 }
 
 /// A stamp in milliseconds, if it reads as one.
-pub fn ms_of(stamp: &str) -> Option<i64> {
+pub(crate) fn ms_of(stamp: &str) -> Option<i64> {
     parse_iso(stamp).map(ms)
 }
 
 /// A schedule row, decoded as far as this binary can.
 #[derive(Debug, Clone)]
-pub struct Stored {
+pub(crate) struct Stored {
     /// The row as it is in the table.
-    pub row: ScheduleRow,
+    pub(crate) row: ScheduleRow,
     /// Its payload, or `None` when it is not one this binary can read.
-    pub body: Option<Body>,
+    pub(crate) body: Option<Body>,
 }
 
 impl Stored {
     /// Decode a row.
-    pub fn from_row(row: ScheduleRow) -> Self {
+    pub(crate) fn from_row(row: ScheduleRow) -> Self {
         let body = serde_json::from_str::<Body>(&row.payload).ok();
         Self { row, body }
     }
 
     /// A new schedule's row, ready for [`insert`].
-    pub fn new(id: String, state: ScheduleStatus, next_run_ms: Option<i64>, body: Body, now_ms: i64) -> Self {
+    pub(crate) fn new(id: String, state: ScheduleStatus, next_run_ms: Option<i64>, body: Body, now_ms: i64) -> Self {
         let row = ScheduleRow {
             id,
             state: state.as_str().to_string(),
@@ -89,38 +89,38 @@ impl Stored {
     }
 
     /// Its id.
-    pub fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         &self.row.id
     }
 
     /// Its state, if it is one this binary knows.
-    pub fn status(&self) -> Option<ScheduleStatus> {
+    pub(crate) fn status(&self) -> Option<ScheduleStatus> {
         ScheduleStatus::parse(&self.row.state)
     }
 
     /// Its trigger, if this binary can read it.
-    pub fn trigger(&self) -> Option<ScheduleTrigger> {
+    pub(crate) fn trigger(&self) -> Option<ScheduleTrigger> {
         self.body.as_ref()?.trigger()
     }
 
     /// Its action, if this binary can run it.
-    pub fn action(&self) -> Option<ScheduleAction> {
+    pub(crate) fn action(&self) -> Option<ScheduleAction> {
         self.body.as_ref()?.action()
     }
 
     /// Whether everything about it is something this binary understands: only
     /// then is it listed, fired, changed or written back.
-    pub fn is_known(&self) -> bool {
+    pub(crate) fn is_known(&self) -> bool {
         self.status().is_some() && self.trigger().is_some() && self.action().is_some()
     }
 
     /// The body, for a schedule [`Stored::is_known`] said yes to.
-    pub fn body_mut(&mut self) -> &mut Body {
+    pub(crate) fn body_mut(&mut self) -> &mut Body {
         self.body.get_or_insert_with(Body::default)
     }
 
     /// Set its state, and when it finished if that is what it did.
-    pub fn set_status(&mut self, status: ScheduleStatus, now_ms: i64) {
+    pub(crate) fn set_status(&mut self, status: ScheduleStatus, now_ms: i64) {
         let was_finished = self.status().is_some_and(ScheduleStatus::is_finished);
         self.row.state = status.as_str().to_string();
         if status.is_finished() {
@@ -148,7 +148,7 @@ impl Stored {
     }
 
     /// The wire shape, with `last_run`, for a schedule this binary knows.
-    pub fn to_wire(&self, last_run: Option<ScheduleRun>) -> Option<Schedule> {
+    pub(crate) fn to_wire(&self, last_run: Option<ScheduleRun>) -> Option<Schedule> {
         let body = self.body.as_ref()?;
         Some(Schedule {
             id: self.row.id.clone(),
@@ -173,47 +173,58 @@ impl Stored {
     }
 }
 
+/// What a run about to be written is made of.
+#[derive(Debug, Clone)]
+pub(crate) struct NewRun<'a> {
+    /// Its id.
+    pub(crate) id: String,
+    /// The schedule it belongs to.
+    pub(crate) schedule_id: &'a str,
+    /// The time it was for.
+    pub(crate) scheduled_ms: i64,
+    /// When it fired.
+    pub(crate) fired_ms: i64,
+    /// What fired it.
+    pub(crate) trigger: ScheduleRunTrigger,
+    /// What it did.
+    pub(crate) status: ScheduleRunStatus,
+    /// The session it started, if any.
+    pub(crate) session_ref: Option<String>,
+    /// Why it failed, if it did.
+    pub(crate) error: Option<String>,
+}
+
 /// One run, decoded.
 #[derive(Debug, Clone)]
-pub struct Run {
+pub(crate) struct Run {
     /// The row as it is in the table.
-    pub row: RunRow,
+    pub(crate) row: RunRow,
     /// Its payload.
-    pub body: RunBody,
+    pub(crate) body: RunBody,
 }
 
 impl Run {
     /// Decode a row; a payload that does not read is an empty one.
-    pub fn from_row(row: RunRow) -> Self {
+    pub(crate) fn from_row(row: RunRow) -> Self {
         let body = serde_json::from_str::<RunBody>(&row.payload).unwrap_or_default();
         Self { row, body }
     }
 
     /// A run about to be written.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        id: String,
-        schedule_id: &str,
-        scheduled_ms: i64,
-        fired_ms: i64,
-        trigger: ScheduleRunTrigger,
-        status: ScheduleRunStatus,
-        session_ref: Option<String>,
-        error: Option<String>,
-    ) -> Self {
+    pub(crate) fn new(new: NewRun<'_>) -> Self {
         let body = RunBody {
-            trigger: Some(trigger),
-            late_by_ms: u64::try_from(fired_ms.saturating_sub(scheduled_ms)).unwrap_or(0),
-            error,
+            trigger: Some(new.trigger),
+            late_by_ms: u64::try_from(new.fired_ms.saturating_sub(new.scheduled_ms)).unwrap_or(0),
+            error: new.error,
             extra: Default::default(),
         };
         let row = RunRow {
-            id,
-            schedule_id: schedule_id.to_string(),
-            scheduled_ms,
-            fired_ms,
-            status: status.as_str().to_string(),
-            session_ref,
+            id: new.id,
+            schedule_id: new.schedule_id.to_string(),
+            scheduled_ms: new.scheduled_ms,
+            fired_ms: new.fired_ms,
+            status: new.status.as_str().to_string(),
+            session_ref: new.session_ref,
             finished_ms: None,
             outcome: None,
             payload: String::new(),
@@ -222,7 +233,7 @@ impl Run {
     }
 
     /// What it did, if this binary knows the word.
-    pub fn status(&self) -> Option<ScheduleRunStatus> {
+    pub(crate) fn status(&self) -> Option<ScheduleRunStatus> {
         ScheduleRunStatus::parse(&self.row.status)
     }
 
@@ -234,7 +245,7 @@ impl Run {
     }
 
     /// The wire shape, for a run whose status this binary knows.
-    pub fn to_wire(&self) -> Option<ScheduleRun> {
+    pub(crate) fn to_wire(&self) -> Option<ScheduleRun> {
         let row = &self.row;
         Some(ScheduleRun {
             run_id: row.id.clone(),
@@ -258,34 +269,34 @@ impl Run {
 
 /// Write a schedule this binary knows, and the row an older binary reads for
 /// it, in the transaction `s` is.
-pub fn put(s: &Schedules<'_>, stored: &mut Stored) -> StoreResult<()> {
+pub(crate) fn put(s: &Schedules<'_>, stored: &mut Stored) -> StoreResult<()> {
     super::legacy::mirror(s, stored)?;
     s.put(&stored.to_row())
 }
 
 /// Write a run, and trim its schedule's oldest.
-pub fn put_run(s: &Schedules<'_>, run: &Run) -> StoreResult<()> {
+pub(crate) fn put_run(s: &Schedules<'_>, run: &Run) -> StoreResult<()> {
     s.put_run(&run.to_row())
 }
 
 /// A schedule's newest run, decoded.
-pub fn newest_run(s: &Schedules<'_>, schedule_id: &str) -> StoreResult<Option<Run>> {
+pub(crate) fn newest_run(s: &Schedules<'_>, schedule_id: &str) -> StoreResult<Option<Run>> {
     Ok(s.newest_run(schedule_id, None)?.map(Run::from_row))
 }
 
 /// The newest run of a schedule that started a session.
-pub fn newest_started(s: &Schedules<'_>, schedule_id: &str) -> StoreResult<Option<Run>> {
+pub(crate) fn newest_started(s: &Schedules<'_>, schedule_id: &str) -> StoreResult<Option<Run>> {
     Ok(s.newest_run(schedule_id, Some(ScheduleRunStatus::Started.as_str()))?.map(Run::from_row))
 }
 
 /// One schedule, decoded.
-pub fn get(db: &Db, id: &str) -> StoreResult<Option<Stored>> {
+pub(crate) fn get(db: &Db, id: &str) -> StoreResult<Option<Stored>> {
     db.schedules_read(|s| Ok(s.get(id)?.map(Stored::from_row)))
 }
 
 /// Every schedule this binary understands, oldest first, each with its
 /// newest run.
-pub fn list(db: &Db) -> StoreResult<Vec<Schedule>> {
+pub(crate) fn list(db: &Db) -> StoreResult<Vec<Schedule>> {
     db.schedules_read(|s| {
         let mut out = Vec::new();
         for row in s.all()? {
@@ -301,14 +312,14 @@ pub fn list(db: &Db) -> StoreResult<Vec<Schedule>> {
 }
 
 /// One schedule's wire shape, if this binary understands it.
-pub fn wire(s: &Schedules<'_>, stored: &Stored) -> StoreResult<Option<Schedule>> {
+pub(crate) fn wire(s: &Schedules<'_>, stored: &Stored) -> StoreResult<Option<Schedule>> {
     let last = newest_run(s, stored.id())?.and_then(|run| run.to_wire());
     Ok(stored.to_wire(last))
 }
 
-/// Why a new schedule was not stored.
+/// Why a schedule was not stored, or not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refused {
+pub(crate) enum Refused {
     /// The instance already holds [`MAX_SCHEDULES`] unfinished schedules.
     Full,
 }
@@ -316,7 +327,7 @@ pub enum Refused {
 /// Store a new schedule, unless the instance is full, and hand it back as
 /// written. Its name is `name` called with how many schedules there are, so a
 /// default name can count them.
-pub fn insert(db: &Db, mut stored: Stored, name: impl FnOnce(usize) -> String) -> StoreResult<Result<Stored, Refused>> {
+pub(crate) fn insert(db: &Db, mut stored: Stored, name: impl FnOnce(usize) -> String) -> StoreResult<Result<Stored, Refused>> {
     db.schedules(|s| {
         if s.unfinished_count()? >= MAX_SCHEDULES {
             return Ok(Err(Refused::Full));
@@ -330,30 +341,46 @@ pub fn insert(db: &Db, mut stored: Stored, name: impl FnOnce(usize) -> String) -
 
 /// Change one schedule this binary understands, in one transaction.
 ///
-/// `change` answers `None` for "nothing to do", and then nothing is written.
-/// A schedule that is not there, or not one this binary understands, is
-/// `Ok(None)` too.
-pub fn update<T>(db: &Db, id: &str, change: impl FnOnce(&mut Stored) -> Option<T>) -> StoreResult<Option<T>> {
+/// `change` answers `Ok(None)` for "nothing to do", and then nothing is
+/// written; an error from it is handed back, and nothing is written either. A
+/// schedule that is not there, or not one this binary understands, is
+/// `Ok(None)` too. A change that brings a completed or expired schedule back
+/// is [`Refused::Full`] when the instance already holds [`MAX_SCHEDULES`]
+/// unfinished ones: counted here, in the transaction, so two requests cannot
+/// both take the last place.
+pub(crate) fn update<T, E: From<Refused>>(
+    db: &Db,
+    id: &str,
+    change: impl FnOnce(&mut Stored) -> Result<Option<T>, E>,
+) -> StoreResult<Result<Option<T>, E>> {
     db.schedules(|s| {
-        let Some(row) = s.get(id)? else { return Ok(None) };
+        let Some(row) = s.get(id)? else { return Ok(Ok(None)) };
         let mut stored = Stored::from_row(row);
         if !stored.is_known() {
-            return Ok(None);
+            return Ok(Ok(None));
         }
-        let Some(out) = change(&mut stored) else { return Ok(None) };
+        let was_finished = stored.status().is_some_and(ScheduleStatus::is_finished);
+        let out = match change(&mut stored) {
+            Ok(Some(out)) => out,
+            other => return Ok(other),
+        };
+        let finished = stored.status().is_some_and(ScheduleStatus::is_finished);
+        if was_finished && !finished && s.unfinished_count()? >= MAX_SCHEDULES {
+            return Ok(Err(Refused::Full.into()));
+        }
         put(s, &mut stored)?;
-        Ok(Some(out))
+        Ok(Ok(Some(out)))
     })
 }
 
 /// Remove a schedule, every run it has and its older-binary row. Sessions it
 /// started are left alone. Says whether it was there.
-pub fn delete(db: &Db, id: &str) -> StoreResult<bool> {
+pub(crate) fn delete(db: &Db, id: &str) -> StoreResult<bool> {
     db.schedules(|s| delete_in(s, id))
 }
 
 /// [`delete`], inside a transaction already open.
-pub fn delete_in(s: &Schedules<'_>, id: &str) -> StoreResult<bool> {
+pub(crate) fn delete_in(s: &Schedules<'_>, id: &str) -> StoreResult<bool> {
     let Some(row) = s.get(id)? else { return Ok(false) };
     let stored = Stored::from_row(row);
     if stored.body.as_ref().is_some_and(|body| body.mirrored) {
@@ -363,7 +390,7 @@ pub fn delete_in(s: &Schedules<'_>, id: &str) -> StoreResult<bool> {
 }
 
 /// The runs of a schedule, newest first.
-pub fn runs(db: &Db, schedule_id: &str, before_ms: Option<i64>, limit: usize) -> StoreResult<Vec<ScheduleRun>> {
+pub(crate) fn runs(db: &Db, schedule_id: &str, before_ms: Option<i64>, limit: usize) -> StoreResult<Vec<ScheduleRun>> {
     db.schedules_read(|s| {
         Ok(s.runs(schedule_id, before_ms, limit)?
             .into_iter()
@@ -374,7 +401,7 @@ pub fn runs(db: &Db, schedule_id: &str, before_ms: Option<i64>, limit: usize) ->
 
 /// Note how the first turn of `session_ref` ended, on the run that started
 /// it. Says whether there was one.
-pub fn finish_first_turn(db: &Db, session_ref: &str, outcome: ScheduleRunOutcome, error: Option<String>, at_ms: i64) -> StoreResult<bool> {
+pub(crate) fn finish_first_turn(db: &Db, session_ref: &str, outcome: ScheduleRunOutcome, error: Option<String>, at_ms: i64) -> StoreResult<bool> {
     db.schedules(|s| {
         let Some(row) = s.open_run_of_session(session_ref)? else {
             return Ok(false);
@@ -392,7 +419,7 @@ pub fn finish_first_turn(db: &Db, session_ref: &str, outcome: ScheduleRunOutcome
 
 /// Remove runs older than [`RUNS_KEPT_FOR`] and schedules that finished more
 /// than [`FINISHED_KEPT_FOR`] ago. Says how many of each.
-pub fn prune(db: &Db, now: SystemTime) -> StoreResult<(usize, usize)> {
+pub(crate) fn prune(db: &Db, now: SystemTime) -> StoreResult<(usize, usize)> {
     db.schedules(|s| {
         let runs = s.delete_runs_before(ms(now.checked_sub(RUNS_KEPT_FOR).unwrap_or(UNIX_EPOCH)))?;
         let mut schedules = 0;

@@ -39,7 +39,7 @@ use droppen_sessions::Source;
 use super::model::{
     Body, ScheduleAction, ScheduleMissed, ScheduleOverlap, ScheduleRunStatus, ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger, StartSessionAction,
 };
-use super::store::{self, iso_ms, ms, ms_of, Run, Stored};
+use super::store::{self, iso_ms, ms, ms_of, NewRun, Run, Stored};
 use super::{new_id, now_iso, sanitize_name, ScheduledTask, TaskStatus};
 
 /* ── reading a task row ──────────────────────────────────────────────── */
@@ -140,7 +140,7 @@ fn task_source(source: Source) -> bool {
 
 /// Whether the old routes can show a schedule: a cron expression starting a
 /// session on one of their CLIs.
-pub fn drawable(stored: &Stored) -> bool {
+pub(crate) fn drawable(stored: &Stored) -> bool {
     stored.status().is_some()
         && matches!(stored.trigger(), Some(ScheduleTrigger::Cron(_)))
         && matches!(stored.action(), Some(ScheduleAction::StartSession(action)) if task_source(action.source))
@@ -148,7 +148,7 @@ pub fn drawable(stored: &Stored) -> bool {
 
 /// Whether an older binary would run a schedule exactly as this one does: a
 /// task as those routes made it, with nothing set they never had.
-pub fn exact(stored: &Stored) -> bool {
+pub(crate) fn exact(stored: &Stored) -> bool {
     let Some(body) = stored.body.as_ref() else { return false };
     drawable(stored)
         && body.legacy_start
@@ -171,7 +171,7 @@ fn task_status(status: ScheduleRunStatus) -> TaskStatus {
 
 /// A drawable schedule as a task: `newest` is its newest run, `started` its
 /// newest that started a session.
-pub fn project(stored: &Stored, newest: Option<&Run>, started: Option<&Run>) -> Option<ScheduledTask> {
+pub(crate) fn project(stored: &Stored, newest: Option<&Run>, started: Option<&Run>) -> Option<ScheduledTask> {
     if !drawable(stored) {
         return None;
     }
@@ -226,7 +226,7 @@ pub fn project(stored: &Stored, newest: Option<&Run>, started: Option<&Run>) -> 
 }
 
 /// A drawable schedule as a task, with its runs read in `s`.
-pub fn task_in(s: &Schedules<'_>, stored: &Stored) -> StoreResult<Option<ScheduledTask>> {
+pub(crate) fn task_in(s: &Schedules<'_>, stored: &Stored) -> StoreResult<Option<ScheduledTask>> {
     if !drawable(stored) {
         return Ok(None);
     }
@@ -236,7 +236,7 @@ pub fn task_in(s: &Schedules<'_>, stored: &Stored) -> StoreResult<Option<Schedul
 }
 
 /// Every schedule the old routes can show, as tasks, oldest first.
-pub fn tasks(db: &Db) -> StoreResult<Vec<ScheduledTask>> {
+pub(crate) fn tasks(db: &Db) -> StoreResult<Vec<ScheduledTask>> {
     db.schedules_read(|s| {
         let mut out = Vec::new();
         for row in s.all()? {
@@ -250,7 +250,7 @@ pub fn tasks(db: &Db) -> StoreResult<Vec<ScheduledTask>> {
 }
 
 /// One schedule the old routes can show, as a task.
-pub fn task(db: &Db, id: &str) -> StoreResult<Option<ScheduledTask>> {
+pub(crate) fn task(db: &Db, id: &str) -> StoreResult<Option<ScheduledTask>> {
     db.schedules_read(|s| {
         let Some(row) = s.get(id)? else { return Ok(None) };
         let stored = Stored::from_row(row);
@@ -264,7 +264,7 @@ pub fn task(db: &Db, id: &str) -> StoreResult<Option<ScheduledTask>> {
 /// Keep the older binary's row for `stored` in step with it, in the
 /// transaction `s` is: written when [`exact`], removed when it was there and
 /// no longer is. Sets `mirrored` to say which.
-pub fn mirror(s: &Schedules<'_>, stored: &mut Stored) -> StoreResult<()> {
+pub(crate) fn mirror(s: &Schedules<'_>, stored: &mut Stored) -> StoreResult<()> {
     let id = stored.id().to_string();
     let projected = if exact(stored) { task_in(s, stored)? } else { None };
     let body = stored.body_mut();
@@ -288,19 +288,19 @@ pub fn mirror(s: &Schedules<'_>, stored: &mut Stored) -> StoreResult<()> {
 
 /// What [`reconcile`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Reconciled {
+pub(crate) struct Reconciled {
     /// Task rows this store did not have.
-    pub imported: usize,
+    pub(crate) imported: usize,
     /// Mirrored schedules an older binary edited.
-    pub updated: usize,
+    pub(crate) updated: usize,
     /// Mirrored schedules an older binary deleted.
-    pub deleted: usize,
+    pub(crate) deleted: usize,
     /// Runs an older binary made, recorded.
-    pub runs: usize,
+    pub(crate) runs: usize,
 }
 
 /// Bring the schedules in step with the task rows; see the module docs.
-pub fn reconcile(db: &Db) -> StoreResult<Reconciled> {
+pub(crate) fn reconcile(db: &Db) -> StoreResult<Reconciled> {
     db.schedules(|s| {
         let rows = read_rows(s)?;
         let present: HashSet<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
@@ -330,6 +330,16 @@ pub fn reconcile(db: &Db) -> StoreResult<Reconciled> {
                         store::put_run(s, &run)?;
                         changed = true;
                         done.runs += 1;
+                    }
+                    // An older binary that ran or skipped the task moved its
+                    // next time on without touching `updatedAt`; the time
+                    // kept here is then one it already dealt with.
+                    if stored.status() == Some(ScheduleStatus::Active) {
+                        let theirs = next_of(task);
+                        if theirs.is_some_and(|theirs| stored.row.next_run_ms.is_none_or(|ours| theirs > ours)) {
+                            stored.row.next_run_ms = theirs;
+                            changed = true;
+                        }
                     }
                     if note_problem(&mut stored, task) {
                         changed = true;
@@ -408,9 +418,14 @@ fn import(s: &Schedules<'_>, task: &ScheduledTask) -> StoreResult<bool> {
 fn apply(stored: &mut Stored, task: &ScheduledTask) {
     let status = if task.enabled { ScheduleStatus::Active } else { ScheduleStatus::Paused };
     let now = ms(SystemTime::now());
+    let expr_changed = !matches!(stored.trigger(), Some(ScheduleTrigger::Cron(expr)) if expr == task.expr);
     stored.set_status(status, now);
     stored.row.next_run_ms = next_of(task);
     let body = stored.body_mut();
+    if expr_changed {
+        body.problem = None;
+        body.problem_at = None;
+    }
     body.name = task.name.clone();
     body.set_trigger(&ScheduleTrigger::Cron(task.expr.clone()));
     body.set_action(&action_of(task));
@@ -442,22 +457,30 @@ fn run_since(s: &Schedules<'_>, stored: &Stored, task: &ScheduledTask) -> StoreR
         .then(|| task.last_session_id.as_ref().map(|id| key_of(task.source, id)))
         .flatten();
     let error = (status == ScheduleRunStatus::Failed).then(|| task.last_error.0.clone()).flatten();
-    Ok(Some(Run::new(
-        new_id(),
-        stored.id(),
-        at,
-        at,
-        ScheduleRunTrigger::Timer,
+    Ok(Some(Run::new(NewRun {
+        id: new_id(),
+        schedule_id: stored.id(),
+        scheduled_ms: at,
+        fired_ms: at,
+        trigger: ScheduleRunTrigger::Timer,
         status,
-        session,
+        session_ref: session,
         error,
-    )))
+    })))
 }
 
 /// An expression an older binary said does not parse, kept as the schedule's
-/// problem. Says whether that changed anything.
+/// problem, with no next time. Says whether that changed anything.
+///
+/// The older binary leaves the status in place when the task is edited, so a
+/// status older than the task's last edit is about an expression since
+/// replaced, and says nothing about this one.
 fn note_problem(stored: &mut Stored, task: &ScheduledTask) -> bool {
     if task.last_status.0 != Some(TaskStatus::InvalidExpression) {
+        return false;
+    }
+    let said = task.last_run_at.as_ref().and_then(|at| ms_of(at));
+    if ms_of(&task.updated_at).zip(said).is_some_and(|(edited, said)| edited > said) {
         return false;
     }
     let at = task.last_run_at.0.clone();
@@ -467,6 +490,7 @@ fn note_problem(stored: &mut Stored, task: &ScheduledTask) -> bool {
     }
     body.problem = task.last_error.0.clone().or_else(|| Some("the schedule does not parse".to_string()));
     body.problem_at = at;
+    stored.row.next_run_ms = None;
     true
 }
 

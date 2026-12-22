@@ -77,7 +77,9 @@ fn an_expression_that_stopped_parsing_is_said_once() {
 fn a_schedule_whose_next_time_is_past_its_end_expires() {
     let now = SystemTime::now();
     let mut stored = task("a", "0 9 * * *", "/tmp");
-    stored.body_mut().expires_at = Some(iso8601(now + Duration::from_secs(60)));
+    // A second before its next time, whatever the clock says now.
+    let next = crate::schedule::cron::next_occurrence("0 9 * * *", now).expect("a next time");
+    stored.body_mut().expires_at = Some(iso8601(next - Duration::from_secs(1)));
     reschedule(&mut stored, now);
     assert_eq!(stored.status(), Some(ScheduleStatus::Expired));
     assert_eq!(stored.row.next_run_ms, None);
@@ -126,7 +128,9 @@ async fn an_update_that_changes_nothing_does_not_write() {
         .read(|conn| conn.query_row("SELECT total_changes()", [], |row| row.get(0)))
         .expect("total_changes");
 
-    let outcome = store::update(&db, "a", |_| None::<()>).expect("update");
+    let outcome = store::update(&db, "a", |_| Ok::<_, store::Refused>(None::<()>))
+        .expect("update")
+        .expect("not refused");
     assert!(outcome.is_none());
 
     let changes_after: i64 = db

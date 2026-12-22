@@ -31,7 +31,11 @@ fn a_schedule_this_binary_cannot_read_is_left_alone() {
     .expect("seed");
 
     assert!(list(&db).expect("list").is_empty(), "not listed");
-    assert_eq!(update(&db, "newer", |_| Some(())).expect("update"), None, "not changed");
+    assert_eq!(
+        update(&db, "newer", |_| Ok::<_, Refused>(Some(()))).expect("update"),
+        Ok(None),
+        "not changed"
+    );
     let row = db.schedules_read(|s| s.get("newer")).expect("read").expect("still there");
     assert_eq!(row.payload, payload, "not rewritten");
     assert!(delete(&db, "newer").expect("delete"), "but it can be removed");
@@ -72,14 +76,16 @@ fn only_unfinished_schedules_count_against_the_limit() {
 
     update(&db, "t0", |stored| {
         stored.set_status(ScheduleStatus::Completed, 5);
-        Some(())
+        Ok::<_, Refused>(Some(()))
     })
-    .expect("complete one");
+    .expect("complete one")
+    .expect("not refused");
     update(&db, "t1", |stored| {
         stored.set_status(ScheduleStatus::Expired, 5);
-        Some(())
+        Ok::<_, Refused>(Some(()))
     })
-    .expect("expire one");
+    .expect("expire one")
+    .expect("not refused");
     for id in ["after-1", "after-2"] {
         assert!(insert(&db, task(id, "0 9 * * *", "/w"), |_| id.into()).expect("write").is_ok(), "{id}");
     }
@@ -87,6 +93,22 @@ fn only_unfinished_schedules_count_against_the_limit() {
         insert(&db, task("after-3", "0 9 * * *", "/w"), |_| "x".into()).expect("write").err(),
         Some(Refused::Full)
     );
+
+    // Bringing a finished one back takes a place as well, and a full
+    // instance has none; a change that leaves it finished is fine.
+    let revive = |stored: &mut Stored| {
+        stored.set_status(ScheduleStatus::Active, 6);
+        Ok::<_, Refused>(Some(()))
+    };
+    assert_eq!(update(&db, "t0", revive).expect("write"), Err(Refused::Full));
+    assert_eq!(get(&db, "t0").expect("read").expect("there").status(), Some(ScheduleStatus::Completed));
+    let rename = |stored: &mut Stored| {
+        stored.body_mut().name = "renamed".into();
+        Ok::<_, Refused>(Some(()))
+    };
+    assert_eq!(update(&db, "t1", rename).expect("write"), Ok(Some(())));
+    assert!(delete(&db, "after-1").expect("delete"));
+    assert_eq!(update(&db, "t0", revive).expect("write"), Ok(Some(())), "a place came free");
 }
 
 #[test]
@@ -127,16 +149,16 @@ fn a_long_finished_schedule_is_removed_with_its_runs() {
         for id in ["old", "recent", "live"] {
             put_run(
                 s,
-                &Run::new(
-                    format!("run-{id}"),
-                    id,
-                    recently,
-                    recently,
-                    ScheduleRunTrigger::Timer,
-                    ScheduleRunStatus::Started,
-                    None,
-                    None,
-                ),
+                &Run::new(NewRun {
+                    id: format!("run-{id}"),
+                    schedule_id: id,
+                    scheduled_ms: recently,
+                    fired_ms: recently,
+                    trigger: ScheduleRunTrigger::Timer,
+                    status: ScheduleRunStatus::Started,
+                    session_ref: None,
+                    error: None,
+                }),
             )?;
         }
         Ok(())
@@ -161,29 +183,29 @@ fn a_run_older_than_ninety_days_is_removed() {
     db.schedules(|s| {
         put_run(
             s,
-            &Run::new(
-                "old".into(),
-                "a",
-                old,
-                old,
-                ScheduleRunTrigger::Timer,
-                ScheduleRunStatus::SkippedMissed,
-                None,
-                None,
-            ),
+            &Run::new(NewRun {
+                id: "old".into(),
+                schedule_id: "a",
+                scheduled_ms: old,
+                fired_ms: old,
+                trigger: ScheduleRunTrigger::Timer,
+                status: ScheduleRunStatus::SkippedMissed,
+                session_ref: None,
+                error: None,
+            }),
         )?;
         put_run(
             s,
-            &Run::new(
-                "new".into(),
-                "a",
-                new,
-                new,
-                ScheduleRunTrigger::Timer,
-                ScheduleRunStatus::SkippedMissed,
-                None,
-                None,
-            ),
+            &Run::new(NewRun {
+                id: "new".into(),
+                schedule_id: "a",
+                scheduled_ms: new,
+                fired_ms: new,
+                trigger: ScheduleRunTrigger::Timer,
+                status: ScheduleRunStatus::SkippedMissed,
+                session_ref: None,
+                error: None,
+            }),
         )
     })
     .expect("runs");
@@ -197,16 +219,16 @@ fn a_run_reads_back_with_its_lateness_and_its_first_turn() {
     let (_dir, paths) = paths();
     let db = db(&paths);
     testing::put(&db, task("a", "0 9 * * *", "/w"));
-    let run = Run::new(
-        "r".into(),
-        "a",
-        1_000,
-        4_000,
-        ScheduleRunTrigger::CatchUp,
-        ScheduleRunStatus::Started,
-        Some("claude/s".into()),
-        None,
-    );
+    let run = Run::new(NewRun {
+        id: "r".into(),
+        schedule_id: "a",
+        scheduled_ms: 1_000,
+        fired_ms: 4_000,
+        trigger: ScheduleRunTrigger::CatchUp,
+        status: ScheduleRunStatus::Started,
+        session_ref: Some("claude/s".into()),
+        error: None,
+    });
     db.schedules(|s| put_run(s, &run)).expect("write");
     assert!(finish_first_turn(&db, "claude/s", ScheduleRunOutcome::Completed, None, 9_000).expect("finish"));
     assert!(
@@ -233,16 +255,16 @@ fn runs_page_back_newest_first() {
         for n in 1..=5 {
             put_run(
                 s,
-                &Run::new(
-                    format!("r{n}"),
-                    "a",
-                    n * 1_000,
-                    n * 1_000,
-                    ScheduleRunTrigger::Timer,
-                    ScheduleRunStatus::SkippedBusy,
-                    None,
-                    None,
-                ),
+                &Run::new(NewRun {
+                    id: format!("r{n}"),
+                    schedule_id: "a",
+                    scheduled_ms: n * 1_000,
+                    fired_ms: n * 1_000,
+                    trigger: ScheduleRunTrigger::Timer,
+                    status: ScheduleRunStatus::SkippedBusy,
+                    session_ref: None,
+                    error: None,
+                }),
             )?;
         }
         Ok(())
