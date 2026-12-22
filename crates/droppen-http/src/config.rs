@@ -192,6 +192,19 @@ impl AgentsSettings {
         std::time::Duration::from_secs(u64::from(minutes) * 60)
     }
 
+    /// Any configured status-receipt minute setting that exceeds
+    /// [`MAX_AGENT_STATUS_MINUTES`] and will be clamped, as `(key, raw_value)`.
+    pub fn clamped_status_minutes(&self) -> Vec<(&'static str, u32)> {
+        [
+            ("status_waiting_threshold_minutes", self.status_waiting_threshold_minutes),
+            ("status_turn_end_hold_minutes", self.status_turn_end_hold_minutes),
+            ("status_waiting_minutes", self.status_waiting_minutes),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.filter(|v| *v > MAX_AGENT_STATUS_MINUTES).map(|v| (key, v)))
+        .collect()
+    }
+
     /// The deepest automatic receipt chain Droppen passes on, or `None` when
     /// only the rate limit applies.
     pub fn status_receipt_max_depth(&self) -> Option<u32> {

@@ -456,11 +456,28 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
     let clamped = AgentsSettings {
         status_waiting_threshold_minutes: Some(MAX_AGENT_STATUS_MINUTES + 100),
         status_turn_end_hold_minutes: Some(MAX_AGENT_STATUS_MINUTES + 500),
+        status_waiting_minutes: Some(MAX_AGENT_STATUS_MINUTES + 1),
         ..AgentsSettings::default()
     };
     let max_dur = std::time::Duration::from_secs(u64::from(MAX_AGENT_STATUS_MINUTES) * 60);
     assert_eq!(clamped.status_waiting_after(), Some(max_dur));
     assert_eq!(clamped.status_turn_end_hold_cap(), max_dur);
+    assert_eq!(
+        clamped.clamped_status_minutes(),
+        vec![
+            ("status_waiting_threshold_minutes", MAX_AGENT_STATUS_MINUTES + 100),
+            ("status_turn_end_hold_minutes", MAX_AGENT_STATUS_MINUTES + 500),
+            ("status_waiting_minutes", MAX_AGENT_STATUS_MINUTES + 1),
+        ]
+    );
+    assert!(default.clamped_status_minutes().is_empty());
+    assert!(AgentsSettings {
+        status_waiting_threshold_minutes: Some(MAX_AGENT_STATUS_MINUTES),
+        status_turn_end_hold_minutes: Some(MAX_AGENT_STATUS_MINUTES),
+        ..AgentsSettings::default()
+    }
+    .clamped_status_minutes()
+    .is_empty());
 
     let value = defaults_value();
     let agents = value.get("agents").expect("agents section");

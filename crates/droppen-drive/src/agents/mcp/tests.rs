@@ -270,6 +270,8 @@ async fn stdio_mcp_handles_handshake_and_proxies_all_eleven_tools_over_loopback(
         "loop_limit",
         "<last-line truncated>",
         "target '*'",
+        "not turn_end",
+        "does not stop it",
     ] {
         assert!(subscribe.contains(needle), "{needle}: {subscribe}");
     }

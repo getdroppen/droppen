@@ -16,16 +16,16 @@ use droppen_instance::paths::Paths;
 use droppen_provider::Alerts;
 use droppen_sessions::account::{RotationOutcome, RotationTrigger};
 use droppen_sessions::attention::seen::key_of;
-use droppen_sessions::{DriverStates, InjectionRunState, ScopeFilter, SessionScope, SessionSummary, Source};
+use droppen_sessions::{DriverStates, InjectionRunState, ScopeFilter, SessionSummary, Source};
 
 use crate::routes::DriveState;
 use crate::Drive;
 
-use super::super::routes::{is_chat, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
+use super::super::routes::{is_chat, is_driven_readable_summary, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
 use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
 use super::delivery::{dispatch, send_receipts, Facts, Sending, Slot, SEND_PREFIX};
-use super::poll::{busy_after, is_wildcard_subject, queued_of, tick, turn_ended_as, turn_notice};
+use super::poll::{busy_after, queued_of, tick, turn_ended_as, turn_notice};
 use super::store::{Held, WatchStore, HELD_PREFIX};
 use super::{Drove, ErrorKind, InputKind, StatusEvent, TurnEnded, POLL_INTERVAL};
 
@@ -148,12 +148,9 @@ impl Alerts for StatusAlerts {
 
 async fn report_retire_timeout(drive: &Arc<Drive>, source: Source, id: &str, message: &str) {
     let subject = key_of(source, id);
-    let wildcard_eligible = if WatchStore(&drive.paths).has_wildcard() {
-        is_wildcard_subject(drive, source, id).await
-    } else {
-        false
-    };
-    let found = WatchStore(&drive.paths).watchers_of(&subject, wildcard_eligible);
+    let store = WatchStore(&drive.paths);
+    let wildcard = store.wildcard_for_subject(drive, source, id).await;
+    let found = store.watchers_of(&subject, &wildcard);
     let receivers: Vec<String> = found
         .iter()
         .filter(|w| w.events.contains(&StatusEvent::Error))
@@ -298,6 +295,11 @@ pub async fn subscribe_agent_status(
     let caller_ref = caller.key();
     if body.target.trim() == WILDCARD_TARGET {
         validate_caller(drive, &caller, None).await?;
+        if events.iter().any(|event| !event.allowed_for_wildcard()) {
+            return Err(ApiError::bad_request(
+                "wildcard subscription ('*') does not support 'turn_end'; supported wildcard events are waiting, error and exit",
+            ));
+        }
         WatchStore(&drive.paths).set_wildcard(&caller_ref, &events);
         drive.agent_status.invalidate();
         let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
@@ -328,7 +330,7 @@ pub async fn subscribe_agent_status(
     // Readable, but never driven here: no event of an external session's
     // reaches Droppen, and a subscription that can never fire is a promise
     // that cannot be kept.
-    if matches!(&resolved, ResolvedTarget::Summary(summary) if summary.scope == SessionScope::External) {
+    if matches!(&resolved, ResolvedTarget::Summary(summary) if !is_driven_readable_summary(&drive.paths, summary)) {
         return Err(ApiError::bad_request(
             "an external session is not driven by Droppen and never sends status events",
         ));

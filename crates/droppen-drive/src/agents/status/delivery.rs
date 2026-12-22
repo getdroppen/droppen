@@ -1,6 +1,5 @@
 //! Status receipt formatting, loop-depth limiting, delivery slots, and bounded retries.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -75,18 +74,7 @@ enum Failure {
 }
 
 pub(super) fn receivers_of(found: &[Watcher], event: StatusEvent) -> Vec<String> {
-    let mut seen = HashSet::new();
-    found
-        .iter()
-        .filter(|w| w.events.contains(&event))
-        .filter(|w| seen.insert(w.receiver.as_str()))
-        .map(|w| w.receiver.clone())
-        .collect()
-}
-
-fn dedup_receivers(receivers: Vec<String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    receivers.into_iter().filter(|r| seen.insert(r.clone())).collect()
+    found.iter().filter(|w| w.events.contains(&event)).map(|w| w.receiver.clone()).collect()
 }
 
 /// Send one state's receipt to `receivers`, as what drove it allows: never back
@@ -114,7 +102,6 @@ pub(super) async fn send_receipts(drive: &Arc<Drive>, slot: Slot, mut notice: No
 /// ([`AGENT_STATUS_PENDING`]) until it is settled, so a restart — or a
 /// shutdown that stops the retries — leaves it for [`super::restore`] to send.
 pub(super) async fn dispatch(drive: &Arc<Drive>, slot: Slot, notice: Notice, receivers: Vec<String>) {
-    let receivers = dedup_receivers(receivers);
     if receivers.is_empty() {
         settle(drive, &slot, &notice.subject);
         return;

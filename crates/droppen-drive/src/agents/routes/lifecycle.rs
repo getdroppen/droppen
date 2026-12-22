@@ -427,6 +427,7 @@ pub async fn unarchive_agent_session(
     let caller_ref = caller.key();
 
     drive.providers.unarchive(target_source, &target_id).await.map_err(ApiError::conflict)?;
+    drive.agent_status.invalidate();
 
     let audit_payload = format!("target={target_ref}\nreason={}", reason.as_deref().unwrap_or(""));
     store::record_audit(

@@ -34,10 +34,12 @@
 //!   it subscribes to replaces the default, and an empty list mutes that one
 //!   session;
 //! * every session that asked with `subscribe_status` using `target: "*"`, for
-//!   all Droppen-driven sessions it can `read_session` (including sessions
-//!   created later, never itself). Wildcard events combine additively with
-//!   per-session and `reportTo` watches, and each receiver gets at most one
-//!   receipt per event even when matched through multiple roles.
+//!   `waiting`, `error` or `exit` (never `turn_end`) across all Droppen-driven
+//!   sessions it can `read_session` (including sessions created later, never
+//!   itself). Wildcard events combine additively with per-session and
+//!   `reportTo` watches, each receiver gets at most one receipt per event even
+//!   when matched through multiple roles, and archived wildcard subscribers are
+//!   skipped while archived (retained on disk so unarchiving resumes delivery).
 //!
 //! # Settled `turn_end`s
 //!
@@ -229,6 +231,13 @@ impl StatusEvent {
     fn parse(raw: &str) -> Option<Self> {
         StatusEvent::ALL.into_iter().find(|event| event.as_str() == raw.trim())
     }
+
+    /// Whether this event may be subscribed to with `target: "*"`.
+    /// `turn_end` is excluded because wildcard `turn_end` chains across three
+    /// or more subscribers would wake each other until `max_depth`.
+    pub(super) const fn allowed_for_wildcard(self) -> bool {
+        matches!(self, StatusEvent::Error | StatusEvent::Exit | StatusEvent::Waiting)
+    }
 }
 
 /// What a failed turn stopped on.
@@ -402,6 +411,18 @@ impl Default for StatusReceipts {
     }
 }
 
+/// Cached watch index [`tick`] reads between writes and periodic refreshes.
+#[derive(Clone)]
+struct WatchIndex {
+    watching: Arc<Watching>,
+    /// All persisted wildcard rows (including archived subscribers), kept so
+    /// [`tick`] detects archive/unarchive transitions without re-reading SQLite.
+    raw_wildcard: Wildcard,
+    /// Non-archived wildcard subscribers currently merged into `watching`.
+    active_wildcard: Arc<Wildcard>,
+    built: u64,
+}
+
 #[derive(Default)]
 struct Tracker {
     /// Watched sessions that had a process at the last look, and whether it
@@ -433,8 +454,8 @@ struct Tracker {
     links: HashMap<String, HashMap<String, i64>>,
     /// How many checks in a row found a watched session or subscriber gone.
     misses: HashMap<String, u32>,
-    /// The watch index and wildcard map [`tick`] reads, and the look they were built at.
-    index: Option<(Arc<Watching>, Arc<Wildcard>, u64)>,
+    /// The watch index [`tick`] reads, and the look it was built at.
+    index: Option<WatchIndex>,
     /// How many looks [`tick`] has taken.
     ticks: u64,
     /// The last input token handed out.
@@ -460,6 +481,18 @@ impl Tracker {
             self.alive.insert(subject, busy);
         } else if !busy {
             self.alive.remove(&subject);
+        }
+    }
+
+    /// Increment or clear the consecutive-miss counter for `key`.
+    pub(super) fn count_miss(&mut self, key: &str, gone: bool) -> u32 {
+        if gone {
+            let misses = self.misses.entry(key.to_string()).or_default();
+            *misses += 1;
+            *misses
+        } else {
+            self.misses.remove(key);
+            0
         }
     }
 
@@ -572,6 +605,15 @@ impl StatusReceipts {
     /// `status_turn_end_hold_minutes`, legacy `status_waiting_minutes`, and
     /// `status_receipt_max_depth`).
     pub fn configure(&self, settings: &AgentsSettings) {
+        let max = droppen_http::config::MAX_AGENT_STATUS_MINUTES;
+        for (key, value) in settings.clamped_status_minutes() {
+            tracing::warn!(
+                key,
+                value,
+                max,
+                "agents: [agents] {key} ({value}) exceeds maximum; clamping to {max} minutes"
+            );
+        }
         let mut held = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         held.waiting_after = settings.status_waiting_after();
         held.hold_cap = settings.status_turn_end_hold_cap();
@@ -581,11 +623,6 @@ impl StatusReceipts {
     /// How long a prompt waits before a `waiting` receipt; `None` turns them off.
     pub fn set_waiting_after(&self, after: Option<Duration>) {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).waiting_after = after;
-    }
-
-    /// Maximum time a `reportTo` `turn_end` receipt is held for busy children.
-    pub fn set_hold_cap(&self, cap: Duration) {
-        self.settings.lock().unwrap_or_else(|e| e.into_inner()).hold_cap = cap;
     }
 
     /// The deepest receipt chain passed on; `None` leaves only the rate limit.

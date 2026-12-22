@@ -94,7 +94,10 @@ fn a_report_to_hears_everything_only_when_its_session_was_started_watched() {
         watchers("claude/w", Some(&lineage), &on, &empty_wc, &|r| r == "claude/boss").is_empty(),
         "muted"
     );
-    assert!(watchers("claude/w", None, &on, &empty_wc, &never).is_empty(), "no lineage, no subscribers");
+    assert!(
+        watchers("claude/w", None, &on, &empty_wc, &never).is_empty(),
+        "no lineage, no subscribers"
+    );
     assert!(watchers("claude/boss", Some(&lineage), &on, &empty_wc, &never).is_empty(), "never itself");
 
     let mut row = on.clone();
@@ -160,10 +163,7 @@ fn wildcard_watchers_combine_additively_deduplicate_per_receiver_and_exclude_sel
     // with the union of per-session + wildcard events and report_to = false.
     let mut row = on.clone();
     row.subscribers.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Error]));
-    wildcard.insert(
-        "claude/boss".into(),
-        BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]),
-    );
+    wildcard.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]));
     let stacked = watchers("claude/w", Some(&lineage), &row, &wildcard, &never);
     assert_eq!(
         stacked,

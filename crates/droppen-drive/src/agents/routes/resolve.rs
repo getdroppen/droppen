@@ -38,8 +38,40 @@ pub(in crate::agents) fn is_chat(paths: &Paths, summary: &SessionSummary) -> boo
     summary.cwd.0.as_deref().map(Path::new).is_some_and(|p| is_chat_path(paths, p))
 }
 
+/// Whether a listed summary is an owned, non-chat session driven by Droppen
+/// (the reach shared by `validate_caller`, single-session `subscribe_status`,
+/// and wildcard status subscriptions).
+pub(in crate::agents) fn is_driven_readable_summary(paths: &Paths, summary: &SessionSummary) -> bool {
+    summary.scope == SessionScope::Owned && !is_chat(paths, summary)
+}
+
+fn is_non_chat_resident(drive: &crate::Drive, source: Source, id: &str, meta: Option<&AgentSessionMeta>) -> bool {
+    drive.providers.has_resident(source, id)
+        && !meta
+            .and_then(|m| m.cwd.as_deref())
+            .is_some_and(|c| is_chat_path(&drive.paths, Path::new(c)))
+}
+
+async fn is_active_non_chat_resident(drive: &crate::Drive, source: Source, id: &str, meta: Option<&AgentSessionMeta>) -> bool {
+    is_non_chat_resident(drive, source, id, meta) && !drive.transcripts.is_archived(&drive.paths, source, id).await
+}
+
+/// Whether `(source, id)` is an active, owned, non-chat session driven by
+/// Droppen — either via a non-archived transcript summary or a freshly spawned
+/// live resident whose transcript has not hit disk yet.
+pub(in crate::agents) async fn is_driven_readable_session(drive: &crate::Drive, source: Source, id: &str) -> bool {
+    if drive.transcripts.is_archived(&drive.paths, source, id).await {
+        return false;
+    }
+    if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, id).await {
+        return is_driven_readable_summary(&drive.paths, &summary);
+    }
+    let meta = super::super::store::get_meta(&drive.paths, source, id);
+    is_non_chat_resident(drive, source, id, meta.as_ref())
+}
+
 pub(in crate::agents) fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
-    if summary.scope != SessionScope::Owned || is_chat(&drive.paths, summary) {
+    if !is_driven_readable_summary(&drive.paths, summary) {
         return false;
     }
     drive.providers.send_block(summary).is_none()
@@ -395,19 +427,12 @@ pub(in crate::agents) async fn resolve_target(
         }
         let source = parsed.source();
         let id = parsed.id().to_string();
-        if !drive.transcripts.is_archived(&drive.paths, source, &id).await && drive.providers.has_resident(source, &id) {
+        let meta = all_meta.get(&key_of(source, &id)).cloned();
+        if is_active_non_chat_resident(drive, source, &id, meta.as_ref()).await {
             // If a summary already exists on disk (e.g. an instant chat or an
             // external session deliberately excluded from `sessions`), never
             // fall through to `FreshResident`.
             if drive.transcripts.find_summary(&drive.paths, source, &id).await.is_some() {
-                return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
-            }
-            let meta = all_meta.get(&key_of(source, &id)).cloned();
-            if meta
-                .as_ref()
-                .and_then(|m| m.cwd.as_deref())
-                .is_some_and(|c| is_chat_path(&drive.paths, Path::new(c)))
-            {
                 return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
             }
             return Ok(ResolvedTarget::FreshResident { source, id, meta });
@@ -448,12 +473,7 @@ pub(in crate::agents) async fn resolve_target(
         let Some(parsed) = AgentsCaller::parse(k) else {
             continue;
         };
-        if meta.cwd.as_deref().is_some_and(|c| is_chat_path(&drive.paths, Path::new(c))) {
-            continue;
-        }
-        if !drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await
-            && drive.providers.has_resident(parsed.source(), parsed.id())
-        {
+        if is_active_non_chat_resident(drive, parsed.source(), parsed.id(), Some(meta)).await {
             seen_keys.insert(k.clone());
             matches.push(ResolvedTarget::FreshResident {
                 source: parsed.source(),
@@ -518,13 +538,13 @@ pub(in crate::agents) async fn validate_caller(
     if let Some(sessions) = listed {
         if let Some(summary) = sessions
             .iter()
-            .find(|s| s.source == caller.source() && s.id == caller.id() && s.scope == SessionScope::Owned && !is_chat(&drive.paths, s))
+            .find(|s| s.source == caller.source() && s.id == caller.id() && is_driven_readable_summary(&drive.paths, s))
         {
             return Ok(Some(summary.clone()));
         }
     }
     if let Some(summary) = drive.transcripts.find_summary(&drive.paths, caller.source(), caller.id()).await {
-        if summary.scope == SessionScope::Owned && !is_chat(&drive.paths, &summary) {
+        if is_driven_readable_summary(&drive.paths, &summary) {
             return Ok(Some(summary));
         }
         return Err(forbidden());

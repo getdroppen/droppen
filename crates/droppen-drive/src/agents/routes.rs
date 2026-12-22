@@ -30,7 +30,10 @@ pub use types::{
     StartAgentSessionResponse, StartPermissionSource, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse,
 };
 
-pub(super) use resolve::{bus_send_options, can_receive, is_chat, is_chat_path, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
+pub(super) use resolve::{
+    bus_send_options, can_receive, is_chat, is_driven_readable_session, is_driven_readable_summary, resolve_target, validate_caller, AgentRequestCtx,
+    ResolvedTarget,
+};
 
 /// List sessions visible on the local agent bus.
 pub const AGENTS_LIST_PATH: &str = "/api/agents";

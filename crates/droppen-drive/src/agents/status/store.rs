@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 use droppen_base::time::now_ms;
 use droppen_instance::db::scope::{AGENT_STATUS, AGENT_STATUS_ALL, AGENT_STATUS_LAST, AGENT_STATUS_MUTED, AGENT_STATUS_PENDING};
 use droppen_instance::paths::Paths;
+use droppen_sessions::Source;
 
 use crate::Drive;
 
 use super::super::bus::read_text_as;
+use super::super::routes::is_driven_readable_session;
 use super::super::store::{self, AgentSessionMeta};
 use super::super::token::AgentsCaller;
 use super::{Drove, StatusEvent, STATUS_SENDER};
@@ -139,14 +141,43 @@ impl WatchStore<'_> {
             .kv_scope(AGENT_STATUS_ALL)
             .into_iter()
             .filter_map(|(receiver, raw)| {
-                let events: BTreeSet<StatusEvent> = serde_json::from_str(&raw).ok()?;
+                let mut events: BTreeSet<StatusEvent> = serde_json::from_str(&raw).ok()?;
+                events.retain(|event| event.allowed_for_wildcard());
                 (!events.is_empty()).then_some((receiver, events))
             })
             .collect()
     }
 
-    pub(super) fn has_wildcard(&self) -> bool {
-        !self.all_wildcard().is_empty()
+    /// Keep only non-archived wildcard subscribers. Archived subscribers keep
+    /// their row in [`AGENT_STATUS_ALL`] so unarchiving resumes delivery, but
+    /// receive no delivery attempts while archived.
+    pub(super) async fn filter_active_wildcard(drive: &Drive, raw: &Wildcard) -> Wildcard {
+        if raw.is_empty() {
+            return Wildcard::new();
+        }
+        let mut active = Wildcard::new();
+        for (receiver, events) in raw {
+            let Some(parsed) = AgentsCaller::parse(receiver) else {
+                continue;
+            };
+            if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
+                continue;
+            }
+            active.insert(receiver.clone(), events.clone());
+        }
+        active
+    }
+
+    /// Active wildcard subscribers eligible to hear about `(source, id)`.
+    /// Reads [`AGENT_STATUS_ALL`] once and skips the session eligibility check
+    /// when no active wildcard subscriber exists.
+    pub(super) async fn wildcard_for_subject(&self, drive: &Drive, source: Source, id: &str) -> Wildcard {
+        let raw = self.all_wildcard();
+        let active = Self::filter_active_wildcard(drive, &raw).await;
+        if active.is_empty() || !is_driven_readable_session(drive, source, id).await {
+            return Wildcard::new();
+        }
+        active
     }
 
     pub(super) fn set_muted(&self, receiver: &str, muted: bool) {
@@ -187,32 +218,28 @@ impl WatchStore<'_> {
         AgentsCaller::parse(subject).and_then(|parsed| store::get_meta(paths, parsed.source(), parsed.id()))
     }
 
-    pub(super) fn watchers_of(&self, subject: &str, include_wildcard: bool) -> Vec<Watcher> {
+    pub(super) fn watchers_of(&self, subject: &str, wildcard: &Wildcard) -> Vec<Watcher> {
         let row = self.read_row(subject);
         let meta = row.report_to_receipts.then(|| self.meta_of(subject)).flatten();
-        let wildcard = if include_wildcard { self.all_wildcard() } else { Wildcard::new() };
-        watchers(subject, meta.as_ref(), &row, &wildcard, &|receiver| self.is_muted(receiver))
+        watchers(subject, meta.as_ref(), &row, wildcard, &|receiver| self.is_muted(receiver))
     }
 
-    pub(super) fn watching(&self) -> (Watching, Wildcard) {
+    pub(super) fn watching_with(&self, wildcard: &Wildcard) -> Watching {
         let paths = self.0;
         let muted: HashSet<String> = store::db(paths).kv_scope(AGENT_STATUS_MUTED).into_keys().collect();
         let rows = self.all_rows();
-        let wildcard = self.all_wildcard();
         let metas = if rows.values().any(|row| row.report_to_receipts) {
             store::all_meta(paths)
         } else {
             Default::default()
         };
-        let watching = rows
-            .into_iter()
+        rows.into_iter()
             .filter_map(|(subject, row)| {
                 let meta = row.report_to_receipts.then(|| metas.get(&subject)).flatten();
-                let found = watchers(&subject, meta, &row, &wildcard, &|r| muted.contains(r));
+                let found = watchers(&subject, meta, &row, wildcard, &|r| muted.contains(r));
                 (!found.is_empty()).then_some((subject, found))
             })
-            .collect();
-        (watching, wildcard)
+            .collect()
     }
 
     /// The `reportTo` `subject` reports to by default, when its receipts are on.
@@ -348,104 +375,70 @@ pub(super) fn forget_held(drive: &Drive, subject: &str) {
     store::db(&drive.paths).kv_remove(AGENT_STATUS_PENDING, &format!("{HELD_PREFIX}{subject}"));
 }
 
+async fn is_gone(drive: &Drive, source: Source, id: &str) -> bool {
+    !drive.providers.has_resident(source, id)
+        && !drive.transcripts.is_archived(&drive.paths, source, id).await
+        && drive.transcripts.find_summary(&drive.paths, source, id).await.is_none()
+}
+
+async fn prune_if_gone(drive: &Drive, session: &str, miss_key: &str) -> bool {
+    let Some(parsed) = AgentsCaller::parse(session) else {
+        return false;
+    };
+    let gone = is_gone(drive, parsed.source(), parsed.id()).await;
+    let misses = drive.agent_status.tracker().count_miss(miss_key, gone);
+    if misses >= PRUNE_AFTER_MISSES {
+        drive.agent_status.tracker().misses.remove(miss_key);
+        true
+    } else {
+        false
+    }
+}
+
 /// Forget the watch rows (and wildcard subscriptions) of sessions that are gone
 /// for good: no summary, no process, and not archived, on [`PRUNE_AFTER_MISSES`]
 /// checks in a row. An archived session keeps its row, so unarchiving it finds
 /// it watched as before.
 pub(super) async fn prune_rows(drive: &Drive) {
-    let rows = WatchStore(&drive.paths).all_rows();
+    let store = WatchStore(&drive.paths);
     let mut forgot = false;
-    for subject in rows.keys() {
-        let Some(parsed) = AgentsCaller::parse(subject) else { continue };
-        let (source, id) = (parsed.source(), parsed.id());
-        let gone = !drive.providers.has_resident(source, id)
-            && !drive.transcripts.is_archived(&drive.paths, source, id).await
-            && drive.transcripts.find_summary(&drive.paths, source, id).await.is_none();
-        let misses = {
-            let mut tracker = drive.agent_status.tracker();
-            if gone {
-                let misses = tracker.misses.entry(subject.clone()).or_default();
-                *misses += 1;
-                *misses
-            } else {
-                tracker.misses.remove(subject);
-                0
-            }
-        };
-        if misses >= PRUNE_AFTER_MISSES {
+    for subject in store.all_rows().keys() {
+        if prune_if_gone(drive, subject, subject).await {
             tracing::debug!(session = %subject, "agents: forgetting the status watch of a session that is gone");
             let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-            store::db(&drive.paths).kv_remove(AGENT_STATUS, subject);
-            store::db(&drive.paths).kv_remove(AGENT_STATUS_LAST, subject);
-            drive.agent_status.tracker().misses.remove(subject);
+            let db = store::db(&drive.paths);
+            db.kv_remove(AGENT_STATUS, subject);
+            db.kv_remove(AGENT_STATUS_LAST, subject);
             forgot = true;
         }
     }
-    let wildcard = WatchStore(&drive.paths).all_wildcard();
-    for receiver in wildcard.keys() {
-        let Some(parsed) = AgentsCaller::parse(receiver) else { continue };
-        let (source, id) = (parsed.source(), parsed.id());
-        let gone = !drive.providers.has_resident(source, id)
-            && !drive.transcripts.is_archived(&drive.paths, source, id).await
-            && drive.transcripts.find_summary(&drive.paths, source, id).await.is_none();
+    for receiver in store.all_wildcard().keys() {
         let miss_key = format!("all|{receiver}");
-        let misses = {
-            let mut tracker = drive.agent_status.tracker();
-            if gone {
-                let misses = tracker.misses.entry(miss_key.clone()).or_default();
-                *misses += 1;
-                *misses
-            } else {
-                tracker.misses.remove(&miss_key);
-                0
-            }
-        };
-        if misses >= PRUNE_AFTER_MISSES {
+        if prune_if_gone(drive, receiver, &miss_key).await {
             tracing::debug!(session = %receiver, "agents: forgetting the wildcard status subscription of a session that is gone");
             let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
             store::db(&drive.paths).kv_remove(AGENT_STATUS_ALL, receiver);
-            drive.agent_status.tracker().misses.remove(&miss_key);
             forgot = true;
         }
     }
     let db = store::db(&drive.paths);
-    let rows = WatchStore(&drive.paths).all_rows();
-    let has_wildcard = WatchStore(&drive.paths).has_wildcard();
+    let rows = store.all_rows();
+    let has_wildcard = !store.all_wildcard().is_empty();
     for subject in db.kv_scope(AGENT_STATUS_LAST).into_keys() {
         if rows.contains_key(&subject) {
             continue;
         }
-        if !has_wildcard {
-            db.kv_remove(AGENT_STATUS_LAST, &subject);
-            continue;
-        }
-        // Keep debounce markers for live sessions watched only through a
-        // wildcard subscription so the same waiting/turn state is not
-        // re-delivered after each prune cycle.
-        let Some(parsed) = AgentsCaller::parse(&subject) else {
-            db.kv_remove(AGENT_STATUS_LAST, &subject);
-            continue;
+        let remove = if !has_wildcard || AgentsCaller::parse(&subject).is_none() {
+            true
+        } else {
+            // Keep debounce markers for live sessions watched only through a
+            // wildcard subscription so the same waiting/turn state is not
+            // re-delivered after each prune cycle.
+            prune_if_gone(drive, &subject, &format!("last|{subject}")).await
         };
-        let (source, id) = (parsed.source(), parsed.id());
-        let gone = !drive.providers.has_resident(source, id)
-            && !drive.transcripts.is_archived(&drive.paths, source, id).await
-            && drive.transcripts.find_summary(&drive.paths, source, id).await.is_none();
-        let miss_key = format!("last|{subject}");
-        let misses = {
-            let mut tracker = drive.agent_status.tracker();
-            if gone {
-                let misses = tracker.misses.entry(miss_key.clone()).or_default();
-                *misses += 1;
-                *misses
-            } else {
-                tracker.misses.remove(&miss_key);
-                0
-            }
-        };
-        if misses >= PRUNE_AFTER_MISSES {
+        if remove {
             let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
             db.kv_remove(AGENT_STATUS_LAST, &subject);
-            drive.agent_status.tracker().misses.remove(&miss_key);
         }
     }
     if forgot {
