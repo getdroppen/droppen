@@ -47,7 +47,7 @@ use crate::feed::global::GlobalFeed;
 use crate::routes::{spawn_refusal, validate_flags};
 use crate::Drive;
 
-use super::super::bus::{wrap_initial_agent_prompt, wrap_schedule_prompt, ScheduleEnvelope, ThrottleError};
+use super::super::bus::{wrap_initial_agent_prompt, wrap_schedule_prompt, ScheduleEnvelope, StartReservation, ThrottleError};
 use super::super::store::{self, AgentAccount, AgentSessionMeta, AuditAction, LOCAL_ACCOUNT};
 use super::super::token::AgentsCaller;
 use super::resolve::{account_pick, is_chat_path, sender_display_name, AccountPick};
@@ -372,191 +372,109 @@ fn throttled(error: ThrottleError, limits: super::super::AgentsLimits) -> ApiErr
     }
 }
 
-/// Start the session `checked` describes, for `origin`.
-pub(crate) async fn launch(
-    drive: Arc<Drive>,
-    global: Arc<GlobalFeed>,
-    checked: Checked,
-    status_receipts: bool,
-    origin: Origin,
-) -> Result<StartAgentSessionResponse, ApiError> {
-    let drive = &drive;
-    let caller_ref = origin.caller_ref();
-    let report_to = origin.report_to(checked.report_to.as_deref());
+/// Resolved model, effort and permission for a launch.
+struct StartChoices {
+    model_rule: droppen_provider::models::ModelRule,
+    model: Option<String>,
+    effort: Option<String>,
+    permission: Option<String>,
+    permission_source: StartPermissionSource,
+}
 
+async fn resolve_start_choices(drive: &Drive, checked: &mut Checked) -> StartChoices {
     // Full-featured parity with Droppen's New Session UI: any valid permission
     // mode (including dangerous modes) is accepted when explicitly provided.
     // Omitted model/effort inherit the UI's stored composer defaults for CLI
     // sources; omitted permission defaults to the provider's safe `auto` mode
     // (never inheriting stored UI defaults, dangerous or otherwise, #563).
     let model_rule = drive.providers.model_rule(checked.source);
-    let effective_model = match checked.model {
+    let model = match checked.model.take() {
         Some(model) => Some(model),
         None if checked.acp_agent.is_none() => ui_default_model(drive, checked.source).await,
         None => None,
     };
-    let effective_effort = match checked.effort {
+    let effort = match checked.effort.take() {
         Some(effort) => Some(effort),
         None if checked.acp_agent.is_none() => ui_default_effort(drive, checked.source).await,
         None => None,
     };
-    let (effective_permission, permission_source) = match checked.permission {
+    let (permission, permission_source) = match checked.permission.take() {
         Some(explicit) => (Some(explicit), StartPermissionSource::Explicit),
         None => (
             default_start_permission(drive, checked.source, checked.acp_agent.as_deref()).await,
             StartPermissionSource::Default,
         ),
     };
+    StartChoices {
+        model_rule,
+        model,
+        effort,
+        permission,
+        permission_source,
+    }
+}
 
+async fn reserve_start_slot<'a>(drive: &'a Drive, origin: &Origin, caller_ref: &str) -> Result<StartReservation<'a>, ApiError> {
     // An agent's starts count against its own hourly and active limits; a
     // schedule's against the one bucket every schedule shares, so that no
     // session's quota is spent by a timer and no timer by a session.
     let limits = drive.agents.limits();
-    let mut reservation = match &origin {
+    match origin {
         Origin::Agent { owned_sessions, .. } => {
             let all_meta = store::all_meta(&drive.paths);
-            let active_created = count_active_spawned(drive, &caller_ref, owned_sessions, &all_meta).await;
-            drive.agents.reserve_start(&caller_ref, active_created, Instant::now())
+            let active_created = count_active_spawned(drive, caller_ref, owned_sessions, &all_meta).await;
+            drive.agents.reserve_start(caller_ref, active_created, Instant::now())
         }
         Origin::Schedule(_) => drive.agents.reserve_scheduled_start(Instant::now()),
     }
-    .map_err(|error| throttled(error, limits))?;
+    .map_err(|error| throttled(error, limits))
+}
 
+async fn resolve_start_account(
+    drive: &Drive,
+    source: Source,
+    pick: AccountPick,
+    effective_model: Option<&str>,
+) -> Result<(AccountChoice, Option<AgentAccount>), ApiError> {
     // The login is settled before the envelope is written, so that what the
     // session is told, what is recorded and what it starts on are one login.
     // Absent, it is where New Session starts with nothing picked
     // (`RunHost::start_account`, the spawn's own rule), asked here rather than
     // left to the spawn. An ACP agent has no account; `null` asks for none.
-    let (account_choice, account) = match (checked.account, AccountProvider::of(checked.source)) {
-        (AccountPick::Unset, None) => (AccountChoice::Unset, None),
-        (AccountPick::Local, None) => (AccountChoice::Local, None),
-        (AccountPick::Local, Some(_)) => (AccountChoice::Local, Some(AgentAccount::local())),
-        (AccountPick::Account { id, name }, _) => (AccountChoice::Account(id.clone()), Some(AgentAccount { id: Some(id), name })),
-        (AccountPick::Unset, Some(provider)) => match drive.injections.host.start_account(provider, effective_model.as_deref()).await {
+    match (pick, AccountProvider::of(source)) {
+        (AccountPick::Unset, None) => Ok((AccountChoice::Unset, None)),
+        (AccountPick::Local, None) => Ok((AccountChoice::Local, None)),
+        (AccountPick::Local, Some(_)) => Ok((AccountChoice::Local, Some(AgentAccount::local()))),
+        (AccountPick::Account { id, name }, _) => Ok((AccountChoice::Account(id.clone()), Some(AgentAccount { id: Some(id), name }))),
+        (AccountPick::Unset, Some(provider)) => match drive.injections.host.start_account(provider, effective_model).await {
             Some(id) => {
                 let name = drive.accounts.get(&id).await.map_or_else(|| id.clone(), |found| found.label);
-                (AccountChoice::Account(id.clone()), Some(AgentAccount { id: Some(id), name }))
+                Ok((AccountChoice::Account(id.clone()), Some(AgentAccount { id: Some(id), name })))
             }
-            None => {
-                reservation.rollback();
-                return Err(ApiError::bad_request(format!(
-                    "no {} accounts configured; add an account (including local login) in Settings first",
-                    provider.label()
-                )));
-            }
+            None => Err(ApiError::bad_request(format!(
+                "no {} accounts configured; add an account (including local login) in Settings first",
+                provider.label()
+            ))),
         },
-    };
-
-    let (wrapped, qid) = match &origin {
-        Origin::Agent {
-            caller, caller_summary, qid, ..
-        } => {
-            let caller_meta = store::get_meta(&drive.paths, caller.source(), caller.id());
-            let from_name = sender_display_name(&drive.paths, caller, caller_summary.as_ref(), caller_meta.as_ref());
-            let wrapped = wrap_initial_agent_prompt(
-                &caller_ref,
-                &from_name,
-                &report_to,
-                account.as_ref(),
-                effective_permission.as_deref(),
-                permission_source.as_str(),
-                &checked.prompt,
-            );
-            (wrapped, qid.clone())
-        }
-        Origin::Schedule(run) => {
-            let envelope = ScheduleEnvelope {
-                schedule_id: &run.schedule_id,
-                schedule_name: &run.name,
-                run_id: &run.run_id,
-                trigger: run.trigger,
-                scheduled_for: &run.scheduled_for,
-                late_by: run.late_by,
-                report_to: (!report_to.is_empty()).then_some(report_to.as_str()),
-                account: account.as_ref(),
-                permission: effective_permission.as_deref(),
-                permission_source: permission_source.as_str(),
-            };
-            (wrap_schedule_prompt(&envelope, &checked.prompt), None)
-        }
-    };
-
-    // The login the session runs under: an account's own model is what its
-    // CLI runs when none is picked.
-    let models_query = droppen_provider::models::ModelsQuery {
-        source: checked.source,
-        account_id: account.as_ref().and_then(|account| account.id.clone()),
-        acp_agent: checked.acp_agent.clone(),
-    };
-    let options = SendOptions {
-        model: effective_model.clone(),
-        effort: effective_effort.clone(),
-        permission: effective_permission.clone(),
-        use_default_account: true,
-        account: account_choice,
-        message_id: qid,
-        acp_agent: checked.acp_agent,
-        ..SendOptions::default()
-    };
-
-    let source = checked.source;
-    let id = match drive.providers.start_new_session(source, &checked.cwd, &wrapped, &options).await {
-        Ok(id) => {
-            reservation.mark_spawned();
-            id
-        }
-        Err(error) => {
-            reservation.rollback();
-            return Err(spawn_refusal(error, "cannot start session"));
-        }
-    };
-    // The new session's id is known only now, so its opening prompt goes on
-    // record after the spawn; a first turn that ends before this is the one
-    // `status::adopt` reports, and takes the record with it. A schedule is no
-    // session waiting on the new one: its prompt starts a chain of its own.
-    match &origin {
-        Origin::Agent { .. } => {
-            super::status::note_bus_input(drive, source, &id, options.message_id.as_deref(), &caller_ref);
-        }
-        Origin::Schedule(_) => {
-            drive.agent_status.note_plugin_input(source, &id, None);
-        }
     }
+}
 
-    if let Some(ref title) = checked.title {
-        if let Err(error) = drive.titles.set(source, &id, title).await {
-            tracing::warn!(session = %id, %error, "agents: cannot set title on spawned session");
-        }
-    }
-    if let Err(error) = drive
-        .composer
-        .record_start_choice(
-            source,
-            model_rule,
-            &id,
-            effective_model.as_deref(),
-            effective_effort.as_deref(),
-            effective_permission.as_deref(),
-        )
-        .await
-    {
-        tracing::warn!(session = %id, %error, "agents: cannot record start choices on spawned session");
-    }
+struct SpawnedSession {
+    id: String,
+    session_ref: String,
+    agent_name: Option<String>,
+    git_branch: Option<String>,
+    discovered_title: Option<String>,
+}
 
-    // An agent waits for an answer that says what the session is called and
-    // what it runs on, which its CLI may take seconds to say. A schedule has
-    // no use for either, and its run is written down when this returns: it
-    // asks once and waits for nothing, so that a stop meanwhile does not leave
-    // a session no run knows of.
-    let answers = matches!(origin, Origin::Agent { .. });
-
+async fn discover_spawned_metadata(drive: &Drive, source: Source, id: String, poll_for_name: bool) -> SpawnedSession {
     // Short bounded poll for Claude CLI's peer `agent_name` (and `git_branch`)
     // so the returned `agentName` is immediately usable for addressing.
     let mut agent_name: Option<String> = None;
     let mut git_branch: Option<String> = None;
     let mut discovered_title: Option<String> = None;
     if drive.providers.capabilities(source).questions {
-        let attempts = if answers { AGENT_NAME_POLL_ATTEMPTS } else { 1 };
+        let attempts = if poll_for_name { AGENT_NAME_POLL_ATTEMPTS } else { 1 };
         for attempt in 0..attempts {
             if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, &id).await {
                 if git_branch.is_none() {
@@ -587,102 +505,301 @@ pub(crate) async fn launch(
             discovered_title = Some(summary.title);
         }
     }
-
-    let created_at = iso8601(std::time::SystemTime::now());
     let session_ref = key_of(source, &id);
-    // Before the lineage, which is what makes the `reportTo` a watcher, so a
-    // turn that ends in between finds both. Only sessions started from here
-    // on are watched by default: lineage written before status receipts
-    // existed has no such row.
-    if status_receipts {
-        super::status::set_receipts(&drive.paths, &session_ref, true);
+    SpawnedSession {
+        id,
+        session_ref,
+        agent_name,
+        git_branch,
+        discovered_title,
     }
-    store::save_meta(
-        &drive.paths,
-        source,
-        &id,
-        &AgentSessionMeta {
-            created_by: caller_ref.clone(),
-            report_to: report_to.clone(),
-            created_at,
-            cwd: Some(checked.cwd.clone()),
-            agent_name: agent_name.clone(),
-            account: account.clone(),
-            permission: effective_permission.clone(),
-            permission_source: Some(permission_source.as_str().to_string()),
-        },
-    );
-    reservation.commit();
+}
 
-    let account_note = account
-        .as_ref()
-        .map(|account| format!(", account={}", account.describe()))
-        .unwrap_or_default();
-    let account_line = account
-        .as_ref()
-        .map(|account| format!("account={}\n", account.id.as_deref().unwrap_or(LOCAL_ACCOUNT)))
-        .unwrap_or_default();
-    let perm_label = effective_permission.as_deref().unwrap_or("default");
-    let perm_source = permission_source.as_str();
-    let audit_payload = format!(
-        "source={}\ncwd={}\npermission={perm_label}\npermission_source={perm_source}\n{account_line}prompt={}",
-        source, checked.cwd, checked.prompt
-    );
-    store::record_audit(
-        &drive.paths,
-        &AuditAction {
-            caller_ref: &caller_ref,
-            action: "start_session",
-            target_ref: Some(&session_ref),
-            request_id: None,
-            summary: &format!(
-                "started {} session in {} (permission={perm_label}, permission_source={perm_source}{account_note})",
-                source, checked.cwd
-            ),
-            reason: None,
-            content: &audit_payload,
-        },
-    );
-    global.request_refresh(Some((source, &id)));
-    drive.agent_status.invalidate();
-    // Off the response path: a first turn that hit a limit may wait for the
-    // rotation's decision.
-    tokio::spawn({
-        let (drive, id) = (drive.clone(), id.clone());
-        async move { super::status::adopt(&drive, source, &id).await }
-    });
+/// Settled launch inputs shared across envelope building, post-spawn
+/// registration, lineage persistence and audit logging.
+struct LaunchPlan {
+    source: Source,
+    cwd: String,
+    prompt: String,
+    title: Option<String>,
+    status_receipts: bool,
+    caller_ref: String,
+    report_to: String,
+    choices: StartChoices,
+    account: Option<AgentAccount>,
+}
 
-    // What the session runs on, as its CLI says: an ACP session's own word
-    // once its first message set it, else what was picked — accepted, since
-    // the start was — and an ACP agent's own default for what was not. Asked
-    // last, as it may wait for that first message: a caller that gives up
-    // meanwhile loses this answer, not the session's lineage or its record.
-    let started_on = match drive.providers.models(source).filter(|_| answers) {
-        Some(models) => {
-            models
-                .started_on(&models_query, &id, effective_model.as_deref(), effective_effort.as_deref())
-                .await
+impl LaunchPlan {
+    fn wrap_prompt(&self, drive: &Drive, origin: &Origin) -> (String, Option<String>) {
+        match origin {
+            Origin::Agent {
+                caller, caller_summary, qid, ..
+            } => {
+                let caller_meta = store::get_meta(&drive.paths, caller.source(), caller.id());
+                let from_name = sender_display_name(&drive.paths, caller, caller_summary.as_ref(), caller_meta.as_ref());
+                let wrapped = wrap_initial_agent_prompt(
+                    &self.caller_ref,
+                    &from_name,
+                    &self.report_to,
+                    self.account.as_ref(),
+                    self.choices.permission.as_deref(),
+                    self.choices.permission_source.as_str(),
+                    &self.prompt,
+                );
+                (wrapped, qid.clone())
+            }
+            Origin::Schedule(run) => {
+                let envelope = ScheduleEnvelope {
+                    schedule_id: &run.schedule_id,
+                    schedule_name: &run.name,
+                    run_id: &run.run_id,
+                    trigger: run.trigger,
+                    scheduled_for: &run.scheduled_for,
+                    late_by: run.late_by,
+                    report_to: (!self.report_to.is_empty()).then_some(self.report_to.as_str()),
+                    account: self.account.as_ref(),
+                    permission: self.choices.permission.as_deref(),
+                    permission_source: self.choices.permission_source.as_str(),
+                };
+                (wrap_schedule_prompt(&envelope, &self.prompt), None)
+            }
         }
-        None => droppen_provider::models::StartedOn::picked(effective_model.as_deref(), effective_effort.as_deref()),
+    }
+
+    fn spawn_request(
+        &self,
+        account_choice: AccountChoice,
+        acp_agent: Option<String>,
+        message_id: Option<String>,
+    ) -> (droppen_provider::models::ModelsQuery, SendOptions) {
+        // The login the session runs under: an account's own model is what its
+        // CLI runs when none is picked.
+        let models_query = droppen_provider::models::ModelsQuery {
+            source: self.source,
+            account_id: self.account.as_ref().and_then(|account| account.id.clone()),
+            acp_agent: acp_agent.clone(),
+        };
+        let options = SendOptions {
+            model: self.choices.model.clone(),
+            effort: self.choices.effort.clone(),
+            permission: self.choices.permission.clone(),
+            use_default_account: true,
+            account: account_choice,
+            message_id,
+            acp_agent,
+            ..SendOptions::default()
+        };
+        (models_query, options)
+    }
+
+    async fn register_spawned(&self, drive: &Drive, origin: &Origin, id: &str, message_id: Option<&str>) {
+        // The new session's id is known only now, so its opening prompt goes on
+        // record after the spawn; a first turn that ends before this is the one
+        // `status::adopt` reports, and takes the record with it. A schedule is no
+        // session waiting on the new one: its prompt starts a chain of its own.
+        match origin {
+            Origin::Agent { .. } => {
+                super::status::note_bus_input(drive, self.source, id, message_id, &self.caller_ref);
+            }
+            Origin::Schedule(_) => {
+                drive.agent_status.note_plugin_input(self.source, id, None);
+            }
+        }
+
+        if let Some(ref title) = self.title {
+            if let Err(error) = drive.titles.set(self.source, id, title).await {
+                tracing::warn!(session = %id, %error, "agents: cannot set title on spawned session");
+            }
+        }
+        if let Err(error) = drive
+            .composer
+            .record_start_choice(
+                self.source,
+                self.choices.model_rule,
+                id,
+                self.choices.model.as_deref(),
+                self.choices.effort.as_deref(),
+                self.choices.permission.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(session = %id, %error, "agents: cannot record start choices on spawned session");
+        }
+    }
+
+    fn persist_lineage_and_audit(&self, drive: &Arc<Drive>, global: &GlobalFeed, spawned: &SpawnedSession, reservation: StartReservation<'_>) {
+        let created_at = iso8601(std::time::SystemTime::now());
+        // Before the lineage, which is what makes the `reportTo` a watcher, so a
+        // turn that ends in between finds both. Only sessions started from here
+        // on are watched by default: lineage written before status receipts
+        // existed has no such row.
+        if self.status_receipts {
+            super::status::set_receipts(&drive.paths, &spawned.session_ref, true);
+        }
+        store::save_meta(
+            &drive.paths,
+            self.source,
+            &spawned.id,
+            &AgentSessionMeta {
+                created_by: self.caller_ref.clone(),
+                report_to: self.report_to.clone(),
+                created_at,
+                cwd: Some(self.cwd.clone()),
+                agent_name: spawned.agent_name.clone(),
+                account: self.account.clone(),
+                permission: self.choices.permission.clone(),
+                permission_source: Some(self.choices.permission_source.as_str().to_string()),
+            },
+        );
+        reservation.commit();
+
+        self.record_audit(drive, &spawned.session_ref);
+        global.request_refresh(Some((self.source, &spawned.id)));
+        drive.agent_status.invalidate();
+        // Off the response path: a first turn that hit a limit may wait for the
+        // rotation's decision.
+        tokio::spawn({
+            let (drive, source, id) = (drive.clone(), self.source, spawned.id.clone());
+            async move { super::status::adopt(&drive, source, &id).await }
+        });
+    }
+
+    fn record_audit(&self, drive: &Drive, session_ref: &str) {
+        let account_note = self
+            .account
+            .as_ref()
+            .map(|account| format!(", account={}", account.describe()))
+            .unwrap_or_default();
+        let account_line = self
+            .account
+            .as_ref()
+            .map(|account| format!("account={}\n", account.id.as_deref().unwrap_or(LOCAL_ACCOUNT)))
+            .unwrap_or_default();
+        let perm_label = self.choices.permission.as_deref().unwrap_or("default");
+        let perm_source = self.choices.permission_source.as_str();
+        let audit_payload = format!(
+            "source={}\ncwd={}\npermission={perm_label}\npermission_source={perm_source}\n{account_line}prompt={}",
+            self.source, self.cwd, self.prompt
+        );
+        store::record_audit(
+            &drive.paths,
+            &AuditAction {
+                caller_ref: &self.caller_ref,
+                action: "start_session",
+                target_ref: Some(session_ref),
+                request_id: None,
+                summary: &format!(
+                    "started {} session in {} (permission={perm_label}, permission_source={perm_source}{account_note})",
+                    self.source, self.cwd
+                ),
+                reason: None,
+                content: &audit_payload,
+            },
+        );
+    }
+
+    async fn resolve_started_on(
+        &self,
+        drive: &Drive,
+        models_query: &droppen_provider::models::ModelsQuery,
+        id: &str,
+        answers: bool,
+    ) -> droppen_provider::models::StartedOn {
+        // What the session runs on, as its CLI says: an ACP session's own word
+        // once its first message set it, else what was picked — accepted, since
+        // the start was — and an ACP agent's own default for what was not. Asked
+        // last, as it may wait for that first message: a caller that gives up
+        // meanwhile loses this answer, not the session's lineage or its record.
+        match drive.providers.models(self.source).filter(|_| answers) {
+            Some(models) => {
+                models
+                    .started_on(models_query, id, self.choices.model.as_deref(), self.choices.effort.as_deref())
+                    .await
+            }
+            None => droppen_provider::models::StartedOn::picked(self.choices.model.as_deref(), self.choices.effort.as_deref()),
+        }
+    }
+
+    fn into_response(self, spawned: SpawnedSession, started_on: droppen_provider::models::StartedOn) -> StartAgentSessionResponse {
+        StartAgentSessionResponse {
+            session_ref: spawned.session_ref,
+            source: self.source,
+            id: spawned.id,
+            agent_name: spawned.agent_name,
+            title: self.title.or(spawned.discovered_title),
+            cwd: self.cwd,
+            git_branch: spawned.git_branch,
+            account: self.account,
+            model: started_on.model,
+            effort: started_on.effort,
+            choice_confirmed: started_on.confirmed,
+            model_confirmed: started_on.model_confirmed,
+            permission: self.choices.permission,
+            permission_source: self.choices.permission_source,
+            created_by: self.caller_ref,
+            report_to: self.report_to,
+            duplicate: false,
+        }
+    }
+}
+
+/// Start the session `checked` describes, for `origin`.
+pub(crate) async fn launch(
+    drive: Arc<Drive>,
+    global: Arc<GlobalFeed>,
+    checked: Checked,
+    status_receipts: bool,
+    origin: Origin,
+) -> Result<StartAgentSessionResponse, ApiError> {
+    let drive = &drive;
+    let mut checked = checked;
+    let caller_ref = origin.caller_ref();
+    let report_to = origin.report_to(checked.report_to.as_deref());
+    let choices = resolve_start_choices(drive, &mut checked).await;
+    let mut reservation = reserve_start_slot(drive, &origin, &caller_ref).await?;
+
+    let (account_choice, account) = match resolve_start_account(drive, checked.source, checked.account, choices.model.as_deref()).await {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            reservation.rollback();
+            return Err(error);
+        }
     };
 
-    Ok(StartAgentSessionResponse {
-        session_ref,
-        source,
-        id,
-        agent_name,
-        title: checked.title.or(discovered_title),
+    let plan = LaunchPlan {
+        source: checked.source,
         cwd: checked.cwd,
-        git_branch,
-        account,
-        model: started_on.model,
-        effort: started_on.effort,
-        choice_confirmed: started_on.confirmed,
-        model_confirmed: started_on.model_confirmed,
-        permission: effective_permission,
-        permission_source,
-        created_by: caller_ref,
+        prompt: checked.prompt,
+        title: checked.title,
+        status_receipts,
+        caller_ref,
         report_to,
-        duplicate: false,
-    })
+        choices,
+        account,
+    };
+    let (wrapped, qid) = plan.wrap_prompt(drive, &origin);
+    let (models_query, options) = plan.spawn_request(account_choice, checked.acp_agent, qid);
+
+    let id = match drive.providers.start_new_session(plan.source, &plan.cwd, &wrapped, &options).await {
+        Ok(id) => {
+            reservation.mark_spawned();
+            id
+        }
+        Err(error) => {
+            reservation.rollback();
+            return Err(spawn_refusal(error, "cannot start session"));
+        }
+    };
+    plan.register_spawned(drive, &origin, &id, options.message_id.as_deref()).await;
+
+    // An agent waits for an answer that says what the session is called and
+    // what it runs on, which its CLI may take seconds to say. A schedule has
+    // no use for either, and its run is written down when this returns: it
+    // asks once and waits for nothing, so that a stop meanwhile does not leave
+    // a session no run knows of.
+    let answers = matches!(origin, Origin::Agent { .. });
+    let spawned = discover_spawned_metadata(drive, plan.source, id, answers).await;
+    plan.persist_lineage_and_audit(drive, &global, &spawned, reservation);
+    let started_on = plan.resolve_started_on(drive, &models_query, &spawned.id, answers).await;
+    Ok(plan.into_response(spawned, started_on))
 }
