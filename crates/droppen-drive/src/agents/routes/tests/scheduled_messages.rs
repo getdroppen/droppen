@@ -593,6 +593,76 @@ async fn the_envelope_says_who_wrote_the_message() {
     assert_eq!((body.parties.written_by, body.ignorable), (None, vec![]));
 }
 
+/// A plugin's frame and a person on the phone ask over the same device. The
+/// envelope says which of them wrote the message, whether they made the
+/// schedule or changed it: asked through the guard, with the headers the
+/// bridge sets.
+#[tokio::test]
+async fn the_envelope_names_a_plugin_by_its_own_name() {
+    let (_dir, state, cfg, _) = with_target();
+    let routes = gotcha::axum::Router::new()
+        .route("/api/schedules", gotcha::axum::routing::post(api::create_schedule))
+        .route("/api/schedules/{id}", gotcha::axum::routing::patch(api::update_schedule))
+        .with_state(state.clone())
+        .layer(droppen_auth::layer(state.drive.auth.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = gotcha::axum::serve(listener, routes.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+    });
+    let client = reqwest::Client::new();
+    let asks = |plugin: Option<&'static str>, method: reqwest::Method, path: String, body: Value| {
+        use droppen_http::bridge::{CREDENTIAL_HEADER, DEVICE_HEADER, PLUGIN_HEADER};
+        let mut request = client
+            .request(method, format!("http://{address}{path}"))
+            .header(CREDENTIAL_HEADER, state.drive.auth.internal_credential())
+            .header(DEVICE_HEADER, "d-1")
+            .json(&body);
+        if let Some(plugin) = plugin {
+            request = request.header(PLUGIN_HEADER, plugin);
+        }
+        async move {
+            let answer = request.send().await.expect("an answer");
+            let status = answer.status();
+            let answer: Value = answer.json().await.expect("json");
+            assert_eq!(status, 200, "{answer}");
+            id_of(&answer)
+        }
+    };
+    let said_by = |id: String| {
+        let (state, cfg) = (state.clone(), cfg.clone());
+        async move {
+            assert_eq!(due(&state, &id, Duration::ZERO).await.status, ScheduleRunStatus::Delivered);
+            author(&got(&cfg, "target").pop().expect("a message")).to_string()
+        }
+    };
+    let made = |plugin| {
+        asks(
+            plugin,
+            reqwest::Method::POST,
+            "/api/schedules".to_string(),
+            daily(send("claude/target", "hi")),
+        )
+    };
+    let changed = |plugin, id: &str, message: &str| {
+        asks(
+            plugin,
+            reqwest::Method::PATCH,
+            format!("/api/schedules/{id}"),
+            json!({"action": send("claude/target", message)}),
+        )
+    };
+
+    let theirs = made(Some("notes")).await;
+    assert_eq!(said_by(theirs.clone()).await, "plugin:notes");
+    changed(None, &theirs, "ho").await;
+    assert_eq!(said_by(theirs).await, "user", "the person on that device");
+    let mine = made(None).await;
+    assert_eq!(said_by(mine.clone()).await, "user");
+    changed(Some("notes"), &mine, "ho").await;
+    assert_eq!(said_by(mine).await, "plugin:notes");
+}
+
 /// Neither a message, nor the name of a schedule, closes the envelope or opens
 /// another one.
 #[tokio::test]

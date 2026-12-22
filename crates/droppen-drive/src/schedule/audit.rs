@@ -1,12 +1,12 @@
 //! Who did what to which schedule, in the instance's `agent_audit_log`.
 //!
 //! One row for each create, change, delete, approval and run by hand, whoever
-//! asked and over whichever routes: `caller_ref` is a session's ref or a
-//! login, `target_ref` is `schedule/<id>`, and the summary names the fields
-//! that changed and whether the schedule waits for approval after it. What the
-//! fields say is not in it, only a digest of the action. The runs a schedule's
-//! own time makes are in its list of runs, and each session one starts has its
-//! `start_session` row.
+//! asked and over whichever routes: `caller_ref` is a session's ref, a
+//! plugin's (`plugin:<id>`) or a login, `target_ref` is `schedule/<id>`, and the
+//! summary names the fields that changed and whether the schedule waits for
+//! approval after it. What the fields say is not in it, only a digest of the
+//! action. The runs a schedule's own time makes are in its list of runs, and
+//! each session one starts has its `start_session` row.
 
 use serde_json::Value;
 
