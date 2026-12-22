@@ -27,6 +27,8 @@ import {
 } from "@/features/accounts/use-accounts";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
+import { schedulesKey, type Schedule } from "@/features/schedule/approval-model";
+import { usePendingScheduleApproval } from "@/features/schedule/pending-approvals";
 import {
   checkCron,
   describeCron,
@@ -368,6 +370,7 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
       onDone();
     },
   });
@@ -674,7 +677,15 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
   );
 }
 
-function TaskRow({ task }: { task: ScheduledTask }) {
+function TaskRow({
+  task,
+  pendingApproval,
+  onReviewApproval,
+}: {
+  task: ScheduledTask;
+  pendingApproval?: Schedule;
+  onReviewApproval?: (schedule: Schedule) => void;
+}) {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
@@ -693,7 +704,10 @@ function TaskRow({ task }: { task: ScheduledTask }) {
       if (res.error) throw new Error(res.error.error);
       return res.data;
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+    },
   });
 
   const remove = useMutation({
@@ -703,8 +717,18 @@ function TaskRow({ task }: { task: ScheduledTask }) {
       });
       if (res.error) throw new Error(res.error.error);
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+    },
   });
+
+  const waitingApproval = Boolean(pendingApproval) && !task.enabled;
+  const toggleLabel = waitingApproval
+    ? t("waiting for approval — click to review")
+    : task.enabled
+      ? t("enabled — click to pause")
+      : t("paused — click to enable");
 
   const rowErrors = [
     isLoud(task.lastStatus) && task.lastError ? task.lastError : null,
@@ -720,16 +744,27 @@ function TaskRow({ task }: { task: ScheduledTask }) {
           <Button
             variant="ghost"
             disabled={toggle.isPending}
-            onClick={() => toggle.mutate()}
-            title={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
-            aria-label={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
+            onClick={() => {
+              if (waitingApproval && pendingApproval && onReviewApproval) {
+                onReviewApproval(pendingApproval);
+                return;
+              }
+              toggle.mutate();
+            }}
+            title={toggleLabel}
+            aria-label={toggleLabel}
             className="size-5 p-0 pointer-coarse:size-9"
           >
             <span
               data-shape=""
+              data-signal={waitingApproval ? "warn" : undefined}
               className={cn(
                 "size-2 rounded-full bg-current",
-                task.enabled ? "text-accent" : "text-faint opacity-50",
+                waitingApproval
+                  ? "text-warn-fg"
+                  : task.enabled
+                    ? "text-accent"
+                    : "text-faint opacity-50",
               )}
             />
           </Button>
@@ -747,13 +782,19 @@ function TaskRow({ task }: { task: ScheduledTask }) {
           <span>
             {task.expr}
             {" · "}
-            {!task.enabled
-              ? t("paused")
-              : task.nextRunAt
-                ? t("next in {{when}}", { when: formatUntil(task.nextRunAt) })
-                : // Enabled with nothing scheduled is the one state that needs a
-                  // reason: the expression either did not parse or never comes round.
-                  t("no next run — the server could not use this expression")}
+            {waitingApproval ? (
+              <span data-signal="warn" className="text-warn-fg">
+                {t("Waiting for approval")}
+              </span>
+            ) : !task.enabled ? (
+              t("paused")
+            ) : task.nextRunAt ? (
+              t("next in {{when}}", { when: formatUntil(task.nextRunAt) })
+            ) : (
+              // Enabled with nothing scheduled is the one state that needs a
+              // reason: the expression either did not parse or never comes round.
+              t("no next run — the server could not use this expression")
+            )}
           </span>
           <StatusDot task={task} />
         </span>
@@ -830,6 +871,7 @@ export function ScheduleSection() {
   const api = useApi();
   const { t } = useTranslation();
   const [adding, setAdding] = useState(false);
+  const approval = usePendingScheduleApproval();
   const { data, isPending } = useQuery({
     queryKey: scheduledTasksKey(machine),
     // The route declares no failure: a task file that cannot be read is an
@@ -840,6 +882,8 @@ export function ScheduleSection() {
 
   return (
     <SettingsPage>
+      {approval.topSection}
+
       <SettingsColumn className="px-0.5">
         <SettingsHint>
           {t(
@@ -862,7 +906,12 @@ export function ScheduleSection() {
           }
         >
           {tasks.map((task) => (
-            <TaskRow key={task.id} task={task} />
+            <TaskRow
+              key={task.id}
+              task={task}
+              pendingApproval={approval.pendingById.get(task.id)}
+              onReviewApproval={approval.openReview}
+            />
           ))}
         </List>
       </div>
@@ -877,6 +926,8 @@ export function ScheduleSection() {
           </Button>
         )}
       </SettingsColumn>
+
+      {approval.dialog}
     </SettingsPage>
   );
 }
