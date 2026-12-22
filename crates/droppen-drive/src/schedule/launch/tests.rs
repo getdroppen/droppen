@@ -5,11 +5,13 @@ use droppen_base::time::iso8601;
 use droppen_http::error::ApiError;
 use droppen_http::openapi_ext::Optional;
 use droppen_instance::db::scope::AGENT_STATUS;
+use droppen_provider::models::ModelRule;
 use droppen_sessions::Source;
 use gotcha::axum::http::StatusCode;
 
 use super::*;
 use crate::agents::store::{get_meta, list_audit, LOCAL_ACCOUNT};
+use crate::composer_prefs::ComposerChoice;
 use crate::fake::{gate_archive, was_archived, ArchiveOutcome};
 use crate::schedule::after_run;
 use crate::schedule::model::{ScheduleAction, ScheduleStatus, ScheduleTrigger};
@@ -141,6 +143,65 @@ async fn a_schedule_session_reports_to_nobody_unless_asked() {
     assert!(meta.account.is_some(), "the default login, settled before the start");
     assert_eq!(watch_row(&state, "claude/quiet-1"), None);
     assert!(!prompt_of(dir.path(), "quiet").contains("report-to="));
+}
+
+/// What a schedule leaves unset is what `start_session` would start with:
+/// the model and effort New Session remembers, and never its permission mode.
+#[tokio::test]
+async fn a_schedule_starts_on_the_stored_model_and_effort_but_never_the_stored_permission() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    state
+        .drive
+        .composer
+        .update(
+            Source::Claude,
+            ModelRule::NAMED,
+            None,
+            &ComposerChoice {
+                model: Optional(Some("opus".into())),
+                effort: Optional(Some("medium".into())),
+                permission: Optional(Some("acceptEdits".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("remember New Session's choices");
+    let run = fired(&state, dir.path(), "d", "defaults-1", |_| {}).await;
+    assert_eq!(run.status, ScheduleRunStatus::Started);
+    let flags = std::fs::read_to_string(dir.path().join("d").join("fake-start-flags")).expect("flags");
+    let flags: serde_json::Value = serde_json::from_str(&flags).expect("json");
+    // The fake CLI knows no `auto` mode, so its safe default is none at all.
+    assert_eq!(flags, serde_json::json!({"model": "opus", "effort": "medium", "permission": null}));
+}
+
+/// What was there when the schedule was saved is checked again when its time
+/// comes: a directory or a login gone since fails the run, which says why,
+/// and starts nothing.
+#[tokio::test]
+async fn a_directory_or_a_login_gone_since_fails_the_run_and_starts_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    let gone = dir.path().join("gone").to_string_lossy().into_owned();
+    let no_dir = fired(&state, dir.path(), "g", "never-1", |action| action.cwd = gone.clone()).await;
+    let no_login = fired(&state, dir.path(), "l", "never-2", |action| {
+        action.account = Optional(Some("removed since".into()));
+    })
+    .await;
+    for (run, why) in [(no_dir, "not a directory"), (no_login, "removed since")] {
+        assert_eq!(run.status, ScheduleRunStatus::Failed, "{why}");
+        assert_eq!(run.session_ref.0, None, "{why}");
+        assert!(
+            run.error.0.as_deref().is_some_and(|error| error.contains(why)),
+            "{why}: {:?}",
+            run.error.0
+        );
+    }
+    for id in ["g", "l"] {
+        assert!(!dir.path().join(id).join("fake-start-text").exists(), "{id}: nothing was started");
+    }
+    assert_eq!(get_meta(&state.paths, Source::Claude, "never-1"), None);
+    assert_eq!(get_meta(&state.paths, Source::Claude, "never-2"), None);
 }
 
 /// A `reportTo` archived since the schedule was saved does not stop the

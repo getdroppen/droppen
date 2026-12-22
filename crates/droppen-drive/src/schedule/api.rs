@@ -448,6 +448,9 @@ mod tests {
         let cwd = dir.path().to_string_lossy().into_owned();
         let long = "x".repeat(201);
         let gone = dir.path().join("gone").to_string_lossy().into_owned();
+        let chats = droppen_sessions::chats_cwd(&state.paths);
+        std::fs::create_dir_all(&chats).expect("the chats directory");
+        let chats = chats.to_string_lossy().into_owned();
         let cases: Vec<(&str, StartSessionAction)> = vec![
             ("an empty prompt", start_with(Source::Claude, &cwd, "", |_| {})),
             ("a blank prompt", start_with(Source::Claude, &cwd, "   ", |_| {})),
@@ -469,6 +472,7 @@ mod tests {
             ),
             ("no directory", start_with(Source::Claude, " ", "go", |_| {})),
             ("a directory that is gone", start_with(Source::Claude, &gone, "go", |_| {})),
+            ("the instant chats' directory", start_with(Source::Claude, &chats, "go", |_| {})),
             (
                 "a long reportTo",
                 start_with(Source::Claude, &cwd, "go", |a| a.report_to = Optional(Some(long.clone()))),
