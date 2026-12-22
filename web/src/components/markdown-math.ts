@@ -84,6 +84,7 @@ export function prepareMath(text: string): string {
 function rewriteProse(s: string): string {
   let out = "";
   let i = 0;
+  let paraEnd = -1;
   while (i < s.length) {
     const c = s[i]!;
     if (c === "`") {
@@ -116,7 +117,11 @@ function rewriteProse(s: string): string {
     if (c === "$") {
       let n = 1;
       while (s[i + n] === "$") n++;
-      const close = n === 1 ? nextSingleDollar(s, i + 1) : -1;
+      let close = -1;
+      if (n === 1) {
+        if (paraEnd < i + 1) paraEnd = paragraphEndIndex(s, i + 1);
+        close = nextSingleDollar(s, i + 1, paraEnd);
+      }
       if (close >= 0 && isInlineMath(s.slice(i + 1, close), s[close + 1])) {
         out += s.slice(i, close + 1);
         i = close + 1;
@@ -152,9 +157,8 @@ function paragraphEndIndex(s: string, from: number): number {
   return s.length;
 }
 
-/** The next lone `$` in the paragraph, the one the parser would close `$` with; -1 if none. */
-function nextSingleDollar(s: string, from: number): number {
-  const end = paragraphEndIndex(s, from);
+/** The next lone `$` in the paragraph before `end`, the one the parser would close `$` with; -1 if none. */
+function nextSingleDollar(s: string, from: number, end: number): number {
   for (let i = s.indexOf("$", from); i >= 0 && i < end; i = s.indexOf("$", i)) {
     let n = 1;
     while (s[i + n] === "$") n++;

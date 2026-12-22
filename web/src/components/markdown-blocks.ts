@@ -86,29 +86,103 @@ function quoteDepth(prefix: string): number {
   return count;
 }
 
-export function splitMarkdownBlocks(text: string): string[] {
+interface ScanCheckpoint {
+  completedBlocks: string[];
+  blockStartOffset: number;
+  scannedOffset: number;
+  hasContent: boolean;
+  hasList: boolean;
+  hasQuote: boolean;
+  fenceChar: string | null;
+  fenceLen: number;
+  fenceMaxCloseIndent: number;
+  fenceQuotes: number;
+  inDollarMath: boolean;
+  inBracketMath: boolean;
+  inHtmlComment: boolean;
+  singleBlockFallback: boolean;
+}
+
+function emptyCheckpoint(): ScanCheckpoint {
+  return {
+    completedBlocks: [],
+    blockStartOffset: 0,
+    scannedOffset: 0,
+    hasContent: false,
+    hasList: false,
+    hasQuote: false,
+    fenceChar: null,
+    fenceLen: 0,
+    fenceMaxCloseIndent: 3,
+    fenceQuotes: 0,
+    inDollarMath: false,
+    inBracketMath: false,
+    inHtmlComment: false,
+    singleBlockFallback: false,
+  };
+}
+
+/**
+ * Scan lines starting at `cp.scannedOffset` through `text.length`.
+ *
+ * Complete `\n`-terminated lines (outside trailing blank runs or unclosed
+ * blank-line lookaheads) advance `cp` in place so subsequent streaming appends
+ * resume right after the last complete line instead of rescanning from byte 0.
+ * An incomplete final line or trailing blank-line lookahead is evaluated
+ * transiently without mutating `cp`.
+ */
+function scanIncremental(text: string, cp: ScanCheckpoint): string[] {
   if (!text || !text.includes("\n")) return [text];
-  // Reference-style links and footnotes can span arbitrary blocks; keep as one
-  // document so cross-block resolution stays 100% faithful.
-  if (REF_DEF_RE.test(text)) return [text];
+  if (cp.singleBlockFallback) return [text];
 
-  const lines = text.split("\n");
-  const blocks: string[] = [];
-  let blockStart = 0;
-  let hasContent = false;
-  let hasList = false;
-  let hasQuote = false;
+  // Reference-style links and footnotes can span arbitrary blocks; only the
+  // newly appended suffix needs checking because `scannedOffset` is always on a
+  // line boundary.
+  const unchecked = cp.scannedOffset === 0 ? text : text.slice(cp.scannedOffset);
+  if (REF_DEF_RE.test(unchecked)) {
+    cp.singleBlockFallback = true;
+    return [text];
+  }
 
-  let fenceChar: string | null = null;
-  let fenceLen = 0;
-  let fenceMaxCloseIndent = 3;
-  let fenceQuotes = 0;
-  let inDollarMath = false;
-  let inBracketMath = false;
-  let inHtmlComment = false;
+  let blockStartOffset = cp.blockStartOffset;
+  let hasContent = cp.hasContent;
+  let hasList = cp.hasList;
+  let hasQuote = cp.hasQuote;
+  let fenceChar = cp.fenceChar;
+  let fenceLen = cp.fenceLen;
+  let fenceMaxCloseIndent = cp.fenceMaxCloseIndent;
+  let fenceQuotes = cp.fenceQuotes;
+  let inDollarMath = cp.inDollarMath;
+  let inBracketMath = cp.inBracketMath;
+  let inHtmlComment = cp.inHtmlComment;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
+  let extraBlocks: string[] | null = null;
+  let canCommit = true;
+
+  const commitCheckpoint = (nextOffset: number) => {
+    cp.blockStartOffset = blockStartOffset;
+    cp.scannedOffset = nextOffset;
+    cp.hasContent = hasContent;
+    cp.hasList = hasList;
+    cp.hasQuote = hasQuote;
+    cp.fenceChar = fenceChar;
+    cp.fenceLen = fenceLen;
+    cp.fenceMaxCloseIndent = fenceMaxCloseIndent;
+    cp.fenceQuotes = fenceQuotes;
+    cp.inDollarMath = inDollarMath;
+    cp.inBracketMath = inBracketMath;
+    cp.inHtmlComment = inHtmlComment;
+  };
+
+  let pos = cp.scannedOffset;
+  while (pos < text.length) {
+    const nl = text.indexOf("\n", pos);
+    const hasNewline = nl >= 0;
+    const lineEnd = hasNewline ? nl : text.length;
+    const nextPos = hasNewline ? nl + 1 : text.length;
+    const line = text.slice(pos, lineEnd);
+
+    if (!hasNewline) canCommit = false;
 
     // 1. Fenced code block tracking (highest precedence — nothing inside a fence closes math/HTML or splits).
     // CommonMark §4.5: a closing fence may be indented 0–3 spaces relative to its
@@ -130,6 +204,8 @@ export function splitMarkdownBlocks(text: string): string[] {
         fenceMaxCloseIndent = 3;
         fenceQuotes = 0;
       }
+      pos = nextPos;
+      if (canCommit) commitCheckpoint(pos);
       continue;
     }
 
@@ -138,43 +214,82 @@ export function splitMarkdownBlocks(text: string): string[] {
     // `inDollarMath` active until `DOLLAR_MATH_LINE_RE` matches.
     if (inDollarMath) {
       if (DOLLAR_MATH_LINE_RE.test(line)) inDollarMath = false;
+      pos = nextPos;
+      if (canCommit) commitCheckpoint(pos);
       continue;
     }
     if (inBracketMath) {
       if (hasUnescapedBracketMath(line, false)) inBracketMath = false;
+      pos = nextPos;
+      if (canCommit) commitCheckpoint(pos);
       continue;
     }
 
     // 3. Multi-line HTML comment tracking.
     if (inHtmlComment) {
       if (line.includes("-->")) inHtmlComment = false;
+      pos = nextPos;
+      if (canCommit) commitCheckpoint(pos);
       continue;
     }
 
     // 4. Blank line: check if it is a safe top-level boundary before the next non-blank line.
     if (BLANK_RE.test(line)) {
-      if (!hasContent) continue;
-      let nextIdx = i + 1;
-      while (nextIdx < lines.length && BLANK_RE.test(lines[nextIdx]!)) nextIdx++;
-      if (nextIdx >= lines.length) break;
+      if (!hasContent) {
+        pos = nextPos;
+        if (canCommit) commitCheckpoint(pos);
+        continue;
+      }
+      // Look ahead past any consecutive blank lines to find the next non-blank line.
+      let lookPos = nextPos;
+      let nextLine = "";
+      let nextLineComplete = false;
+      let foundNonBlank = false;
+      while (lookPos < text.length) {
+        const lookNl = text.indexOf("\n", lookPos);
+        const lookEnd = lookNl >= 0 ? lookNl : text.length;
+        const candidate = text.slice(lookPos, lookEnd);
+        if (!BLANK_RE.test(candidate)) {
+          nextLine = candidate;
+          nextLineComplete = lookNl >= 0;
+          foundNonBlank = true;
+          break;
+        }
+        lookPos = lookNl >= 0 ? lookNl + 1 : text.length;
+      }
+      if (!foundNonBlank) {
+        // Trailing blank line(s) at EOF: keep the checkpoint before the blank run
+        // so future chunks re-evaluate the boundary once content follows.
+        break;
+      }
 
-      const nextLine = lines[nextIdx]!;
+      // Only commit past this blank boundary once the following non-blank line
+      // is newline-terminated (so `keepTogether` cannot flip on later chars).
+      if (!nextLineComplete) canCommit = false;
+
       const keepTogether =
         INDENTED_RE.test(nextLine) ||
         (hasList && LIST_ITEM_RE.test(nextLine)) ||
         (hasQuote && BLOCKQUOTE_RE.test(nextLine));
 
       if (keepTogether) {
-        i = nextIdx - 1;
+        pos = lookPos;
         continue;
       }
 
-      blocks.push(lines.slice(blockStart, i).join("\n"));
-      blockStart = nextIdx;
+      // `pos` is the start of the first blank line; `pos - 1` is the `\n` ending the previous block.
+      const finished = text.slice(blockStartOffset, pos - 1);
+      if (canCommit) {
+        cp.completedBlocks.push(finished);
+      } else {
+        extraBlocks ??= [];
+        extraBlocks.push(finished);
+      }
+      blockStartOffset = lookPos;
       hasContent = false;
       hasList = false;
       hasQuote = false;
-      i = nextIdx - 1;
+      pos = lookPos;
       continue;
     }
 
@@ -196,31 +311,77 @@ export function splitMarkdownBlocks(text: string): string[] {
         fenceLen = fenceMatch[3]!.length;
         fenceMaxCloseIndent = hasList ? Math.max(3, openIndent) : 3;
         fenceQuotes = quoteDepth(fenceMatch[1]!);
+        pos = nextPos;
+        if (canCommit) commitCheckpoint(pos);
         continue;
       }
     }
 
     if (countUnescapedDoubleDollar(line) % 2 === 1) {
       inDollarMath = true;
+      pos = nextPos;
+      if (canCommit) commitCheckpoint(pos);
       continue;
     }
     if (hasUnescapedBracketMath(line, true) && !hasUnescapedBracketMath(line, false)) {
       inBracketMath = true;
+      pos = nextPos;
+      if (canCommit) commitCheckpoint(pos);
       continue;
     }
     const commentStart = line.indexOf("<!--");
     if (commentStart >= 0 && line.indexOf("-->", commentStart + 4) < 0) {
       inHtmlComment = true;
+      pos = nextPos;
+      if (canCommit) commitCheckpoint(pos);
       continue;
     }
     // CommonMark §4.6 multi-line HTML blocks (Types 1, 3, 4, 5) outside code
     // fences may span blank lines and emit raw text nodes adjacent to following
     // blocks; fall back to single-pass rendering for exact DOM parity.
     if (HTML_MULTILINE_OPEN_RE.test(line)) {
+      if (canCommit) cp.singleBlockFallback = true;
       return [text];
     }
+
+    pos = nextPos;
+    if (canCommit) commitCheckpoint(pos);
   }
 
-  blocks.push(lines.slice(blockStart).join("\n"));
-  return blocks;
+  const tail = text.slice(blockStartOffset);
+  if (extraBlocks) {
+    return [...cp.completedBlocks, ...extraBlocks, tail];
+  }
+  return [...cp.completedBlocks, tail];
+}
+
+/**
+ * Create a stateful streaming block splitter that reuses completed leading
+ * blocks and resumes scanning from the last complete line on append-only
+ * updates, falling back cleanly to a full scan if the prefix changes.
+ */
+export function createMarkdownBlockSplitter(): (text: string) => string[] {
+  let cp = emptyCheckpoint();
+  let lastText = "";
+  let lastBlocks: string[] | null = null;
+  let scannedPrefix = "";
+
+  return (text: string): string[] => {
+    if (lastBlocks !== null && text === lastText) return lastBlocks;
+    if (cp.scannedOffset > 0 && !(text.length >= cp.scannedOffset && text.startsWith(scannedPrefix))) {
+      cp = emptyCheckpoint();
+      scannedPrefix = "";
+    }
+    const blocks = scanIncremental(text, cp);
+    lastText = text;
+    lastBlocks = blocks;
+    if (cp.scannedOffset !== scannedPrefix.length) {
+      scannedPrefix = cp.scannedOffset > 0 ? text.slice(0, cp.scannedOffset) : "";
+    }
+    return blocks;
+  };
+}
+
+export function splitMarkdownBlocks(text: string): string[] {
+  return scanIncremental(text, emptyCheckpoint());
 }
