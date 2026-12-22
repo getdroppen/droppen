@@ -145,7 +145,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "your recovery words": "リカバリーワード",
   "devices": "デバイス",
   "active": "有効",
-  "waiting for approval": "承認待ち",
   "add a device": "デバイスを追加",
   "this account has no recovery words": "このアカウントにはリカバリーワードがありません",
   "Without them, losing every device means losing everything encrypted. (Words are cleared when the device that made them, or one that came back with them, is removed.)":
@@ -183,7 +182,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "A device is coming back into this account with the recovery words:": "リカバリーワードでこのアカウントに戻ろうとしているデバイスがあります：",
   "If that was not you, remove it now; otherwise approve it (or it activates itself after 24 hours).": "心当たりがなければ今すぐ削除してください。そうでなければ承認してください（24 時間後には自分で有効化できます）。",
   "The hub says it already activated itself, but this browser only just saw it come back and holds it back until {{time}}. If that was not you, remove it now; otherwise approve it.": "hub はこのデバイスがすでに自分で有効化したと言っていますが、このブラウザは戻ってきたのを今見たばかりなので {{time}} まで保留します。心当たりがなければ今すぐ削除し、そうでなければ承認してください。",
-  "approve": "承認",
   "paired": "ペアリング完了",
   "This browser is now a device of the account, with its keys.": "このブラウザはアカウントのデバイスになり、鍵を受け取りました。",
   "keys received; checking the account's device chain…": "鍵を受け取りました。アカウントのデバイスチェーンを確認しています…",

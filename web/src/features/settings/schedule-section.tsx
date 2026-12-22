@@ -27,9 +27,11 @@ import {
 } from "@/features/accounts/use-accounts";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
+import { schedulesKey, type Schedule } from "@/features/schedule/approval-model";
+import { usePendingScheduleApproval } from "@/features/schedule/pending-approvals";
+import { formatCronSummary, hhmm, WEEKDAY_KEYS } from "@/features/schedule/cron-format";
 import {
   checkCron,
-  describeCron,
   DEFAULT_PRESET,
   matchPreset,
   nextOccurrences,
@@ -81,9 +83,6 @@ export function schedulePermissionOptions(source: "claude" | "codex"): string[] 
     : PERMISSION_OPTIONS[source];
 }
 
-/** Sunday first, because `Date.getDay` and cron both number it zero. */
-const WEEKDAY_KEYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 /**
  * How loudly the last outcome reads.
  *
@@ -101,10 +100,6 @@ const STATUS_TONE: Record<NonNullable<TaskStatus>, string> = {
 
 function isLoud(status: TaskStatus): boolean {
   return status === "failed" || status === "invalidExpression";
-}
-
-function hhmm(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
 function parseHhmm(text: string): { hour: number; minute: number } | null {
@@ -176,7 +171,10 @@ function TaskName({ task }: { task: ScheduledTask }) {
       if (res.error) throw new Error(res.error.error);
       return res.data;
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+    },
   });
 
   return (
@@ -192,30 +190,7 @@ function TaskName({ task }: { task: ScheduledTask }) {
 /** The expression in words, in the current language, or an admission that it is not. */
 function ScheduleSummary({ expr }: { expr: string }) {
   const { t } = useTranslation();
-  const described = describeCron(expr);
-  if (!described) return t("this expression cannot be previewed here");
-  switch (described.kind) {
-    case "everyMinute":
-      return t("every minute");
-    case "everyNMinutes":
-      return t("every {{n}} minutes", { n: described.n });
-    case "hourly":
-      return t("every hour at :{{minute}}", { minute: String(described.minute).padStart(2, "0") });
-    case "everyNHours":
-      return t("every {{n}} hours, at :{{minute}}", {
-        n: described.n,
-        minute: String(described.minute).padStart(2, "0"),
-      });
-    case "daily":
-      return t("every day at {{time}}", { time: hhmm(described.hour, described.minute) });
-    case "weekly":
-      return t("every {{weekday}} at {{time}}", {
-        weekday: t(WEEKDAY_KEYS[described.weekday] ?? ""),
-        time: hhmm(described.hour, described.minute),
-      });
-    default:
-      return t("a custom schedule");
-  }
+  return formatCronSummary(expr, t);
 }
 
 /**
@@ -368,6 +343,7 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
       onDone();
     },
   });
@@ -674,7 +650,17 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
   );
 }
 
-function TaskRow({ task }: { task: ScheduledTask }) {
+function TaskRow({
+  task,
+  pendingApproval,
+  schedulesPending,
+  onReviewApproval,
+}: {
+  task: ScheduledTask;
+  pendingApproval?: Schedule;
+  schedulesPending?: boolean;
+  onReviewApproval?: (schedule: Schedule) => void;
+}) {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
@@ -690,10 +676,18 @@ function TaskRow({ task }: { task: ScheduledTask }) {
         params: { path: { id: task.id } },
         body: { enabled: !task.enabled },
       });
-      if (res.error) throw new Error(res.error.error);
+      if (res.error) {
+        if (res.response.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+        }
+        throw new Error(res.error.error);
+      }
       return res.data;
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+    },
   });
 
   const remove = useMutation({
@@ -703,8 +697,18 @@ function TaskRow({ task }: { task: ScheduledTask }) {
       });
       if (res.error) throw new Error(res.error.error);
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(machine) });
+      void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
+    },
   });
+
+  const waitingApproval = Boolean(pendingApproval) && !task.enabled;
+  const toggleLabel = waitingApproval
+    ? t("waiting for approval — click to review")
+    : task.enabled
+      ? t("enabled — click to pause")
+      : t("paused — click to enable");
 
   const rowErrors = [
     isLoud(task.lastStatus) && task.lastError ? task.lastError : null,
@@ -719,17 +723,28 @@ function TaskRow({ task }: { task: ScheduledTask }) {
         <div className="flex items-center gap-1.5">
           <Button
             variant="ghost"
-            disabled={toggle.isPending}
-            onClick={() => toggle.mutate()}
-            title={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
-            aria-label={task.enabled ? t("enabled — click to pause") : t("paused — click to enable")}
+            disabled={toggle.isPending || (!task.enabled && Boolean(schedulesPending))}
+            onClick={() => {
+              if (waitingApproval && pendingApproval && onReviewApproval) {
+                onReviewApproval(pendingApproval);
+                return;
+              }
+              toggle.mutate();
+            }}
+            title={toggleLabel}
+            aria-label={toggleLabel}
             className="size-5 p-0 pointer-coarse:size-9"
           >
             <span
               data-shape=""
+              data-signal={waitingApproval ? "warn" : undefined}
               className={cn(
                 "size-2 rounded-full bg-current",
-                task.enabled ? "text-accent" : "text-faint opacity-50",
+                waitingApproval
+                  ? "text-warn-fg"
+                  : task.enabled
+                    ? "text-accent"
+                    : "text-faint opacity-50",
               )}
             />
           </Button>
@@ -747,13 +762,19 @@ function TaskRow({ task }: { task: ScheduledTask }) {
           <span>
             {task.expr}
             {" · "}
-            {!task.enabled
-              ? t("paused")
-              : task.nextRunAt
-                ? t("next in {{when}}", { when: formatUntil(task.nextRunAt) })
-                : // Enabled with nothing scheduled is the one state that needs a
-                  // reason: the expression either did not parse or never comes round.
-                  t("no next run — the server could not use this expression")}
+            {waitingApproval ? (
+              <span data-signal="warn" className="text-warn-fg">
+                {t("waiting for approval")}
+              </span>
+            ) : !task.enabled ? (
+              t("paused")
+            ) : task.nextRunAt ? (
+              t("next in {{when}}", { when: formatUntil(task.nextRunAt) })
+            ) : (
+              // Enabled with nothing scheduled is the one state that needs a
+              // reason: the expression either did not parse or never comes round.
+              t("no next run — the server could not use this expression")
+            )}
           </span>
           <StatusDot task={task} />
         </span>
@@ -830,6 +851,7 @@ export function ScheduleSection() {
   const api = useApi();
   const { t } = useTranslation();
   const [adding, setAdding] = useState(false);
+  const approval = usePendingScheduleApproval();
   const { data, isPending } = useQuery({
     queryKey: scheduledTasksKey(machine),
     // The route declares no failure: a task file that cannot be read is an
@@ -840,6 +862,8 @@ export function ScheduleSection() {
 
   return (
     <SettingsPage>
+      {approval.topSection}
+
       <SettingsColumn className="px-0.5">
         <SettingsHint>
           {t(
@@ -862,7 +886,13 @@ export function ScheduleSection() {
           }
         >
           {tasks.map((task) => (
-            <TaskRow key={task.id} task={task} />
+            <TaskRow
+              key={task.id}
+              task={task}
+              pendingApproval={approval.pendingById.get(task.id)}
+              schedulesPending={approval.schedulesPending}
+              onReviewApproval={approval.openReview}
+            />
           ))}
         </List>
       </div>
@@ -877,6 +907,8 @@ export function ScheduleSection() {
           </Button>
         )}
       </SettingsColumn>
+
+      {approval.dialog}
     </SettingsPage>
   );
 }
