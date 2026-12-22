@@ -73,14 +73,14 @@ const OPEN_RUNS_FOR: Duration = Duration::from_secs(24 * 3600);
 /// own. Without one, a schedule on `* * * * *` whose `cwd` has been deleted is a
 /// notification a minute, forever, and the user's answer to that is to turn the
 /// whole channel off.
-const ALERT_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub(super) const ALERT_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// How many scheduler alerts fit inside [`ALERT_WINDOW`], across every schedule
 /// and every kind of trouble.
 ///
 /// Counted across all of them rather than per schedule on purpose: five
 /// schedules all failing is one situation, and hearing about it five times over
 /// does not make it five situations.
-const ALERT_BURST: usize = 3;
+pub(super) const ALERT_BURST: usize = 3;
 
 /// The scheduler alerts that went out lately.
 static RECENT_ALERTS: Budget = Budget::new();
