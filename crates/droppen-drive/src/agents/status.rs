@@ -125,8 +125,6 @@ use droppen_sessions::account::{LimitClass, RotationOutcome, RotationTrigger};
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::{InjectionRunState, ResidentInfo, Source};
 
-use delivery::flight_subject;
-
 mod api;
 mod delivery;
 mod poll;
@@ -509,12 +507,6 @@ impl Tracker {
             self.misses.remove(key);
             0
         }
-    }
-
-    /// Whether a receipt about `subject` is held, being handed over or between
-    /// its retries.
-    fn news_under_way(&self, subject: &str) -> bool {
-        self.held.contains_key(subject) || self.in_flight.iter().any(|flight| flight_subject(flight) == Some(subject))
     }
 
     fn stash(&mut self, subject: String, ended: TurnEnded, notified: HashSet<String>, now: Instant) {

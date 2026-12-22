@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use droppen_base::time::now_ms;
+use droppen_instance::db::scope::AGENT_STATUS_PENDING;
 use droppen_provider::{has_work_in_flight, Phase};
 use droppen_sessions::account::LimitClass;
 use droppen_sessions::attention::seen::key_of;
@@ -15,8 +16,8 @@ use crate::Drive;
 use super::super::routes::is_driven_readable_session;
 use super::super::store;
 use super::super::token::AgentsCaller;
-use super::delivery::{flight_subject, one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot};
-use super::store::{forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching, Wildcard};
+use super::delivery::{flight_subject, one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot, SEND_PREFIX};
+use super::store::{forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching, Wildcard, HELD_PREFIX};
 use super::{
     classify_error, Drove, ErrorKind, Rotated, StatusEvent, TurnEnded, WatchIndex, ANCESTORS_MAX, DEPTH_FADES_AFTER, DETAIL_CHARS,
     EXIT_ECHO_WINDOW_MS, INDEX_REFRESH_TICKS, PRUNE_EVERY_TICKS, ROTATION_POLL, STALE_INPUT,
@@ -203,12 +204,13 @@ pub(in crate::agents) async fn archived(drive: &Arc<Drive>, subject: &str) {
 /// from the lineage on disk: [`Tracker::links`](super::Tracker::links) fade,
 /// and a restart forgets them.
 pub(crate) async fn outstanding(drive: &Arc<Drive>, subject: &str) -> Option<String> {
-    if drive.agent_status.tracker().news_under_way(subject) {
+    let poller = StatusPoller(drive);
+    let untold = poller.untold();
+    if untold.contains(subject) {
         return Some("how its turn ended has not reached its reportTo yet".to_string());
     }
-    let poller = StatusPoller(drive);
     let mut waited_for = Vec::new();
-    for session in poller.unfinished() {
+    for session in poller.unfinished(untold) {
         if session != subject && poller.reports_up_to(&session, subject).await {
             waited_for.push(session);
         }
@@ -533,10 +535,26 @@ impl StatusPoller<'_> {
         self.idle(subject) && !drive.agent_status.tracker().held.contains_key(subject)
     }
 
+    /// Every session a receipt about is held, being handed over or between its
+    /// retries. Read from disk, where each is from before the first try until it
+    /// is settled, whichever way: what a restart left is known to the tracker
+    /// only once [`super::restore`] has come to it, one receipt after another.
+    fn untold(&self) -> BTreeSet<String> {
+        store::db(&self.0.paths)
+            .kv_scope(AGENT_STATUS_PENDING)
+            .keys()
+            .filter_map(|key| {
+                key.strip_prefix(HELD_PREFIX)
+                    .or_else(|| key.strip_prefix(SEND_PREFIX).and_then(flight_subject))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Every session with something still to do or to tell: a turn under way,
     /// a message queued or on its way, background work, a prompt a person has
-    /// yet to answer, or news of it not handed over yet.
-    fn unfinished(&self) -> BTreeSet<String> {
+    /// yet to answer, or news of it not handed over yet (`untold`).
+    fn unfinished(&self, untold: BTreeSet<String>) -> BTreeSet<String> {
         let drive = self.0;
         let mut found: BTreeSet<String> = drive.providers.driver_states().local_resident_keys().into_iter().collect();
         found.retain(|session| {
@@ -553,9 +571,8 @@ impl StatusPoller<'_> {
                 }
             }
         }
+        found.extend(untold);
         let tracker = drive.agent_status.tracker();
-        found.extend(tracker.held.keys().cloned());
-        found.extend(tracker.in_flight.iter().filter_map(|flight| flight_subject(flight)).map(str::to_owned));
         let now = Instant::now();
         found.extend(
             tracker

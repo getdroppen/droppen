@@ -277,6 +277,85 @@ async fn a_session_stays_while_its_receipt_is_tried_again() {
     }
 }
 
+/// The receipts still to be handed over, on disk.
+fn pending_rows(state: &DriveState) -> usize {
+    schedules::db(&state.paths)
+        .kv_scope(droppen_instance::db::scope::AGENT_STATUS_PENDING)
+        .len()
+}
+
+/// A receipt given up on keeps nothing waiting: its session is archived.
+#[tokio::test]
+async fn a_receipt_given_up_on_does_not_keep_the_session() {
+    let (dir, state, cfg) = harness_with_inbox();
+    state
+        .drive
+        .agent_status
+        .set_timings(Duration::from_secs(5), vec![Duration::from_millis(10); 2]);
+    let session = scheduled(&state, dir.path()).await;
+    cfg.lock().unwrap().fail_send = true;
+    turn_over(&state, &cfg, &session, "done").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while pending_rows(&state) > 0 {
+        assert!(std::time::Instant::now() < deadline, "given up after its retries");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(sent_to(&cfg, "inbox").is_empty());
+    assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+}
+
+/// Right after a restart a receipt the last run left is on disk only, until
+/// it is taken up: the session it is about stays, and so does the one it is
+/// for. Handed over, it keeps neither.
+#[tokio::test]
+async fn a_receipt_left_on_disk_by_a_restart_keeps_its_session_and_its_receiver() {
+    for about_the_helper in [false, true] {
+        let (dir, state, cfg) = harness_with_inbox();
+        state
+            .drive
+            .agent_status
+            .set_timings(Duration::from_secs(5), vec![Duration::from_secs(30)]);
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        status::watch(&state.drive, shutdown.clone());
+        let session = scheduled(&state, dir.path()).await;
+        let helper = helper(&state, dir.path(), &cfg, &session, Value::Null).await;
+        assert_eq!(pending_rows(&state), 0, "nothing is left to tell");
+        let receiver = if about_the_helper {
+            turn_over(&state, &cfg, &session, "handed it out").await;
+            cfg.lock().unwrap().fail_send = true;
+            say(&cfg, &helper, "THE RESULT");
+            ended(&state, &helper, InjectionRunState::Ok, None).await;
+            session.clone()
+        } else {
+            cfg.lock().unwrap().fail_send = true;
+            turn_over(&state, &cfg, &session, "THE RESULT").await;
+            "inbox".to_string()
+        };
+        assert_eq!(pending_rows(&state), 1, "one receipt could not be handed over");
+        shutdown.cancel();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(state);
+        cfg.lock().unwrap().fail_send = false;
+
+        let state = restart(dir.path(), &cfg);
+        let run = look(&state, &session).await;
+        if about_the_helper {
+            waits_for(&run, &helper);
+        } else {
+            assert_eq!(
+                run.body.archive_error.as_deref(),
+                Some("how its turn ended has not reached its reportTo yet")
+            );
+        }
+        assert!(!archived(&cfg, &session));
+
+        status::restore(&state.drive).await;
+        assert!(sent_to(&cfg, &receiver).last().expect("a receipt").contains("THE RESULT"));
+        assert_eq!(pending_rows(&state), 0);
+        assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+    }
+}
+
 /// What a helper started comes back through the helper, which is idle
 /// meanwhile, so it counts; past an archived helper nothing does. A session
 /// that reports elsewhere is no concern of this one.
@@ -310,13 +389,18 @@ async fn a_restart_does_not_archive_a_session_whose_helper_still_works() {
     turn_over(&state, &cfg, &session, "handed it out").await;
     drop(state);
 
+    // Held on disk before it is taken up, and in the tracker after.
     let state = restart(dir.path(), &cfg);
-    status::restore(&state.drive).await;
-    let run = look(&state, &session).await;
-    assert_eq!(
-        run.body.archive_error.as_deref(),
-        Some("how its turn ended has not reached its reportTo yet")
-    );
+    for taken_up in [false, true] {
+        if taken_up {
+            status::restore(&state.drive).await;
+        }
+        let run = look(&state, &session).await;
+        assert_eq!(
+            run.body.archive_error.as_deref(),
+            Some("how its turn ended has not reached its reportTo yet")
+        );
+    }
     status::tick(&state.drive, now_ms()).await;
     assert_eq!(sent_to(&cfg, "inbox").len(), 1, "the held receipt went after the restart");
     waits_for(&look(&state, &session).await, &helper);
