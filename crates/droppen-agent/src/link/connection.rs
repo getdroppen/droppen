@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
-use super::admit::{expire_pending, on_frame};
+use super::admit::expire_pending;
 use super::alerts::ask_again_for_held;
 use super::bridge::Loopback;
 use super::hub::{self, Backoff, WelcomeExt, WireText, HEARTBEAT, SILENCE};
@@ -651,7 +651,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), ConnectionEnd
             Err(hub::LoginError::Removed(message)) => {
                 // The hub's word, not the chain's: a failure, retried with
                 // backoff and said in the settings — never a removal. Only this
-                // machine's verified chain removes it ([`chain_advanced`]).
+                // machine's verified chain removes it ([`Shared::chain_advanced`]).
                 let why = format!("the hub refused this device: {message}");
                 tracing::warn!("{why}; trying again later");
                 shared.set_refused("removed", why.clone());
@@ -780,7 +780,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), ConnectionEnd
                     tracing::warn!(len = bytes.len(), "an undecodable frame from the hub");
                     continue;
                 };
-                on_frame(shared, frame, &mut routes, &mut pending, &frames_tx, &text_tx);
+                shared.on_frame(frame, &mut routes, &mut pending, &frames_tx, &text_tx);
             }
             Message::Close(frame) => {
                 let code = frame.as_ref().map(|f| u16::from(f.code));
@@ -845,7 +845,7 @@ pub(crate) enum ChainRead {
 
 /// Read only `Chain` frames from `source` until `deadline`, the link's
 /// cancellation, or the peer closing — acting on each as any chain frame
-/// ([`on_frame`]) with frames going nowhere: nothing else happens on this
+/// ([`Shared::on_frame`]) with frames going nowhere: nothing else happens on this
 /// socket. `on_chain` runs after each one and stops the read when it says so.
 pub(crate) async fn read_chain_until(
     shared: &Arc<Shared>,
@@ -865,7 +865,7 @@ pub(crate) async fn read_chain_until(
         match message {
             Some(Ok(Message::Binary(bytes))) => {
                 if let Ok(frame @ Frame::Chain { .. }) = Frame::decode(&bytes) {
-                    on_frame(shared, frame, &mut Routes::new(), &mut Pending::new(), &out, &text);
+                    shared.on_frame(frame, &mut Routes::new(), &mut Pending::new(), &out, &text);
                     if on_chain() {
                         return ChainRead::Stopped;
                     }

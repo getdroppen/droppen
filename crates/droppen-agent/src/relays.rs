@@ -59,7 +59,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use super::hub::{self, Backoff, Peer, WireText, HEARTBEAT, SILENCE};
-use super::link::{drop_ended, drop_removed, expire_pending, on_channel_frame, Pending, Routes, Shared};
+use super::link::{drop_ended, drop_removed, expire_pending, Pending, Routes, Shared};
 use droppen_base::text::{hex, unhex32};
 use droppen_base::time::now_ms_u64;
 
@@ -935,7 +935,7 @@ impl RelayLink<'_> {
                             if matches!(frame, Frame::Pong { .. } | Frame::Ping { .. }) {
                                 continue;
                             }
-                            on_channel_frame(shared, frame, &mut routes, &mut pending, &frames_tx, &hub_text());
+                            shared.on_channel_frame(frame, &mut routes, &mut pending, &frames_tx, &hub_text());
                             channels.store(routes.len(), Ordering::Relaxed);
                         }
                         Message::Text(text) => {

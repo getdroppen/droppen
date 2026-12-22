@@ -59,7 +59,7 @@ mod mail;
 pub use connection::{enabled, start, LinkEnv, LinkHost, Running};
 #[cfg(test)]
 pub(crate) use connection::{run, test_shared};
-pub(super) use admit::{expire_pending, on_channel_frame};
+pub(super) use admit::expire_pending;
 pub(super) use alerts::raise_alarm;
 pub(super) use lapse::{drop_ended, drop_removed};
 pub(super) use local::standing_of;
@@ -102,12 +102,12 @@ pub(super) struct Shared {
     /// When a recovered device's self-activation this agent held back (too
     /// early by its own clock) may be taken: the chain is asked for again then.
     held_until: Mutex<Option<u64>>,
-    /// Bumped whenever the chain advanced, wherever from ([`admit::chain_moved`]):
+    /// Bumped whenever the chain advanced, wherever from ([`Shared::chain_moved`]):
     /// the hub connection and every relay connection ([`super::relays`])
     /// close the channels of devices that may no longer control this machine.
     pub(super) chain_version: tokio::sync::watch::Sender<u64>,
     /// Every open channel's control lapse ([`ChannelLapse`]): told of each
-    /// attestation as it arrives ([`admit::take_attestation`]), before a newer one
+    /// attestation as it arrives ([`Shared::take_attestation`]), before a newer one
     /// from the same admin can replace it in the state.
     pub(super) lapses: Mutex<Vec<std::sync::Weak<Mutex<ChannelLapse>>>>,
     /// The clock every channel's control lapse, and a management request's
@@ -303,7 +303,7 @@ pub(super) type Routes = HashMap<u32, (String, [u8; 32], mpsc::UnboundedSender<F
 
 /// Channels opened and waiting for the device's first message: `ch` → (the
 /// device, when it opened). Per connection, and bounded: a relay is not
-/// trusted not to open channels without end ([`on_channel_frame`]).
+/// trusted not to open channels without end ([`Shared::on_channel_frame`]).
 pub(super) type Pending = HashMap<u32, (String, Instant)>;
 /// At most this many channels wait on one connection; more are refused (4409)…
 const MAX_PENDING: usize = 256;
