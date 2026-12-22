@@ -5495,6 +5495,448 @@
         ],
         "type": "string"
       },
+      "Schedule": {
+        "description": "One schedule.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ScheduleAction",
+            "description": "What it does."
+          },
+          "createdAt": {
+            "description": "When it was created, ISO-8601.",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "When a recurring schedule stops, ISO-8601.",
+            "nullable": true,
+            "type": "string"
+          },
+          "finishedAt": {
+            "description": "When it completed or expired, ISO-8601. Such a schedule is removed,\nwith its runs, ninety days later.",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable id, a uuid v4.",
+            "type": "string"
+          },
+          "jitterSeconds": {
+            "description": "The most a recurring schedule's runs are moved after their time, in\nseconds: each schedule is moved by a fixed amount within it, taken from\nits id, so runs set for the same minute do not all start at once.",
+            "type": "integer"
+          },
+          "lastRun": {
+            "$ref": "#/components/schemas/ScheduleRun",
+            "description": "The newest run."
+          },
+          "legacyStart": {
+            "description": "A task made by the scheduled-task routes, or brought over from them.\nIt starts exactly as those tasks always have: an unset model, effort or\npermission is left to the CLI's own default, and the prompt is sent as\nwritten. Otherwise an unset permission is the provider's safe mode, an\nunset model and effort New Session's defaults, and the prompt arrives in\nan envelope that says which schedule and run sent it.",
+            "type": "boolean"
+          },
+          "maxRuns": {
+            "description": "How many sessions a recurring schedule starts before it is done.",
+            "nullable": true,
+            "type": "integer"
+          },
+          "missed": {
+            "$ref": "#/components/schemas/ScheduleMissed",
+            "description": "What happens to a time that went by while the server was down."
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "nextRunAt": {
+            "description": "When it next fires, ISO-8601, or `null` when it will not.",
+            "nullable": true,
+            "type": "string"
+          },
+          "overlap": {
+            "$ref": "#/components/schemas/ScheduleOverlap",
+            "description": "What happens while the previous run's session is still working."
+          },
+          "problem": {
+            "description": "Why it cannot be scheduled (an expression that no longer parses, or one\nthat never comes round), for a person to read.",
+            "nullable": true,
+            "type": "string"
+          },
+          "runCount": {
+            "description": "How many sessions its time has started so far (manual runs are not\ncounted).",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ScheduleStatus",
+            "description": "Where it is in its life."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ScheduleTrigger",
+            "description": "When it fires."
+          },
+          "updatedAt": {
+            "description": "When its definition last changed, ISO-8601.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state",
+          "trigger",
+          "jitterSeconds",
+          "action",
+          "overlap",
+          "missed",
+          "expiresAt",
+          "maxRuns",
+          "runCount",
+          "legacyStart",
+          "createdAt",
+          "updatedAt",
+          "nextRunAt",
+          "finishedAt",
+          "problem",
+          "lastRun"
+        ],
+        "type": "object"
+      },
+      "ScheduleAction": {
+        "description": "What a schedule does when it fires.",
+        "discriminator": {
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "description": "Start a new session with a prompt.",
+            "properties": {
+              "cwd": {
+                "description": "Working directory, resolved and checked to be a directory when stored.",
+                "type": "string"
+              },
+              "effort": {
+                "description": "Reasoning effort, or `null`.",
+                "nullable": true,
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "start_session"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "description": "`--model`, or `null` (see `legacyStart` for what an unset one means).",
+                "nullable": true,
+                "type": "string"
+              },
+              "permission": {
+                "description": "Permission / sandbox mode, or `null`.",
+                "nullable": true,
+                "type": "string"
+              },
+              "prompt": {
+                "description": "The first message.",
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/components/schemas/Source",
+                "description": "Which CLI the session runs on."
+              }
+            },
+            "required": [
+              "kind",
+              "source",
+              "cwd",
+              "prompt"
+            ],
+            "title": "start_session",
+            "type": "object"
+          }
+        ]
+      },
+      "ScheduleCreate": {
+        "description": "The body of `POST /api/schedules`.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ScheduleAction",
+            "description": "What it does."
+          },
+          "enabled": {
+            "description": "Whether it starts active. Defaults to `true`.",
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "description": "When a recurring schedule stops, RFC 3339 with an offset.",
+            "type": "string"
+          },
+          "jitterSeconds": {
+            "description": "0 to 900; a recurring schedule only. Defaults to 0.",
+            "type": "integer"
+          },
+          "maxRuns": {
+            "description": "How many sessions a recurring schedule starts before it is done.",
+            "type": "integer"
+          },
+          "missed": {
+            "$ref": "#/components/schemas/ScheduleMissed",
+            "description": "Defaults to `skip` for a recurring schedule and `run_once` for a\none-shot."
+          },
+          "name": {
+            "description": "Display name; blank or missing becomes `schedule N`.",
+            "type": "string"
+          },
+          "overlap": {
+            "$ref": "#/components/schemas/ScheduleOverlap",
+            "description": "Defaults to `skip`."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ScheduleTrigger",
+            "description": "When it fires."
+          }
+        },
+        "required": [
+          "trigger",
+          "action"
+        ],
+        "type": "object"
+      },
+      "ScheduleList": {
+        "description": "`GET /api/schedules`.",
+        "properties": {
+          "schedules": {
+            "description": "Every schedule this binary understands, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            },
+            "type": "array"
+          },
+          "total": {
+            "description": "How many there are.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schedules",
+          "total"
+        ],
+        "type": "object"
+      },
+      "ScheduleMissed": {
+        "description": "What a schedule does about a time that went by while nothing could run it.",
+        "enum": [
+          "skip",
+          "run_once"
+        ],
+        "type": "string"
+      },
+      "ScheduleOverlap": {
+        "description": "What a recurring schedule does when the previous run's session is still\nworking.",
+        "enum": [
+          "skip",
+          "allow"
+        ],
+        "type": "string"
+      },
+      "ScheduleRun": {
+        "description": "One time a schedule's time came, or someone ran it.",
+        "nullable": true,
+        "properties": {
+          "durationMs": {
+            "description": "From `firedAt` to `finishedAt`, in milliseconds.",
+            "nullable": true,
+            "type": "integer"
+          },
+          "error": {
+            "description": "Why the run failed, or what went wrong in its first turn, for a person\nto read.",
+            "nullable": true,
+            "type": "string"
+          },
+          "finishedAt": {
+            "description": "When that first turn ended, ISO-8601.",
+            "nullable": true,
+            "type": "string"
+          },
+          "firedAt": {
+            "description": "When the scheduler acted on it, ISO-8601.",
+            "type": "string"
+          },
+          "lateByMs": {
+            "description": "How far after `scheduledFor` it fired, in milliseconds.",
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ScheduleRunOutcome",
+            "description": "How that session's first turn ended, once it has."
+          },
+          "runId": {
+            "description": "Stable id, a uuid v4; also the `run` the session's first message names.",
+            "type": "string"
+          },
+          "scheduleId": {
+            "description": "The schedule it belongs to.",
+            "type": "string"
+          },
+          "scheduledFor": {
+            "description": "The moment it was for, ISO-8601.",
+            "type": "string"
+          },
+          "sessionRef": {
+            "description": "The session it started, `<source>/<id>`.",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ScheduleRunStatus",
+            "description": "What it did."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ScheduleRunTrigger",
+            "description": "How it came about."
+          }
+        },
+        "required": [
+          "runId",
+          "scheduleId",
+          "scheduledFor",
+          "firedAt",
+          "trigger",
+          "status",
+          "lateByMs",
+          "sessionRef",
+          "outcome",
+          "finishedAt",
+          "durationMs",
+          "error"
+        ],
+        "type": "object"
+      },
+      "ScheduleRunList": {
+        "description": "`GET /api/schedules/{id}/runs`.",
+        "properties": {
+          "runs": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/ScheduleRun"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "ScheduleRunOutcome": {
+        "description": "How the first turn of a started session ended.",
+        "enum": [
+          "completed",
+          "error",
+          "exited"
+        ],
+        "nullable": true,
+        "type": "string"
+      },
+      "ScheduleRunStatus": {
+        "description": "What a run did.",
+        "enum": [
+          "started",
+          "skipped_busy",
+          "skipped_missed",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "ScheduleRunTrigger": {
+        "description": "How a run came about.",
+        "enum": [
+          "timer",
+          "manual",
+          "catch_up"
+        ],
+        "type": "string"
+      },
+      "ScheduleStatus": {
+        "description": "Where a schedule is in its life.",
+        "enum": [
+          "active",
+          "paused",
+          "completed",
+          "expired"
+        ],
+        "type": "string"
+      },
+      "ScheduleTrigger": {
+        "description": "When a schedule fires: a recurring expression, or one moment.",
+        "oneOf": [
+          {
+            "description": "A five-field cron expression, read in the server's local time zone.",
+            "properties": {
+              "cron": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "cron"
+            ],
+            "title": "cron",
+            "type": "object"
+          },
+          {
+            "description": "One moment, RFC 3339 with an offset, so no zone rules are needed.",
+            "properties": {
+              "at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "title": "at",
+            "type": "object"
+          }
+        ]
+      },
+      "ScheduleUpdate": {
+        "description": "The body of `PATCH /api/schedules/{id}`; every field is a patch.\n\nChanging `trigger`, or switching the schedule back on, reschedules it from\nnow; switching on a completed or expired one starts it over.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ScheduleAction",
+            "description": "New action, whole."
+          },
+          "enabled": {
+            "description": "Switch it on or off.",
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "description": "New end; `\"\"` clears it.",
+            "type": "string"
+          },
+          "jitterSeconds": {
+            "description": "New jitter.",
+            "type": "integer"
+          },
+          "maxRuns": {
+            "description": "New run limit; `0` clears it.",
+            "type": "integer"
+          },
+          "missed": {
+            "$ref": "#/components/schemas/ScheduleMissed",
+            "description": "New missed-time rule."
+          },
+          "name": {
+            "description": "New display name; a blank one is ignored.",
+            "type": "string"
+          },
+          "overlap": {
+            "$ref": "#/components/schemas/ScheduleOverlap",
+            "description": "New overlap rule."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ScheduleTrigger",
+            "description": "New trigger."
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
       "ScheduledTask": {
         "description": "One scheduled task.",
         "properties": {
@@ -13369,6 +13811,328 @@
           }
         },
         "summary": "Update a scheduled task",
+        "tags": [
+          "schedule"
+        ]
+      }
+    },
+    "/api/schedules": {
+      "get": {
+        "deprecated": false,
+        "description": "Every schedule this instance runs.",
+        "operationId": "list_schedules",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            },
+            "description": "Every schedule, oldest first, each with its newest run"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The error body every failing route returns.\n\nNamed `Error` because that is the schema name in `openapi/openapi.json` —\n`Schematic::name()` is the Rust identifier, so the two have to agree."
+          }
+        },
+        "summary": "List schedules",
+        "tags": [
+          "schedule"
+        ]
+      },
+      "post": {
+        "deprecated": false,
+        "description": "Create a schedule.",
+        "operationId": "create_schedule",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleCreate"
+              }
+            }
+          },
+          "description": "The body of `POST /api/schedules`.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            },
+            "description": "Schedule created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "This instance already holds the maximum number of schedules that are not completed or expired"
+          }
+        },
+        "summary": "Create a schedule",
+        "tags": [
+          "schedule"
+        ]
+      }
+    },
+    "/api/schedules/{id}": {
+      "delete": {
+        "deprecated": false,
+        "description": "Delete a schedule and its runs. Sessions it started are left alone.",
+        "operationId": "delete_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendResult"
+                }
+              }
+            },
+            "description": "Schedule deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Schedule not found"
+          }
+        },
+        "summary": "Delete a schedule",
+        "tags": [
+          "schedule"
+        ]
+      },
+      "patch": {
+        "deprecated": false,
+        "description": "Change a schedule. Absent fields are left alone.",
+        "operationId": "update_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleUpdate"
+              }
+            }
+          },
+          "description": "The body of `PATCH /api/schedules/{id}`; every field is a patch.\n\nChanging `trigger`, or switching the schedule back on, reschedules it from\nnow; switching on a completed or expired one starts it over.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            },
+            "description": "Schedule updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Schedule not found"
+          }
+        },
+        "summary": "Update a schedule",
+        "tags": [
+          "schedule"
+        ]
+      }
+    },
+    "/api/schedules/{id}/run": {
+      "post": {
+        "deprecated": false,
+        "description": "Run a schedule now.\n\nWhatever its state, because a person asked: a paused or finished schedule\nruns too. Its next time and its run count stay as they are, and a busy\nprevious session still skips the run when `overlap` is `skip`.",
+        "operationId": "run_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleRun"
+                }
+              }
+            },
+            "description": "The run, as recorded"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Schedule not found"
+          }
+        },
+        "summary": "Run a schedule now",
+        "tags": [
+          "schedule"
+        ]
+      }
+    },
+    "/api/schedules/{id}/runs": {
+      "get": {
+        "deprecated": false,
+        "description": "A schedule's runs, newest first.",
+        "operationId": "list_schedule_runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many, at most 100; 20 when absent.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How many, at most 100; 20 when absent."
+            }
+          },
+          {
+            "description": "Only runs fired before this moment (RFC 3339), for paging back.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs fired before this moment (RFC 3339), for paging back."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleRunList"
+                }
+              }
+            },
+            "description": "The schedule's runs, newest first"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unusable `before`"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Schedule not found"
+          }
+        },
+        "summary": "List a schedule's runs",
         "tags": [
           "schedule"
         ]

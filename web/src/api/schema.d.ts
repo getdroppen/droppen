@@ -1780,6 +1780,98 @@ export interface paths {
         patch: operations["update_scheduled_task"];
         trace?: never;
     };
+    "/api/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List schedules
+         * @description Every schedule this instance runs.
+         */
+        get: operations["list_schedules"];
+        put?: never;
+        /**
+         * Create a schedule
+         * @description Create a schedule.
+         */
+        post: operations["create_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a schedule
+         * @description Delete a schedule and its runs. Sessions it started are left alone.
+         */
+        delete: operations["delete_schedule"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a schedule
+         * @description Change a schedule. Absent fields are left alone.
+         */
+        patch: operations["update_schedule"];
+        trace?: never;
+    };
+    "/api/schedules/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a schedule now
+         * @description Run a schedule now.
+         *
+         *     Whatever its state, because a person asked: a paused or finished schedule
+         *     runs too. Its next time and its run count stay as they are, and a busy
+         *     previous session still skips the run when `overlap` is `skip`.
+         */
+        post: operations["run_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a schedule's runs
+         * @description A schedule's runs, newest first.
+         */
+        get: operations["list_schedule_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/screens": {
         parameters: {
             query?: never;
@@ -5968,6 +6060,211 @@ export interface components {
          * @enum {string}
          */
         Role: "user" | "assistant" | "system";
+        /** @description One schedule. */
+        Schedule: {
+            /** @description What it does. */
+            action: components["schemas"]["ScheduleAction"];
+            /** @description When it was created, ISO-8601. */
+            createdAt: string;
+            /** @description When a recurring schedule stops, ISO-8601. */
+            expiresAt: string | null;
+            /**
+             * @description When it completed or expired, ISO-8601. Such a schedule is removed,
+             *     with its runs, ninety days later.
+             */
+            finishedAt: string | null;
+            /** @description Stable id, a uuid v4. */
+            id: string;
+            /**
+             * @description The most a recurring schedule's runs are moved after their time, in
+             *     seconds: each schedule is moved by a fixed amount within it, taken from
+             *     its id, so runs set for the same minute do not all start at once.
+             */
+            jitterSeconds: number;
+            /** @description The newest run. */
+            lastRun: components["schemas"]["ScheduleRun"];
+            /**
+             * @description A task made by the scheduled-task routes, or brought over from them.
+             *     It starts exactly as those tasks always have: an unset model, effort or
+             *     permission is left to the CLI's own default, and the prompt is sent as
+             *     written. Otherwise an unset permission is the provider's safe mode, an
+             *     unset model and effort New Session's defaults, and the prompt arrives in
+             *     an envelope that says which schedule and run sent it.
+             */
+            legacyStart: boolean;
+            /** @description How many sessions a recurring schedule starts before it is done. */
+            maxRuns: number | null;
+            /** @description What happens to a time that went by while the server was down. */
+            missed: components["schemas"]["ScheduleMissed"];
+            /** @description Display name. */
+            name: string;
+            /** @description When it next fires, ISO-8601, or `null` when it will not. */
+            nextRunAt: string | null;
+            /** @description What happens while the previous run's session is still working. */
+            overlap: components["schemas"]["ScheduleOverlap"];
+            /**
+             * @description Why it cannot be scheduled (an expression that no longer parses, or one
+             *     that never comes round), for a person to read.
+             */
+            problem: string | null;
+            /**
+             * @description How many sessions its time has started so far (manual runs are not
+             *     counted).
+             */
+            runCount: number;
+            /** @description Where it is in its life. */
+            state: components["schemas"]["ScheduleStatus"];
+            /** @description When it fires. */
+            trigger: components["schemas"]["ScheduleTrigger"];
+            /** @description When its definition last changed, ISO-8601. */
+            updatedAt: string;
+        };
+        /** @description What a schedule does when it fires. */
+        ScheduleAction: {
+            /** @description Working directory, resolved and checked to be a directory when stored. */
+            cwd: string;
+            /** @description Reasoning effort, or `null`. */
+            effort?: string | null;
+            /** @enum {string} */
+            kind: "start_session";
+            /** @description `--model`, or `null` (see `legacyStart` for what an unset one means). */
+            model?: string | null;
+            /** @description Permission / sandbox mode, or `null`. */
+            permission?: string | null;
+            /** @description The first message. */
+            prompt: string;
+            /** @description Which CLI the session runs on. */
+            source: components["schemas"]["Source"];
+        };
+        /** @description The body of `POST /api/schedules`. */
+        ScheduleCreate: {
+            /** @description What it does. */
+            action: components["schemas"]["ScheduleAction"];
+            /** @description Whether it starts active. Defaults to `true`. */
+            enabled?: boolean;
+            /** @description When a recurring schedule stops, RFC 3339 with an offset. */
+            expiresAt?: string;
+            /** @description 0 to 900; a recurring schedule only. Defaults to 0. */
+            jitterSeconds?: number;
+            /** @description How many sessions a recurring schedule starts before it is done. */
+            maxRuns?: number;
+            /**
+             * @description Defaults to `skip` for a recurring schedule and `run_once` for a
+             *     one-shot.
+             */
+            missed?: components["schemas"]["ScheduleMissed"];
+            /** @description Display name; blank or missing becomes `schedule N`. */
+            name?: string;
+            /** @description Defaults to `skip`. */
+            overlap?: components["schemas"]["ScheduleOverlap"];
+            /** @description When it fires. */
+            trigger: components["schemas"]["ScheduleTrigger"];
+        };
+        /** @description `GET /api/schedules`. */
+        ScheduleList: {
+            /** @description Every schedule this binary understands, oldest first. */
+            schedules: components["schemas"]["Schedule"][];
+            /** @description How many there are. */
+            total: number;
+        };
+        /**
+         * @description What a schedule does about a time that went by while nothing could run it.
+         * @enum {string}
+         */
+        ScheduleMissed: "skip" | "run_once";
+        /**
+         * @description What a recurring schedule does when the previous run's session is still
+         *     working.
+         * @enum {string}
+         */
+        ScheduleOverlap: "skip" | "allow";
+        /** @description One time a schedule's time came, or someone ran it. */
+        ScheduleRun: {
+            /** @description From `firedAt` to `finishedAt`, in milliseconds. */
+            durationMs: number | null;
+            /**
+             * @description Why the run failed, or what went wrong in its first turn, for a person
+             *     to read.
+             */
+            error: string | null;
+            /** @description When that first turn ended, ISO-8601. */
+            finishedAt: string | null;
+            /** @description When the scheduler acted on it, ISO-8601. */
+            firedAt: string;
+            /** @description How far after `scheduledFor` it fired, in milliseconds. */
+            lateByMs: number;
+            /** @description How that session's first turn ended, once it has. */
+            outcome: components["schemas"]["ScheduleRunOutcome"];
+            /** @description Stable id, a uuid v4; also the `run` the session's first message names. */
+            runId: string;
+            /** @description The schedule it belongs to. */
+            scheduleId: string;
+            /** @description The moment it was for, ISO-8601. */
+            scheduledFor: string;
+            /** @description The session it started, `<source>/<id>`. */
+            sessionRef: string | null;
+            /** @description What it did. */
+            status: components["schemas"]["ScheduleRunStatus"];
+            /** @description How it came about. */
+            trigger: components["schemas"]["ScheduleRunTrigger"];
+        } | null;
+        /** @description `GET /api/schedules/{id}/runs`. */
+        ScheduleRunList: {
+            /** @description Newest first. */
+            runs: components["schemas"]["ScheduleRun"][];
+        };
+        /**
+         * @description How the first turn of a started session ended.
+         * @enum {string|null}
+         */
+        ScheduleRunOutcome: "completed" | "error" | "exited" | null;
+        /**
+         * @description What a run did.
+         * @enum {string}
+         */
+        ScheduleRunStatus: "started" | "skipped_busy" | "skipped_missed" | "failed";
+        /**
+         * @description How a run came about.
+         * @enum {string}
+         */
+        ScheduleRunTrigger: "timer" | "manual" | "catch_up";
+        /**
+         * @description Where a schedule is in its life.
+         * @enum {string}
+         */
+        ScheduleStatus: "active" | "paused" | "completed" | "expired";
+        /** @description When a schedule fires: a recurring expression, or one moment. */
+        ScheduleTrigger: {
+            cron: string;
+        } | {
+            at: string;
+        };
+        /**
+         * @description The body of `PATCH /api/schedules/{id}`; every field is a patch.
+         *
+         *     Changing `trigger`, or switching the schedule back on, reschedules it from
+         *     now; switching on a completed or expired one starts it over.
+         */
+        ScheduleUpdate: {
+            /** @description New action, whole. */
+            action?: components["schemas"]["ScheduleAction"];
+            /** @description Switch it on or off. */
+            enabled?: boolean;
+            /** @description New end; `""` clears it. */
+            expiresAt?: string;
+            /** @description New jitter. */
+            jitterSeconds?: number;
+            /** @description New run limit; `0` clears it. */
+            maxRuns?: number;
+            /** @description New missed-time rule. */
+            missed?: components["schemas"]["ScheduleMissed"];
+            /** @description New display name; a blank one is ignored. */
+            name?: string;
+            /** @description New overlap rule. */
+            overlap?: components["schemas"]["ScheduleOverlap"];
+            /** @description New trigger. */
+            trigger?: components["schemas"]["ScheduleTrigger"];
+        };
         /** @description One scheduled task. */
         ScheduledTask: {
             /** @description When it was created, ISO-8601. */
@@ -11346,6 +11643,240 @@ export interface operations {
                 };
             };
             /** @description Scheduled task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every schedule, oldest first, each with its newest run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleList"];
+                };
+            };
+            /**
+             * @description The error body every failing route returns.
+             *
+             *     Named `Error` because that is the schema name in `openapi/openapi.json` —
+             *     `Schematic::name()` is the Rust identifier, so the two have to agree.
+             */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The body of `POST /api/schedules`. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleCreate"];
+            };
+        };
+        responses: {
+            /** @description Schedule created */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            /** @description Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description This instance already holds the maximum number of schedules that are not completed or expired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Schedule deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendResult"];
+                };
+            };
+            /** @description Schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    update_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * @description The body of `PATCH /api/schedules/{id}`; every field is a patch.
+         *
+         *     Changing `trigger`, or switching the schedule back on, reschedules it from
+         *     now; switching on a completed or expired one starts it over.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleUpdate"];
+            };
+        };
+        responses: {
+            /** @description Schedule updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            /** @description Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    run_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run, as recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleRun"];
+                };
+            };
+            /** @description Schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_schedule_runs: {
+        parameters: {
+            query?: {
+                /** @description How many, at most 100; 20 when absent. */
+                limit?: number | null;
+                /** @description Only runs fired before this moment (RFC 3339), for paging back. */
+                before?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The schedule's runs, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleRunList"];
+                };
+            };
+            /** @description Unusable `before` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule not found */
             404: {
                 headers: {
                     [name: string]: unknown;
