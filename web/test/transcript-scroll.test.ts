@@ -663,8 +663,8 @@ test("pinAfterScroll never silently re-pins an unpinned reader on shrink clamp, 
 });
 
 test("captureViewportAnchor skips zero-height rows inside open StepGroups and anchorScrollDelta falls back to collapsed StepGroup", async () => {
-  const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM("<!doctype html><div id='scroller'><div id='rows'></div></div>");
+  const { createJsdom } = await import("./jsdom.js");
+  const dom = createJsdom("<!doctype html><div id='scroller'><div id='rows'></div></div>");
   const doc = dom.window.document;
   const scroller = doc.getElementById("scroller") as HTMLElement;
   const rows = doc.getElementById("rows") as HTMLElement;
@@ -748,8 +748,8 @@ test("captureViewportAnchor skips zero-height rows inside open StepGroups and an
 });
 
 test("jump button helpers trigger on pointerdown, suppress follow-up click-through, and filter wheel gestures", async () => {
-  const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM("<!doctype html><div id='scroller'><pre id='code'></pre></div><button id='jump'></button><details id='row'><summary id='sum'>tool</summary></details>");
+  const { createJsdom } = await import("./jsdom.js");
+  const dom = createJsdom("<!doctype html><div id='scroller'><pre id='code'></pre></div><button id='jump'></button><details id='row'><summary id='sum'>tool</summary></details>");
   const doc = dom.window.document;
   const jumpBtn = doc.getElementById("jump")!;
   const summary = doc.getElementById("sum")!;
