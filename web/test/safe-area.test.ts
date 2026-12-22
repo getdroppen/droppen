@@ -35,9 +35,24 @@ test("the body pads the shell out of the top, left and right insets; the bottom-
   for (const side of ["top", "left", "right"]) {
     assert.match(body, new RegExp(`padding-${side}:\\s*env\\(safe-area-inset-${side},\\s*0px\\)`), side);
   }
-  assert.match(rule(".pb-safe"), /padding-bottom:\s*env\(safe-area-inset-bottom,\s*0px\)/);
+  assert.match(rule(".pb-safe"), /padding-bottom:\s*var\(--safe-bottom,\s*env\(safe-area-inset-bottom,\s*0px\)\)/);
   assert.match(rule(".pt-safe"), /padding-top:\s*env\(safe-area-inset-top,\s*0px\)/);
   assert.match(rule(".px-safe"), /padding-left:\s*env\(safe-area-inset-left,\s*0px\);\s*padding-right:\s*env\(safe-area-inset-right,\s*0px\)/);
+});
+
+test("production sources never set --safe-bottom and .safe-status is gated by the same inset expression", () => {
+  const safeStatus = rule(".safe-status");
+  assert.match(safeStatus, /var\(--safe-bottom,\s*env\(safe-area-inset-bottom,\s*0px\)\)/);
+  assert.match(safeStatus, /pointer-events:\s*none/);
+  assert.match(safeStatus, /container-type:\s*size/);
+  assert.match(css, /@container\s*\(max-height:\s*15px\)\s*\{\s*\.safe-status-line\s*\{\s*visibility:\s*hidden;/);
+
+  const root = fileURLToPath(new URL("../src/", import.meta.url));
+  for (const file of readdirSync(root, { recursive: true }) as string[]) {
+    if (!/\.(?:ts|tsx|css)$/.test(file)) continue;
+    const text = readFileSync(join(root, file), "utf8");
+    assert.doesNotMatch(text, /--safe-bottom\s*:/, `${file} must never assign --safe-bottom in production`);
+  }
 });
 
 test("every layer fixed over the whole window, other than a backdrop, pads itself out of the insets", () => {

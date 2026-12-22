@@ -513,7 +513,34 @@ body {
    padding stays while the keyboard is up: WebKit's pan ends at the shell's
    foot, so the strip sits between the composer and the keyboard. */
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+}
+
+/* Single-line read-only account + quota strip tucked into a phone's portrait
+   home-indicator inset inside an existing session's `.pb-safe` composer dock.
+   Positioned absolutely so `.pb-safe` never grows; height opens to 16px only
+   when the bottom inset sits in 30–40px, and collapses to 0px (with its child
+   marked `visibility: hidden` via the size container query so screen readers
+   skip it too) for zero inset, landscape, or toolbar-inflated insets. */
+.safe-status {
+  --safe-status-inset: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+  position: absolute;
+  inset-inline: 24px;
+  bottom: 19px;
+  overflow: hidden;
+  pointer-events: none;
+  container-type: size;
+  height: clamp(
+    0px,
+    calc(min(var(--safe-status-inset) - 29px, 41px - var(--safe-status-inset)) * 999),
+    16px
+  );
+}
+
+@container (max-height: 15px) {
+  .safe-status-line {
+    visibility: hidden;
+  }
 }
 
 * {
