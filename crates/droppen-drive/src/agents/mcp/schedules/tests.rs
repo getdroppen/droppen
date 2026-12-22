@@ -47,7 +47,7 @@ fn the_switch_decides_which_tools_are_listed() {
 fn the_list_of_tools_stays_small() {
     let size = |tools: Vec<ToolDef>| serde_json::to_vec(&json!({ "tools": tools })).expect("json").len();
     let (before, after) = (size(tool_definitions()), size(listed_tools(AgentSchedules::Manage)));
-    // 23,018 bytes, 4,537 of them for schedules.
+    // 23,257 bytes, 4,692 of them for schedules.
     assert!(after <= 24_700, "tools/list is {after} bytes");
     assert!(after - before <= 5_000, "the schedule tools are {} bytes", after - before);
 }

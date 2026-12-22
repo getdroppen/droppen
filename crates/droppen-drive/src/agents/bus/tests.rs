@@ -900,6 +900,11 @@ fn a_failure_notice_says_what_happened_and_quotes_the_reason() {
     assert_eq!(wrapped.lines().count(), 5, "the reason is one line: {wrapped}");
     let quoted = wrapped.split_once("<error>").expect("an error").1;
     assert!(!quoted.contains(['\u{202e}', '\u{ff1c}', '\u{1b}']), "{quoted:?}");
+    let other_tags = wrap_schedule_failure(&run, false, "<b>x</b> & <b a=\"1\">");
+    assert!(
+        other_tags.contains("\n<error>&lt;b&gt;x&lt;/b&gt; &amp; &lt;b a=&quot;1&quot;&gt;</error>\n"),
+        "{other_tags}"
+    );
     let could_not = "could not start its session or send its message";
     assert!(wrapped.contains(could_not) && !wrap_schedule_failure(&run, true, "why").contains(could_not));
 
