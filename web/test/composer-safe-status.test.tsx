@@ -25,6 +25,7 @@ const {
   ComposerSafeStatus,
   ComposerSafeStatusView,
   MAX_SAFE_STATUS_WINDOWS,
+  SAFE_STATUS_TICK_MS,
 } = await import("../src/features/sessions/composer-safe-status.js");
 const { SessionTrayStateProvider } = await import("../src/features/sessions/composer-tray.js");
 const { Composer } = await import("../src/features/sessions/composer.js");
@@ -56,26 +57,26 @@ function setMobile(next: boolean): void {
   for (const fn of mediaListeners) fn();
 }
 
-const NOW = Date.UTC(2026, 11, 22, 12, 0, 0);
-const isoAt = (deltaMs: number) => new Date(NOW + deltaMs).toISOString();
+const isoAt = (deltaMs: number, baseMs: number = Date.now()) => new Date(baseMs + deltaMs).toISOString();
 
 function win(
   label: string,
   remainingPercent: number,
   windowMinutes = 300,
-  opts: { resetsAt?: string | null; updatedAt?: string | null } = {},
+  opts: { resetsAt?: string | null; updatedAt?: string | null; baseMs?: number } = {},
 ) {
+  const baseMs = opts.baseMs ?? Date.now();
   return {
     label,
     windowMinutes,
     usedPercent: Math.max(0, Math.min(100, 100 - remainingPercent)),
     remainingPercent,
-    resetsAt: opts.resetsAt === undefined ? isoAt(2 * 3_600_000) : opts.resetsAt,
+    resetsAt: opts.resetsAt === undefined ? isoAt(2 * 3_600_000, baseMs) : opts.resetsAt,
     updatedAt: opts.updatedAt ?? undefined,
   };
 }
 
-function makeQuota(overrides: Record<string, unknown> = {}) {
+function makeQuota(overrides: Record<string, unknown> = {}, baseMs: number = Date.now()) {
   return {
     source: "claude" as const,
     accountId: "acc-1",
@@ -83,14 +84,14 @@ function makeQuota(overrides: Record<string, unknown> = {}) {
     active: null,
     legacyCodex: null,
     legacyLocal: null,
-    gaugeWindows: [win("5h", 62, 300), win("7d", 81, 10080)],
+    gaugeWindows: [win("5h", 62, 300, { baseMs }), win("7d", 81, 10080, { baseMs })],
     isBlocked: false,
     gaugeDoubt: null,
     ...overrides,
   };
 }
 
-function makeDetail(overrides: Record<string, unknown> = {}) {
+function makeDetail(overrides: Record<string, unknown> = {}, baseMs: number = Date.now()) {
   return {
     summary: {
       id: "sess-1",
@@ -100,12 +101,12 @@ function makeDetail(overrides: Record<string, unknown> = {}) {
       scope: "owned" as const,
       activity: "idle" as const,
       status: "idle" as const,
-      updatedAt: isoAt(-60_000),
+      updatedAt: isoAt(-60_000, baseMs),
       sizeBytes: 100,
     },
     account: { id: "acc-1", label: "work" },
     claudeRoot: "managed" as const,
-    cliChoice: { model: "model-alpha", effort: "high", permission: "auto", at: isoAt(-60_000) },
+    cliChoice: { model: "model-alpha", effort: "high", permission: "auto", at: isoAt(-60_000, baseMs) },
     items: [],
     startIndex: 0,
     totalItems: 0,
@@ -204,13 +205,13 @@ afterEach(async () => {
   installMachine();
 });
 
-async function render(node: React.ReactNode): Promise<void> {
+async function render(node: React.ReactNode, qc?: InstanceType<typeof QueryClient>): Promise<void> {
   await act(async () => root?.unmount());
   root = createRoot(container);
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = qc ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => {
     root!.render(
-      <QueryClientProvider client={qc}>
+      <QueryClientProvider client={client}>
         <MachineProvider value={LOCAL}>
           <I18nextProvider i18n={i18n}>{node}</I18nextProvider>
         </MachineProvider>
@@ -224,17 +225,18 @@ async function render(node: React.ReactNode): Promise<void> {
 // ---------------------------------------------------------------------------
 
 test("claude managed account uses user-given label (never email) and neutral faint windows", () => {
+  const now = Date.now();
   const model = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota() as never,
+      quota: makeQuota({}, now) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(model);
   assert.equal(model.accountLabel, "work");
@@ -250,13 +252,14 @@ test("claude managed account uses user-given label (never email) and neutral fai
 });
 
 test("claude local login matches header badge label (named local account, fallback local, and signed out)", () => {
+  const now = Date.now();
   const named = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail({ account: undefined, claudeRoot: "local" }) as never,
+      detail: makeDetail({ account: undefined, claudeRoot: "local" }, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ accountId: null }) as never,
+      quota: makeQuota({ accountId: null }, now) as never,
       accountList: makeAccountList({
         accounts: [
           { id: "loc-1", provider: "claude", kind: "local", label: "my-local", usageEnabled: true, rotation: false, rest: [] },
@@ -264,7 +267,7 @@ test("claude local login matches header badge label (named local account, fallba
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(named?.accountLabel, "my-local");
   assert.equal(named?.accountSignal, undefined);
@@ -272,21 +275,21 @@ test("claude local login matches header badge label (named local account, fallba
   const fallback = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail({ account: undefined, claudeRoot: "local" }) as never,
+      detail: makeDetail({ account: undefined, claudeRoot: "local" }, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ accountId: null }) as never,
+      quota: makeQuota({ accountId: null }, now) as never,
       accountList: makeAccountList({ accounts: [] }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(fallback?.accountLabel, "local");
 
   const signedOut = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail({ account: undefined, claudeRoot: "local" }) as never,
+      detail: makeDetail({ account: undefined, claudeRoot: "local" }, now) as never,
       info: { readOnly: false },
       stateIn: true,
       quota: null,
@@ -296,30 +299,34 @@ test("claude local login matches header badge label (named local account, fallba
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(signedOut?.accountLabel, "local (not signed in)");
   assert.equal(signedOut?.accountSignal, "failed");
 });
 
 test("codex bound and local login sessions render account label and quota", () => {
+  const now = Date.now();
   const bound = buildSafeStatusModel(
     {
       source: "codex",
-      detail: makeDetail({
-        summary: { ...makeDetail().summary, source: "codex" },
-        account: { id: "cx-1", label: "codex-work" },
-        claudeRoot: undefined,
-      }) as never,
+      detail: makeDetail(
+        {
+          summary: { ...makeDetail({}, now).summary, source: "codex" },
+          account: { id: "cx-1", label: "codex-work" },
+          claudeRoot: undefined,
+        },
+        now,
+      ) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ source: "codex", accountId: "cx-1", gaugeWindows: [win("5h", 75, 300)] }) as never,
+      quota: makeQuota({ source: "codex", accountId: "cx-1", gaugeWindows: [win("5h", 75, 300, { baseMs: now })] }, now) as never,
       accountList: makeAccountList({
         accounts: [{ id: "cx-1", provider: "codex", kind: "oauth_token", label: "codex-work", usageEnabled: true, rotation: false, rest: [] }],
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(bound?.accountLabel, "codex-work");
   assert.deepEqual(bound?.segments.map((s) => s.text), ["5h 75%"]);
@@ -327,45 +334,55 @@ test("codex bound and local login sessions render account label and quota", () =
   const local = buildSafeStatusModel(
     {
       source: "codex",
-      detail: makeDetail({
-        summary: { ...makeDetail().summary, source: "codex" },
-        account: undefined,
-        claudeRoot: undefined,
-      }) as never,
+      detail: makeDetail(
+        {
+          summary: { ...makeDetail({}, now).summary, source: "codex" },
+          account: undefined,
+          claudeRoot: undefined,
+        },
+        now,
+      ) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ source: "codex", accountId: null, gaugeWindows: [win("5h", 50, 300)] }) as never,
+      quota: makeQuota({ source: "codex", accountId: null, gaugeWindows: [win("5h", 50, 300, { baseMs: now })] }, now) as never,
       accountList: makeAccountList({ accounts: [] }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(local?.accountLabel, "local");
   assert.deepEqual(local?.segments.map((s) => s.text), ["5h 50%"]);
 });
 
 test("agy bound and local login sessions render server-reported window labels verbatim", () => {
+  const now = Date.now();
   const bound = buildSafeStatusModel(
     {
       source: "agy",
-      detail: makeDetail({
-        summary: { ...makeDetail().summary, source: "agy" },
-        account: { id: "agy-1", label: "demo" },
-        claudeRoot: undefined,
-      }) as never,
+      detail: makeDetail(
+        {
+          summary: { ...makeDetail({}, now).summary, source: "agy" },
+          account: { id: "agy-1", label: "demo" },
+          claudeRoot: undefined,
+        },
+        now,
+      ) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        source: "agy",
-        accountId: "agy-1",
-        gaugeWindows: [win("tier-a", 66, 300), win("tier-b", 90, 10080)],
-      }) as never,
+      quota: makeQuota(
+        {
+          source: "agy",
+          accountId: "agy-1",
+          gaugeWindows: [win("tier-a", 66, 300, { baseMs: now }), win("tier-b", 90, 10080, { baseMs: now })],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList({
         accounts: [{ id: "agy-1", provider: "agy", kind: "native_login", label: "demo", usageEnabled: true, rotation: true, rest: [] }],
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(bound?.accountLabel, "demo");
   assert.deepEqual(bound?.segments.map((s) => s.text), ["tier-a 66%", "tier-b 90%"]);
@@ -373,11 +390,14 @@ test("agy bound and local login sessions render server-reported window labels ve
   const local = buildSafeStatusModel(
     {
       source: "agy",
-      detail: makeDetail({
-        summary: { ...makeDetail().summary, source: "agy" },
-        account: undefined,
-        claudeRoot: undefined,
-      }) as never,
+      detail: makeDetail(
+        {
+          summary: { ...makeDetail({}, now).summary, source: "agy" },
+          account: undefined,
+          claudeRoot: undefined,
+        },
+        now,
+      ) as never,
       info: { readOnly: false },
       stateIn: true,
       quota: null,
@@ -386,26 +406,27 @@ test("agy bound and local login sessions render server-reported window labels ve
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(local?.accountLabel, "local-agy");
   assert.deepEqual(local?.segments, []);
 });
 
 test("third-party gateway (kind: env) account shows only the account label with zero quota segments", () => {
+  const now = Date.now();
   const model = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail({ account: { id: "env-1", label: "proxy-gw" } }) as never,
+      detail: makeDetail({ account: { id: "env-1", label: "proxy-gw" } }, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ accountId: "env-1", gaugeWindows: [win("5h", 50, 300)] }) as never,
+      quota: makeQuota({ accountId: "env-1", gaugeWindows: [win("5h", 50, 300, { baseMs: now })] }, now) as never,
       accountList: makeAccountList({
         accounts: [{ id: "env-1", provider: "claude", kind: "env", label: "proxy-gw", usageEnabled: false, rotation: false, rest: [] }],
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(model);
   assert.equal(model.accountLabel, "proxy-gw");
@@ -413,70 +434,72 @@ test("third-party gateway (kind: env) account shows only the account label with 
 });
 
 test("ACP, read-only (info.readOnly / external scope), and loading sessions return null", () => {
+  const now = Date.now();
   const acp = buildSafeStatusModel(
     {
       source: "acp",
-      detail: makeDetail({ summary: { ...makeDetail().summary, source: "acp" } }) as never,
+      detail: makeDetail({ summary: { ...makeDetail({}, now).summary, source: "acp" } }, now) as never,
       info: { readOnly: false },
       stateIn: true,
       quota: null,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(acp, null);
 
   const otherDevice = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: true },
       stateIn: true,
-      quota: makeQuota() as never,
+      quota: makeQuota({}, now) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(otherDevice, null);
 
   const external = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail({ summary: { ...makeDetail().summary, scope: "external" } }) as never,
+      detail: makeDetail({ summary: { ...makeDetail({}, now).summary, scope: "external" } }, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota() as never,
+      quota: makeQuota({}, now) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(external, null);
 
   const loading = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: false,
-      quota: makeQuota() as never,
+      quota: makeQuota({}, now) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.equal(loading, null);
 });
 
 test("full Composer never renders safe-area status on read-only otherDevice or external sessions", async () => {
+  const now = Date.now();
   installMachine({ readOnly: true });
   await render(
     <Composer
       source="claude"
       id="sess-ro-1"
-      detail={makeDetail() as never}
+      detail={makeDetail({}, now) as never}
       drafts={createDraftStore()}
       subtasks={[]}
       onQueueChanged={() => undefined}
@@ -490,7 +513,7 @@ test("full Composer never renders safe-area status on read-only otherDevice or e
     <Composer
       source="claude"
       id="sess-ro-2"
-      detail={makeDetail({ summary: { ...makeDetail().summary, scope: "external" } }) as never}
+      detail={makeDetail({ summary: { ...makeDetail({}, now).summary, scope: "external" } }, now) as never}
       drafts={createDraftStore()}
       subtasks={[]}
       onQueueChanged={() => undefined}
@@ -500,17 +523,21 @@ test("full Composer never renders safe-area status on read-only otherDevice or e
 });
 
 test("offline device reuses cached quota snapshot with ~ in neutral faint and no reset time when healthy", () => {
+  const now = Date.now();
   const model = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ gaugeDoubt: "stale", gaugeWindows: [win("5h", 62, 300, { resetsAt: isoAt(3_600_000) })] }) as never,
+      quota: makeQuota(
+        { gaugeDoubt: "stale", gaugeWindows: [win("5h", 62, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now })] },
+        now,
+      ) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(model);
   assert.equal(model.segments.length, 1);
@@ -523,22 +550,26 @@ test("offline device reuses cached quota snapshot with ~ in neutral faint and no
 // ---------------------------------------------------------------------------
 
 test("warn (<=30%) and failed (<=10%) color only the affected window and emit reset time as a separate item", () => {
+  const now = Date.now();
   const warnModel = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        gaugeWindows: [
-          win("5h", 25, 300, { resetsAt: isoAt(90 * 60_000) }),
-          win("7d", 81, 10080, { resetsAt: isoAt(4 * 86_400_000) }),
-        ],
-      }) as never,
+      quota: makeQuota(
+        {
+          gaugeWindows: [
+            win("5h", 25, 300, { resetsAt: isoAt(90 * 60_000, now), baseMs: now }),
+            win("7d", 81, 10080, { resetsAt: isoAt(4 * 86_400_000, now), baseMs: now }),
+          ],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(warnModel);
   assert.equal(warnModel.segments.length, 3);
@@ -554,19 +585,22 @@ test("warn (<=30%) and failed (<=10%) color only the affected window and emit re
   const failModel = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        gaugeWindows: [
-          win("5h", 8, 300, { resetsAt: isoAt(90 * 60_000) }),
-          win("7d", 81, 10080),
-        ],
-      }) as never,
+      quota: makeQuota(
+        {
+          gaugeWindows: [
+            win("5h", 8, 300, { resetsAt: isoAt(90 * 60_000, now), baseMs: now }),
+            win("7d", 81, 10080, { baseMs: now }),
+          ],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(failModel);
   assert.equal(failModel.segments.length, 3);
@@ -580,23 +614,27 @@ test("warn (<=30%) and failed (<=10%) color only the affected window and emit re
 });
 
 test("blocked account marks tightest window with ! and failed signal + reset item, or shows blocked! with no windows", () => {
+  const now = Date.now();
   const withWindows = buildSafeStatusModel(
     {
       source: "codex",
-      detail: makeDetail({ summary: { ...makeDetail().summary, source: "codex" } }) as never,
+      detail: makeDetail({ summary: { ...makeDetail({}, now).summary, source: "codex" } }, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        source: "codex",
-        isBlocked: true,
-        gaugeWindows: [win("5h", 0, 300), win("7d", 55, 10080)],
-      }) as never,
+      quota: makeQuota(
+        {
+          source: "codex",
+          isBlocked: true,
+          gaugeWindows: [win("5h", 0, 300, { baseMs: now }), win("7d", 55, 10080, { baseMs: now })],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList({
         accounts: [{ id: "acc-1", provider: "codex", kind: "oauth_token", label: "work", usageEnabled: true, rotation: false, rest: [] }],
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(withWindows);
   assert.equal(withWindows.segments[0]?.text, "5h 0%!");
@@ -609,16 +647,16 @@ test("blocked account marks tightest window with ! and failed signal + reset ite
   const emptyWindows = buildSafeStatusModel(
     {
       source: "codex",
-      detail: makeDetail({ summary: { ...makeDetail().summary, source: "codex" } }) as never,
+      detail: makeDetail({ summary: { ...makeDetail({}, now).summary, source: "codex" } }, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ source: "codex", isBlocked: true, gaugeWindows: [] }) as never,
+      quota: makeQuota({ source: "codex", isBlocked: true, gaugeWindows: [] }, now) as never,
       accountList: makeAccountList({
         accounts: [{ id: "acc-1", provider: "codex", kind: "oauth_token", label: "work", usageEnabled: true, rotation: false, rest: [] }],
       }) as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(emptyWindows);
   assert.equal(emptyWindows.segments[0]?.text, "blocked!");
@@ -626,23 +664,27 @@ test("blocked account marks tightest window with ! and failed signal + reset ite
 });
 
 test("stale reading (~) stays faint with no reset time when healthy, and colors only when also low", () => {
+  const now = Date.now();
   const staleHealthy = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        gaugeDoubt: "stale",
-        gaugeWindows: [
-          win("5h", 62, 300, { resetsAt: isoAt(3_600_000) }),
-          win("7d", 81, 10080, { resetsAt: isoAt(72 * 3_600_000) }),
-        ],
-      }) as never,
+      quota: makeQuota(
+        {
+          gaugeDoubt: "stale",
+          gaugeWindows: [
+            win("5h", 62, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now }),
+            win("7d", 81, 10080, { resetsAt: isoAt(72 * 3_600_000, now), baseMs: now }),
+          ],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(staleHealthy);
   assert.deepEqual(
@@ -656,20 +698,23 @@ test("stale reading (~) stays faint with no reset time when healthy, and colors 
   const staleLow = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        gaugeDoubt: "stale",
-        gaugeWindows: [
-          win("5h", 18, 300, { resetsAt: isoAt(3_600_000) }),
-          win("7d", 81, 10080),
-        ],
-      }) as never,
+      quota: makeQuota(
+        {
+          gaugeDoubt: "stale",
+          gaugeWindows: [
+            win("5h", 18, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now }),
+            win("7d", 81, 10080, { baseMs: now }),
+          ],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(staleLow);
   assert.equal(staleLow.segments[0]?.text, "5h 18%~");
@@ -681,12 +726,13 @@ test("stale reading (~) stays faint with no reset time when healthy, and colors 
 });
 
 test("resting account shows existing resting and recovery text across en, zh-CN, zh-TW, ja", () => {
+  const now = Date.now();
   const restEntry = {
     scope: "all",
     class: "session" as const,
-    untilAt: isoAt(90 * 60_000),
+    untilAt: isoAt(90 * 60_000, now),
     reason: "5h limit reached",
-    observedAt: isoAt(-60_000),
+    observedAt: isoAt(-60_000, now),
     sessionId: "sess-1",
     source: "claude:result",
   };
@@ -704,14 +750,14 @@ test("resting account shows existing resting and recovery text across en, zh-CN,
     const model = buildSafeStatusModel(
       {
         source: "claude",
-        detail: makeDetail() as never,
+        detail: makeDetail({}, now) as never,
         info: { readOnly: false },
         stateIn: true,
-        quota: makeQuota() as never,
+        quota: makeQuota({}, now) as never,
         accountList: accountList as never,
       },
       t,
-      NOW,
+      now,
     );
     assert.ok(model, lang);
     assert.equal(model.segments.length, 1, lang);
@@ -721,6 +767,7 @@ test("resting account shows existing resting and recovery text across en, zh-CN,
 });
 
 test("reset time translations match across zh-CN, zh-TW, and ja", () => {
+  const now = Date.now();
   for (const [lang, expected] of [
     ["zh-CN", /^.+ 重置$/],
     ["zh-TW", /^.+ 重置$/],
@@ -730,14 +777,14 @@ test("reset time translations match across zh-CN, zh-TW, and ja", () => {
     const model = buildSafeStatusModel(
       {
         source: "claude",
-        detail: makeDetail() as never,
+        detail: makeDetail({}, now) as never,
         info: { readOnly: false },
         stateIn: true,
-        quota: makeQuota({ gaugeWindows: [win("5h", 8, 300, { resetsAt: isoAt(3_600_000) })] }) as never,
+        quota: makeQuota({ gaugeWindows: [win("5h", 8, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now })] }, now) as never,
         accountList: makeAccountList() as never,
       },
       t,
-      NOW,
+      now,
     );
     assert.ok(model, lang);
     assert.equal(model.segments[0]?.text, "5h 8%", lang);
@@ -750,24 +797,28 @@ test("reset time translations match across zh-CN, zh-TW, and ja", () => {
 // ---------------------------------------------------------------------------
 
 test("orders tightest window first (followed by its reset item), preserves original order for rest, and caps at 3 windows", () => {
+  const now = Date.now();
   const model = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        gaugeWindows: [
-          win("w1", 90, 300),
-          win("w2", 80, 1440),
-          win("w3", 70, 10080),
-          win("w4", 7, 10080, { resetsAt: isoAt(50 * 3_600_000) }),
-        ],
-      }) as never,
+      quota: makeQuota(
+        {
+          gaugeWindows: [
+            win("w1", 90, 300, { baseMs: now }),
+            win("w2", 80, 1440, { baseMs: now }),
+            win("w3", 70, 10080, { baseMs: now }),
+            win("w4", 7, 10080, { resetsAt: isoAt(50 * 3_600_000, now), baseMs: now }),
+          ],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   );
   assert.ok(model);
   assert.equal(model.windows.length, MAX_SAFE_STATUS_WINDOWS);
@@ -785,29 +836,33 @@ test("orders tightest window first (followed by its reset item), preserves origi
 });
 
 // ---------------------------------------------------------------------------
-// 4. DOM structure, accessibility, read-only, viewport gating
+// 4. DOM structure, accessibility, read-only, viewport gating, live tick
 // ---------------------------------------------------------------------------
 
-test("rendered DOM uses CSS flex-wrap clipping, has no live regions/focusables/titles, and reads all selected windows for screen readers", async () => {
+test("rendered DOM uses CSS flex-wrap clipping, has no live regions/focusables/titles, and reads reset time for alerted windows", async () => {
+  const now = Date.now();
   const model = buildSafeStatusModel(
     {
       source: "claude",
-      detail: makeDetail() as never,
+      detail: makeDetail({}, now) as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({
-        gaugeWindows: [
-          win("7d", 81, 10080),
-          win("5h", 8, 300, { resetsAt: isoAt(3_600_000) }),
-        ],
-      }) as never,
+      quota: makeQuota(
+        {
+          gaugeWindows: [
+            win("7d", 81, 10080, { baseMs: now }),
+            win("5h", 8, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now }),
+          ],
+        },
+        now,
+      ) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
-    NOW,
+    now,
   )!;
 
-  await render(<ComposerSafeStatusView model={model} />);
+  await render(<ComposerSafeStatusView model={model} now={now} />);
 
   const rootEl = container.querySelector<HTMLElement>("[data-composer-safe-status]");
   assert.ok(rootEl);
@@ -840,20 +895,132 @@ test("rendered DOM uses CSS flex-wrap clipping, has no live regions/focusables/t
   assert.equal(segs[2]?.getAttribute("data-signal"), null);
   assert.equal(segs[2]?.textContent, " · 7d 81%");
 
-  // Screen-reader text reads all selected windows reusing quotaGaugesAriaLabel
+  // Screen-reader text announces reset time after the alerted window and keeps healthy window concise
   const srText = rootEl.querySelector("[data-safe-status-sr]")?.textContent ?? "";
-  assert.equal(srText, buildSafeStatusAriaLabel(model, tEn));
-  assert.match(srText, /account work/);
-  assert.match(srText, /subscription quota: 5h: 8% left, 7d: 81% left/);
+  assert.equal(srText, buildSafeStatusAriaLabel(model, tEn, now));
+  assert.match(srText, /^account work, subscription quota: 5h: 8% left, resets .+, 7d: 81% left$/);
 });
 
-test("ComposerSafeStatus mounts only on mobile viewport (<768px) and stays absent on desktop", async () => {
+test("unbound managed session reads 'no account' directly in all 4 locales without wrapping 'account ...'", () => {
+  const now = Date.now();
+  for (const [lang, expected] of [
+    ["en", "no account"],
+    ["zh-CN", "无账号"],
+    ["zh-TW", "無帳號"],
+    ["ja", "アカウントなし"],
+  ] as const) {
+    const t = (key: string, vars?: Record<string, string | number>) => i18n.getFixedT(lang)(key, vars) as string;
+    const model = buildSafeStatusModel(
+      {
+        source: "claude",
+        detail: makeDetail({ account: undefined, claudeRoot: "managed" }, now) as never,
+        info: { readOnly: false },
+        stateIn: true,
+        quota: makeQuota({}, now) as never,
+        accountList: makeAccountList() as never,
+      },
+      t,
+      now,
+    );
+    assert.ok(model, lang);
+    assert.equal(buildSafeStatusAriaLabel(model, t, now), expected, lang);
+  }
+});
+
+test("shared ticker automatically clears expired rests, removes past-reset windows, and marks aged readings stale while idle", async (t) => {
+  const startMs = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: startMs });
+
+  const accountList = makeAccountList({
+    accounts: [
+      {
+        id: "acc-1",
+        provider: "claude",
+        kind: "oauth_token",
+        label: "work",
+        usageEnabled: true,
+        rotation: true,
+        rest: [
+          {
+            scope: "all",
+            class: "session",
+            untilAt: isoAt(20_000, startMs),
+            reason: "5h limit reached",
+            observedAt: isoAt(-60_000, startMs),
+            sessionId: "sess-1",
+            source: "claude:result",
+          },
+        ],
+      },
+    ],
+  });
+
+  const activeQuota = {
+    id: "acc-1",
+    provider: "claude" as const,
+    kind: "oauth_token" as const,
+    label: "work",
+    usageEnabled: true,
+    updatedAt: isoAt(-9.5 * 60_000, startMs),
+    source: "session" as const,
+    windows: [
+      win("5h", 8, 300, { resetsAt: isoAt(50_000, startMs), updatedAt: isoAt(-9.5 * 60_000, startMs), baseMs: startMs }),
+      win("7d", 81, 10080, { resetsAt: isoAt(72 * 3_600_000, startMs), updatedAt: isoAt(-9.5 * 60_000, startMs), baseMs: startMs }),
+    ],
+  };
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData(["m", LOCAL, "accounts"], accountList);
+
   const snapshot = {
     source: "claude" as const,
     info: { key: LOCAL, name: "Test", state: "online" as const, since: 0, canManage: true, live: "live" as const },
-    detail: makeDetail(),
+    detail: makeDetail({}, startMs),
     checklist: null,
-    quota: makeQuota(),
+    quota: makeQuota(
+      {
+        active: activeQuota,
+        gaugeWindows: activeQuota.windows,
+        gaugeDoubt: null,
+      },
+      startMs,
+    ),
+    loading: false,
+    stateIn: true,
+  };
+
+  await render(<ComposerSafeStatus snapshot={snapshot as never} />, qc);
+
+  // T=0s: account is resting (expires at +20s)
+  const initial = container.querySelector("[data-safe-status-line]")?.textContent ?? "";
+  assert.match(initial, /resting/);
+
+  // T=+30s: rest expired -> disappears; 5h still active (resets at +50s); reading crossed 10m -> `~` appears automatically
+  await act(async () => {
+    t.mock.timers.tick(SAFE_STATUS_TICK_MS);
+  });
+  const afterRest = container.querySelector("[data-safe-status-line]")?.textContent ?? "";
+  assert.doesNotMatch(afterRest, /resting/);
+  assert.match(afterRest, /5h 8%~/);
+  assert.match(afterRest, /7d 81%~/);
+
+  // T=+60s: 5h window reset passed -> 5h disappears on its own, leaving only 7d 81%~
+  await act(async () => {
+    t.mock.timers.tick(SAFE_STATUS_TICK_MS);
+  });
+  const afterReset = container.querySelector("[data-safe-status-line]")?.textContent ?? "";
+  assert.doesNotMatch(afterReset, /5h 8%/);
+  assert.match(afterReset, /7d 81%~/);
+});
+
+test("ComposerSafeStatus mounts only on mobile viewport (<768px) and stays absent on desktop", async () => {
+  const now = Date.now();
+  const snapshot = {
+    source: "claude" as const,
+    info: { key: LOCAL, name: "Test", state: "online" as const, since: 0, canManage: true, live: "live" as const },
+    detail: makeDetail({}, now),
+    checklist: null,
+    quota: makeQuota({}, now),
     loading: false,
     stateIn: true,
   };
@@ -868,6 +1035,7 @@ test("ComposerSafeStatus mounts only on mobile viewport (<768px) and stays absen
 });
 
 test("SessionTrayStateProvider mounts ComposerSafeStatus on mobile without extra quota/account fetches", async () => {
+  const now = Date.now();
   let quotaHits = 0;
   let accountHits = 0;
   registry.openMachine(
@@ -887,9 +1055,9 @@ test("SessionTrayStateProvider mounts ComposerSafeStatus on mobile without extra
                 kind: "oauth_token",
                 label: "work",
                 usageEnabled: true,
-                updatedAt: isoAt(-60_000),
+                updatedAt: isoAt(-60_000, now),
                 source: "session",
-                windows: [win("5h", 62, 300), win("7d", 81, 10080)],
+                windows: [win("5h", 62, 300, { baseMs: now }), win("7d", 81, 10080, { baseMs: now })],
               },
             ],
             claude: null,
@@ -919,7 +1087,7 @@ test("SessionTrayStateProvider mounts ComposerSafeStatus on mobile without extra
 
   setMobile(true);
   await render(
-    <SessionTrayStateProvider source="claude" id="sess-1" detail={makeDetail() as never} toolTick={0} stateIn>
+    <SessionTrayStateProvider source="claude" id="sess-1" detail={makeDetail({}, now) as never} toolTick={0} stateIn>
       <div />
     </SessionTrayStateProvider>,
   );

@@ -196,11 +196,6 @@ export interface SessionTraySnapshot {
 
 const SessionTrayContext = createContext<SessionTraySnapshot | null>(null);
 
-/** Read the lifted existing-session tray snapshot from the nearest provider, if any. */
-export function useSessionTraySnapshot(): SessionTraySnapshot | null {
-  return useContext(SessionTrayContext);
-}
-
 /** Mounted only when `stateIn && source !== "acp"` so neither `useQuota` nor `useLocalAccountSupport` probes early. */
 function LiveSessionTrayStateProvider({
   source,

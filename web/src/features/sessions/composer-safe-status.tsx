@@ -4,10 +4,10 @@
  *
  * Both inset visibility and overflow clipping are pure CSS (zero DOM
  * measurement, zero ResizeObserver, single render pass):
- * - `.safe-status` in `index.css` opens to 16px only when the bottom inset is
+ * - `.safe-status` in `index.css` opens to `1rem` only when the bottom inset is
  *   30–40px, otherwise 0px with `.safe-status-line` set to `visibility: hidden`
- *   via a size container query.
- * - `.safe-status-line` is a 16px-tall `flex-wrap: wrap` container clipped by
+ *   via `@container (max-height: 1px)`.
+ * - `.safe-status-line` is a `1rem`-tall `flex-wrap: wrap` container clipped by
  *   `overflow: hidden`. Items appear in fixed priority order: account (flexes
  *   from 48px up to `max-content` and truncates first with ellipsis) ->
  *   tightest window -> its reset time (separate item, only when low/blocked) ->
@@ -16,20 +16,26 @@
  *   wraps cleanly onto row 2 and is clipped whole without dangling dots.
  *
  * Data comes straight from `SessionTrayStateProvider` plus the cached
- * `useAccounts()` list — zero new requests or timers.
+ * `useAccounts()` list (zero new network requests), ticking on the shared
+ * `useTicker(30_000)` clock (which pauses when hidden) so expired rests, past
+ * quota resets, and aging `~` marks refresh automatically while idle.
  */
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { restChipText, restSignal, restUntilText, sessionRest, type Translate } from "@/features/accounts/account-rest";
-import { quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
+import { quotaDoubtLabel } from "@/features/accounts/providers";
+import { quotaGaugesAriaLabel, quotaWindowLabel } from "@/features/accounts/quota-bits";
 import {
+  accountUsageState,
   accountsForProvider,
   activeWindows,
   isLocalAccountSignedOut,
+  isWindowActive,
   localAccountFor,
   localLoginOf,
   localLoginSignedOut,
   quotaAge,
+  quotaDoubt,
   tightestWindow,
   useAccounts,
   type AccountList,
@@ -42,8 +48,12 @@ import type { FeedState } from "@/features/sessions/session-feed-pool";
 import { cn } from "@/lib/cn";
 import { formatResetAt } from "@/lib/format";
 import type { MachineInfo } from "@/lib/machines/runtime";
+import { useTicker } from "@/lib/ticker";
 
 const MOBILE_VIEWPORT_QUERY = "(max-width: 767px)";
+
+/** Shared cadence used to expire rests, past window resets, and stale `~` markers while idle. */
+export const SAFE_STATUS_TICK_MS = 30_000;
 
 /** Hard cap on how many quota windows may appear on the one-line strip. */
 export const MAX_SAFE_STATUS_WINDOWS = 3;
@@ -62,9 +72,13 @@ export interface SafeStatusSegment {
 export interface SafeStatusModel {
   accountLabel: string;
   accountSignal?: SafeStatusSignal;
+  /** True for an unbound managed Claude session ("no account"), which reads verbatim without an "account ..." prefix. */
+  unbound?: boolean;
   segments: SafeStatusSegment[];
   /** All selected quota windows (up to 3) in display order, read verbatim by assistive tech. */
   windows: QuotaWindow[];
+  /** Reset labels keyed by `windowKey(w)` for alerted windows so screen readers announce them too. */
+  windowResets: Record<string, string>;
   /** Present when the account is resting; reused verbatim for the screen-reader label. */
   restText?: string;
   /** True when the account is blocked with no active windows to attach `!` to. */
@@ -84,6 +98,22 @@ export interface BuildSafeStatusInput {
 
 function windowKey(w: Pick<QuotaWindow, "label" | "windowMinutes">): string {
   return `${w.label}\0${w.windowMinutes}`;
+}
+
+/** Recompute reading-level doubt against `now` using the same rule as `useComposerQuotaState`. */
+function liveReadingDoubt(quota: ComposerQuotaData, t: Translate, now: number): string | null {
+  if (quota.legacyCodex) {
+    const age = quotaAge(quota.legacyCodex.updatedAt, now);
+    return quotaDoubtLabel(age === "stale" || age === "unknown" ? age : null, t);
+  }
+  if (quota.active) {
+    const usage = accountUsageState(quota.active.kind, quota.active.usageEnabled, quota.active.error);
+    return quotaDoubtLabel(quotaDoubt(usage, quota.active.updatedAt, now), t);
+  }
+  if (quota.legacyLocal) {
+    return quotaDoubtLabel(quotaDoubt("ready", quota.legacyLocal.updatedAt, now), t);
+  }
+  return quota.gaugeDoubt ?? null;
 }
 
 /**
@@ -146,6 +176,7 @@ export function buildSafeStatusModel(
       accountSignal,
       segments: [{ key: "rest", text, signal: restSignal(rest.class), tightest: true }],
       windows: [],
+      windowResets: {},
       restText: `${t("resting")}, ${restChipText(rest, t, now)}`,
     };
   }
@@ -153,12 +184,12 @@ export function buildSafeStatusModel(
   // Third-party gateway (`env`) accounts have no quota probes; unbound managed
   // Claude sessions have no bound account to read quota for.
   if (unbound || boundRecord?.kind === "env") {
-    return { accountLabel, accountSignal, segments: [], windows: [] };
+    return { accountLabel, accountSignal, unbound: unbound || undefined, segments: [], windows: [], windowResets: {} };
   }
 
   const live = quota ? activeWindows(quota.gaugeWindows, now) : [];
   const isBlocked = quota?.isBlocked === true;
-  const readingDoubt = quota?.gaugeDoubt ?? null;
+  const readingDoubt = quota ? liveReadingDoubt(quota, t, now) : null;
 
   if (live.length === 0) {
     if (isBlocked) {
@@ -167,11 +198,12 @@ export function buildSafeStatusModel(
         accountSignal,
         segments: [{ key: "blocked", text: `${t("blocked")}!`, signal: "failed", tightest: true }],
         windows: [],
+        windowResets: {},
         blockedOnly: true,
         isBlocked: true,
       };
     }
-    return { accountLabel, accountSignal, segments: [], windows: [] };
+    return { accountLabel, accountSignal, segments: [], windows: [], windowResets: {} };
   }
 
   // Tightest window always goes first, followed by remaining windows in their
@@ -182,6 +214,7 @@ export function buildSafeStatusModel(
     : live.slice(0, MAX_SAFE_STATUS_WINDOWS);
 
   const segments: SafeStatusSegment[] = [];
+  const windowResets: Record<string, string> = {};
   for (const w of ordered) {
     const remaining = Math.max(0, Math.min(100, w.remainingPercent));
     const rounded = Math.round(remaining);
@@ -191,8 +224,8 @@ export function buildSafeStatusModel(
     const showBlocked = isBlocked && isTightest;
 
     // Only low remaining headroom (<=30% warn, <=10% failed) or blocked takes
-    // state color and shows reset time; stale/doubtful readings keep `~` in
-    // neutral `faint` so waking a phone after idle never flashes yellow.
+    // state color and shows reset time; stale/doubtful readings alone keep `~`
+    // in neutral `faint` so waking a phone after idle never flashes yellow.
     const signal: SafeStatusSignal | undefined =
       showBlocked || remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
 
@@ -207,9 +240,11 @@ export function buildSafeStatusModel(
     if (signal && w.resetsAt) {
       const resetAt = formatResetAt(w.resetsAt, now);
       if (resetAt) {
+        const resetText = t("resets {{at}}", { at: resetAt });
+        windowResets[key] = resetText;
         segments.push({
           key: `${key}\0reset`,
-          text: t("resets {{at}}", { at: resetAt }),
+          text: resetText,
           signal,
           isReset: true,
         });
@@ -222,19 +257,45 @@ export function buildSafeStatusModel(
     accountSignal,
     segments,
     windows: ordered,
+    windowResets,
     gaugeDoubt: readingDoubt,
     isBlocked,
   };
 }
 
-/** Plain screen-reader text covering all selected windows (never dependent on visual clipping). */
-export function buildSafeStatusAriaLabel(model: SafeStatusModel, t: Translate): string {
-  const accountPart = t("account {{label}}", { label: model.accountLabel });
+/** Plain screen-reader text covering all selected windows (including reset times on alerted windows). */
+export function buildSafeStatusAriaLabel(
+  model: SafeStatusModel,
+  t: Translate,
+  now: number = Date.now(),
+): string {
+  const accountPart = model.unbound
+    ? model.accountLabel
+    : t("account {{label}}", { label: model.accountLabel });
   if (model.restText) return `${accountPart}, ${model.restText}`;
   if (model.blockedOnly) return `${accountPart}, ${t("subscription quota")}: ${t("blocked")}`;
   if (model.windows.length === 0) return accountPart;
 
-  const parts = [accountPart, quotaGaugesAriaLabel(model.windows, t)];
+  const hasAlertReset = Object.keys(model.windowResets).length > 0;
+  let quotaPart: string;
+  if (!hasAlertReset) {
+    quotaPart = quotaGaugesAriaLabel(model.windows, t, now);
+  } else {
+    const live = model.windows.filter((w) => isWindowActive(w, now));
+    const heading = t("subscription quota");
+    quotaPart =
+      live.length === 0
+        ? `${heading}: ${t("no current data")}`
+        : `${heading}: ${live
+            .map((w) => {
+              const base = quotaWindowLabel(w, t);
+              const reset = model.windowResets[windowKey(w)];
+              return reset ? `${base}, ${reset}` : base;
+            })
+            .join(", ")}`;
+  }
+
+  const parts = [accountPart, quotaPart];
   if (model.isBlocked) parts.push(t("blocked"));
   if (model.gaugeDoubt) parts.push(model.gaugeDoubt);
   return parts.join(", ");
@@ -247,9 +308,9 @@ function signalClass(signal: SafeStatusSignal | undefined): string | undefined {
 }
 
 /** Pure single-pass presentation of a `SafeStatusModel` with CSS-only wrapping and clipping. */
-export function ComposerSafeStatusView({ model }: { model: SafeStatusModel }) {
+export function ComposerSafeStatusView({ model, now }: { model: SafeStatusModel; now?: number }) {
   const { t } = useTranslation();
-  const srLabel = buildSafeStatusAriaLabel(model, t);
+  const srLabel = buildSafeStatusAriaLabel(model, t, now);
 
   return (
     <div data-composer-safe-status="" className="safe-status">
@@ -293,6 +354,7 @@ export function ComposerSafeStatusView({ model }: { model: SafeStatusModel }) {
 function MobileComposerSafeStatus({ snapshot }: { snapshot: SessionTraySnapshot }) {
   const { t } = useTranslation();
   const { data: accountList } = useAccounts();
+  const now = useTicker(SAFE_STATUS_TICK_MS);
   const model = buildSafeStatusModel(
     {
       source: snapshot.source,
@@ -303,9 +365,10 @@ function MobileComposerSafeStatus({ snapshot }: { snapshot: SessionTraySnapshot 
       accountList,
     },
     t,
+    now,
   );
   if (!model) return null;
-  return <ComposerSafeStatusView model={model} />;
+  return <ComposerSafeStatusView model={model} now={now} />;
 }
 
 /**

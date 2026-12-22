@@ -234,6 +234,68 @@ function registerMobileSafeStatusTests(): void {
     }
   });
 
+  test("small (87.5%) and xlarge (125%) font sizes scale to 1rem without clipping or touching composer / home indicator", async ({
+    page,
+  }) => {
+    await openComposerFixture(page, "safe-status-long");
+
+    for (const [label, pct, expectedHeight] of [
+      ["small", "87.5%", 14],
+      ["xlarge", "125%", 20],
+    ] as const) {
+      await page.evaluate((fontSize) => {
+        document.documentElement.style.fontSize = fontSize;
+      }, pct);
+
+      // Hidden at inset 0px even at xlarge / small font sizes
+      await setSafeBottom(page, "0px");
+      const hiddenMetrics = await page.evaluate(() => {
+        const statusEl = document.querySelector<HTMLElement>("[data-composer-safe-status]")!;
+        const lineEl = statusEl.querySelector<HTMLElement>("[data-safe-status-line]")!;
+        return {
+          statusH: +statusEl.getBoundingClientRect().height.toFixed(2),
+          visibility: getComputedStyle(lineEl).visibility,
+        };
+      });
+      expect(hiddenMetrics.statusH, `${label} hidden height at inset 0`).toBe(0);
+      expect(hiddenMetrics.visibility, `${label} visibility hidden at inset 0`).toBe("hidden");
+
+      // Visible at inset 34px: scales to exact 1rem without clipping or touching composer / home indicator (13px from bottom)
+      await setSafeBottom(page, "34px");
+      const m = await page.evaluate(() => {
+        const statusEl = document.querySelector<HTMLElement>("[data-composer-safe-status]")!;
+        const lineEl = statusEl.querySelector<HTMLElement>("[data-safe-status-line]")!;
+        const acctEl = lineEl.querySelector<HTMLElement>("[data-safe-status-account]")!;
+        const tightestEl = lineEl.querySelector<HTMLElement>("[data-safe-status-tightest]")!;
+        const composerEl = document.querySelector<HTMLElement>("[data-composer]")!;
+        const sr = statusEl.getBoundingClientRect();
+        const lr = lineEl.getBoundingClientRect();
+        const ar = acctEl.getBoundingClientRect();
+        const tr = tightestEl.getBoundingClientRect();
+        const cr = composerEl.getBoundingClientRect();
+        return {
+          statusH: +sr.height.toFixed(2),
+          lineH: +lr.height.toFixed(2),
+          lineHeightCss: parseFloat(getComputedStyle(lineEl).lineHeight),
+          visibility: getComputedStyle(lineEl).visibility,
+          bottomGap: +(window.innerHeight - sr.bottom).toFixed(2),
+          composerToStatusGap: +(sr.top - cr.bottom).toFixed(2),
+          acctVerticalClipped: ar.height > sr.height + 0.5 || acctEl.scrollHeight > acctEl.clientHeight + 1,
+          tightestInRow1: tr.top >= sr.top - 0.5 && tr.bottom <= sr.bottom + 0.5,
+        };
+      });
+
+      expect(m.visibility, `${label} visible at inset 34px`).toBe("visible");
+      expect(m.statusH, `${label} status height equals 1rem (${expectedHeight}px)`).toBe(expectedHeight);
+      expect(m.lineH, `${label} line height equals 1rem (${expectedHeight}px)`).toBe(expectedHeight);
+      expect(m.lineHeightCss, `${label} computed line-height fits inside container`).toBeLessThanOrEqual(m.statusH + 0.5);
+      expect(m.acctVerticalClipped, `${label} text is not vertically clipped`).toBe(false);
+      expect(m.tightestInRow1, `${label} tightest percentage sits cleanly in row 1`).toBe(true);
+      expect(m.bottomGap, `${label} clears home indicator (>= 19px from bottom)`).toBeGreaterThanOrEqual(19);
+      expect(m.composerToStatusGap, `${label} does not touch composer`).toBeGreaterThanOrEqual(4);
+    }
+  });
+
   test("does not mount on read-only, new-session, or chat-home views", async ({ page }) => {
     await openPreviewScenario(page, "error-offline");
     await setSafeBottom(page, "34px");

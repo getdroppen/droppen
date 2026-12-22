@@ -111,7 +111,7 @@ export function quotaWindowIcon(window: Pick<QuotaWindow, "label" | "windowMinut
 
 type QuotaTranslate = (key: string, vars?: Record<string, string | number>) => string;
 
-function quotaWindowLabel(
+export function quotaWindowLabel(
   w: Pick<QuotaWindow, "label" | "remainingPercent">,
   t: QuotaTranslate,
 ): string {
@@ -123,9 +123,10 @@ function quotaWindowLabel(
 export function quotaGaugesAriaLabel(
   windows: readonly QuotaWindow[] | null | undefined,
   t: QuotaTranslate,
+  now: number = Date.now(),
 ): string {
   const heading = t("subscription quota");
-  const live = activeWindows(windows);
+  const live = activeWindows(windows, now);
   if (live.length === 0) return `${heading}: ${t("no current data")}`;
   return `${heading}: ${live.map((w) => quotaWindowLabel(w, t)).join(", ")}`;
 }

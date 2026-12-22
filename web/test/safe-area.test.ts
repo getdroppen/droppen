@@ -45,7 +45,8 @@ test("production sources never set --safe-bottom and .safe-status is gated by th
   assert.match(safeStatus, /var\(--safe-bottom,\s*env\(safe-area-inset-bottom,\s*0px\)\)/);
   assert.match(safeStatus, /pointer-events:\s*none/);
   assert.match(safeStatus, /container-type:\s*size/);
-  assert.match(css, /@container\s*\(max-height:\s*15px\)\s*\{\s*\.safe-status-line\s*\{\s*visibility:\s*hidden;/);
+  assert.match(safeStatus, /,\s*1rem\s*\)/);
+  assert.match(css, /@container\s*\(max-height:\s*1px\)\s*\{\s*\.safe-status-line\s*\{\s*visibility:\s*hidden;/);
 
   const root = fileURLToPath(new URL("../src/", import.meta.url));
   for (const file of readdirSync(root, { recursive: true }) as string[]) {
