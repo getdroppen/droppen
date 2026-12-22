@@ -565,7 +565,7 @@ export class HubMachine implements MachineDriver {
     })
       .then((state) => {
         const currentLatest = account.chain?.latestMachineEpoch(this.key) ?? null;
-        if (this.disposed || account.life?.stopped || !account.isAdmin || this.channel.status !== "open" || this.recheckPending !== null || currentLatest !== latest) return;
+        if (this.disposed || account.life?.stopped || this.recheckPending !== null || currentLatest !== latest) return;
         noteAgentKeyState(this.key, state);
       })
       .catch((error: unknown) => console.warn("cloud: agent key check:", error))

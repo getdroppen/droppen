@@ -175,6 +175,46 @@ test("receiveMail does not refresh keyring or emit when the mailbox stops during
   assert.equal(emits, 0, "no emit after mailbox stopped");
 });
 
+test("receiveMail does not emit when the account stops while the finally keyring refresh is in flight", async () => {
+  const { hub, a } = await setupV3();
+  const d = await pairBrowser(hub, a, { admin: true });
+  await d.receiveMail();
+  const x = await pairBrowser(hub, a, { admin: true });
+  await a.sync();
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  await d.sync();
+
+  let releaseKeys!: () => void;
+  let keysHeld = false;
+  let stopped = false;
+  const afterStop: string[] = [];
+  hub.gate = async (request) => {
+    if (stopped) afterStop.push(request);
+    if (request.startsWith("DELETE /v1/mailbox/")) throw new Error("transient ack failure");
+    if (request === "GET /v1/keys" && !keysHeld) {
+      keysHeld = true;
+      await new Promise<void>((resolve) => (releaseKeys = resolve));
+    }
+  };
+
+  let emits = 0;
+  const off = d.onChange(() => emits++);
+  const receiving = d.receiveMail().then(
+    (n) => n,
+    (error: unknown) => error,
+  );
+  await until(() => keysHeld, "keyring refresh reached the hub");
+  stopped = true;
+  d.life.stop();
+  releaseKeys();
+  const outcome = await receiving;
+  off();
+
+  assert.ok(outcome instanceof Error && /transient ack failure/.test(outcome.message), String(outcome));
+  assert.deepEqual(afterStop, [], "no outbound request after account stopped");
+  assert.equal(emits, 0, "no emit after account stopped during refresh");
+});
+
 test("receiveMail neither acks nor emits when storing a user key fails", async () => {
   const { hub, a } = await setupV3();
   const d = await pairBrowser(hub, a, { admin: true });
