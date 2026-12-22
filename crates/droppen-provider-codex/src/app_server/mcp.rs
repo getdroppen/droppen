@@ -40,7 +40,7 @@ use serde_json::{json, Map, Value};
 
 use droppen_accounts::store::AccountProvider;
 use droppen_base::process_env::{
-    clean_env, clean_env_bare, Env, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
+    clean_env, clean_env_bare, Env, AGENTS_CONFIG_ENV, AGENTS_SCHEDULES_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
     MCP_TOKEN_ENV, MCP_URL_ENV,
 };
 use droppen_base::procs;
@@ -215,6 +215,14 @@ pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec
         return Vec::new();
     };
     let encoded_args = server.args.iter().map(|arg| toml_string(arg)).collect::<Vec<_>>().join(",");
+    // Which tools it lists it has to know before there are credentials, and it
+    // is none: beside the path, not in the file.
+    let schedules = server
+        .env
+        .iter()
+        .find(|(name, _)| name == AGENTS_SCHEDULES_ENV)
+        .map(|(name, value)| format!(",{name}={}", toml_string(value)))
+        .unwrap_or_default();
     vec![
         "-c".to_string(),
         format!("mcp_servers.{key}.command={}", toml_string(&server.command.to_string_lossy())),
@@ -222,7 +230,7 @@ pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec
         format!("mcp_servers.{key}.args=[{encoded_args}]"),
         "-c".to_string(),
         format!(
-            "mcp_servers.{key}.env={{{AGENTS_CONFIG_ENV}={}}}",
+            "mcp_servers.{key}.env={{{AGENTS_CONFIG_ENV}={}{schedules}}}",
             toml_string(&config_path.to_string_lossy())
         ),
     ]

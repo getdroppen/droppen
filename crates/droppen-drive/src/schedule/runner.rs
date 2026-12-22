@@ -41,7 +41,7 @@ use tokio::time::MissedTickBehavior;
 
 use super::model::{ScheduleAction, ScheduleOverlap, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger};
 use super::store::{self, ms, time_of, NewRun, Run, Stored};
-use super::{legacy, timing, ScheduleState};
+use super::{approval, legacy, timing, ScheduleState};
 use droppen_instance::db::{Db, StoreResult};
 use droppen_instance::paths::Paths;
 use droppen_notify::notify::{self, Level, Nudge};
@@ -277,9 +277,10 @@ impl Claim {
         })
     }
 
-    /// A claim on `stored`; none on one this binary does not know all of.
+    /// A claim on `stored`; none on one this binary does not know all of, nor
+    /// on one that waits for approval.
     fn of(stored: &Stored, trigger: ScheduleRunTrigger, scheduled_for: SystemTime, now: SystemTime) -> Option<Self> {
-        let body = stored.body.as_ref().filter(|_| stored.is_known())?;
+        let body = stored.body.as_ref().filter(|_| stored.is_known() && !approval::is_waiting(stored))?;
         Some(Self {
             schedule_id: stored.id().to_string(),
             name: body.name.clone(),
@@ -393,9 +394,10 @@ fn take_decided(db: &Db, decided: Vec<(Stored, timing::Due)>, now: SystemTime) -
     })
 }
 
-/// What a tick does about one schedule, if it is one this binary runs.
-fn decide(stored: &Stored, now: SystemTime) -> Option<timing::Due> {
-    if !stored.is_known() {
+/// What a tick does about one schedule, if it is one this binary runs and
+/// nobody has to approve first.
+pub(super) fn decide(stored: &Stored, now: SystemTime) -> Option<timing::Due> {
+    if !stored.is_known() || approval::is_waiting(stored) {
         return None;
     }
     let (trigger, next, body) = (stored.trigger()?, stored.row.next_run_ms?, stored.body.as_ref()?);
@@ -575,7 +577,8 @@ fn settle(stored: &mut Stored, status: ScheduleRunStatus, now: SystemTime) {
     }
     let done = body.max_runs.is_some_and(|max| body.run_count >= max);
     if done {
-        stored.set_status(ScheduleStatus::Completed, ms(now));
+        // Changed while its run was starting, it may be waiting by now.
+        approval::conclude(stored, ScheduleStatus::Completed, now);
     } else if stored.status() == Some(ScheduleStatus::Active) && stored.row.next_run_ms.is_none() {
         super::reschedule(stored, now);
     }

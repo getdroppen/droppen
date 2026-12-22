@@ -195,6 +195,8 @@ impl Stored {
             max_runs: Nullable(body.max_runs),
             run_count: body.run_count,
             legacy_start: body.legacy_start,
+            created_by: Nullable(body.origin.created_by.clone()),
+            approval: Nullable(body.approval.clone()),
             created_at: body.created_at.clone(),
             updated_at: body.updated_at.clone(),
             next_run_at: Nullable(self.row.next_run_ms.map(iso_ms)),
@@ -423,11 +425,33 @@ pub(crate) enum Refused {
     Full,
 }
 
+/// The schedule `who` created under `key`, if it is still there.
+pub(crate) fn created_under(db: &Db, who: &str, key: &str) -> StoreResult<Option<Stored>> {
+    db.schedules_read(|s| created_in(s, who, key))
+}
+
+/// [`created_under`], inside a transaction already open.
+fn created_in(s: &Schedules<'_>, who: &str, key: &str) -> StoreResult<Option<Stored>> {
+    Ok(s.all()?.into_iter().map(Stored::from_row).find(|stored| {
+        stored
+            .body
+            .as_ref()
+            .is_some_and(|body| body.origin.created_by.as_deref() == Some(who) && body.origin.create_key.as_deref() == Some(key))
+    }))
+}
+
 /// Store a new schedule, unless the instance is full, and hand it back as
 /// written. Its name is `name` called with how many schedules there are, so a
-/// default name can count them.
+/// default name can count them. One its creator already made under the same key
+/// is handed back in its place.
 pub(crate) fn insert(db: &Db, mut stored: Stored, name: impl FnOnce(usize) -> String) -> StoreResult<Result<Stored, Refused>> {
     db.schedules(|s| {
+        let origin = stored.body_mut().origin.clone();
+        if let (Some(who), Some(key)) = (origin.created_by, origin.create_key) {
+            if let Some(made) = created_in(s, &who, &key)? {
+                return Ok(Ok(made));
+            }
+        }
         if s.unfinished_count()? >= MAX_SCHEDULES {
             return Ok(Err(Refused::Full));
         }

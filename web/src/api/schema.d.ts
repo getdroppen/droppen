@@ -1828,6 +1828,30 @@ export interface paths {
         patch: operations["update_schedule"];
         trace?: never;
     };
+    "/api/schedules/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a schedule
+         * @description Approve a schedule that a session made or changed to run with a permission
+         *     that is dangerous, or not known to be safe.
+         *
+         *     Only a person can, and only the schedule as they read it: `updatedAt` is
+         *     the one they saw, and a schedule that has changed since is refused.
+         */
+        post: operations["approve_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/schedules/{id}/run": {
         parameters: {
             query?: never;
@@ -6064,8 +6088,12 @@ export interface components {
         Schedule: {
             /** @description What it does. */
             action: components["schemas"]["ScheduleAction"];
+            /** @description What it is waiting for, while `state` is `needs_approval`. */
+            approval: components["schemas"]["ScheduleApproval"];
             /** @description When it was created, ISO-8601. */
             createdAt: string;
+            /** @description The session that created it, `<source>/<id>`, or `null` for a person. */
+            createdBy: string | null;
             /** @description When a recurring schedule stops, ISO-8601. */
             expiresAt: string | null;
             /**
@@ -6116,7 +6144,10 @@ export interface components {
             state: components["schemas"]["ScheduleStatus"];
             /** @description When it fires. */
             trigger: components["schemas"]["ScheduleTrigger"];
-            /** @description When its definition last changed, ISO-8601. */
+            /**
+             * @description When its definition last changed, ISO-8601. No two changes of a
+             *     schedule have the same.
+             */
             updatedAt: string;
         };
         /** @description What a schedule does when it fires. */
@@ -6171,6 +6202,41 @@ export interface components {
          * @enum {string}
          */
         ScheduleAfterRun: "keep" | "archive";
+        /** @description What a schedule that needs approval is waiting for. */
+        ScheduleApproval: {
+            /** @description When, ISO-8601. */
+            askedAt: string;
+            /** @description Who asked for it, `<source>/<id>` for a session. */
+            askedBy: string;
+            /**
+             * @description What was changed since a person last had a say: `created` for a new
+             *     schedule, else the fields. `state` is one that was completed or expired
+             *     and goes on again, `runCount` one whose runs are counted anew.
+             */
+            changed: string[];
+            /** @description The state it has once it is approved. */
+            then: components["schemas"]["ScheduleStatus"];
+        } | null;
+        /** @description The body of `POST /api/schedules/{id}/approve`. */
+        ScheduleApprove: {
+            /**
+             * @description The `updatedAt` of the schedule as the person read it. One that has
+             *     changed since is refused.
+             */
+            updatedAt: string;
+        };
+        /** @description The answer of `POST /api/schedules/{id}/approve`. */
+        ScheduleApproved: {
+            /** @description What becomes of its time. */
+            run: components["schemas"]["ScheduleApprovedRun"];
+            /** @description The schedule, approved. */
+            schedule: components["schemas"]["Schedule"];
+        };
+        /**
+         * @description What becomes of an approved schedule's time.
+         * @enum {string}
+         */
+        ScheduleApprovedRun: "scheduled" | "now" | "missed" | "never";
         /**
          * @description The body of `POST /api/schedules`.
          *
@@ -6295,7 +6361,7 @@ export interface components {
          * @description Where a schedule is in its life.
          * @enum {string}
          */
-        ScheduleStatus: "active" | "paused" | "completed" | "expired";
+        ScheduleStatus: "active" | "paused" | "completed" | "expired" | "needs_approval";
         /** @description When a schedule fires: a recurring expression, or one moment. */
         ScheduleTrigger: {
             cron: string;
@@ -11734,7 +11800,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules */
+            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the task waits for approval and this would switch it on */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11908,7 +11974,61 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the schedule uses something this version does not know */
+            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, or it uses something this version does not know */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    approve_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The body of `POST /api/schedules/{id}/approve`. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleApprove"];
+            };
+        };
+        responses: {
+            /** @description Schedule approved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleApproved"];
+                };
+            };
+            /** @description Not a person's own login */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The schedule changed since it was read, is not waiting for approval, or uses something this version does not know */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11948,7 +12068,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The schedule uses something this version does not know */
+            /** @description The schedule waits for approval, or uses something this version does not know */
             409: {
                 headers: {
                     [name: string]: unknown;

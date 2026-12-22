@@ -541,8 +541,9 @@ impl Models for FakeProvider {
         Box::pin(std::future::ready(None))
     }
 
-    fn permission_is_known(&self, _permission: &str) -> bool {
-        false
+    // Without `auto`, so a start that names no mode is given none.
+    fn permission_is_known(&self, permission: &str) -> bool {
+        matches!(permission, "plan" | "acceptEdits" | "bypassPermissions")
     }
 
     /// A session whose id starts `unsaid-` never says what it runs on, for a

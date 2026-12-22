@@ -345,6 +345,27 @@ fn only_unfinished_schedules_count_against_the_limit() {
     assert_eq!(update(&db, "t0", revive).expect("write"), Ok(Some(())), "a place came free");
 }
 
+/// Two requests under one key at the same moment make one schedule: the second
+/// write finds the first. Another session's key, or another key, is another.
+#[test]
+fn a_key_makes_one_schedule() {
+    let (_dir, paths) = paths();
+    let db = db(&paths);
+    let make = |id: &str, who: &str, key: &str| {
+        let mut stored = task(id, "0 9 * * *", "/w");
+        stored.body_mut().set_created_by(who, Some(key));
+        let made = insert(&db, stored, |_| id.into()).expect("write").expect("stored");
+        made.id().to_string()
+    };
+    assert_eq!(make("a", "claude/x", "k"), "a");
+    assert_eq!(make("b", "claude/x", "k"), "a");
+    assert_eq!(make("c", "claude/y", "k"), "c");
+    assert_eq!(make("d", "claude/x", "l"), "d");
+    assert_eq!(list(&db).expect("list").total, 3);
+    assert!(delete(&db, "a").expect("delete"));
+    assert_eq!(make("e", "claude/x", "k"), "e", "one that is gone does not come back");
+}
+
 #[test]
 fn a_new_schedule_is_named_by_how_many_there_are() {
     let (_dir, paths) = paths();

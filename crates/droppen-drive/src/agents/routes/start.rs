@@ -30,6 +30,7 @@
 //!   and what it runs on, which only an agent is told.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -370,6 +371,21 @@ fn throttled(error: ThrottleError, limits: super::super::AgentsLimits) -> ApiErr
         ),
         _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "start_session rate limit reached"),
     }
+}
+
+/// Do `run`, which starts a session outside [`launch`], as one of the hour's
+/// scheduled starts. It is one if it `started` a session.
+pub(crate) async fn counted<T>(drive: &Drive, started: impl FnOnce(&T) -> bool, run: impl Future<Output = T>) -> Result<T, ApiError> {
+    let reserved = drive
+        .agents
+        .reserve_scheduled_start(Instant::now())
+        .map_err(|error| throttled(error, drive.agents.limits()))?;
+    let done = run.await;
+    match started(&done) {
+        true => reserved.commit(),
+        false => reserved.rollback(),
+    }
+    Ok(done)
 }
 
 /// Resolved model, effort and permission for a launch.
