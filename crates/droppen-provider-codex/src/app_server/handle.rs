@@ -278,7 +278,7 @@ impl Handle {
 
     /// Whether this session's app server is still starting.
     pub(super) fn starting(&self) -> bool {
-        self.starting.lock().unwrap().is_some()
+        self.starting.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// Hand `message` to the driver, to go in its queue as `placement` says:
@@ -299,7 +299,7 @@ impl Handle {
     /// Whether anything is in flight that a shutdown would cut short; a start
     /// still under way is.
     pub(super) fn busy(&self) -> bool {
-        let state = self.shared.lock().unwrap();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         self.starting()
             || state.active.is_some()
             || !state.queue.is_empty()
@@ -307,14 +307,14 @@ impl Handle {
             || state.archive_request.is_some()
     }
     pub(crate) fn visible(&self) -> bool {
-        let state = self.shared.lock().unwrap();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         !state.archived && (self.alive() || self.retire_signal.phase() == RetirePhase::Retiring || !state.queue.is_empty())
     }
     pub(crate) fn injection(&self) -> Option<Injection> {
-        self.shared.lock().unwrap().injection.clone()
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).injection.clone()
     }
     pub(crate) fn state(&self) -> ResidentState {
-        let state = self.shared.lock().unwrap();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         ResidentState {
             phase: if self.starting() {
                 Phase::Starting
@@ -361,8 +361,8 @@ impl Handle {
     /// waits behind it in the channel, and the driver interrupts the turn once
     /// codex says it started (`interrupt_requested`).
     pub(crate) fn interrupt(&self) -> bool {
-        let starting_for = self.starting.lock().unwrap().clone();
-        let state = self.shared.lock().unwrap();
+        let starting_for = self.starting.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         // The start's message first: until the driver has taken it, what the
         // attach copied in (a turn the resume reports in progress, messages
         // left queued) is not what the start is for.

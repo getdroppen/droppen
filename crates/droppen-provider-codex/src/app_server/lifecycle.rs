@@ -16,10 +16,16 @@ impl CodexRuns {
     /// Codex's part of the session list's snapshot ([`ProviderRuns::add_to`]): the app servers
     /// the list is to show, and the state of every app server's run.
     pub(crate) fn codex_driver_states(&self, states: &mut DriverStatesBuilder) {
-        for (id, handle) in self.codex_servers.lock().unwrap().iter().filter(|(_, h)| h.visible()) {
+        for (id, handle) in self
+            .codex_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, h)| h.visible())
+        {
             states.resident(self.host.key_of(Source::Codex, id), handle.info());
         }
-        for (id, handle) in self.codex_servers.lock().unwrap().iter() {
+        for (id, handle) in self.codex_servers.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             if let Some(injection) = handle.injection() {
                 states.run(self.host.key_of(Source::Codex, id), injection);
             }
@@ -66,7 +72,7 @@ impl CodexRuns {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         drop(rx);
-        self.codex_servers.lock().unwrap().insert(
+        self.codex_servers.lock().unwrap_or_else(|e| e.into_inner()).insert(
             id,
             Handle {
                 tx,
@@ -99,7 +105,7 @@ impl CodexRuns {
             return QueueOutcome::NoResident;
         };
         {
-            let mut state = handle.shared.lock().unwrap();
+            let mut state = handle.shared.lock().unwrap_or_else(|e| e.into_inner());
             let Some(index) = state.queue.iter().position(|m| m.id == qid) else {
                 return QueueOutcome::Unknown;
             };
@@ -119,7 +125,7 @@ impl CodexRuns {
     }
 
     pub(crate) fn codex_handle(&self, id: &str) -> Option<Handle> {
-        self.codex_servers.lock().unwrap().get(id).cloned()
+        self.codex_servers.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
     }
 
     pub(crate) async fn codex_deliver(
@@ -220,7 +226,7 @@ impl CodexRuns {
                     }
                     continue;
                 }
-                let state = handle.shared.lock().unwrap();
+                let state = handle.shared.lock().unwrap_or_else(|e| e.into_inner());
                 if state.archived || state.archive_request.is_some() {
                     return Err(InjectError::message(
                         "Codex session is archived or awaiting archive confirmation; refresh the session list",
@@ -308,8 +314,11 @@ impl CodexRuns {
     /// The session's feed and the list are told at once, not left to their
     /// next poll. Under the spawn gate.
     pub(super) fn codex_starting(self: &Arc<Self>, id: &str, account: Option<String>, message: Message) -> Result<(Starting, Delivery), InjectError> {
-        let mut servers = self.codex_servers.lock().unwrap();
-        let state = servers.get(id).map(|before| before.shared.lock().unwrap().clone()).unwrap_or_default();
+        let mut servers = self.codex_servers.lock().unwrap_or_else(|e| e.into_inner());
+        let state = servers
+            .get(id)
+            .map(|before| before.shared.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .unwrap_or_default();
         let (handle, rx, delivery) = Handle::starting_for(state, account, message)?;
         let before = servers.insert(id.to_owned(), handle.clone());
         drop(servers);
@@ -451,7 +460,7 @@ impl CodexRuns {
         let (handle, rx) = match starting {
             Some(mut starting) => {
                 let rx = starting.rx.take().expect("a reserved session is attached once");
-                *starting.handle.shared.lock().unwrap() = state.clone();
+                *starting.handle.shared.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
                 (starting.handle.clone(), rx)
             }
             None => {
@@ -466,7 +475,10 @@ impl CodexRuns {
                 (handle, rx)
             }
         };
-        self.codex_servers.lock().unwrap().insert(record.session_id.clone(), handle.clone());
+        self.codex_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(record.session_id.clone(), handle.clone());
         #[cfg(test)]
         self.host.step("codex mapped", Source::Codex, Some(&record.session_id));
         let driver = Driver {
@@ -518,7 +530,7 @@ impl Drop for Starting {
         if self.rx.is_none() {
             return;
         }
-        let mut servers = self.runs.codex_servers.lock().unwrap();
+        let mut servers = self.runs.codex_servers.lock().unwrap_or_else(|e| e.into_inner());
         // Only its own entry: an old process reported dead meanwhile is what
         // the session is now.
         if servers

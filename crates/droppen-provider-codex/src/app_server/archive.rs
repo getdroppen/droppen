@@ -29,7 +29,7 @@ impl CodexRuns {
                     return Err("Codex is still starting this session; archive it once it has answered".into());
                 }
                 {
-                    let state = handle.shared.lock().unwrap();
+                    let state = handle.shared.lock().unwrap_or_else(|e| e.into_inner());
                     if state.archived {
                         return Ok(cleanup);
                     }
@@ -86,7 +86,11 @@ impl CodexRuns {
                 starting: Default::default(),
                 retire_signal: Arc::new(RetireSignal::new()),
             };
-            let previous = self.codex_servers.lock().unwrap().insert(id.into(), placeholder.clone());
+            let previous = self
+                .codex_servers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.into(), placeholder.clone());
             struct ArchiveGuard<'a> {
                 runs: &'a CodexRuns,
                 id: String,
@@ -96,7 +100,7 @@ impl CodexRuns {
             impl Drop for ArchiveGuard<'_> {
                 fn drop(&mut self) {
                     if !self.committed {
-                        let mut servers = self.runs.codex_servers.lock().unwrap();
+                        let mut servers = self.runs.codex_servers.lock().unwrap_or_else(|e| e.into_inner());
                         match self.previous.take() {
                             Some(prev) => {
                                 servers.insert(self.id.clone(), prev);
@@ -121,7 +125,7 @@ impl CodexRuns {
             self.host.step("codex archive", Source::Codex, Some(id));
             archive_codex_session(&permit, &self.host.paths, id).await?;
             {
-                let mut state = placeholder.shared.lock().unwrap();
+                let mut state = placeholder.shared.lock().unwrap_or_else(|e| e.into_inner());
                 state.archive_request = None;
                 state.archived = true;
             }
@@ -153,7 +157,7 @@ impl CodexRuns {
         permit.claim(Source::Codex, id).map_err(|error| claim_refusal(error).to_string())?;
         permit.ungate();
         unarchive_codex_session(&permit, &self.host.paths, id).await?;
-        self.codex_servers.lock().unwrap().remove(id);
+        self.codex_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         Ok(())
     }
 }
