@@ -461,8 +461,9 @@ pub struct ScheduleRun {
     /// Why the run failed, or what went wrong in its first turn, for a person
     /// to read.
     pub error: Nullable<String>,
-    /// Something worth knowing that is no failure, such as a `reportTo` that
-    /// was archived when it started, or why a message was not sent.
+    /// Something worth knowing beside that, such as a `reportTo` that was
+    /// archived when it started, why a message was not sent, or that the
+    /// session to be told of a failure was not.
     pub warning: Nullable<String>,
     /// For `afterRun: archive`, where archiving the session has got to.
     pub archive: Nullable<ScheduleRunArchive>,
