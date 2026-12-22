@@ -8,10 +8,13 @@ import { devices, expect, test, type Page } from "@playwright/test";
 //   never overlapping `[data-composer]`;
 // - adds 0px to the `.pb-safe` composer container height across all 4 insets
 //   (compared to removing the element);
-// - across 375, 390, and 430px viewports with a very long account name and 3
-//   quota windows (tightest last): zero horizontal overflow, account truncates
-//   with ellipsis, no quota item is half-clipped, and the tightest item always
-//   survives;
+// - pure CSS `flex-wrap: wrap` + 16px `overflow: hidden` across 375, 390, and
+//   430px with a very long account name, 3 windows (including `weekly (model a)`),
+//   and a tightest window with a multi-day reset time: no item in row 1 is
+//   half-clipped, account truncates with ellipsis, the tightest percentage is
+//   always visible in row 1, and every wrapped/dropped item sits completely
+//   outside the visible clip box;
+// - stale healthy readings show `~` in neutral faint with no signal or reset;
 // - never mounts on desktop, new-session, chat-home, or read-only sessions;
 // - non-interactive (`pointer-events: none`, zero buttons/links/title/live).
 
@@ -21,7 +24,6 @@ async function setSafeBottom(page: Page, value: string): Promise<void> {
   await page.evaluate((v) => {
     document.documentElement.style.setProperty("--safe-bottom", v);
   }, value);
-  // Wait two frames for layout + ResizeObserver + container query to settle.
   await page.evaluate(
     () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
   );
@@ -88,14 +90,11 @@ function registerMobileSafeStatusTests(): void {
         parent.insertBefore(statusEl, next);
 
         return {
-          winW: window.innerWidth,
-          winH: window.innerHeight,
           dockHWith: +dockHWith.toFixed(2),
           dockHWithout: +dockHWithout.toFixed(2),
           statusH: +statusRect.height.toFixed(2),
           statusLeft: +statusRect.left.toFixed(2),
           statusRightGap: +(window.innerWidth - statusRect.right).toFixed(2),
-          statusBottomGap: +(window.innerHeight - statusRect.bottom).toFixed(2),
           statusTop: +statusRect.top.toFixed(2),
           lineBottomGap: +(window.innerHeight - lineRect.bottom).toFixed(2),
           composerBottom: +composerRect.bottom.toFixed(2),
@@ -103,7 +102,6 @@ function registerMobileSafeStatusTests(): void {
         };
       });
 
-      // Exact same composer dock height as main across all 4 insets.
       expect(m.dockHWith, `dock height unchanged at inset ${inset}`).toBe(m.dockHWithout);
 
       if (inset === "34px") {
@@ -125,7 +123,7 @@ function registerMobileSafeStatusTests(): void {
     }
   });
 
-  test("375, 390, and 430px with long account name: no overflow, whole quota items only, tightest kept", async ({
+  test("375, 390, and 430px with long account, 3 windows (weekly (model a)), and multi-day reset on tightest", async ({
     page,
   }) => {
     await openComposerFixture(page, "safe-status-long");
@@ -139,67 +137,116 @@ function registerMobileSafeStatusTests(): void {
 
       const m = await page.evaluate(() => {
         const statusEl = document.querySelector<HTMLElement>("[data-composer-safe-status]")!;
-        const statusRect = statusEl.getBoundingClientRect();
+        const lineEl = statusEl.querySelector<HTMLElement>("[data-safe-status-line]")!;
+        const clipRect = lineEl.getBoundingClientRect();
         const acctEl = statusEl.querySelector<HTMLElement>("[data-safe-status-account]")!;
+        const acctRect = acctEl.getBoundingClientRect();
         const acctStyle = getComputedStyle(acctEl);
         const segEls = [...statusEl.querySelectorAll<HTMLElement>("[data-safe-status-segment]")];
         const segMetrics = segEls.map((el) => {
           const r = el.getBoundingClientRect();
+          const inFirstRow =
+            r.top >= clipRect.top - 0.5 &&
+            r.bottom <= clipRect.bottom + 0.5;
+          const completelyBelowClip = r.top >= clipRect.bottom - 0.5;
+          const horizontallyInside =
+            r.left >= clipRect.left - 0.5 &&
+            r.right <= clipRect.right + 0.5 &&
+            el.scrollWidth <= el.clientWidth + 1;
           return {
             text: el.textContent ?? "",
             tightest: el.hasAttribute("data-safe-status-tightest"),
+            isReset: el.hasAttribute("data-safe-status-reset"),
             signal: el.getAttribute("data-signal"),
-            overflowSelf: el.scrollWidth > el.clientWidth + 1,
-            clippedLeft: r.left < statusRect.left - 0.5,
-            clippedRight: r.right > statusRect.right + 0.5,
+            inFirstRow,
+            completelyBelowClip,
+            horizontallyInside,
           };
         });
         return {
-          statusScrollOverflow: statusEl.scrollWidth > statusEl.clientWidth + 1,
-          statusLeft: +statusRect.left.toFixed(2),
-          statusRightGap: +(window.innerWidth - statusRect.right).toFixed(2),
+          clipLeft: +clipRect.left.toFixed(2),
+          clipRightGap: +(window.innerWidth - clipRect.right).toFixed(2),
+          lineScrollOverflowX: lineEl.scrollWidth > lineEl.clientWidth + 1,
+          acctInFirstRow:
+            acctRect.top >= clipRect.top - 0.5 &&
+            acctRect.bottom <= clipRect.bottom + 0.5 &&
+            acctRect.left >= clipRect.left - 0.5 &&
+            acctRect.right <= clipRect.right + 0.5,
           acctTruncated: acctEl.scrollWidth > acctEl.clientWidth,
           acctEllipsis: acctStyle.textOverflow === "ellipsis",
           segMetrics,
         };
       });
 
-      expect(m.statusScrollOverflow, `no overflow at ${width}px`).toBe(false);
-      expect(m.statusLeft, `left margin >= 24 at ${width}px`).toBeGreaterThanOrEqual(24);
-      expect(m.statusRightGap, `right margin >= 24 at ${width}px`).toBeGreaterThanOrEqual(24);
+      expect(m.clipLeft, `left margin >= 24 at ${width}px`).toBeGreaterThanOrEqual(24);
+      expect(m.clipRightGap, `right margin >= 24 at ${width}px`).toBeGreaterThanOrEqual(24);
+      expect(m.lineScrollOverflowX, `no horizontal overflow at ${width}px`).toBe(false);
+      expect(m.acctInFirstRow, `account sits fully in row 1 at ${width}px`).toBe(true);
       expect(m.acctEllipsis, `account uses ellipsis at ${width}px`).toBe(true);
       expect(m.acctTruncated, `long account truncates at ${width}px`).toBe(true);
-      expect(m.segMetrics.length, `at least tightest segment visible at ${width}px`).toBeGreaterThanOrEqual(1);
-      expect(m.segMetrics.length, `at most 3 segments at ${width}px`).toBeLessThanOrEqual(3);
-      expect(
-        m.segMetrics.some((s) => s.tightest && s.text.startsWith("5h 8%") && s.signal === "failed"),
-        `tightest segment always kept at ${width}px`,
-      ).toBe(true);
+
+      // Tightest percentage must ALWAYS be visible in row 1 (never wrapped away).
+      const tightest = m.segMetrics.find((s) => s.tightest);
+      expect(tightest, `tightest item exists at ${width}px`).toBeTruthy();
+      expect(tightest?.text, `tightest is 7d 8% at ${width}px`).toBe(" · 7d 8%");
+      expect(tightest?.signal, `tightest has failed signal at ${width}px`).toBe("failed");
+      expect(tightest?.inFirstRow, `tightest percentage visible in row 1 at ${width}px`).toBe(true);
+      expect(tightest?.horizontallyInside, `tightest not horizontally clipped at ${width}px`).toBe(true);
+
+      // Every item is either completely inside row 1 (never half-clipped) OR completely outside below the clip box.
       for (const seg of m.segMetrics) {
-        expect(seg.overflowSelf, `segment "${seg.text}" not self-overflowing at ${width}px`).toBe(false);
-        expect(seg.clippedLeft, `segment "${seg.text}" not left-clipped at ${width}px`).toBe(false);
-        expect(seg.clippedRight, `segment "${seg.text}" not right-clipped at ${width}px`).toBe(false);
+        if (seg.inFirstRow) {
+          expect(seg.horizontallyInside, `row-1 item "${seg.text}" not half-clipped at ${width}px`).toBe(true);
+        } else {
+          expect(seg.completelyBelowClip, `wrapped item "${seg.text}" completely outside clip box at ${width}px`).toBe(true);
+        }
+      }
+      // At least one trailing item wraps cleanly out of view on 375px given the long account + 3 windows + multi-day reset.
+      if (width === 375) {
+        expect(m.segMetrics.some((s) => !s.inFirstRow), "trailing overflow wraps to row 2 on 375px").toBe(true);
       }
     }
   });
 
+  test("stale healthy data shows ~ in neutral faint with no signal and no reset item", async ({ page }) => {
+    await openComposerFixture(page, "safe-status-stale");
+    await setSafeBottom(page, "34px");
+
+    const info = await page.evaluate(() => {
+      const line = document.querySelector<HTMLElement>("[data-safe-status-line]")!;
+      const lineColor = getComputedStyle(line).color;
+      const segs = [...line.querySelectorAll<HTMLElement>("[data-safe-status-segment]")].map((el) => ({
+        text: el.textContent ?? "",
+        signal: el.getAttribute("data-signal"),
+        isReset: el.hasAttribute("data-safe-status-reset"),
+        color: getComputedStyle(el).color,
+      }));
+      return { lineColor, segs };
+    });
+
+    expect(info.segs.length).toBe(2);
+    expect(info.segs[0]?.text).toBe(" · 5h 62%~");
+    expect(info.segs[1]?.text).toBe(" · 7d 81%~");
+    for (const seg of info.segs) {
+      expect(seg.signal).toBeNull();
+      expect(seg.isReset).toBe(false);
+      expect(seg.color).toBe(info.lineColor);
+    }
+  });
+
   test("does not mount on read-only, new-session, or chat-home views", async ({ page }) => {
-    // 1. Read-only offline copy
     await openPreviewScenario(page, "error-offline");
     await setSafeBottom(page, "34px");
     await expect(page.locator("[data-composer-safe-status]")).toHaveCount(0);
 
-    // 2. Disabled / read-only composer fixture
     await openComposerFixture(page, "disabled");
     await setSafeBottom(page, "34px");
     await expect(page.locator("[data-composer-safe-status]")).toHaveCount(0);
 
-    // 3. New session view
     await openPreviewScenario(page, "session-new");
     await setSafeBottom(page, "34px");
     await expect(page.locator("[data-composer-safe-status]")).toHaveCount(0);
 
-    // 4. Instant chat home
     await openPreviewScenario(page, "instant-chat");
     await setSafeBottom(page, "34px");
     await expect(page.locator("[data-composer-safe-status]")).toHaveCount(0);

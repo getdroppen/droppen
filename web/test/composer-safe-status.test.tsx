@@ -25,7 +25,6 @@ const {
   ComposerSafeStatus,
   ComposerSafeStatusView,
   MAX_SAFE_STATUS_WINDOWS,
-  selectFittingSegmentKeys,
 } = await import("../src/features/sessions/composer-safe-status.js");
 const { SessionTrayStateProvider } = await import("../src/features/sessions/composer-tray.js");
 const { Composer } = await import("../src/features/sessions/composer.js");
@@ -221,7 +220,7 @@ async function render(node: React.ReactNode): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Session types (requirement 3)
+// 1. Session types
 // ---------------------------------------------------------------------------
 
 test("claude managed account uses user-given label (never email) and neutral faint windows", () => {
@@ -251,7 +250,6 @@ test("claude managed account uses user-given label (never email) and neutral fai
 });
 
 test("claude local login matches header badge label (named local account, fallback local, and signed out)", () => {
-  // Named local account entry
   const named = buildSafeStatusModel(
     {
       source: "claude",
@@ -271,7 +269,6 @@ test("claude local login matches header badge label (named local account, fallba
   assert.equal(named?.accountLabel, "my-local");
   assert.equal(named?.accountSignal, undefined);
 
-  // Legacy local fallback
   const fallback = buildSafeStatusModel(
     {
       source: "claude",
@@ -286,7 +283,6 @@ test("claude local login matches header badge label (named local account, fallba
   );
   assert.equal(fallback?.accountLabel, "local");
 
-  // Signed-out local login
   const signedOut = buildSafeStatusModel(
     {
       source: "claude",
@@ -475,7 +471,6 @@ test("ACP, read-only (info.readOnly / external scope), and loading sessions retu
 });
 
 test("full Composer never renders safe-area status on read-only otherDevice or external sessions", async () => {
-  // 1. otherDevice read-only banner
   installMachine({ readOnly: true });
   await render(
     <Composer
@@ -490,7 +485,6 @@ test("full Composer never renders safe-area status on read-only otherDevice or e
   assert.ok(container.querySelector('[data-testid="composer-read-only"]'));
   assert.equal(container.querySelector("[data-composer-safe-status]"), null);
 
-  // 2. external session read-only banner
   installMachine({ readOnly: false });
   await render(
     <Composer
@@ -505,29 +499,30 @@ test("full Composer never renders safe-area status on read-only otherDevice or e
   assert.equal(container.querySelector("[data-composer-safe-status]"), null);
 });
 
-test("offline device reuses the cached quota snapshot and stale ~ marker", () => {
+test("offline device reuses cached quota snapshot with ~ in neutral faint and no reset time when healthy", () => {
   const model = buildSafeStatusModel(
     {
       source: "claude",
       detail: makeDetail() as never,
       info: { readOnly: false },
       stateIn: true,
-      quota: makeQuota({ gaugeDoubt: "stale", gaugeWindows: [win("5h", 62, 300, { resetsAt: null })] }) as never,
+      quota: makeQuota({ gaugeDoubt: "stale", gaugeWindows: [win("5h", 62, 300, { resetsAt: isoAt(3_600_000) })] }) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
     NOW,
   );
   assert.ok(model);
+  assert.equal(model.segments.length, 1);
   assert.equal(model.segments[0]?.text, "5h 62%~");
-  assert.equal(model.segments[0]?.signal, "warn");
+  assert.equal(model.segments[0]?.signal, undefined);
 });
 
 // ---------------------------------------------------------------------------
-// 2. Colors, thresholds, blocked, stale, resting, locales (requirement 2)
+// 2. Colors, thresholds, blocked, stale, resting, locales, ordering
 // ---------------------------------------------------------------------------
 
-test("warn (<=30%) and failed (<=10%) color only the affected window and append reset time", () => {
+test("warn (<=30%) and failed (<=10%) color only the affected window and emit reset time as a separate item", () => {
   const warnModel = buildSafeStatusModel(
     {
       source: "claude",
@@ -546,10 +541,15 @@ test("warn (<=30%) and failed (<=10%) color only the affected window and append 
     NOW,
   );
   assert.ok(warnModel);
+  assert.equal(warnModel.segments.length, 3);
+  assert.equal(warnModel.segments[0]?.text, "5h 25%");
   assert.equal(warnModel.segments[0]?.signal, "warn");
-  assert.match(warnModel.segments[0]!.text, /^5h 25% · resets /);
-  assert.equal(warnModel.segments[1]?.signal, undefined);
-  assert.equal(warnModel.segments[1]?.text, "7d 81%");
+  assert.equal(warnModel.segments[0]?.tightest, true);
+  assert.match(warnModel.segments[1]!.text, /^resets /);
+  assert.equal(warnModel.segments[1]?.signal, "warn");
+  assert.equal(warnModel.segments[1]?.isReset, true);
+  assert.equal(warnModel.segments[2]?.text, "7d 81%");
+  assert.equal(warnModel.segments[2]?.signal, undefined);
 
   const failModel = buildSafeStatusModel(
     {
@@ -569,12 +569,17 @@ test("warn (<=30%) and failed (<=10%) color only the affected window and append 
     NOW,
   );
   assert.ok(failModel);
+  assert.equal(failModel.segments.length, 3);
+  assert.equal(failModel.segments[0]?.text, "5h 8%");
   assert.equal(failModel.segments[0]?.signal, "failed");
-  assert.match(failModel.segments[0]!.text, /^5h 8% · resets /);
-  assert.equal(failModel.segments[1]?.signal, undefined);
+  assert.match(failModel.segments[1]!.text, /^resets /);
+  assert.equal(failModel.segments[1]?.signal, "failed");
+  assert.equal(failModel.segments[1]?.isReset, true);
+  assert.equal(failModel.segments[2]?.text, "7d 81%");
+  assert.equal(failModel.segments[2]?.signal, undefined);
 });
 
-test("blocked account marks tightest window with ! and failed signal, or shows blocked! with no windows", () => {
+test("blocked account marks tightest window with ! and failed signal + reset item, or shows blocked! with no windows", () => {
   const withWindows = buildSafeStatusModel(
     {
       source: "codex",
@@ -594,10 +599,12 @@ test("blocked account marks tightest window with ! and failed signal, or shows b
     NOW,
   );
   assert.ok(withWindows);
+  assert.equal(withWindows.segments[0]?.text, "5h 0%!");
   assert.equal(withWindows.segments[0]?.signal, "failed");
-  assert.match(withWindows.segments[0]!.text, /^5h 0%! · resets /);
-  assert.equal(withWindows.segments[1]?.signal, undefined);
-  assert.equal(withWindows.segments[1]?.text, "7d 55%");
+  assert.equal(withWindows.segments[1]?.isReset, true);
+  assert.equal(withWindows.segments[1]?.signal, "failed");
+  assert.equal(withWindows.segments[2]?.text, "7d 55%");
+  assert.equal(withWindows.segments[2]?.signal, undefined);
 
   const emptyWindows = buildSafeStatusModel(
     {
@@ -618,8 +625,8 @@ test("blocked account marks tightest window with ! and failed signal, or shows b
   assert.equal(emptyWindows.segments[0]?.signal, "failed");
 });
 
-test("stale reading (~) marks warn and includes reset time when present", () => {
-  const model = buildSafeStatusModel(
+test("stale reading (~) stays faint with no reset time when healthy, and colors only when also low", () => {
+  const staleHealthy = buildSafeStatusModel(
     {
       source: "claude",
       detail: makeDetail() as never,
@@ -627,16 +634,50 @@ test("stale reading (~) marks warn and includes reset time when present", () => 
       stateIn: true,
       quota: makeQuota({
         gaugeDoubt: "stale",
-        gaugeWindows: [win("5h", 62, 300, { resetsAt: isoAt(3_600_000) })],
+        gaugeWindows: [
+          win("5h", 62, 300, { resetsAt: isoAt(3_600_000) }),
+          win("7d", 81, 10080, { resetsAt: isoAt(72 * 3_600_000) }),
+        ],
       }) as never,
       accountList: makeAccountList() as never,
     },
     tEn,
     NOW,
   );
-  assert.ok(model);
-  assert.equal(model.segments[0]?.signal, "warn");
-  assert.match(model.segments[0]!.text, /^5h 62%~ · resets /);
+  assert.ok(staleHealthy);
+  assert.deepEqual(
+    staleHealthy.segments.map((s) => ({ text: s.text, signal: s.signal, isReset: s.isReset })),
+    [
+      { text: "5h 62%~", signal: undefined, isReset: undefined },
+      { text: "7d 81%~", signal: undefined, isReset: undefined },
+    ],
+  );
+
+  const staleLow = buildSafeStatusModel(
+    {
+      source: "claude",
+      detail: makeDetail() as never,
+      info: { readOnly: false },
+      stateIn: true,
+      quota: makeQuota({
+        gaugeDoubt: "stale",
+        gaugeWindows: [
+          win("5h", 18, 300, { resetsAt: isoAt(3_600_000) }),
+          win("7d", 81, 10080),
+        ],
+      }) as never,
+      accountList: makeAccountList() as never,
+    },
+    tEn,
+    NOW,
+  );
+  assert.ok(staleLow);
+  assert.equal(staleLow.segments[0]?.text, "5h 18%~");
+  assert.equal(staleLow.segments[0]?.signal, "warn");
+  assert.equal(staleLow.segments[1]?.isReset, true);
+  assert.equal(staleLow.segments[1]?.signal, "warn");
+  assert.equal(staleLow.segments[2]?.text, "7d 81%~");
+  assert.equal(staleLow.segments[2]?.signal, undefined);
 });
 
 test("resting account shows existing resting and recovery text across en, zh-CN, zh-TW, ja", () => {
@@ -681,9 +722,9 @@ test("resting account shows existing resting and recovery text across en, zh-CN,
 
 test("reset time translations match across zh-CN, zh-TW, and ja", () => {
   for (const [lang, expected] of [
-    ["zh-CN", /^5h 8% · .+ 重置$/],
-    ["zh-TW", /^5h 8% · .+ 重置$/],
-    ["ja", /^5h 8% · .+ にリセット$/],
+    ["zh-CN", /^.+ 重置$/],
+    ["zh-TW", /^.+ 重置$/],
+    ["ja", /^.+ にリセット$/],
   ] as const) {
     const t = (key: string, vars?: Record<string, string | number>) => i18n.getFixedT(lang)(key, vars) as string;
     const model = buildSafeStatusModel(
@@ -699,15 +740,16 @@ test("reset time translations match across zh-CN, zh-TW, and ja", () => {
       NOW,
     );
     assert.ok(model, lang);
-    assert.match(model.segments[0]!.text, expected, lang);
+    assert.equal(model.segments[0]?.text, "5h 8%", lang);
+    assert.match(model.segments[1]!.text, expected, lang);
   }
 });
 
 // ---------------------------------------------------------------------------
-// 3. Overflow & cap (requirement 4)
+// 3. Tightest-first ordering & 3-window cap
 // ---------------------------------------------------------------------------
 
-test("caps at 3 windows and always keeps the tightest window even when it is 4th", () => {
+test("orders tightest window first (followed by its reset item), preserves original order for rest, and caps at 3 windows", () => {
   const model = buildSafeStatusModel(
     {
       source: "claude",
@@ -719,7 +761,7 @@ test("caps at 3 windows and always keeps the tightest window even when it is 4th
           win("w1", 90, 300),
           win("w2", 80, 1440),
           win("w3", 70, 10080),
-          win("w4", 7, 10080),
+          win("w4", 7, 10080, { resetsAt: isoAt(50 * 3_600_000) }),
         ],
       }) as never,
       accountList: makeAccountList() as never,
@@ -728,38 +770,25 @@ test("caps at 3 windows and always keeps the tightest window even when it is 4th
     NOW,
   );
   assert.ok(model);
-  assert.equal(model.segments.length, MAX_SAFE_STATUS_WINDOWS);
-  assert.ok(model.segments.some((s) => s.text.startsWith("w4 7%") && s.tightest));
-});
-
-test("selectFittingSegmentKeys truncates account first, drops non-tightest whole items, and always keeps tightest", () => {
-  const segments = [
-    { key: "weekly", width: 80, tightest: false },
-    { key: "extra", width: 120, tightest: false },
-    { key: "5h", width: 140, tightest: true },
-  ];
-  // Plenty of space when account shrinks to 48px: 48 + 18+80 + 18+120 + 18+140 = 442
+  assert.equal(model.windows.length, MAX_SAFE_STATUS_WINDOWS);
   assert.deepEqual(
-    selectFittingSegmentKeys({ availableWidth: 450, accountWidth: 260, separatorWidth: 18, segments }),
-    ["weekly", "extra", "5h"],
+    model.windows.map((w) => w.label),
+    ["w4", "w1", "w2"],
   );
-  // 340px: drops "extra" (rightmost non-tightest), keeps "weekly" + tightest "5h" (48 + 98 + 158 = 304 <= 340)
-  assert.deepEqual(
-    selectFittingSegmentKeys({ availableWidth: 340, accountWidth: 260, separatorWidth: 18, segments }),
-    ["weekly", "5h"],
-  );
-  // 220px: drops both non-tightest items, ALWAYS keeps tightest "5h"
-  assert.deepEqual(
-    selectFittingSegmentKeys({ availableWidth: 220, accountWidth: 260, separatorWidth: 18, segments }),
-    ["5h"],
-  );
+  assert.equal(model.segments[0]?.text, "w4 7%");
+  assert.equal(model.segments[0]?.tightest, true);
+  assert.equal(model.segments[0]?.signal, "failed");
+  assert.equal(model.segments[1]?.isReset, true);
+  assert.equal(model.segments[1]?.signal, "failed");
+  assert.equal(model.segments[2]?.text, "w1 90%");
+  assert.equal(model.segments[3]?.text, "w2 80%");
 });
 
 // ---------------------------------------------------------------------------
-// 4. DOM structure, accessibility, read-only, viewport gating (reqs 5, 6, 7)
+// 4. DOM structure, accessibility, read-only, viewport gating
 // ---------------------------------------------------------------------------
 
-test("rendered DOM has no live regions, no focusable elements, no title attributes, and reuses quotaGaugesAriaLabel", async () => {
+test("rendered DOM uses CSS flex-wrap clipping, has no live regions/focusables/titles, and reads all selected windows for screen readers", async () => {
   const model = buildSafeStatusModel(
     {
       source: "claude",
@@ -768,8 +797,8 @@ test("rendered DOM has no live regions, no focusable elements, no title attribut
       stateIn: true,
       quota: makeQuota({
         gaugeWindows: [
-          win("5h", 8, 300, { resetsAt: isoAt(3_600_000) }),
           win("7d", 81, 10080),
+          win("5h", 8, 300, { resetsAt: isoAt(3_600_000) }),
         ],
       }) as never,
       accountList: makeAccountList() as never,
@@ -784,6 +813,12 @@ test("rendered DOM has no live regions, no focusable elements, no title attribut
   assert.ok(rootEl);
   assert.ok(rootEl.classList.contains("safe-status"));
 
+  const lineEl = rootEl.querySelector<HTMLElement>("[data-safe-status-line]");
+  assert.ok(lineEl);
+  assert.match(lineEl.className, /\bflex-wrap\b/);
+  assert.match(lineEl.className, /\boverflow-hidden\b/);
+  assert.match(lineEl.className, /\bh-4\b/);
+
   // No live region or status/alert role anywhere inside
   assert.equal(rootEl.querySelector('[role="status"], [role="alert"], [aria-live]'), null);
   assert.equal(rootEl.getAttribute("role"), null);
@@ -793,15 +828,21 @@ test("rendered DOM has no live regions, no focusable elements, no title attribut
   assert.equal(rootEl.querySelector("button, a, input, select, textarea, [tabindex], [title]"), null);
   assert.equal(rootEl.getAttribute("title"), null);
 
-  // Signal attribute only on alerted segment, not on healthy segment
+  // Tightest window first, then its separate reset item, then healthy 7d
   const segs = [...rootEl.querySelectorAll<HTMLElement>("[data-safe-status-segment]")];
-  assert.equal(segs.length, 2);
+  assert.equal(segs.length, 3);
   assert.equal(segs[0]?.getAttribute("data-signal"), "failed");
-  assert.equal(segs[1]?.getAttribute("data-signal"), null);
+  assert.equal(segs[0]?.hasAttribute("data-safe-status-tightest"), true);
+  assert.equal(segs[0]?.textContent, " · 5h 8%");
+  assert.equal(segs[1]?.getAttribute("data-signal"), "failed");
+  assert.equal(segs[1]?.hasAttribute("data-safe-status-reset"), true);
+  assert.match(segs[1]!.textContent ?? "", /^ · resets /);
+  assert.equal(segs[2]?.getAttribute("data-signal"), null);
+  assert.equal(segs[2]?.textContent, " · 7d 81%");
 
-  // Screen-reader text reuses quotaGaugesAriaLabel wording
+  // Screen-reader text reads all selected windows reusing quotaGaugesAriaLabel
   const srText = rootEl.querySelector("[data-safe-status-sr]")?.textContent ?? "";
-  assert.equal(srText, buildSafeStatusAriaLabel(model, model.segments, tEn));
+  assert.equal(srText, buildSafeStatusAriaLabel(model, tEn));
   assert.match(srText, /account work/);
   assert.match(srText, /subscription quota: 5h: 8% left, 7d: 81% left/);
 });
@@ -886,8 +927,8 @@ test("SessionTrayStateProvider mounts ComposerSafeStatus on mobile without extra
 
   assert.equal(quotaHits, 1, "reuses the single quota query from SessionTrayStateProvider");
   assert.equal(accountHits, 1, "reuses the cached accounts query");
-  const visual = container.querySelector("[data-safe-status-visual]")?.textContent ?? "";
-  assert.match(visual, /work/);
-  assert.match(visual, /5h 62%/);
-  assert.match(visual, /7d 81%/);
+  const line = container.querySelector("[data-safe-status-line]")?.textContent ?? "";
+  assert.match(line, /work/);
+  assert.match(line, /5h 62%/);
+  assert.match(line, /7d 81%/);
 });

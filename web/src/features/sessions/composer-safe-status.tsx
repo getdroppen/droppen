@@ -2,13 +2,22 @@
  * Single-line read-only account + quota strip tucked into a phone's bottom
  * safe-area inset inside an existing session's `.pb-safe` composer container.
  *
- * Visibility is gated purely by CSS (`.safe-status` in `index.css` opens to
- * 16px only when the bottom inset is 30–40px, otherwise 0px and `visibility:
- * hidden` via a size container query) so it takes zero layout height and needs
- * no keyboard heuristics. Data comes straight from `SessionTrayStateProvider`
- * plus the cached `useAccounts()` list — zero new requests or timers.
+ * Both inset visibility and overflow clipping are pure CSS (zero DOM
+ * measurement, zero ResizeObserver, single render pass):
+ * - `.safe-status` in `index.css` opens to 16px only when the bottom inset is
+ *   30–40px, otherwise 0px with `.safe-status-line` set to `visibility: hidden`
+ *   via a size container query.
+ * - `.safe-status-line` is a 16px-tall `flex-wrap: wrap` container clipped by
+ *   `overflow: hidden`. Items appear in fixed priority order: account (flexes
+ *   from 48px up to `max-content` and truncates first with ellipsis) ->
+ *   tightest window -> its reset time (separate item, only when low/blocked) ->
+ *   remaining windows in original order (up to 3 windows total). Every segment
+ *   carries its own leading ` · ` and `shrink-0`, so any item that does not fit
+ *   wraps cleanly onto row 2 and is clipped whole without dangling dots.
+ *
+ * Data comes straight from `SessionTrayStateProvider` plus the cached
+ * `useAccounts()` list — zero new requests or timers.
  */
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { restChipText, restSignal, restUntilText, sessionRest, type Translate } from "@/features/accounts/account-rest";
@@ -39,9 +48,6 @@ const MOBILE_VIEWPORT_QUERY = "(max-width: 767px)";
 /** Hard cap on how many quota windows may appear on the one-line strip. */
 export const MAX_SAFE_STATUS_WINDOWS = 3;
 
-/** Minimum width kept for the truncated account label before dropping non-tightest quota items. */
-export const MIN_SAFE_STATUS_ACCOUNT_PX = 48;
-
 export type SafeStatusSignal = "warn" | "failed";
 
 export interface SafeStatusSegment {
@@ -49,14 +55,16 @@ export interface SafeStatusSegment {
   text: string;
   signal?: SafeStatusSignal;
   tightest?: boolean;
-  /** Underlying quota window (when this segment represents one) for screen-reader text. */
-  window?: QuotaWindow;
+  /** True on a reset-time item paired with the preceding alerted window so its leading ` · ` shares the signal color. */
+  isReset?: boolean;
 }
 
 export interface SafeStatusModel {
   accountLabel: string;
   accountSignal?: SafeStatusSignal;
   segments: SafeStatusSegment[];
+  /** All selected quota windows (up to 3) in display order, read verbatim by assistive tech. */
+  windows: QuotaWindow[];
   /** Present when the account is resting; reused verbatim for the screen-reader label. */
   restText?: string;
   /** True when the account is blocked with no active windows to attach `!` to. */
@@ -137,6 +145,7 @@ export function buildSafeStatusModel(
       accountLabel,
       accountSignal,
       segments: [{ key: "rest", text, signal: restSignal(rest.class), tightest: true }],
+      windows: [],
       restText: `${t("resting")}, ${restChipText(rest, t, now)}`,
     };
   }
@@ -144,7 +153,7 @@ export function buildSafeStatusModel(
   // Third-party gateway (`env`) accounts have no quota probes; unbound managed
   // Claude sessions have no bound account to read quota for.
   if (unbound || boundRecord?.kind === "env") {
-    return { accountLabel, accountSignal, segments: [] };
+    return { accountLabel, accountSignal, segments: [], windows: [] };
   }
 
   const live = quota ? activeWindows(quota.gaugeWindows, now) : [];
@@ -157,20 +166,23 @@ export function buildSafeStatusModel(
         accountLabel,
         accountSignal,
         segments: [{ key: "blocked", text: `${t("blocked")}!`, signal: "failed", tightest: true }],
+        windows: [],
         blockedOnly: true,
         isBlocked: true,
       };
     }
-    return { accountLabel, accountSignal, segments: [] };
+    return { accountLabel, accountSignal, segments: [], windows: [] };
   }
 
+  // Tightest window always goes first, followed by remaining windows in their
+  // original order, capped at 3 windows total.
   const tightest = tightestWindow(live, now);
-  let selected = live.slice(0, MAX_SAFE_STATUS_WINDOWS);
-  if (tightest && !selected.includes(tightest)) {
-    selected = [...live.slice(0, MAX_SAFE_STATUS_WINDOWS - 1), tightest];
-  }
+  const ordered = tightest
+    ? [tightest, ...live.filter((w) => w !== tightest)].slice(0, MAX_SAFE_STATUS_WINDOWS)
+    : live.slice(0, MAX_SAFE_STATUS_WINDOWS);
 
-  const segments: SafeStatusSegment[] = selected.map((w) => {
+  const segments: SafeStatusSegment[] = [];
+  for (const w of ordered) {
     const remaining = Math.max(0, Math.min(100, w.remainingPercent));
     const rounded = Math.round(remaining);
     const isTightest = w === tightest;
@@ -178,93 +190,51 @@ export function buildSafeStatusModel(
     const doubtful = Boolean(readingDoubt) || ownAge !== "fresh";
     const showBlocked = isBlocked && isTightest;
 
+    // Only low remaining headroom (<=30% warn, <=10% failed) or blocked takes
+    // state color and shows reset time; stale/doubtful readings keep `~` in
+    // neutral `faint` so waking a phone after idle never flashes yellow.
     const signal: SafeStatusSignal | undefined =
-      showBlocked || remaining <= 10
-        ? "failed"
-        : remaining <= 30 || doubtful
-          ? "warn"
-          : undefined;
+      showBlocked || remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
 
-    let text = `${w.label} ${rounded}%${doubtful ? "~" : ""}${showBlocked ? "!" : ""}`;
-    if (signal && w.resetsAt) {
-      const resetAt = formatResetAt(w.resetsAt, now);
-      if (resetAt) text = `${text} · ${t("resets {{at}}", { at: resetAt })}`;
-    }
-
-    return {
-      key: windowKey(w),
-      text,
+    const key = windowKey(w);
+    segments.push({
+      key,
+      text: `${w.label} ${rounded}%${doubtful ? "~" : ""}${showBlocked ? "!" : ""}`,
       signal,
       tightest: isTightest,
-      window: w,
-    };
-  });
+    });
+
+    if (signal && w.resetsAt) {
+      const resetAt = formatResetAt(w.resetsAt, now);
+      if (resetAt) {
+        segments.push({
+          key: `${key}\0reset`,
+          text: t("resets {{at}}", { at: resetAt }),
+          signal,
+          isReset: true,
+        });
+      }
+    }
+  }
 
   return {
     accountLabel,
     accountSignal,
     segments,
+    windows: ordered,
     gaugeDoubt: readingDoubt,
     isBlocked,
   };
 }
 
-export interface SafeStatusWidthInput {
-  availableWidth: number;
-  accountWidth: number;
-  separatorWidth: number;
-  segments: readonly { key: string; width: number; tightest?: boolean }[];
-  minAccountWidth?: number;
-}
-
-/**
- * Choose which whole segments fit in `availableWidth` without clipping any
- * quota item in half:
- * 1. The account label truncates first down to `min(accountWidth, minAccountWidth)`.
- * 2. If the line still exceeds `availableWidth`, drop non-tightest segments
- *    from the right one whole item at a time.
- * 3. Always keep the tightest segment.
- */
-export function selectFittingSegmentKeys(input: SafeStatusWidthInput): string[] {
-  const { availableWidth, accountWidth, separatorWidth, segments } = input;
-  if (segments.length === 0) return [];
-  if (availableWidth <= 0) return segments.map((s) => s.key);
-
-  const minAccount = Math.min(Math.max(0, accountWidth), input.minAccountWidth ?? MIN_SAFE_STATUS_ACCOUNT_PX);
-  const kept = [...segments];
-  const totalWidth = (list: typeof kept) =>
-    minAccount + list.reduce((sum, seg) => sum + separatorWidth + seg.width, 0);
-
-  while (kept.length > 1 && totalWidth(kept) > availableWidth) {
-    let dropIdx = -1;
-    for (let i = kept.length - 1; i >= 0; i--) {
-      if (!kept[i]?.tightest) {
-        dropIdx = i;
-        break;
-      }
-    }
-    if (dropIdx === -1) break;
-    kept.splice(dropIdx, 1);
-  }
-  return kept.map((s) => s.key);
-}
-
-/** Plain screen-reader text reusing `quotaGaugesAriaLabel` and `restChipText`. */
-export function buildSafeStatusAriaLabel(
-  model: SafeStatusModel,
-  visibleSegments: readonly SafeStatusSegment[],
-  t: Translate,
-): string {
+/** Plain screen-reader text covering all selected windows (never dependent on visual clipping). */
+export function buildSafeStatusAriaLabel(model: SafeStatusModel, t: Translate): string {
   const accountPart = t("account {{label}}", { label: model.accountLabel });
   if (model.restText) return `${accountPart}, ${model.restText}`;
   if (model.blockedOnly) return `${accountPart}, ${t("subscription quota")}: ${t("blocked")}`;
+  if (model.windows.length === 0) return accountPart;
 
-  const windows = visibleSegments
-    .map((s) => s.window)
-    .filter((w): w is QuotaWindow => w !== undefined);
-  if (windows.length === 0) return accountPart;
-
-  const parts = [accountPart, quotaGaugesAriaLabel(windows, t)];
+  const parts = [accountPart, quotaGaugesAriaLabel(model.windows, t)];
   if (model.isBlocked) parts.push(t("blocked"));
   if (model.gaugeDoubt) parts.push(model.gaugeDoubt);
   return parts.join(", ");
@@ -276,159 +246,45 @@ function signalClass(signal: SafeStatusSignal | undefined): string | undefined {
   return undefined;
 }
 
-function sameStringArray(a: readonly string[] | null, b: readonly string[]): boolean {
-  if (!a || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/**
- * Pure presentation of a `SafeStatusModel`, performing synchronous pre-paint
- * measurement so quota segments either render whole or drop whole while the
- * account label truncates first with ellipsis.
- */
+/** Pure single-pass presentation of a `SafeStatusModel` with CSS-only wrapping and clipping. */
 export function ComposerSafeStatusView({ model }: { model: SafeStatusModel }) {
   const { t } = useTranslation();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const accountRef = useRef<HTMLSpanElement | null>(null);
-  const sepRef = useRef<HTMLSpanElement | null>(null);
-  const widthsRef = useRef<Map<string, number>>(new Map());
-  const sepWidthRef = useRef<number>(0);
-
-  const signature = useMemo(
-    () => `${model.accountLabel}\0${model.segments.map((s) => `${s.key}:${s.text}:${s.tightest ? 1 : 0}`).join("\0")}`,
-    [model.accountLabel, model.segments],
-  );
-
-  // `null` means we are in the synchronous pre-paint measurement pass showing
-  // every candidate segment (at most 3) so we can read their exact widths.
-  const [fitState, setFitState] = useState<{ sig: string; fontTick: number; keys: string[] | null }>({
-    sig: signature,
-    fontTick: 0,
-    keys: null,
-  });
-  const [fontTick, setFontTick] = useState(0);
-
-  useEffect(() => {
-    if (typeof document === "undefined" || !document.fonts?.ready) return;
-    let alive = true;
-    void document.fonts.ready.then(() => {
-      if (!alive) return;
-      widthsRef.current.clear();
-      sepWidthRef.current = 0;
-      setFontTick((n) => n + 1);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const visibleKeys = fitState.sig === signature && fitState.fontTick === fontTick ? fitState.keys : null;
-
-  useLayoutEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const recompute = () => {
-      const avail = Math.floor(container.clientWidth);
-      if (avail <= 0 || model.segments.length === 0) return;
-
-      const accountEl = accountRef.current;
-      const accountWidth = accountEl ? Math.ceil(accountEl.scrollWidth) : 0;
-      if (sepRef.current) {
-        const w = Math.ceil(sepRef.current.getBoundingClientRect().width);
-        if (w > 0) sepWidthRef.current = w;
-      }
-
-      for (const node of container.querySelectorAll<HTMLElement>("[data-safe-status-segment]")) {
-        const text = node.dataset.safeStatusText;
-        if (!text) continue;
-        const w = Math.ceil(node.getBoundingClientRect().width);
-        if (w > 0) widthsRef.current.set(text, w);
-      }
-
-      const measured = model.segments.map((seg) => ({
-        key: seg.key,
-        width: widthsRef.current.get(seg.text) ?? 0,
-        tightest: seg.tightest,
-      }));
-      // Wait for an unmeasured segment before committing a filtered list.
-      if (measured.some((m) => m.width <= 0) || sepWidthRef.current <= 0) return;
-
-      const nextKeys = selectFittingSegmentKeys({
-        availableWidth: avail,
-        accountWidth,
-        separatorWidth: sepWidthRef.current,
-        segments: measured,
-      });
-
-      setFitState((prev) =>
-        prev.sig === signature && prev.fontTick === fontTick && sameStringArray(prev.keys, nextKeys)
-          ? prev
-          : { sig: signature, fontTick, keys: nextKeys },
-      );
-    };
-
-    recompute();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(recompute);
-    ro.observe(container);
-    return () => ro.disconnect();
-  }, [model.segments, signature, fontTick]);
-
-  const renderedSegments = useMemo(() => {
-    if (!visibleKeys) return model.segments;
-    const allowed = new Set(visibleKeys);
-    return model.segments.filter((seg) => allowed.has(seg.key));
-  }, [model.segments, visibleKeys]);
-
-  const srLabel = buildSafeStatusAriaLabel(model, renderedSegments, t);
+  const srLabel = buildSafeStatusAriaLabel(model, t);
 
   return (
-    <div ref={containerRef} data-composer-safe-status="" className="safe-status">
+    <div data-composer-safe-status="" className="safe-status">
       <div
         data-safe-status-line=""
-        className="safe-status-line flex h-4 w-full items-center justify-center font-mono text-2xs leading-4 whitespace-nowrap tabular-nums text-faint"
+        className="safe-status-line flex h-4 w-full flex-wrap content-start items-start justify-center overflow-hidden font-mono text-2xs leading-4 whitespace-nowrap tabular-nums text-faint"
       >
         <span data-safe-status-sr="" className="sr-only">
           {srLabel}
         </span>
         <span
           aria-hidden="true"
-          data-safe-status-visual=""
-          className="flex min-w-0 max-w-full items-center justify-center"
+          data-safe-status-account=""
+          data-signal={model.accountSignal}
+          className={cn(
+            "h-4 min-w-0 max-w-max flex-[1_1_48px] truncate",
+            signalClass(model.accountSignal),
+          )}
         >
-          <span
-            ref={accountRef}
-            data-safe-status-account=""
-            data-signal={model.accountSignal}
-            className={cn("min-w-0 truncate", signalClass(model.accountSignal))}
-          >
-            {model.accountLabel}
-          </span>
-          {renderedSegments.map((seg, idx) => (
-            <Fragment key={seg.key}>
-              <span
-                ref={idx === 0 ? sepRef : undefined}
-                data-safe-status-sep=""
-                className="shrink-0 whitespace-pre"
-              >
-                {" · "}
-              </span>
-              <span
-                data-safe-status-segment={seg.key}
-                data-safe-status-text={seg.text}
-                data-safe-status-tightest={seg.tightest ? "" : undefined}
-                data-signal={seg.signal}
-                className={cn("shrink-0 whitespace-nowrap", signalClass(seg.signal))}
-              >
-                {seg.text}
-              </span>
-            </Fragment>
-          ))}
+          {model.accountLabel}
         </span>
+        {model.segments.map((seg) => (
+          <span
+            key={seg.key}
+            aria-hidden="true"
+            data-safe-status-segment={seg.key}
+            data-safe-status-tightest={seg.tightest ? "" : undefined}
+            data-safe-status-reset={seg.isReset ? "" : undefined}
+            data-signal={seg.signal}
+            className={cn("inline-flex h-4 shrink-0 items-center whitespace-nowrap", signalClass(seg.signal))}
+          >
+            <span className={cn("whitespace-pre", !seg.isReset && "text-faint")}>{" · "}</span>
+            <span>{seg.text}</span>
+          </span>
+        ))}
       </div>
     </div>
   );
