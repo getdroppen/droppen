@@ -610,7 +610,7 @@ async fn the_envelope_names_a_plugin_by_its_own_name() {
     tokio::spawn(async move {
         let _ = gotcha::axum::serve(listener, routes.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
     });
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().expect("a client");
     let asks = |plugin: Option<&'static str>, method: reqwest::Method, path: String, body: Value| {
         use droppen_http::bridge::{CREDENTIAL_HEADER, DEVICE_HEADER, PLUGIN_HEADER};
         let mut request = client
