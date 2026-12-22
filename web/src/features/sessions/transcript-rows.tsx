@@ -373,6 +373,7 @@ export function useAgentTranscript(
     key: string;
     active: boolean;
     revision: string | null;
+    enabled: boolean;
     everEnabled: boolean;
     pendingFinal: boolean;
   } | null>(null);
@@ -382,17 +383,24 @@ export function useAgentTranscript(
   useEffect(() => {
     const prev = stateRef.current;
     if (!prev || prev.key !== targetKey) {
-      stateRef.current = { key: targetKey, active, revision, everEnabled: enabled, pendingFinal: false };
+      stateRef.current = { key: targetKey, active, revision, enabled, everEnabled: enabled, pendingFinal: false };
       return;
     }
     const settled = prev.active && !active;
     const revised = prev.revision !== null && revision !== null && prev.revision !== revision;
+    const justEnabled = !prev.enabled && enabled;
     if (active) {
       prev.pendingFinal = false;
     } else if (prev.everEnabled && (settled || revised)) {
       prev.pendingFinal = true;
     }
+    if (justEnabled) {
+      // Re-enabling `useQuery` handles fetching on mount; avoid firing a
+      // duplicate `refetch()` right behind it.
+      prev.pendingFinal = false;
+    }
     if (enabled) prev.everEnabled = true;
+    prev.enabled = enabled;
     prev.active = active;
     prev.revision = revision;
 

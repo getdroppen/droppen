@@ -368,7 +368,7 @@ export function createMarkdownBlockSplitter(): (text: string) => string[] {
 
   return (text: string): string[] => {
     if (lastBlocks !== null && text === lastText) return lastBlocks;
-    if (cp.scannedOffset > 0 && !(text.length >= cp.scannedOffset && text.startsWith(scannedPrefix))) {
+    if (lastBlocks !== null && !text.startsWith(cp.singleBlockFallback ? lastText : scannedPrefix)) {
       cp = emptyCheckpoint();
       scannedPrefix = "";
     }

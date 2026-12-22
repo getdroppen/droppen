@@ -298,12 +298,12 @@ test("over-long subagent places omitted notice at the head/tail seam and preserv
   // 2. step-105 (tool_use) and thinking-step-110 (non-tool row keyed by original index)
   // must keep their exact DOM nodes, open state, and "Show all" state.
   const targetAfter1 = findToolDetails("step-105 command");
-  assert.equal(targetAfter1, targetBefore, "step-105 preserves its DOM node across head+tail truncation");
+  assert.ok(targetAfter1 === targetBefore, "step-105 preserves its DOM node across head+tail truncation");
   assert.equal(targetAfter1.open, true, "step-105 stays expanded after append");
   assert.ok(targetAfter1.textContent?.includes("out-105 line 25"), "step-105 keeps 'Show all' state after append");
 
   const thinkingAfter1 = findToolDetails("thinking-step-110 reasoning details");
-  assert.equal(thinkingAfter1, thinkingBefore, "non-tool tail row preserves its DOM node via original index key");
+  assert.ok(thinkingAfter1 === thinkingBefore, "non-tool tail row preserves its DOM node via original index key");
   assert.equal(thinkingAfter1.open, true, "non-tool tail row stays expanded after append");
 
   const shiftedNeighbor = findToolDetails("step-107 command");
@@ -314,11 +314,12 @@ test("over-long subagent places omitted notice at the head/tail seam and preserv
     setWindow(makeSubagentWindow(704));
   });
   const targetAfter2 = findToolDetails("step-105 command");
-  assert.equal(targetAfter2, targetBefore, "step-105 keeps its DOM node across subsequent tail shifts");
+  assert.ok(targetAfter2 === targetBefore, "step-105 keeps its DOM node across subsequent tail shifts");
   assert.equal(targetAfter2.open, true, "step-105 stays expanded after second append");
   assert.ok(targetAfter2.textContent?.includes("out-105 line 25"), "step-105 keeps 'Show all' after second append");
-  assert.equal(findToolDetails("thinking-step-110 reasoning details"), thinkingBefore, "thinking-step-110 stays mounted");
-  assert.equal(findToolDetails("thinking-step-110 reasoning details").open, true, "thinking-step-110 stays expanded");
+  const thinkingAfter2 = findToolDetails("thinking-step-110 reasoning details");
+  assert.ok(thinkingAfter2 === thinkingBefore, "thinking-step-110 stays mounted");
+  assert.equal(thinkingAfter2.open, true, "thinking-step-110 stays expanded");
   assert.equal(findToolDetails("step-109 command").open, false, "step-109 must stay collapsed");
 });
 
@@ -413,6 +414,110 @@ test("expanded SubagentTool performs one final fetch on terminal transition and 
   );
   assert.ok(host.textContent?.includes("subagent step 2"), "final step rendered after terminal fetch");
   assert.equal(timerSpy.activePollTimers(), 0, "polling timer must stop once subagent reaches terminal state");
+});
+
+test("re-expanding a SubagentTool that finished while collapsed issues only one GET", async (t) => {
+  const timerSpy = installPollTimerSpy();
+  fetchLog.length = 0;
+  agentResponses = new Map();
+
+  let serverStepCount = 1;
+  agentResponses.set("ag-collapse", () => {
+    const items = Array.from({ length: serverStepCount }, (_, i) =>
+      item({ role: "assistant", kind: "text", text: `collapse step ${i + 1}`, timestamp: `2026-11-01T00:02:0${i}Z` }),
+    );
+    return {
+      agentId: "ag-collapse",
+      agentType: "Explore",
+      description: "collapsed finish",
+      items,
+      omittedItems: 0,
+      totalItems: items.length,
+    };
+  });
+
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const root = createRoot(host);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+  t.after(async () => {
+    timerSpy.restore();
+    await React.act(async () => root.unmount());
+    host.remove();
+  });
+
+  const session = { source: "claude" as const, id: "s-collapse" };
+  const agentCall = item({
+    kind: "tool_use",
+    toolName: "Task",
+    toolUseId: "tu-collapse",
+    agent: "ag-collapse",
+    text: "collapsed finish",
+  });
+
+  let finishCard!: () => void;
+  function Harness() {
+    const [running, setRunning] = React.useState(true);
+    finishCard = () => setRunning(false);
+    return (
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <LiveContext.Provider value={running}>
+            <StateLiveContext.Provider value={true}>
+              <SubagentTool
+                item={agentCall}
+                session={session}
+                residentRunning={running}
+                taskStatus={running ? undefined : "completed"}
+              />
+            </StateLiveContext.Provider>
+          </LiveContext.Provider>
+        </MachineProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  await React.act(async () => {
+    root.render(<Harness />);
+  });
+
+  const toggleBtn = host.querySelector("[data-subagent-card] > button") as HTMLButtonElement;
+  assert.ok(toggleBtn, "subagent card toggle button exists");
+
+  // 1. Expand while running -> initial GET (#1).
+  await React.act(async () => {
+    propsOf(toggleBtn).onClick?.({});
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  await waitFor(() => host.textContent?.includes("collapse step 1") ?? false);
+  assert.equal(fetchLog.filter((id) => id === "ag-collapse").length, 1, "initial open fetches once");
+
+  // 2. Collapse card while running.
+  await React.act(async () => {
+    propsOf(toggleBtn).onClick?.({});
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  // 3. Subagent finishes while card is collapsed -> must not fetch while closed.
+  serverStepCount = 2;
+  await React.act(async () => {
+    finishCard();
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  assert.equal(fetchLog.filter((id) => id === "ag-collapse").length, 1, "no fetch while card is collapsed");
+
+  // 4. Re-expand card -> useQuery's mount fetch covers it; must issue only 1 GET (total 2), not 2 GETs (total 3).
+  await React.act(async () => {
+    propsOf(toggleBtn).onClick?.({});
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  await waitFor(() => host.textContent?.includes("collapse step 2") ?? false);
+  assert.equal(
+    fetchLog.filter((id) => id === "ag-collapse").length,
+    2,
+    "re-expanding after collapsing through terminal transition must issue exactly one GET",
+  );
+  assert.equal(timerSpy.activePollTimers(), 0, "no poll timer scheduled after completion");
 });
 
 function findSessionPropOnFiber(domNode: Element): unknown {
@@ -549,7 +654,7 @@ test("SubagentDetail does not poll when done, refetches once on completion, and 
   assert.ok(sessionBefore, "expected subagentSession prop on ItemRow fiber");
   await sendSummary("done", "2026-11-01T00:01:00Z", "Parent session renamed");
   const sessionAfter = findSessionPropOnFiber(firstMsg);
-  assert.equal(sessionAfter, sessionBefore, "SubagentDetail must keep session reference stable across re-renders");
+  assert.ok(sessionAfter === sessionBefore, "SubagentDetail must keep session reference stable across re-renders");
 
   // Transition to "working": starts polling. Then finish to "done": triggers one final fetch and stops polling.
   await sendSummary("working", "2026-11-01T00:01:05Z");

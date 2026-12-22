@@ -87,6 +87,7 @@ function makeTableRows(rows: number): string[] {
 }
 
 test("streaming an oversized unclosed GFM table throttles re-parses and matches single-pass DOM exactly on finish", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const hostStream = container.appendChild(document.createElement("div"));
   const hostSingle = container.appendChild(document.createElement("div"));
   const rootStream = createRoot(hostStream);
@@ -96,6 +97,7 @@ test("streaming an oversized unclosed GFM table throttles re-parses and matches 
       rootStream.unmount();
       rootSingle.unmount();
     });
+    t.mock.timers.reset();
     hostStream.remove();
     hostSingle.remove();
   });
@@ -119,6 +121,9 @@ test("streaming an oversized unclosed GFM table throttles re-parses and matches 
   let tableReparses = 0;
   let lastRowCount = hostStream.querySelectorAll("tbody tr").length;
 
+  // All 120 row commits arrive within the same mocked timestamp (0ms elapsed):
+  // rows 1..37 stay under LARGE_STREAM_TAIL_LINES (40 total lines) and parse immediately;
+  // rows 38..120 exceed the threshold and are throttled to 0 extra reparses during the burst.
   for (let i = 2; i < allLines.length; i++) {
     acc += `\n${allLines[i]}`;
     await renderStream(acc, true);
@@ -129,10 +134,10 @@ test("streaming an oversized unclosed GFM table throttles re-parses and matches 
     }
   }
 
-  // While streaming rapidly, an oversized unclosed table must not re-parse on every single row commit.
-  assert.ok(
-    tableReparses < 70,
-    `expected oversized streaming table to throttle re-parses (< 70 across 120 row commits), got ${tableReparses}`,
+  assert.equal(
+    tableReparses,
+    37,
+    `expected exact deterministic reparse count (37 before 40-line threshold, 0 during 0ms burst), got ${tableReparses}`,
   );
   // While still streaming, the rendered table stays a real GFM table (never falls back to plain text).
   assert.ok(hostStream.querySelector("table"), "oversized streaming table remains a rendered HTML table");
@@ -159,10 +164,12 @@ test("streaming an oversized unclosed GFM table throttles re-parses and matches 
 });
 
 test("oversized streaming table catches up after throttle window and flushes immediately when block closes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const host = container.appendChild(document.createElement("div"));
   const root = createRoot(host);
   t.after(async () => {
     await React.act(async () => root.unmount());
+    t.mock.timers.reset();
     host.remove();
   });
 
@@ -179,29 +186,37 @@ test("oversized streaming table catches up after throttle window and flushes imm
   };
 
   const lines = makeTableRows(90);
-  // Render up to 60 rows quickly so the tail becomes oversized and throttled.
+  // Initial render already has 40 body rows (42 total lines >= LARGE_STREAM_TAIL_LINES).
   let acc = lines.slice(0, 42).join("\n");
   await render(acc, true);
+  assert.equal(host.querySelectorAll("tbody tr").length, 40, "initial oversized render shows 40 rows");
+
+  // Stream 20 more rows at mocked t=0: all 20 are throttled.
   for (let i = 42; i < 62; i++) {
     acc += `\n${lines[i]}`;
     await render(acc, true);
   }
-  const rowsDuringThrottle = host.querySelectorAll("tbody tr").length;
-  assert.ok(rowsDuringThrottle < 60, `expected throttled tail (< 60 rows), got ${rowsDuringThrottle}`);
+  assert.equal(host.querySelectorAll("tbody tr").length, 40, "burst rows stay throttled before throttle window elapses");
 
-  // Waiting past the throttle interval catches up even while streaming remains true.
+  // Advancing to 1ms before the throttle window keeps the throttled snapshot.
   await React.act(async () => {
-    await new Promise((r) => setTimeout(r, LARGE_STREAM_TAIL_THROTTLE_MS + 60));
+    t.mock.timers.tick(LARGE_STREAM_TAIL_THROTTLE_MS - 1);
   });
-  assert.equal(host.querySelectorAll("tbody tr").length, 60, "trailing timer catches up while still streaming");
+  assert.equal(host.querySelectorAll("tbody tr").length, 40, "still throttled 1ms before window expires");
 
-  // Stream 30 more rows rapidly (throttled), then close the table with a following paragraph:
-  // closing the block must immediately flush all 90 rows without waiting for the timer.
+  // Advancing the final 1ms fires the trailing timer and catches up to all 60 rows while still streaming.
+  await React.act(async () => {
+    t.mock.timers.tick(1);
+  });
+  assert.equal(host.querySelectorAll("tbody tr").length, 60, "trailing timer catches up at exact throttle boundary");
+
+  // Stream 30 more rows at the same mocked timestamp (throttled at 60 rows), then close the table
+  // with a following paragraph: closing the block must immediately flush all 90 rows at 0ms elapsed.
   for (let i = 62; i < lines.length; i++) {
     acc += `\n${lines[i]}`;
     await render(acc, true);
   }
-  assert.ok(host.querySelectorAll("tbody tr").length < 90, "burst rows are throttled before block closes");
+  assert.equal(host.querySelectorAll("tbody tr").length, 60, "burst rows are throttled before block closes");
 
   acc += "\n\nSummary paragraph after table.";
   await render(acc, true);
@@ -262,10 +277,26 @@ test("createMarkdownBlockSplitter matches splitMarkdownBlocks on every chunk and
     assert.deepEqual(split(doc), splitMarkdownBlocks(doc), "parity mismatch at full doc");
   }
 
-  // Non-append replacement resets cleanly.
+  // Non-append replacement resets cleanly, including after single-block fallback triggered at offset 0.
   const split = createMarkdownBlockSplitter();
   split("Para A\n\nPara B\n");
   assert.deepEqual(split("Completely different\n\nDoc\n"), splitMarkdownBlocks("Completely different\n\nDoc\n"));
+
+  const refFallbackSplit = createMarkdownBlockSplitter();
+  assert.deepEqual(refFallbackSplit("[x]: http://example.test\nfoo"), ["[x]: http://example.test\nfoo"]);
+  assert.deepEqual(
+    refFallbackSplit("a\n\nb"),
+    splitMarkdownBlocks("a\n\nb"),
+    "non-append rewrite after ref-def fallback at offset 0 resumes normal splitting",
+  );
+
+  const htmlFallbackSplit = createMarkdownBlockSplitter();
+  assert.deepEqual(htmlFallbackSplit("<pre>\nraw\n</pre>\n"), ["<pre>\nraw\n</pre>\n"]);
+  assert.deepEqual(
+    htmlFallbackSplit("first\n\nsecond"),
+    splitMarkdownBlocks("first\n\nsecond"),
+    "non-append rewrite after multiline HTML fallback at offset 0 resumes normal splitting",
+  );
 
   // Linear scan complexity across 200 streaming commits of a growing table.
   const tableLines = makeTableRows(200);
