@@ -16,12 +16,12 @@ use droppen_instance::paths::Paths;
 use droppen_provider::Alerts;
 use droppen_sessions::account::{RotationOutcome, RotationTrigger};
 use droppen_sessions::attention::seen::key_of;
-use droppen_sessions::{DriverStates, InjectionRunState, ScopeFilter, SessionScope, SessionSummary, Source};
+use droppen_sessions::{DriverStates, InjectionRunState, ScopeFilter, SessionSummary, Source};
 
 use crate::routes::DriveState;
 use crate::Drive;
 
-use super::super::routes::{is_chat, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
+use super::super::routes::{is_chat, is_driven_readable_summary, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
 use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
 use super::delivery::{dispatch, send_receipts, Facts, Sending, Slot, SEND_PREFIX};
@@ -29,8 +29,11 @@ use super::poll::{busy_after, queued_of, tick, turn_ended_as, turn_notice};
 use super::store::{Held, WatchStore, HELD_PREFIX};
 use super::{Drove, ErrorKind, InputKind, StatusEvent, TurnEnded, POLL_INTERVAL};
 
-/// Choose which status events of another session the caller receives.
+/// Choose which status events of another session (or `"*"` for all) the caller receives.
 pub const AGENTS_STATUS_SUBSCRIBE_PATH: &str = "/api/agents/status/subscribe";
+/// Wildcard target passed to `subscribe_status` to watch all Droppen-driven
+/// sessions the caller can `read_session` (including future ones, never itself).
+pub const WILDCARD_TARGET: &str = "*";
 /// Turn the automatic receipts addressed to the caller as a `reportTo` on or off.
 pub const AGENTS_STATUS_RECEIPTS_PATH: &str = "/api/agents/status/receipts";
 
@@ -145,7 +148,9 @@ impl Alerts for StatusAlerts {
 
 async fn report_retire_timeout(drive: &Arc<Drive>, source: Source, id: &str, message: &str) {
     let subject = key_of(source, id);
-    let found = WatchStore(&drive.paths).watchers_of(&subject);
+    let store = WatchStore(&drive.paths);
+    let wildcard = store.wildcard_for_subject(drive, source, id).await;
+    let found = store.watchers_of(&subject, &wildcard);
     let receivers: Vec<String> = found
         .iter()
         .filter(|w| w.events.contains(&StatusEvent::Error))
@@ -232,7 +237,8 @@ pub async fn restore(drive: &Arc<Drive>) {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscribeStatusBody {
-    /// Session to watch: `<source>/<id>` or a unique `agentName` / `@agentName`.
+    /// Session to watch: `<source>/<id>`, a unique `agentName` / `@agentName`,
+    /// or `"*"` for all Droppen-driven sessions the caller can `read_session`.
     pub target: String,
     /// Exactly the events to receive (`turn_end`, `error`, `exit`, `waiting`);
     /// empty unsubscribes.
@@ -243,7 +249,7 @@ pub struct SubscribeStatusBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscribeStatusResponse {
-    /// Canonical ref of the watched session.
+    /// Canonical ref of the watched session, or `"*"` for a wildcard subscription.
     pub target: String,
     /// The events the caller receives from it from now on.
     pub events: Vec<StatusEvent>,
@@ -277,7 +283,8 @@ fn parse_events(raw: &[String]) -> Result<BTreeSet<StatusEvent>, ApiError> {
 }
 
 /// `POST /api/agents/status/subscribe` — receive exactly the named status
-/// events of a session the caller could `read_session` and Droppen drives.
+/// events of a session the caller could `read_session` and Droppen drives, or
+/// of all such sessions (including future ones, never itself) when `target` is `"*"`.
 pub async fn subscribe_agent_status(
     State(state): State<DriveState>,
     caller: AgentsCaller,
@@ -285,6 +292,35 @@ pub async fn subscribe_agent_status(
 ) -> Result<Json<SubscribeStatusResponse>, ApiError> {
     let drive = &state.drive;
     let events = parse_events(&body.events)?;
+    let caller_ref = caller.key();
+    if body.target.trim() == WILDCARD_TARGET {
+        validate_caller(drive, &caller, None).await?;
+        if events.iter().any(|event| !event.allowed_for_wildcard()) {
+            return Err(ApiError::bad_request(
+                "wildcard subscription ('*') does not support 'turn_end'; supported wildcard events are waiting, error and exit",
+            ));
+        }
+        WatchStore(&drive.paths).set_wildcard(&caller_ref, &events);
+        drive.agent_status.invalidate();
+        let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
+        store::record_audit(
+            &drive.paths,
+            &AuditAction {
+                caller_ref: &caller_ref,
+                action: "subscribe_status",
+                target_ref: Some(WILDCARD_TARGET),
+                request_id: None,
+                summary: &format!("status events (*): [{}]", names.join(", ")),
+                reason: None,
+                content: &names.join(","),
+            },
+        );
+        return Ok(Json(SubscribeStatusResponse {
+            target: WILDCARD_TARGET.to_string(),
+            events: events.into_iter().collect(),
+            report_to: false,
+        }));
+    }
     // `read_session`'s reach, exactly: owned and external non-chat sessions.
     let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
@@ -294,13 +330,12 @@ pub async fn subscribe_agent_status(
     // Readable, but never driven here: no event of an external session's
     // reaches Droppen, and a subscription that can never fire is a promise
     // that cannot be kept.
-    if matches!(&resolved, ResolvedTarget::Summary(summary) if summary.scope == SessionScope::External) {
+    if matches!(&resolved, ResolvedTarget::Summary(summary) if !is_driven_readable_summary(&drive.paths, summary)) {
         return Err(ApiError::bad_request(
             "an external session is not driven by Droppen and never sends status events",
         ));
     }
     let target = resolved.key();
-    let caller_ref = caller.key();
     if target == caller_ref {
         return Err(ApiError::bad_request("cannot subscribe to your own status"));
     }

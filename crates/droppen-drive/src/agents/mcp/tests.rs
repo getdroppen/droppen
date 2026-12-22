@@ -269,6 +269,9 @@ async fn stdio_mcp_handles_handshake_and_proxies_all_eleven_tools_over_loopback(
         "answer the session itself",
         "loop_limit",
         "<last-line truncated>",
+        "target '*'",
+        "not turn_end",
+        "does not stop it",
     ] {
         assert!(subscribe.contains(needle), "{needle}: {subscribe}");
     }
@@ -300,6 +303,10 @@ async fn the_status_tools_proxy_their_arguments_and_start_session_carries_the_op
         .route(
             "/api/agents/status/subscribe",
             post(|Json(body): Json<Value>| async move {
+                if body["target"] == "*" {
+                    assert_eq!(body["events"], json!(["waiting"]));
+                    return Json(json!({ "target": "*", "events": ["waiting"], "reportTo": false }));
+                }
                 assert_eq!(body["target"], "worker-a");
                 assert_eq!(body["events"], json!(["error", "exit"]));
                 Json(json!({ "target": "claude/c1", "events": ["error", "exit"], "reportTo": true }))
@@ -329,19 +336,21 @@ async fn the_status_tools_proxy_their_arguments_and_start_session_carries_the_op
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"worker-a","events":["error","exit"]}}}).to_string(),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_status_receipts","arguments":{"enabled":false}}}).to_string(),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work","statusReceipts":false}}}).to_string(),
-        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"worker-a"}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"*","events":["waiting"]}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"worker-a"}}}).to_string(),
     ];
     let joined = format!("{}\n", inputs.join("\n"));
     let lines = run_framed_lines(joined.as_bytes(), MAX_LINE_BYTES, &format!("http://{addr}")).await;
     server.abort();
 
-    assert_eq!(lines.len(), 4);
-    for line in &lines[..3] {
+    assert_eq!(lines.len(), 5);
+    for line in &lines[..4] {
         assert_eq!(line["result"]["isError"], false, "{line}");
     }
     assert!(lines[0]["result"]["content"][0]["text"].as_str().unwrap().contains("\"reportTo\":true"));
     assert!(lines[2]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/new-2"));
-    assert_eq!(lines[3]["result"]["isError"], true, "events is required: {}", lines[3]);
+    assert!(lines[3]["result"]["content"][0]["text"].as_str().unwrap().contains("\"target\":\"*\""));
+    assert_eq!(lines[4]["result"]["isError"], true, "events is required: {}", lines[4]);
 }
 
 #[tokio::test]

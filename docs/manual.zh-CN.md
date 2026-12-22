@@ -379,6 +379,9 @@ ticket 只活 60 秒。
 - `APP_AUTH__SESSION_TTL_DAYS`:token 有效期,默认 `7`。绝对过期,不滑动。
 - `APP_AUTH__LOCKOUT_ATTEMPTS` / `APP_AUTH__LOCKOUT_MINUTES`:连续失败多少次锁多久,
   默认 `5` / `5`;attempts 设 `0` 表示不锁。
+- `APP_AGENTS__STATUS_WAITING_THRESHOLD_MINUTES`（配置 `[agents] status_waiting_threshold_minutes`）：会话在权限确认或提问上等待多久后发出 `waiting` 状态回执，单位分钟，范围 `1..=1440`，默认 `5`；设 `0` 关闭 `waiting` 回执；超过 `1440` 时按 `1440` 截断并记录一条 `warn` 日志。
+- `APP_AGENTS__STATUS_TURN_END_HOLD_MINUTES`（配置 `[agents] status_turn_end_hold_minutes`）：`reportTo` 的 `turn_end` 回执在等待子会话稳定时最多扣留多久，单位分钟，范围 `1..=1440`，默认 `5`（设 `0` 回落到默认 `5`；超过 `1440` 时按 `1440` 截断并记录一条 `warn` 日志）。旧键 `[agents] status_waiting_minutes`（`APP_AGENTS__STATUS_WAITING_MINUTES`）继续兼容：只写旧键时，以上两项均取旧键的值（旧键为 `0` 时关闭 `waiting` 回执、扣留上限保持默认 `5`；超过 `1440` 同样按 `1440` 截断并记录 `warn` 日志）。
+- `APP_AGENTS__STATUS_RECEIPT_MAX_DEPTH`（配置 `[agents] status_receipt_max_depth`）：无人参与的自动状态回执与跨会话消息链深度上限，默认 `100`，设 `0` 仅保留每对会话每分钟 6 条的速率限制。`subscribe_status` 的 `target` 传 `"*"` 可一次订阅本实例上所有可 `read_session` 且由 Droppen 驱动的会话（含之后新建的会话，不含自身），支持 `waiting`、`error`、`exit`（不支持 `turn_end`），并与单会话订阅、`reportTo` 默认回执叠加去重，按会话持久化在 `state.db` 中；`"*"` 与单会话订阅相互独立，对单个会话传 `[]` 不会停止通配订阅（需对 `"*"` 传 `[]` 退订）。通配订阅者归档期间不会收到投递尝试，取消归档后自动恢复。
 - `DROPPEN_ALLOWED_ORIGINS`:逗号分隔的额外可信 Origin;与请求同 host 的 Origin 自动信任。
 - `DROPPEN_ALLOWED_HOSTS`:逗号分隔的额外主机名(端口忽略)。服务端只回答发给这些名字的请求
   (看 `Host`,所有路径):IP 地址、`localhost` 和 `*.localhost`、只有本地网络才给的名字
