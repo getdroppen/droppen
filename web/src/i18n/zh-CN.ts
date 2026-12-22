@@ -180,6 +180,7 @@ export const zhCN: Record<string, string> = {
   "dark": "深色",
   "default model": "默认模型",
   "delete chat": "删除聊天",
+  'Delete "{{title}}"? This cannot be undone.': "要删除「{{title}}」吗？删除后无法恢复。",
   "directory": "按目录",
   "dismiss": "忽略",
   "closes by itself in {{n}} s": "{{n}} 秒后自动关闭",
