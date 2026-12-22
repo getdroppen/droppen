@@ -1869,3 +1869,50 @@ async fn legacy_unbound_codex_session_lazily_binds_to_codex_local_on_resume() {
         "legacy unbound Codex session must be lazily bound to Codex Local"
     );
 }
+
+/// Dropping an unattached `Starting` guard after `codex_servers` has been
+/// poisoned recovers the mutex guard rather than panicking, restoring any
+/// previous handle or removing the reservation as usual.
+#[tokio::test]
+async fn starting_drop_recovers_poisoned_codex_servers_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let (providers, _link, _socket) = mock_app_server(home.path()).await;
+    let runs = codex(&providers).clone();
+
+    let (prev_tx, _prev_rx) = mpsc::unbounded_channel();
+    let previous = Handle {
+        tx: prev_tx,
+        shared: Arc::new(Mutex::new(State::default())),
+        account: None,
+        starting: Default::default(),
+        retire_signal: Arc::new(RetireSignal::new()),
+    };
+    runs.codex_servers.lock().unwrap().insert("thread-with-prev".into(), previous.clone());
+
+    let first = message("first", &SendOptions::default()).unwrap();
+    let (starting_with_prev, delivery_with_prev) = runs.codex_starting("thread-with-prev", None, first).unwrap();
+    let second = message("second", &SendOptions::default()).unwrap();
+    let (starting_empty, delivery_empty) = runs.codex_starting("thread-empty", None, second).unwrap();
+
+    let poison_target = runs.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poison_target.codex_servers.lock().unwrap();
+        panic!("poison codex_servers for test");
+    })
+    .join();
+    assert!(runs.codex_servers.is_poisoned(), "codex_servers must be poisoned");
+
+    drop(starting_with_prev);
+    drop(starting_empty);
+
+    let restored = runs
+        .codex_handle("thread-with-prev")
+        .expect("previous handle must be restored after rollback");
+    assert!(restored.same_as(&previous));
+    assert!(
+        runs.codex_handle("thread-empty").is_none(),
+        "empty reservation must be removed after rollback"
+    );
+    assert!(delivery_with_prev.taken().await.is_err());
+    assert!(delivery_empty.taken().await.is_err());
+}
