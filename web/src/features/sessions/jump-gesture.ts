@@ -164,10 +164,17 @@ export function handleJumpPointerUp(
     return;
   }
 
+  const ownerDoc = e.currentTarget?.ownerDocument;
   e.preventDefault?.();
   pendingRef.current = true;
-  suppressFollowUpPointerClick(e.currentTarget?.ownerDocument, pendingRef, { afterRelease: true });
-  jump();
+  try {
+    jump();
+  } finally {
+    // Start the post-release click-suppression window AFTER `jump()` returns so
+    // a slow synchronous jump (>120ms on a long transcript) cannot expire the
+    // timer before the browser dispatches its synthesized follow-up `click`.
+    suppressFollowUpPointerClick(ownerDoc, pendingRef, { afterRelease: true });
+  }
 }
 
 /** Cancel an in-progress touch/pen press on the floating jump-to-bottom button. */

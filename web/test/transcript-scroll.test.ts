@@ -882,6 +882,30 @@ test("jump button helpers trigger on pointerdown, suppress follow-up click-throu
   handleJumpClick({ detail: 0 }, pending, () => { jumps++; });
   assert.equal(jumps, 5, "keyboard Enter/Space triggers jump");
 
+  // Slow synchronous jump (>120ms) starts the post-release click-suppression timer AFTER jump() returns.
+  handleJumpPointerDown(
+    { pointerType: "touch", button: 0, pointerId: 15, clientX: 350, clientY: 720, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+    touchOrigin,
+  );
+  handleJumpPointerUp(
+    { pointerType: "touch", pointerId: 15, clientX: 350, clientY: 720, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    touchOrigin,
+    () => {
+      jumps++;
+      const end = Date.now() + 150;
+      while (Date.now() < end) {
+        // Simulate a 150ms synchronous scroll/layout flush on a slow phone.
+      }
+    },
+  );
+  assert.equal(jumps, 6);
+  await new Promise((r) => setTimeout(r, 20));
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 1, "synthesized click arriving after a >120ms synchronous jump must still be suppressed");
+
   // R2-L3: bindTranscriptScrollInput keydown cancellation only honors upward keys scoped to el/body.
   const otherPane = doc.createElement("div");
   const otherChild = doc.createElement("div");

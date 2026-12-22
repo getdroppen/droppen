@@ -45,13 +45,13 @@ function mount(node: React.ReactNode): void {
 }
 
 afterEach(() => {
-  dismissSetupToast();
   if (activeRoot) {
     act(() => {
       activeRoot!.unmount();
     });
     activeRoot = null;
   }
+  dismissSetupToast();
   container.innerHTML = "";
   for (const child of [...doc.body.children]) {
     if (child !== container) child.remove();
@@ -72,68 +72,6 @@ test("when both controls are hidden, TranscriptOverlays renders nothing and leav
   assert.equal(container.querySelector("[data-composer-band]"), null);
   assert.equal(container.querySelector("[data-first-unread-overlay]"), null);
   assert.equal(container.querySelectorAll("button, [tabindex]").length, 0);
-});
-
-test("SetupToasts clamps maxHeight with overflow-y-auto above the 44px touch jump band on a compressed 520px viewport", () => {
-  const origMatchMedia = win.matchMedia;
-  const origInnerHeight = Object.getOwnPropertyDescriptor(win, "innerHeight");
-  try {
-    win.matchMedia = ((query: string) => ({
-      matches: query === "(max-width: 767px)",
-      media: query,
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    })) as unknown as Window["matchMedia"];
-    Object.defineProperty(win, "innerHeight", { configurable: true, writable: true, value: 520 });
-
-    const stubRect = (el: Element, top: number, bottom: number) => {
-      el.getBoundingClientRect = () =>
-        ({
-          top,
-          bottom,
-          left: 0,
-          right: 390,
-          width: 390,
-          height: bottom - top,
-          x: 0,
-          y: top,
-          toJSON: () => ({}),
-        }) as DOMRect;
-    };
-
-    const nav = doc.createElement("nav");
-    nav.className = "pb-safe";
-    stubRect(nav, 472, 520);
-    doc.body.appendChild(nav);
-
-    const dock = doc.createElement("div");
-    dock.className = "pb-safe";
-    stubRect(dock, 113.5, 472);
-    doc.body.appendChild(dock);
-
-    // Touch jump-to-newest overlay band: 36px button + 8px pb-2 = 44px flush above dock.
-    const band = doc.createElement("div");
-    band.setAttribute("data-composer-band", "");
-    stubRect(band, 69.5, 113.5);
-    doc.body.appendChild(band);
-
-    showSetupToast("Long notification that needs height clamping under a 520px mobile keyboard.", undefined, 60_000);
-    mount(<SetupToasts />);
-
-    const toast = container.querySelector<HTMLElement>('[data-testid="setup-toast"]');
-    assert.ok(toast, "toast is mounted");
-    assert.match(toast.className, /\boverflow-y-auto\b/);
-    assert.match(toast.className, /\[align-items:safe_center\]/);
-    // clearance = ceil(520 - 69.5) = 451 -> basePx = 459 -> available = 520 - 459 - 8 = 53px.
-    assert.equal(toast.style.maxHeight, "53px");
-  } finally {
-    win.matchMedia = origMatchMedia;
-    if (origInnerHeight) Object.defineProperty(win, "innerHeight", origInnerHeight);
-  }
 });
 
 test("JumpToNewestOverlay floats at bottom-right with pointer-events-none wrapper, pop surface, and touch hit target", () => {
@@ -173,7 +111,6 @@ test("JumpToNewestOverlay floats at bottom-right with pointer-events-none wrappe
   assert.match(btn.className, /\bmin-w-7\b/);
   assert.match(btn.className, /\bpointer-coarse:h-9\b/);
   assert.match(btn.className, /\bpointer-coarse:min-w-9\b/);
-  assert.match(btn.className, /\btouch-none\b/);
   assert.equal(btn.style.touchAction, "none");
   assert.match(btn.className, /pointer-coarse:after:-inset-\[5px\]/);
   assert.doesNotMatch(btn.className, /\bpx-2\b/, "no extra horizontal padding when unread is 0");
@@ -415,4 +352,43 @@ test("SetupToasts clamps maxHeight with overflow-y-auto above the 44px touch jum
     win.matchMedia = origMatchMedia;
     if (origInnerHeight) Object.defineProperty(win, "innerHeight", origInnerHeight);
   }
+});
+
+test("JumpToNewestOverlay suppresses follow-up click-through when unmounted mid-press", () => {
+  const pendingRef = { current: false };
+  const underlying = doc.createElement("button");
+  let underlyingClicks = 0;
+  underlying.addEventListener("click", () => {
+    underlyingClicks += 1;
+  });
+  doc.body.appendChild(underlying);
+
+  mount(<JumpToNewestOverlay shown unread={0} pendingRef={pendingRef} onJump={noop} />);
+  const btn = container.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]')!;
+  act(() => {
+    propsOf(btn).onPointerDown?.({
+      pointerType: "touch",
+      button: 0,
+      pointerId: 9,
+      clientX: 350,
+      clientY: 700,
+      preventDefault() {},
+      currentTarget: btn,
+    });
+  });
+
+  // Inertia scroll lands at bottom while finger is still down -> button unmounts before pointerup.
+  act(() => {
+    activeRoot!.render(
+      <I18nextProvider i18n={i18n}>
+        <JumpToNewestOverlay shown={false} unread={0} pendingRef={pendingRef} onJump={noop} />
+      </I18nextProvider>,
+    );
+  });
+  assert.equal(container.querySelector('button[aria-label="jump to the newest messages"]'), null);
+
+  // Finger lifts and browser dispatches synthesized follow-up click on newly exposed content underneath.
+  win.dispatchEvent(new win.Event("pointerup"));
+  underlying.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(underlyingClicks, 0, "follow-up click after mid-press unmount must be suppressed");
 });

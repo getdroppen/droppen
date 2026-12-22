@@ -204,6 +204,30 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
         return { exposedClicks };
       });
       expect(clickThrough.exposedClicks).toBe(0);
+      await expect(jumpBtn).toHaveCount(0);
+
+      // 3d. Real end-to-end touch tap (`jumpBtn.tap()`): exercises browser pointer capture,
+      // `touch-action: none`, pointerup, and native follow-up click suppression without click-through.
+      await page.waitForTimeout(250);
+      await scrollTranscript(page, targetScrollTop);
+      await expect(jumpBtn).toBeVisible();
+      await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".transcript-scroll")!;
+        (window as unknown as { __realTapClicks?: number }).__realTapClicks = 0;
+        const onClick = () => {
+          (window as unknown as { __realTapClicks: number }).__realTapClicks += 1;
+        };
+        scroller.addEventListener("click", onClick);
+        (window as unknown as { __cleanupRealTap?: () => void }).__cleanupRealTap = () =>
+          scroller.removeEventListener("click", onClick);
+      });
+      await jumpBtn.tap();
+      await expect(jumpBtn).toHaveCount(0);
+      const realTapClicks = await page.evaluate(() => {
+        (window as unknown as { __cleanupRealTap?: () => void }).__cleanupRealTap?.();
+        return (window as unknown as { __realTapClicks?: number }).__realTapClicks ?? -1;
+      });
+      expect(realTapClicks).toBe(0);
     } else {
       // Desktop: keyboard Enter returns to bottom, then (past JUMP_GRACE_MS) scroll up again and mouse click returns to bottom.
       await jumpBtn.focus();

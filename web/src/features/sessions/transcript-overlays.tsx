@@ -15,7 +15,7 @@
  *   download progress lift cleanly above it whenever it is visible.
  */
 import { ArrowDownIcon } from "@phosphor-icons/react";
-import { useRef, type MutableRefObject } from "react";
+import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 import { FirstUnreadButton, type FirstUnreadJump } from "./first-unread-view";
@@ -24,6 +24,7 @@ import {
   handleJumpPointerCancel,
   handleJumpPointerDown,
   handleJumpPointerUp,
+  suppressFollowUpPointerClick,
   unreadLabel,
   type JumpTouchOrigin,
 } from "./transcript-scroll";
@@ -65,10 +66,24 @@ export function JumpToNewestOverlay({
 }) {
   const { t } = useTranslation();
   const touchOriginRef = useRef<JumpTouchOrigin | null>(null);
-  if (!shown) {
-    touchOriginRef.current = null;
-    return null;
-  }
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+
+  // If the button unmounts while a touch/pen finger is still held down (e.g.
+  // inertia scroll reaches the bottom mid-press), arm click-through suppression
+  // before releasing the origin so the follow-up `click` cannot land on rows below.
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const ownerDoc = btnRef.current?.ownerDocument;
+    return () => {
+      if (touchOriginRef.current !== null) {
+        touchOriginRef.current = null;
+        pendingRef.current = true;
+        suppressFollowUpPointerClick(ownerDoc, pendingRef);
+      }
+    };
+  }, [shown, pendingRef]);
+
+  if (!shown) return null;
   const label = t("jump to the newest messages");
   return (
     <div
@@ -76,6 +91,7 @@ export function JumpToNewestOverlay({
       className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-end pr-4 pb-2 max-md:pr-2"
     >
       <button
+        ref={btnRef}
         type="button"
         data-testid="jump-to-newest"
         aria-label={label}
@@ -88,7 +104,7 @@ export function JumpToNewestOverlay({
         onPointerCancel={(e) => handleJumpPointerCancel(e, touchOriginRef)}
         onClick={(e) => handleJumpClick(e, pendingRef, onJump)}
         className={cn(
-          "pointer-events-auto relative flex h-7 min-w-7 cursor-pointer touch-none items-center justify-center gap-1 rounded-md border border-border-pop bg-pop text-muted shadow-popover hover:border-border-strong hover:text-fg",
+          "pointer-events-auto relative flex h-7 min-w-7 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-pop bg-pop text-muted shadow-popover hover:border-border-strong hover:text-fg",
           "pointer-coarse:h-9 pointer-coarse:min-w-9 pointer-coarse:after:absolute pointer-coarse:after:-inset-[5px] pointer-coarse:after:content-['']",
           unread > 0 && "px-2 pointer-coarse:px-2.5",
         )}
