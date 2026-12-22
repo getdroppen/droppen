@@ -368,9 +368,9 @@ export function linkTerminal({
     ws.onopen = () => {
       if (!current()) return;
       openedAt = now();
-      // Re-assert the grid: the pane may have been resized while the socket
-      // was down, and the server sizes the screen it repaints from this.
-      ws.send(JSON.stringify({ type: "resize", cols: screen.cols, rows: screen.rows }));
+      // Re-assert the grid only while on screen: a hidden pane reconnecting
+      // must not overwrite the PTY size owned by a visible pane.
+      if (visible()) ws.send(JSON.stringify({ type: "resize", cols: screen.cols, rows: screen.rows }));
     };
     ws.onmessage = (e) => {
       if (!current() || typeof e.data !== "string") return;
@@ -452,7 +452,9 @@ export function linkTerminal({
     input: (data) => {
       if (attached) send({ type: "input", data });
     },
-    resize: (cols, rows) => send({ type: "resize", cols, rows }),
+    resize: (cols, rows) => {
+      if (visible()) send({ type: "resize", cols, rows });
+    },
     shown: () => {
       if (doubted) redial(doubtedBatch);
     },
@@ -471,6 +473,7 @@ type XtermPaneProps = { id: string; visible: boolean };
 function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
   const { t: tr } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<InstanceType<XtermKit["Terminal"]> | null>(null);
   const fitRef = useRef<InstanceType<XtermKit["FitAddon"]> | null>(null);
   const [link, setLink] = useState<LinkState>("connecting");
   // In cloud mode with the machine away the page runs on its offline copy,
@@ -482,6 +485,8 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
   useEnsureLive();
   const linkRef = useRef<TerminalLink | null>(null);
   const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const wasHiddenRef = useRef(!visible);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -496,6 +501,7 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
       scrollback: 5000,
     });
     const fit = new kit.FitAddon();
+    termRef.current = term;
     fitRef.current = fit;
     term.loadAddon(fit);
     term.open(el);
@@ -542,12 +548,13 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        if (el.offsetParent !== null) fit.fit();
+        if (visibleRef.current && el.offsetParent !== null) fit.fit();
       });
     });
     observer.observe(el);
 
     return () => {
+      termRef.current = null;
       fitRef.current = null;
       linkRef.current = null;
       observer.disconnect();
@@ -562,11 +569,26 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
 
   useEffect(() => {
     visibleRef.current = visible;
-    if (!visible) return;
+    if (!visible) {
+      wasHiddenRef.current = true;
+      return;
+    }
+    const returning = wasHiddenRef.current;
+    wasHiddenRef.current = false;
     // Back on screen: a re-attach the page coming back asked for while it was off screen.
     linkRef.current?.shown();
     // The pane just became visible; measurements were 0 while hidden.
-    const raf = requestAnimationFrame(() => fitRef.current?.fit());
+    // When returning to view at the same size, fit() skips onResize, so
+    // re-assert our current grid size in case another pane resized the PTY.
+    const raf = requestAnimationFrame(() => {
+      const term = termRef.current;
+      const cols = term?.cols;
+      const rows = term?.rows;
+      fitRef.current?.fit();
+      if (returning && term && term.cols === cols && term.rows === rows) {
+        linkRef.current?.resize(term.cols, term.rows);
+      }
+    });
     return () => cancelAnimationFrame(raf);
   }, [visible]);
 
