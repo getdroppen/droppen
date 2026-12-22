@@ -13,8 +13,9 @@ use droppen_sessions::{InjectionRunState, ResidentInfo, Source};
 use crate::Drive;
 
 use super::super::routes::is_driven_readable_session;
+use super::super::store;
 use super::super::token::AgentsCaller;
-use super::delivery::{one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot};
+use super::delivery::{flight_subject, one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot};
 use super::store::{forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching, Wildcard};
 use super::{
     classify_error, Drove, ErrorKind, Rotated, StatusEvent, TurnEnded, WatchIndex, ANCESTORS_MAX, DEPTH_FADES_AFTER, DETAIL_CHARS,
@@ -186,6 +187,33 @@ pub(super) fn turn_notice(
 pub(in crate::agents) async fn archived(drive: &Arc<Drive>, subject: &str) {
     drive.agent_status.invalidate();
     StatusPoller(drive).flush_ancestors(subject).await;
+}
+
+// ------------------------------------------------------------- outstanding
+
+/// Why nobody should archive `subject` yet although it is idle: news of it has
+/// not reached its `reportTo`, or sessions that report to it, directly or
+/// through one another, are not finished. `None` when nothing is outstanding.
+///
+/// This asks whether anything may still come back to `subject`, and an archived
+/// session takes nothing in, so it is stricter than what a `turn_end` is held
+/// for ([`StatusPoller::settled`]): a session waiting on a person goes on once
+/// answered, one with background work once that ends, and one whose receipts
+/// are off may answer with a message of its own. Who reports to whom is read
+/// from the lineage on disk: [`Tracker::links`](super::Tracker::links) fade,
+/// and a restart forgets them.
+pub(crate) async fn outstanding(drive: &Arc<Drive>, subject: &str) -> Option<String> {
+    if drive.agent_status.tracker().news_under_way(subject) {
+        return Some("how its turn ended has not reached its reportTo yet".to_string());
+    }
+    let poller = StatusPoller(drive);
+    let mut waited_for = Vec::new();
+    for session in poller.unfinished() {
+        if session != subject && poller.reports_up_to(&session, subject).await {
+            waited_for.push(session);
+        }
+    }
+    (!waited_for.is_empty()).then(|| format!("sessions that report to it have not finished: {}", waited_for.join(", ")))
 }
 
 // ------------------------------------------------------------------ the look
@@ -503,6 +531,64 @@ impl StatusPoller<'_> {
             return true;
         }
         self.idle(subject) && !drive.agent_status.tracker().held.contains_key(subject)
+    }
+
+    /// Every session with something still to do or to tell: a turn under way,
+    /// a message queued or on its way, background work, a prompt a person has
+    /// yet to answer, or news of it not handed over yet.
+    fn unfinished(&self) -> BTreeSet<String> {
+        let drive = self.0;
+        let mut found: BTreeSet<String> = drive.providers.driver_states().local_resident_keys().into_iter().collect();
+        found.retain(|session| {
+            AgentsCaller::parse(session).is_some_and(|parsed| {
+                drive.providers.is_running(parsed.source(), parsed.id())
+                    || has_work_in_flight(drive.providers.resident_state(parsed.source(), parsed.id()).as_ref())
+            })
+        });
+        let prompts = Prompts::pending(drive);
+        for id in prompts.permissions.keys().chain(prompts.questions.keys()) {
+            for source in drive.providers.sources() {
+                if prompts.oldest(drive, source, id).is_some() {
+                    found.insert(key_of(source, id));
+                }
+            }
+        }
+        let tracker = drive.agent_status.tracker();
+        found.extend(tracker.held.keys().cloned());
+        found.extend(tracker.in_flight.iter().filter_map(|flight| flight_subject(flight)).map(str::to_owned));
+        let now = Instant::now();
+        found.extend(
+            tracker
+                .sessions
+                .iter()
+                .filter(|(_, track)| track.stirring(now))
+                .map(|(session, _)| session.clone()),
+        );
+        found
+    }
+
+    /// Whether what `session` ends with comes to `to`: following `reportTo`
+    /// from it leads there, past no archived session, which passes nothing on.
+    async fn reports_up_to(&self, session: &str, to: &str) -> bool {
+        let drive = self.0;
+        let mut passed = Vec::new();
+        let mut next = session.to_string();
+        while next != to {
+            let Some(parsed) = AgentsCaller::parse(&next).filter(|_| passed.len() < ANCESTORS_MAX) else {
+                return false;
+            };
+            let Some(meta) = store::get_meta(&drive.paths, parsed.source(), parsed.id()) else {
+                return false;
+            };
+            passed.push(parsed);
+            next = meta.report_to.trim().to_string();
+        }
+        for parsed in passed {
+            if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether `(source, id)` waits on a permission prompt or a question.

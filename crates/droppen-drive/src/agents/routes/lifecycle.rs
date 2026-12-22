@@ -264,19 +264,34 @@ pub(crate) async fn archive_resolved(
     task.await.map_err(|_| ApiError::internal("archive session task failed"))?
 }
 
+/// Why a schedule's session is not archived yet.
+pub(crate) enum NotYet {
+    /// `archive_session` would refuse it too: it is busy.
+    Refused(ApiError),
+    /// It is idle, but something may still come back to it
+    /// ([`super::super::status::outstanding`]).
+    Outstanding(String),
+}
+
 /// Archive a session a schedule started, its first turn over: the checks
 /// `archive_session` makes, never forced, under the schedule's ref. A session
 /// already archived is done. What the session list says of it counts toward
 /// busy, as it does there.
+///
+/// One check more than there, where an agent decides: nothing may still be
+/// outstanding around the session, or its news would find it archived.
 pub(crate) async fn archive_for_schedule(
     drive: Arc<crate::Drive>,
     global: Arc<GlobalFeed>,
     source: Source,
     id: String,
     schedule_ref: String,
-) -> Result<(), ApiError> {
+) -> Result<(), NotYet> {
     if drive.transcripts.is_archived(&drive.paths, source, &id).await {
         return Ok(());
+    }
+    if let Some(why) = super::super::status::outstanding(&drive, &key_of(source, &id)).await {
+        return Err(NotYet::Outstanding(why));
     }
     let summary_busy = drive
         .transcripts
@@ -291,7 +306,7 @@ pub(crate) async fn archive_for_schedule(
         reason: "the schedule archives the sessions it starts once their turn is over".to_string(),
         force: false,
     };
-    archive_resolved(drive, global, ask).await.map(|_| ())
+    archive_resolved(drive, global, ask).await.map(|_| ()).map_err(NotYet::Refused)
 }
 
 struct AgentBusyCounts {

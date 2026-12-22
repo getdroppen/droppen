@@ -12,6 +12,8 @@ use droppen_provider::Alerts;
 use droppen_sessions::account::{RotationOutcome, RotationTrigger};
 use droppen_sessions::{DriverStates, InjectionRunState};
 
+mod schedule_archive;
+
 const MINUTE: i64 = 60_000;
 
 /// Everything `receiver` was sent, oldest first.

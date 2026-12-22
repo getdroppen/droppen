@@ -1,5 +1,7 @@
 use std::time::{Duration, SystemTime};
 
+use droppen_http::error::ApiError;
+
 use super::*;
 use crate::schedule::model::{ScheduleRunOutcome, ScheduleRunStatus, ScheduleRunTrigger};
 use crate::schedule::store::NewRun;
@@ -46,6 +48,11 @@ fn a_turn_that_ends_makes_a_waiting_run_due_a_minute_later() {
         "the same end twice changes nothing"
     );
     assert!(turn_ended(&db, "claude/waits", 90_000).expect("note"), "a later turn moves it on");
+    assert_eq!(run_of(&db, "claude/waits").body.archive_due_ms, Some(150_000));
+    assert!(
+        !turn_ended(&db, "claude/waits", 60_000).expect("note"),
+        "an earlier turn whose end is written late does not bring it forward"
+    );
     assert_eq!(run_of(&db, "claude/waits").body.archive_due_ms, Some(150_000));
 
     assert!(!turn_ended(&db, "claude/keeps", 5_000).expect("note"), "a run that keeps its session");
@@ -121,4 +128,62 @@ fn a_due_run_is_taken_once_and_one_a_day_old_is_given_up() {
     assert_eq!(run_of(&db, "claude/old").body.archive, Some(ScheduleRunArchive::GaveUp));
     assert_eq!(run_of(&db, "claude/later").body.archive_due_ms, Some(ms(now) + 30_000));
     assert_eq!(run_of(&db, "claude/waiting").body.archive, Some(ScheduleRunArchive::Pending));
+}
+
+/// What came of a try goes onto the run as it is by then: one given up
+/// meanwhile stays given up, unless its session was archived after all.
+#[test]
+fn a_run_given_up_meanwhile_stays_so_unless_its_session_was_archived() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    testing::put(&db, task("t", "0 9 * * *", "/w"));
+    let now = SystemTime::now();
+    started(&db, "claude/s", ms(now), Some(ScheduleRunArchive::GaveUp), None);
+    let taken = run_of(&db, "claude/s");
+
+    for late in [
+        NotYet::Refused(ApiError::conflict("the session is working")),
+        NotYet::Outstanding("sessions that report to it have not finished: claude/x".to_string()),
+    ] {
+        write_down(&db, &taken, Err(late), now).expect("write");
+        let run = run_of(&db, "claude/s");
+        assert_eq!(
+            (run.body.archive, run.body.archive_due_ms, run.body.archive_error),
+            (Some(ScheduleRunArchive::GaveUp), None, None)
+        );
+    }
+    write_down(&db, &taken, Ok(()), now).expect("write");
+    assert_eq!(run_of(&db, "claude/s").body.archive, Some(ScheduleRunArchive::Archived));
+}
+
+/// A session that is not idle waits for its next turn to end; an idle one
+/// that is still waited on is looked at again in a minute, or a minute after
+/// the turn that ended during the try, whichever is later.
+#[test]
+fn only_a_session_still_waited_on_is_due_again_without_a_turn() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    testing::put(&db, task("t", "0 9 * * *", "/w"));
+    let now = SystemTime::now();
+    let outstanding = || Err(NotYet::Outstanding("still waited on".to_string()));
+    started(&db, "claude/s", ms(now), Some(ScheduleRunArchive::Pending), None);
+    let taken = run_of(&db, "claude/s");
+
+    write_down(&db, &taken, Err(NotYet::Refused(ApiError::conflict("it is working"))), now).expect("write");
+    let run = run_of(&db, "claude/s");
+    assert_eq!(
+        (run.body.archive_due_ms, run.body.archive_error.as_deref()),
+        (None, Some("it is working"))
+    );
+
+    write_down(&db, &taken, outstanding(), now).expect("write");
+    let run = run_of(&db, "claude/s");
+    assert_eq!(
+        (run.body.archive_due_ms, run.body.archive_error.as_deref()),
+        (Some(ms(now) + 60_000), Some("still waited on"))
+    );
+
+    assert!(turn_ended(&db, "claude/s", ms(now) + 5_000).expect("note"));
+    write_down(&db, &taken, outstanding(), now).expect("write");
+    assert_eq!(run_of(&db, "claude/s").body.archive_due_ms, Some(ms(now) + 65_000));
 }

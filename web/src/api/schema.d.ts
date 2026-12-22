@@ -6217,7 +6217,10 @@ export interface components {
         ScheduleRun: {
             /** @description For `afterRun: archive`, where archiving the session has got to. */
             archive: components["schemas"]["ScheduleRunArchive"];
-            /** @description For `afterRun: archive`, why the last try was refused. */
+            /**
+             * @description For `afterRun: archive`, why the session was not archived at the last
+             *     try.
+             */
             archiveError: string | null;
             /** @description From `firedAt` to `finishedAt`, in milliseconds. */
             durationMs: number | null;

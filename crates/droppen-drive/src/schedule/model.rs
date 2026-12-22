@@ -200,7 +200,9 @@ pub enum ScheduleAfterRun {
     /// It is archived a minute after its first turn ends, if it is idle then
     /// (not working, nothing queued, nothing waiting for an answer), with the
     /// checks `archive_session` makes and never by force. If it is not idle,
-    /// it is tried again a minute after each later turn ends, for a day.
+    /// it is tried again a minute after each later turn ends, for a day. While
+    /// a session that reports to it has not finished, or its own status
+    /// receipt has not been handed over, it is looked at again every minute.
     Archive,
 }
 
@@ -332,7 +334,8 @@ pub struct ScheduleRun {
     pub warning: Nullable<String>,
     /// For `afterRun: archive`, where archiving the session has got to.
     pub archive: Nullable<ScheduleRunArchive>,
-    /// For `afterRun: archive`, why the last try was refused.
+    /// For `afterRun: archive`, why the session was not archived at the last
+    /// try.
     pub archive_error: Nullable<String>,
 }
 
@@ -589,7 +592,8 @@ pub struct RunBody {
     /// See [`ScheduleRun::archive`].
     pub archive: Option<ScheduleRunArchive>,
     /// When the next try to archive is due, in epoch milliseconds: a minute
-    /// after a turn ended. `None` while waiting for a turn to end.
+    /// after a turn ended, or after a try that found the session still waited
+    /// on. `None` while waiting for a turn to end.
     pub archive_due_ms: Option<i64>,
     /// See [`ScheduleRun::archive_error`].
     pub archive_error: Option<String>,

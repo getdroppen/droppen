@@ -56,6 +56,11 @@ impl Slot {
     }
 }
 
+/// The session a flight ([`Slot::flight`]) is about.
+pub(super) fn flight_subject(flight: &str) -> Option<&str> {
+    flight.split_once('|').map(|(subject, _)| subject)
+}
+
 /// A receipt not yet handed over to everyone, as kept on disk until it is.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Sending {

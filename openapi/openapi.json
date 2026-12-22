@@ -5776,7 +5776,7 @@
             "description": "For `afterRun: archive`, where archiving the session has got to."
           },
           "archiveError": {
-            "description": "For `afterRun: archive`, why the last try was refused.",
+            "description": "For `afterRun: archive`, why the session was not archived at the last\ntry.",
             "nullable": true,
             "type": "string"
           },

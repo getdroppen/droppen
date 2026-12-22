@@ -10,6 +10,12 @@
 //! turn that ends makes it due again. A session whose process went away
 //! before its first turn ended is as over as one whose turn did, and a server
 //! that starts tries again what a stop cut short ([`resume`]).
+//!
+//! An idle session stays too while something may still come back to it: a
+//! session that reports to it is at work, or its own receipt has not been
+//! handed over. That can be over without another turn of its own, so it is
+//! looked at again every [`ARCHIVE_AFTER`].
+//!
 //! [`GIVE_UP_AFTER`] the run, it is given up.
 
 use std::sync::Arc;
@@ -21,6 +27,7 @@ use droppen_sessions::Source;
 use super::model::ScheduleRunArchive;
 use super::store::{self, ms, Run};
 use super::ScheduleState;
+use crate::agents::routes::NotYet;
 
 /// How long after a turn ends its session is archived.
 pub(crate) const ARCHIVE_AFTER: Duration = Duration::from_secs(60);
@@ -34,8 +41,10 @@ fn millis(duration: Duration) -> i64 {
 }
 
 /// Note that a turn of `session_ref` ended at `at_ms`: the run that started
-/// it, if it is waiting to archive it, is due [`ARCHIVE_AFTER`] later. Says
-/// whether that changed anything.
+/// it, if it is waiting to archive it, is due [`ARCHIVE_AFTER`] later. Never
+/// sooner than it already is: turns are noted off the driver's thread, and an
+/// earlier one's end can be written after a later one's. Says whether that
+/// changed anything.
 pub(crate) fn turn_ended(db: &Db, session_ref: &str, at_ms: i64) -> StoreResult<bool> {
     db.schedules(|s| {
         let Some(row) = s.newest_run_of_session(session_ref)? else {
@@ -43,7 +52,7 @@ pub(crate) fn turn_ended(db: &Db, session_ref: &str, at_ms: i64) -> StoreResult<
         };
         let mut run = Run::from_row(row);
         let due = at_ms.saturating_add(millis(ARCHIVE_AFTER));
-        if run.body.archive != Some(ScheduleRunArchive::Pending) || run.body.archive_due_ms == Some(due) {
+        if run.body.archive != Some(ScheduleRunArchive::Pending) || run.body.archive_due_ms.is_some_and(|already| already >= due) {
             return Ok(false);
         }
         run.body.archive_due_ms = Some(due);
@@ -109,36 +118,50 @@ pub(crate) async fn archive(state: &ScheduleState, run: Run) {
     let schedule_ref = format!("schedule/{}", run.row.schedule_id);
     let outcome =
         crate::agents::routes::archive_for_schedule(Arc::clone(&state.drive), Arc::clone(&state.global), source, id.clone(), schedule_ref).await;
-    let (archive, error) = match outcome {
-        Ok(()) => {
-            tracing::info!(schedule = %run.row.schedule_id, session = %id, "archived a session its schedule started, its turn over");
-            (ScheduleRunArchive::Archived, None)
-        }
-        Err(refusal) => {
-            let why = super::launch::refusal_text(&refusal);
+    match &outcome {
+        Ok(()) => tracing::info!(schedule = %run.row.schedule_id, session = %id, "archived a session its schedule started, its turn over"),
+        Err(NotYet::Refused(refusal)) => {
+            let why = super::launch::refusal_text(refusal);
             tracing::info!(schedule = %run.row.schedule_id, session = %id, why, "a session its schedule started is not idle; archiving it after its next turn");
-            (ScheduleRunArchive::Pending, Some(why))
         }
-    };
-    let written = store::db(&state.paths).schedules(|s| {
-        // As it is now, not as it was taken: a turn may have ended meanwhile.
-        let Some(row) = s.newest_run_of_session(run.row.session_ref.as_deref().unwrap_or_default())? else {
-            return Ok(());
-        };
-        let mut now = Run::from_row(row);
-        if now.row.id != run.row.id {
-            return Ok(());
+        Err(NotYet::Outstanding(why)) => {
+            tracing::debug!(schedule = %run.row.schedule_id, session = %id, why, "a session its schedule started is still waited on; looking again in a minute");
         }
-        now.body.archive = Some(archive);
-        now.body.archive_error = error;
-        if archive == ScheduleRunArchive::Archived {
-            now.body.archive_due_ms = None;
-        }
-        store::put_run(s, &now)
-    });
-    if let Err(error) = written {
+    }
+    if let Err(error) = write_down(&store::db(&state.paths), &run, outcome, SystemTime::now()) {
         tracing::warn!(schedule = %run.row.schedule_id, %error, "cannot note what came of archiving a scheduled session");
     }
+}
+
+/// Write what came of archiving the session of `taken` onto its run, as the
+/// run is by now: a turn may have ended meanwhile, and a day may have passed.
+/// An archived session is archived whatever the run says, but one that is not
+/// changes nothing on a run no longer waiting for it.
+fn write_down(db: &Db, taken: &Run, outcome: Result<(), NotYet>, now: SystemTime) -> StoreResult<()> {
+    db.schedules(|s| {
+        let Some(row) = s.newest_run_of_session(taken.row.session_ref.as_deref().unwrap_or_default())? else {
+            return Ok(());
+        };
+        let mut run = Run::from_row(row);
+        if run.row.id != taken.row.id {
+            return Ok(());
+        }
+        match outcome {
+            Ok(()) => {
+                run.body.archive = Some(ScheduleRunArchive::Archived);
+                run.body.archive_due_ms = None;
+                run.body.archive_error = None;
+            }
+            Err(_) if run.body.archive != Some(ScheduleRunArchive::Pending) => return Ok(()),
+            Err(NotYet::Refused(refusal)) => run.body.archive_error = Some(super::launch::refusal_text(&refusal)),
+            Err(NotYet::Outstanding(why)) => {
+                let again = ms(now).saturating_add(millis(ARCHIVE_AFTER));
+                run.body.archive_due_ms = run.body.archive_due_ms.max(Some(again));
+                run.body.archive_error = Some(why);
+            }
+        }
+        store::put_run(s, &run)
+    })
 }
 
 #[cfg(test)]
