@@ -158,6 +158,104 @@ test("a preview is cut by code points, never inside a surrogate pair", () => {
   assert.deepEqual(clip("a\nb", 1, 140), { text: "a", more: true });
 });
 
+test("clip stops once truncation is decided without splitting or converting the whole string", (t) => {
+  const longCjk = "中".repeat(50_000);
+  const splitSpy = t.mock.method(String.prototype, "split");
+  const arrayFromSpy = t.mock.method(Array, "from");
+
+  const cut = clip(longCjk, 4, 140);
+  assert.deepEqual(cut, { text: `${"中".repeat(139)}…`, more: true });
+  assert.equal(splitSpy.mock.callCount(), 0, "must not split the full prompt into lines or words");
+  assert.equal(arrayFromSpy.mock.callCount(), 0, "must not materialize an Array of every code point");
+});
+
+test("clip matches reference line-and-whitespace semantics across edge cases", () => {
+  const referenceClip = (text: string, lines: number, chars: number) => {
+    const shown: string[] = [];
+    let kept = 0;
+    let more = false;
+    outer: for (const line of text.split("\n")) {
+      const words = line.split(/\s/).filter((word) => word !== "");
+      if (words.length === 0) continue;
+      if (kept === lines) {
+        more = true;
+        break;
+      }
+      let gap: string | null = kept > 0 ? "\n" : null;
+      kept += 1;
+      for (const word of words) {
+        const said = Array.from(word);
+        if (gap !== null) said.unshift(gap);
+        for (const c of said) {
+          if (shown.length > chars) break outer;
+          shown.push(c);
+        }
+        gap = " ";
+      }
+    }
+    if (shown.length > chars) {
+      shown.length = Math.max(0, chars - 1);
+      while (shown.length > 0 && (shown[shown.length - 1] === " " || shown[shown.length - 1] === "\n")) shown.pop();
+      shown.push("…");
+      more = true;
+    }
+    return { text: shown.join(""), more };
+  };
+
+  const samples = [
+    "",
+    "   \n\t\r\n\u3000\ufeff  ",
+    "abc",
+    "abc   ",
+    "abc\n   \n",
+    "abc d",
+    "ab c",
+    "a bc",
+    "abc\nd",
+    "abcd\ne",
+    "  first\t\tline  \r\n\r\n\u3000second\u00a0line\u2028word\u2029tail\nthird\nfourth\nfifth",
+    "line1\rword2\nline2",
+    "😀😁😂😃😄",
+    "a\uD800b\uDFFFc",
+    "一二三四五六七八九十",
+  ];
+  for (const sample of samples) {
+    for (const lines of [0, 1, 2, 4]) {
+      for (const chars of [0, 1, 2, 3, 5, 10, 140]) {
+        assert.deepEqual(
+          clip(sample, lines, chars),
+          referenceClip(sample, lines, chars),
+          `mismatch for lines=${lines} chars=${chars} sample=${JSON.stringify(sample)}`,
+        );
+      }
+    }
+  }
+});
+
+test("windowList caches clipped previews by input object across transcript deltas", (t) => {
+  const longPrompt = person(`${"中".repeat(30_000)} 结尾`, "t0");
+  const longPeer = peer("acp/planner", `${"文".repeat(30_000)} tail`);
+  const items: InputItem[] = [longPrompt, reply("r0"), longPeer, reply("r1")];
+
+  const firstPerson = windowList("person", { items, startIndex: 0 });
+  const firstPeer = windowList("peer", { items, startIndex: 0 });
+
+  const splitSpy = t.mock.method(String.prototype, "split");
+  const arrayFromSpy = t.mock.method(Array, "from");
+  const codePointAtSpy = t.mock.method(String.prototype, "codePointAt");
+
+  // New assistant reply arrives: `items` is a new array containing the same InputItem references.
+  const grown = [...items, reply("r2")];
+  const secondPerson = windowList("person", { items: grown, startIndex: 0 });
+  const secondPeer = windowList("peer", { items: grown, startIndex: 0 });
+
+  assert.deepEqual(secondPerson, firstPerson);
+  assert.deepEqual(secondPeer, firstPeer);
+  assert.equal(splitSpy.mock.callCount(), 0, "cached preview must not re-split");
+  assert.equal(arrayFromSpy.mock.callCount(), 0, "cached preview must not re-allocate code-point arrays");
+  assert.equal(codePointAtSpy.mock.callCount(), 0, "cached preview must not re-scan code points");
+});
+
 /* ── the route's answer over a copy ─────────────────────────────────────── */
 
 const person = (text: string, timestamp: string | null = null): InputItem => ({ role: "user", kind: "text", text, timestamp });

@@ -158,10 +158,16 @@ export function useSessionFeed(
   // Looked up during the render so that a session read a moment ago is drawn
   // from its kept window on the very first frame, with no spinner between.
   const feed = useMemo(() => sessionFeeds.feed(source, id), [sessionFeeds, source, id]);
+  /** Latest pane visibility: written on render, read by `acquire` on mount/feed change. */
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   useEffect(
-    () => sessionFeeds.acquire(feed, pinnedRef, anchorSource),
+    () => sessionFeeds.acquire(feed, pinnedRef, anchorSource, { visible: visibleRef.current }),
     [sessionFeeds, feed, pinnedRef, anchorSource],
   );
+  useEffect(() => {
+    feed.setViewerVisible(pinnedRef, visible);
+  }, [feed, pinnedRef, visible]);
   // While hidden (keep-alive screen behind another route, or backgrounded tab),
   // the socket stays attached so the feed keeps accumulating deltas/state in
   // memory, while React renders for this view are paused until `visible` flips

@@ -354,6 +354,127 @@ test("only a window somebody is reading is saved, and it is saved as they leave 
   assert.deepEqual(saved, ["claude/a"], "a background window does not push out one that was read");
 });
 
+test("hidden keep-alive viewers pause timed writes, preserve an idle visible session copy, and flush once when shown", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { nextFeedIndex, KEPT_FEEDS } = await import("../src/features/sessions/feed-copy.js");
+  const { sockets, deps } = harness();
+  let kept: string[] = [];
+  const saved: Array<{ key: string; endIndex: number }> = [];
+  const pool = poolFor(
+    t,
+    {
+      ...deps,
+      persist: {
+        load: async () => null,
+        save: (key, data) => {
+          saved.push({ key, endIndex: data.endIndex });
+          kept = nextFeedIndex(kept, key, KEPT_FEEDS).kept;
+        },
+      },
+    },
+    { cached: 8, idleSockets: 3, idleMs: 60_000 },
+  );
+
+  // Visible active session saves once and then sits idle.
+  const active = pool.feed("claude", "active");
+  pool.acquire(active, pin());
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("active", 3));
+  await advance(t, 2100);
+  assert.deepEqual(kept, ["claude/active"]);
+
+  // Five hidden keep-alive panes stream deltas across multiple 2s intervals.
+  const hiddenPins = Array.from({ length: KEPT_FEEDS }, () => pin());
+  const hiddenFeeds = Array.from({ length: KEPT_FEEDS }, (_, i) => {
+    const feed = pool.feed("claude", `h${i + 1}`);
+    pool.acquire(feed, hiddenPins[i]!, undefined, { visible: false });
+    return feed;
+  });
+  await flush();
+  for (let i = 0; i < KEPT_FEEDS; i++) {
+    const sock = sockets[i + 1]!;
+    sock.open();
+    sock.frame(snapshot(`h${i + 1}`, 3));
+  }
+  for (let step = 3; step < 6; step++) {
+    for (let i = 0; i < KEPT_FEEDS; i++) {
+      sockets[i + 1]!.frame({
+        type: "delta",
+        sig: `h${i + 1}:sig${step}`,
+        fromIndex: step,
+        items: [{ kind: "message", role: "assistant", text: `delta-${step}` }],
+        endIndex: step + 1,
+        totalItems: step + 1,
+        prefixFp: `h${i + 1}-fp${step}`,
+      });
+    }
+    await advance(t, 2100);
+  }
+  assert.equal(saved.length, 1, "0 timed writes from hidden keep-alive viewers");
+  assert.ok(kept.includes("claude/active"), "idle visible session copy is not evicted by 5 hidden sessions");
+
+  // Showing h1 flushes exactly one catch-up copy with its latest endIndex (6).
+  hiddenFeeds[0]!.setViewerVisible(hiddenPins[0]!, true);
+  assert.deepEqual(saved.slice(1), [{ key: "claude/h1", endIndex: 6 }]);
+  await advance(t, 4500);
+  assert.equal(saved.length, 2, "no follow-up timed write without new deltas");
+
+  // Hiding h1 while a 2s save timer is pending cancels the pending write until shown again.
+  sockets[1]!.frame({
+    type: "delta",
+    sig: "h1:sig6",
+    fromIndex: 6,
+    items: [{ kind: "message", role: "assistant", text: "delta-6" }],
+    endIndex: 7,
+    totalItems: 7,
+    prefixFp: "h1-fp6",
+  });
+  hiddenFeeds[0]!.setViewerVisible(hiddenPins[0]!, false);
+  await advance(t, 2500);
+  assert.equal(saved.length, 2, "pending save timer cleared on hide");
+  hiddenFeeds[0]!.setViewerVisible(hiddenPins[0]!, true);
+  assert.deepEqual(saved.slice(2), [{ key: "claude/h1", endIndex: 7 }], "flushed once when visible again");
+});
+
+test("detaching the last visible viewer flushes its pending save while a hidden viewer keeps the feed alive", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { sockets, deps } = harness();
+  const saved: Array<{ key: string; endIndex: number }> = [];
+  const pool = poolFor(
+    t,
+    { ...deps, persist: { load: async () => null, save: (key, data) => saved.push({ key, endIndex: data.endIndex }) } },
+    { cached: 8, idleSockets: 0, idleMs: 60_000 },
+  );
+
+  const feed = pool.feed("claude", "shared");
+  const visiblePin = pin();
+  const hiddenPin = pin();
+  const releaseVisible = pool.acquire(feed, visiblePin, undefined, { visible: true });
+  pool.acquire(feed, hiddenPin, undefined, { visible: false });
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("shared", 3));
+
+  // Visible viewer leaves before 2s timer fires: flushes once, hidden viewer keeps socket alive.
+  releaseVisible();
+  assert.deepEqual(saved, [{ key: "claude/shared", endIndex: 3 }]);
+  assert.equal(sockets[0]!.closed, false, "hidden viewer still keeps the feed alive");
+
+  // Further deltas while only the hidden viewer remains do not schedule timed writes.
+  sockets[0]!.frame({
+    type: "delta",
+    sig: "shared:sig2",
+    fromIndex: 3,
+    items: [{ kind: "message", role: "assistant", text: "hidden-delta" }],
+    endIndex: 4,
+    totalItems: 4,
+    prefixFp: "shared-fp2",
+  });
+  await advance(t, 2500);
+  assert.equal(saved.length, 1, "no timed writes after only the hidden viewer remains");
+});
+
 test("disposing the pool (its machine closed) stops every feed: sockets closed, no reconnect, nothing held", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sockets, deps } = harness();

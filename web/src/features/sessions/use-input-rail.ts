@@ -63,6 +63,12 @@ import { captureViewportAnchor, isAtBottom } from "./transcript-scroll";
 export const RAIL_MIN_WIDTH = 480;
 /** The least time between two requests the reader did not ask for. */
 export const REASK_MS = 10_000;
+/**
+ * Minimum interval between automatic index backfills when a trailing window
+ * trims past `page.upTo`; matches `REASK_MS` so steady-state trims backfill
+ * immediately while rapid bursts coalesce onto the same single timer.
+ */
+export const BACKFILL_MS = REASK_MS;
 /** How long a jump that could not get there says so. */
 export const FAILED_MS = 3000;
 
@@ -255,17 +261,21 @@ export function useInputRail(host: InputRailHost): InputRailView {
     [ask, machine, source, cancelLater],
   );
 
-  /** Ask again once `REASK_MS` has passed since the last request: now, or with one timer. */
-  const reask = useCallback(() => {
-    if (later.current !== undefined) return;
-    const wait = askedAt.current + REASK_MS - Date.now();
-    if (wait <= 0) fetchIndex(chosenRef.current);
-    else
-      later.current = setTimeout(() => {
-        later.current = undefined;
-        fetchIndex(chosenRef.current);
-      }, wait);
-  }, [fetchIndex]);
+  /** Ask again once `intervalMs` has passed since the last request: now, or with one timer. */
+  const reask = useCallback(
+    (intervalMs = REASK_MS) => {
+      if (later.current !== undefined) return;
+      const askOrigin = () => (knownRef.current.counts !== null ? originRef.current : chosenRef.current);
+      const wait = askedAt.current + intervalMs - Date.now();
+      if (wait <= 0) fetchIndex(askOrigin());
+      else
+        later.current = setTimeout(() => {
+          later.current = undefined;
+          fetchIndex(askOrigin());
+        }, wait);
+    },
+    [fetchIndex],
+  );
 
   // Once the view is live, the first answer.
   const hasAnswer = known.counts !== null;
@@ -322,14 +332,18 @@ export function useInputRail(host: InputRailHost): InputRailView {
     [held?.items, held?.startIndex],
   );
 
+  const windowRuns = useMemo(
+    () => (heldWindow ? inputRunsOf(heldWindow.items, heldWindow.startIndex) : null),
+    [heldWindow],
+  );
+
   /** How many of each origin there are: the answer's and those the window added after it, or the window's own. */
   const counts = useMemo<InputCounts>(() => {
-    if (!heldWindow) return known.counts ?? NO_COUNTS;
-    const runs = inputRunsOf(heldWindow.items, heldWindow.startIndex);
-    if (known.counts === null) return countsOf(runs);
-    const later = countsOf(runs.filter((run) => run.first >= known.upTo));
+    if (!windowRuns) return known.counts ?? NO_COUNTS;
+    if (known.counts === null) return countsOf(windowRuns);
+    const later = countsOf(windowRuns.filter((run) => run.first >= known.upTo));
     return { person: known.counts.person + later.person, peer: known.counts.peer + later.peer };
-  }, [heldWindow, known.counts, known.upTo]);
+  }, [windowRuns, known.counts, known.upTo]);
 
   const origin = chosen ?? autoOrigin(counts);
   const originRef = useRef(origin);
@@ -341,10 +355,19 @@ export function useInputRail(host: InputRailHost): InputRailView {
     if (ready && hasAnswer && known.failure === null && !page) fetchIndex(origin);
   }, [ready, hasAnswer, known.failure, page, origin, fetchIndex]);
 
+  // The trailing window moved past what `page` covered: inputs in
+  // `[page.upTo, held.startIndex)` are missing from both `page` and the window,
+  // so throttle a backfill through the existing `later` timer.
+  const behind = ready && known.failure === null && held !== null && page !== undefined && held.startIndex > page.upTo;
+  useEffect(() => {
+    if (!behind || asking.current) return;
+    reask(BACKFILL_MS);
+  }, [behind, origin, held?.startIndex, page?.upTo, reask]);
+
   const list = useMemo<InputList | null>(() => {
-    if (page && known.failure === null) return listWith(origin, page, heldWindow);
-    return heldWindow ? windowList(origin, heldWindow) : null;
-  }, [page, known.failure, origin, heldWindow]);
+    if (page && known.failure === null) return listWith(origin, page, heldWindow, windowRuns ?? undefined);
+    return heldWindow ? windowList(origin, heldWindow, windowRuns ?? undefined) : null;
+  }, [page, known.failure, origin, heldWindow, windowRuns]);
 
   // The width of the view the rail would stand in: the outer row enclosing
   // both the rail and the transcript column, whose width the rail does not change.
