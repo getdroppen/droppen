@@ -18,7 +18,7 @@ use droppen_accounts::login::Logins;
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::{ClaudeRoot, Paths};
-use droppen_provider::models::{ModelList, Models, ModelsQuery};
+use droppen_provider::models::{ModelList, Models, ModelsQuery, StartedOn};
 use droppen_provider::{
     Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Provider, ProviderRegistry, ProviderRuns, QueueOutcome,
     ResidentState, Run, RunHost, SendTo, Sent, SpawnGate, StartAt,
@@ -543,6 +543,15 @@ impl Models for FakeProvider {
 
     fn permission_is_known(&self, _permission: &str) -> bool {
         false
+    }
+
+    /// A session whose id starts `unsaid-` never says what it runs on, for a
+    /// test of who waits for it.
+    fn started_on<'a>(&'a self, _query: &'a ModelsQuery, id: &'a str, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, StartedOn> {
+        if id.starts_with("unsaid-") {
+            return Box::pin(std::future::pending());
+        }
+        Box::pin(std::future::ready(StartedOn::picked(model, effort)))
     }
 
     // No fake session is bound to an account that names a model.

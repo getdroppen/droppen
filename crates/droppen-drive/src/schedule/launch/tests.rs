@@ -126,6 +126,20 @@ async fn a_schedule_session_is_recorded_as_start_session_records_one() {
     assert!(prompt.contains(" account=\""), "{prompt}");
 }
 
+/// The run is written down as soon as the session is there: nobody is
+/// waiting to hear what its CLI says it runs on, and a stop before it did
+/// would leave a session no run knows of.
+#[tokio::test]
+async fn a_run_does_not_wait_for_what_the_cli_says_it_runs_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    let run = tokio::time::timeout(Duration::from_secs(10), fired(&state, dir.path(), "u", "unsaid-1", |_| {}))
+        .await
+        .expect("the run is recorded without it");
+    assert_eq!(run.status, ScheduleRunStatus::Started);
+    assert_eq!(stored_run(&state, "claude/unsaid-1").row.id, run.run_id);
+}
+
 /// Without a `reportTo` a schedule's session reports to nobody — there is
 /// no calling session to default to — and with `statusReceipts: false` it
 /// is not watched at all. Its login, unset, is the one New Session picks.

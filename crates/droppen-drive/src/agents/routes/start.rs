@@ -519,13 +519,21 @@ pub(crate) async fn launch(
         tracing::warn!(session = %id, %error, "agents: cannot record start choices on spawned session");
     }
 
+    // An agent waits for an answer that says what the session is called and
+    // what it runs on, which its CLI may take seconds to say. A schedule has
+    // no use for either, and its run is written down when this returns: it
+    // asks once and waits for nothing, so that a stop meanwhile does not leave
+    // a session no run knows of.
+    let answers = matches!(origin, Origin::Agent { .. });
+
     // Short bounded poll for Claude CLI's peer `agent_name` (and `git_branch`)
     // so the returned `agentName` is immediately usable for addressing.
     let mut agent_name: Option<String> = None;
     let mut git_branch: Option<String> = None;
     let mut discovered_title: Option<String> = None;
     if drive.providers.capabilities(source).questions {
-        for attempt in 0..AGENT_NAME_POLL_ATTEMPTS {
+        let attempts = if answers { AGENT_NAME_POLL_ATTEMPTS } else { 1 };
+        for attempt in 0..attempts {
             if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, &id).await {
                 if git_branch.is_none() {
                     git_branch = summary.git_branch.0.clone();
@@ -545,7 +553,7 @@ pub(crate) async fn launch(
                     break;
                 }
             }
-            if attempt + 1 < AGENT_NAME_POLL_ATTEMPTS {
+            if attempt + 1 < attempts {
                 tokio::time::sleep(AGENT_NAME_POLL_STEP).await;
             }
         }
@@ -625,7 +633,7 @@ pub(crate) async fn launch(
     // the start was — and an ACP agent's own default for what was not. Asked
     // last, as it may wait for that first message: a caller that gives up
     // meanwhile loses this answer, not the session's lineage or its record.
-    let started_on = match drive.providers.models(source) {
+    let started_on = match drive.providers.models(source).filter(|_| answers) {
         Some(models) => {
             models
                 .started_on(&models_query, &id, effective_model.as_deref(), effective_effort.as_deref())
