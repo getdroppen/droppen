@@ -672,6 +672,13 @@ pub async fn update_scheduled_task(
             stored_body.problem = None;
             stored_body.problem_at = None;
         }
+        // The login a schedule names is one CLI's; these routes have no field
+        // to change it with, so they do not leave it to another.
+        if action.source != source && !action.account.is_none() {
+            return Err(ApiError::bad_request(
+                "this schedule names an account of its CLI; change both with PATCH /api/schedules",
+            ));
+        }
         action.source = source;
         if let Some(cwd) = cwd {
             action.cwd = cwd;

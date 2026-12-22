@@ -82,6 +82,36 @@ async fn neither_route_stores_a_task_on_a_cli_that_runs_none() {
     assert_eq!(moved.source, Source::Codex);
 }
 
+/// The task routes have no field for the login a schedule names, so they do
+/// not move one that names a login to another CLI; everything else of it they
+/// change as before, and leave the options they cannot show as they are.
+#[tokio::test]
+async fn the_task_routes_do_not_move_a_schedule_off_the_cli_of_its_login() {
+    let (dir, paths) = paths();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    // The machine's own login, there before the server is.
+    let claude = dir.path().join(".claude");
+    std::fs::create_dir_all(&claude).expect("claude dir");
+    std::fs::write(claude.join(".credentials.json"), "{}").expect("claude login marker");
+    let state = state_on(Arc::new(paths), crate::app::register_providers);
+    let body = serde_json::json!({"name": "mine", "trigger": {"cron": "0 9 * * *"}, "action": {
+        "kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "hi", "account": "local", "title": "nightly",
+    }});
+    let schedule = create_schedule(State(state.clone()), ApiJson(serde_json::from_value(body).expect("a create body"))).await.expect("created").0;
+    let patch = |body: serde_json::Value| -> ScheduledTaskUpdate { serde_json::from_value(body).expect("a patch body") };
+
+    let error = update_scheduled_task(State(state.clone()), ApiPath(schedule.id.clone()), ApiJson(patch(serde_json::json!({"source": "codex"})))).await.expect_err("refused");
+    let (status, why) = refusal(error);
+    assert_eq!(status, 400);
+    assert!(why.contains("names an account of its CLI"), "{why}");
+    assert_eq!(read_tasks(&state.paths).await[0].source, Source::Claude, "the schedule is as it was");
+
+    update_scheduled_task(State(state.clone()), ApiPath(schedule.id), ApiJson(patch(serde_json::json!({"source": "claude", "prompt": "hello"})))).await.expect("changed");
+    let kept = serde_json::to_value(&list_schedules(State(state)).await.expect("listed").0.schedules[0].action).expect("json");
+    assert_eq!((&kept["prompt"], &kept["account"], &kept["title"]), (&"hello".into(), &"local".into(), &"nightly".into()));
+}
+
 #[tokio::test]
 async fn each_cli_is_checked_against_its_own_permission_modes() {
     let (_dir, paths) = paths();

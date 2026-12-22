@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use super::*;
-use crate::schedule::model::{ScheduleRunStatus, ScheduleRunTrigger};
+use crate::schedule::model::{ScheduleRunOutcome, ScheduleRunStatus, ScheduleRunTrigger};
 use crate::schedule::store::NewRun;
 use crate::schedule::testing::{self, paths, task};
 
@@ -50,6 +50,30 @@ fn a_turn_that_ends_makes_a_waiting_run_due_a_minute_later() {
 
     assert!(!turn_ended(&db, "claude/keeps", 5_000).expect("note"), "a run that keeps its session");
     assert_eq!(run_of(&db, "claude/keeps").body.archive_due_ms, None);
+}
+
+/// A server stopped between taking a run and archiving its session leaves
+/// it waiting and due no more; the next start makes it due again. A run whose
+/// first turn is still going keeps waiting for that.
+#[test]
+fn a_run_taken_before_a_stop_is_due_again_after_the_next_start() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    testing::put(&db, task("t", "0 9 * * *", "/w"));
+    let now = SystemTime::now();
+    let fired = ms(now) - 120_000;
+    started(&db, "claude/taken", fired, Some(ScheduleRunArchive::Pending), None);
+    started(&db, "claude/going", fired, Some(ScheduleRunArchive::Pending), None);
+    started(&db, "claude/kept", fired, None, None);
+    for over in ["claude/taken", "claude/kept"] {
+        store::finish_first_turn(&db, over, ScheduleRunOutcome::Completed, None, fired).expect("note");
+    }
+
+    assert_eq!(resume(&db, now).expect("resume"), 1);
+    assert_eq!(run_of(&db, "claude/taken").body.archive_due_ms, Some(ms(now) + 60_000));
+    assert_eq!(run_of(&db, "claude/going").body.archive_due_ms, None, "its turn is not over");
+    assert_eq!(run_of(&db, "claude/kept").body.archive_due_ms, None);
+    assert_eq!(resume(&db, now).expect("resume"), 0, "one already due keeps its time");
 }
 
 #[test]

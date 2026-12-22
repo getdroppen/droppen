@@ -7,8 +7,10 @@
 //! then archives the session with the checks `archive_session` makes, never by
 //! force. A session that is not idle by then — working, with a message queued
 //! or a question waiting — stays: the refusal is kept on the run, and the next
-//! turn that ends makes it due again. [`GIVE_UP_AFTER`] the run, it is given
-//! up.
+//! turn that ends makes it due again. A session whose process went away
+//! before its first turn ended is as over as one whose turn did, and a server
+//! that starts tries again what a stop cut short ([`resume`]).
+//! [`GIVE_UP_AFTER`] the run, it is given up.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -47,6 +49,26 @@ pub(crate) fn turn_ended(db: &Db, session_ref: &str, at_ms: i64) -> StoreResult<
         run.body.archive_due_ms = Some(due);
         store::put_run(s, &run)?;
         Ok(true)
+    })
+}
+
+/// Make due again, at the start of the server, the runs still waiting to
+/// archive a session whose first turn is over: one taken when the server
+/// stopped is due no more and was never archived. One refused before the stop
+/// gets another try too, with the same checks. Says how many.
+pub(crate) fn resume(db: &Db, now: SystemTime) -> StoreResult<usize> {
+    let due = ms(now).saturating_add(millis(ARCHIVE_AFTER));
+    db.schedules(|s| {
+        let mut resumed = 0;
+        for row in s.runs_waiting_to_archive()? {
+            let mut run = Run::from_row(row);
+            if run.row.outcome.is_some() && run.body.archive_due_ms.is_none() {
+                run.body.archive_due_ms = Some(due);
+                store::put_run(s, &run)?;
+                resumed += 1;
+            }
+        }
+        Ok(resumed)
     })
 }
 

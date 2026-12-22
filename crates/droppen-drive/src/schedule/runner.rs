@@ -104,6 +104,9 @@ pub async fn spawn(state: &ScheduleState) {
     let state = state.clone();
     let db = store::db(&state.paths);
     let failed = take_in(&db, SystemTime::now()).err().map(|error| error.to_string());
+    if let Err(error) = super::after_run::resume(&db, SystemTime::now()) {
+        tracing::warn!(%error, "cannot go on archiving the sessions schedules started");
+    }
     tokio::spawn(async move { run(state, db, failed).await });
 }
 
@@ -586,7 +589,8 @@ pub(crate) async fn run_now(state: &ScheduleState, stored: &Stored) -> Option<Sc
     fire(state, claim).await
 }
 
-/// Mark the runs whose session went away before its first turn ended.
+/// Mark the runs whose session went away before its first turn ended; the
+/// turn is over then too, for a schedule that archives its sessions.
 fn sweep_exited(state: &ScheduleState, db: &Db, now: SystemTime) {
     let since = ms(now.checked_sub(OPEN_RUNS_FOR).unwrap_or(SystemTime::UNIX_EPOCH));
     let open = match db.schedules_read(|s| s.open_runs_since(since)) {
@@ -605,7 +609,9 @@ fn sweep_exited(state: &ScheduleState, db: &Db, now: SystemTime) {
         let providers = &state.drive.providers;
         if started_long_enough_ago && !providers.is_running(source, id) && !providers.has_resident(source, id) {
             let session = row.session_ref.clone().unwrap_or_default();
-            if let Err(error) = store::finish_first_turn(db, &session, super::model::ScheduleRunOutcome::Exited, None, ms(now)) {
+            let marked = store::finish_first_turn(db, &session, super::model::ScheduleRunOutcome::Exited, None, ms(now))
+                .and_then(|_| super::after_run::turn_ended(db, &session, ms(now)));
+            if let Err(error) = marked {
                 tracing::debug!(%error, "cannot mark a schedule run's session as gone");
             }
         }
