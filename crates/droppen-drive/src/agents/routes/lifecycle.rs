@@ -127,6 +127,98 @@ pub(crate) struct ArchiveAsk {
     pub(crate) force: bool,
 }
 
+/// Interrupt a running session, drop unsteered queued messages, and wait
+/// briefly for the run to settle before a forced archive.
+async fn interrupt_for_force_archive(drive: &crate::Drive, ask: &ArchiveAsk, target_ref: &str) -> bool {
+    drive.agent_status.archiving(target_ref, &ask.caller_ref);
+    let interrupted = drive.providers.interrupt(ask.target_source, &ask.target_id);
+    if let Some(info) = drive.providers.resident_info(ask.target_source, &ask.target_id) {
+        for msg in info.queued_messages.iter().filter(|m| !m.steered) {
+            let _ = drive.providers.drop_queued_message(ask.target_source, &ask.target_id, &msg.id).await;
+        }
+    }
+    if interrupted {
+        for _ in 0..FORCE_ARCHIVE_SETTLE_ATTEMPTS {
+            if !drive.providers.is_running(ask.target_source, &ask.target_id) {
+                break;
+            }
+            tokio::time::sleep(FORCE_ARCHIVE_SETTLE_STEP).await;
+        }
+    }
+    interrupted
+}
+
+async fn archive_checked_for_agent(
+    drive: &crate::Drive,
+    ask: &ArchiveAsk,
+    target_ref: &str,
+    delegate_busy_check: bool,
+) -> Result<droppen_provider::ArchiveCleanup, ApiError> {
+    match drive.providers.archive_checked(ask.target_source, &ask.target_id).await {
+        Ok(cleanup) => Ok(cleanup),
+        Err(droppen_provider::ArchiveRefusal::Busy(msg)) if delegate_busy_check => Err(format_delegated_agent_busy_error(
+            drive,
+            ask.target_source,
+            &ask.target_id,
+            target_ref,
+            ask.summary_busy,
+            msg,
+        )),
+        Err(err) => Err(ApiError::conflict(err.into_message())),
+    }
+}
+
+struct ArchiveAudit<'a> {
+    caller_ref: &'a str,
+    target_ref: &'a str,
+    reason: &'a str,
+    force: bool,
+    interrupted: bool,
+    cleanup: &'a droppen_provider::ArchiveCleanup,
+}
+
+fn record_archive_audit(drive: &crate::Drive, audit: &ArchiveAudit<'_>) {
+    let &ArchiveAudit {
+        caller_ref,
+        target_ref,
+        reason,
+        force,
+        interrupted,
+        cleanup,
+    } = audit;
+    let mut audit_payload = format!("target={target_ref}\nforce={force}\ninterrupted={interrupted}\nreason={reason}");
+    if !cleanup.cancelled_scheduled_tasks.is_empty() {
+        audit_payload.push_str(&format!("\ncancelled_scheduled_tasks={}", cleanup.cancelled_scheduled_tasks.join(", ")));
+    }
+    if !cleanup.terminated_children.is_empty() {
+        audit_payload.push_str(&format!("\nterminated_children={}", cleanup.terminated_children.join("; ")));
+    }
+    if !cleanup.surviving_children.is_empty() {
+        audit_payload.push_str(&format!("\nsurviving_children={}", cleanup.surviving_children.join("; ")));
+    }
+    if let Some(force_killed) = cleanup.force_killed.as_deref() {
+        audit_payload.push_str(&format!("\nforce_killed={force_killed}"));
+    }
+    store::record_audit(
+        &drive.paths,
+        &AuditAction {
+            caller_ref,
+            action: "archive_session",
+            target_ref: Some(target_ref),
+            request_id: None,
+            summary: &format!(
+                "archived session (force={force}, interrupted={interrupted}, cancelled_scheduled={}, terminated_children={}, surviving_children={}, force_killed={})",
+                cleanup.cancelled_scheduled_tasks.len(),
+                cleanup.terminated_children.len(),
+                cleanup.surviving_children.len(),
+                cleanup.force_killed.as_deref().unwrap_or("none"),
+            ),
+            reason: Some(reason),
+            content: &audit_payload,
+        },
+    );
+}
+
 /// Archive the session `ask` names, as `archive_session` does once it has
 /// found its target: refused while the session is busy unless `force`, its
 /// cleanup done and an audit entry written when it goes through.
@@ -135,24 +227,23 @@ pub(crate) async fn archive_resolved(
     global: Arc<GlobalFeed>,
     ask: ArchiveAsk,
 ) -> Result<ArchiveAgentSessionResponse, ApiError> {
-    let ArchiveAsk {
-        target_source,
-        target_id,
-        summary_busy,
-        caller_ref,
-        reason,
-        force,
-    } = ask;
-    let target_ref = key_of(target_source, &target_id);
-    let resident = drive.providers.resident_info(target_source, &target_id);
+    let target_ref = key_of(ask.target_source, &ask.target_id);
+    let resident = drive.providers.resident_info(ask.target_source, &ask.target_id);
     // Delegate busy checking to the provider's driver ONLY when a live local
     // resident exists for this session; non-resident busy sessions (such as an
     // adopted legacy one-shot run or a terminal `--resume` session) and
     // non-delegating providers keep the route-level pre-check.
-    let delegate_busy_check = !force && resident.is_some() && drive.providers.archive_checks_busy(target_source);
+    let delegate_busy_check = !ask.force && resident.is_some() && drive.providers.archive_checks_busy(ask.target_source);
 
-    if !force && !delegate_busy_check {
-        if let Some(err) = check_agent_archive_busy(&drive, target_source, &target_id, &target_ref, summary_busy, resident.as_ref()) {
+    if !ask.force && !delegate_busy_check {
+        if let Some(err) = check_agent_archive_busy(
+            &drive,
+            ask.target_source,
+            &ask.target_id,
+            &target_ref,
+            ask.summary_busy,
+            resident.as_ref(),
+        ) {
             return Err(err);
         }
     }
@@ -168,79 +259,33 @@ pub(crate) async fn archive_resolved(
             target_ref: target_ref.clone(),
         };
         let drive = &drive;
-        let mut interrupted = false;
-        if force {
-            drive.agent_status.archiving(&target_ref, &caller_ref);
-            interrupted = drive.providers.interrupt(target_source, &target_id);
-            if let Some(info) = drive.providers.resident_info(target_source, &target_id) {
-                for msg in info.queued_messages.iter().filter(|m| !m.steered) {
-                    let _ = drive.providers.drop_queued_message(target_source, &target_id, &msg.id).await;
-                }
-            }
-            if interrupted {
-                for _ in 0..FORCE_ARCHIVE_SETTLE_ATTEMPTS {
-                    if !drive.providers.is_running(target_source, &target_id) {
-                        break;
-                    }
-                    tokio::time::sleep(FORCE_ARCHIVE_SETTLE_STEP).await;
-                }
-            }
-        }
-
-        let cleanup = match drive.providers.archive_checked(target_source, &target_id).await {
-            Ok(cleanup) => cleanup,
-            Err(droppen_provider::ArchiveRefusal::Busy(msg)) if delegate_busy_check => {
-                return Err(format_delegated_agent_busy_error(
-                    drive,
-                    target_source,
-                    &target_id,
-                    &target_ref,
-                    summary_busy,
-                    msg,
-                ));
-            }
-            Err(err) => return Err(ApiError::conflict(err.into_message())),
+        let interrupted = if ask.force {
+            interrupt_for_force_archive(drive, &ask, &target_ref).await
+        } else {
+            false
         };
-        drive.mcp.revoke_session(target_source, &target_id);
-        droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
+
+        let cleanup = archive_checked_for_agent(drive, &ask, &target_ref, delegate_busy_check).await?;
+        drive.mcp.revoke_session(ask.target_source, &ask.target_id);
+        droppen_sessions::chat_delivery::prune_session(&drive.paths, ask.target_source, &ask.target_id);
         super::status::archived(drive, &target_ref).await;
 
-        let mut audit_payload = format!("target={target_ref}\nforce={force}\ninterrupted={interrupted}\nreason={reason}");
-        if !cleanup.cancelled_scheduled_tasks.is_empty() {
-            audit_payload.push_str(&format!("\ncancelled_scheduled_tasks={}", cleanup.cancelled_scheduled_tasks.join(", ")));
-        }
-        if !cleanup.terminated_children.is_empty() {
-            audit_payload.push_str(&format!("\nterminated_children={}", cleanup.terminated_children.join("; ")));
-        }
-        if !cleanup.surviving_children.is_empty() {
-            audit_payload.push_str(&format!("\nsurviving_children={}", cleanup.surviving_children.join("; ")));
-        }
-        if let Some(force_killed) = cleanup.force_killed.as_deref() {
-            audit_payload.push_str(&format!("\nforce_killed={force_killed}"));
-        }
-        store::record_audit(
-            &drive.paths,
-            &AuditAction {
-                caller_ref: &caller_ref,
-                action: "archive_session",
-                target_ref: Some(&target_ref),
-                request_id: None,
-                summary: &format!(
-                    "archived session (force={force}, interrupted={interrupted}, cancelled_scheduled={}, terminated_children={}, surviving_children={}, force_killed={})",
-                    cleanup.cancelled_scheduled_tasks.len(),
-                    cleanup.terminated_children.len(),
-                    cleanup.surviving_children.len(),
-                    cleanup.force_killed.as_deref().unwrap_or("none"),
-                ),
-                reason: Some(&reason),
-                content: &audit_payload,
+        record_archive_audit(
+            drive,
+            &ArchiveAudit {
+                caller_ref: &ask.caller_ref,
+                target_ref: &target_ref,
+                reason: &ask.reason,
+                force: ask.force,
+                interrupted,
+                cleanup: &cleanup,
             },
         );
         global.request_refresh(None);
         tracing::info!(
-            caller = %caller_ref,
+            caller = %ask.caller_ref,
             target = %target_ref,
-            force,
+            force = ask.force,
             interrupted,
             cancelled_scheduled = cleanup.cancelled_scheduled_tasks.len(),
             terminated_children = cleanup.terminated_children.len(),
@@ -252,7 +297,7 @@ pub(crate) async fn archive_resolved(
         Ok(ArchiveAgentSessionResponse {
             archived: true,
             target: target_ref,
-            force,
+            force: ask.force,
             interrupted,
             cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
             terminated_children: cleanup.terminated_children,
