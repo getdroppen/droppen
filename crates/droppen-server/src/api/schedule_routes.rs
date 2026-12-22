@@ -214,7 +214,7 @@ async fn a_task_on_a_cli_no_provider_runs_is_refused() {
 
 /* ── the schedule routes ─────────────────────────────────────────────── */
 
-use droppen_drive::schedule::api::{create_schedule, delete_schedule, list_schedule_runs, list_schedules, update_schedule};
+use droppen_drive::schedule::api::{create_schedule, delete_schedule, list_schedule_runs, list_schedules, run_schedule, update_schedule};
 use droppen_drive::schedule::model::{ScheduleCreate, ScheduleMissed, ScheduleRunsQuery, ScheduleStatus, ScheduleTrigger, ScheduleUpdate};
 use droppen_http::extract::ApiQuery;
 
@@ -362,4 +362,42 @@ async fn a_deleted_schedule_and_its_runs_are_gone() {
         .await
         .expect_err("gone");
     assert_eq!(error.status().as_u16(), 404);
+}
+
+/// A schedule only a newer version knows all of: the list says it is there and
+/// what is not known, changing it and running it by hand are refused for the
+/// same reason, and it can be deleted.
+#[tokio::test]
+async fn a_schedule_from_a_newer_version_is_listed_refused_and_deletable() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let made = create_schedule(State(state.clone()), ApiJson(schedule_body(&cwd, serde_json::json!({"name": "nightly"}))))
+        .await
+        .expect("created")
+        .0;
+    let db = droppen_instance::db::at(state.paths.instance_db());
+    let row = || db.schedules_read(|s| s.get(&made.id)).expect("read").expect("there");
+    let mut newer = row();
+    let mut payload: serde_json::Value = serde_json::from_str(&newer.payload).expect("json");
+    payload["action"]["timezone"] = "Europe/Berlin".into();
+    newer.payload = payload.to_string();
+    db.schedules(|s| s.put(&newer)).expect("a newer version's write");
+
+    let listed = list_schedules(State(state.clone())).await.expect("listed").0;
+    assert_eq!((listed.total, listed.schedules.len(), listed.unsupported.len()), (0, 0, 1));
+    let unsupported = &listed.unsupported[0];
+    assert_eq!((unsupported.id.as_str(), unsupported.name.as_str()), (made.id.as_str(), "nightly"));
+    assert_eq!(unsupported.unknown, ["action.timezone"]);
+    assert!(read_tasks(&state.paths).await.is_empty(), "nor is it a task the scheduled-task routes would show without it");
+
+    let patch: ScheduleUpdate = serde_json::from_value(serde_json::json!({"enabled": false})).expect("a patch");
+    let change = refusal(update_schedule(State(state.clone()), ApiPath(made.id.clone()), ApiJson(patch)).await.expect_err("refused"));
+    let run = refusal(run_schedule(State(state.clone()), ApiPath(made.id.clone())).await.expect_err("refused"));
+    assert_eq!(change, (409, unsupported.reason.clone()));
+    assert_eq!(run, change);
+    assert_eq!(row(), newer, "byte for byte");
+    let runs = list_schedule_runs(State(state.clone()), ApiPath(made.id.clone()), ApiQuery(ScheduleRunsQuery::default())).await.expect("runs").0;
+    assert!(runs.runs.is_empty());
+
+    delete_schedule(State(state.clone()), ApiPath(made.id.clone())).await.expect("deleted");
+    assert!(list_schedules(State(state)).await.expect("listed").0.unsupported.is_empty());
 }

@@ -7,38 +7,198 @@ fn at(offset: Duration) -> ScheduleTrigger {
     ScheduleTrigger::At(iso8601(SystemTime::now() + offset))
 }
 
-/// A newer binary's schedule — an action this one has never heard of — is
-/// kept exactly as it is: not listed, not changed, not written back, and
-/// still removable by id.
+/// A due schedule's row as a newer binary would have written it, with
+/// `state` and `payload`.
+fn newer_row(state: &str, payload: &str) -> ScheduleRow {
+    ScheduleRow {
+        id: "newer".into(),
+        state: state.into(),
+        next_run_ms: Some(1),
+        action_kind: "start_session".into(),
+        target_ref: None,
+        created_ms: 0,
+        updated_ms: 0,
+        finished_ms: None,
+        payload: payload.into(),
+    }
+}
+
+/// A newer binary's schedule that uses something this one does not know is
+/// left exactly as it is by everything that reads or writes schedules: never
+/// due, never given a time, never changed or pruned. It is listed apart, with
+/// what is not known, and can be deleted.
 #[test]
-fn a_schedule_this_binary_cannot_read_is_left_alone() {
+fn a_schedule_this_binary_does_not_know_all_of_is_left_alone() {
+    use crate::schedule::{legacy, runner};
+    // Spaces and order that this binary would not write, so that a rewrite
+    // shows whatever it changes.
+    let whole = r#"{ "updatedAt":"2027-01-01T00:00:00.000Z", "name":"later", "trigger":{"cron":"* * * * *"}, "action":{"prompt":"go","kind":"start_session","source":"claude","cwd":"/w"}, "missed":"run_once" }"#;
+    let with = |from: &str, to: &str| {
+        assert!(whole.contains(from), "{from}");
+        whole.replace(from, to)
+    };
+    let cases = [
+        ("suspended", whole.to_string(), "state \"suspended\""),
+        ("active", with(r#""missed""#, r#""onlyOnPower":true, "missed""#), "onlyOnPower"),
+        ("active", with(r#""run_once""#, r#""run_all""#), "missed \"run_all\""),
+        ("active", with(r#"{"cron""#, r#"{"timezone":"UTC","cron""#), "trigger.timezone"),
+        ("active", with(r#"{"cron":"* * * * *"}"#, r#"{"event":"push"}"#), "trigger.event"),
+        (
+            "active",
+            with(r#""prompt":"go""#, r#""prompt":"go","sandbox":"strict""#),
+            "action.sandbox",
+        ),
+        ("active", with(r#""start_session""#, r#""send_message""#), "action.kind \"send_message\""),
+        (
+            "active",
+            with(r#""cwd":"/w""#, r#""cwd":"/w","afterRun":"delete""#),
+            "action.afterRun \"delete\"",
+        ),
+    ];
+    for (state, payload, unknown) in cases {
+        let (_dir, paths) = paths();
+        let db = db(&paths);
+        let row = newer_row(state, &payload);
+        db.schedules(|s| s.put(&row)).expect("seed");
+        let read = || db.schedules_read(|s| s.get("newer")).expect("read");
+
+        let now = SystemTime::now();
+        assert!(runner::claim_due(&db, now).expect("a tick").is_empty(), "{unknown}: it does not run");
+        legacy::reconcile(&db).expect("reconcile");
+        runner::boot(&db, now);
+        assert_eq!(
+            update(&db, "newer", |_| Ok::<_, Refused>(Some(()))).expect("update"),
+            Ok(None),
+            "{unknown}"
+        );
+        assert_eq!(read(), Some(row.clone()), "{unknown}: byte for byte");
+        assert!(runs(&db, "newer", None, 10).expect("runs").is_empty(), "{unknown}");
+
+        let listed = list(&db).expect("list");
+        assert_eq!((listed.total, listed.schedules.len()), (0, 0), "{unknown}");
+        let [apart] = listed.unsupported.as_slice() else {
+            panic!("{unknown}: listed apart: {:?}", listed.unsupported)
+        };
+        assert_eq!((apart.id.as_str(), apart.name.as_str()), ("newer", "later"), "{unknown}");
+        assert_eq!(apart.unknown, [unknown]);
+        assert!(apart.reason.contains(unknown), "{}", apart.reason);
+
+        // Waiting for its next time, or finished longer ago than any is kept.
+        for (state, next, finished) in [("active", None, None), ("completed", None, Some(1))] {
+            let row = ScheduleRow {
+                state: if unknown.starts_with("state") { "suspended" } else { state }.into(),
+                next_run_ms: next,
+                finished_ms: finished,
+                ..row.clone()
+            };
+            db.schedules(|s| s.put(&row)).expect("seed");
+            runner::boot(&db, now);
+            assert_eq!(prune(&db, now).expect("prune"), (0, 0), "{unknown}: {state}");
+            assert_eq!(read(), Some(row), "{unknown}: {state}, byte for byte");
+        }
+        assert!(delete(&db, "newer").expect("delete"), "{unknown}: but it can be removed");
+        assert_eq!(read(), None);
+    }
+}
+
+/// A schedule a newer binary wrote without using anything new, or only keys
+/// it says may be ignored, runs here, and keeps those keys through the writes
+/// of a run.
+#[test]
+fn a_newer_schedule_that_uses_nothing_unknown_runs_and_keeps_its_keys() {
     let (_dir, paths) = paths();
     let db = db(&paths);
-    let payload = r#"{"name":"later","trigger":{"cron":"* * * * *"},"action":{"kind":"send_message","target":"claude/abc","message":"hi"},"approval":"needed"}"#;
+    let payload = serde_json::json!({
+        "name": "later",
+        "trigger": {"cron": "* * * * *", "timezone": null, "note": "mornings"},
+        "action": {"kind": "start_session", "source": "claude", "cwd": "/w", "prompt": "go", "sandbox": null, "note": "ask first"},
+        "onlyOnPower": null,
+        "color": "red",
+        "ignorable": ["trigger.note", "action.note", "color"],
+    });
+    let now = SystemTime::now();
+    let row = ScheduleRow {
+        next_run_ms: Some(ms(now)),
+        ..newer_row("active", &payload.to_string())
+    };
+    db.schedules(|s| s.put(&row)).expect("seed");
+
+    let claims = crate::schedule::runner::claim_due(&db, now).expect("a tick");
+    assert_eq!(claims.len(), 1, "it runs");
+    let listed = list(&db).expect("list");
+    assert_eq!((listed.total, listed.unsupported.len()), (1, 0));
+    let after = db.schedules_read(|s| s.get("newer")).expect("read").expect("there");
+    assert!(after.next_run_ms > row.next_run_ms, "written back, with its next time");
+    let after: Value = serde_json::from_str(&after.payload).expect("json");
+    for key in ["trigger", "action", "onlyOnPower", "color", "ignorable"] {
+        assert_eq!(after[key], payload[key], "{key}");
+    }
+}
+
+/// Deleting a schedule takes the older binary's row for it even where this
+/// one cannot read that there is one: left there, the next start would take
+/// it in again as a new schedule.
+#[test]
+fn deleting_a_schedule_this_binary_cannot_read_leaves_nothing_to_bring_it_back() {
+    let (_dir, paths) = paths();
+    let db = db(&paths);
     db.schedules(|s| {
-        s.put(&ScheduleRow {
+        s.put(&newer_row("active", r#"{"name":"later","mirrored":true,"overlap":"queue"}"#))?;
+        s.put_legacy(&droppen_instance::db::LegacyRow {
             id: "newer".into(),
-            state: "active".into(),
-            next_run_ms: Some(0),
-            action_kind: "send_message".into(),
-            target_ref: Some("claude/abc".into()),
-            created_ms: 0,
-            updated_ms: 0,
-            finished_ms: None,
-            payload: payload.into(),
+            payload: r#"{"id":"newer","enabled":true,"expr":"0 9 * * *","cwd":"/w","prompt":"go"}"#.into(),
         })
     })
     .expect("seed");
+    assert!(delete(&db, "newer").expect("delete"));
+    crate::schedule::legacy::reconcile(&db).expect("the next start");
+    let listed = list(&db).expect("list");
+    assert_eq!((listed.schedules.len(), listed.unsupported.len()), (0, 0), "it stays deleted");
+}
 
-    assert!(list(&db).expect("list").is_empty(), "not listed");
+/// A run a newer binary recorded keeps what this one cannot read of it when
+/// the end of its first turn is noted.
+#[test]
+fn a_run_keeps_what_this_binary_cannot_read_of_it() {
+    let (_dir, paths) = paths();
+    let db = db(&paths);
+    let payload = serde_json::json!({
+        "trigger": "webhook",
+        "lateByMs": 7,
+        "error": null,
+        "warning": "careful",
+        "archive": "deferred",
+        "attempt": 2,
+    });
+    db.schedules(|s| {
+        s.put(&newer_row("active", "{}"))?;
+        s.put_run(&RunRow {
+            id: "r".into(),
+            schedule_id: "newer".into(),
+            scheduled_ms: 1_000,
+            fired_ms: 1_000,
+            status: "started".into(),
+            session_ref: Some("claude/s".into()),
+            finished_ms: None,
+            outcome: None,
+            payload: payload.to_string(),
+        })
+    })
+    .expect("seed");
+    assert!(finish_first_turn(&db, "claude/s", ScheduleRunOutcome::Error, Some("it broke".into()), 3_000).expect("finish"));
+
+    let row = db.schedules_read(|s| s.newest_run("newer", None)).expect("read").expect("there");
+    let after: Value = serde_json::from_str(&row.payload).expect("json");
+    for key in ["trigger", "lateByMs", "warning", "archive", "attempt"] {
+        assert_eq!(after[key], payload[key], "{key}");
+    }
+    assert_eq!(after["error"], "it broke");
+    let read = runs(&db, "newer", None, 10).expect("runs");
     assert_eq!(
-        update(&db, "newer", |_| Ok::<_, Refused>(Some(()))).expect("update"),
-        Ok(None),
-        "not changed"
+        (read[0].late_by_ms, read[0].warning.0.as_deref()),
+        (7, Some("careful")),
+        "and the rest of it reads"
     );
-    let row = db.schedules_read(|s| s.get("newer")).expect("read").expect("still there");
-    assert_eq!(row.payload, payload, "not rewritten");
-    assert!(delete(&db, "newer").expect("delete"), "but it can be removed");
 }
 
 #[test]
@@ -49,8 +209,8 @@ fn a_known_schedule_reads_back_on_the_wire() {
     stored.row.next_run_ms = Some(1_000);
     testing::put(&db, stored);
     let listed = list(&db).expect("list");
-    assert_eq!(listed.len(), 1);
-    let schedule = &listed[0];
+    assert_eq!((listed.total, listed.schedules.len(), listed.unsupported.len()), (1, 1, 0));
+    let schedule = &listed.schedules[0];
     assert_eq!(schedule.id, "a");
     assert_eq!(schedule.state, ScheduleStatus::Active);
     assert!(matches!(schedule.trigger, ScheduleTrigger::At(_)));

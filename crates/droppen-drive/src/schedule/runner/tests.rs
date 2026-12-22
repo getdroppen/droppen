@@ -448,6 +448,26 @@ async fn a_manual_run_moves_nothing() {
     assert_eq!(after.body.expect("body").run_count, 0);
 }
 
+/// Nothing asks for a run of a schedule this binary does not know all of and
+/// gets one, whoever looked at it before.
+#[tokio::test]
+async fn a_schedule_with_an_unknown_option_starts_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    let db = store::db(&state.paths);
+    let cwd = workspace(dir.path(), "never");
+    testing::put(
+        &db,
+        schedule("s", at(SystemTime::now()), testing::start(&cwd, "go"), ScheduleStatus::Active),
+    );
+    let mut row = testing::get(&db, "s").row;
+    row.payload = row.payload.replacen('{', r#"{"onlyOnPower":true,"#, 1);
+    assert!(row.payload.contains("onlyOnPower"), "{}", row.payload);
+    assert!(run_now(&state, &Stored::from_row(row)).await.is_none());
+    assert!(!Path::new(&cwd).join("fake-start-text").exists(), "no session was started");
+    assert!(runs_of(&db, "s").is_empty(), "and none is noted");
+}
+
 #[tokio::test]
 async fn a_started_session_that_went_away_is_marked_exited() {
     let dir = tempfile::tempdir().expect("tempdir");

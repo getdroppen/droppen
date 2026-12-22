@@ -5685,7 +5685,8 @@
         "type": "string"
       },
       "ScheduleCreate": {
-        "description": "The body of `POST /api/schedules`.",
+        "additionalProperties": false,
+        "description": "The body of `POST /api/schedules`.\n\nA field this version does not know is refused, here and in the action: a\nschedule stored without it would run as something nobody asked for.",
         "properties": {
           "action": {
             "$ref": "#/components/schemas/ScheduleAction",
@@ -5743,11 +5744,19 @@
           "total": {
             "description": "How many there are.",
             "type": "integer"
+          },
+          "unsupported": {
+            "description": "The schedules it does not, oldest first: a newer version wrote them,\nand they do not run here.",
+            "items": {
+              "$ref": "#/components/schemas/UnsupportedSchedule"
+            },
+            "type": "array"
           }
         },
         "required": [
           "schedules",
-          "total"
+          "total",
+          "unsupported"
         ],
         "type": "object"
       },
@@ -5954,7 +5963,8 @@
         ]
       },
       "ScheduleUpdate": {
-        "description": "The body of `PATCH /api/schedules/{id}`; every field is a patch.\n\nChanging `trigger`, or switching the schedule back on, reschedules it from\nnow; switching on a completed or expired one starts it over.",
+        "additionalProperties": false,
+        "description": "The body of `PATCH /api/schedules/{id}`; every field is a patch.\n\nChanging `trigger`, or switching the schedule back on, reschedules it from\nnow; switching on a completed or expired one starts it over. A field this\nversion does not know is refused, as in the body of a create.",
         "properties": {
           "action": {
             "$ref": "#/components/schemas/ScheduleAction",
@@ -8795,6 +8805,37 @@
         },
         "required": [
           "endpoint"
+        ],
+        "type": "object"
+      },
+      "UnsupportedSchedule": {
+        "description": "A schedule that uses something this version does not know. It is kept as it\nis and does not run; it can only be deleted. A version that knows it runs it\nagain.",
+        "properties": {
+          "id": {
+            "description": "Stable id, a uuid v4.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The same as a sentence, for a person to read.",
+            "type": "string"
+          },
+          "unknown": {
+            "description": "What is not known, each as a path into the schedule, with the value\nwhere it is the value that is not known: `action.timezone`,\n`overlap \"queue\"`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "unknown",
+          "reason"
         ],
         "type": "object"
       },
@@ -13888,7 +13929,7 @@
     "/api/schedules": {
       "get": {
         "deprecated": false,
-        "description": "Every schedule this instance runs.",
+        "description": "Every schedule of this instance.",
         "operationId": "list_schedules",
         "parameters": [],
         "responses": {
@@ -13931,7 +13972,7 @@
               }
             }
           },
-          "description": "The body of `POST /api/schedules`.",
+          "description": "The body of `POST /api/schedules`.\n\nA field this version does not know is refused, here and in the action: a\nschedule stored without it would run as something nobody asked for.",
           "required": true
         },
         "responses": {
@@ -14036,7 +14077,7 @@
               }
             }
           },
-          "description": "The body of `PATCH /api/schedules/{id}`; every field is a patch.\n\nChanging `trigger`, or switching the schedule back on, reschedules it from\nnow; switching on a completed or expired one starts it over.",
+          "description": "The body of `PATCH /api/schedules/{id}`; every field is a patch.\n\nChanging `trigger`, or switching the schedule back on, reschedules it from\nnow; switching on a completed or expired one starts it over. A field this\nversion does not know is refused, as in the body of a create.",
           "required": true
         },
         "responses": {
@@ -14078,7 +14119,7 @@
                 }
               }
             },
-            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
+            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the schedule uses something this version does not know"
           }
         },
         "summary": "Update a schedule",
@@ -14122,6 +14163,16 @@
               }
             },
             "description": "Schedule not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The schedule uses something this version does not know"
           }
         },
         "summary": "Run a schedule now",
