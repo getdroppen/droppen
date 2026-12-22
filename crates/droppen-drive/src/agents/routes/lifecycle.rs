@@ -1,6 +1,7 @@
 //! Archiving and restoring owned agent sessions with busy checks and cleanup auditing.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gotcha::{Json, State};
@@ -10,6 +11,7 @@ use droppen_http::extract::ApiJson;
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::{ScopeFilter, SessionActivity, SessionStatus, SessionSummary, Source};
 
+use crate::feed::global::GlobalFeed;
 use crate::routes::DriveState;
 
 use super::super::store::{self, AgentSessionMeta, AuditAction};
@@ -86,28 +88,71 @@ pub async fn archive_agent_session(
     let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
-    let target_ref = resolved.key();
     let caller_ref = caller.key();
 
     if target_source == caller.source() && target_id == caller.id() {
         return Err(ApiError::bad_request("cannot archive your own session"));
     }
 
-    let resident = drive.providers.resident_info(target_source, &target_id);
     let summary_busy = matches!(
         &resolved,
         ResolvedTarget::Summary(s)
             if s.status == SessionStatus::Running
                 || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
     );
+    let ask = ArchiveAsk {
+        target_source,
+        target_id,
+        summary_busy,
+        caller_ref,
+        reason,
+        force: body.force,
+    };
+    archive_resolved(state.drive.clone(), state.global.clone(), ask).await.map(Json)
+}
+
+/// An archive whose target has been found.
+pub(crate) struct ArchiveAsk {
+    /// The session's CLI.
+    pub(crate) target_source: Source,
+    /// Its id.
+    pub(crate) target_id: String,
+    /// Whether the session list says it is busy.
+    pub(crate) summary_busy: bool,
+    /// Who asks, for the audit entry.
+    pub(crate) caller_ref: String,
+    /// Why, for the audit entry.
+    pub(crate) reason: String,
+    /// Whether a busy session is stopped and archived all the same.
+    pub(crate) force: bool,
+}
+
+/// Archive the session `ask` names, as `archive_session` does once it has
+/// found its target: refused while the session is busy unless `force`, its
+/// cleanup done and an audit entry written when it goes through.
+pub(crate) async fn archive_resolved(
+    drive: Arc<crate::Drive>,
+    global: Arc<GlobalFeed>,
+    ask: ArchiveAsk,
+) -> Result<ArchiveAgentSessionResponse, ApiError> {
+    let ArchiveAsk {
+        target_source,
+        target_id,
+        summary_busy,
+        caller_ref,
+        reason,
+        force,
+    } = ask;
+    let target_ref = key_of(target_source, &target_id);
+    let resident = drive.providers.resident_info(target_source, &target_id);
     // Delegate busy checking to the provider's driver ONLY when a live local
     // resident exists for this session; non-resident busy sessions (such as an
     // adopted legacy one-shot run or a terminal `--resume` session) and
     // non-delegating providers keep the route-level pre-check.
-    let delegate_busy_check = !body.force && resident.is_some() && drive.providers.archive_checks_busy(target_source);
+    let delegate_busy_check = !force && resident.is_some() && drive.providers.archive_checks_busy(target_source);
 
-    if !body.force && !delegate_busy_check {
-        if let Some(err) = check_agent_archive_busy(drive, target_source, &target_id, &target_ref, summary_busy, resident.as_ref()) {
+    if !force && !delegate_busy_check {
+        if let Some(err) = check_agent_archive_busy(&drive, target_source, &target_id, &target_ref, summary_busy, resident.as_ref()) {
             return Err(err);
         }
     }
@@ -116,14 +161,13 @@ pub async fn archive_agent_session(
     // logging so an HTTP/MCP caller disconnecting mid-retirement never leaves
     // an archived session without its `agent_audit_log` entry (while refused
     // archives still write no audit entry).
-    let force = body.force;
     let task = tokio::spawn(async move {
         #[cfg(test)]
         let _done_guard = ArchiveTaskDoneGuard {
-            home: state.drive.paths.home.clone(),
+            home: drive.paths.home.clone(),
             target_ref: target_ref.clone(),
         };
-        let drive = &state.drive;
+        let drive = &drive;
         let mut interrupted = false;
         if force {
             drive.agent_status.archiving(&target_ref, &caller_ref);
@@ -192,7 +236,7 @@ pub async fn archive_agent_session(
                 content: &audit_payload,
             },
         );
-        state.global.request_refresh(None);
+        global.request_refresh(None);
         tracing::info!(
             caller = %caller_ref,
             target = %target_ref,
@@ -205,7 +249,7 @@ pub async fn archive_agent_session(
             "agents: archived session"
         );
 
-        Ok(Json(ArchiveAgentSessionResponse {
+        Ok(ArchiveAgentSessionResponse {
             archived: true,
             target: target_ref,
             force,
@@ -214,10 +258,55 @@ pub async fn archive_agent_session(
             terminated_children: cleanup.terminated_children,
             surviving_children: cleanup.surviving_children,
             force_killed: cleanup.force_killed,
-        }))
+        })
     });
 
     task.await.map_err(|_| ApiError::internal("archive session task failed"))?
+}
+
+/// Why a schedule's session is not archived yet.
+pub(crate) enum NotYet {
+    /// `archive_session` would refuse it too: it is busy.
+    Refused(ApiError),
+    /// It is idle, but something may still come back to it
+    /// ([`super::super::status::outstanding`]).
+    Outstanding(String),
+}
+
+/// Archive a session a schedule started, its first turn over: the checks
+/// `archive_session` makes, never forced, under the schedule's ref. A session
+/// already archived is done. What the session list says of it counts toward
+/// busy, as it does there.
+///
+/// One check more than there, where an agent decides: nothing may still be
+/// outstanding around the session, or its news would find it archived.
+pub(crate) async fn archive_for_schedule(
+    drive: Arc<crate::Drive>,
+    global: Arc<GlobalFeed>,
+    source: Source,
+    id: String,
+    schedule_ref: String,
+) -> Result<(), NotYet> {
+    if drive.transcripts.is_archived(&drive.paths, source, &id).await {
+        return Ok(());
+    }
+    if let Some(why) = super::super::status::outstanding(&drive, &key_of(source, &id)).await {
+        return Err(NotYet::Outstanding(why));
+    }
+    let summary_busy = drive
+        .transcripts
+        .find_summary(&drive.paths, source, &id)
+        .await
+        .is_some_and(|s| s.status == SessionStatus::Running || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued));
+    let ask = ArchiveAsk {
+        target_source: source,
+        target_id: id,
+        summary_busy,
+        caller_ref: schedule_ref,
+        reason: "the schedule archives the sessions it starts once their turn is over".to_string(),
+        force: false,
+    };
+    archive_resolved(drive, global, ask).await.map(|_| ()).map_err(NotYet::Refused)
 }
 
 struct AgentBusyCounts {

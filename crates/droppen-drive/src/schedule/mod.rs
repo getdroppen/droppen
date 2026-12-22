@@ -54,9 +54,11 @@
 //! source tree: the database is kept `0600` by `Db::keep_to_ourselves`, and
 //! nothing here writes a plaintext copy beside it.
 
+pub(crate) mod after_run;
 pub mod alerts;
 pub mod api;
 pub mod cron;
+pub(crate) mod launch;
 pub(crate) mod legacy;
 pub mod model;
 pub mod runner;
@@ -307,7 +309,9 @@ impl ScheduleState {
     ) -> Result<(), ApiError> {
         let providers = &self.drive.providers;
         let models = match providers.models(source) {
-            Some(models) if providers.capabilities(source).schedules => models,
+            // A CLI an older binary cannot name is not one these routes start:
+            // an ACP session needs an agent they have no field for.
+            Some(models) if providers.capabilities(source).schedules && legacy::task_source(source) => models,
             _ => return Err(ApiError::bad_request("scheduled tasks run on Claude Code or Codex")),
         };
         models.check_task_flags(source, model, effort, permission).await
@@ -574,12 +578,10 @@ pub async fn create_scheduled_task(
     };
     stored_body.set_trigger(&ScheduleTrigger::Cron(expr));
     stored_body.set_action(&ScheduleAction::StartSession(StartSessionAction {
-        source: body.source,
-        cwd,
-        prompt: body.prompt,
         model: Nullable(model),
         effort: Nullable(effort),
         permission: Nullable(permission),
+        ..StartSessionAction::new(body.source, cwd, body.prompt)
     }));
     let status = if enabled { ScheduleStatus::Active } else { ScheduleStatus::Paused };
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
@@ -617,8 +619,19 @@ pub async fn update_scheduled_task(
     let paths = state.paths.as_ref();
     let db = store::db(paths);
     let expr = body.expr.as_deref().map(validated_expr).transpose()?;
+    // These routes show a schedule from the schedule routes too, and that one
+    // starts as `start_session` does: what they change of it is held to the
+    // checks its start makes, or every run of it would fail.
+    let starts_as_a_session = store::get(&db, &id)
+        .map_err(write_failed)?
+        .and_then(|stored| stored.body)
+        .is_some_and(|stored| !stored.legacy_start);
     if let Some(prompt) = body.prompt.as_deref() {
-        crate::routes::validate_text(prompt).map_err(ApiError::bad_request)?;
+        if starts_as_a_session {
+            crate::agents::routes::start::checked_prompt("prompt", prompt)?;
+        } else {
+            crate::routes::validate_text(prompt).map_err(ApiError::bad_request)?;
+        }
     }
     // Read before the write, because what the flags have to be checked against
     // is the task *as it will be*: a patch that only switches `source` still has
@@ -640,6 +653,7 @@ pub async fn update_scheduled_task(
         )
         .await?;
     let cwd = match body.cwd.as_deref() {
+        Some(cwd) if starts_as_a_session => Some(crate::agents::routes::start::checked_cwd(paths, cwd).await?),
         Some(cwd) => Some(validated_cwd(paths, cwd).await?),
         None => None,
     };
@@ -669,6 +683,13 @@ pub async fn update_scheduled_task(
             let stored_body = stored.body_mut();
             stored_body.problem = None;
             stored_body.problem_at = None;
+        }
+        // The login a schedule names is one CLI's; these routes have no field
+        // to change it with, so they do not leave it to another.
+        if action.source != source && !action.account.is_none() {
+            return Err(ApiError::bad_request(
+                "this schedule names an account of its CLI; change both with PATCH /api/schedules",
+            ));
         }
         action.source = source;
         if let Some(cwd) = cwd {

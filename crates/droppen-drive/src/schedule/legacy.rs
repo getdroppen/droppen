@@ -134,7 +134,7 @@ fn source_at(name: Option<&str>) -> Source {
 /// The CLIs a scheduled task could run on: the ones the reader above, which
 /// is an older binary's too, reads back as themselves. Any other would run
 /// there as Claude.
-fn task_source(source: Source) -> bool {
+pub(crate) fn task_source(source: Source) -> bool {
     source_at(Some(source.as_str())) == source
 }
 
@@ -157,6 +157,7 @@ pub(crate) fn exact(stored: &Stored) -> bool {
         && body.expires_at.is_none()
         && body.max_runs.is_none()
         && body.missed() == ScheduleMissed::Skip
+        && matches!(stored.action(), Some(ScheduleAction::StartSession(action)) if !action.uses_start_options())
 }
 
 /// What a run's status was called on a task.
@@ -369,12 +370,10 @@ pub(crate) fn reconcile(db: &Db) -> StoreResult<Reconciled> {
 /// The action a task's fields describe.
 fn action_of(task: &ScheduledTask) -> ScheduleAction {
     ScheduleAction::StartSession(StartSessionAction {
-        source: task.source,
-        cwd: task.cwd.clone(),
-        prompt: task.prompt.clone(),
         model: task.model.clone(),
         effort: task.effort.clone(),
         permission: task.permission.clone(),
+        ..StartSessionAction::new(task.source, task.cwd.clone(), task.prompt.clone())
     })
 }
 

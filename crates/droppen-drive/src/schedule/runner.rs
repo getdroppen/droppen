@@ -39,15 +39,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio::time::MissedTickBehavior;
 
-use super::model::{
-    ScheduleAction, ScheduleOverlap, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger, StartSessionAction,
-};
+use super::model::{ScheduleAction, ScheduleOverlap, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger};
 use super::store::{self, ms, time_of, NewRun, Run, Stored};
 use super::{legacy, timing, ScheduleState};
 use droppen_instance::db::{Db, StoreResult};
 use droppen_instance::paths::Paths;
 use droppen_notify::notify::{self, Level, Nudge};
-use droppen_provider::SendOptions;
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
@@ -107,6 +104,9 @@ pub async fn spawn(state: &ScheduleState) {
     let state = state.clone();
     let db = store::db(&state.paths);
     let failed = take_in(&db, SystemTime::now()).err().map(|error| error.to_string());
+    if let Err(error) = super::after_run::resume(&db, SystemTime::now()) {
+        tracing::warn!(%error, "cannot go on archiving the sessions schedules started");
+    }
     tokio::spawn(async move { run(state, db, failed).await });
 }
 
@@ -148,6 +148,7 @@ async fn run(state: ScheduleState, db: Arc<Db>, failed: Option<String>) {
             _ = ticks.tick() => {
                 if looped.reconciled {
                     tick(&state, &db, &mut looped.broken, SystemTime::now()).await;
+                    archive_due(&state, &db, SystemTime::now());
                 }
                 if looped.housekept.elapsed() >= HOUSEKEEPING {
                     looped.housekept = Instant::now();
@@ -193,6 +194,7 @@ async fn import_failed(state: &ScheduleState, error: &str) {
     tracing::error!(%error, "cannot take in the scheduled tasks; retrying in a minute");
     alert(
         &state.paths,
+        "scheduled task did not run",
         "scheduled tasks",
         &format!("the scheduled tasks could not be brought over: {error}"),
     )
@@ -261,6 +263,20 @@ pub(crate) struct Claim {
 }
 
 impl Claim {
+    /// The run this claim made, with what it did.
+    pub(super) fn run(&self, status: ScheduleRunStatus, session_ref: Option<String>, error: Option<String>) -> Run {
+        Run::new(NewRun {
+            id: self.run_id.clone(),
+            schedule_id: &self.schedule_id,
+            scheduled_ms: self.scheduled_ms,
+            fired_ms: self.fired_ms,
+            trigger: self.trigger,
+            status,
+            session_ref,
+            error,
+        })
+    }
+
     /// A claim on `stored`, which [`Stored::is_known`] said yes to.
     fn of(stored: &Stored, trigger: ScheduleRunTrigger, scheduled_for: SystemTime, now: SystemTime) -> Option<Self> {
         let body = stored.body.as_ref()?;
@@ -417,6 +433,20 @@ async fn tick(state: &ScheduleState, db: &Db, broken: &mut bool, now: SystemTime
     }
 }
 
+/// Archive the sessions whose turn ended a minute ago, for the schedules
+/// that ask for it ([`super::after_run`]), each on its own task.
+fn archive_due(state: &ScheduleState, db: &Db, now: SystemTime) {
+    match super::after_run::take_due(db, now) {
+        Ok(due) => {
+            for run in due {
+                let state = state.clone();
+                tokio::spawn(async move { super::after_run::archive(&state, run).await });
+            }
+        }
+        Err(error) => tracing::debug!(%error, "cannot read the scheduled sessions to archive"),
+    }
+}
+
 /// Do what a claimed run is for, record what happened, and hand back the run.
 pub(crate) async fn fire(state: &ScheduleState, claim: Claim) -> Option<ScheduleRun> {
     let ScheduleAction::StartSession(action) = claim.action.clone();
@@ -424,60 +454,20 @@ pub(crate) async fn fire(state: &ScheduleState, claim: Claim) -> Option<Schedule
     if claim.overlap == ScheduleOverlap::Skip {
         if let Some(reason) = still_busy(state, &claim.schedule_id) {
             tracing::info!(schedule = %claim.name, reason, "a schedule's previous session is still working; skipping this run");
-            return record(state, &claim, ScheduleRunStatus::SkippedBusy, None, None).await;
+            return record(state, &claim, claim.run(ScheduleRunStatus::SkippedBusy, None, None)).await;
         }
     }
 
-    // Re-checked at the moment of the spawn as well as when the schedule was
-    // saved: a directory that was there in March can be gone in April, and the
-    // failure is worth a message rather than an unexplained CLI error.
-    let paths = state.paths.clone();
-    let cwd = match droppen_workbench::files::resolve_safe(&paths, Some(&action.cwd)) {
-        Ok(resolved) if tokio::fs::metadata(&resolved).await.map(|meta| meta.is_dir()).unwrap_or(false) => resolved.to_string_lossy().into_owned(),
-        _ => return failed(state, &claim, format!("the working directory is gone: {}", action.cwd)).await,
-    };
-
-    let (options, prompt) = start_with(state, &claim, &action).await;
-    match state.drive.providers.start_new_session(action.source, &cwd, &prompt, &options).await {
-        Ok(id) => {
-            tracing::info!(schedule = %claim.name, source = %action.source, session = %id, "a schedule started a session");
-            // The run first, so a first turn that ends from here on finds it;
-            // one that ended sooner found nothing to tell, and is asked after.
-            let run = record(state, &claim, ScheduleRunStatus::Started, Some(key_of(action.source, &id)), None).await;
-            if run.is_some() {
-                note_ended_turn(state, action.source, &id);
-            }
-            // The session started with the model, effort and permission it was
-            // handed, which are this schedule's own choices, so they stay this
-            // session's own across cold `--resume` restarts (#563).
-            if let Err(error) = state
-                .drive
-                .composer
-                .record_start_choice(
-                    action.source,
-                    state.drive.providers.model_rule(action.source),
-                    &id,
-                    options.model.as_deref(),
-                    options.effort.as_deref(),
-                    options.permission.as_deref(),
-                )
-                .await
-            {
-                tracing::warn!(session = %id, %error, "cannot record the scheduled session's startup settings");
-            }
-            // The sidebar has to show the new session before its first transcript
-            // line lands, so the refresh names it and the feed retries until it
-            // appears — exactly as the composer's own new-session route does.
-            state.global.request_refresh(Some((action.source, &id)));
-            run
-        }
-        Err(error) => failed(state, &claim, error.client_message("could not start the session")).await,
+    if claim.legacy_start {
+        super::launch::task(state, &claim, &action).await
+    } else {
+        super::launch::start(state, &claim, &action).await
     }
 }
 
 /// Write how the first turn of `id` ended onto its run, for a turn that was
 /// over before the run was: the alert it raised then had no run to tell.
-fn note_ended_turn(state: &ScheduleState, source: Source, id: &str) {
+pub(super) fn note_ended_turn(state: &ScheduleState, source: Source, id: &str) {
     let Some(injection) = state.drive.providers.injection_for(source, id) else {
         return;
     };
@@ -490,59 +480,13 @@ fn note_ended_turn(state: &ScheduleState, source: Source, id: &str) {
         .as_deref()
         .and_then(store::ms_of)
         .unwrap_or_else(|| ms(SystemTime::now()));
-    if let Err(error) = store::finish_first_turn(&store::db(&state.paths), &key_of(source, id), outcome, why, at) {
+    let (db, session) = (store::db(&state.paths), key_of(source, id));
+    if let Err(error) = store::finish_first_turn(&db, &session, outcome, why, at) {
         tracing::warn!(session = %id, %error, "cannot note how a scheduled session's first turn ended");
     }
-}
-
-/// The options and the first message a run starts its session with.
-///
-/// A task from the scheduled-task routes starts as those always have: what it
-/// leaves unset is left to the CLI, and the prompt goes as written. Any other
-/// schedule starts as `start_session` does: an unset model and effort are New
-/// Session's defaults, an unset permission is the provider's safe mode and
-/// never the web's default, and the prompt arrives in the schedule's envelope.
-async fn start_with(state: &ScheduleState, claim: &Claim, action: &StartSessionAction) -> (SendOptions, String) {
-    let drive = &state.drive;
-    let mut options = SendOptions {
-        model: action.model.0.clone(),
-        effort: action.effort.0.clone(),
-        permission: action.permission.0.clone(),
-        // The same choice `POST /api/sessions/new` makes: without an explicit
-        // account a new session follows the default configured for its own CLI;
-        // with none, the machine's own login, unless that login is known to be
-        // signed out (`accounts::rotation::start_for`).
-        use_default_account: true,
-        ..Default::default()
-    };
-    if claim.legacy_start {
-        return (options, action.prompt.clone());
+    if let Err(error) = super::after_run::turn_ended(&db, &session, at) {
+        tracing::warn!(session = %id, %error, "cannot note that a scheduled session's turn ended");
     }
-    if options.model.is_none() {
-        options.model = crate::agents::routes::ui_default_model(drive, action.source).await;
-    }
-    if options.effort.is_none() {
-        options.effort = crate::agents::routes::ui_default_effort(drive, action.source).await;
-    }
-    if options.permission.is_none() {
-        options.permission = crate::agents::routes::default_start_permission(drive, action.source, None).await;
-    }
-    let late = Duration::from_millis(u64::try_from(claim.fired_ms.saturating_sub(claim.scheduled_ms)).unwrap_or(0));
-    let trigger = match claim.trigger {
-        ScheduleRunTrigger::Timer => "timer",
-        ScheduleRunTrigger::Manual => "manual",
-        ScheduleRunTrigger::CatchUp => "catch_up",
-    };
-    let prompt = crate::agents::bus::wrap_schedule_prompt(
-        &claim.schedule_id,
-        &claim.name,
-        &claim.run_id,
-        trigger,
-        &store::iso_ms(claim.scheduled_ms),
-        late,
-        &action.prompt,
-    );
-    (options, prompt)
 }
 
 /// The session a schedule's newest started run made, as a source and an id.
@@ -576,31 +520,17 @@ fn still_busy(state: &ScheduleState, schedule_id: &str) -> Option<&'static str> 
 /// The two go out over different channels, and that is worth naming rather than
 /// hiding: the turn notification is Web Push to a subscribed browser, while this
 /// one is Bark to the phone [`droppen_notify::notify`] was configured with.
-async fn failed(state: &ScheduleState, claim: &Claim, reason: String) -> Option<ScheduleRun> {
+pub(super) async fn failed(state: &ScheduleState, claim: &Claim, reason: String) -> Option<ScheduleRun> {
     tracing::error!(schedule = %claim.name, reason, "a schedule could not start a session");
-    let run = record(state, claim, ScheduleRunStatus::Failed, None, Some(reason.clone())).await;
-    alert(&state.paths, &claim.name, &reason).await;
+    let run = record(state, claim, claim.run(ScheduleRunStatus::Failed, None, Some(reason.clone()))).await;
+    alert(&state.paths, "scheduled task did not run", &claim.name, &reason).await;
     run
 }
 
-/// Write a run, and what it means for its schedule, in one transaction.
-async fn record(
-    state: &ScheduleState,
-    claim: &Claim,
-    status: ScheduleRunStatus,
-    session_ref: Option<String>,
-    error: Option<String>,
-) -> Option<ScheduleRun> {
-    let run = Run::new(NewRun {
-        id: claim.run_id.clone(),
-        schedule_id: &claim.schedule_id,
-        scheduled_ms: claim.scheduled_ms,
-        fired_ms: claim.fired_ms,
-        trigger: claim.trigger,
-        status,
-        session_ref,
-        error,
-    });
+/// Write `run`, which `claim` made, and what it means for its schedule, in
+/// one transaction.
+pub(super) async fn record(state: &ScheduleState, claim: &Claim, run: Run) -> Option<ScheduleRun> {
+    let status = run.status()?;
     let db = store::db(&state.paths);
     let now = SystemTime::now();
     let outcome = db.schedules(|s| {
@@ -659,7 +589,8 @@ pub(crate) async fn run_now(state: &ScheduleState, stored: &Stored) -> Option<Sc
     fire(state, claim).await
 }
 
-/// Mark the runs whose session went away before its first turn ended.
+/// Mark the runs whose session went away before its first turn ended; the
+/// turn is over then too, for a schedule that archives its sessions.
 fn sweep_exited(state: &ScheduleState, db: &Db, now: SystemTime) {
     let since = ms(now.checked_sub(OPEN_RUNS_FOR).unwrap_or(SystemTime::UNIX_EPOCH));
     let open = match db.schedules_read(|s| s.open_runs_since(since)) {
@@ -678,7 +609,9 @@ fn sweep_exited(state: &ScheduleState, db: &Db, now: SystemTime) {
         let providers = &state.drive.providers;
         if started_long_enough_ago && !providers.is_running(source, id) && !providers.has_resident(source, id) {
             let session = row.session_ref.clone().unwrap_or_default();
-            if let Err(error) = store::finish_first_turn(db, &session, super::model::ScheduleRunOutcome::Exited, None, ms(now)) {
+            let marked = store::finish_first_turn(db, &session, super::model::ScheduleRunOutcome::Exited, None, ms(now))
+                .and_then(|_| super::after_run::turn_ended(db, &session, ms(now)));
+            if let Err(error) = marked {
                 tracing::debug!(%error, "cannot mark a schedule run's session as gone");
             }
         }
@@ -691,7 +624,7 @@ fn sweep_exited(state: &ScheduleState, db: &Db, now: SystemTime) {
 /// not configured Bark — or has silenced it — is never the reason a failure
 /// turns into an HTTP request; and on the one budget every scheduler alert
 /// shares ([`ALERT_BURST`]).
-pub(crate) async fn alert(paths: &Paths, subject: &str, reason: &str) {
+pub(crate) async fn alert(paths: &Paths, title: &str, subject: &str, reason: &str) {
     let stored = notify::store::read(paths).await;
     if !stored.is_live() {
         return;
@@ -701,7 +634,7 @@ pub(crate) async fn alert(paths: &Paths, subject: &str, reason: &str) {
         return;
     }
     let nudge = Nudge {
-        title: "scheduled task did not run".to_string(),
+        title: title.to_string(),
         body: reason.to_string(),
         subtitle: Some(subject.to_string()),
         group: Some("Droppen · schedule".to_string()),

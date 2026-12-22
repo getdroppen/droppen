@@ -134,6 +134,7 @@ pub use api::{
     alerts, restore, set_agent_status_receipts, subscribe_agent_status, watch, StatusReceiptsBody, StatusReceiptsResponse, SubscribeStatusBody,
     SubscribeStatusResponse, AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH, WILDCARD_TARGET,
 };
+pub(crate) use poll::outstanding;
 pub use poll::{tick, turn_ended};
 pub use store::set_receipts;
 
@@ -181,6 +182,11 @@ const ROTATION_TTL: Duration = Duration::from_secs(10 * 60);
 /// work at all before it is taken as consumed: the safety net under the input
 /// record, so a lost record cannot hold a `turn_end` for ever.
 const STALE_INPUT: Duration = Duration::from_secs(120);
+/// How long after a turn ended its end may still be on its way to being told:
+/// a failed one waits [`ROTATION_GRACE`] for the account rotation, which may
+/// carry the session on. [`outstanding`] counts the session as at work until
+/// then.
+const TELLING: Duration = Duration::from_secs(20);
 /// How many inputs a session keeps on record at most.
 const INPUTS_MAX: usize = 256;
 /// Every how many looks the watch rows of deleted sessions are checked.
@@ -343,6 +349,13 @@ struct Track {
 }
 
 impl Track {
+    /// Whether an input is on its way to the session, or its last turn ended
+    /// so lately that its end may not have been told yet ([`TELLING`]).
+    fn stirring(&self, now: Instant) -> bool {
+        self.inputs.iter().any(|input| now.saturating_duration_since(input.at) < STALE_INPUT)
+            || self.last_depth.is_some_and(|(_, at)| now.saturating_duration_since(at) < TELLING)
+    }
+
     fn faded_depth(&self, now: Instant) -> u32 {
         self.last_depth
             .filter(|(_, at)| now.saturating_duration_since(*at) < DEPTH_FADES_AFTER)
@@ -637,6 +650,14 @@ impl StatusReceipts {
         let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         settings.rotation_grace = rotation_grace;
         settings.retry_after = retry_after;
+    }
+
+    /// Make the last turn of `session` have ended `age` earlier, for a test.
+    #[cfg(test)]
+    pub(crate) fn age_turn(&self, session: &str, age: Duration) {
+        if let Some((_, at)) = self.tracker().sessions.get_mut(session).and_then(|track| track.last_depth.as_mut()) {
+            *at = at.checked_sub(age).expect("the clock goes back that far");
+        }
     }
 
     /// Make `parent`'s link to `child` as old as `age`, for a test.

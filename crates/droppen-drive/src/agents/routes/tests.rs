@@ -1205,6 +1205,7 @@ async fn start_session_ignores_hops_and_each_caller_stays_held_to_its_start_quot
         max_starts_per_hour: Some(1),
         max_active_spawned: Some(15),
         max_answers_per_minute: Some(20),
+        max_scheduled_starts_per_hour: None,
     });
     state.drive.agents.record_hop_for_test(Source::Claude, "boss", 40, Instant::now());
     let start = |caller: String| {
@@ -1884,6 +1885,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         max_starts_per_hour: Some(5),
         max_active_spawned: None,
         max_answers_per_minute: Some(60),
+        max_scheduled_starts_per_hour: None,
     });
 
     cfg.lock().unwrap().fail_start = true;
@@ -2283,6 +2285,7 @@ async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
         max_starts_per_hour: None,
         max_active_spawned: None,
         max_answers_per_minute: Some(5),
+        max_scheduled_starts_per_hour: None,
     });
     for i in 2..=5 {
         let req_id = format!("q-rate-{i}");
@@ -2839,6 +2842,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         max_starts_per_hour: None,
         max_active_spawned: None,
         max_answers_per_minute: None,
+        max_scheduled_starts_per_hour: None,
     });
     let env = |block: &str| Credential::Env(droppen_base::env_block::parse_env_block(block).expect("env block"));
     let accounts = &state.drive.accounts;

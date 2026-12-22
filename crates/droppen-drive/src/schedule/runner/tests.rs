@@ -458,19 +458,18 @@ async fn a_started_session_that_went_away_is_marked_exited() {
     let fired = ms(now - Duration::from_secs(120));
     let recent = ms(now - Duration::from_secs(5));
     db.schedules(|s| {
-        store::put_run(
-            s,
-            &Run::new(NewRun {
-                id: "gone".into(),
-                schedule_id: "t",
-                scheduled_ms: fired,
-                fired_ms: fired,
-                trigger: ScheduleRunTrigger::Timer,
-                status: ScheduleRunStatus::Started,
-                session_ref: Some("claude/gone".into()),
-                error: None,
-            }),
-        )?;
+        let mut gone = Run::new(NewRun {
+            id: "gone".into(),
+            schedule_id: "t",
+            scheduled_ms: fired,
+            fired_ms: fired,
+            trigger: ScheduleRunTrigger::Timer,
+            status: ScheduleRunStatus::Started,
+            session_ref: Some("claude/gone".into()),
+            error: None,
+        });
+        gone.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+        store::put_run(s, &gone)?;
         store::put_run(
             s,
             &Run::new(NewRun {
@@ -491,6 +490,47 @@ async fn a_started_session_that_went_away_is_marked_exited() {
     let outcome = |id: &str| runs.iter().find(|run| run.run_id == id).and_then(|run| run.outcome.0);
     assert_eq!(outcome("gone"), Some(ScheduleRunOutcome::Exited));
     assert_eq!(outcome("new"), None, "a session still starting is not taken for dead");
+    let gone = db
+        .schedules_read(|s| s.newest_run_of_session("claude/gone"))
+        .expect("read")
+        .expect("the run");
+    assert_eq!(
+        Run::from_row(gone).body.archive_due_ms,
+        Some(ms(now) + 60_000),
+        "no turn of it is left to end, so it is archived a minute from now"
+    );
+}
+
+/// A server that starts goes on with the archive a stop cut short, before
+/// its first tick.
+#[tokio::test]
+async fn a_start_goes_on_with_an_archive_a_stop_cut_short() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    let db = store::db(&state.paths);
+    testing::put(&db, task("t", "0 9 * * *", "/w"));
+    let fired = ms(SystemTime::now()) - 120_000;
+    let mut taken = Run::new(NewRun {
+        id: "taken".into(),
+        schedule_id: "t",
+        scheduled_ms: fired,
+        fired_ms: fired,
+        trigger: ScheduleRunTrigger::Timer,
+        status: ScheduleRunStatus::Started,
+        session_ref: Some("claude/taken".into()),
+        error: None,
+    });
+    taken.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+    db.schedules(|s| store::put_run(s, &taken)).expect("the run");
+    store::finish_first_turn(&db, "claude/taken", ScheduleRunOutcome::Completed, None, fired).expect("its turn's end");
+
+    spawn(&state).await;
+    let row = db
+        .schedules_read(|s| s.newest_run_of_session("claude/taken"))
+        .expect("read")
+        .expect("the run");
+    assert!(Run::from_row(row).body.archive_due_ms.is_some_and(|due| due > ms(SystemTime::now())));
+    state.cancel.cancel();
 }
 
 #[test]

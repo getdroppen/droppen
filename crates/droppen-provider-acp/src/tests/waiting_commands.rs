@@ -139,3 +139,17 @@ async fn a_turn_that_ends_drops_its_commands_before_its_end_is_told() {
         assert!(after.tasks.is_empty());
     }
 }
+
+/// A schedule whose previous session is this one waits while the agent holds
+/// work for it, and not once the session is idle.
+#[tokio::test]
+async fn a_session_with_work_in_flight_is_busy_for_a_schedule() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bench = bench(home.path());
+    let busy = |id: &str| bench.state.providers.schedule_busy(Source::Acp, id);
+    assert_eq!(busy("no-such-session"), None);
+    let (id, work) = bench.start_waiting(home.path(), "work").await;
+    assert!(busy(&id).is_some(), "its turn is under way");
+    mark(&work, "turn-ends");
+    until("the session idle for a schedule", || busy(&id).is_none()).await;
+}

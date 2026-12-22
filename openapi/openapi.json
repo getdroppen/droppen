@@ -5607,6 +5607,18 @@
           {
             "description": "Start a new session with a prompt.",
             "properties": {
+              "account": {
+                "description": "The login it runs under: a stored account's id or name, or `\"local\"`\nfor the CLI's own. Absent, the account a new session starts on.",
+                "type": "string"
+              },
+              "acpAgent": {
+                "description": "The configured ACP agent the session runs on: required for `acp`,\nrefused for any other source.",
+                "type": "string"
+              },
+              "afterRun": {
+                "$ref": "#/components/schemas/ScheduleAfterRun",
+                "description": "What becomes of the started session once its first turn is over;\n`keep` when absent."
+              },
               "cwd": {
                 "description": "Working directory, resolved and checked to be a directory when stored.",
                 "type": "string"
@@ -5636,9 +5648,21 @@
                 "description": "The first message.",
                 "type": "string"
               },
+              "reportTo": {
+                "description": "The session the started one reports to, as `start_session`'s\n`reportTo`. Absent, it reports to none.",
+                "type": "string"
+              },
               "source": {
                 "$ref": "#/components/schemas/Source",
                 "description": "Which CLI the session runs on."
+              },
+              "statusReceipts": {
+                "description": "Whether `reportTo` gets the started session's automatic status\nreceipts; `true` when absent.",
+                "type": "boolean"
+              },
+              "title": {
+                "description": "The session's title. `{date}` and `{time}` become the run's local date\n(`YYYY-MM-DD`) and time (`HH:MM`).",
+                "type": "string"
               }
             },
             "required": [
@@ -5651,6 +5675,14 @@
             "type": "object"
           }
         ]
+      },
+      "ScheduleAfterRun": {
+        "description": "What becomes of a session a schedule started, once its first turn is over.",
+        "enum": [
+          "keep",
+          "archive"
+        ],
+        "type": "string"
       },
       "ScheduleCreate": {
         "description": "The body of `POST /api/schedules`.",
@@ -5739,6 +5771,15 @@
         "description": "One time a schedule's time came, or someone ran it.",
         "nullable": true,
         "properties": {
+          "archive": {
+            "$ref": "#/components/schemas/ScheduleRunArchive",
+            "description": "For `afterRun: archive`, where archiving the session has got to."
+          },
+          "archiveError": {
+            "description": "For `afterRun: archive`, why the session was not archived at the last\ntry.",
+            "nullable": true,
+            "type": "string"
+          },
           "durationMs": {
             "description": "From `firedAt` to `finishedAt`, in milliseconds.",
             "nullable": true,
@@ -5790,6 +5831,11 @@
           "trigger": {
             "$ref": "#/components/schemas/ScheduleRunTrigger",
             "description": "How it came about."
+          },
+          "warning": {
+            "description": "Something worth knowing that did not stop the run, such as a\n`reportTo` that was archived when it started.",
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -5804,9 +5850,22 @@
           "outcome",
           "finishedAt",
           "durationMs",
-          "error"
+          "error",
+          "warning",
+          "archive",
+          "archiveError"
         ],
         "type": "object"
+      },
+      "ScheduleRunArchive": {
+        "description": "Where archiving a run's session after its first turn has got to.",
+        "enum": [
+          "pending",
+          "archived",
+          "gave_up"
+        ],
+        "nullable": true,
+        "type": "string"
       },
       "ScheduleRunList": {
         "description": "`GET /api/schedules/{id}/runs`.",

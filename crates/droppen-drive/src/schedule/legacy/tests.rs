@@ -226,6 +226,23 @@ fn only_what_an_older_binary_would_run_the_same_is_mirrored() {
     assert!(legacy_ids(&db).is_empty(), "a deleted schedule is gone for an older binary too");
 }
 
+/// A task carrying a start option an older binary has no field for would
+/// run there without it, so it is not given a row there.
+#[test]
+fn a_task_with_a_start_option_is_not_mirrored() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    let mut stored = task("titled", "0 9 * * *", "/w");
+    let Some(ScheduleAction::StartSession(mut action)) = stored.action() else {
+        panic!("a start")
+    };
+    action.title = droppen_http::openapi_ext::Optional(Some("nightly".into()));
+    stored.body_mut().set_action(&ScheduleAction::StartSession(action));
+    testing::put(&db, stored);
+    assert!(legacy_ids(&db).is_empty());
+    assert!(!exact(&testing::get(&db, "titled")));
+}
+
 /// An older binary reads a CLI it does not know as Claude, so a schedule on
 /// any other CLI is never given a row there, nor shown by the task routes.
 #[test]

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use droppen_base::time::iso8601;
-use droppen_http::openapi_ext::Nullable;
 use droppen_instance::db::Db;
 use droppen_instance::paths::Paths;
 use droppen_sessions::Source;
@@ -20,8 +19,13 @@ pub(crate) fn paths() -> (tempfile::TempDir, Arc<Paths>) {
     (dir, paths)
 }
 
-/// The runner's state over the fake drive at `dir`.
+/// The runner's state over the fake drive at `dir`, with the machine's own
+/// Claude login there, as on a host that is signed in: a schedule that names
+/// no account starts on it.
 pub(crate) fn state(dir: &std::path::Path) -> ScheduleState {
+    let claude = dir.join(".claude");
+    std::fs::create_dir_all(&claude).expect("claude dir");
+    std::fs::write(claude.join(".credentials.json"), "{}").expect("claude login marker");
     let (paths, drive) = crate::fake::drive(dir);
     ScheduleState {
         paths,
@@ -33,14 +37,7 @@ pub(crate) fn state(dir: &std::path::Path) -> ScheduleState {
 
 /// Start a Claude session in `cwd` with `prompt`.
 pub(crate) fn start(cwd: &str, prompt: &str) -> ScheduleAction {
-    ScheduleAction::StartSession(StartSessionAction {
-        source: Source::Claude,
-        cwd: cwd.to_string(),
-        prompt: prompt.to_string(),
-        model: Nullable(None),
-        effort: Nullable(None),
-        permission: Nullable(None),
-    })
+    ScheduleAction::StartSession(StartSessionAction::new(Source::Claude, cwd.to_string(), prompt.to_string()))
 }
 
 /// A schedule as the schedule routes would make it, not yet stored. Its

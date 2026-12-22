@@ -83,7 +83,8 @@ pub struct AppConfig {
 /// `[agents]` — configurable limits for the local MCP agent bus (`APP_AGENTS__*`).
 ///
 /// `0` disables a limit (unlimited). Defaults preserve the standard per-caller
-/// quotas (10 starts/hour, 15 active spawned sessions, 20 answers/minute).
+/// quotas (10 starts/hour, 15 active spawned sessions, 20 answers/minute), and
+/// 60 starts an hour for all schedules together.
 /// Agent messages are not configured here: they are held to a fixed rate of
 /// six a minute from one session to another, and no chain of them is refused
 /// for its length.
@@ -98,6 +99,13 @@ pub struct AgentsSettings {
     /// Maximum `answer_permission` / `answer_question` calls per caller per minute (`0` = unlimited, default `20`).
     #[serde(default)]
     pub max_answers_per_minute: Option<u32>,
+    /// Maximum sessions all schedules together start per hour (`0` = unlimited,
+    /// default `60`). Counted apart from `max_starts_per_hour`: a schedule's
+    /// starts spend no session's quota, and no session's starts a schedule's.
+    /// Schedules made by the scheduled-task routes start as those always have,
+    /// outside every limit here.
+    #[serde(default)]
+    pub max_scheduled_starts_per_hour: Option<u32>,
     /// Legacy combined setting for both the `waiting` receipt threshold and the
     /// `reportTo` `turn_end` hold cap, in minutes (`0` disables `waiting`
     /// receipts while keeping the default hold cap). Still honoured when set
@@ -128,6 +136,8 @@ pub const DEFAULT_AGENT_MAX_STARTS_PER_HOUR: u32 = 10;
 pub const DEFAULT_AGENT_MAX_ACTIVE_SPAWNED: u32 = 15;
 /// Default `answer_*` per-minute cap (`0` = unlimited).
 pub const DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE: u32 = 20;
+/// Default hourly cap on the sessions schedules start, all of them together (`0` = unlimited).
+pub const DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR: u32 = 60;
 /// Legacy default minutes for both the `waiting` receipt threshold and the
 /// `turn_end` hold cap.
 pub const DEFAULT_AGENT_STATUS_WAITING_MINUTES: u32 = 5;
@@ -151,6 +161,12 @@ impl AgentsSettings {
     /// Configured per-caller active spawned session cap, or `None` when unlimited.
     pub fn max_active_spawned(&self) -> Option<usize> {
         let value = self.max_active_spawned.unwrap_or(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED);
+        (value > 0).then_some(value as usize)
+    }
+
+    /// Configured hourly cap on the sessions schedules start, or `None` when unlimited.
+    pub fn max_scheduled_starts_per_hour(&self) -> Option<usize> {
+        let value = self.max_scheduled_starts_per_hour.unwrap_or(DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR);
         (value > 0).then_some(value as usize)
     }
 
@@ -425,6 +441,7 @@ struct AgentsDefaults {
     max_starts_per_hour: u32,
     max_active_spawned: u32,
     max_answers_per_minute: u32,
+    max_scheduled_starts_per_hour: u32,
     status_receipt_max_depth: u32,
 }
 
@@ -464,6 +481,7 @@ impl Default for Defaults {
                 max_starts_per_hour: DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
                 max_active_spawned: DEFAULT_AGENT_MAX_ACTIVE_SPAWNED,
                 max_answers_per_minute: DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
+                max_scheduled_starts_per_hour: DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR,
                 status_receipt_max_depth: DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH,
             },
         }

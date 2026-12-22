@@ -353,11 +353,12 @@ impl Provider for Acp {
     }
 
     /// Tool permission requests (`session/request_permission`) are held open
-    /// for the user to approve or reject on any connected device. Its sessions
-    /// are conversations only: no instant chats, and no scheduled tasks.
+    /// for the user to approve or reject on any connected device. A schedule
+    /// may start its sessions; instant chats may not.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             permissions: true,
+            schedules: true,
             ..Capabilities::default()
         }
     }
@@ -415,10 +416,12 @@ impl Run for Acp {
         self.runs.acp_handle(id).filter(|h| h.visible()).map(|h| h.state())
     }
 
-    /// Never asked: a schedule cannot start an ACP session, so no task's
-    /// previous session is one.
-    fn schedule_busy(&self, _id: &str) -> Option<&'static str> {
-        None
+    /// Busy while the agent process holds work for the session: a turn under
+    /// way, a message queued, or background work.
+    fn schedule_busy(&self, id: &str) -> Option<&'static str> {
+        self.resident(id)
+            .filter(|state| droppen_provider::has_work_in_flight(Some(state)))
+            .map(|_| "previous ACP agent run is still in progress")
     }
 
     // The agent id becomes a path segment, the agent's transcript directory

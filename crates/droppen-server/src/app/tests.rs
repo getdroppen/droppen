@@ -157,6 +157,7 @@ fn every_provider_says_what_its_sessions_are_offered_for() {
         providers.capabilities(Source::Acp),
         Capabilities {
             permissions: true,
+            schedules: true,
             ..Capabilities::default()
         }
     );

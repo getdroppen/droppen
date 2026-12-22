@@ -13,7 +13,7 @@ use gotcha::{api, Json, State};
 use droppen_base::time::iso8601;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
-use droppen_http::openapi_ext::Nullable;
+use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_http::SendResult;
 
 use super::model::{
@@ -81,21 +81,61 @@ fn check_rules(trigger: &ScheduleTrigger, jitter_seconds: u32, expires_at: Optio
 
 /// An action, checked against the CLI that will run it, with its directory
 /// resolved.
-async fn validated_action(state: &ScheduleState, action: ScheduleAction) -> Result<ScheduleAction, ApiError> {
+///
+/// A task from the scheduled-task routes (`legacy_start`) is checked as those
+/// routes check it, and takes none of the start options. Any other schedule
+/// is checked as `start_session` checks a start, with the same words when it
+/// is refused, and again when its time comes. Its effort and permission mode
+/// are checked against its CLI here as well, which `start_session` does not
+/// do: a mode the CLI does not have is refused now, not at every run.
+async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_start: bool) -> Result<ScheduleAction, ApiError> {
     let ScheduleAction::StartSession(mut start) = action;
-    crate::routes::validate_text(&start.prompt).map_err(ApiError::bad_request)?;
     start.model = Nullable(flag(start.model.0.as_deref()));
     start.effort = Nullable(flag(start.effort.0.as_deref()));
     start.permission = Nullable(flag(start.permission.0.as_deref()));
-    state
-        .check_cli(
-            start.source,
-            start.model.0.as_deref(),
-            start.effort.0.as_deref(),
-            start.permission.0.as_deref(),
-        )
-        .await?;
-    start.cwd = validated_cwd(&state.paths, &start.cwd).await?;
+    if legacy_start {
+        crate::routes::validate_text(&start.prompt).map_err(ApiError::bad_request)?;
+        if start.uses_start_options() {
+            return Err(ApiError::bad_request(
+                "a task from the scheduled-task routes starts as those tasks do; it takes no acpAgent, account, title, reportTo, statusReceipts or afterRun",
+            ));
+        }
+        state
+            .check_cli(
+                start.source,
+                start.model.0.as_deref(),
+                start.effort.0.as_deref(),
+                start.permission.0.as_deref(),
+            )
+            .await?;
+        start.cwd = validated_cwd(&state.paths, &start.cwd).await?;
+        return Ok(ScheduleAction::StartSession(start));
+    }
+    // The title is checked as a run would have it and kept as it was given:
+    // written out, `{date}` is longer than its name.
+    let title = start
+        .title
+        .0
+        .as_deref()
+        .map(|title| super::launch::expand_title(title, SystemTime::now()));
+    let checked = crate::agents::routes::start::validate(&state.drive, super::launch::ask(&start, title.as_deref())).await?;
+    // What each CLI's flags mean, as the scheduled-task routes check them; an
+    // ACP agent's are its own, and the shape check above is what it gets.
+    if super::legacy::task_source(start.source) {
+        state
+            .check_cli(
+                start.source,
+                start.model.0.as_deref(),
+                start.effort.0.as_deref(),
+                start.permission.0.as_deref(),
+            )
+            .await?;
+    }
+    start.cwd = checked.cwd;
+    start.acp_agent = Optional(checked.acp_agent);
+    start.title = Optional(flag(start.title.0.as_deref()));
+    start.report_to = Optional(checked.report_to);
+    start.account = Optional(flag(start.account.0.as_deref()));
     Ok(ScheduleAction::StartSession(start))
 }
 
@@ -141,7 +181,7 @@ pub async fn create_schedule(State(state): State<ScheduleState>, ApiJson(body): 
         return Err(ApiError::bad_request("`expiresAt` has already passed"));
     }
     check_rules(&trigger, jitter, expires_at.as_deref(), body.max_runs.0)?;
-    let action = validated_action(&state, body.action).await?;
+    let action = validated_action(&state, body.action, false).await?;
 
     let missed = body.missed.0.unwrap_or(match trigger {
         ScheduleTrigger::Cron(_) => ScheduleMissed::Skip,
@@ -238,7 +278,7 @@ pub async fn update_schedule(
         }
     }
     let action = match patch.action.0.take() {
-        Some(action) => Some(validated_action(&state, action).await?),
+        Some(action) => Some(validated_action(&state, action, current_body.legacy_start).await?),
         None => None,
     };
 
@@ -396,7 +436,146 @@ pub async fn run_schedule(State(state): State<ScheduleState>, ApiPath(id): ApiPa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule::model::StartSessionAction;
     use crate::schedule::testing::{self, schedule};
+    use droppen_sessions::Source;
+
+    /// A start on `source` in `cwd` with `prompt`, with what `change` sets.
+    fn start_with(source: Source, cwd: &str, prompt: &str, change: impl FnOnce(&mut StartSessionAction)) -> StartSessionAction {
+        let mut action = StartSessionAction::new(source, cwd.to_string(), prompt.to_string());
+        change(&mut action);
+        action
+    }
+
+    /// A schedule is refused with the very words `start_session` refuses the
+    /// same start with: the routes share one check, and nothing of the
+    /// schedule's own comes before it.
+    #[tokio::test]
+    async fn a_schedule_is_refused_in_the_words_start_session_uses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = testing::state(dir.path());
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let long = "x".repeat(201);
+        let gone = dir.path().join("gone").to_string_lossy().into_owned();
+        let chats = droppen_sessions::chats_cwd(&state.paths);
+        std::fs::create_dir_all(&chats).expect("the chats directory");
+        let chats = chats.to_string_lossy().into_owned();
+        let cases: Vec<(&str, StartSessionAction)> = vec![
+            ("an empty prompt", start_with(Source::Claude, &cwd, "", |_| {})),
+            ("a blank prompt", start_with(Source::Claude, &cwd, "   ", |_| {})),
+            (
+                "a long title",
+                start_with(Source::Claude, &cwd, "go", |a| a.title = Optional(Some(long.clone()))),
+            ),
+            (
+                "an agent on a CLI",
+                start_with(Source::Claude, &cwd, "go", |a| a.acp_agent = Optional(Some("x".into()))),
+            ),
+            (
+                "a flag that reads as one",
+                start_with(Source::Claude, &cwd, "go", |a| a.model = Nullable(Some("--x".into()))),
+            ),
+            (
+                "an unknown login",
+                start_with(Source::Claude, &cwd, "go", |a| a.account = Optional(Some("nobody".into()))),
+            ),
+            ("no directory", start_with(Source::Claude, " ", "go", |_| {})),
+            ("a directory that is gone", start_with(Source::Claude, &gone, "go", |_| {})),
+            ("the instant chats' directory", start_with(Source::Claude, &chats, "go", |_| {})),
+            (
+                "a long reportTo",
+                start_with(Source::Claude, &cwd, "go", |a| a.report_to = Optional(Some(long.clone()))),
+            ),
+        ];
+        for (case, action) in cases {
+            let ours = validated_action(&state, ScheduleAction::StartSession(action.clone()), false)
+                .await
+                .expect_err(case);
+            let theirs =
+                match crate::agents::routes::start::validate(&state.drive, crate::schedule::launch::ask(&action, action.title.0.as_deref())).await {
+                    Err(refusal) => refusal,
+                    Ok(_) => panic!("{case}: start_session takes it"),
+                };
+            assert_eq!(ours.status(), theirs.status(), "{case}");
+            assert_eq!(ours.body(), theirs.body(), "{case}");
+        }
+    }
+
+    /// A title is as long as its runs will have it, `{date}` and `{time}`
+    /// written out, and is kept as it was given.
+    #[tokio::test]
+    async fn a_title_is_measured_as_its_runs_will_have_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = testing::state(dir.path());
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let titled = |title: String| start_with(Source::Claude, &cwd, "go", |a| a.title = Optional(Some(title)));
+        // 200 characters as given, 204 with the date written out.
+        let action = titled(format!("{}{{date}}", "x".repeat(194)));
+        let refused = validated_action(&state, ScheduleAction::StartSession(action), false)
+            .await
+            .expect_err("too long for a run");
+        assert!(
+            refused.body().to_string().contains("title exceeds the 200 character limit"),
+            "{}",
+            refused.body()
+        );
+        // 200 characters written out, whatever the names' own length.
+        for title in [format!("{}{{date}}", "x".repeat(190)), format!("{}{{time}}", "x".repeat(195))] {
+            let ScheduleAction::StartSession(kept) = validated_action(&state, ScheduleAction::StartSession(titled(title.clone())), false)
+                .await
+                .expect("a run can have it");
+            assert_eq!(kept.title.0, Some(title), "kept as it was given");
+        }
+    }
+
+    /// A task from the scheduled-task routes takes none of the start options,
+    /// and runs on Claude Code or Codex only; any other schedule is stored
+    /// with its options as the check left them.
+    #[tokio::test]
+    async fn a_task_takes_no_start_options_and_a_schedule_keeps_them_checked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = testing::state(dir.path());
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let options: [(&str, fn(&mut StartSessionAction)); 6] = [
+            ("acpAgent", |a| a.acp_agent = Optional(Some("x".into()))),
+            ("account", |a| a.account = Optional(Some("local".into()))),
+            ("title", |a| a.title = Optional(Some("t".into()))),
+            ("reportTo", |a| a.report_to = Optional(Some("claude/boss".into()))),
+            ("statusReceipts", |a| a.status_receipts = Optional(Some(false))),
+            ("afterRun", |a| {
+                a.after_run = Optional(Some(crate::schedule::model::ScheduleAfterRun::Archive))
+            }),
+        ];
+        for (option, set) in options {
+            let action = start_with(Source::Claude, &cwd, "go", set);
+            let refused = validated_action(&state, ScheduleAction::StartSession(action), true)
+                .await
+                .expect_err(option);
+            assert_eq!(refused.status().as_u16(), 400, "{option}");
+            assert!(refused.body().to_string().contains("takes no acpAgent"), "{option}: {}", refused.body());
+        }
+        let acp = validated_action(&state, ScheduleAction::StartSession(start_with(Source::Acp, &cwd, "go", |_| {})), true)
+            .await
+            .expect_err("a task on an ACP agent");
+        assert!(acp.body().to_string().contains("Claude Code or Codex"), "{}", acp.body());
+
+        let kept = validated_action(
+            &state,
+            ScheduleAction::StartSession(start_with(Source::Claude, &format!(" {cwd} "), "go", |a| {
+                a.title = Optional(Some("  nightly  ".into()));
+                a.report_to = Optional(Some(" claude/boss ".into()));
+                a.account = Optional(Some("local".into()));
+            })),
+            false,
+        )
+        .await
+        .expect("a schedule takes them");
+        let ScheduleAction::StartSession(kept) = kept;
+        assert_eq!(kept.title.0.as_deref(), Some("nightly"));
+        assert_eq!(kept.report_to.0.as_deref(), Some("claude/boss"));
+        assert_eq!(kept.account.0.as_deref(), Some("local"));
+        assert!(!kept.cwd.starts_with(' ') && !kept.cwd.ends_with(' '), "{}", kept.cwd);
+    }
 
     /// Two changes each allowed against the schedule they were checked on
     /// can still meet in the write: a one-shot from one and a jitter from the
