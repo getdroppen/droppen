@@ -473,9 +473,10 @@ export class SessionFeed {
   private readonly listeners = new Set<() => void>();
   private readonly viewers = new Set<PinSource>();
   /**
-   * Mounted views currently visible on screen (subset of `viewers`): written
-   * by `attach`, `setViewerVisible`, and `detach`; read by `patch`,
-   * `setViewerVisible`, and `detach` to gate periodic device-copy writes.
+   * Mounted views currently visible in the pane tree (subset of `viewers`):
+   * written by `attach`, `setViewerVisible`, and `detach`; read by `attach`,
+   * `patch`, `setViewerVisible`, and `detach` to gate periodic device-copy
+   * writes.
    */
   private readonly visibleViewers = new Set<PinSource>();
   private readonly anchorSources = new Map<PinSource, AnchorSource>();
@@ -812,9 +813,11 @@ export class SessionFeed {
   }
 
   /**
-   * Update whether a mounted viewer is currently visible on screen. Hidden
-   * viewers keep the feed alive without scheduling periodic device-copy
-   * writes; becoming visible flushes one catch-up copy if the window moved.
+   * Update whether a mounted viewer is currently visible in the pane tree.
+   * Hidden viewers keep the feed alive without scheduling periodic device-copy
+   * writes; hiding the last visible viewer flushes any unseen pending save once
+   * so content already viewed is kept, and becoming visible flushes one
+   * catch-up copy if the window moved while hidden.
    */
   setViewerVisible(pinned: PinSource, visible: boolean): void {
     if (!this.viewers.has(pinned)) return;
@@ -823,10 +826,14 @@ export class SessionFeed {
       this.visibleViewers.add(pinned);
       if (wasHidden && this.persistDirty) this.persistNow();
     } else {
-      this.visibleViewers.delete(pinned);
-      if (this.visibleViewers.size === 0 && this.saveTimer !== undefined) {
-        clearTimeout(this.saveTimer);
-        this.saveTimer = undefined;
+      const wasVisible = this.visibleViewers.delete(pinned);
+      if (wasVisible && this.visibleViewers.size === 0) {
+        if (this.persistDirty) {
+          this.persistNow();
+        } else if (this.saveTimer !== undefined) {
+          clearTimeout(this.saveTimer);
+          this.saveTimer = undefined;
+        }
       }
     }
   }

@@ -1129,3 +1129,36 @@ test("trailing-window backfill on a peer-driven session refreshes the active pee
   await settle(150);
   assert.equal(inputRequests().length, beforeBackfill + 1, "no loop after peer page catches up");
 });
+
+test("further trailing trims while a backfill request is in flight do not schedule a redundant follow-up request", async () => {
+  holdClock();
+  const initial: TranscriptItem[] = [prompt(0), ...Array.from({ length: 99 }, (_, i) => reply(i + 1))];
+  serve(initial);
+  await mount("trailing-inflight", { ready: true, window: windowOf(initial, 100) });
+  assert.equal(inputRequests().length, 1);
+
+  // First trim past page.upTo (100) starts request #2, held in flight.
+  const grown750: TranscriptItem[] = [
+    ...initial,
+    ...Array.from({ length: 10 }, (_, i) => reply(100 + i)),
+    prompt(110),
+    ...Array.from({ length: 639 }, (_, i) => reply(111 + i)),
+  ];
+  const held = heldAnswer();
+  clock = REASK_MS + 1;
+  await update({ window: windowOf(grown750, 600) });
+  assert.equal(inputRequests().length, 2, "backfill request #2 is in flight");
+
+  // While request #2 is still in flight, another trim advances startIndex further past page.upTo.
+  // Advance the clock close to askedAt + REASK_MS so any wrongly scheduled timer would fire soon.
+  const grown801: TranscriptItem[] = [...grown750, ...Array.from({ length: 51 }, (_, i) => reply(750 + i))];
+  clock = 2 * REASK_MS - 250;
+  await update({ window: windowOf(grown801, 600) });
+  assert.equal(inputRequests().length, 2, "in-flight request is not aborted or duplicated");
+
+  // Request #2 resolves with upTo=801, covering startIndex=201.
+  held.release(Response.json(answerInputs(grown801, 0, `sig-${grown801.length}`, grown801.length, { origin: "person" })));
+  await settle(450);
+  assert.equal(inputRequests().length, 2, "no redundant follow-up request fires after the in-flight backfill resolves");
+  assert.deepEqual(dots().map((d) => Number(d.dataset.inputDot)), [0, 110]);
+});

@@ -420,7 +420,9 @@ test("hidden keep-alive viewers pause timed writes, preserve an idle visible ses
   await advance(t, 4500);
   assert.equal(saved.length, 2, "no follow-up timed write without new deltas");
 
-  // Hiding h1 while a 2s save timer is pending cancels the pending write until shown again.
+  // Hiding h1 while a 2s save timer is pending flushes what the reader already saw
+  // once immediately, stops further timed writes while hidden, and does not
+  // duplicate the write when shown again without new deltas.
   sockets[1]!.frame({
     type: "delta",
     sig: "h1:sig6",
@@ -431,10 +433,105 @@ test("hidden keep-alive viewers pause timed writes, preserve an idle visible ses
     prefixFp: "h1-fp6",
   });
   hiddenFeeds[0]!.setViewerVisible(hiddenPins[0]!, false);
+  assert.deepEqual(saved.slice(2), [{ key: "claude/h1", endIndex: 7 }], "flushes what the reader saw on hide");
   await advance(t, 2500);
-  assert.equal(saved.length, 2, "pending save timer cleared on hide");
+  assert.equal(saved.length, 3, "no extra timed write while hidden");
   hiddenFeeds[0]!.setViewerVisible(hiddenPins[0]!, true);
-  assert.deepEqual(saved.slice(2), [{ key: "claude/h1", endIndex: 7 }], "flushed once when visible again");
+  assert.equal(saved.length, 3, "no duplicate write when shown again without new deltas");
+});
+
+test("hiding a visible pane before the 2s timer fires saves seen deltas so closing while hidden keeps them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { sockets, deps } = harness();
+  const saved: Array<{ key: string; endIndex: number }> = [];
+  const pool = poolFor(
+    t,
+    { ...deps, persist: { load: async () => null, save: (key, data) => saved.push({ key, endIndex: data.endIndex }) } },
+    { cached: 8, idleSockets: 0, idleMs: 60_000 },
+  );
+
+  const feed = pool.feed("claude", "hide-close");
+  const viewerPin = pin();
+  const release = pool.acquire(feed, viewerPin, undefined, { visible: true });
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("hide-close", 3));
+  await advance(t, 2100);
+  assert.deepEqual(saved, [{ key: "claude/hide-close", endIndex: 3 }]);
+
+  // Reader sees delta 4, then hides the pane within 2 seconds and later closes it without showing it again.
+  sockets[0]!.frame({
+    type: "delta",
+    sig: "hide-close:sig4",
+    fromIndex: 3,
+    items: [{ kind: "message", role: "assistant", text: "seen-before-hide" }],
+    endIndex: 4,
+    totalItems: 4,
+    prefixFp: "hide-close-fp4",
+  });
+  feed.setViewerVisible(viewerPin, false);
+  assert.deepEqual(
+    saved,
+    [
+      { key: "claude/hide-close", endIndex: 3 },
+      { key: "claude/hide-close", endIndex: 4 },
+    ],
+    "hiding flushes the delta already seen before the 2s timer fired",
+  );
+  // Deltas arriving after hiding are not written while hidden, nor on closing the hidden pane.
+  sockets[0]!.frame({
+    type: "delta",
+    sig: "hide-close:sig5",
+    fromIndex: 4,
+    items: [{ kind: "message", role: "assistant", text: "while-hidden" }],
+    endIndex: 5,
+    totalItems: 5,
+    prefixFp: "hide-close-fp5",
+  });
+  await advance(t, 2500);
+  release();
+  assert.equal(saved.length, 2, "0 writes while hidden or when closing a hidden pane");
+  assert.equal(saved.at(-1)?.endIndex, 4, "offline copy retains everything seen before hiding");
+});
+
+test("acquiring a visible viewer on a dirty feed flushes one catch-up copy immediately", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { sockets, deps } = harness();
+  const saved: Array<{ key: string; endIndex: number }> = [];
+  const pool = poolFor(
+    t,
+    { ...deps, persist: { load: async () => null, save: (key, data) => saved.push({ key, endIndex: data.endIndex }) } },
+    { cached: 8, idleSockets: 3, idleMs: 60_000 },
+  );
+
+  // Feed starts with only a hidden viewer and accumulates deltas while dirty.
+  const feed = pool.feed("claude", "dirty-attach");
+  const hiddenPin = pin();
+  pool.acquire(feed, hiddenPin, undefined, { visible: false });
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("dirty-attach", 3));
+  sockets[0]!.frame({
+    type: "delta",
+    sig: "dirty-attach:sig4",
+    fromIndex: 3,
+    items: [{ kind: "message", role: "assistant", text: "accumulated-hidden" }],
+    endIndex: 4,
+    totalItems: 4,
+    prefixFp: "dirty-attach-fp4",
+  });
+  await advance(t, 2500);
+  assert.equal(saved.length, 0, "hidden viewer performs 0 timed writes");
+
+  // A new visible viewer mounts on the same dirty feed (e.g. opened in the main pane).
+  pool.acquire(feed, pin(), undefined, { visible: true });
+  assert.deepEqual(
+    saved,
+    [{ key: "claude/dirty-attach", endIndex: 4 }],
+    "attaching a visible viewer on a dirty feed flushes immediately once",
+  );
+  await advance(t, 2500);
+  assert.equal(saved.length, 1, "no duplicate write after attach catch-up");
 });
 
 test("detaching the last visible viewer flushes its pending save while a hidden viewer keeps the feed alive", async (t) => {

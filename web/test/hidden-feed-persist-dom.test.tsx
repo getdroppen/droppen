@@ -3,7 +3,7 @@
 // hidden pane becomes visible again, it flushes one catch-up copy.
 import * as React from "react";
 import assert from "node:assert/strict";
-import test, { afterEach } from "node:test";
+import test, { after, afterEach } from "node:test";
 import { FakeSocket } from "./fake-socket.js";
 import { bootLiveTest } from "./live-harness.js";
 
@@ -190,12 +190,16 @@ let mounted: { unmount: () => void } | null = null;
 afterEach(async () => {
   await React.act(async () => mounted?.unmount());
   mounted = null;
-  feedHubFor(LOCAL).shutdown();
-  muxSocket = null;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  document.dispatchEvent(new window.Event("visibilitychange"));
   idbStore.clear();
   idbPuts.length = 0;
   resetKnownFeedIndexes();
   forgetAuthStatus();
+});
+
+after(() => {
+  feedHubFor(LOCAL).shutdown();
 });
 
 test("hidden panes perform 0 timed writes, do not evict an idle visible session, and flush once when shown again", async (t) => {
@@ -321,5 +325,85 @@ test("hidden panes perform 0 timed writes, do not evict an idle visible session,
     idbPuts.filter((p) => p.key === feedCopyKey("claude/hidden-1")).length,
     putsBeforeRestore + 1,
     "no duplicate timed write after catch-up save",
+  );
+});
+
+test("backgrounding the browser tab keeps 2s timed writes running for a pane visible in the pane tree", async (t) => {
+  await authStatus();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const root = createRoot(container as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  await React.act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <MachineProvider machine={LOCAL}>
+          <FeedPane id="bg-tab-visible" visible={true} />
+        </MachineProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  mounted = root;
+  await React.act(async () => {
+    for (let i = 0; i < 4; i++) {
+      await flush();
+      t.mock.timers.tick(350);
+    }
+    await flush();
+  });
+
+  assert.ok(muxSocket, "shared feed hub socket opened");
+  if (muxSocket.readyState === 0) {
+    await React.act(async () => {
+      muxSocket!.open();
+      muxSocket!.frame({ type: "hello" });
+      await flush();
+    });
+  }
+
+  let sub: number | undefined;
+  for (const raw of muxSocket.sent) {
+    const msg = JSON.parse(raw) as { type?: string; feeds?: Array<{ sub?: number; id?: string }> };
+    if (msg.type === "sub" && Array.isArray(msg.feeds)) {
+      const found = msg.feeds.find((f) => f.id === "bg-tab-visible");
+      if (typeof found?.sub === "number") sub = found.sub;
+    }
+  }
+  assert.ok(sub !== undefined, "visible pane feed subscribed");
+
+  await React.act(async () => {
+    muxSocket!.frame({ sub, ...makeSnapshot("bg-tab-visible", 3) });
+    t.mock.timers.tick(2500);
+    await flush();
+    await flush();
+  });
+  assert.equal(
+    (idbStore.get(feedCopyKey("claude/bg-tab-visible")) as { value?: { endIndex?: number } })?.value?.endIndex,
+    3,
+    "initial snapshot persisted while tab is visible",
+  );
+
+  // Switch browser tab to background while the pane remains visible in the pane tree.
+  await React.act(async () => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new window.Event("visibilitychange"));
+  });
+
+  // Stream deltas while the tab is hidden; 2s timed writes must continue.
+  const putsBeforeBg = idbPuts.filter((p) => p.key === feedCopyKey("claude/bg-tab-visible")).length;
+  await React.act(async () => {
+    muxSocket!.frame({ sub, ...makeDelta("bg-tab-visible", 3) });
+    t.mock.timers.tick(2500);
+    await flush();
+    await flush();
+  });
+
+  const putsAfterBg = idbPuts.filter((p) => p.key === feedCopyKey("claude/bg-tab-visible"));
+  assert.equal(putsAfterBg.length, putsBeforeBg + 1, "pane visible in tree still persists on 2s timer when tab is backgrounded");
+  assert.equal(
+    (idbStore.get(feedCopyKey("claude/bg-tab-visible")) as { value?: { endIndex?: number } })?.value?.endIndex,
+    4,
+    "backgrounded tab persists the latest delta for the pane visible in the tree",
   );
 });
