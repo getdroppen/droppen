@@ -170,6 +170,7 @@ export interface MockServerState {
   voiceTranscribe: VoiceTranscribeMock;
   cloudStatus: components["schemas"]["CloudStatus"];
   plugins: components["schemas"]["PluginList"];
+  schedules: components["schemas"]["ScheduleList"];
   scheduledTasks: components["schemas"]["ScheduledTaskList"];
   notifyConfig: components["schemas"]["NotifyConfigInfo"];
   usageStats: components["schemas"]["UsageStats"];
@@ -249,6 +250,7 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
     voiceTranscribe: createVoiceTranscribeMock(),
     cloudStatus: createCloudStatus(),
     plugins: createPlugins(),
+    schedules: { schedules: [], total: 0, unsupported: [] },
     scheduledTasks: createScheduledTasks(),
     notifyConfig: createNotifyConfig(),
     usageStats: createUsageStats(clock),
@@ -2337,6 +2339,44 @@ export function createMockServer(
   });
 
   router.on("get", "/api/chat-provider/models", () => state.chatModels);
+
+  router.on("get", "/api/schedules", () => state.schedules);
+
+  router.on("post", "/api/schedules/{id}/approve", ({ params, body, reply }) => {
+    const existing = state.schedules.schedules.find((s) => s.id === params.id);
+    if (!existing) return reply(404, { error: "schedule not found" });
+    if (existing.updatedAt !== body.updatedAt) {
+      return reply(409, { error: "this schedule changed since you read it; look at it again before you approve it" });
+    }
+    const nextRunAt = "at" in existing.trigger ? existing.trigger.at : createClock().hoursFromNow(1);
+    const approved: components["schemas"]["Schedule"] = {
+      ...existing,
+      state: "active",
+      approval: null,
+      nextRunAt,
+      updatedAt: new Date().toISOString(),
+    };
+    state.schedules = {
+      ...state.schedules,
+      schedules: state.schedules.schedules.map((s) => (s.id === params.id ? approved : s)),
+    };
+    state.scheduledTasks = {
+      tasks: state.scheduledTasks.tasks.map((t) => (t.id === params.id ? { ...t, enabled: true, nextRunAt } : t)),
+    };
+    return { run: "scheduled" as const, schedule: approved };
+  });
+
+  router.on("delete", "/api/schedules/{id}", ({ params, reply }) => {
+    if (!state.schedules.schedules.some((s) => s.id === params.id)) {
+      return reply(404, { error: "schedule not found" });
+    }
+    const next = state.schedules.schedules.filter((s) => s.id !== params.id);
+    state.schedules = { ...state.schedules, schedules: next, total: next.length };
+    state.scheduledTasks = {
+      tasks: state.scheduledTasks.tasks.filter((t) => t.id !== params.id),
+    };
+    return { accepted: true };
+  });
 
   router.on("get", "/api/scheduled-tasks", () => state.scheduledTasks);
 

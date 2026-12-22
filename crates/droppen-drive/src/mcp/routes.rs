@@ -220,7 +220,7 @@ pub async fn list_mcp_servers(
     State(state): State<McpState>,
     #[api(skip)] caller: McpCaller,
 ) -> Result<Json<McpServerList>, ApiError> {
-    if caller.has_scoped_grant || caller.has_scoped_bearer || caller.has_plugin_caller {
+    if caller.has_scoped_grant || caller.has_scoped_bearer || caller.plugin.is_some() {
         return Err(ApiError::refusal(
             StatusCode::FORBIDDEN,
             Hinted {
