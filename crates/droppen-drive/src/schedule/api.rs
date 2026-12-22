@@ -17,13 +17,14 @@ use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_http::SendResult;
 use droppen_instance::db::Db;
 
-use super::approval::{self, Writer};
+use super::approval::{self, Write, Writer};
 use super::audit;
 use super::model::{
     Body, Schedule, ScheduleAction, ScheduleApprove, ScheduleApproved, ScheduleCreate, ScheduleList, ScheduleMissed, ScheduleOverlap, ScheduleRun,
     ScheduleRunList, ScheduleRunStatus, ScheduleRunsQuery, ScheduleStatus, ScheduleTrigger, ScheduleUpdate,
 };
 use super::store::{self, ms, ms_of, Stored};
+use crate::agents::AgentsCaller;
 use crate::credential_settings::{PrimaryCaller, PrimaryWords};
 
 use super::{flag, new_id, reschedule, runner, sanitize_name, switch, timing, validated_cwd, validated_expr, write_failed, ScheduleState};
@@ -62,17 +63,37 @@ fn validated_trigger(trigger: &ScheduleTrigger, now: SystemTime) -> Result<Sched
     }
 }
 
-/// Refuse a session's recurring schedule whose runs come too close together.
-fn check_gap(writer: &Writer, trigger: &ScheduleTrigger) -> Result<(), ApiError> {
+/// Refuse a recurring schedule of a session or a plugin whose runs come too
+/// close together.
+pub(super) fn check_gap(writer: &Writer, trigger: &ScheduleTrigger) -> Result<(), ApiError> {
     let (Writer::Agent(_), ScheduleTrigger::Cron(expr)) = (writer, trigger) else {
         return Ok(());
     };
     let gap = super::cron::parse(expr).ok().as_ref().and_then(super::cron::shortest_gap);
     match gap.filter(|gap| *gap < SESSION_MIN_GAP) {
         Some(gap) => Err(ApiError::bad_request(format!(
-            "a session's schedule leaves at least {SESSION_MIN_GAP} minutes between runs; this one has two {gap} apart"
+            "a schedule a session or a plugin sets up leaves at least {SESSION_MIN_GAP} minutes between runs; this one has two {gap} apart"
         ))),
         None => Ok(()),
+    }
+}
+
+/// Refuse a `reportTo` of a session or a plugin that is no session's ref: it
+/// goes into the first message of every session the schedule starts, where free
+/// text would be one more line of prompt. One that `was` there already is a
+/// person's, and no reason to refuse a change of something else.
+fn check_report_to(writer: &Writer, was: Option<&ScheduleAction>, action: &ScheduleAction) -> Result<(), ApiError> {
+    let ScheduleAction::StartSession(start) = action;
+    let same = was.is_some_and(|ScheduleAction::StartSession(was)| was.report_to == start.report_to);
+    let is_ref = |to: &str| {
+        let id = AgentsCaller::parse(to).map(|session| session.id().to_string()).unwrap_or_default();
+        !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    match (writer, start.report_to.0.as_deref()) {
+        (Writer::Agent(_), Some(to)) if !same && !is_ref(to) => Err(ApiError::bad_request(
+            "`reportTo` is a session ref, `<source>/<id>`; the schedule tools of a session also take `self`",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -231,6 +252,7 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     }
     check_rules(&trigger, jitter, expires_at.as_deref(), body.max_runs.0)?;
     let action = validated_action(state, body.action, false).await?;
+    check_report_to(writer, None, &action)?;
 
     let missed = body.missed.0.unwrap_or(match trigger {
         ScheduleTrigger::Cron(_) => ScheduleMissed::Skip,
@@ -259,14 +281,7 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     };
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
     reschedule(&mut stored, now);
-    approval::created(
-        &mut stored,
-        &approval::Write {
-            writer,
-            now,
-            providers: &state.drive.providers,
-        },
-    );
+    Write::new(writer, now, &state.drive.providers).created(&mut stored);
 
     let id = stored.id().to_string();
     let name = body.name.0;
@@ -362,19 +377,18 @@ pub(crate) async fn update(
         expires_at,
         max_runs,
     };
-    let write = approval::Write {
-        writer,
-        now,
-        providers: &state.drive.providers,
-    };
+    let write = Write::new(writer, now, &state.drive.providers);
     let updated = store::update(&db, id, |stored| {
         if read.is_some_and(|read| stored.body.as_ref().is_none_or(|body| body.action != *read)) {
             return Err(ApiError::conflict(
                 "this schedule was changed at the same moment; read it again and make the change again",
             ));
         }
+        if let Some(action) = &change.action {
+            check_report_to(writer, stored.action().as_ref(), action)?;
+        }
         let switches_on = change.patch.enabled.0 == Some(true);
-        approval::change(stored, &write, switches_on, |stored| apply_update(stored, &change, now))
+        write.change(stored, switches_on, |stored| apply_update(stored, &change, now))
     })
     .map_err(write_failed)??;
     let (before, after) = updated.ok_or_else(|| ApiError::not_found("schedule not found"))?;

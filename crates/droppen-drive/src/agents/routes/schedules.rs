@@ -135,34 +135,17 @@ async fn allowed(state: &ScheduleState, caller: &AgentsCaller, changes: bool) ->
     Ok(Writer::Agent(caller.key()))
 }
 
-/// The session `raw` names, `self` being the caller. A ref and nothing else:
-/// it goes into the first message of every session the schedule starts, where
-/// free text would be one more line of prompt.
-fn session_ref(raw: &str, caller: &AgentsCaller) -> Result<String, ApiError> {
-    let raw = raw.trim();
-    if raw == "self" {
-        return Ok(caller.key());
-    }
-    AgentsCaller::parse(raw)
-        .filter(|session| {
-            let id = session.id();
-            id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        })
-        .map(|session| session.key())
-        .ok_or_else(|| ApiError::bad_request("`reportTo` is a session ref (`<source>/<id>`) or `self`"))
-}
-
-/// The action fields of a request, its `reportTo` made a session's ref.
+/// The action fields of a request, `self` as its `reportTo` made the caller's
+/// ref. Whether another one is a ref is for the schedule routes to say
+/// (`api::check_report_to`).
 fn action_fields(value: Value, caller: &AgentsCaller) -> Result<Map<String, Value>, ApiError> {
     let Value::Object(mut action) = value else {
         return Err(ApiError::bad_request("`action` must be an object"));
     };
-    if let Some(Value::String(raw)) = action.get("reportTo") {
-        let session = match raw.trim().is_empty() {
-            true => Value::Null,
-            false => session_ref(raw, caller)?.into(),
-        };
-        action.insert("reportTo".to_string(), session);
+    if let Some(Value::String(to)) = action.get_mut("reportTo") {
+        if to.trim() == "self" {
+            *to = caller.key();
+        }
     }
     Ok(action)
 }
@@ -187,9 +170,9 @@ pub async fn list_agent_schedules(
     ApiQuery(query): ApiQuery<ListAgentSchedulesQuery>,
 ) -> Result<Json<ListAgentSchedulesResponse>, ApiError> {
     allowed(&state, &caller, false).await?;
-    let named = |raw: &Option<String>| match raw.as_deref() {
+    let named = |raw: &Option<String>| match raw.as_deref().map(str::trim) {
         Some("self") => Some(caller.key()),
-        Some(raw) if !raw.trim().is_empty() => Some(raw.trim().to_string()),
+        Some(raw) if !raw.is_empty() => Some(raw.to_string()),
         _ => None,
     };
     let (report_to, created_by) = (named(&query.report_to), named(&query.created_by));

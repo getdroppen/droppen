@@ -28,11 +28,7 @@ static PROVIDERS: LazyLock<Arc<ProviderRegistry>> = LazyLock::new(|| {
 
 /// A write by `writer` at `now`.
 fn by(writer: &Writer, now: SystemTime) -> Write<'_> {
-    Write {
-        writer,
-        now,
-        providers: &PROVIDERS,
-    }
+    Write::new(writer, now, &PROVIDERS)
 }
 
 /// A start with `permission` and what `set` sets.
@@ -55,7 +51,7 @@ fn approved() -> Stored {
 
 /// `stored` after `writer` did `edit` to it.
 fn after(mut stored: Stored, writer: &Writer, edit: impl FnOnce(&mut Stored)) -> Stored {
-    let done = change(&mut stored, &by(writer, SystemTime::now()), false, |stored| {
+    let done = by(writer, SystemTime::now()).change(&mut stored, false, |stored| {
         edit(stored);
         Ok(Some(()))
     });
@@ -88,7 +84,7 @@ fn a_dangerous_schedule_a_session_makes_waits() {
         let action = start(permission, |start| start.source = source);
         let mut stored = schedule("s", ScheduleTrigger::Cron(DAILY.into()), action, ScheduleStatus::Active);
         stored.row.next_run_ms = Some(1);
-        created(&mut stored, &by(writer, SystemTime::now()));
+        by(writer, SystemTime::now()).created(&mut stored);
         stored
     };
     for (source, permission) in [
@@ -145,10 +141,10 @@ fn a_mode_nothing_knows_is_not_taken_to_be_safe() {
         let said = format!("{source} {permission:?}");
         let stored = || on(source, Some(permission));
         let mut made = stored();
-        created(&mut made, &by(&agent(), SystemTime::now()));
+        by(&agent(), SystemTime::now()).created(&mut made);
         assert!(is_waiting(&made), "{said} made by a session");
         let mut mine = stored();
-        created(&mut mine, &by(&person(), SystemTime::now()));
+        by(&person(), SystemTime::now()).created(&mut mine);
         assert!(!is_waiting(&mine), "{said} made by a person");
 
         let other = |s: &mut Stored| with_start(s, |start| start.prompt = "other".into());
@@ -301,6 +297,78 @@ fn what_an_approval_was_about_takes_another_one() {
     assert_eq!(waits_for(&armed), ["permission"]);
 }
 
+/// One that is done was approved for no more than it did. A session that starts
+/// it over, by whichever way there is, asks for more; a person may, and a safe
+/// one may be started over by anybody.
+#[test]
+fn one_that_is_done_is_not_started_over_without_an_approval() {
+    let now = SystemTime::now();
+    let done = |permission: &str, trigger: ScheduleTrigger, status, runs| {
+        let mut stored = schedule("s", trigger, start(Some(permission), |_| {}), ScheduleStatus::Active);
+        stored.body_mut().run_count = runs;
+        stored.set_status(status, ms(now));
+        stored
+    };
+    let once = || ScheduleTrigger::At("2026-01-01T00:00:00.000Z".into());
+    let daily = || ScheduleTrigger::Cron(DAILY.into());
+    type Edit = fn(&mut Stored);
+    let on: Edit = |s| assert!(crate::schedule::switch(s, true, 1));
+    let cases: Vec<(&str, ScheduleTrigger, ScheduleStatus, u32, Edit, Vec<&str>)> = vec![
+        (
+            "a one-shot given another time",
+            once(),
+            ScheduleStatus::Completed,
+            1,
+            |s| {
+                s.body_mut().set_trigger(&ScheduleTrigger::At("2099-01-01T00:00:00.000Z".into()));
+                assert!(crate::schedule::switch(s, true, 1));
+            },
+            vec!["state", "runCount"],
+        ),
+        (
+            "a one-shot switched on",
+            once(),
+            ScheduleStatus::Completed,
+            1,
+            on,
+            vec!["state", "runCount"],
+        ),
+        ("one that missed its time", once(), ScheduleStatus::Completed, 0, on, vec!["state"]),
+        ("maxRuns reached", daily(), ScheduleStatus::Completed, 3, on, vec!["state", "runCount"]),
+        ("expired", daily(), ScheduleStatus::Expired, 2, on, vec!["state", "runCount"]),
+        // Its end has gone by still, but it may run as often as at first.
+        (
+            "expired, its count alone",
+            daily(),
+            ScheduleStatus::Expired,
+            2,
+            |s| s.body_mut().run_count = 0,
+            vec!["runCount"],
+        ),
+    ];
+    for (what, trigger, status, runs, edit, changed) in cases {
+        let over = after(done("bypassPermissions", trigger.clone(), status, runs), &agent(), edit);
+        assert!(is_waiting(&over), "{what} by a session");
+        assert_eq!(waits_for(&over), changed, "{what}");
+        assert_eq!(over.row.next_run_ms, None, "{what}");
+        for (who, permission) in [(person(), "bypassPermissions"), (agent(), "plan"), (person(), "plan")] {
+            let over = after(done(permission, trigger.clone(), status, runs), &who, edit);
+            assert!(!is_waiting(&over), "{what} by {who:?}, {permission}");
+        }
+        let left = after(done("bypassPermissions", trigger, status, runs), &agent(), |s| {
+            with_start(s, |start| start.title = Optional(Some("t".into())))
+        });
+        assert!(!is_waiting(&left), "{what}: another change leaves it done");
+    }
+
+    // One that was done while it waited, and is switched on by a session.
+    let mut waiting = after(approved(), &agent(), |s| with_start(s, |start| start.prompt = "other".into()));
+    waiting.body_mut().run_count = 1;
+    conclude(&mut waiting, ScheduleStatus::Completed, now);
+    let over = after(waiting, &agent(), on);
+    assert_eq!(waits_for(&over), ["prompt", "state", "runCount"]);
+}
+
 /// A task that leaves its mode to the CLI may run with any: where a session
 /// changes one, it waits.
 #[test]
@@ -343,7 +411,7 @@ fn only_an_approval_or_a_safe_permission_lets_a_waiting_one_go() {
     }
 
     let on = |writer: &Writer, stored: &mut Stored| {
-        change(stored, &by(writer, SystemTime::now()), true, |stored| {
+        by(writer, SystemTime::now()).change(stored, true, |stored| {
             crate::schedule::switch(stored, true, 1);
             Ok(Some(()))
         })
@@ -364,11 +432,12 @@ fn a_session_cannot_pause_its_way_past_an_approval() {
     let now = SystemTime::now();
     let mut stored = after(approved(), &agent(), |s| with_start(s, |start| start.prompt = "other".into()));
     for (enabled, then) in [(false, ScheduleStatus::Paused), (true, ScheduleStatus::Active)] {
-        change(&mut stored, &by(&agent(), now), enabled, |stored| {
-            crate::schedule::switch(stored, enabled, ms(now));
-            Ok(Some(()))
-        })
-        .expect("not refused");
+        by(&agent(), now)
+            .change(&mut stored, enabled, |stored| {
+                crate::schedule::switch(stored, enabled, ms(now));
+                Ok(Some(()))
+            })
+            .expect("not refused");
         assert_eq!(stored.status(), Some(ScheduleStatus::NeedsApproval), "{enabled}");
         assert_eq!(
             stored.body.as_ref().and_then(|body| body.approval.as_ref()).map(|approval| approval.then),
@@ -398,11 +467,12 @@ fn an_approval_is_of_what_was_read() {
     let last = SystemTime::UNIX_EPOCH + Duration::from_millis(ms_of(&read).expect("a time").unsigned_abs());
     for clock in [last, last - Duration::from_secs(60)] {
         let before = seen(&changed);
-        change(&mut changed, &by(&agent(), clock), false, |stored| {
-            with_start(stored, |start| start.prompt.push_str(", worse"));
-            Ok(Some(()))
-        })
-        .expect("not refused");
+        by(&agent(), clock)
+            .change(&mut changed, false, |stored| {
+                with_start(stored, |start| start.prompt.push_str(", worse"));
+                Ok(Some(()))
+            })
+            .expect("not refused");
         assert!(
             ms_of(&seen(&changed)) > ms_of(&before),
             "told apart in the same millisecond, and with a clock set back"
@@ -426,7 +496,7 @@ fn an_approval_is_of_what_was_read() {
         let at = ScheduleTrigger::At(iso8601(now - Duration::from_secs(ago)));
         let mut stored = schedule("s", at, start(Some("yolo"), |_| {}), status);
         stored.body_mut().missed = Some(missed);
-        created(&mut stored, &by(&agent(), now));
+        by(&agent(), now).created(&mut stored);
         let read = seen(&stored);
         approve(&mut stored, &read, now).expect("approved")
     };
@@ -444,7 +514,7 @@ async fn a_waiting_schedule_does_not_run() {
     let db = store::db(&state.paths);
     let now = SystemTime::now();
     let mut whole = approved();
-    created(&mut whole, &by(&agent(), now));
+    by(&agent(), now).created(&mut whole);
     let mut no_state = whole.clone();
     no_state.row.id = "no-state".into();
     no_state.row.state = ScheduleStatus::Active.as_str().into();
@@ -482,12 +552,13 @@ fn a_waiting_task_has_no_row_for_an_older_binary() {
     assert_eq!(rows(&db), 1);
 
     store::update(&db, "t", |stored| {
-        change(stored, &by(&agent(), SystemTime::now()), false, |stored| {
-            with_start(stored, |start| start.prompt = "other".into());
-            Ok(Some(()))
-        })
-        .map(|_| Some(()))
-        .map_err(|_| Refused::Full)
+        by(&agent(), SystemTime::now())
+            .change(stored, false, |stored| {
+                with_start(stored, |start| start.prompt = "other".into());
+                Ok(Some(()))
+            })
+            .map(|_| Some(()))
+            .map_err(|_| Refused::Full)
     })
     .expect("write")
     .expect("changed");

@@ -93,7 +93,7 @@ use droppen_sessions::Source;
 use crate::agents;
 pub use crate::credential_settings::PrimaryCaller;
 
-use approval::Writer;
+use approval::{Write, Writer};
 use model::{Body, ScheduleAction, ScheduleMissed, ScheduleOverlap, ScheduleStatus, ScheduleTrigger, StartSessionAction};
 use store::{ms, ms_of, Stored};
 
@@ -560,7 +560,9 @@ pub async fn create_scheduled_task(
     ApiJson(body): ApiJson<ScheduledTaskCreate>,
 ) -> Result<Json<ScheduledTask>, ApiError> {
     let paths = state.paths.as_ref();
-    let expr = validated_expr(&body.expr)?;
+    let writer = Writer::of(&caller);
+    let trigger = ScheduleTrigger::Cron(validated_expr(&body.expr)?);
+    api::check_gap(&writer, &trigger)?;
     crate::routes::validate_text(&body.prompt).map_err(ApiError::bad_request)?;
     let (model, effort, permission) = (
         flag(body.model.as_deref()),
@@ -588,7 +590,7 @@ pub async fn create_scheduled_task(
         updated_at: stamp,
         ..Body::default()
     };
-    stored_body.set_trigger(&ScheduleTrigger::Cron(expr));
+    stored_body.set_trigger(&trigger);
     stored_body.set_action(&ScheduleAction::StartSession(StartSessionAction {
         model: Nullable(model),
         effort: Nullable(effort),
@@ -598,15 +600,7 @@ pub async fn create_scheduled_task(
     let status = if enabled { ScheduleStatus::Active } else { ScheduleStatus::Paused };
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
     reschedule(&mut stored, now);
-    let writer = Writer::of(&caller);
-    approval::created(
-        &mut stored,
-        &approval::Write {
-            writer: &writer,
-            now,
-            providers: &state.drive.providers,
-        },
-    );
+    Write::new(&writer, now, &state.drive.providers).created(&mut stored);
 
     let name = body.name.0;
     let db = store::db(paths);
@@ -619,6 +613,25 @@ pub async fn create_scheduled_task(
         .map_err(write_failed)?
         .map(Json)
         .ok_or_else(|| ApiError::internal("the scheduled task was not stored"))
+}
+
+/// Check the prompt a patch gives a task, as its start will: as
+/// `start_session` does, where it `starts_as_a_session`.
+fn check_task_prompt(prompt: Option<&str>, starts_as_a_session: bool) -> Result<(), ApiError> {
+    match prompt {
+        Some(prompt) if starts_as_a_session => crate::agents::routes::start::checked_prompt("prompt", prompt).map(|_| ()),
+        Some(prompt) => crate::routes::validate_text(prompt).map_err(ApiError::bad_request),
+        None => Ok(()),
+    }
+}
+
+/// The directory a patch gives a task, checked the same way.
+async fn checked_task_cwd(paths: &Paths, cwd: Option<&str>, starts_as_a_session: bool) -> Result<Option<String>, ApiError> {
+    Ok(match cwd {
+        Some(cwd) if starts_as_a_session => Some(crate::agents::routes::start::checked_cwd(paths, cwd).await?),
+        Some(cwd) => Some(validated_cwd(paths, cwd).await?),
+        None => None,
+    })
 }
 
 /// Change a scheduled task. Absent fields are left alone.
@@ -649,13 +662,7 @@ pub async fn update_scheduled_task(
         .map_err(write_failed)?
         .and_then(|stored| stored.body)
         .is_some_and(|stored| !stored.legacy_start);
-    if let Some(prompt) = body.prompt.as_deref() {
-        if starts_as_a_session {
-            crate::agents::routes::start::checked_prompt("prompt", prompt)?;
-        } else {
-            crate::routes::validate_text(prompt).map_err(ApiError::bad_request)?;
-        }
-    }
+    check_task_prompt(body.prompt.as_deref(), starts_as_a_session)?;
     // Read before the write, because what the flags have to be checked against
     // is the task *as it will be*: a patch that only switches `source` still has
     // to prove the effort and permission mode already stored are ones the other
@@ -666,6 +673,10 @@ pub async fn update_scheduled_task(
     let stored = legacy::task(&db, &id)
         .map_err(write_failed)?
         .ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
+    let writer = Writer::of(&caller);
+    if let Some(expr) = expr.as_ref().filter(|expr| **expr != stored.expr) {
+        api::check_gap(&writer, &ScheduleTrigger::Cron(expr.clone()))?;
+    }
     let source = body.source.0.unwrap_or(stored.source);
     state
         .check_cli(
@@ -675,14 +686,9 @@ pub async fn update_scheduled_task(
             patched_flag(&stored.permission, body.permission.as_deref()).0.as_deref(),
         )
         .await?;
-    let cwd = match body.cwd.as_deref() {
-        Some(cwd) if starts_as_a_session => Some(crate::agents::routes::start::checked_cwd(paths, cwd).await?),
-        Some(cwd) => Some(validated_cwd(paths, cwd).await?),
-        None => None,
-    };
+    let cwd = checked_task_cwd(paths, body.cwd.as_deref(), starts_as_a_session).await?;
 
     let now = SystemTime::now();
-    let writer = Writer::of(&caller);
     let apply = |stored: &mut Stored, enabled: Option<bool>| {
         if !legacy::drawable(stored) {
             return Ok(None);
@@ -739,16 +745,12 @@ pub async fn update_scheduled_task(
         }
         Ok::<_, ApiError>(Some(()))
     };
-    let write = approval::Write {
-        writer: &writer,
-        now,
-        providers: &state.drive.providers,
-    };
+    let write = Write::new(&writer, now, &state.drive.providers);
     let updated = store::update(&db, &id, |stored| {
         // A task that waits is shown as switched off, and that is no request
         // to leave it off once it is approved.
         let enabled = body.enabled.0.filter(|enabled| *enabled || !approval::is_waiting(stored));
-        approval::change(stored, &write, enabled == Some(true), |stored| apply(stored, enabled))
+        write.change(stored, enabled == Some(true), |stored| apply(stored, enabled))
     })
     .map_err(write_failed)??;
     let (before, after) = updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;

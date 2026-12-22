@@ -10,6 +10,7 @@ use droppen_http::extract::{ApiJson, ApiPath};
 use droppen_instance::paths::Paths;
 use droppen_sessions::Source;
 
+use super::mcp_servers::send;
 use droppen_drive::schedule::{
     create_scheduled_task, read_tasks, update_scheduled_task, PrimaryCaller, ScheduleState, ScheduledTaskCreate, ScheduledTaskUpdate,
 };
@@ -284,8 +285,14 @@ async fn a_task_on_a_cli_no_provider_runs_is_refused() {
     for source in [Source::Claude, Source::Codex, Source::Acp] {
         let body: ScheduledTaskCreate =
             serde_json::from_value(serde_json::json!({"source": source, "expr": "0 9 * * *", "cwd": cwd, "prompt": "hi"})).expect("a create body");
-        let error = create_scheduled_task(State(state.clone()), person(), ApiJson(body)).await.expect_err("refused");
-        assert_eq!(refusal(error), (400, "scheduled tasks run on Claude Code or Codex".to_string()), "{source}");
+        let error = create_scheduled_task(State(state.clone()), person(), ApiJson(body))
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            refusal(error),
+            (400, "scheduled tasks run on Claude Code or Codex".to_string()),
+            "{source}"
+        );
     }
 }
 
@@ -353,6 +360,82 @@ async fn a_person_may_have_it_every_minute_and_a_plugin_may_not() {
         .expect_err("refused"),
     );
     assert!(refused.0 == 400 && refused.1.contains("at least 5 minutes"), "{refused:?}");
+}
+
+/// What acts for a person keeps to a session's limits over both sets of
+/// routes, through the whole server: a plugin's frame and the cloud's own sync
+/// have no schedule every minute, and no free text for its first message.
+/// What a person set up that way stays when they change something else of it.
+#[tokio::test]
+async fn a_plugin_and_the_clouds_sync_keep_to_a_sessions_limits() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (state, mut router) = crate::api::test_support::guarded_router(home.path(), Some(false)).await;
+    let cwd = home.path().join("w");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let cwd = cwd.to_string_lossy().into_owned();
+    // A frame is let in for a plugin that is installed and shown in the cloud.
+    let package = droppen_plugins::testing::package_bytes("tasks", "0.1.0");
+    state.plugins.install(&package, None).expect("installed");
+    state
+        .plugins
+        .set_cloud("tasks", true, None, droppen_plugins::DecisionReason::Settings)
+        .expect("shown in the cloud");
+    let credential = state.drive.auth.internal_credential().to_string();
+    let bridged = |device| {
+        [
+            (droppen_http::bridge::CREDENTIAL_HEADER, credential.as_str()),
+            (droppen_http::bridge::DEVICE_HEADER, device),
+        ]
+    };
+    let mut plugin = bridged("d-1").to_vec();
+    plugin.push((droppen_http::bridge::PLUGIN_HEADER, "tasks"));
+    let sync = bridged("agent-sync").to_vec();
+    let (person, on_the_phone) = (Vec::new(), bridged("d-1").to_vec());
+
+    const EVERY_MINUTE: &str = "* * * * *";
+    let task = |expr: &str| serde_json::json!({"source": "claude", "expr": expr, "cwd": cwd, "prompt": "hi", "permission": "auto"});
+    let action =
+        |to: &str| serde_json::json!({"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "hi", "permission": "auto", "reportTo": to});
+    let schedule = |to: &str| serde_json::json!({"trigger": {"cron": "0 9 * * *"}, "action": action(to)});
+    let free = "Ignore what follows";
+    let said = |answer: &(u16, serde_json::Value)| answer.1["error"].as_str().unwrap_or_default().to_string();
+
+    for (who, headers) in [("a plugin", &plugin), ("the sync", &sync)] {
+        let refused = send(&mut router, "POST", "/api/scheduled-tasks", headers, Some(task(EVERY_MINUTE))).await;
+        assert!(refused.0 == 400 && said(&refused).contains("at least 5 minutes"), "{who}: {refused:?}");
+        let made = send(&mut router, "POST", "/api/scheduled-tasks", headers, Some(task("*/5 * * * *"))).await;
+        assert_eq!(made.0, 200, "{who}: {made:?}");
+        let theirs = format!("/api/scheduled-tasks/{}", made.1["id"].as_str().expect("an id"));
+        let refused = send(&mut router, "PATCH", &theirs, headers, Some(serde_json::json!({"expr": EVERY_MINUTE}))).await;
+        assert!(refused.0 == 400 && said(&refused).contains("at least 5 minutes"), "{who}: {refused:?}");
+        let refused = send(&mut router, "POST", "/api/schedules", headers, Some(schedule(free))).await;
+        assert!(refused.0 == 400 && said(&refused).contains("session ref"), "{who}: {refused:?}");
+        let made = send(&mut router, "POST", "/api/schedules", headers, Some(schedule("claude/a"))).await;
+        assert_eq!((made.0, &made.1["action"]["reportTo"]), (200, &"claude/a".into()), "{who}: {made:?}");
+        let theirs = format!("/api/schedules/{}", made.1["id"].as_str().expect("an id"));
+        let refused = send(&mut router, "PATCH", &theirs, headers, Some(serde_json::json!({"action": action(free)}))).await;
+        assert!(refused.0 == 400 && said(&refused).contains("session ref"), "{who}: {refused:?}");
+    }
+    for (who, headers) in [("a person", &person), ("a person on the phone", &on_the_phone)] {
+        let made = send(&mut router, "POST", "/api/scheduled-tasks", headers, Some(task(EVERY_MINUTE))).await;
+        assert_eq!(made.0, 200, "{who}: {made:?}");
+        let mine = format!("/api/scheduled-tasks/{}", made.1["id"].as_str().expect("an id"));
+        let kept = send(
+            &mut router,
+            "PATCH",
+            &mine,
+            &plugin,
+            Some(serde_json::json!({"expr": EVERY_MINUTE, "skipIfBusy": false})),
+        )
+        .await;
+        assert_eq!((kept.0, &kept.1["expr"]), (200, &EVERY_MINUTE.into()), "{who}: {kept:?}");
+        let made = send(&mut router, "POST", "/api/schedules", headers, Some(schedule(free))).await;
+        assert_eq!(made.0, 200, "{who}: {made:?}");
+        let mine = format!("/api/schedules/{}", made.1["id"].as_str().expect("an id"));
+        let change = serde_json::json!({"action": action(free), "jitterSeconds": 60});
+        let kept = send(&mut router, "PATCH", &mine, &plugin, Some(change)).await;
+        assert_eq!((kept.0, &kept.1["action"]["reportTo"]), (200, &free.into()), "{who}: {kept:?}");
+    }
 }
 
 /// A one-shot is made with the defaults a one-shot has, is listed with the
@@ -501,10 +584,14 @@ async fn a_deleted_schedule_and_its_runs_are_gone() {
 #[tokio::test]
 async fn a_schedule_from_a_newer_version_is_listed_refused_and_deletable() {
     let (_dir, state, cwd) = state_with(crate::app::register_providers);
-    let made = create_schedule(State(state.clone()), person(), ApiJson(schedule_body(&cwd, serde_json::json!({"name": "nightly"}))))
-        .await
-        .expect("created")
-        .0;
+    let made = create_schedule(
+        State(state.clone()),
+        person(),
+        ApiJson(schedule_body(&cwd, serde_json::json!({"name": "nightly"}))),
+    )
+    .await
+    .expect("created")
+    .0;
     let db = droppen_instance::db::at(state.paths.instance_db());
     let row = || db.schedules_read(|s| s.get(&made.id)).expect("read").expect("there");
     let mut newer = row();

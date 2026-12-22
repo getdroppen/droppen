@@ -6210,7 +6210,8 @@ export interface components {
             askedBy: string;
             /**
              * @description What was changed since a person last had a say: `created` for a new
-             *     schedule, else the fields.
+             *     schedule, else the fields. `state` is one that was completed or expired
+             *     and goes on again, `runCount` one whose runs are counted anew.
              */
             changed: string[];
             /** @description The state it has once it is approved. */

@@ -95,7 +95,7 @@ fn changing() -> [ToolDef; 4] {
         },
         ToolDef {
             name: "update_schedule",
-            description: "Change a schedule; what you leave out stays. enabled pauses or resumes it. action changes the fields it names, null taking one away, e.g. {\"action\": {\"reportTo\": \"self\"}}. Changing what such a schedule runs, its name or how long it goes on makes it wait for approval again.",
+            description: "Change a schedule; what you leave out stays. enabled pauses or resumes it. action changes the fields it names, null taking one away, e.g. {\"action\": {\"reportTo\": \"self\"}}. When its permission is dangerous or not known, changing what it runs, its name or how long it goes on, or starting it over once it is finished, makes it wait for approval again.",
             input_schema: json!({
                 "type": "object",
                 "required": ["id"],

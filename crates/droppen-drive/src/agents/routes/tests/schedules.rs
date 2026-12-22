@@ -5,9 +5,10 @@ use super::*;
 
 use droppen_http::config::AgentSchedules;
 use droppen_http::extract::deserialize_json;
+use droppen_http::openapi_ext::Nullable;
 use serde_json::json;
 
-use crate::schedule::model::{ScheduleApprovedRun, ScheduleRunsQuery, ScheduleStatus, ScheduleTrigger};
+use crate::schedule::model::{ScheduleAction, ScheduleApprovedRun, ScheduleRunsQuery, ScheduleStatus, ScheduleTrigger};
 use crate::schedule::{approval, runner, store as schedules, testing, ScheduleState};
 
 /// The harness with the session `boss` on it, and a directory to work in.
@@ -306,6 +307,70 @@ async fn what_a_session_may_not_ask_for_is_refused_and_nothing_is_stored() {
     update(&state, "often", json!({"action": {"title": "t"}})).await.expect("changed");
 }
 
+/// A schedule that was approved and is done is not started over by the session:
+/// not with another time, and not by switching it on. A person may, and a run
+/// by hand stays what it was.
+#[tokio::test]
+async fn a_dangerous_one_that_is_done_is_not_started_over() {
+    let (_dir, state, _cfg, cwd) = with_boss();
+    let db = schedules::db(&state.paths);
+    let person = approval::Writer::Person("user:ada".into());
+    let done = |id: &str, permission: &str| {
+        let ScheduleAction::StartSession(mut start) = testing::start(&cwd, "go");
+        start.permission = Nullable(Some(permission.into()));
+        let once = ScheduleTrigger::At("2026-01-01T00:00:00.000Z".into());
+        let mut stored = testing::schedule(id, once, ScheduleAction::StartSession(start), ScheduleStatus::Active);
+        stored.body_mut().run_count = 1;
+        stored.set_status(ScheduleStatus::Completed, 1);
+        testing::put(&db, stored);
+        id.to_string()
+    };
+    let again = json!({"trigger": {"at": "2099-01-01T00:00:00Z"}});
+    let id = done("dangerous", "bypassPermissions");
+    assert_eq!(run(&state, &id).await.expect("ran")["status"], "started", "by hand it may run again");
+    let over = update(&state, &id, again.clone()).await.expect("changed");
+    assert_eq!((&over["state"], &over["nextRunAt"]), (&json!("needs_approval"), &Value::Null));
+    assert_eq!(over["approval"]["changed"], json!(["state", "runCount"]));
+    let id = done("switched", "bypassPermissions");
+    let mut later = testing::get(&db, &id);
+    later.body_mut().set_trigger(&ScheduleTrigger::Cron("0 9 * * *".into()));
+    later.body_mut().max_runs = Some(1);
+    testing::put(&db, later);
+    let over = update(&state, &id, json!({"enabled": true})).await.expect("changed");
+    assert_eq!(
+        (&over["state"], &over["approval"]["changed"]),
+        (&json!("needs_approval"), &json!(["state", "runCount"]))
+    );
+
+    let id = done("safe", "auto");
+    assert_eq!(update(&state, &id, again.clone()).await.expect("changed")["state"], "active");
+    let id = done("mine", "bypassPermissions");
+    let patch = serde_json::from_value(again).expect("a patch");
+    let mine = crate::schedule::api::update(&state, &person, &id, patch, None).await.expect("changed");
+    assert_eq!(mine.state, ScheduleStatus::Active, "a person starts it over");
+}
+
+/// What a person wrote as `reportTo` before is no reason to refuse a session's
+/// change of something else, and it cannot put other words there.
+#[tokio::test]
+async fn a_report_to_that_was_there_is_left_alone() {
+    let (_dir, state, _cfg, cwd) = with_boss();
+    let person = approval::Writer::Person("user:ada".into());
+    let body = json!({"trigger": {"cron": "0 9 * * *"}, "action": {"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "go", "reportTo": "whoever is there"}});
+    let (made, _) = crate::schedule::api::create(&state, &person, serde_json::from_value(body).expect("a body"), None)
+        .await
+        .expect("created");
+    let changed = update(&state, &made.id, json!({"action": {"title": "t"}})).await.expect("changed");
+    assert_eq!(
+        (&changed["action"]["title"], &changed["action"]["reportTo"]),
+        (&json!("t"), &json!("whoever is there"))
+    );
+    let error = update(&state, &made.id, json!({"action": {"reportTo": "whoever else"}})).await;
+    refused(&error.expect_err("refused"), 400, "session ref");
+    let gone = update(&state, &made.id, json!({"action": {"reportTo": null}})).await.expect("changed");
+    assert_eq!(gone["action"].get("reportTo"), None, "{gone}");
+}
+
 #[tokio::test]
 async fn the_list_is_filtered_and_paged() {
     let (_dir, state, _cfg, cwd) = with_boss();
@@ -342,6 +407,8 @@ async fn the_list_is_filtered_and_paged() {
         (json!({}), vec!["a", "b", "c", "schedule mine"]),
         (json!({"reportTo": "self"}), vec!["a", "c"]),
         (json!({"createdBy": "self"}), vec!["a", "b", "c"]),
+        (json!({"reportTo": " self "}), vec!["a", "c"]),
+        (json!({"reportTo": " codex/other "}), vec!["b"]),
         (json!({"state": "paused"}), vec!["schedule mine"]),
         (json!({"cwd": "/elsewhere"}), vec!["schedule mine"]),
         (json!({"cwd": "/else"}), vec![]),

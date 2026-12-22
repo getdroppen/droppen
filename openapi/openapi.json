@@ -5708,7 +5708,7 @@
             "type": "string"
           },
           "changed": {
-            "description": "What was changed since a person last had a say: `created` for a new\nschedule, else the fields.",
+            "description": "What was changed since a person last had a say: `created` for a new\nschedule, else the fields. `state` is one that was completed or expired\nand goes on again, `runCount` one whose runs are counted anew.",
             "items": {
               "type": "string"
             },

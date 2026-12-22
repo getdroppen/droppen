@@ -19,13 +19,16 @@
 //!
 //! # The rule
 //!
-//! [`change`] applies every write to an existing schedule, and [`created`]
-//! looks at a new one. After the write, a schedule that is not safe waits when
+//! [`Write::change`] applies every write to an existing schedule, and
+//! [`Write::created`] looks at a new one. After the write, a schedule that is
+//! not safe waits when
 //!
 //! * a session made it;
 //! * a session changed something the approval was about ([`guarded`]): what is
 //!   run, where, as whom, with which permission, under which name, or for how
-//!   long;
+//!   long. One that is done, its one time or its end gone by or its `maxRuns`
+//!   reached, was approved for no more than that, so starting it over counts
+//!   as well;
 //! * it was waiting already, whoever wrote.
 //!
 //! What a person writes never makes a schedule wait, whatever its permission.
@@ -90,9 +93,9 @@ impl Writer {
 /// own permission modes.
 #[derive(Clone, Copy)]
 pub(crate) struct Write<'a> {
-    pub(crate) writer: &'a Writer,
-    pub(crate) now: SystemTime,
-    pub(crate) providers: &'a ProviderRegistry,
+    writer: &'a Writer,
+    now: SystemTime,
+    providers: &'a ProviderRegistry,
 }
 
 /// Whether the sessions of `body` are known to keep their CLI's guard rails
@@ -147,9 +150,12 @@ pub(crate) fn refusal(stored: &Stored) -> ApiError {
     ))
 }
 
-/// What differs between `before` and `after` that an approval is about, by
-/// field.
-fn guarded(before: &Body, after: &Body) -> Vec<String> {
+/// What differs between `before` and `after`, neither of them waiting, that an
+/// approval is about, by field.
+fn guarded(before: &Stored, after: &Stored) -> Vec<String> {
+    let finished = |stored: &Stored| stored.status().is_some_and(ScheduleStatus::is_finished);
+    let starts_over = finished(before) && !finished(after);
+    let (before, after) = (before.body.clone().unwrap_or_default(), after.body.clone().unwrap_or_default());
     let mut changed = Vec::new();
     let mut note = |differs: bool, field: &str| {
         if differs {
@@ -185,14 +191,17 @@ fn guarded(before: &Body, after: &Body) -> Vec<String> {
         }
         _ => note(before.action != after.action, "action"),
     }
+    // It was done, and was approved for no more than it did.
+    note(starts_over, "state");
+    note(after.run_count < before.run_count, "runCount");
     // Once is not every day.
     let once = |body: &Body| matches!(body.trigger(), Some(ScheduleTrigger::At(_)));
-    note(once(before) && !once(after), "trigger");
-    if !once(before) {
+    note(once(&before) && !once(&after), "trigger");
+    if !once(&before) {
         let end = |body: &Body| body.expires_at.as_deref().and_then(ms_of).unwrap_or(i64::MAX);
-        note(end(after) > end(before), "expiresAt");
+        note(end(&after) > end(&before), "expiresAt");
         let runs = |body: &Body| body.max_runs.unwrap_or(u32::MAX);
-        note(runs(after) > runs(before), "maxRuns");
+        note(runs(&after) > runs(&before), "maxRuns");
     }
     changed
 }
@@ -205,63 +214,70 @@ pub(crate) fn touch(stored: &mut Stored, now: SystemTime) {
     body.updated_at = iso_ms(ms(now).max(last.saturating_add(1)));
 }
 
-/// Make a new schedule wait, if a session made it and it is not safe.
-pub(crate) fn created(stored: &mut Stored, write: &Write) {
-    if let Writer::Agent(who) = write.writer {
-        if !stored.body.as_ref().is_some_and(|body| is_safe(body, write.providers)) {
-            hold(stored, asked(who, vec!["created".to_string()], write.now));
-        }
+impl<'a> Write<'a> {
+    /// A write by `writer` at `now`.
+    pub(crate) fn new(writer: &'a Writer, now: SystemTime, providers: &'a ProviderRegistry) -> Self {
+        Self { writer, now, providers }
     }
-}
 
-/// Apply `change` to a schedule, and decide whether it waits after it.
-/// `change` sees the schedule in the state it has once approved, and says
-/// `None` for nothing to do; the answer is the schedule before and after.
-/// `switches_on` is whether the request asks for the schedule to be on: a
-/// person who does that to a waiting one is told what it waits for.
-pub(crate) fn change(
-    stored: &mut Stored,
-    write: &Write,
-    switches_on: bool,
-    change: impl FnOnce(&mut Stored) -> Result<Option<()>, ApiError>,
-) -> Result<Option<(Stored, Stored)>, ApiError> {
-    let Write { writer, now, providers } = *write;
-    let was = stored.clone();
-    let before = was.body.clone().unwrap_or_default();
-    let waiting = release(stored, now);
-    if change(stored)?.is_none() {
-        return Ok(None);
-    }
-    touch(stored, now);
-    let after = stored.body.clone().unwrap_or_default();
-    let news = match writer {
-        Writer::Person(_) => Vec::new(),
-        Writer::Agent(_) => guarded(&before, &after),
-    };
-    if is_safe(&after, providers) || (waiting.is_none() && news.is_empty()) {
-        if waiting.is_some() {
-            super::reschedule(stored, now);
-        }
-        return Ok(Some((was, stored.clone())));
-    }
-    if switches_on && waiting.is_some() && matches!(writer, Writer::Person(_)) {
-        return Err(refusal(stored));
-    }
-    let approval = match waiting {
-        Some(waiting) if news.is_empty() => waiting,
-        Some(waiting) => {
-            let mut changed = waiting.changed;
-            for field in news {
-                if !changed.contains(&field) {
-                    changed.push(field);
-                }
+    /// Make a new schedule wait, if a session made it and it is not safe.
+    pub(crate) fn created(&self, stored: &mut Stored) {
+        if let Writer::Agent(who) = self.writer {
+            if !stored.body.as_ref().is_some_and(|body| is_safe(body, self.providers)) {
+                hold(stored, asked(who, vec!["created".to_string()], self.now));
             }
-            asked(writer.name(), changed, now)
         }
-        None => asked(writer.name(), news, now),
-    };
-    hold(stored, approval);
-    Ok(Some((was, stored.clone())))
+    }
+
+    /// Apply `change` to a schedule, and decide whether it waits after it.
+    /// `change` sees the schedule in the state it has once approved, and says
+    /// `None` for nothing to do; the answer is the schedule before and after.
+    /// `switches_on` is whether the request asks for the schedule to be on: a
+    /// person who does that to a waiting one is told what it waits for.
+    pub(crate) fn change(
+        &self,
+        stored: &mut Stored,
+        switches_on: bool,
+        change: impl FnOnce(&mut Stored) -> Result<Option<()>, ApiError>,
+    ) -> Result<Option<(Stored, Stored)>, ApiError> {
+        let Self { writer, now, providers } = *self;
+        let was = stored.clone();
+        let waiting = release(stored, now);
+        let before = stored.clone();
+        if change(stored)?.is_none() {
+            return Ok(None);
+        }
+        touch(stored, now);
+        let news = match writer {
+            Writer::Person(_) => Vec::new(),
+            Writer::Agent(_) => guarded(&before, stored),
+        };
+        let safe = stored.body.as_ref().is_some_and(|body| is_safe(body, providers));
+        if safe || (waiting.is_none() && news.is_empty()) {
+            if waiting.is_some() {
+                super::reschedule(stored, now);
+            }
+            return Ok(Some((was, stored.clone())));
+        }
+        if switches_on && waiting.is_some() && matches!(writer, Writer::Person(_)) {
+            return Err(refusal(stored));
+        }
+        let approval = match waiting {
+            Some(waiting) if news.is_empty() => waiting,
+            Some(waiting) => {
+                let mut changed = waiting.changed;
+                for field in news {
+                    if !changed.contains(&field) {
+                        changed.push(field);
+                    }
+                }
+                asked(writer.name(), changed, now)
+            }
+            None => asked(writer.name(), news, now),
+        };
+        hold(stored, approval);
+        Ok(Some((was, stored.clone())))
+    }
 }
 
 /// Let a waiting schedule run, for a person who read it as it was at `seen`.
