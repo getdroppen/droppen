@@ -12,6 +12,7 @@ import { formatRelative } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 import { MachineLink, useMachineNavigate, useSectionPath } from "@/app/machine-route";
+import { clearApiChat } from "./api-chat-store";
 import { useChatList } from "./use-chat-list";
 
 export { useChatList };
@@ -43,6 +44,7 @@ export function ChatLayout() {
       }
     },
     onSuccess: ({ chat, result }) => {
+      if (chat.kind === "api") clearApiChat(machine, chat.id);
       const cleanup = formatArchiveCleanup(result, t);
       if (cleanup) setNotice({ message: cleanup, signal: "warn" });
       void queryClient.invalidateQueries({ queryKey: mq(machine, "chats") });
@@ -82,7 +84,7 @@ export function ChatLayout() {
                       : "/chat/api/$id"
                 }
                 params={{ id: chat.id }}
-                className="block w-full border-b border-border/50 px-2.5 py-1.5 text-left hover:bg-hover"
+                className="block w-full border-b border-border/50 px-2.5 py-1.5 text-left hover:bg-hover max-md:pr-10 pointer-coarse:pr-10 any-pointer-coarse:pr-10"
                 activeProps={{ className: "bg-hover" }}
               >
                 <div className="flex items-center gap-1.5">
@@ -106,10 +108,16 @@ export function ChatLayout() {
               </MachineLink>
               <button
                 type="button"
+                disabled={remove.isPending}
                 title={chat.kind === "api" ? t("delete chat") : t("archive chat")}
-                onClick={() => remove.mutate(chat)} data-signal="failed" className="absolute top-1 right-1 hidden size-4.5 items-center justify-center rounded bg-panel text-muted group-hover:flex hover:text-danger"
+                aria-label={chat.kind === "api" ? t("delete chat") : t("archive chat")}
+                onClick={() => {
+                  if (!remove.isPending) remove.mutate(chat);
+                }}
+                data-signal="failed"
+                className="absolute top-1 right-1 flex size-4.5 items-center justify-center rounded bg-panel text-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-40 max-md:top-1/2 max-md:right-1.5 max-md:size-7 max-md:-translate-y-1/2 max-md:bg-transparent max-md:opacity-100 pointer-coarse:top-1/2 pointer-coarse:right-1.5 pointer-coarse:size-7 pointer-coarse:-translate-y-1/2 pointer-coarse:bg-transparent pointer-coarse:opacity-100 any-pointer-coarse:top-1/2 any-pointer-coarse:right-1.5 any-pointer-coarse:size-7 any-pointer-coarse:-translate-y-1/2 any-pointer-coarse:bg-transparent any-pointer-coarse:opacity-100"
               >
-                <XIcon className="size-3" />
+                <XIcon className="size-3 max-md:size-3.5 pointer-coarse:size-3.5 any-pointer-coarse:size-3.5" />
               </button>
             </div>
           ))}

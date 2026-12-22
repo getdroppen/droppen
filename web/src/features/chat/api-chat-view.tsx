@@ -1,14 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { CaretLeftIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { DiagramRendering, drawsDiagrams, Markdown, MathRendering } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "@/features/sessions/composer-controls";
+import { startApiChatTurn, useApiChatDraft, useApiChatStream } from "@/features/chat/api-chat-store";
 import { takePendingMessage } from "@/features/chat/pending-message";
-import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
 import { useUnsavedState } from "@/lib/unsaved-state";
 import { isSendChord, isSendKeydown } from "@/lib/ime";
@@ -16,68 +16,13 @@ import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
-import { transportFor } from "@/lib/machines/registry";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import { MachineLink } from "@/app/machine-route";
 
-interface StreamEvent {
-  type: "delta" | "done" | "error";
-  text?: string;
-  content?: string;
-  error?: string;
-}
-
-/** POST the message to `machine`'s chat `id` and feed SSE deltas to the callback; resolves when done. */
-async function streamTurn(
-  machine: MachineKey,
-  id: string,
-  text: string,
-  onDelta: (t: string) => void,
-  signal?: AbortSignal,
-): Promise<{ error: string | null }> {
-  const res = await transportFor(machine).fetch(new Request(`/api/api-chats/${id}/message`, {
-    method: "POST",
-    // A streaming response, so this cannot go through the typed client: the
-    // bearer token and the 401 handling its middleware does are by hand.
-    headers: { "content-type": "application/json", ...authHeader() },
-    body: JSON.stringify({ text }),
-    signal,
-  }));
-  if (res.status === 401) noteUnauthorized(`/api/api-chats/${id}/message`);
-  if (!res.ok || !res.body) {
-    const body = (await res.text().catch(() => "")).slice(0, 200);
-    return { error: `HTTP ${res.status}${body ? ` — ${body}` : ""}` };
-  }
-  const reader = res.body.getReader();
-  const onAbort = () => {
-    void reader.cancel().catch(() => undefined);
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let error: string | null = null;
-  try {
-    for (;;) {
-      if (signal?.aborted) break;
-      const { done, value } = await reader.read();
-      if (done || signal?.aborted) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-        try {
-          const evt = JSON.parse(line.slice(5).trim()) as StreamEvent;
-          if (evt.type === "delta" && evt.text) onDelta(evt.text);
-          if (evt.type === "error") error = evt.error ?? "chat request failed";
-        } catch {
-          // partial line; ignored
-        }
-      }
-    }
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
-  }
-  return { error };
+interface StoredApiChatMessage {
+  readonly role: "user" | "assistant";
+  readonly content: string;
+  readonly at: string;
 }
 
 export function ApiChatView() {
@@ -86,9 +31,6 @@ export function ApiChatView() {
   const machine = useMachine();
   return <ApiChatViewInner key={`${machine}:${id}`} id={id} />;
 }
-
-/** Throttle interval for committing incoming SSE deltas to React state. */
-const STREAM_FLUSH_MS = 50;
 
 const ApiChatMessage = memo(function ApiChatMessage({
   role,
@@ -137,17 +79,46 @@ const ApiChatMessage = memo(function ApiChatMessage({
   );
 });
 
+const ApiChatHistory = memo(function ApiChatHistory({
+  messages,
+  model,
+  bubble,
+}: {
+  messages: readonly StoredApiChatMessage[];
+  model: string;
+  bubble: boolean;
+}) {
+  return (
+    <>
+      {messages.map((m, i) => (
+        <ApiChatMessage
+          key={i}
+          role={m.role}
+          content={m.content}
+          model={model}
+          bubble={bubble}
+          streaming={false}
+        />
+      ))}
+    </>
+  );
+});
+
 const ApiChatInput = memo(function ApiChatInput({
+  machine,
+  id,
   model,
   busy,
   onSubmit,
 }: {
+  machine: MachineKey;
+  id: string;
   model: string;
   busy: boolean;
   onSubmit: (message: string) => void;
 }) {
   const { t } = useTranslation();
-  const [text, setText] = useState("");
+  const [text, setText] = useApiChatDraft(machine, id);
   useUnsavedState("api-chat-draft", text.trim().length > 0);
   const enterSendsModifier = useEnterSendsModifier();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -204,29 +175,18 @@ export function ApiChatViewInner({ id }: { id: string }) {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
-  const [streaming, setStreaming] = useState<string | null>(null);
-  const [pendingUser, setPendingUser] = useState<string | null>(null);
-  useUnsavedState("streaming-reply", streaming !== null || pendingUser !== null);
-  const [pendingBaseLen, setPendingBaseLen] = useState<number | null>(null);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const paneVisible = usePaneVisible();
   const queryClient = useQueryClient();
+  const { streaming, pendingUser, pendingBaseLen, sendError, busy } = useApiChatStream(
+    machine,
+    id,
+    paneVisible,
+    queryClient,
+  );
+  useUnsavedState("streaming-reply", streaming !== null || pendingUser !== null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
-  const busyRef = useRef(false);
-  const abortRef = useRef<AbortController | null>(null);
-  const streamFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatLenRef = useRef(0);
-
-  useEffect(
-    () => () => {
-      if (streamFlushRef.current !== null) {
-        clearTimeout(streamFlushRef.current);
-        streamFlushRef.current = null;
-      }
-      abortRef.current?.abort();
-    },
-    [],
-  );
 
   const { data: chat, isPending } = useQuery({
     queryKey: mq(machine, "api-chat", id),
@@ -243,62 +203,14 @@ export function ApiChatViewInner({ id }: { id: string }) {
   const renderDiagrams = drawsDiagrams(prefs);
 
   const send = useCallback(
-    async (message: string) => {
-      if (busyRef.current) return;
-      busyRef.current = true;
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setSendError(null);
-      setPendingBaseLen(chatLenRef.current);
-      setPendingUser(message);
-      setStreaming("");
-      let acc = "";
-      let painted = "";
-      let paintedFirst = false;
-      const flushStream = () => {
-        if (streamFlushRef.current !== null) {
-          clearTimeout(streamFlushRef.current);
-          streamFlushRef.current = null;
-        }
-        if (controller.signal.aborted || acc === painted) return;
-        painted = acc;
-        setStreaming(acc);
-      };
-      const { error } = await streamTurn(
+    (message: string) => {
+      startApiChatTurn({
         machine,
         id,
-        message,
-        (delta) => {
-          if (controller.signal.aborted) return;
-          acc += delta;
-          if (!paintedFirst) {
-            // Paint the first token immediately (0ms added TTFT), then throttle
-            // subsequent chunks so rapid SSE streams coalesce cleanly.
-            paintedFirst = true;
-            flushStream();
-            return;
-          }
-          if (streamFlushRef.current === null) {
-            streamFlushRef.current = setTimeout(flushStream, STREAM_FLUSH_MS);
-          }
-        },
-        controller.signal,
-      ).catch((e: Error) => ({ error: controller.signal.aborted ? null : e.message }));
-      // Always flush the complete final text immediately when the stream ends,
-      // before waiting on query invalidation.
-      flushStream();
-      await queryClient.invalidateQueries({ queryKey: mq(machine, "api-chat", id) });
-      await queryClient.invalidateQueries({ queryKey: mq(machine, "chats") });
-      if (abortRef.current === controller) abortRef.current = null;
-      if (controller.signal.aborted) {
-        busyRef.current = false;
-        return;
-      }
-      setStreaming(null);
-      setPendingUser(null);
-      setPendingBaseLen(null);
-      if (error) setSendError(error);
-      busyRef.current = false;
+        text: message,
+        baseLen: chatLenRef.current,
+        queryClient,
+      });
     },
     [id, machine, queryClient],
   );
@@ -306,20 +218,14 @@ export function ApiChatViewInner({ id }: { id: string }) {
   // First message stashed by the new-chat form arrives here after navigation.
   useEffect(() => {
     const pending = takePendingMessage(machine, id);
-    if (pending) void send(pending);
+    if (pending) send(pending);
   }, [machine, id, send]);
 
   useLayoutEffect(() => {
+    if (!paneVisible) return;
     const el = scrollRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [chat, streaming, pendingUser]);
-
-  const handleSubmit = useCallback(
-    (message: string) => {
-      void send(message);
-    },
-    [send],
-  );
+  }, [paneVisible, chat, streaming, pendingUser]);
 
   if (isPending) return <Spinner className="flex-1" />;
   if (!chat) {
@@ -333,17 +239,20 @@ export function ApiChatViewInner({ id }: { id: string }) {
     );
   }
 
-  // Once the post-stream query refetch already includes the new user+assistant
-  // pair, stop appending local pending/streaming rows so the view never flashes
-  // duplicate messages or remounts the finished reply at a shifted index.
-  const persistedArrived = pendingBaseLen !== null && chat.messages.length >= pendingBaseLen + 2;
-  const showPending = !persistedArrived && pendingUser !== null;
-  const showStreaming = !persistedArrived && streaming !== null;
-  const rows = [
-    ...chat.messages,
-    ...(showPending ? [{ role: "user" as const, content: pendingUser, at: "" }] : []),
-    ...(showStreaming ? [{ role: "assistant" as const, content: streaming, at: "" }] : []),
-  ];
+  // Track user-turn and assistant-reply persistence separately: the server
+  // writes the user message before streaming starts, so a mid-stream refetch
+  // can return N+1 messages while the reply is still arriving.
+  const replyPersisted = pendingBaseLen !== null && chat.messages.length >= pendingBaseLen + 2;
+  const userPersisted =
+    replyPersisted ||
+    (pendingBaseLen !== null &&
+      pendingUser !== null &&
+      chat.messages.length >= pendingBaseLen + 1 &&
+      chat.messages[pendingBaseLen]?.role === "user" &&
+      chat.messages[pendingBaseLen]?.content === pendingUser);
+  const showPending = !userPersisted && pendingUser !== null;
+  const showStreaming = !replyPersisted && streaming !== null;
+  const isEmpty = chat.messages.length === 0 && !showPending && !showStreaming;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -361,36 +270,46 @@ export function ApiChatViewInner({ id }: { id: string }) {
       <div
         ref={scrollRef}
         onScroll={() => {
+          if (!paneVisible) return;
           const el = scrollRef.current;
           if (el) stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
         className="min-h-0 flex-1 overflow-y-auto px-3 py-2"
       >
         <MathRendering.Provider value={renderMath}>
-        <DiagramRendering.Provider value={renderDiagrams}>
-        {rows.map((m, i) => (
-          <ApiChatMessage
-            key={i}
-            role={m.role}
-            content={m.content}
-            model={chat.model}
-            bubble={bubble}
-            streaming={showStreaming && i === rows.length - 1}
-          />
-        ))}
-        </DiagramRendering.Provider>
+          <DiagramRendering.Provider value={renderDiagrams}>
+            <ApiChatHistory messages={chat.messages} model={chat.model} bubble={bubble} />
+            {showPending && (
+              <ApiChatMessage
+                role="user"
+                content={pendingUser}
+                model={chat.model}
+                bubble={bubble}
+                streaming={false}
+              />
+            )}
+            {showStreaming && (
+              <ApiChatMessage
+                role="assistant"
+                content={streaming}
+                model={chat.model}
+                bubble={bubble}
+                streaming
+              />
+            )}
+          </DiagramRendering.Provider>
         </MathRendering.Provider>
-        {rows.length === 0 && (
+        {isEmpty && (
           <div className="p-3 font-mono text-2xs text-faint">{t("no messages yet")}</div>
         )}
       </div>
-      <div className="shrink-0 border-t border-border bg-panel">
+      <div className="pb-safe shrink-0 border-t border-border bg-panel">
         {sendError && (
           <div data-signal="failed" className="border-b border-border/50 px-3 py-1 font-mono text-2xs text-danger">
             {sendError}
           </div>
         )}
-        <ApiChatInput model={chat.model} busy={streaming !== null} onSubmit={handleSubmit} />
+        <ApiChatInput machine={machine} id={id} model={chat.model} busy={busy} onSubmit={send} />
       </div>
     </div>
   );
