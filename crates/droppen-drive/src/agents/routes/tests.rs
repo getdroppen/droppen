@@ -277,6 +277,7 @@ impl Transcripts for MockReader {
 struct MockRuns {
     source: Source,
     host: Arc<RunHost>,
+    cfg: Arc<Mutex<HarnessConfig>>,
 }
 
 impl ProviderRuns for MockRuns {
@@ -286,7 +287,35 @@ impl ProviderRuns for MockRuns {
     fn host(&self) -> &Arc<RunHost> {
         &self.host
     }
-    fn add_to(&self, _: &mut DriverStatesBuilder) {}
+    fn add_to(&self, builder: &mut DriverStatesBuilder) {
+        let cfg = self.cfg.lock().unwrap();
+        for (source, id) in &cfg.residents {
+            if *source != self.source {
+                continue;
+            }
+            let key = (*source, id.clone());
+            let queued_messages = cfg.queues.get(&key).cloned().unwrap_or_default();
+            let phase = if cfg.busy_sessions.contains(&key) { Phase::Working } else { Phase::Idle };
+            let state = ResidentState {
+                phase,
+                stalled: false,
+                queued: queued_messages.len(),
+                queued_messages,
+                background: usize::from(cfg.background.contains(&key)),
+                tasks: Vec::new(),
+                awaiting_background: false,
+                turn_started_at: None,
+                question: None,
+                permission: None,
+                model: None,
+                turbo: None,
+                permission_mode: None,
+                requested_permission_mode: None,
+                scheduled: None,
+            };
+            builder.resident(self.host.key_of(*source, id), state.into());
+        }
+    }
     fn cli_name(&self) -> &'static str {
         "mock"
     }
@@ -714,6 +743,7 @@ fn register_mock(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegis
             runs: Arc::new(MockRuns {
                 source,
                 host: registry.host.clone(),
+                cfg: cfg.clone(),
             }),
             cfg: cfg.clone(),
         }));

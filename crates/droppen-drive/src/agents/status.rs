@@ -17,7 +17,8 @@
 //!   session handle (Turbo's `session/load`), and an archived session's
 //!   process are not news;
 //! * has been waiting on a permission prompt or a question for longer than
-//!   `[agents] status_waiting_minutes` (`waiting`).
+//!   `[agents] status_waiting_threshold_minutes` (legacy
+//!   `status_waiting_minutes`, default 5; `0` disables `waiting`).
 //!
 //! The receipt travels the ordinary delivery path, so it wakes the receiver
 //! exactly as a cross-session message does.
@@ -28,9 +29,15 @@
 //!   version without `statusReceipts: false`, and unless the `reportTo` turned
 //!   its receipts off (`set_status_receipts`). `reportTo` may name any owned
 //!   session: the same reach `send_message` has;
-//! * every session that asked with `subscribe_status`, for exactly the events
-//!   it named, every time. That includes a `reportTo`: what it subscribes to
-//!   replaces the default, and an empty list mutes that one session.
+//! * every session that asked with `subscribe_status` for this session, for
+//!   exactly the events it named, every time. That includes a `reportTo`: what
+//!   it subscribes to replaces the default, and an empty list mutes that one
+//!   session;
+//! * every session that asked with `subscribe_status` using `target: "*"`, for
+//!   all Droppen-driven sessions it can `read_session` (including sessions
+//!   created later, never itself). Wildcard events combine additively with
+//!   per-session and `reportTo` watches, and each receiver gets at most one
+//!   receipt per event even when matched through multiple roles.
 //!
 //! # Settled `turn_end`s
 //!
@@ -46,8 +53,9 @@
 //! Until then the `turn_end` is held ([`Tracker::held`], and on disk); a later
 //! turn replaces it, and it goes once a child settles, at a look of
 //! [`tick`]'s, or — the liveness bound — when it has been held for
-//! [`StatusReceipts::hold_cap`] (`[agents] status_waiting_minutes`, default 5;
-//! 5 when that is off), counted from the first of the turn_ends it replaced. A
+//! [`StatusReceipts::hold_cap`] (`[agents] status_turn_end_hold_minutes`,
+//! falling back to legacy `status_waiting_minutes`, default 5), counted from
+//! the first of the turn_ends it replaced. A
 //! `turn_end` therefore reaches its `reportTo` at most the hold cap plus one
 //! [`POLL_INTERVAL`] after it was first held, marked `held` and
 //! `busy-children` when the cap sent it; a receiver that cannot take it yet
@@ -122,7 +130,7 @@ mod store;
 
 pub use api::{
     alerts, restore, set_agent_status_receipts, subscribe_agent_status, watch, StatusReceiptsBody, StatusReceiptsResponse, SubscribeStatusBody,
-    SubscribeStatusResponse, AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH,
+    SubscribeStatusResponse, AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH, WILDCARD_TARGET,
 };
 pub use poll::{tick, turn_ended};
 pub use store::set_receipts;
@@ -131,7 +139,7 @@ pub(super) use api::note_bus_input;
 pub(super) use poll::{adopt, archived};
 pub(super) use store::is_reserved_name;
 
-use store::{Held, Watching};
+use store::{Held, Watching, Wildcard};
 
 /// How often [`watch`] looks for exits, long waits and settled `turn_end`s.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -371,6 +379,7 @@ pub struct StatusReceipts {
 #[derive(Debug, Clone)]
 struct Settings {
     waiting_after: Option<Duration>,
+    hold_cap: Duration,
     max_depth: Option<u32>,
     rotation_grace: Duration,
     retry_after: Vec<Duration>,
@@ -383,6 +392,7 @@ impl Default for StatusReceipts {
             tracker: Mutex::new(Tracker::default()),
             settings: Mutex::new(Settings {
                 waiting_after: defaults.status_waiting_after(),
+                hold_cap: defaults.status_turn_end_hold_cap(),
                 max_depth: defaults.status_receipt_max_depth(),
                 rotation_grace: ROTATION_GRACE,
                 retry_after: RETRY_AFTER.to_vec(),
@@ -404,10 +414,11 @@ struct Tracker {
     turn_seq: u64,
     /// Per-subject `turn_seq` at the latest clean turn settlement.
     last_settled: HashMap<String, u64>,
-    /// Turns that ended before anybody watched their session, by session: a
+    /// Turns that ended before per-session lineage landed, by session: a
     /// spawned session's first turn can end before `start_session` has written
-    /// its lineage down ([`adopt`]).
-    unclaimed: HashMap<String, (Instant, TurnEnded)>,
+    /// its lineage down ([`adopt`]). Also remembers receivers already notified
+    /// (for example via wildcard subscriptions) so `adopt` does not duplicate.
+    unclaimed: HashMap<String, (Instant, TurnEnded, HashSet<String>)>,
     /// Receipts being handed over or retried, by `<subject>|<state>`.
     in_flight: HashSet<String>,
     /// The last limit-driven account decision of each session.
@@ -420,10 +431,10 @@ struct Tracker {
     /// Parent -> the sessions it started, messaged, or heard a receipt from,
     /// and when (epoch milliseconds): the children whose settling it waits for.
     links: HashMap<String, HashMap<String, i64>>,
-    /// How many checks in a row found a watched session gone.
+    /// How many checks in a row found a watched session or subscriber gone.
     misses: HashMap<String, u32>,
-    /// The watch index [`tick`] reads, and the look it was built at.
-    index: Option<(Arc<Watching>, u64)>,
+    /// The watch index and wildcard map [`tick`] reads, and the look they were built at.
+    index: Option<(Arc<Watching>, Arc<Wildcard>, u64)>,
     /// How many looks [`tick`] has taken.
     ticks: u64,
     /// The last input token handed out.
@@ -452,14 +463,14 @@ impl Tracker {
         }
     }
 
-    fn stash(&mut self, subject: String, ended: TurnEnded, now: Instant) {
-        self.unclaimed.retain(|_, (at, _)| now.saturating_duration_since(*at) < UNCLAIMED_TTL);
+    fn stash(&mut self, subject: String, ended: TurnEnded, notified: HashSet<String>, now: Instant) {
+        self.unclaimed.retain(|_, (at, _, _)| now.saturating_duration_since(*at) < UNCLAIMED_TTL);
         if self.unclaimed.len() >= UNCLAIMED_MAX {
-            if let Some(oldest) = self.unclaimed.iter().min_by_key(|(_, (at, _))| *at).map(|(key, _)| key.clone()) {
+            if let Some(oldest) = self.unclaimed.iter().min_by_key(|(_, (at, _, _))| *at).map(|(key, _)| key.clone()) {
                 self.unclaimed.remove(&oldest);
             }
         }
-        self.unclaimed.insert(subject, (now, ended));
+        self.unclaimed.insert(subject, (now, ended, notified));
     }
 
     /// Record an input of `kind` as handed to `session`; its token back.
@@ -557,16 +568,24 @@ struct Rotated {
 }
 
 impl StatusReceipts {
-    /// Apply `[agents] status_waiting_minutes` and `status_receipt_max_depth`.
+    /// Apply `[agents]` status-receipt settings (`status_waiting_threshold_minutes`,
+    /// `status_turn_end_hold_minutes`, legacy `status_waiting_minutes`, and
+    /// `status_receipt_max_depth`).
     pub fn configure(&self, settings: &AgentsSettings) {
         let mut held = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         held.waiting_after = settings.status_waiting_after();
+        held.hold_cap = settings.status_turn_end_hold_cap();
         held.max_depth = settings.status_receipt_max_depth();
     }
 
     /// How long a prompt waits before a `waiting` receipt; `None` turns them off.
     pub fn set_waiting_after(&self, after: Option<Duration>) {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).waiting_after = after;
+    }
+
+    /// Maximum time a `reportTo` `turn_end` receipt is held for busy children.
+    pub fn set_hold_cap(&self, cap: Duration) {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner()).hold_cap = cap;
     }
 
     /// The deepest receipt chain passed on; `None` leaves only the rate limit.
@@ -603,11 +622,10 @@ impl StatusReceipts {
     }
 
     /// The longest a `turn_end` is held for the sessions its subject started:
-    /// `[agents] status_waiting_minutes`, or its default when that is off.
+    /// `[agents] status_turn_end_hold_minutes` (falling back to legacy
+    /// `status_waiting_minutes`, default 5).
     pub fn hold_cap(&self) -> Duration {
-        self.settings().waiting_after.unwrap_or(Duration::from_secs(
-            u64::from(droppen_http::config::DEFAULT_AGENT_STATUS_WAITING_MINUTES) * 60,
-        ))
+        self.settings().hold_cap
     }
 
     /// A limit ended a turn of `subject`'s, and the account rotation decided

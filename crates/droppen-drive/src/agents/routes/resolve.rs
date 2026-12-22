@@ -23,7 +23,7 @@ use super::{MAX_REASON_CHARS, MAX_TITLE_CHARS};
 /// Maximum character length of an `idempotencyKey`.
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
 
-pub(super) fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
+pub(in crate::agents) fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
     let chat_dir = chats_cwd(paths);
     if candidate == chat_dir {
         return true;

@@ -361,7 +361,13 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
     assert_eq!(default.max_answers_per_minute(), Some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize));
     assert_eq!(
         default.status_waiting_after(),
-        Some(std::time::Duration::from_secs(u64::from(DEFAULT_AGENT_STATUS_WAITING_MINUTES) * 60))
+        Some(std::time::Duration::from_secs(
+            u64::from(DEFAULT_AGENT_STATUS_WAITING_THRESHOLD_MINUTES) * 60
+        ))
+    );
+    assert_eq!(
+        default.status_turn_end_hold_cap(),
+        std::time::Duration::from_secs(u64::from(DEFAULT_AGENT_STATUS_TURN_END_HOLD_MINUTES) * 60)
     );
 
     let unlimited = AgentsSettings {
@@ -369,27 +375,92 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         max_active_spawned: Some(0),
         max_answers_per_minute: Some(0),
         status_waiting_minutes: Some(0),
+        status_waiting_threshold_minutes: None,
+        status_turn_end_hold_minutes: None,
         status_receipt_max_depth: Some(0),
     };
     assert_eq!(unlimited.max_starts_per_hour(), None);
     assert_eq!(unlimited.max_active_spawned(), None);
     assert_eq!(unlimited.max_answers_per_minute(), None);
     assert_eq!(unlimited.status_waiting_after(), None, "0 turns waiting receipts off");
+    assert_eq!(
+        unlimited.status_turn_end_hold_cap(),
+        std::time::Duration::from_secs(u64::from(DEFAULT_AGENT_STATUS_TURN_END_HOLD_MINUTES) * 60),
+        "legacy 0 leaves hold cap at its default"
+    );
     assert_eq!(unlimited.status_receipt_max_depth(), None, "0 leaves only the rate limit");
     assert_eq!(default.status_receipt_max_depth(), Some(100));
 
-    let capped = AgentsSettings {
+    // Legacy key alone applies to both waiting threshold and turn_end hold cap.
+    let legacy = AgentsSettings {
         max_starts_per_hour: Some(25),
         max_active_spawned: Some(40),
         max_answers_per_minute: Some(15),
         status_waiting_minutes: Some(2),
+        status_waiting_threshold_minutes: None,
+        status_turn_end_hold_minutes: None,
         status_receipt_max_depth: Some(7),
     };
-    assert_eq!(capped.max_starts_per_hour(), Some(25));
-    assert_eq!(capped.max_active_spawned(), Some(40));
-    assert_eq!(capped.max_answers_per_minute(), Some(15));
-    assert_eq!(capped.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
-    assert_eq!(capped.status_receipt_max_depth(), Some(7));
+    assert_eq!(legacy.max_starts_per_hour(), Some(25));
+    assert_eq!(legacy.max_active_spawned(), Some(40));
+    assert_eq!(legacy.max_answers_per_minute(), Some(15));
+    assert_eq!(legacy.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
+    assert_eq!(legacy.status_turn_end_hold_cap(), std::time::Duration::from_secs(120));
+    assert_eq!(legacy.status_receipt_max_depth(), Some(7));
+
+    // Split keys work independently and override legacy key per-setting.
+    let waiting_only = AgentsSettings {
+        status_waiting_threshold_minutes: Some(2),
+        ..AgentsSettings::default()
+    };
+    assert_eq!(waiting_only.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
+    assert_eq!(
+        waiting_only.status_turn_end_hold_cap(),
+        std::time::Duration::from_secs(u64::from(DEFAULT_AGENT_STATUS_TURN_END_HOLD_MINUTES) * 60)
+    );
+
+    let hold_only = AgentsSettings {
+        status_turn_end_hold_minutes: Some(9),
+        ..AgentsSettings::default()
+    };
+    assert_eq!(
+        hold_only.status_waiting_after(),
+        Some(std::time::Duration::from_secs(
+            u64::from(DEFAULT_AGENT_STATUS_WAITING_THRESHOLD_MINUTES) * 60
+        ))
+    );
+    assert_eq!(hold_only.status_turn_end_hold_cap(), std::time::Duration::from_secs(540));
+
+    let overridden = AgentsSettings {
+        status_waiting_minutes: Some(3),
+        status_waiting_threshold_minutes: Some(2),
+        status_turn_end_hold_minutes: Some(8),
+        ..AgentsSettings::default()
+    };
+    assert_eq!(overridden.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
+    assert_eq!(overridden.status_turn_end_hold_cap(), std::time::Duration::from_secs(480));
+
+    let zero_hold_overrides_legacy = AgentsSettings {
+        status_waiting_minutes: Some(3),
+        status_waiting_threshold_minutes: Some(0),
+        status_turn_end_hold_minutes: Some(0),
+        ..AgentsSettings::default()
+    };
+    assert_eq!(zero_hold_overrides_legacy.status_waiting_after(), None);
+    assert_eq!(
+        zero_hold_overrides_legacy.status_turn_end_hold_cap(),
+        std::time::Duration::from_secs(u64::from(DEFAULT_AGENT_STATUS_TURN_END_HOLD_MINUTES) * 60),
+        "explicit 0 on status_turn_end_hold_minutes falls back to default, not legacy"
+    );
+
+    let clamped = AgentsSettings {
+        status_waiting_threshold_minutes: Some(MAX_AGENT_STATUS_MINUTES + 100),
+        status_turn_end_hold_minutes: Some(MAX_AGENT_STATUS_MINUTES + 500),
+        ..AgentsSettings::default()
+    };
+    let max_dur = std::time::Duration::from_secs(u64::from(MAX_AGENT_STATUS_MINUTES) * 60);
+    assert_eq!(clamped.status_waiting_after(), Some(max_dur));
+    assert_eq!(clamped.status_turn_end_hold_cap(), max_dur);
 
     let value = defaults_value();
     let agents = value.get("agents").expect("agents section");
@@ -397,9 +468,53 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         "max_starts_per_hour",
         "max_active_spawned",
         "max_answers_per_minute",
-        "status_waiting_minutes",
         "status_receipt_max_depth",
     ] {
         assert!(agents.get(key).is_some_and(Value::is_integer), "{key} is a typed integer");
     }
+    for key in [
+        "status_waiting_minutes",
+        "status_waiting_threshold_minutes",
+        "status_turn_end_hold_minutes",
+    ] {
+        assert!(
+            agents.get(key).is_none(),
+            "{key} must stay unset in defaults so legacy fallback can tell unset from default"
+        );
+    }
+}
+
+#[test]
+fn split_status_settings_load_from_env_and_toml_with_legacy_fallback() {
+    const NAME: &str = "config::tests::split_status_settings_load_from_env_and_toml_with_legacy_fallback";
+    if !in_isolated_process(NAME, &[("APP_AGENTS__STATUS_WAITING_THRESHOLD_MINUTES", "2")]) {
+        return;
+    }
+    // Env var alone (no config file): waiting = 2m, hold cap = default 5m.
+    let config = load(None).expect("env-only split config loads");
+    assert_eq!(config.agents.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
+    assert_eq!(config.agents.status_turn_end_hold_cap(), std::time::Duration::from_secs(300));
+
+    // Legacy key in TOML sets hold cap while env overrides waiting threshold.
+    std::fs::create_dir_all("configurations").expect("config dir");
+    std::fs::write("configurations/application.toml", "[agents]\nstatus_waiting_minutes = 7\n").expect("toml");
+    let config = load(None).expect("mixed legacy toml + new env loads");
+    assert_eq!(config.agents.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
+    assert_eq!(config.agents.status_turn_end_hold_cap(), std::time::Duration::from_secs(420));
+
+    // Unsetting the new env var lets the legacy TOML key drive both.
+    std::env::remove_var("APP_AGENTS__STATUS_WAITING_THRESHOLD_MINUTES");
+    let config = load(None).expect("legacy-only toml loads");
+    assert_eq!(config.agents.status_waiting_after(), Some(std::time::Duration::from_secs(420)));
+    assert_eq!(config.agents.status_turn_end_hold_cap(), std::time::Duration::from_secs(420));
+
+    // Setting APP_AGENTS__STATUS_TURN_END_HOLD_MINUTES overrides only hold cap.
+    std::env::set_var("APP_AGENTS__STATUS_TURN_END_HOLD_MINUTES", "11");
+    let config = load(None).expect("hold cap env override loads");
+    assert_eq!(config.agents.status_waiting_after(), Some(std::time::Duration::from_secs(420)));
+    assert_eq!(config.agents.status_turn_end_hold_cap(), std::time::Duration::from_secs(660));
+
+    // Invalid string refuses to load rather than silently defaulting.
+    std::env::set_var("APP_AGENTS__STATUS_TURN_END_HOLD_MINUTES", "not-a-number");
+    assert!(load(None).is_err());
 }

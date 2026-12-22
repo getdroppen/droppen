@@ -91,8 +91,11 @@ pub mod scope {
     /// and cold `--resume` restarts.
     pub const SESSION_AGENT_NAMES: &str = "session-agent-names";
     /// Who hears about an agent-bus session's status (`<source>/<id>` ->
-    /// `{ receiptsOff, subscribers: { "<source>/<id>": [event, …] } }`).
+    /// `{ reportToReceipts, subscribers: { "<source>/<id>": [event, …] } }`).
     pub const AGENT_STATUS: &str = "agent-status";
+    /// Sessions subscribed to status events of all Droppen-driven sessions
+    /// (`<source>/<id>` -> `[event, …]`).
+    pub const AGENT_STATUS_ALL: &str = "agent-status-all";
     /// Sessions that turned off the automatic receipts addressed to them as a
     /// `reportTo` (`<source>/<id>` -> when they did, epoch milliseconds).
     pub const AGENT_STATUS_MUTED: &str = "agent-status-muted";

@@ -1,6 +1,7 @@
 //! Turn-end reporting, child settling, held receipts, and periodic exit/wait polling.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,13 +9,15 @@ use droppen_base::time::now_ms;
 use droppen_provider::{has_work_in_flight, Phase};
 use droppen_sessions::account::LimitClass;
 use droppen_sessions::attention::seen::key_of;
-use droppen_sessions::{InjectionRunState, ResidentInfo, Source};
+use droppen_sessions::{InjectionRunState, ResidentInfo, SessionScope, Source};
 
 use crate::Drive;
 
+use super::super::routes::{is_chat, is_chat_path};
+use super::super::store as agent_store;
 use super::super::token::AgentsCaller;
 use super::delivery::{one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot};
-use super::store::{forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching};
+use super::store::{forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching, Wildcard};
 use super::{
     classify_error, Drove, ErrorKind, Rotated, StatusEvent, TurnEnded, ANCESTORS_MAX, DEPTH_FADES_AFTER, DETAIL_CHARS, EXIT_ECHO_WINDOW_MS,
     INDEX_REFRESH_TICKS, PRUNE_EVERY_TICKS, ROTATION_POLL, STALE_INPUT,
@@ -54,15 +57,39 @@ pub async fn turn_ended(
     turn_ended_as(drive, source, id, ended).await;
 }
 
+/// Whether `(source, id)` is an active, owned, non-chat Droppen-driven session
+/// eligible to emit events to wildcard (`target: "*"`) subscribers — matching
+/// single-session `subscribe_status` / `read_session` reach.
+pub(super) async fn is_wildcard_subject(drive: &Drive, source: Source, id: &str) -> bool {
+    if drive.transcripts.is_archived(&drive.paths, source, id).await {
+        return false;
+    }
+    if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, id).await {
+        return summary.scope == SessionScope::Owned && !is_chat(&drive.paths, &summary);
+    }
+    if !drive.providers.has_resident(source, id) {
+        return false;
+    }
+    !agent_store::get_meta(&drive.paths, source, id)
+        .and_then(|meta| meta.cwd)
+        .is_some_and(|cwd| is_chat_path(&drive.paths, Path::new(&cwd)))
+}
+
 pub(super) async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, mut ended: TurnEnded) {
     if ended.outcome == InjectionRunState::Running {
         return;
     }
     let subject = key_of(source, id);
     let queued = ended.resident.as_ref().map(queued_ids).unwrap_or_default();
-    // Query provider residency BEFORE acquiring `agent_status.tracker()` so
-    // tracker and provider server-map locks are never nested (N1).
+    // Query provider residency and wildcard eligibility BEFORE acquiring
+    // `agent_status.tracker()` so tracker and provider/transcript locks are
+    // never nested (N1).
     let has_resident = drive.providers.has_resident(source, id);
+    let wildcard_eligible = if WatchStore(&drive.paths).has_wildcard() {
+        is_wildcard_subject(drive, source, id).await
+    } else {
+        false
+    };
     let found = {
         // Every session's turn is read for what drove it, watched or not: a
         // depth is carried by whoever the session messages next. The look and
@@ -70,10 +97,32 @@ pub(super) async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, 
         // with its lineage or kept until the lineage lands.
         let mut tracker = drive.agent_status.tracker();
         ended.drove = tracker.close_turn(&subject, &queued, ended.at);
-        let found = WatchStore(&drive.paths).watchers_of(&subject);
-        if found.is_empty() {
-            tracker.stash(subject.clone(), ended, Instant::now());
-            None
+        let store = WatchStore(&drive.paths);
+        let per_session = store.watchers_of(&subject, false);
+        let found = if wildcard_eligible {
+            store.watchers_of(&subject, true)
+        } else {
+            per_session.clone()
+        };
+        let relevant = match ended.outcome {
+            InjectionRunState::Ok => StatusEvent::TurnEnd,
+            InjectionRunState::Failed => StatusEvent::Error,
+            InjectionRunState::Running => unreachable!(),
+        };
+        if per_session.is_empty() {
+            let notified: HashSet<String> = found
+                .iter()
+                .filter(|w| w.events.contains(&relevant))
+                .map(|w| w.receiver.clone())
+                .collect();
+            let wants_now = !notified.is_empty();
+            tracker.stash(subject.clone(), ended.clone(), notified, Instant::now());
+            if wants_now {
+                tracker.note_turn_ended(subject.clone(), has_resident, busy_after(&ended), false);
+                Some((found, ended))
+            } else {
+                None
+            }
         } else {
             // Update `alive`, clearing any stale `alive = true` entry if the
             // resident already exited cleanly before this async handler ran.
@@ -83,7 +132,7 @@ pub(super) async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, 
     };
     let poller = StatusPoller(drive);
     if let Some((found, ended)) = found {
-        poller.report_turn(source, id, &subject, &found, ended).await;
+        poller.report_turn(source, id, &subject, &found, ended, false).await;
     }
     poller.flush_ancestors(&subject).await;
 }
@@ -102,9 +151,14 @@ pub(super) fn busy_after(ended: &TurnEnded) -> bool {
 pub(in crate::agents) async fn adopt(drive: &Arc<Drive>, source: Source, id: &str) {
     let subject = key_of(source, id);
     let has_resident = drive.providers.has_resident(source, id);
-    let (found, ended) = {
+    let wildcard_eligible = if WatchStore(&drive.paths).has_wildcard() {
+        is_wildcard_subject(drive, source, id).await
+    } else {
+        false
+    };
+    let (found, ended, skip_repeated) = {
         let mut tracker = drive.agent_status.tracker();
-        let Some((_, mut ended)) = tracker.unclaimed.remove(&subject) else {
+        let Some((_, mut ended, notified)) = tracker.unclaimed.remove(&subject) else {
             return;
         };
         if let Some(track) = tracker.sessions.get_mut(&subject) {
@@ -112,15 +166,19 @@ pub(in crate::agents) async fn adopt(drive: &Arc<Drive>, source: Source, id: &st
             ended.drove.depth = ended.drove.depth.max(opening);
             track.inputs.clear();
         }
-        let found = WatchStore(&drive.paths).watchers_of(&subject);
+        let found: Vec<Watcher> = WatchStore(&drive.paths)
+            .watchers_of(&subject, wildcard_eligible)
+            .into_iter()
+            .filter(|w| !notified.contains(&w.receiver))
+            .collect();
         if found.is_empty() {
             return;
         }
         tracker.note_turn_ended(subject.clone(), has_resident, busy_after(&ended), false);
-        (found, ended)
+        (found, ended, !notified.is_empty())
     };
     let poller = StatusPoller(drive);
-    poller.report_turn(source, id, &subject, &found, ended).await;
+    poller.report_turn(source, id, &subject, &found, ended, skip_repeated).await;
     poller.flush_ancestors(&subject).await;
 }
 
@@ -175,27 +233,47 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
         let cached = tracker
             .index
             .as_ref()
-            .filter(|(_, built)| ticks.saturating_sub(*built) < INDEX_REFRESH_TICKS)
-            .map(|(index, _)| index.clone());
+            .filter(|(_, _, built)| ticks.saturating_sub(*built) < INDEX_REFRESH_TICKS)
+            .map(|(index, wildcard, _)| (index.clone(), wildcard.clone()));
         (cached, ticks.is_multiple_of(PRUNE_EVERY_TICKS))
     };
     if prune {
         prune_rows(drive).await;
     }
-    let watched = match watched.filter(|_| !prune) {
-        Some(watched) => watched,
+    let (watched, wildcard) = match watched.filter(|_| !prune) {
+        Some(pair) => pair,
         None => {
-            let built = Arc::new(WatchStore(&drive.paths).watching());
+            let (built, built_wildcard) = WatchStore(&drive.paths).watching();
+            let built = Arc::new(built);
+            let built_wildcard = Arc::new(built_wildcard);
             let mut tracker = drive.agent_status.tracker();
             let ticks = tracker.ticks;
-            tracker.index = Some((built.clone(), ticks));
-            built
+            tracker.index = Some((built.clone(), built_wildcard.clone(), ticks));
+            (built, built_wildcard)
         }
     };
+    let wildcard_exit = wildcard.values().any(|events| events.contains(&StatusEvent::Exit));
+    let mut exit_subjects: BTreeSet<String> = watched.keys().cloned().collect();
+    if wildcard_exit {
+        let previously_alive: Vec<String> = drive.agent_status.tracker().alive.keys().cloned().collect();
+        for subject in &previously_alive {
+            exit_subjects.insert(subject.clone());
+        }
+        for subject in drive.providers.driver_states().local_resident_keys() {
+            if exit_subjects.contains(&subject) {
+                continue;
+            }
+            if let Some(parsed) = AgentsCaller::parse(&subject) {
+                if is_wildcard_subject(drive, parsed.source(), parsed.id()).await {
+                    exit_subjects.insert(subject);
+                }
+            }
+        }
+    }
     let seq_before = drive.agent_status.tracker().turn_seq;
     let pending = Prompts::pending(drive);
-    let looks: Vec<(String, Option<bool>)> = watched
-        .keys()
+    let looks: Vec<(String, Option<bool>)> = exit_subjects
+        .iter()
         .filter_map(|subject| {
             let parsed = AgentsCaller::parse(subject)?;
             let state = drive.providers.resident_state(parsed.source(), parsed.id());
@@ -207,8 +285,8 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
         .collect();
     let exited: Vec<String> = {
         let mut tracker = drive.agent_status.tracker();
-        tracker.alive.retain(|subject, _| watched.contains_key(subject));
-        tracker.last_settled.retain(|subject, _| watched.contains_key(subject));
+        tracker.alive.retain(|subject, _| exit_subjects.contains(subject));
+        tracker.last_settled.retain(|subject, _| exit_subjects.contains(subject));
         looks
             .into_iter()
             .filter_map(|(subject, look)| match look {
@@ -239,10 +317,15 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
     };
     let poller = StatusPoller(drive);
     for subject in exited {
-        poller.report_exit(&subject, &watched[&subject], now).await;
+        if let Some(found) = watched.get(&subject) {
+            poller.report_exit(&subject, found, now).await;
+        } else {
+            let found = WatchStore(&drive.paths).watchers_of(&subject, true);
+            poller.report_exit(&subject, &found, now).await;
+        }
     }
     if let Some(after) = drive.agent_status.settings().waiting_after {
-        poller.report_waits(&watched, &pending, after, now).await;
+        poller.report_waits(&watched, &wildcard, &pending, after, now).await;
     }
     poller.flush_held(now).await;
 }
@@ -253,7 +336,7 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
 struct StatusPoller<'a>(&'a Arc<Drive>);
 
 impl StatusPoller<'_> {
-    async fn report_turn(&self, source: Source, id: &str, subject: &str, found: &[Watcher], ended: TurnEnded) {
+    async fn report_turn(&self, source: Source, id: &str, subject: &str, found: &[Watcher], ended: TurnEnded, skip_repeated: bool) {
         let drive = self.0;
         let queued = ended.resident.as_ref().is_some_and(|r| r.queued > 0);
         let (event, kind, class) = match ended.outcome {
@@ -302,8 +385,9 @@ impl StatusPoller<'_> {
             .or_else(|| drive.providers.injection_for(source, id).and_then(|injection| injection.finished_at.0))
             .unwrap_or_else(|| format!("@{}", ended.at_ms));
         let key = format!("{}|{}|{length}", event.as_str(), kind.map(ErrorKind::as_str).unwrap_or("-"));
-        let repeated = WatchStore(&drive.paths).read_last(subject).turn.as_deref() == Some(key.as_str())
-            || drive.agent_status.tracker().held.get(subject).is_some_and(|held| held.key == key);
+        let repeated = !skip_repeated
+            && (WatchStore(&drive.paths).read_last(subject).turn.as_deref() == Some(key.as_str())
+                || drive.agent_status.tracker().held.get(subject).is_some_and(|held| held.key == key));
         if repeated {
             tracing::debug!(session = %subject, %key, "agents: status unchanged; no receipt");
             return;
@@ -507,7 +591,7 @@ impl StatusPoller<'_> {
         let drive = self.0;
         let Some(parsed) = AgentsCaller::parse(subject) else { return };
         let receivers: Vec<String> = WatchStore(&drive.paths)
-            .watchers_of(subject)
+            .watchers_of(subject, false)
             .into_iter()
             .filter(|w| w.report_to && w.events.contains(&StatusEvent::TurnEnd))
             .map(|w| w.receiver)
@@ -601,7 +685,7 @@ impl StatusPoller<'_> {
         send_receipts(drive, Slot::Exit(now), notice, receivers, &drove).await;
     }
 
-    async fn report_waits(&self, watched: &Watching, prompts: &Prompts, after: Duration, now: i64) {
+    async fn report_waits(&self, watched: &Watching, wildcard: &Wildcard, prompts: &Prompts, after: Duration, now: i64) {
         let drive = self.0;
         let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
         for (subject, found) in watched {
@@ -610,6 +694,13 @@ impl StatusPoller<'_> {
                 continue;
             };
             if now.saturating_sub(pending.created_ms) < after_ms {
+                continue;
+            }
+            if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
+                continue;
+            }
+            let receivers = receivers_of(found, StatusEvent::Waiting);
+            if receivers.is_empty() {
                 continue;
             }
             if WatchStore(&drive.paths).read_last(subject).waiting.as_deref() == Some(pending.request_id.as_str()) {
@@ -624,7 +715,51 @@ impl StatusPoller<'_> {
             };
             let slot = Slot::Waiting(pending.request_id.clone(), pending.created_ms);
             let drove = self.polled_drove(subject);
-            send_receipts(drive, slot, notice, receivers_of(found, StatusEvent::Waiting), &drove).await;
+            send_receipts(drive, slot, notice, receivers, &drove).await;
+        }
+        if !wildcard.values().any(|events| events.contains(&StatusEvent::Waiting)) {
+            return;
+        }
+        let pending_ids: BTreeSet<&str> = prompts
+            .permissions
+            .keys()
+            .chain(prompts.questions.keys())
+            .map(String::as_str)
+            .collect();
+        for id in pending_ids {
+            for source in drive.providers.sources() {
+                let Some(pending) = prompts.oldest(drive, source, id) else {
+                    continue;
+                };
+                if now.saturating_sub(pending.created_ms) < after_ms {
+                    continue;
+                }
+                let subject = key_of(source, id);
+                if watched.contains_key(&subject) {
+                    continue;
+                }
+                if !is_wildcard_subject(drive, source, id).await {
+                    continue;
+                }
+                let found = WatchStore(&drive.paths).watchers_of(&subject, true);
+                let receivers = receivers_of(&found, StatusEvent::Waiting);
+                if receivers.is_empty() {
+                    continue;
+                }
+                if WatchStore(&drive.paths).read_last(&subject).waiting.as_deref() == Some(pending.request_id.as_str()) {
+                    continue;
+                }
+                let facts = Facts::read(drive, source, id).await;
+                let notice = Notice {
+                    status: if pending.question { "waiting_question" } else { "waiting_permission" }.to_string(),
+                    detail: Some(one_line(&pending.what, DETAIL_CHARS)),
+                    request_id: Some(pending.request_id.clone()),
+                    ..Notice::new(StatusEvent::Waiting, &subject, facts, pending.created_ms, now)
+                };
+                let slot = Slot::Waiting(pending.request_id.clone(), pending.created_ms);
+                let drove = self.polled_drove(&subject);
+                send_receipts(drive, slot, notice, receivers, &drove).await;
+            }
         }
     }
 }
