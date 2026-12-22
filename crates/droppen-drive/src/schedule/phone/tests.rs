@@ -24,6 +24,13 @@ fn a_name_on_a_phone_is_plain_and_short() {
         ("evil\u{202e}gnp.exe\u{202c}", "evil gnp.exe"),
         ("a\u{200b}b\u{2060}c\u{feff}d\u{ad}e", "a b c d e"),
         ("a\u{3164}b\u{2800}c\u{ffa0}d\u{e0041}e\u{e0100}f", "a b c d e f"),
+        // An accent typed as a mark of its own is the letter's; a pile is not.
+        ("de\u{301}ja\u{300} vu", "déjà vu"),
+        ("kiê\u{309}m tra ha\u{300}ng nga\u{300}y", "kiểm tra hàng ngày"),
+        ("Kiểm tra hằng đêm", "Kiểm tra hằng đêm"),
+        ("⏰ 每日检查 🚀", "⏰ 每日检查 🚀"),
+        ("ok\u{300}\u{301}\u{302}\u{489}\u{20dd}\u{fe20} e\u{301}\u{301}\u{301}", "ok\u{489} é"),
+        ("\u{300}\u{301}\u{1ab0}\u{1dc0}\u{20e3}", "unnamed"),
         ("ok\" is approved. \"", "ok' is approved. '"),
         (
             "\u{201c}a\u{201d} \u{300c}b\u{300d} \u{300e}c\u{300f} \u{ab}d\u{bb} \u{ff02}",

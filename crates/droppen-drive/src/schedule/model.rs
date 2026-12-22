@@ -763,8 +763,8 @@ fn whole_action_if_any<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 
 /// Who a schedule is from, where that was not a person, and whom its failures
 /// are told to. Its keys stand beside those of the [`Body`] it is part of, and
-/// what a run does not depend on them: each is in [`Body::ignorable`] where it
-/// is written.
+/// a run does not depend on them: each is in [`Body::ignorable`] where it is
+/// written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Parties {

@@ -34,7 +34,7 @@
 //! slow one cannot hold up the tick behind it, and each writes its own run
 //! when it knows what happened.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::time::MissedTickBehavior;
@@ -95,16 +95,22 @@ impl Budget {
         Self(Mutex::new(Vec::new()))
     }
 
+    /// When the recent ones went out. Whoever panicked with the list in hand
+    /// left it whole: it is added to and cut, no more.
+    fn recent(&self) -> MutexGuard<'_, Vec<Instant>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// How many went out since it was made, or last emptied by a window's end.
     #[cfg(test)]
     pub(super) fn spent(&self) -> usize {
-        self.0.lock().expect("schedule alert limiter poisoned").len()
+        self.recent().len()
     }
 
     /// Take a slot, or report that the window is full.
     pub(super) fn take(&self, now: Instant) -> bool {
-        let mut recent = self.0.lock().expect("schedule alert limiter poisoned");
-        recent.retain(|sent| now.duration_since(*sent) < ALERT_WINDOW);
+        let mut recent = self.recent();
+        recent.retain(|sent| now.saturating_duration_since(*sent) < ALERT_WINDOW);
         if recent.len() >= ALERT_BURST {
             return false;
         }

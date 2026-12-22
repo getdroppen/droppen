@@ -54,7 +54,7 @@ fn a_failure_numbered_anew_is_no_news() {
             session_ref: None,
             error: Some(error.to_string()),
         });
-        note(&mut stored, &run.to_wire().expect("a run")).flatten()
+        note(&mut stored, &run.to_wire().expect("a run")).flatten().map(|news| news.session)
     };
     assert_eq!(heard("claude (pid 40213) went away").as_deref(), Some("claude/boss"));
     assert_eq!(heard("claude (pid 40977) went away"), None);

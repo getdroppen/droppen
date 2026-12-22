@@ -10,9 +10,11 @@ use std::time::Instant;
 
 use droppen_base::text::clip;
 use droppen_instance::paths::Paths;
+use icu_normalizer::ComposingNormalizerBorrowed;
 
 use super::runner::Budget;
 use super::store::Stored;
+use crate::agents::bus::{combining_mark, ignorable};
 
 /// How much of a name a notification shows, in characters.
 const MAX_SHOWN: usize = 40;
@@ -22,12 +24,18 @@ const MAX_SHOWN: usize = 40;
 /// schedule after another takes none of the alerts about those that fail.
 static ASKED: Budget = Budget::new();
 
+/// NFC, from the data compiled into `icu_normalizer`.
+static NFC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
+
 /// `name` as a notification shows it: on one line, with a space for whatever
 /// does not draw or turns the text around, no quote that would end the one it
-/// stands in, and cut to [`MAX_SHOWN`].
+/// stands in, and cut to [`MAX_SHOWN`]. An accent is part of its letter; marks
+/// beyond that, which can be piled up over the words around them, are left out.
 pub(super) fn shown_name(name: &str) -> String {
-    let plain: String = name
+    let plain: String = NFC
+        .normalize(name)
         .chars()
+        .filter(|c| !combining_mark(*c))
         .map(|c| match c {
             c if is_unseen(c) => ' ',
             '"' | '\u{ff02}' | '\u{ab}' | '\u{bb}' | '\u{201c}'..='\u{201f}' | '\u{300c}'..='\u{300f}' | '\u{301d}'..='\u{301f}' => '\'',
@@ -44,9 +52,7 @@ pub(super) fn shown_name(name: &str) -> String {
 /// Whether `c` is a control character, a line break, or one that draws nothing
 /// or changes the direction of what is around it.
 fn is_unseen(c: char) -> bool {
-    c.is_control()
-        || crate::agents::bus::ignorable(c)
-        || matches!(c, '\u{2800}' | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0080}'..='\u{e0fff}')
+    c.is_control() || ignorable(c) || matches!(c, '\u{2800}' | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0080}'..='\u{e0fff}')
 }
 
 /// Ask for approval of `stored`, which has just begun to wait for it.

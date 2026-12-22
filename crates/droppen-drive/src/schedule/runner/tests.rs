@@ -574,3 +574,21 @@ fn the_alert_budget_is_spent_and_then_refilled() {
         "the window rolls forward"
     );
 }
+
+/// Whoever changes a schedule takes from a budget. A thread that panicked with
+/// it in hand does not make each of them panic after it.
+#[test]
+fn a_budget_outlives_whoever_panics_with_it() {
+    let (budget, now) = (Budget::new(), Instant::now());
+    assert!(budget.take(now));
+    let ended = std::thread::scope(|scope| {
+        let holds = scope.spawn(|| {
+            let _recent = budget.0.lock().expect("nobody has panicked yet");
+            panic!("with the budget in hand");
+        });
+        holds.join()
+    });
+    assert!(ended.is_err() && budget.0.is_poisoned());
+    assert!(budget.take(now), "one more");
+    assert_eq!(budget.spent(), 2, "and what was spent still counts");
+}

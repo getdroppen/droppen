@@ -229,6 +229,52 @@ async fn a_notice_nobody_takes_is_written_into_the_run() {
     );
 }
 
+/// A notice that fails late, when its session took long to start, takes nothing
+/// back that was told meanwhile: another session, or for another reason.
+#[tokio::test]
+async fn a_notice_that_fails_late_leaves_what_was_told_since() {
+    for another_session in [true, false] {
+        let (dir, state, cfg, _) = with_target();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).expect("a directory");
+        let id = id_of(&create(&state, telling("self", start(&work.to_string_lossy()))).await.expect("created"));
+        cfg.lock().unwrap().fail_start = true;
+        let (begins, begun) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        cfg.lock()
+            .unwrap()
+            .send_gates
+            .insert((Source::Claude, "boss".to_string()), (begins, released));
+        let late = tokio::spawn({
+            let (state, id) = (state.clone(), id.clone());
+            async move { comes(&state, &id).await }
+        });
+        let begun = tokio::time::timeout(Duration::from_secs(20), begun).await;
+        begun.expect("the first notice is on its way").expect("open");
+
+        let hears = match another_session {
+            true => {
+                update(&state, &id, json!({"notifyOnFailure": "claude/target"})).await.expect("changed");
+                "target"
+            }
+            false => {
+                std::fs::remove_dir(&work).expect("removed");
+                "boss"
+            }
+        };
+        assert_eq!(comes(&state, &id).await.warning.0, None);
+        assert_eq!(got(&cfg, hears).len(), 1);
+
+        cfg.lock().unwrap().fail_send = true;
+        release.send(()).expect("waiting");
+        let warning = late.await.expect("a run").warning.0.expect("a warning");
+        assert!(warning.starts_with("claude/boss was to be told of this and was not"), "{warning}");
+        cfg.lock().unwrap().fail_send = false;
+        assert_eq!(comes(&state, &id).await.warning.0, None);
+        assert_eq!(got(&cfg, hears).len(), 1, "told already, another session: {another_session}");
+    }
+}
+
 /// A notice counts toward the hour of the session it goes to, like any message
 /// of a schedule, and is no hop of anybody's.
 #[tokio::test]

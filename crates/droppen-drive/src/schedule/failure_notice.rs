@@ -33,9 +33,7 @@ use droppen_instance::db::StoreResult;
 
 use super::launch::{refusal_text, run_ref};
 use super::message;
-#[cfg(doc)]
-use super::model::Parties;
-use super::model::{ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger};
+use super::model::{Body, Parties, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger};
 use super::runner::Claim;
 use super::store::{self, Run, Stored};
 use super::ScheduleState;
@@ -76,10 +74,31 @@ fn gist(reason: &str) -> String {
     clip(&out, MAX_GIST)
 }
 
+/// What a session is to be told, as [`note`] noted it with the schedule.
+struct News {
+    /// The session.
+    session: String,
+    /// What is wrong, as [`gist`] has it.
+    gist: String,
+}
+
+impl News {
+    /// Whether `body` says this still: since it was noted, no other session was
+    /// named and nothing else is what was told last.
+    fn stands_in(&self, body: &Body) -> bool {
+        let Parties {
+            notify_on_failure,
+            told_failure,
+            ..
+        } = &body.parties;
+        notify_on_failure.as_ref() == Some(&self.session) && told_failure.as_ref() == Some(&self.gist)
+    }
+}
+
 /// Note on `stored` what `run` says is wrong with its runs, if that is news.
-/// `None` when it is not, and otherwise the session to tell, if something is
-/// wrong now.
-fn note(stored: &mut Stored, run: &ScheduleRun) -> Option<Option<String>> {
+/// `None` when it is not, and otherwise what to tell, if something is wrong
+/// now.
+fn note(stored: &mut Stored, run: &ScheduleRun) -> Option<Option<News>> {
     let wrong = trouble(run)?.map(gist);
     if wrong.is_some() && run.trigger == ScheduleRunTrigger::Manual {
         return None;
@@ -89,9 +108,9 @@ fn note(stored: &mut Stored, run: &ScheduleRun) -> Option<Option<String>> {
     if body.parties.told_failure == wrong {
         return None;
     }
-    let tell = wrong.is_some().then_some(session);
+    let news = wrong.clone().map(|gist| News { session, gist });
     body.set_told_failure(wrong);
-    Some(tell)
+    Some(news)
 }
 
 /// After `claim` made `run`: tell the session its schedule names what is wrong,
@@ -102,21 +121,22 @@ pub(super) async fn after(state: &ScheduleState, claim: &Claim, run: ScheduleRun
     let noted = store::update(&store::db(&state.paths), &claim.schedule_id, |stored| {
         Ok::<_, store::Refused>(note(stored, &run))
     });
-    let session = match noted {
-        Ok(Ok(Some(Some(session)))) => session,
+    let news = match noted {
+        Ok(Ok(Some(Some(news)))) => news,
         Ok(_) => return run,
         Err(error) => {
             tracing::warn!(schedule = %claim.name, %error, "cannot note that a schedule's runs fail");
             return run;
         }
     };
-    let Err(refusal) = tell(state, claim, &session, &run).await else {
+    let session = &news.session;
+    let Err(refusal) = tell(state, claim, session, &run).await else {
         tracing::info!(schedule = %claim.name, %session, "told a session that a schedule's run failed");
         return run;
     };
     let why = format!("{session} was to be told of this and was not: {}", refusal_text(&refusal));
     tracing::warn!(schedule = %claim.name, why, "a schedule's failure notice was not delivered");
-    match not_told(state, &run, &why) {
+    match not_told(state, &run, &news, &why) {
         Ok(changed) => changed.unwrap_or(run),
         Err(error) => {
             tracing::warn!(schedule = %claim.name, %error, "cannot note that a failure notice was not delivered");
@@ -141,13 +161,17 @@ async fn tell(state: &ScheduleState, claim: &Claim, session: &str, run: &Schedul
     deliver::deliver(state.drive.clone(), state.global.clone(), delivery).await.map(|_| ())
 }
 
-/// Write down that nobody was told of `run`, because of `why`: on the run, for
-/// whoever reads it, and on its schedule, for the next one that fails.
-fn not_told(state: &ScheduleState, run: &ScheduleRun, why: &str) -> StoreResult<Option<ScheduleRun>> {
+/// Write down that nobody was told `news` of `run`, because of `why`: on the
+/// run, for whoever reads it, and on its schedule, for the next one that fails.
+/// The schedule may say something else by now, that a later run was told of:
+/// that stays.
+fn not_told(state: &ScheduleState, run: &ScheduleRun, news: &News, why: &str) -> StoreResult<Option<ScheduleRun>> {
     store::db(&state.paths).schedules(|s| {
         if let Some(mut stored) = s.get(&run.schedule_id)?.map(Stored::from_row).filter(Stored::is_known) {
-            stored.body_mut().set_told_failure(None);
-            store::put(s, &mut stored)?;
+            if news.stands_in(stored.body_mut()) {
+                stored.body_mut().set_told_failure(None);
+                store::put(s, &mut stored)?;
+            }
         }
         let Some(mut run) = s.run(&run.run_id)?.map(Run::from_row) else {
             return Ok(None);
