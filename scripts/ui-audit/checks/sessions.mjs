@@ -3276,7 +3276,16 @@ async function auditSessionMobile(theme, view, context) {
       fail(`session-mobile.session.${label}.present`, null, `${label} button present`);
       continue;
     }
-    if (chip.radius !== "4px") fail(`session-mobile.session.${label}.radius`, chip, `${label} uses 4px rounded-sm`);
+    const expectedRadius = label === "jump" ? "6px" : "4px";
+    if (chip.radius !== expectedRadius) {
+      fail(`session-mobile.session.${label}.radius`, chip, `${label} uses ${expectedRadius} ${label === "jump" ? "rounded-md" : "rounded-sm"}`);
+    }
+    if (label === "jump") {
+      const expectedSize = view.name === "mobile" ? 36 : 28;
+      if (Math.abs(chip.h - expectedSize) > 1 || Math.abs(chip.w - expectedSize) > 1) {
+        fail("session-mobile.session.jump.size", chip, `jump button measures ${expectedSize}×${expectedSize}px on ${view.name}`);
+      }
+    }
     if (view.name === "mobile" && ["agent", "meta", "drift", "account"].includes(label) && Math.abs(chip.h - 36) > 1) {
       fail(`session-mobile.session.${label}.touch-height`, chip, `${label} measures 36px on touch`);
     }
