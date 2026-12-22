@@ -192,13 +192,20 @@ impl AgentsSettings {
         std::time::Duration::from_secs(u64::from(minutes) * 60)
     }
 
-    /// Any configured status-receipt minute setting that exceeds
+    /// Any effective status-receipt minute setting that exceeds
     /// [`MAX_AGENT_STATUS_MINUTES`] and will be clamped, as `(key, raw_value)`.
+    ///
+    /// Legacy `status_waiting_minutes` is reported only when it actually takes
+    /// effect (at least one of the split keys is unset).
     pub fn clamped_status_minutes(&self) -> Vec<(&'static str, u32)> {
+        let legacy_effective = self.status_waiting_threshold_minutes.is_none() || self.status_turn_end_hold_minutes.is_none();
         [
             ("status_waiting_threshold_minutes", self.status_waiting_threshold_minutes),
             ("status_turn_end_hold_minutes", self.status_turn_end_hold_minutes),
-            ("status_waiting_minutes", self.status_waiting_minutes),
+            (
+                "status_waiting_minutes",
+                legacy_effective.then_some(self.status_waiting_minutes).flatten(),
+            ),
         ]
         .into_iter()
         .filter_map(|(key, value)| value.filter(|v| *v > MAX_AGENT_STATUS_MINUTES).map(|v| (key, v)))

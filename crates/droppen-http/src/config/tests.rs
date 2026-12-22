@@ -462,13 +462,41 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
     let max_dur = std::time::Duration::from_secs(u64::from(MAX_AGENT_STATUS_MINUTES) * 60);
     assert_eq!(clamped.status_waiting_after(), Some(max_dur));
     assert_eq!(clamped.status_turn_end_hold_cap(), max_dur);
+    // When both split keys are set, legacy status_waiting_minutes is overridden and not warned.
     assert_eq!(
         clamped.clamped_status_minutes(),
         vec![
             ("status_waiting_threshold_minutes", MAX_AGENT_STATUS_MINUTES + 100),
             ("status_turn_end_hold_minutes", MAX_AGENT_STATUS_MINUTES + 500),
-            ("status_waiting_minutes", MAX_AGENT_STATUS_MINUTES + 1),
         ]
+    );
+    // When both split keys are within range, an out-of-range overridden legacy key emits no warning.
+    assert!(AgentsSettings {
+        status_waiting_threshold_minutes: Some(2),
+        status_turn_end_hold_minutes: Some(5),
+        status_waiting_minutes: Some(MAX_AGENT_STATUS_MINUTES + 50),
+        ..AgentsSettings::default()
+    }
+    .clamped_status_minutes()
+    .is_empty());
+    // When at least one split key is unset, an out-of-range legacy key is in effect and reported.
+    assert_eq!(
+        AgentsSettings {
+            status_waiting_threshold_minutes: Some(2),
+            status_turn_end_hold_minutes: None,
+            status_waiting_minutes: Some(MAX_AGENT_STATUS_MINUTES + 50),
+            ..AgentsSettings::default()
+        }
+        .clamped_status_minutes(),
+        vec![("status_waiting_minutes", MAX_AGENT_STATUS_MINUTES + 50)]
+    );
+    assert_eq!(
+        AgentsSettings {
+            status_waiting_minutes: Some(MAX_AGENT_STATUS_MINUTES + 1),
+            ..AgentsSettings::default()
+        }
+        .clamped_status_minutes(),
+        vec![("status_waiting_minutes", MAX_AGENT_STATUS_MINUTES + 1)]
     );
     assert!(default.clamped_status_minutes().is_empty());
     assert!(AgentsSettings {

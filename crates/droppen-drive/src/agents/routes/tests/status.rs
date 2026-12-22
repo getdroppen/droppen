@@ -2004,7 +2004,7 @@ async fn deduplication_across_report_to_single_session_and_wildcard_identities()
 }
 
 #[tokio::test]
-async fn wildcard_rejects_turn_end_and_three_wildcard_subscribers_do_not_loop() {
+async fn wildcard_rejects_turn_end_and_error_receipts_do_not_cascade_on_clean_turns() {
     let (dir, state, cfg) = build_harness();
     for id in ["w1", "w2", "w3", "worker"] {
         add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
@@ -2025,7 +2025,8 @@ async fn wildcard_rejects_turn_end_and_three_wildcard_subscribers_do_not_loop() 
     assert_eq!(single.events, vec![StatusEvent::TurnEnd]);
     subscribe(&state, "w1", "claude/worker", &[]).await.expect("clear single-session sub");
 
-    // Three wildcard subscribers on waiting/error/exit never loop on turn completions.
+    // Three wildcard subscribers on waiting/error/exit each receive one error receipt and no extra
+    // receipts when they finish their own turns cleanly.
     for watcher in ["w1", "w2", "w3"] {
         subscribe(&state, watcher, "*", &["waiting", "error", "exit"])
             .await
@@ -2040,7 +2041,7 @@ async fn wildcard_rejects_turn_end_and_three_wildcard_subscribers_do_not_loop() 
     }
 
     // Error on worker notifies each of w1/w2/w3 once; when each finishes its own turn cleanly,
-    // no further receipts cascade between them.
+    // no further receipts are sent to the other wildcard subscribers.
     say(&cfg, "worker", "boom");
     ended(&state, "worker", InjectionRunState::Failed, Some("API Error: 500")).await;
     for watcher in ["w1", "w2", "w3"] {
@@ -2052,7 +2053,7 @@ async fn wildcard_rejects_turn_end_and_three_wildcard_subscribers_do_not_loop() 
         assert_eq!(
             sent_to(&cfg, watcher).len(),
             1,
-            "{watcher} must not enter a receipt loop after clean turns"
+            "{watcher} must not receive extra receipts after clean turns"
         );
     }
 

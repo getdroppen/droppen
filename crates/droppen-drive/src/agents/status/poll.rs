@@ -249,6 +249,10 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
                     // If a turn settled cleanly after `seq_before` was captured,
                     // a `busy = true` reading from `looks` is stale and must not
                     // overwrite the settled state back to `true`.
+                    // Trade-off: if a brand-new turn opens and crashes within this
+                    // same poll tick before the next tick observes it, its exit
+                    // receipt would be skipped (its synchronous turn-failure
+                    // receipt still fires via `Alerts::turn`).
                     let stale_busy = busy
                         && tracker
                             .last_settled
