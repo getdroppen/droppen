@@ -1,48 +1,45 @@
-//! Scheduled tasks: a cron expression, a prompt, and a directory to run it in.
+//! Schedules: at a time, or every time an expression comes round, do something.
 //!
-//! The whole feature is one sentence — *at nine every morning, start a session
-//! in this repository with this prompt* — and most of the design work went into
-//! what it deliberately does **not** do.
+//! The something is an [`model::ScheduleAction`]. Today there is one, starting a new
+//! session in a directory with a prompt; the action is an enum, and the store
+//! keeps its kind and its target as columns, so another can be added without
+//! moving any data. A schedule is either recurring (a cron expression) or a
+//! one-shot (a moment), and every time it is acted on leaves a run
+//! ([`model::ScheduleRun`]): what was due, what happened, the session it
+//! started and how that session's first turn ended.
 //!
-//! # It only ever starts a new session
+//! # Which CLI
 //!
-//! The obvious second half is "and send this to an existing session", and it is
-//! absent on purpose. A send has to pass
-//! [`droppen_sessions::TranscriptSources::sendability`], find the session still
-//! writable, and either reach a resident or respawn one with a matching
-//! fingerprint; every one of those is a decision a *person* was making
-//! when the send was a button, and a timer that makes them unattended has no way
-//! to be told it guessed wrong. Starting a new session has none of that: the
-//! session does not exist yet, so nothing about it can be in the wrong state.
-//! Injection into an existing session is a later version's problem.
-//!
-//! Both CLIs, though: which one a task runs is a field on it, because
+//! Which one a schedule runs is a field on it, because
 //! [`droppen_provider::ProviderRegistry::start_new_session`] already takes a [`Source`] and there is
-//! nothing about a timer that prefers one. The two differ in three places, all of
+//! nothing about a timer that prefers one. They differ in three places, all of
 //! them handled rather than papered over — the flag values each accepts (see
 //! [`droppen_provider::models::Models::accepted_efforts`] and
 //! [`droppen_provider::models::Models::permission_is_known`]), what "still busy" means (see
 //! [`runner`]), and the fact that only a claude spawn is decorated with the
-//! `rh-notify` skill, so a codex session started by a task cannot nudge a phone
-//! from inside itself. That last one is Claude Code's own mechanism and not
-//! something this feature can lend to codex; the scheduler's *own* failures are
-//! reported either way.
+//! `rh-notify` skill, so a codex session started by a schedule cannot nudge a
+//! phone from inside itself. The scheduler's *own* failures are reported
+//! either way.
 //!
-//! # Missed runs are not made up
+//! # Missed times
 //!
-//! A task whose time passed while the server was down does not run at startup.
-//! The runner recomputes every schedule from the current time and lets the gap
-//! go. Two reasons, and they are the same reason twice: a nine-in-the-morning
-//! review that arrives at four in the afternoon is answering a question about a
-//! morning that is over, and a machine that was asleep for a weekend would come
-//! back to a burst of CLIs all starting at once, each spending tokens on a
-//! context that has moved on. See [`runner`].
+//! A time that went by while the server was down is not made up unless the
+//! schedule asks for it, and a one-shot does by default; see [`timing`].
 //!
 //! # Layout
 //!
-//! * [`cron`] — the expression, and the one question the runner asks it;
-//! * [`runner`] — the five-second loop, and everything it does when a task is due;
-//! * this file — the `0600` store and the four CRUD routes over it.
+//! * [`model`] — the wire shapes and the stored body;
+//! * [`store`] — the rows, and what they mean;
+//! * [`legacy`] — the tasks of the routes before schedules, kept for the
+//!   binary before this one, and taken in when this one starts;
+//! * [`timing`] — next times, jitter, and what a tick does about a time;
+//! * [`cron`] — the expression;
+//! * [`runner`] — the five-second loop, and everything it does when a
+//!   schedule is due;
+//! * [`alerts`] — how a started session's first turn is told to its run;
+//! * [`mod@api`] — the schedule routes;
+//! * this file — the scheduled-task routes, which are schedules seen the way
+//!   they always were, and what both sets of routes share.
 //!
 //! # Why the list is this instance's own
 //!
@@ -50,25 +47,23 @@
 //! list would not merely be confusing: every server running on the machine
 //! would read the same list and every one of them would fire it, so two
 //! instances would mean two sessions per tick, each unaware of the other's.
-//! The task list is a thing a server *acts on*, which makes it ownership state,
+//! The list is a thing a server *acts on*, which makes it ownership state,
 //! and ownership state belongs to the instance that holds the lock.
 //!
 //! `0600`, because a prompt is content the user wrote and a `cwd` names their
-//! source tree. That rule moved with the tasks: the database is kept `0600` by
-//! `Db::keep_to_ourselves`, and nothing here writes a plaintext copy beside it
-//! any more.
-//!
-//! # Where the tasks actually are
-//!
-//! One row each in [`droppen_instance::db`]'s `scheduled_tasks`, in this instance's state
-//! database. `scheduled-tasks.json` was written for a while after the move, so
-//! that a `droppen_server::supervisor` demotion to a `.prev` binary — one that had
-//! never heard of the database — would not come back having forgotten every
-//! task, which is a silent feature outage. No binary that old is left to
-//! demote to, and the file is no longer read: one left on disk is inert.
+//! source tree: the database is kept `0600` by `Db::keep_to_ourselves`, and
+//! nothing here writes a plaintext copy beside it.
 
+pub mod alerts;
+pub mod api;
 pub mod cron;
+pub mod legacy;
+pub mod model;
 pub mod runner;
+pub mod store;
+#[cfg(test)]
+pub(crate) mod testing;
+pub mod timing;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -77,43 +72,22 @@ use futures_util::future::BoxFuture;
 use gotcha::axum::extract::FromRef;
 use gotcha::{api, GotchaRouter, Json, Schematic, State};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use droppen_instance::db::Db;
+use droppen_base::time::iso8601;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath};
-use droppen_http::SendResult;
 use droppen_http::openapi_ext::{Nullable, Optional};
+use droppen_http::SendResult;
 use droppen_instance::paths::Paths;
 use droppen_sessions::Source;
-use droppen_base::time::iso8601;
 
-/// How long a task's display name may be, in characters.
+use model::{Body, ScheduleAction, ScheduleMissed, ScheduleOverlap, ScheduleStatus, ScheduleTrigger, StartSessionAction};
+use store::{ms, ms_of, Stored};
+
+/// How long a display name may be, in characters.
 const MAX_NAME: usize = 100;
 
-/// How many tasks one instance may hold.
-///
-/// A bound rather than a policy: the runner re-reads the list every five
-/// seconds, and a list nobody capped is a list one buggy client can grow until
-/// that read is no longer free. Fifty is far past what a person schedules by
-/// hand.
-///
-/// Enforced on the way *in* and not on the way out. Truncating an over-long file
-/// on read would be silent data loss the moment anything wrote it back, and this
-/// is a cap on what the API will create rather than a claim about what the file
-/// may contain.
-const MAX_TASKS: usize = 50;
-
-/// Serializes read-modify-write across every caller in the process, for the
-/// reason [`droppen_notify::notify::store`]'s does, and it outlived the file it was
-/// introduced for: [`update`] reads the whole list, hands it to a closure and
-/// writes it all back, so the read and the write are in different transactions.
-/// The runner advances `nextRunAt` on its own task while a route is editing the
-/// same list, and two of those interleaved would have one of them write back a
-/// copy that predates the other's change.
-static WRITE_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-
-/* ── the wire shapes ─────────────────────────────────────────────────── */
+/* ── the scheduled-task wire shapes ──────────────────────────────────── */
 
 /// What became of a task the last time the scheduler acted on it.
 ///
@@ -141,7 +115,7 @@ pub enum TaskStatus {
 // sibling stores': gotcha's derive reads serde's attributes, and one there makes
 // the field *optional* as well as nullable — `string | null | undefined` in the
 // generated TypeScript, for fields that are always written. Nothing needs the
-// default: this type is only ever deserialized field by field, by `read_tasks`.
+// default: this type is only ever deserialized field by field, by `legacy::task_at`.
 /// One scheduled task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
@@ -279,171 +253,20 @@ pub struct ScheduledTaskUpdate {
     pub skip_if_busy: Optional<bool>,
 }
 
-/* ── the store ───────────────────────────────────────────────────────── */
+/* ── shared by both sets of routes ───────────────────────────────────── */
 
 /// A fresh uuid v4.
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
 /// Now, in the format every other timestamp in this server uses.
-fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     iso8601(SystemTime::now())
 }
 
-/// A string field, or the empty string, from a hand-editable file.
-fn string_at(entry: &Value, key: &str) -> String {
-    entry.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
-/// An optional string field: absent, `null` and the wrong type all read as none.
-fn optional_at(entry: &Value, key: &str) -> Nullable<String> {
-    Nullable(
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
-    )
-}
-
-/// One task, rebuilt field by field from whatever the store handed back.
-///
-/// Per-field coercion rather than one `serde_json::from_str`, for the reason
-/// [`droppen_notify::notify::store::read`] gives: a row that has been damaged — by an
-/// older build, or by hand — with a number where a string belongs should cost
-/// that field and not the whole list. The `payload` column *is* the JSON a
-/// [`ScheduledTask`] serialises to, which is the shape the entries have always
-/// had.
-fn task_at(entry: &Value, index: usize) -> ScheduledTask {
-    ScheduledTask {
-        id: entry
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map_or_else(new_id, str::to_owned),
-        name: sanitize_name(entry.get("name").and_then(Value::as_str), &format!("task {}", index + 1)),
-        // A task whose `enabled` went missing is off: the failure mode of
-        // guessing wrong in the other direction is a CLI nobody asked for.
-        enabled: entry.get("enabled").and_then(Value::as_bool).unwrap_or(false),
-        // Claude when the file does not say, which is what a file written
-        // before this field existed means. A stored "acp" or an unknown name
-        // reads as Claude too, and this stays a match on `Source` on purpose:
-        // decoding by wire name would put the provider registry into the task
-        // store, and the routes never store a task on a CLI that runs none.
-        source: match entry.get("source").and_then(Value::as_str) {
-            Some("codex") => Source::Codex,
-            Some("agy") => Source::Agy,
-            _ => Source::Claude,
-        },
-        expr: string_at(entry, "expr"),
-        cwd: string_at(entry, "cwd"),
-        prompt: string_at(entry, "prompt"),
-        model: optional_at(entry, "model"),
-        effort: optional_at(entry, "effort"),
-        permission: optional_at(entry, "permission"),
-        skip_if_busy: entry.get("skipIfBusy").and_then(Value::as_bool).unwrap_or(true),
-        created_at: entry.get("createdAt").and_then(Value::as_str).map_or_else(now_iso, str::to_owned),
-        updated_at: entry.get("updatedAt").and_then(Value::as_str).map_or_else(now_iso, str::to_owned),
-        next_run_at: optional_at(entry, "nextRunAt"),
-        last_run_at: optional_at(entry, "lastRunAt"),
-        last_status: Nullable(
-            entry
-                .get("lastStatus")
-                .and_then(|value| serde_json::from_value::<TaskStatus>(value.clone()).ok()),
-        ),
-        last_error: optional_at(entry, "lastError"),
-        last_session_id: optional_at(entry, "lastSessionId"),
-    }
-}
-
-/// A task as the `payload` column holds it.
-fn payload(task: &ScheduledTask) -> String {
-    serde_json::to_string(task).unwrap_or_else(|_| "{}".to_string())
-}
-
-/// This instance's database.
-fn store(paths: &Paths) -> Arc<Db> {
-    droppen_instance::db::at(paths.instance_db())
-}
-
-/// Every saved task, in the order they were created in.
-///
-/// `ORDER BY rowid` rather than a column, because [`write_tasks`] replaces the
-/// whole table in one transaction and so the rowids follow the list it was
-/// handed. A row that will not parse is dropped rather than fatal.
-pub async fn read_tasks(paths: &Paths) -> Vec<ScheduledTask> {
-    let db = store(paths);
-    db.read(|conn| {
-        let mut statement = conn.prepare_cached("SELECT payload FROM scheduled_tasks ORDER BY rowid")?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        Ok(rows
-            .filter_map(Result::ok)
-            .filter_map(|payload| serde_json::from_str::<Value>(&payload).ok())
-            .enumerate()
-            .map(|(index, entry)| task_at(&entry, index))
-            .collect())
-    })
-    .unwrap_or_default()
-}
-
-/// Replace the stored list with `tasks`.
-///
-/// The transaction is the whole of the save; nothing re-encodes
-/// `scheduled-tasks.json` afterwards, because nothing reads it. The `io::Result`
-/// is therefore the transaction's alone — a database that will not commit is a
-/// save the user has to be told about, and the routes turn it into a `500`.
-pub async fn write_tasks(paths: &Paths, tasks: &[ScheduledTask]) -> std::io::Result<()> {
-    let db = store(paths);
-    db.write(|tx| {
-        // Replace rather than merge: the list handed in is the whole truth, and
-        // a task the user deleted must not survive as a row the runner still
-        // fires.
-        tx.execute("DELETE FROM scheduled_tasks", [])?;
-        for task in tasks {
-            // `OR REPLACE` so two tasks that somehow share an id cost one task
-            // rather than the whole save — including the `nextRunAt` advance the
-            // runner is in the middle of, which must never fail on a duplicate.
-            tx.execute(
-                "INSERT OR REPLACE INTO scheduled_tasks (id, payload) VALUES (?1, ?2)",
-                (&task.id, payload(task)),
-            )?;
-        }
-        Ok(())
-    })
-    .map_err(std::io::Error::other)?;
-    Ok(())
-}
-
-/// Read, change and write the list under the lock.
-///
-/// The closure answers `None` for "nothing to do", and the elision that answer
-/// buys is worth restating now that the mirror is gone, because half of its
-/// reason went with it. It used to save a whole-file encode, a `0600` create, an
-/// `fsync` and a rename of `scheduled-tasks.json` — 17 280 of them a day, at the
-/// runner's five-second tick, all of them saying nothing had changed. Against a
-/// table that is not the shape of the cost: an `UPDATE` that changes nothing is
-/// very nearly free.
-///
-/// It stays because "very nearly free" is not free. The idle tick is by far the
-/// commonest way through here, and eliding it keeps the scheduler from opening,
-/// committing and `fsync`ing a WAL transaction seventeen thousand times a day to
-/// rewrite every row with the bytes it already had. That is now a nicety rather
-/// than the load-bearing thing it was; it is also two lines.
-pub async fn update<T>(paths: &Paths, patch: impl FnOnce(&mut Vec<ScheduledTask>) -> Option<T>) -> std::io::Result<Option<T>> {
-    let _guard = WRITE_LOCK.lock().await;
-    let mut tasks = read_tasks(paths).await;
-    let Some(outcome) = patch(&mut tasks) else {
-        return Ok(None);
-    };
-    write_tasks(paths, &tasks).await?;
-    Ok(Some(outcome))
-}
-
-/* ── validation ──────────────────────────────────────────────────────── */
-
 /// A trimmed, length-capped name, or `fallback` when nothing usable was given.
-fn sanitize_name(value: Option<&str>, fallback: &str) -> String {
+pub(crate) fn sanitize_name(value: Option<&str>, fallback: &str) -> String {
     let Some(value) = value else { return fallback.to_string() };
     let name: String = value.trim().chars().take(MAX_NAME).collect();
     if name.is_empty() {
@@ -453,13 +276,13 @@ fn sanitize_name(value: Option<&str>, fallback: &str) -> String {
     }
 }
 
-/// The directory a task's sessions start in, resolved and proven to exist.
+/// The directory a schedule's sessions start in, resolved and proven to exist.
 ///
-/// Checked here, when the task is written, rather than when it fires: a timer
-/// that discovers at three in the morning that its `cwd` was a typo has nobody
-/// to tell, and the person who could fix it is asleep. The same two checks
-/// `POST /api/sessions/new` makes, in the same order.
-async fn validated_cwd(paths: &Paths, cwd: &str) -> Result<String, ApiError> {
+/// Checked here, when the schedule is written, rather than when it fires: a
+/// timer that discovers at three in the morning that its `cwd` was a typo has
+/// nobody to tell, and the person who could fix it is asleep. The same two
+/// checks `POST /api/sessions/new` makes, in the same order.
+pub(crate) async fn validated_cwd(paths: &Paths, cwd: &str) -> Result<String, ApiError> {
     let resolved = droppen_workbench::files::resolve_safe(paths, Some(cwd)).map_err(|error| error.into_api("invalid working directory"))?;
     if !tokio::fs::metadata(&resolved).await.map(|meta| meta.is_dir()).unwrap_or(false) {
         return Err(ApiError::bad_request(format!("not a directory: {}", resolved.display())));
@@ -468,15 +291,20 @@ async fn validated_cwd(paths: &Paths, cwd: &str) -> Result<String, ApiError> {
 }
 
 impl ScheduleState {
-    /// The CLI a task is to run on, checked with the flags it will be handed.
+    /// The CLI a schedule is to run on, checked with the flags it will be handed.
     ///
-    /// The CLI has to take scheduled tasks, and that is checked first: the flags
-    /// mean nothing to a CLI that runs none, and a task stored on one would read
-    /// back as Claude Code ([`task_at`]) and start a run nobody asked for. A
-    /// source no provider runs takes none. Then the flags ([`TaskFlagsExt::check_task_flags`]).
-    /// Both routes check a task only through here, so neither can store one on
-    /// a CLI the other would refuse.
-    async fn check_cli(&self, source: Source, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), ApiError> {
+    /// The CLI has to take scheduled runs, and that is checked first: the flags
+    /// mean nothing to a CLI that runs none. A source no provider runs takes
+    /// none. Then the flags ([`TaskFlagsExt::check_task_flags`]). Every route
+    /// checks a schedule only through here, so none can store one on a CLI
+    /// another would refuse.
+    pub(crate) async fn check_cli(
+        &self,
+        source: Source,
+        model: Option<&str>,
+        effort: Option<&str>,
+        permission: Option<&str>,
+    ) -> Result<(), ApiError> {
         let providers = &self.drive.providers;
         let models = match providers.models(source) {
             Some(models) if providers.capabilities(source).schedules => models,
@@ -486,7 +314,7 @@ impl ScheduleState {
     }
 }
 
-/// What a scheduled task asks of its CLI's [`droppen_provider::models::Models`].
+/// What a schedule asks of its CLI's [`droppen_provider::models::Models`].
 trait TaskFlagsExt {
     /// The flag values, checked now rather than at the moment of the spawn, and
     /// checked against the CLI that will actually be handed them.
@@ -506,7 +334,7 @@ trait TaskFlagsExt {
     ///    for why a codex machine with no cache is let through.
     ///
     /// The second layer is what this feature is *for*. The composer has a person in
-    /// front of it who can read a refusal and try again; a task at three in the
+    /// front of it who can read a refusal and try again; a schedule at three in the
     /// morning has nobody, so the moment to refuse is while they are still looking at
     /// the form. The `model` itself is deliberately left to the shape check: both
     /// model lists are open by construction — claude's concrete ids come out of usage
@@ -514,12 +342,24 @@ trait TaskFlagsExt {
     /// not a model that does not exist.
     ///
     /// The routes reach it through [`ScheduleState::check_cli`], which refuses a
-    /// CLI that runs no scheduled tasks first.
-    fn check_task_flags<'a>(&'a self, source: Source, model: Option<&'a str>, effort: Option<&'a str>, permission: Option<&'a str>) -> BoxFuture<'a, Result<(), ApiError>>;
+    /// CLI that runs no schedules first.
+    fn check_task_flags<'a>(
+        &'a self,
+        source: Source,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+        permission: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ApiError>>;
 }
 
 impl TaskFlagsExt for dyn droppen_provider::models::Models + '_ {
-    fn check_task_flags<'a>(&'a self, source: Source, model: Option<&'a str>, effort: Option<&'a str>, permission: Option<&'a str>) -> BoxFuture<'a, Result<(), ApiError>> {
+    fn check_task_flags<'a>(
+        &'a self,
+        source: Source,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+        permission: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ApiError>> {
         Box::pin(async move {
             crate::routes::validate_flags(self.model_rule(), model, effort, permission).map_err(ApiError::bad_request)?;
 
@@ -545,51 +385,122 @@ impl TaskFlagsExt for dyn droppen_provider::models::Models + '_ {
 }
 
 /// The expression, checked now, for the same reason.
-fn validated_expr(expr: &str) -> Result<String, ApiError> {
+pub(crate) fn validated_expr(expr: &str) -> Result<String, ApiError> {
     cron::parse(expr).map_err(ApiError::bad_request)?;
     Ok(expr.trim().to_string())
 }
 
 /// A supplied flag value, trimmed, with blank meaning "no value".
 ///
-/// The one normalization both routes go through before anything else looks at
+/// The one normalization every route goes through before anything else looks at
 /// these, and it has to be first: `validate_flags` matches `model` against a
 /// pattern that an empty string fails, so `{"model": ""}` would otherwise be a
 /// confusing `400` on create while meaning "clear it" on update. Blank is the
 /// only spelling a form has for "I do not want to set this", and it should mean
-/// the same thing on both routes.
-fn flag(value: Option<&str>) -> Option<String> {
+/// the same thing on every route.
+pub(crate) fn flag(value: Option<&str>) -> Option<String> {
     value.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned)
 }
 
 /// An empty patch string clears the flag; an absent one leaves it alone.
-fn patched_flag(current: &Nullable<String>, patch: Option<&str>) -> Nullable<String> {
+pub(crate) fn patched_flag(current: &Nullable<String>, patch: Option<&str>) -> Nullable<String> {
     match patch {
         None => current.clone(),
         Some(value) => Nullable(flag(Some(value))),
     }
 }
 
-/// A write failure the client sees as a `500`.
-fn write_failed(error: std::io::Error) -> ApiError {
+/// A store failure the client sees as a `500`.
+pub(crate) fn write_failed(error: impl std::fmt::Display) -> ApiError {
     ApiError::internal(format!("failed to write scheduled tasks: {error}"))
 }
 
-/* ── routes ──────────────────────────────────────────────────────────── */
+/// Put a schedule's next run where it belongs for `now`: the next time of an
+/// active one and none for any other, an expired end and an unreachable time
+/// said rather than guessed at.
+pub(crate) fn reschedule(stored: &mut Stored, now: SystemTime) {
+    let now_ms = ms(now);
+    let Some(trigger) = stored.trigger() else { return };
+    if stored.status() != Some(ScheduleStatus::Active) {
+        stored.row.next_run_ms = None;
+        return;
+    }
+    let (jitter, expires) = stored
+        .body
+        .as_ref()
+        .map_or((0, None), |body| (body.jitter_seconds, body.expires_at.clone()));
+    let offset = match trigger {
+        ScheduleTrigger::Cron(_) => timing::jitter_offset(stored.id(), jitter),
+        ScheduleTrigger::At(_) => std::time::Duration::ZERO,
+    };
+    let next = match &trigger {
+        ScheduleTrigger::Cron(_) => timing::next_after(&trigger, offset, now),
+        ScheduleTrigger::At(at) => timing::moment(at),
+    };
+    let Some(next) = next else {
+        stored.row.next_run_ms = None;
+        let why = match &trigger {
+            ScheduleTrigger::Cron(expr) => cron::parse(expr).err().unwrap_or_else(|| "the schedule never comes round".into()),
+            ScheduleTrigger::At(_) => "the time is not an RFC 3339 time with an offset".into(),
+        };
+        let body = stored.body_mut();
+        if body.problem.as_deref() != Some(why.as_str()) {
+            body.problem = Some(why);
+            body.problem_at = Some(iso8601(now));
+        }
+        return;
+    };
+    if let Some(end) = expires.as_deref().and_then(ms_of) {
+        if ms(next) > end {
+            stored.set_status(ScheduleStatus::Expired, now_ms);
+            return;
+        }
+    }
+    stored.row.next_run_ms = Some(ms(next));
+}
+
+/// Switch a schedule on or off. Switching a completed or expired one on starts
+/// it over, its run count back at zero. Says whether that changed its state,
+/// in which case it has to be rescheduled.
+pub(crate) fn switch(stored: &mut Stored, enabled: bool, now_ms: i64) -> bool {
+    let Some(status) = stored.status() else { return false };
+    let next = match (status, enabled) {
+        (ScheduleStatus::Active, false) => ScheduleStatus::Paused,
+        (ScheduleStatus::Paused, true) => ScheduleStatus::Active,
+        (ScheduleStatus::Completed | ScheduleStatus::Expired, true) => {
+            stored.body_mut().run_count = 0;
+            ScheduleStatus::Active
+        }
+        _ => return false,
+    };
+    stored.set_status(next, now_ms);
+    true
+}
+
+/* ── the scheduled-task routes ───────────────────────────────────────── */
 
 /// What the schedule routes and the runner use of the server's state.
 #[derive(Clone)]
 pub struct ScheduleState {
-    /// The instance's paths, under which the tasks live.
+    /// The instance's paths, under which the schedules live.
     pub paths: Arc<Paths>,
-    /// Accounts, injections and the spawn dependencies a fired task starts with.
+    /// Accounts, injections and the spawn dependencies a fired schedule starts with.
     pub drive: Arc<crate::Drive>,
-    /// The shared session-list feed, told when a fired task's session appears.
+    /// The shared session-list feed, told when a fired schedule's session appears.
     pub global: Arc<crate::feed::global::GlobalFeed>,
     /// Cancelled by the shutdown supervisor; the runner stops on it.
     pub cancel: tokio_util::sync::CancellationToken,
 }
 droppen_http::substate!(ScheduleState);
+
+/// Every task the scheduled-task routes can show: the schedules that are a
+/// cron expression starting a session on one of their CLIs, oldest first.
+pub async fn read_tasks(paths: &Paths) -> Vec<ScheduledTask> {
+    legacy::tasks(&store::db(paths)).unwrap_or_else(|error| {
+        tracing::error!(%error, "cannot read the schedules");
+        Vec::new()
+    })
+}
 
 /// Every scheduled task this instance runs.
 #[api(id = "list_scheduled_tasks", group = "schedule", summary = "List scheduled tasks", responses(200 = "Every scheduled task this instance runs"))]
@@ -630,44 +541,50 @@ pub async fn create_scheduled_task(
         flag(body.effort.as_deref()),
         flag(body.permission.as_deref()),
     );
-    state.check_cli(body.source, model.as_deref(), effort.as_deref(), permission.as_deref()).await?;
+    state
+        .check_cli(body.source, model.as_deref(), effort.as_deref(), permission.as_deref())
+        .await?;
     let cwd = validated_cwd(paths, &body.cwd).await?;
 
     let enabled = body.enabled.0.unwrap_or(true);
-    let stamp = now_iso();
-    let created = update(paths, |tasks| {
-        if tasks.len() >= MAX_TASKS {
-            return None;
-        }
-        let task = ScheduledTask {
-            id: new_id(),
-            name: sanitize_name(body.name.as_deref(), &format!("task {}", tasks.len() + 1)),
-            enabled,
-            source: body.source,
-            next_run_at: Nullable(enabled.then(|| cron::next_occurrence(&expr, SystemTime::now())).flatten().map(iso8601)),
-            expr,
-            cwd,
-            prompt: body.prompt,
-            model: Nullable(model),
-            effort: Nullable(effort),
-            permission: Nullable(permission),
-            skip_if_busy: body.skip_if_busy.0.unwrap_or(true),
-            created_at: stamp.clone(),
-            updated_at: stamp,
-            last_run_at: Nullable(None),
-            last_status: Nullable(None),
-            last_error: Nullable(None),
-            last_session_id: Nullable(None),
-        };
-        tasks.push(task.clone());
-        Some(task)
-    })
-    .await
-    .map_err(write_failed)?;
+    let now = SystemTime::now();
+    let stamp = iso8601(now);
+    let mut stored_body = Body {
+        overlap: Some(if body.skip_if_busy.0.unwrap_or(true) {
+            ScheduleOverlap::Skip
+        } else {
+            ScheduleOverlap::Allow
+        }),
+        missed: Some(ScheduleMissed::Skip),
+        // A task from these routes starts the way these tasks always have.
+        legacy_start: true,
+        created_at: stamp.clone(),
+        updated_at: stamp,
+        ..Body::default()
+    };
+    stored_body.set_trigger(&ScheduleTrigger::Cron(expr));
+    stored_body.set_action(&ScheduleAction::StartSession(StartSessionAction {
+        source: body.source,
+        cwd,
+        prompt: body.prompt,
+        model: Nullable(model),
+        effort: Nullable(effort),
+        permission: Nullable(permission),
+    }));
+    let status = if enabled { ScheduleStatus::Active } else { ScheduleStatus::Paused };
+    let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
+    reschedule(&mut stored, now);
 
-    Ok(Json(
-        created.ok_or_else(|| ApiError::conflict(format!("at most {MAX_TASKS} scheduled tasks")))?,
-    ))
+    let name = body.name.0;
+    let db = store::db(paths);
+    let id = stored.id().to_string();
+    store::insert(&db, stored, |count| sanitize_name(name.as_deref(), &format!("task {}", count + 1)))
+        .map_err(write_failed)?
+        .map_err(|_| ApiError::conflict(format!("at most {} scheduled tasks", store::MAX_SCHEDULES)))?;
+    legacy::task(&db, &id)
+        .map_err(write_failed)?
+        .map(Json)
+        .ok_or_else(|| ApiError::internal("the scheduled task was not stored"))
 }
 
 /// Change a scheduled task. Absent fields are left alone.
@@ -684,21 +601,20 @@ pub async fn update_scheduled_task(
     ApiJson(body): ApiJson<ScheduledTaskUpdate>,
 ) -> Result<Json<ScheduledTask>, ApiError> {
     let paths = state.paths.as_ref();
+    let db = store::db(paths);
     let expr = body.expr.as_deref().map(validated_expr).transpose()?;
     if let Some(prompt) = body.prompt.as_deref() {
         crate::routes::validate_text(prompt).map_err(ApiError::bad_request)?;
     }
-    // Read before the lock, because what the flags have to be checked against is
-    // the task *as it will be*: a patch that only switches `source` still has to
-    // prove the effort and permission mode already stored are ones the other CLI
-    // takes. The checks are async (codex's rungs come off the disk), so they
-    // cannot run inside the closure below; the values they vouch for are
-    // re-derived there from whatever is current, and each of those is either this
-    // patch's — just checked — or one that was checked when it was set.
-    let stored = read_tasks(paths)
-        .await
-        .into_iter()
-        .find(|task| task.id == id)
+    // Read before the write, because what the flags have to be checked against
+    // is the task *as it will be*: a patch that only switches `source` still has
+    // to prove the effort and permission mode already stored are ones the other
+    // CLI takes. The checks are async (codex's rungs come off the disk), so they
+    // cannot run inside the transaction below; the values they vouch for are
+    // re-derived there from whatever is current, and each of those is either
+    // this patch's — just checked — or one that was checked when it was set.
+    let stored = legacy::task(&db, &id)
+        .map_err(write_failed)?
         .ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
     let source = body.source.0.unwrap_or(stored.source);
     state
@@ -714,51 +630,62 @@ pub async fn update_scheduled_task(
         None => None,
     };
 
-    let updated = update(paths, |tasks| {
-        let task = tasks.iter_mut().find(|task| task.id == id)?;
-        if let Some(name) = body.name.as_deref() {
-            task.name = sanitize_name(Some(name), &task.name);
+    let now = SystemTime::now();
+    let updated = store::update(&db, &id, |stored| {
+        if !legacy::drawable(stored) {
+            return None;
         }
+        let Some(ScheduleTrigger::Cron(mut task_expr)) = stored.trigger() else {
+            return None;
+        };
+        let Some(ScheduleAction::StartSession(mut action)) = stored.action() else {
+            return None;
+        };
         // Both of these move the next occurrence, and both must move it from
         // *now* rather than from whatever was stored: a task re-enabled at noon
         // whose stored time was this morning would otherwise fire the instant
-        // the runner next looked, which is precisely the catch-up this feature
-        // does not do.
-        let rescheduled = expr.is_some() || body.enabled.0.is_some_and(|next| next != task.enabled);
-        task.source = source;
-        if let Some(expr) = expr {
-            task.expr = expr;
+        // the runner next looked, which is precisely the catch-up a task does
+        // not do.
+        let mut rescheduled = expr.is_some();
+        if let Some(enabled) = body.enabled.0 {
+            rescheduled |= switch(stored, enabled, ms(now));
         }
+        if let Some(expr) = expr {
+            task_expr = expr;
+            stored.body_mut().problem = None;
+        }
+        action.source = source;
         if let Some(cwd) = cwd {
-            task.cwd = cwd;
+            action.cwd = cwd;
         }
         if let Some(prompt) = body.prompt.0 {
-            task.prompt = prompt;
+            action.prompt = prompt;
         }
-        if let Some(enabled) = body.enabled.0 {
-            task.enabled = enabled;
+        action.model = patched_flag(&action.model, body.model.as_deref());
+        action.effort = patched_flag(&action.effort, body.effort.as_deref());
+        action.permission = patched_flag(&action.permission, body.permission.as_deref());
+        let stored_body = stored.body_mut();
+        if let Some(name) = body.name.as_deref() {
+            stored_body.name = sanitize_name(Some(name), &stored_body.name);
         }
-        task.model = patched_flag(&task.model, body.model.as_deref());
-        task.effort = patched_flag(&task.effort, body.effort.as_deref());
-        task.permission = patched_flag(&task.permission, body.permission.as_deref());
         if let Some(skip) = body.skip_if_busy.0 {
-            task.skip_if_busy = skip;
+            stored_body.overlap = Some(if skip { ScheduleOverlap::Skip } else { ScheduleOverlap::Allow });
         }
+        stored_body.set_trigger(&ScheduleTrigger::Cron(task_expr));
+        stored_body.set_action(&ScheduleAction::StartSession(action));
+        stored_body.updated_at = iso8601(now);
         if rescheduled {
-            task.next_run_at = Nullable(
-                task.enabled
-                    .then(|| cron::next_occurrence(&task.expr, SystemTime::now()))
-                    .flatten()
-                    .map(iso8601),
-            );
+            reschedule(stored, now);
         }
-        task.updated_at = now_iso();
-        Some(task.clone())
+        Some(())
     })
-    .await
     .map_err(write_failed)?;
+    updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
 
-    Ok(Json(updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?))
+    legacy::task(&db, &id)
+        .map_err(write_failed)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("scheduled task not found"))
 }
 
 /// Delete a scheduled task. Sessions it already started are left alone.
@@ -770,15 +697,14 @@ pub async fn update_scheduled_task(
     errors(404 = "Scheduled task not found")
 )]
 pub async fn delete_scheduled_task(State(state): State<ScheduleState>, ApiPath(id): ApiPath<String>) -> Result<Json<SendResult>, ApiError> {
-    let removed = update(state.paths.as_ref(), |tasks| {
-        let before = tasks.len();
-        tasks.retain(|task| task.id != id);
-        (tasks.len() != before).then_some(())
-    })
-    .await
-    .map_err(write_failed)?;
-
-    removed.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
+    let db = store::db(state.paths.as_ref());
+    // Only a task these routes can show is one they can delete.
+    legacy::task(&db, &id)
+        .map_err(write_failed)?
+        .ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
+    if !store::delete(&db, &id).map_err(write_failed)? {
+        return Err(ApiError::not_found("scheduled task not found"));
+    }
     Ok(Json(SendResult { accepted: true }))
 }
 
@@ -794,228 +720,14 @@ impl ScheduleState {
             .post("/api/scheduled-tasks", create_scheduled_task)
             .patch("/api/scheduled-tasks/{id}", update_scheduled_task)
             .delete("/api/scheduled-tasks/{id}", delete_scheduled_task)
+            .get("/api/schedules", api::list_schedules)
+            .post("/api/schedules", api::create_schedule)
+            .patch("/api/schedules/{id}", api::update_schedule)
+            .delete("/api/schedules/{id}", api::delete_schedule)
+            .get("/api/schedules/{id}/runs", api::list_schedule_runs)
+            .post("/api/schedules/{id}/run", api::run_schedule)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use droppen_base::time::parse_iso;
-
-    fn paths() -> (tempfile::TempDir, Paths) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::for_instance(dir.path().to_path_buf(), "default");
-        (dir, paths)
-    }
-
-    fn task(id: &str) -> ScheduledTask {
-        ScheduledTask {
-            id: id.to_string(),
-            name: "nightly".into(),
-            enabled: true,
-            source: Source::Claude,
-            expr: "0 9 * * *".into(),
-            cwd: "/tmp".into(),
-            prompt: "review the diff".into(),
-            model: Nullable(None),
-            effort: Nullable(None),
-            permission: Nullable(None),
-            skip_if_busy: true,
-            created_at: now_iso(),
-            updated_at: now_iso(),
-            next_run_at: Nullable(None),
-            last_run_at: Nullable(None),
-            last_status: Nullable(None),
-            last_error: Nullable(None),
-            last_session_id: Nullable(None),
-        }
-    }
-
-    /// Put raw payloads in the table, as a build that wrote them did.
-    ///
-    /// The payload column is opaque to the schema, so this is the level a
-    /// damaged or older row has to be staged at to exercise the reader's
-    /// per-field tolerance.
-    async fn seed_payloads(paths: &Paths, payloads: &[&str]) {
-        let db = store(paths);
-        db.write(|tx| {
-            for (index, payload) in payloads.iter().enumerate() {
-                tx.execute(
-                    "INSERT INTO scheduled_tasks (id, payload) VALUES (?1, ?2)",
-                    (format!("seed-{index}"), *payload),
-                )?;
-            }
-            Ok(())
-        })
-        .expect("seed the task table");
-    }
-
-    #[tokio::test]
-    async fn the_list_round_trips() {
-        let (_dir, paths) = paths();
-        assert!(read_tasks(&paths).await.is_empty(), "an empty database is no tasks");
-
-        write_tasks(&paths, &[task("a"), task("b")]).await.expect("write");
-        let read = read_tasks(&paths).await;
-        assert_eq!(read.len(), 2);
-        assert_eq!(read[0].id, "a");
-        assert_eq!(read[1].expr, "0 9 * * *");
-    }
-
-    /// What a restart is, from the store's point of view.
-    #[tokio::test]
-    async fn a_task_survives_the_database_being_reopened() {
-        let (_dir, paths) = paths();
-        write_tasks(&paths, &[task("a")]).await.expect("write");
-
-        let reopened = Db::open(paths.instance_db());
-        let stored: String = reopened
-            .read(|conn| conn.query_row("SELECT id FROM scheduled_tasks", [], |row| row.get(0)))
-            .expect("the row is there for anyone who opens the file");
-        assert_eq!(stored, "a");
-    }
-
-    #[tokio::test]
-    async fn a_hand_edited_entry_costs_only_the_field_it_broke() {
-        let (_dir, paths) = paths();
-        seed_payloads(
-            &paths,
-            &[r#"{"id":"a","expr":"0 9 * * *","cwd":7,"enabled":"yes","lastStatus":"nonsense"}"#],
-        )
-        .await;
-
-        let tasks = read_tasks(&paths).await;
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].expr, "0 9 * * *");
-        assert_eq!(tasks[0].cwd, "", "a number where a path belongs is no path");
-        assert!(!tasks[0].enabled, "an unreadable `enabled` never starts a CLI");
-        assert_eq!(tasks[0].last_status, Nullable(None));
-        assert_eq!(tasks[0].name, "task 1", "a missing name is numbered by position");
-        assert!(tasks[0].skip_if_busy, "the safe default survives a missing field");
-    }
-
-    /// The elision the runner's five-second tick takes: an idle tick must not
-    /// rewrite every row with the bytes it already had, seventeen thousand times
-    /// a day, in seventeen thousand transactions.
-    #[tokio::test]
-    async fn an_update_that_changes_nothing_does_not_write() {
-        let (_dir, paths) = paths();
-        write_tasks(&paths, &[task("a")]).await.expect("write");
-        let db = droppen_instance::db::at(paths.instance_db());
-        let changes_before: i64 = db
-            .read(|conn| conn.query_row("SELECT total_changes()", [], |row| row.get(0)))
-            .expect("total_changes");
-
-        let outcome = update(&paths, |_| None::<()>).await.expect("update");
-        assert!(outcome.is_none());
-
-        let changes_after: i64 = db
-            .read(|conn| conn.query_row("SELECT total_changes()", [], |row| row.get(0)))
-            .expect("total_changes");
-        assert_eq!(changes_before, changes_after, "the runner's idle tick must not touch a row");
-    }
-
-    #[tokio::test]
-    async fn an_update_finds_its_task_or_says_so() {
-        let (_dir, paths) = paths();
-        write_tasks(&paths, &[task("a")]).await.expect("write");
-
-        let found = update(&paths, |tasks| {
-            let task = tasks.iter_mut().find(|task| task.id == "a")?;
-            task.enabled = false;
-            Some(task.clone())
-        })
-        .await
-        .expect("update");
-        assert!(!found.expect("found").enabled);
-        assert!(!read_tasks(&paths).await[0].enabled);
-
-        let missing = update(&paths, |tasks| tasks.iter_mut().find(|task| task.id == "zzz").cloned())
-            .await
-            .expect("update");
-        assert!(missing.is_none());
-    }
-
-    /// A save writes the database and nothing else.
-    ///
-    /// The two halves belong together. Nothing creates `scheduled-tasks.json`
-    /// any more, so there is no longer a plaintext copy of the user's prompts
-    /// and source paths beside the store; and the store that absorbed them is
-    /// itself unreadable to anyone else, which is where this module's `0600`
-    /// rule now lives.
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn a_save_writes_no_file_and_leaves_the_store_unreadable() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let (_dir, paths) = paths();
-        // Pin the umask so this asserts on what the code did rather than on
-        // whatever the machine running the tests happens to default to.
-        // SAFETY: `umask` is always safe to call; the previous value is restored.
-        let previous = unsafe { libc::umask(0o022) };
-        let result = write_tasks(&paths, &[task("a")]).await;
-        // SAFETY: as above.
-        unsafe { libc::umask(previous) };
-        result.expect("write");
-
-        assert!(!paths.instance_dir().join("scheduled-tasks.json").exists(), "no task list is written out beside the database");
-        assert!(!paths.instance_dir().join("scheduled-tasks.json").with_extension("json.tmp").exists());
-        let mode = std::fs::metadata(paths.instance_db()).expect("stat").permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    fn a_blank_patch_clears_a_flag_and_an_absent_one_leaves_it() {
-        let current = Nullable(Some("opus".to_string()));
-        assert_eq!(patched_flag(&current, None), current, "absent leaves it alone");
-        assert_eq!(patched_flag(&current, Some("   ")), Nullable(None), "blank clears it");
-        assert_eq!(patched_flag(&current, Some(" sonnet ")), Nullable(Some("sonnet".into())));
-    }
-
-    #[test]
-    fn a_blank_flag_means_the_same_thing_on_both_routes() {
-        // Create hands `flag` straight to the validator; update goes through
-        // `patched_flag` first. Both have to fold blank to "no value", or
-        // `{"model": ""}` is a 400 on one route and a clear on the other.
-        assert_eq!(flag(Some("")), None);
-        assert_eq!(flag(Some("   ")), None);
-        assert_eq!(flag(None), None);
-        assert_eq!(flag(Some(" opus ")), Some("opus".to_string()));
-    }
-
-    #[test]
-    fn a_name_is_trimmed_capped_and_defaulted() {
-        assert_eq!(sanitize_name(Some("  nightly  "), "task 1"), "nightly");
-        assert_eq!(sanitize_name(Some("   "), "task 1"), "task 1");
-        assert_eq!(sanitize_name(None, "task 3"), "task 3");
-        assert_eq!(sanitize_name(Some(&"x".repeat(MAX_NAME + 40)), "task 1").chars().count(), MAX_NAME);
-    }
-
-    #[tokio::test]
-    async fn a_payload_written_before_sources_existed_reads_as_claude() {
-        let (_dir, paths) = paths();
-        seed_payloads(
-            &paths,
-            &[
-                r#"{"id":"a","expr":"0 9 * * *"}"#,
-                r#"{"id":"b","expr":"0 9 * * *","source":"codex"}"#,
-                r#"{"id":"c","expr":"0 9 * * *","source":"gopher"}"#,
-            ],
-        )
-        .await;
-
-        let tasks = read_tasks(&paths).await;
-        assert_eq!(tasks[0].source, Source::Claude);
-        assert_eq!(tasks[1].source, Source::Codex);
-        assert_eq!(tasks[2].source, Source::Claude, "an unknown CLI is not a third one");
-    }
-
-    #[test]
-    fn a_stored_stamp_round_trips_through_the_parser() {
-        let now = SystemTime::now();
-        let parsed = parse_iso(&iso8601(now)).expect("parse");
-        let drift = parsed.duration_since(now).or_else(|_| now.duration_since(parsed)).expect("either way");
-        assert!(drift.as_millis() <= 1, "iso8601 keeps milliseconds, so the round trip is exact");
-        assert_eq!(parse_iso("yesterday"), None);
-    }
-}
+mod tests;

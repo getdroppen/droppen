@@ -157,13 +157,18 @@ impl RemoteHandApp {
         let refresh = droppen_http::refresh::Refresh::new(global.clone());
         drive.injections.host.attach_listeners(feeds.clone(), refresh.clone());
         // The phone's alerts, untouched, with the agent bus's status receipts
-        // beside them: a session that stops tells the sessions watching it.
-        drive.injections.host.attach_alerts(droppen_drive::agents::status::alerts(
-            Arc::new(PushAlerts {
-                transcripts: drive.transcripts.clone(),
-            }),
-            &drive,
-        ));
+        // beside them: a session that stops tells the sessions watching it;
+        // and a session a schedule started tells that schedule's run how its
+        // first turn ended.
+        drive
+            .injections
+            .host
+            .attach_alerts(droppen_drive::schedule::alerts::alerts(droppen_drive::agents::status::alerts(
+                Arc::new(PushAlerts {
+                    transcripts: drive.transcripts.clone(),
+                }),
+                &drive,
+            )));
         // Exits and long waits raise no alert; they are looked for.
         droppen_drive::agents::status::watch(&drive, cancel.clone());
         // Found once, here: an entry that registers no ACP provider fails

@@ -269,24 +269,12 @@ impl Server {
     fn make_tasks_due(&self) {
         let db = self.home().join(".local/share/remote-hand/instances/default/state.db");
         let conn = rusqlite::Connection::open(&db).expect("the instance database");
-        let due = droppen_base::time::iso8601(SystemTime::now() - Duration::from_secs(1));
-        let rows: Vec<(i64, String)> = conn
-            .prepare("SELECT rowid, payload FROM scheduled_tasks")
-            .expect("the task table")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .expect("the tasks")
-            .collect::<Result<_, _>>()
-            .expect("the tasks");
-        assert!(!rows.is_empty(), "no task to bring forward");
-        for (rowid, payload) in rows {
-            let mut task: Value = serde_json::from_str(&payload).expect("a task");
-            task["nextRunAt"] = json!(due);
-            conn.execute(
-                "UPDATE scheduled_tasks SET payload = ?1 WHERE rowid = ?2",
-                rusqlite::params![task.to_string(), rowid],
-            )
-            .expect("bring the task forward");
-        }
+        let due = SystemTime::now() - Duration::from_secs(1);
+        let due_ms = due.duration_since(std::time::UNIX_EPOCH).expect("after the epoch").as_millis() as i64;
+        let brought = conn
+            .execute("UPDATE schedules SET next_run_ms = ?1 WHERE state = 'active'", [due_ms])
+            .expect("bring the tasks forward");
+        assert!(brought > 0, "no task to bring forward");
     }
 
     /// Wait until no run is going on for this session, so the next message is

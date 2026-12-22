@@ -420,9 +420,19 @@ impl Run for FakeProvider {
         Box::pin(async move {
             // A test that needs a start to succeed leaves `fake-start-ok` in the
             // directory the session would run in; its contents are the id. The
-            // default stays "starts nothing".
+            // default stays "starts nothing". A start that succeeds leaves what
+            // it was handed beside it, for the test to read.
             match tokio::fs::read_to_string(Path::new(at.cwd).join("fake-start-ok")).await {
-                Ok(id) if !id.trim().is_empty() => Ok(id.trim().to_string()),
+                Ok(id) if !id.trim().is_empty() => {
+                    let _ = tokio::fs::write(Path::new(at.cwd).join("fake-start-text"), at.text).await;
+                    let flags = serde_json::json!({
+                        "model": at.options.model,
+                        "effort": at.options.effort,
+                        "permission": at.options.permission,
+                    });
+                    let _ = tokio::fs::write(Path::new(at.cwd).join("fake-start-flags"), flags.to_string()).await;
+                    Ok(id.trim().to_string())
+                }
                 _ => Err(InjectError::message("the fake provider starts nothing")),
             }
         })
@@ -436,8 +446,10 @@ impl Run for FakeProvider {
         None
     }
 
-    fn schedule_busy(&self, _id: &str) -> Option<&'static str> {
-        None
+    /// A session whose id starts `busy-` is one still working, for a test of
+    /// what a schedule does about it.
+    fn schedule_busy(&self, id: &str) -> Option<&'static str> {
+        id.starts_with("busy-").then_some("the fake session is busy")
     }
 
     fn drop_queued<'a>(&'a self, _id: &'a str, _qid: &'a str) -> BoxFuture<'a, QueueOutcome> {
