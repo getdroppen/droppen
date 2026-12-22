@@ -26,7 +26,6 @@
  */
 import "@/index.css";
 import {
-  ArrowDownIcon,
   ChartBarIcon,
   ChatsCircleIcon,
   GearIcon,
@@ -37,7 +36,7 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import type { PluginHost } from "@droppen/plugin-sdk";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { PaneFailed } from "@/app/pane-tree-view";
@@ -53,7 +52,7 @@ import { LinkFirstRun } from "@/features/link/first-run";
 import { cloudKey } from "@/features/link/link-flow";
 import { ActivityBar } from "@/features/sessions/activity-bar";
 import { ComposerBox } from "@/features/sessions/composer-box";
-import { FirstUnreadButton } from "@/features/sessions/first-unread-view";
+import { FirstUnreadOverlay, JumpToNewestOverlay } from "@/features/sessions/transcript-overlays";
 import { ServerQueueList } from "@/features/sessions/server-queue";
 import { SetupBarView } from "@/features/setup/bars";
 import { EMPTY_FIRST_UI, LANDED } from "@/features/setup/first-model";
@@ -517,6 +516,7 @@ function MobileNoticesPart({
 }) {
   const { t } = useTranslation();
   const dynamic = show === "dynamic";
+  const jumpPendingRef = useRef(false);
   const [draft, setDraft] = useState(
     dynamic
       ? "Summarize the test setup and list the key entry points.\nAlso inspect how the bottom dock grows when activity and queued rows appear.\nKeep every action button unobstructed."
@@ -552,35 +552,34 @@ function MobileNoticesPart({
           <header className="flex h-11 shrink-0 items-center border-b border-border px-3 text-[13px] font-semibold">
             Workspace architecture notes
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-xs leading-5 text-muted">
-            <div className="rounded-md border border-border bg-raised px-3.5 py-2.5 text-fg">
-              Explain this project: what it does and how to run it.
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-xs leading-5 text-muted">
+              <div className="rounded-md border border-border bg-raised px-3.5 py-2.5 text-fg">
+                Explain this project: what it does and how to run it.
+              </div>
+              <p className="mt-3">
+                The repository separates shared protocol types from the runtime services. Run the workspace checks before opening a pull request.
+              </p>
             </div>
-            <p className="mt-3">
-              The repository separates shared protocol types from the runtime services. Run the workspace checks before opening a pull request.
-            </p>
+            {hasDock && hasBand && (
+              <>
+                <FirstUnreadOverlay
+                  firstUnread={{
+                    view: { kind: "offer", target: { index: 0, count: 3 } },
+                    paging: null,
+                    jump: noop,
+                    cancel: noop,
+                  }}
+                />
+                <JumpToNewestOverlay
+                  shown
+                  unread={3}
+                  pendingRef={jumpPendingRef}
+                  onJump={noop}
+                />
+              </>
+            )}
           </div>
-          {hasDock && hasBand && (
-            <div data-composer-band="" className="relative flex h-8 shrink-0 items-center border-t border-border bg-bg px-3">
-              <FirstUnreadButton
-                view={{ kind: "ready", target: { index: 0, count: 3 } }}
-                onJump={noop}
-                onCancel={noop}
-                className="mx-auto max-w-[calc(100%-5rem)]"
-              />
-              <button
-                type="button"
-                data-testid="jump-to-newest"
-                aria-label={t("jump to the newest messages")}
-                title={t("jump to the newest messages")}
-                onClick={noop}
-                className="ml-auto flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-sm border border-border-strong bg-bg px-1.5 text-muted hover:bg-hover hover:text-fg"
-              >
-                <ArrowDownIcon className="size-4 shrink-0" />
-                <span className="pr-0.5 font-mono text-2xs text-accent">3</span>
-              </button>
-            </div>
-          )}
           {hasDock && (
             <div data-testid="composer-bottom-dock" className="pb-safe shrink-0 border-t border-border bg-panel">
               <ActivityBar

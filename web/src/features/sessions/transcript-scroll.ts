@@ -120,8 +120,6 @@ export function isUpwardWheel(event: Event, scroller?: HTMLElement | null): bool
 }
 
 const CANCEL_TAIL_JUMP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
-const CLICK_SUPPRESS_AFTER_UP_MS = 120;
-const CLICK_SUPPRESS_MAX_MS = 2000;
 
 /**
  * Attach `wheel`, `touchmove`, `pointerdown`, and scroll-key listeners to a
@@ -235,89 +233,15 @@ export function compensateUnpinnedHeadShift(
   return "preserved";
 }
 
-/**
- * Suppress the synthesized follow-up `click` after a pointerdown jump-to-bottom
- * so touch taps (including slow 450–500ms presses) cannot click through onto a
- * newly exposed bottom `<summary>` row when the control bar unmounts.
- */
-export function suppressFollowUpPointerClick(
-  doc: Document | null | undefined,
-  pendingRef: { current: boolean },
-): void {
-  const win = doc?.defaultView;
-  if (!win) return;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let armedNextPointer = false;
-  let active = true;
-  const cleanup = () => {
-    if (!active) return;
-    active = false;
-    win.removeEventListener("click", onClick, true);
-    win.removeEventListener("keydown", onKeyDown, true);
-    win.removeEventListener("pointerup", onPointerRelease, true);
-    win.removeEventListener("pointercancel", onPointerRelease, true);
-    if (armedNextPointer) win.removeEventListener("pointerdown", onNextPointerDown, true);
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    pendingRef.current = false;
-  };
-  const onClick = (ev: MouseEvent) => {
-    cleanup();
-    ev.preventDefault();
-    ev.stopPropagation();
-  };
-  const onPointerRelease = () => {
-    if (!active) return;
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(cleanup, CLICK_SUPPRESS_AFTER_UP_MS);
-  };
-  const onKeyDown = () => cleanup();
-  const onNextPointerDown = () => cleanup();
-  win.addEventListener("click", onClick, true);
-  win.addEventListener("keydown", onKeyDown, true);
-  win.addEventListener("pointerup", onPointerRelease, true);
-  win.addEventListener("pointercancel", onPointerRelease, true);
-  queueMicrotask(() => {
-    if (!active) return;
-    armedNextPointer = true;
-    win.addEventListener("pointerdown", onNextPointerDown, true);
-  });
-  timer = setTimeout(cleanup, CLICK_SUPPRESS_MAX_MS);
-}
-
-/** Handle `pointerdown` on the jump-to-bottom button so inertia cannot swallow the click. */
-export function handleJumpPointerDown(
-  e: {
-    pointerType: string;
-    button: number;
-    preventDefault(): void;
-    currentTarget?: { ownerDocument?: Document | null } | null;
-  },
-  pendingRef: { current: boolean },
-  jump: () => void,
-): void {
-  if (e.pointerType === "mouse" && e.button !== 0) return;
-  e.preventDefault();
-  pendingRef.current = true;
-  suppressFollowUpPointerClick(e.currentTarget?.ownerDocument, pendingRef);
-  jump();
-}
-
-/** Handle `click` on the jump-to-bottom button for keyboard activation without double-firing after `pointerdown`. */
-export function handleJumpClick(
-  e: { detail: number },
-  pendingRef: { current: boolean },
-  jump: () => void,
-): void {
-  if (e.detail !== 0 && pendingRef.current) {
-    pendingRef.current = false;
-    return;
-  }
-  pendingRef.current = false;
-  jump();
-}
+export {
+  JUMP_TAP_SLOP_PX,
+  handleJumpClick,
+  handleJumpPointerCancel,
+  handleJumpPointerDown,
+  handleJumpPointerUp,
+  suppressFollowUpPointerClick,
+  type JumpTouchOrigin,
+} from "./jump-gesture.js";
 
 /**
  * Clamp `el.scrollTop` to `maxScrollTop(el)` if it overshot `maxTop` by any
