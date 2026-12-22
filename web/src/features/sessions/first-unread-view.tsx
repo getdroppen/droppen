@@ -192,7 +192,7 @@ const PILL =
   "flex h-7 max-w-full items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium";
 
 /**
- * `↑ 12 unread · jump to the first`, floating over the bottom of the
+ * `↑ 12 unread · jump to the first`, floating over the top of the
  * transcript in the unread colour. While the jump runs it says so, with a way
  * to stop it; if the jump cannot get there it says that, briefly.
  */

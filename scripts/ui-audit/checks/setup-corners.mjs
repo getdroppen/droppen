@@ -322,7 +322,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
         results.push({ ...scope, part: `mobile-notices-${show}`, geom });
 
         if (!geom.dock || !geom.band || !geom.firstUnreadBtn || !geom.jumpBtn || !geom.activity || !geom.composer || !geom.send || geom.queueBtns.length === 0) {
-          fail(`notices-${show}.dock-found`, geom, "bottom dock with jump control strip, ActivityBar, ServerQueue buttons, Composer and Send rendered");
+          fail(`notices-${show}.dock-found`, geom, "bottom dock with floating jump overlay, ActivityBar, ServerQueue buttons, Composer and Send rendered");
           continue;
         }
         if (mobile && !geom.nav) {
@@ -338,7 +338,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
             fail(`${label}.overlaps-dock`, { rect, dock: g.dock, activity: g.activity, composer: g.composer }, "does not overlap full bottom dock (ActivityBar, ServerQueue, Composer)");
           }
           if (g.band && (rectsOverlap(rect, g.band) || rect.bottom > g.band.top + 0.5)) {
-            fail(`${label}.above-band`, { rect, band: g.band }, "sits above the jump/unread control strip above the composer");
+            fail(`${label}.above-band`, { rect, band: g.band }, "sits above the floating jump overlay above the composer");
           }
           if (g.firstUnreadBtn && rectsOverlap(rect, g.firstUnreadBtn)) {
             fail(`${label}.overlaps-first-unread`, { rect, firstUnreadBtn: g.firstUnreadBtn }, "does not overlap first-unread button");
@@ -393,20 +393,20 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
           const g = await readNoticesGeom();
           if (!g.dock || !g.band || !g.toast || !g.transfers) {
-            fail(`desktop-${width}.mounted`, g, "dock, control strip, toast and downloads rendered");
+            fail(`desktop-${width}.mounted`, g, "dock, jump overlay, toast and downloads rendered");
             continue;
           }
           if (g.toast.bottom > g.band.top + 0.5 || rectsOverlap(g.toast, g.band) || rectsOverlap(g.toast, g.dock)) {
-            fail(`desktop-${width}.toast-above-band`, { toast: g.toast, band: g.band, dock: g.dock }, "desktop toast sits above composer control strip and dock");
+            fail(`desktop-${width}.toast-above-band`, { toast: g.toast, band: g.band, dock: g.dock }, "desktop toast sits above floating jump overlay and dock");
           }
           if (g.transfers.bottom > g.band.top + 0.5 || rectsOverlap(g.transfers, g.band) || rectsOverlap(g.transfers, g.dock)) {
-            fail(`desktop-${width}.downloads-above-band`, { transfers: g.transfers, band: g.band, dock: g.dock }, "desktop downloads sit above composer control strip and dock");
+            fail(`desktop-${width}.downloads-above-band`, { transfers: g.transfers, band: g.band, dock: g.dock }, "desktop downloads sit above floating jump overlay and dock");
           }
           if (g.transfers.bottom > g.toast.top + 0.5 || rectsOverlap(g.toast, g.transfers)) {
             fail(`desktop-${width}.stack-above-toast`, { toast: g.toast, transfers: g.transfers }, "desktop downloads stack above toast");
           }
         }
-        // Dismiss toast at 1225px -> downloads drop back down right above the control strip & composer dock.
+        // Dismiss toast at 1225px -> downloads drop back down right above the jump overlay & composer dock.
         await page.setViewportSize({ width: 1225, height: 860 });
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         const beforeDismiss = await readNoticesGeom();
@@ -424,7 +424,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
           rectsOverlap(afterDismiss.transfers, afterDismiss.band) ||
           rectsOverlap(afterDismiss.transfers, afterDismiss.dock)
         ) {
-          fail("desktop-dismiss.clears-band", afterDismiss, "desktop downloads still clear control strip and composer dock after falling back");
+          fail("desktop-dismiss.clears-band", afterDismiss, "desktop downloads still clear floating jump overlay and composer dock after falling back");
         }
 
         // Pages without a composer keep static desktop positions (toast bottom-16 / 64px, downloads bottom-3 right-3 / 12px).
@@ -452,7 +452,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         const before = await readNoticesGeom();
         if (!before.dock || !before.band || !before.toast || !before.transfers) {
-          fail("dynamic.mounted", before, "dock, control strip, long toast and 4 downloads mounted");
+          fail("dynamic.mounted", before, "dock, jump overlay, long toast and 4 downloads mounted");
         } else {
           if (before.transfers.top < -0.5 || before.toast.top < -0.5) {
             fail("dynamic.inside-top", { toast: before.toast, transfers: before.transfers }, "never clipped off top of viewport");
@@ -466,7 +466,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
             rectsOverlap(before.transfers, before.dock) ||
             rectsOverlap(before.toast, before.transfers)
           ) {
-            fail("dynamic.no-overlap", before, "no overlap between long toast, 4 downloads, control strip, and tall bottom dock");
+            fail("dynamic.no-overlap", before, "no overlap between long toast, 4 downloads, jump overlay, and tall bottom dock");
           }
           // Soft keyboard viewport shrink (844 -> 580 realistic keyboard, and 520 extreme)
           for (const kbHeight of [580, 520]) {
@@ -474,7 +474,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
             const kb = await readNoticesGeom();
             if (!kb.toast || !kb.transfers || !kb.dock || !kb.band) {
-              fail(`dynamic-kb-${kbHeight}.mounted`, kb, "dock, control strip, toast and downloads remain mounted under keyboard");
+              fail(`dynamic-kb-${kbHeight}.mounted`, kb, "dock, jump overlay, toast and downloads remain mounted under keyboard");
             } else if (
               kb.transfers.top < -0.5 ||
               kb.toast.top < -0.5 ||
@@ -488,7 +488,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
               fail(`dynamic-kb-${kbHeight}.bounds`, kb, `clamped inside ${kbHeight}px viewport with zero overlap`);
             }
           }
-          // Restore 844px and dismiss toast -> downloads drop back down right above control strip & dock
+          // Restore 844px and dismiss toast -> downloads drop back down right above jump overlay & dock
           await page.setViewportSize({ width: view.width, height: view.height });
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
           await page.locator('[data-testid="setup-toast"] button').click();
@@ -506,7 +506,7 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
             rectsOverlap(afterDismiss.transfers, afterDismiss.dock) ||
             afterDismiss.transfers.bottom > afterDismiss.dock.top + 0.5
           ) {
-            fail("dynamic-dismiss.clears-dock", afterDismiss, "downloads still clear control strip and full bottom dock after falling back");
+            fail("dynamic-dismiss.clears-dock", afterDismiss, "downloads still clear jump overlay and full bottom dock after falling back");
           }
         }
       }

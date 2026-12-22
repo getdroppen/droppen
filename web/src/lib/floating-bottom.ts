@@ -30,7 +30,7 @@ const DEFAULT_BOTTOM_GAP = 12;
  */
 const DESKTOP_BOTTOM_DOCK_THRESHOLD = 64;
 /**
- * Maximum vertical gap (px) between a transcript jump control strip
+ * Maximum vertical gap (px) between a floating jump-to-newest overlay
  * (`[data-composer-band]`) and the top edge of a measured bottom dock for it
  * to extend bottom clearance.
  */
@@ -53,9 +53,8 @@ export const DESKTOP_COMPOSER_SELECTOR =
   "[data-activity-bar], [data-permissions-dock], [data-composer-tray], [data-composer], [data-testid='composer-read-only']";
 
 /**
- * Control strip sitting flush above the composer ("jump to newest" / "jump to
- * first unread"), counted whenever its bottom edge touches a measured bottom
- * dock.
+ * Floating "jump to newest" overlay anchored flush above the composer, counted
+ * whenever its bottom edge touches a measured bottom dock.
  */
 export const COMPOSER_BAND_SELECTOR = "[data-composer-band]";
 
@@ -133,7 +132,7 @@ export function measureBottomChrome({ mobile = true }: { mobile?: boolean } = {}
     dockRects.push(r);
     clearance = Math.max(clearance, Math.ceil(vh - r.top));
   }
-  // Include any jump/unread control strip sitting flush above a measured bottom dock.
+  // Include any floating jump-to-newest overlay anchored flush above a measured bottom dock.
   if (dockRects.length > 0) {
     for (const band of document.querySelectorAll(COMPOSER_BAND_SELECTOR)) {
       if (band.closest("[role='dialog'], [data-bottom-sheet], [data-testid='setup-toast'], [data-testid='blob-transfers']")) {
