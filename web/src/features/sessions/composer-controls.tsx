@@ -13,10 +13,8 @@ import { activeRests, restChipText, restTitle, restTone } from "@/features/accou
 import { isDynamicCatalogSource, PROVIDER_SPEC, quotaDoubtLabel } from "@/features/accounts/providers";
 import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
 import {
-  accountUsageState,
+  activeQuotaDoubt,
   activeWindows,
-  quotaAge,
-  quotaDoubt,
   useAccounts,
   useLocalAccountSupport,
   useQuota,
@@ -1042,9 +1040,7 @@ export function useComposerQuotaState(source: Source, accountId?: string | null)
     return { data: null, loading: isLoading || (!localSupport.ready && hasLegacyCandidate) };
   }
 
-  const gaugeDoubt = legacyCodex
-    ? quotaDoubtLabel((() => { const a = quotaAge(legacyCodex.updatedAt); return a === "stale" || a === "unknown" ? a : null; })(), t)
-    : quotaDoubtLabel(quotaDoubt(active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready", active ? active.updatedAt : (legacyLocal?.updatedAt ?? null)), t);
+  const gaugeDoubt = quotaDoubtLabel(activeQuotaDoubt({ active, legacyCodex, legacyLocal }), t);
 
   return { data: { source, accountId, accounts, active, legacyCodex, legacyLocal, gaugeWindows, isBlocked, gaugeDoubt }, loading: false };
 }

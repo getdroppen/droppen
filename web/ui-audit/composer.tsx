@@ -34,7 +34,20 @@ import { createVoiceProviders } from "../fixtures/voice";
 import { clearLocalStorageSafely, noop, renderAuditApp } from "./harness";
 
 type ModelList = components["schemas"]["ModelList"];
-type ComposerScenario = "default" | "attach" | "long-paths" | "no-devices" | "offline-device" | "quota-warn" | "busy" | "disabled" | "squeeze";
+type ComposerScenario =
+  | "default"
+  | "attach"
+  | "long-paths"
+  | "no-devices"
+  | "offline-device"
+  | "quota-warn"
+  | "busy"
+  | "disabled"
+  | "squeeze"
+  | "safe-status"
+  | "safe-status-stale"
+  | "safe-status-7d"
+  | "safe-status-long";
 
 const SESSION_ID = "c0a1b2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const ACCOUNT_WORK = "a1000000-0000-4000-8000-000000000001";
@@ -241,10 +254,19 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
             },
           ]
         : [];
+    const workLabel =
+      scenario === "safe-status-long"
+        ? "very-long-production-workspace-account-name-2026"
+        : scenario === "safe-status" ||
+            scenario === "safe-status-stale" ||
+            scenario === "safe-status-7d" ||
+            scenario === "quota-warn"
+          ? "work"
+          : "Work";
     state.accounts = {
       accounts: [
-        createAccount({ id: ACCOUNT_WORK, provider: sessionSource, label: "Work", email: "dev@example.test", rest: warnRest }),
-        createAccount({ id: ACCOUNT_PERSONAL, provider: sessionSource, label: "Personal", email: "personal@example.test" }),
+        createAccount({ id: ACCOUNT_WORK, provider: sessionSource, label: workLabel, email: "dev@example.test", rest: warnRest }),
+        createAccount({ id: ACCOUNT_PERSONAL, provider: sessionSource, label: "demo", email: "demo@example.test" }),
       ],
       defaultAccountId: ACCOUNT_WORK,
       defaultCodexAccountId: null,
@@ -257,36 +279,52 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
       accounts: [
         {
           id: ACCOUNT_WORK,
-          label: "Work",
+          label: workLabel,
           provider: sessionSource,
           kind: "oauth_token",
           email: "dev@example.test",
           plan: "Pro",
           usageEnabled: true,
-          updatedAt: clock.minutesAgo(1),
+          updatedAt: scenario === "safe-status-stale" ? clock.minutesAgo(35) : clock.minutesAgo(1),
           source: "session",
           windows:
             scenario === "quota-warn"
               ? [
                   createQuotaWindow("5h", 300, 92, clock.minutesFromNow(42)),
-                  createQuotaWindow("weekly", 10080, 78, clock.hoursFromNow(72)),
+                  createQuotaWindow("7d", 10080, 19, clock.hoursFromNow(72)),
                 ]
-              : scenario === "squeeze"
+              : scenario === "safe-status-long"
                 ? [
-                    createQuotaWindow("5h", 300, 89, clock.minutesFromNow(55)),
-                    createQuotaWindow("weekly", 10080, 62, clock.hoursFromNow(72)),
+                    createQuotaWindow("5h", 300, 19, clock.hoursFromNow(3)),
+                    createQuotaWindow("weekly (model a)", 10080, 26, clock.hoursFromNow(72)),
+                    createQuotaWindow("7d", 10080, 92, clock.hoursFromNow(52)),
                   ]
-                : [
-                    createQuotaWindow("5h", 300, 34, clock.hoursFromNow(3)),
-                    createQuotaWindow("weekly", 10080, 46, clock.hoursFromNow(96)),
-                  ],
+                : scenario === "safe-status-7d"
+                  ? [
+                      createQuotaWindow("5h", 300, 28, clock.hoursFromNow(3)),
+                      createQuotaWindow("7d", 10080, 82, clock.hoursFromNow(52)),
+                    ]
+                  : scenario === "safe-status" || scenario === "safe-status-stale"
+                    ? [
+                        createQuotaWindow("5h", 300, 38, clock.hoursFromNow(3)),
+                        createQuotaWindow("7d", 10080, 19, clock.hoursFromNow(96)),
+                      ]
+                    : scenario === "squeeze"
+                      ? [
+                          createQuotaWindow("5h", 300, 89, clock.minutesFromNow(55)),
+                          createQuotaWindow("weekly", 10080, 62, clock.hoursFromNow(72)),
+                        ]
+                      : [
+                          createQuotaWindow("5h", 300, 34, clock.hoursFromNow(3)),
+                          createQuotaWindow("weekly", 10080, 46, clock.hoursFromNow(96)),
+                        ],
         },
         {
           id: ACCOUNT_PERSONAL,
-          label: "Personal",
+          label: "demo",
           provider: sessionSource,
           kind: "oauth_token",
-          email: "personal@example.test",
+          email: "demo@example.test",
           plan: "Pro",
           usageEnabled: true,
           updatedAt: clock.minutesAgo(2),
@@ -349,7 +387,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         }),
       ],
       {
-        account: readOnlyCopy ? undefined : { id: ACCOUNT_WORK, label: "Work" },
+        account: readOnlyCopy ? undefined : { id: ACCOUNT_WORK, label: workLabel },
         contextTokens: readOnlyCopy ? undefined : 46_000,
         contextWindow: 200_000,
         canSend: !readOnlyCopy,

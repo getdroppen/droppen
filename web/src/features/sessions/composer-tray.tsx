@@ -18,6 +18,7 @@ import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
 import { ComposerQuotaView, useComposerQuotaState, type ComposerQuotaData } from "@/features/sessions/composer-controls";
+import { ComposerSafeStatus } from "@/features/sessions/composer-safe-status";
 import { ChecklistChipView, ContextRing, contextPct, useChecklistState } from "@/features/sessions/composer-status";
 import { TraySummaryChip, type TraySummaryData } from "@/features/sessions/composer-tray-summary";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
@@ -183,7 +184,8 @@ export function ComposerTrayTop({
   );
 }
 
-interface SessionTraySnapshot {
+export interface SessionTraySnapshot {
+  source: Source;
   info: MachineInfo;
   detail: FeedState;
   checklist: Checklist | null;
@@ -201,6 +203,7 @@ function LiveSessionTrayStateProvider({
   detail,
   checklist,
   checklistLoading,
+  safeStatus,
   children,
 }: {
   source: Source;
@@ -208,11 +211,13 @@ function LiveSessionTrayStateProvider({
   detail: FeedState;
   checklist: Checklist | null;
   checklistLoading: boolean;
+  safeStatus: boolean;
   children: ReactNode;
 }) {
   const quotaState = useComposerQuotaState(source, detail.account?.id ?? null);
   const value = useMemo<SessionTraySnapshot>(
     () => ({
+      source,
       info,
       detail,
       checklist,
@@ -220,9 +225,14 @@ function LiveSessionTrayStateProvider({
       loading: checklistLoading || quotaState.loading,
       stateIn: true,
     }),
-    [info, detail, checklist, quotaState.data, checklistLoading, quotaState.loading],
+    [source, info, detail, checklist, quotaState.data, checklistLoading, quotaState.loading],
   );
-  return <SessionTrayContext.Provider value={value}>{children}</SessionTrayContext.Provider>;
+  return (
+    <SessionTrayContext.Provider value={value}>
+      {children}
+      {safeStatus && <ComposerSafeStatus snapshot={value} />}
+    </SessionTrayContext.Provider>
+  );
 }
 
 /**
@@ -236,6 +246,7 @@ export function SessionTrayStateProvider({
   detail,
   toolTick,
   stateIn,
+  safeStatus = true,
   children,
 }: {
   source: Source;
@@ -243,6 +254,8 @@ export function SessionTrayStateProvider({
   detail: FeedState;
   toolTick: number;
   stateIn: boolean;
+  /** Mount the phone bottom-inset account/quota line alongside the composer (off for standalone tray mounts). */
+  safeStatus?: boolean;
   children: ReactNode;
 }) {
   // Checklist stays in the provider so wide and narrow layouts share one
@@ -252,6 +265,7 @@ export function SessionTrayStateProvider({
   const loading = info.state !== "offline" && checklistState.loading;
   const fallbackValue = useMemo<SessionTraySnapshot>(
     () => ({
+      source,
       info,
       detail,
       checklist: checklistState.data,
@@ -259,7 +273,7 @@ export function SessionTrayStateProvider({
       loading,
       stateIn,
     }),
-    [info, detail, checklistState.data, loading, stateIn],
+    [source, info, detail, checklistState.data, loading, stateIn],
   );
   if (stateIn && source !== "acp") {
     return (
@@ -269,6 +283,7 @@ export function SessionTrayStateProvider({
         detail={detail}
         checklist={checklistState.data}
         checklistLoading={checklistState.loading}
+        safeStatus={safeStatus}
       >
         {children}
       </LiveSessionTrayStateProvider>
@@ -277,7 +292,7 @@ export function SessionTrayStateProvider({
   return <SessionTrayContext.Provider value={fallbackValue}>{children}</SessionTrayContext.Provider>;
 }
 
-function SessionComposerTrayBody({ detail, checklist, quota, loading, stateIn }: Omit<SessionTraySnapshot, "info">) {
+function SessionComposerTrayBody({ detail, checklist, quota, loading, stateIn }: Omit<SessionTraySnapshot, "info" | "source">) {
   const hasContext = stateIn && contextPct(detail.contextTokens, detail.contextWindow) !== null;
   const hasContent = Boolean(quota || hasContext || checklist);
   if (!hasContent && !loading) return null;
@@ -330,6 +345,7 @@ export function SessionComposerTray(
       detail={props.detail}
       toolTick={props.toolTick}
       stateIn={props.stateIn}
+      safeStatus={false}
     >
       <SessionComposerTrayFromContext />
     </SessionTrayStateProvider>
