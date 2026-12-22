@@ -74,6 +74,10 @@ export type PreviewDesktopUpdatePreset =
   | "ready"
   | "downloading"
   | "idle"
+  | "checking"
+  | "installing"
+  | "restarting"
+  | "long-notes"
   | "translocated"
   | "package"
   | "problem-signature";

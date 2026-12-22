@@ -1,13 +1,13 @@
 // Shared settings page shell and framed-group skeleton: every settings category
-// renders through `SettingsPage` (single 48rem centered column, no drafting
-// Sheet or registration marks), leaving `components/sheet` and
-// `components/ui/section-title` untouched for the Updates page.
+// and the Updates page render through `SettingsPage` (single 48rem centered
+// column, no drafting Sheet or registration marks), and the removed `Sheet` /
+// `SectionTitle` primitives do not return.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -88,7 +88,7 @@ test("VoiceProvidersView renders inside SettingsPage without duplicate outer pag
   assert.match(html, /data-voice-empty="" class="[^"]*rounded-md border border-border bg-card/);
 });
 
-test("all eight settings categories render through SettingsPage and never import Sheet directly", () => {
+test("all eight settings categories and the Updates page render through SettingsPage and never import Sheet or SectionTitle", () => {
   const categoryFiles = [
     "features/settings/settings-view.tsx",
     "features/settings/agents/agents-section.tsx",
@@ -100,14 +100,16 @@ test("all eight settings categories render through SettingsPage and never import
     "plugins/plugins-section.tsx",
     "features/settings/schedule-section.tsx",
     "features/settings/desktop-app-section.tsx",
+    "features/updates/updates-view.tsx",
   ];
   for (const file of categoryFiles) {
     const source = read(file);
     assert.match(source, /SettingsPage/, `${file} must render through SettingsPage`);
     assert.doesNotMatch(source, /components\/sheet/, `${file} must not import components/sheet directly`);
+    assert.doesNotMatch(source, /components\/ui\/section-title/, `${file} must not import components/ui/section-title`);
   }
-  assert.match(read("features/updates/updates-view.tsx"), /components\/sheet/, "Updates page keeps Sheet untouched");
-  assert.match(read("features/updates/updates-view.tsx"), /components\/ui\/section-title/, "Updates page keeps SectionTitle untouched");
+  assert.equal(existsSync(`${src}/components/sheet.tsx`), false, "unused components/sheet.tsx stays removed");
+  assert.equal(existsSync(`${src}/components/ui/section-title.tsx`), false, "unused components/ui/section-title.tsx stays removed");
 });
 
 test("SettingsHeader unifies accounts, provider, and MCP headers on one 14px semibold borderless component", () => {
@@ -127,9 +129,10 @@ test("SettingsHeader unifies accounts, provider, and MCP headers on one 14px sem
   assert.match(read("features/settings/mcp/mcp-servers-section.tsx"), /<SettingsHeader\b/);
 });
 
-test("settings directory has zero label-caps, arbitrary font sizes, opacity borders, or translucent color blocks", () => {
+test("settings and updates directories have zero label-caps, arbitrary font sizes, opacity borders, or translucent color blocks", () => {
   const files = [
     ...listTsFiles(`${src}/features/settings`),
+    ...listTsFiles(`${src}/features/updates`),
     `${src}/features/link/link-settings.tsx`,
     `${src}/plugins/plugins-section.tsx`,
   ];
@@ -141,7 +144,6 @@ test("settings directory has zero label-caps, arbitrary font sizes, opacity bord
     assert.doesNotMatch(body, /\bborder-[a-z-]+\/\d+/, `${file} must not use translucent border opacity modifiers`);
     assert.doesNotMatch(body, /\bbg-[a-z-]+\/\d+/, `${file} must not use translucent background opacity modifiers`);
   }
-  assert.match(read("components/ui/section-title.tsx"), /\blabel-caps\b/, "SectionTitle stays untouched for Updates page");
 });
 
 function elementClassTokens(html: string, pattern: RegExp): Set<string> {

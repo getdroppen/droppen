@@ -5,11 +5,19 @@ import { useFeedSettings } from "@/app/global-feed";
 import { updateVersion, useDesktopUpdate, type UpdateStatus } from "@/app/desktop-update";
 import { gfm } from "@/components/markdown-gfm";
 import { Content } from "@/components/panel";
-import { DefinitionRow, DefinitionTable } from "@/components/ui/definition-table";
-import { SectionTitle } from "@/components/ui/section-title";
-import { Sheet } from "@/components/sheet";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
+import {
+  SETTINGS_GROUP_BOX_CLASS,
+  SettingRow,
+  SettingsHeading,
+  SettingsSection,
+  SettingsTable,
+  SettingsTableRow,
+} from "@/features/settings/layout";
+import { SettingsPage } from "@/features/settings/settings-page";
+import { cn } from "@/lib/cn";
 import { formatRelative } from "@/lib/format";
 
 /*
@@ -77,8 +85,8 @@ function releaseUrl(url: string): string {
 
 const notesComponents: React.ComponentProps<typeof ReactMarkdown>["components"] = {
   h2: () => null,
-  h3: ({ children }) => <h3 className="mt-4 mb-1 text-[13px] font-semibold first:mt-0">{children}</h3>,
-  h4: ({ children }) => <h4 className="mt-3 mb-1 text-xs font-semibold">{children}</h4>,
+  h3: ({ children }) => <h3 className="text-ui mt-4 mb-1 font-semibold text-fg first:mt-0">{children}</h3>,
+  h4: ({ children }) => <h4 className="mt-3 mb-1 text-xs font-semibold text-fg">{children}</h4>,
   p: ({ children }) => <p className="my-1.5 first:mt-0 last:mb-0">{children}</p>,
   ul: ({ children }) => <ul className="my-1 list-[square] space-y-1 pl-4 marker:text-faint">{children}</ul>,
   ol: ({ children }) => <ol className="my-1 list-decimal space-y-1 pl-5 marker:font-mono marker:text-faint">{children}</ol>,
@@ -97,7 +105,7 @@ const notesComponents: React.ComponentProps<typeof ReactMarkdown>["components"] 
   blockquote: ({ children }) => <blockquote className="my-1.5 border-l border-border-strong pl-3 text-muted">{children}</blockquote>,
   hr: () => <hr className="my-3 border-border" />,
   code: ({ children }) => (
-    <code className="rounded-xs bg-raised px-1 py-px font-mono text-[0.9em] text-fg shadow-[inset_0_0_0_1px_var(--color-border)]">{children}</code>
+    <code className="rounded-xs bg-raised px-1 py-px font-mono text-2xs text-fg shadow-[inset_0_0_0_1px_var(--color-border)]">{children}</code>
   ),
   pre: ({ children }) => <pre className="my-2 overflow-x-auto rounded-md border border-border bg-raised px-2.5 py-2 font-mono text-2xs">{children}</pre>,
 };
@@ -123,15 +131,17 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
 
   if (!status) {
     return (
-      <Content>
-        <header className="flex h-8 shrink-0 items-center border-b border-border bg-panel px-3">
-          <span className="font-mono text-xs">{t("Updates")}</span>
+      <Content className="@container/settings">
+        <header className="flex h-8 shrink-0 items-center border-b border-border bg-bg px-3">
+          <span className="text-ui font-semibold text-fg">{t("Updates")}</span>
         </header>
-        <Sheet>
-          <section className="p-3">
-            <p className="max-w-xl text-xs text-muted">{t("Updates are handled by the Droppen app.")}</p>
+        <SettingsPage>
+          <section data-settings-group="" data-testid="updates-web">
+            <div data-settings-group-box="" className={cn(SETTINGS_GROUP_BOX_CLASS, "px-3 py-3 md:px-4")}>
+              <p className="text-xs leading-[18px] text-muted">{t("Updates are handled by the Droppen app.")}</p>
+            </div>
           </section>
-        </Sheet>
+        </SettingsPage>
       </Content>
     );
   }
@@ -151,125 +161,121 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
       : t("checked {{when}} ago", { when: formatRelative(status.lastChecked) })
     : t("not checked yet");
 
+  const statusActions = ready ? (
+    <div className="flex flex-wrap items-center gap-2 @min-[36rem]/settings:justify-end">
+      <Button variant="primary" data-testid="updates-restart" onClick={onRestart}>
+        {t("Restart to update")}
+      </Button>
+      {dismissed !== ready.version && (
+        <Button variant="secondary" data-testid="updates-later" onClick={() => onDismiss(ready.version)}>
+          {t("Later")}
+        </Button>
+      )}
+    </div>
+  ) : canUpdate && !downloading && !checking && status.state !== "installing" && status.state !== "restarting" ? (
+    <Button variant="secondary" data-testid="updates-check" disabled={checking} onClick={onCheck}>
+      {status.problem ? t("Try again") : t("Check now")}
+    </Button>
+  ) : null;
+
   return (
-    <Content>
-      <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-panel px-3">
-        <span className="font-mono text-xs">{t("Updates")}</span>
-        <span className="font-mono text-2xs text-faint">{status.current}</span>
+    <Content className="@container/settings">
+      <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-bg px-3">
+        <span className="text-ui font-semibold text-fg">{t("Updates")}</span>
+        <span className="font-mono text-2xs tabular-nums text-faint">{status.current}</span>
       </header>
-      <Sheet>
-        <section className="border-b border-border p-3" data-testid="updates-state" data-state={status.state}>
-          <div className="flex flex-wrap items-baseline gap-2 font-mono text-xl text-fg tabular-nums">
-            <span>{status.current}</span>
-            {target && target !== status.current && (
-              <>
-                <span className="text-faint">→</span>
-                <span data-testid="updates-target">{target}</span>
-              </>
-            )}
+      <SettingsPage>
+        <section data-settings-group="" className="flex flex-col" data-testid="updates-state" data-state={status.state}>
+          <div data-settings-group-box="" className={cn(SETTINGS_GROUP_BOX_CLASS, "divide-y divide-border")}>
+            <SettingRow
+              className={statusActions ? undefined : "@min-[36rem]/settings:grid-cols-1"}
+              labelExtra={
+                <>
+                  <div className="flex flex-wrap items-baseline gap-2 font-mono text-xl text-fg tabular-nums">
+                    <span>{status.current}</span>
+                    {target && target !== status.current && (
+                      <>
+                        <span className="text-faint">→</span>
+                        <span data-testid="updates-target">{target}</span>
+                      </>
+                    )}
+                  </div>
+
+                  {ready ? (
+                    <>
+                      <p className="text-ui mt-1 font-semibold text-fg" data-testid="updates-ready">
+                        {t("Droppen {{version}} is ready", { version: ready.version })}
+                      </p>
+                      <p className="mt-0.5 text-xs leading-[18px] text-muted">{t("Downloaded and verified.")}</p>
+                      <p className="mt-1.5 text-2xs text-faint">
+                        {t("It installs the next time you quit Droppen.")} {t("Sessions keep running while Droppen restarts.")}
+                      </p>
+                    </>
+                  ) : downloading ? (
+                    <>
+                      <p className="text-ui mt-1 font-semibold text-fg">
+                        {t("Downloading Droppen {{version}}", { version: downloading.version })}
+                      </p>
+                      <p className="mt-0.5 text-xs leading-[18px] text-muted">
+                        {status.percent != null ? `${status.percent}% · ` : ""}
+                        {t("It keeps going in the background.")}
+                      </p>
+                      {status.percent != null && (
+                        <div
+                          role="progressbar"
+                          aria-label={t("Downloading Droppen {{version}}", { version: downloading.version })}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={status.percent}
+                          className="mt-3 h-1 w-full bg-border"
+                        >
+                          <div className="h-full bg-fg" style={{ width: `${status.percent}%` }} />
+                        </div>
+                      )}
+                    </>
+                  ) : status.state === "installing" || status.state === "restarting" ? (
+                    <p className="text-ui mt-1 flex items-center gap-2 font-semibold text-fg">
+                      <Spinner className="p-0" />
+                      {status.state === "installing" ? t("Installing…") : t("Restarting…")}
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-ui mt-1 font-semibold text-fg" data-testid="updates-current">
+                        {status.lastChecked ? t("You're on the latest version, {{version}}.", { version: status.current }) : `Droppen ${status.current}`}
+                      </p>
+                      {checking && (
+                        <p className="mt-0.5 flex items-center gap-2 text-xs leading-[18px] text-muted">
+                          <Spinner className="p-0" />
+                          {t("Checking for updates…")}
+                        </p>
+                      )}
+                    </>
+                  )}
+
+                  {cannot && (
+                    <p data-testid="updates-place" className="mt-2 text-xs leading-[18px] text-muted">
+                      {t(cannot)}
+                    </p>
+                  )}
+                  {status.problem && (
+                    <p data-signal="failed" data-testid="updates-problem" className="mt-2 font-mono text-2xs break-words text-danger">
+                      {t(problemLine(status.problem))}
+                    </p>
+                  )}
+                </>
+              }
+            >
+              {statusActions}
+            </SettingRow>
           </div>
-
-          {ready ? (
-            <>
-              <p className="mt-1 text-[13px] font-semibold text-fg" data-testid="updates-ready">
-                {t("Droppen {{version}} is ready", { version: ready.version })}
-              </p>
-              <p className="mt-0.5 text-xs text-muted">{t("Downloaded and verified.")}</p>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-variant="primary"
-                  data-testid="updates-restart"
-                  onClick={onRestart}
-                  className="flex h-7 items-center justify-center rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
-                >
-                  {t("Restart to update")}
-                </button>
-                {dismissed !== ready.version && (
-                  <button
-                    type="button"
-                    data-testid="updates-later"
-                    onClick={() => onDismiss(ready.version)}
-                    className="flex h-7 items-center justify-center rounded border border-border px-3 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
-                  >
-                    {t("Later")}
-                  </button>
-                )}
-              </div>
-              <p className="mt-2 max-w-xl text-2xs text-faint">
-                {t("It installs the next time you quit Droppen.")} {t("Sessions keep running while Droppen restarts.")}
-              </p>
-            </>
-          ) : downloading ? (
-            <>
-              <p className="mt-1 text-[13px] font-semibold text-fg">{t("Downloading Droppen {{version}}", { version: downloading.version })}</p>
-              <p className="mt-0.5 text-xs text-muted">
-                {status.percent != null ? `${status.percent}% · ` : ""}
-                {t("It keeps going in the background.")}
-              </p>
-              {status.percent != null && (
-                <div
-                  role="progressbar"
-                  aria-label={t("Downloading Droppen {{version}}", { version: downloading.version })}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={status.percent}
-                  className="mt-3 h-1 max-w-xl bg-border"
-                >
-                  <div className="h-full bg-fg" style={{ width: `${status.percent}%` }} />
-                </div>
-              )}
-            </>
-          ) : status.state === "installing" || status.state === "restarting" ? (
-            <p className="mt-1 flex items-center gap-2 text-[13px] font-semibold text-fg">
-              <Spinner />
-              {status.state === "installing" ? t("Installing…") : t("Restarting…")}
-            </p>
-          ) : (
-            <>
-              <p className="mt-1 text-[13px] font-semibold text-fg" data-testid="updates-current">
-                {status.lastChecked ? t("You're on the latest version, {{version}}.", { version: status.current }) : `Droppen ${status.current}`}
-              </p>
-              {checking && (
-                <p className="mt-0.5 flex items-center gap-2 text-xs text-muted">
-                  <Spinner />
-                  {t("Checking for updates…")}
-                </p>
-              )}
-            </>
-          )}
-
-          {cannot && (
-            <p data-testid="updates-place" className="mt-2 max-w-xl text-xs text-muted">
-              {t(cannot)}
-            </p>
-          )}
-          {status.problem && (
-            <p data-signal="failed" data-testid="updates-problem" className="mt-2 max-w-xl font-mono text-2xs break-words text-danger">
-              {t(problemLine(status.problem))}
-            </p>
-          )}
-          {canUpdate && !ready && !downloading && !checking && status.state !== "installing" && status.state !== "restarting" && (
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="updates-check"
-                disabled={checking}
-                onClick={onCheck}
-                className="flex h-7 items-center justify-center rounded border border-border px-3 font-mono text-2xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
-              >
-                {status.problem ? t("Try again") : t("Check now")}
-              </button>
-            </div>
-          )}
         </section>
 
-        <section className="border-b border-border p-3" data-testid="updates-notes">
+        <section data-settings-group="" className="flex flex-col" data-testid="updates-notes">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 data-label="" className="label-caps flex h-6 items-center whitespace-nowrap text-2xs text-fg">
+            <SettingsHeading className="mb-0">
               {target && target !== status.current ? t("What's new in {{version}}", { version }) : t("What changed in {{version}}", { version })}
-            </h2>
-            <div className="flex items-center gap-3">
+            </SettingsHeading>
+            <div className="flex flex-wrap items-center gap-3">
               {notes?.both && (
                 <Tabs value={notes.shown} onValueChange={(value) => setChosen(value === "zh" ? "zh" : "en")}>
                   <TabsList>
@@ -282,39 +288,38 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
                 href={release}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono text-2xs text-faint underline-offset-2 hover:text-fg hover:underline"
+                className="text-2xs text-faint underline-offset-2 hover:text-fg hover:underline"
               >
                 {t("Read the release notes on GitHub")}
               </a>
             </div>
           </div>
-          {notes ? (
-            <div className="max-w-[48em]" data-testid="updates-notes-body">
-              <ReactMarkdown remarkPlugins={[gfm]} components={notesComponents} urlTransform={releaseUrl}>
-                {notes.text}
-              </ReactMarkdown>
-            </div>
-          ) : (
-            <p className="max-w-xl text-xs text-muted">{t("No notes for this release are available here.")}</p>
-          )}
+          <div data-settings-group-box="" className={cn(SETTINGS_GROUP_BOX_CLASS, "px-3 py-3 md:px-4")}>
+            {notes ? (
+              <div className="max-w-[48em]" data-testid="updates-notes-body">
+                <ReactMarkdown remarkPlugins={[gfm]} components={notesComponents} urlTransform={releaseUrl}>
+                  {notes.text}
+                </ReactMarkdown>
+              </div>
+            ) : (
+              <p className="text-xs leading-[18px] text-muted">{t("No notes for this release are available here.")}</p>
+            )}
+          </div>
         </section>
 
-        <section className="p-3" data-testid="updates-facts">
-          <SectionTitle>{t("Release")}</SectionTitle>
-          <DefinitionTable className="max-w-xl">
-            <DefinitionRow label={t("App")}>
-              <span className="text-fg">{status.current}</span>
-            </DefinitionRow>
-            {serverVersion && <DefinitionRow label={t("Server")}>{serverVersion}</DefinitionRow>}
-            <DefinitionRow label={t("Checked")}>{checked}</DefinitionRow>
-            <DefinitionRow label={t("Release page")}>
+        <SettingsSection title={t("Release")} data-testid="updates-facts">
+          <SettingsTable>
+            <SettingsTableRow label={t("App")}>{status.current}</SettingsTableRow>
+            {serverVersion && <SettingsTableRow label={t("Server")}>{serverVersion}</SettingsTableRow>}
+            <SettingsTableRow label={t("Checked")}>{checked}</SettingsTableRow>
+            <SettingsTableRow label={t("Release page")}>
               <a href={release} target="_blank" rel="noreferrer" className="underline decoration-border-strong underline-offset-[3px] hover:decoration-fg">
                 v{version}
               </a>
-            </DefinitionRow>
-          </DefinitionTable>
-        </section>
-      </Sheet>
+            </SettingsTableRow>
+          </SettingsTable>
+        </SettingsSection>
+      </SettingsPage>
     </Content>
   );
 }

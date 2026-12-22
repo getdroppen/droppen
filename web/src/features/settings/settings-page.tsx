@@ -5,11 +5,11 @@ export interface SettingsPageProps {
 }
 
 /**
- * Shared outer page shell for every settings category (docs/ui-spec.md §3).
+ * Shared outer page shell for every settings category and the Updates page
+ * (docs/ui-spec.md §3).
  *
  * Renders one centered 48rem (`max-w-3xl`) column inside its own scroll area
- * with no drafting sheet or registration marks, leaving the sheet primitive
- * untouched for the Updates page.
+ * with no drafting sheet or registration marks.
  */
 export function SettingsPage({ children }: SettingsPageProps) {
   return (
