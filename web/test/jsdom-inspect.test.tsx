@@ -1,7 +1,9 @@
 // Verifies that jsdom DOM nodes and windows stay cheap in both `util.inspect`
-// and `node:assert` failure diffs — even with React fibers attached — and that
-// every test in `web/test/` creates jsdom through `jsdom.ts`.
+// and `node:assert` failure diffs — even with React fibers attached — without
+// altering native `node:assert` semantics or stack traces, and that every test
+// in `web/test/` creates jsdom through `jsdom.ts`.
 import * as React from "react";
+import assertLegacy from "node:assert";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,6 +11,34 @@ import test, { after, afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import { createJsdom, installJsdom, jsdomFragment } from "./jsdom.js";
+
+// Snapshot native methods before `installJsdom()` patches `node:assert` so we
+// can compare patched behavior directly against native Node semantics.
+type AnyAssertFn = (...args: unknown[]) => unknown;
+const nativeStrict: Record<string, AnyAssertFn> = {
+  equal: assert.equal as AnyAssertFn,
+  strictEqual: assert.strictEqual as AnyAssertFn,
+  notEqual: assert.notEqual as AnyAssertFn,
+  notStrictEqual: assert.notStrictEqual as AnyAssertFn,
+  deepEqual: assert.deepEqual as AnyAssertFn,
+  deepStrictEqual: assert.deepStrictEqual as AnyAssertFn,
+  notDeepEqual: assert.notDeepEqual as AnyAssertFn,
+  notDeepStrictEqual: assert.notDeepStrictEqual as AnyAssertFn,
+  throws: assert.throws as AnyAssertFn,
+  doesNotThrow: assert.doesNotThrow as AnyAssertFn,
+};
+const nativeLegacy: Record<string, AnyAssertFn> = {
+  equal: assertLegacy.equal as AnyAssertFn,
+  strictEqual: assertLegacy.strictEqual as AnyAssertFn,
+  notEqual: assertLegacy.notEqual as AnyAssertFn,
+  notStrictEqual: assertLegacy.notStrictEqual as AnyAssertFn,
+  deepEqual: assertLegacy.deepEqual as AnyAssertFn,
+  deepStrictEqual: assertLegacy.deepStrictEqual as AnyAssertFn,
+  notDeepEqual: assertLegacy.notDeepEqual as AnyAssertFn,
+  notDeepStrictEqual: assertLegacy.notDeepStrictEqual as AnyAssertFn,
+  throws: assertLegacy.throws as AnyAssertFn,
+  doesNotThrow: assertLegacy.doesNotThrow as AnyAssertFn,
+};
 
 const { window, document, container } = installJsdom();
 after(() => {
@@ -43,7 +73,52 @@ function DeepTree({ depth }: { depth: number }) {
   );
 }
 
+function captureOutcome(fn: () => unknown): { threw: boolean; code?: unknown; name?: string } {
+  try {
+    fn();
+    return { threw: false };
+  } catch (err) {
+    const e = err as { code?: unknown; name?: string };
+    return { threw: true, code: e?.code, name: e?.name };
+  }
+}
+
 test("failed assert.equal / deepEqual on React-mounted jsdom nodes fail fast with short summaries", async () => {
+  // Probe with an unmounted plain element FIRST (no React fibers attached, so
+  // even an unguarded AssertionError is cheap). If the assert wrapper is not
+  // active, fail immediately instead of running the React tree assertion.
+  const probe = document.createElement("span");
+  probe.setAttribute("data-probe", "1");
+  let probeErr: assert.AssertionError | null = null;
+  try {
+    assert.equal(probe, null, "probe wrapper");
+  } catch (e) {
+    probeErr = e as assert.AssertionError;
+  }
+  if (
+    !(probeErr instanceof assert.AssertionError) ||
+    typeof probeErr.actual !== "string" ||
+    !/^<span\b/.test(probeErr.actual)
+  ) {
+    assert.fail(
+      `node:assert DOM wrapper is inactive (actual=${typeof probeErr?.actual}); aborting before React-mounted DOM assertion`,
+    );
+  }
+  let deepProbeErr: assert.AssertionError | null = null;
+  try {
+    assert.deepEqual([probe], [null]);
+  } catch (e) {
+    deepProbeErr = e as assert.AssertionError;
+  }
+  if (
+    !(deepProbeErr instanceof assert.AssertionError) ||
+    !Array.isArray(deepProbeErr.actual) ||
+    typeof deepProbeErr.actual[0] !== "string" ||
+    !/^<span\b/.test(deepProbeErr.actual[0])
+  ) {
+    assert.fail("node:assert deepEqual DOM wrapper is inactive; aborting before React-mounted DOM assertion");
+  }
+
   root = createRoot(container);
   await act(async () => {
     root!.render(<DeepTree depth={40} />);
@@ -120,6 +195,114 @@ test("failed assert.equal / deepEqual on React-mounted jsdom nodes fail fast wit
       (e: unknown) => e instanceof assert.AssertionError && e.message.length < 1000,
     );
   }
+});
+
+test("wrapped node:assert methods match native semantics for non-DOM, missing-arg, NaN, and throws cases", () => {
+  const compareMethods = [
+    "equal",
+    "strictEqual",
+    "notEqual",
+    "notStrictEqual",
+    "deepEqual",
+    "deepStrictEqual",
+    "notDeepEqual",
+    "notDeepStrictEqual",
+  ] as const;
+
+  const modules: Array<{
+    label: string;
+    patched: Record<string, AnyAssertFn>;
+    native: Record<string, AnyAssertFn>;
+  }> = [
+    { label: "strict", patched: assert as unknown as Record<string, AnyAssertFn>, native: nativeStrict },
+    { label: "legacy", patched: assertLegacy as unknown as Record<string, AnyAssertFn>, native: nativeLegacy },
+  ];
+
+  // Missing-argument calls must continue to throw ERR_MISSING_ARGS across every comparison method,
+  // including when the sole argument is a DOM element.
+  const domArg = document.createElement("div");
+  for (const { label, patched, native } of modules) {
+    for (const method of compareMethods) {
+      for (const args of [[], [undefined], [1], [null], [domArg]]) {
+        const expected = captureOutcome(() => native[method]!(...args));
+        const actual = captureOutcome(() => patched[method]!(...args));
+        assert.deepEqual(actual, expected, `${label}.${method}(${args.length} arg) matches native`);
+        assert.equal(actual.code, "ERR_MISSING_ARGS", `${label}.${method} with ${args.length} arg(s) throws ERR_MISSING_ARGS`);
+      }
+    }
+  }
+
+  // Table of strict and non-strict equality, NaN, deep equality, and throws cases.
+  const cases: Array<{
+    desc: string;
+    mod: "strict" | "legacy";
+    method: string;
+    args: unknown[];
+    expectCode?: string;
+  }> = [
+    { desc: "strict notEqual(NaN, NaN) throws", mod: "strict", method: "notEqual", args: [Number.NaN, Number.NaN], expectCode: "ERR_ASSERTION" },
+    { desc: "legacy notEqual(NaN, NaN) throws", mod: "legacy", method: "notEqual", args: [Number.NaN, Number.NaN], expectCode: "ERR_ASSERTION" },
+    { desc: "strict notStrictEqual(NaN, NaN) throws", mod: "strict", method: "notStrictEqual", args: [Number.NaN, Number.NaN], expectCode: "ERR_ASSERTION" },
+    { desc: "legacy notStrictEqual(NaN, NaN) throws", mod: "legacy", method: "notStrictEqual", args: [Number.NaN, Number.NaN], expectCode: "ERR_ASSERTION" },
+    { desc: "strict equal(NaN, NaN) passes", mod: "strict", method: "equal", args: [Number.NaN, Number.NaN] },
+    { desc: "legacy equal(NaN, NaN) passes", mod: "legacy", method: "equal", args: [Number.NaN, Number.NaN] },
+    { desc: "strict equal(0, -0) throws", mod: "strict", method: "equal", args: [0, -0], expectCode: "ERR_ASSERTION" },
+    { desc: "legacy equal(1, '1') passes", mod: "legacy", method: "equal", args: [1, "1"] },
+    { desc: "strict equal(1, '1') throws", mod: "strict", method: "equal", args: [1, "1"], expectCode: "ERR_ASSERTION" },
+    { desc: "legacy notEqual(1, '1') throws", mod: "legacy", method: "notEqual", args: [1, "1"], expectCode: "ERR_ASSERTION" },
+    { desc: "strict equal(null, undefined) throws", mod: "strict", method: "equal", args: [null, undefined], expectCode: "ERR_ASSERTION" },
+    { desc: "legacy equal(null, undefined) passes", mod: "legacy", method: "equal", args: [null, undefined] },
+    { desc: "strict deepEqual({a:1}, {a:1}) passes", mod: "strict", method: "deepEqual", args: [{ a: 1 }, { a: 1 }] },
+    { desc: "strict deepEqual({a:1}, {a:'1'}) throws", mod: "strict", method: "deepEqual", args: [{ a: 1 }, { a: "1" }], expectCode: "ERR_ASSERTION" },
+    { desc: "legacy deepEqual({a:1}, {a:'1'}) passes", mod: "legacy", method: "deepEqual", args: [{ a: 1 }, { a: "1" }] },
+    { desc: "strict notDeepEqual([1], [1]) throws", mod: "strict", method: "notDeepEqual", args: [[1], [1]], expectCode: "ERR_ASSERTION" },
+    { desc: "strict throws matches thrown error", mod: "strict", method: "throws", args: [() => { throw new RangeError("bad"); }, /bad/] },
+    { desc: "strict throws fails when fn does not throw", mod: "strict", method: "throws", args: [() => undefined], expectCode: "ERR_ASSERTION" },
+    { desc: "legacy throws matches thrown error", mod: "legacy", method: "throws", args: [() => { throw new Error("boom"); }, /boom/] },
+    { desc: "strict doesNotThrow fails when fn throws", mod: "strict", method: "doesNotThrow", args: [() => { throw new Error("oops"); }], expectCode: "ERR_ASSERTION" },
+  ];
+
+  for (const c of cases) {
+    const pair = c.mod === "strict" ? modules[0]! : modules[1]!;
+    const expected = captureOutcome(() => pair.native[c.method]!(...c.args));
+    const actual = captureOutcome(() => pair.patched[c.method]!(...c.args));
+    assert.deepEqual(actual, expected, c.desc);
+    if (c.expectCode) {
+      assert.equal(actual.code, c.expectCode, `${c.desc} (expected code ${c.expectCode})`);
+    }
+  }
+});
+
+test("non-DOM assertion failures keep the test line as the top stack frame and preserve custom Error stacks", () => {
+  for (const run of [
+    () => assert.equal(1, 2),
+    () => assert.deepEqual({ a: 1 }, { a: 2 }),
+    () => assert.notEqual(3, 3),
+    () => assertLegacy.notEqual(Number.NaN, Number.NaN),
+  ]) {
+    let caught: Error | null = null;
+    try {
+      run();
+    } catch (e) {
+      caught = e as Error;
+    }
+    assert.ok(caught instanceof Error, "assertion threw");
+    const firstFrame = caught.stack?.split("\n").find((line) => line.trim().startsWith("at ")) ?? "";
+    assert.match(firstFrame, /jsdom-inspect\.test\.tsx:/, `top stack frame points to test file (got: ${firstFrame})`);
+    assert.doesNotMatch(firstFrame, /jsdom\.ts:/, `top stack frame omits jsdom.ts wrapper (got: ${firstFrame})`);
+  }
+
+  // Caller-supplied Error passed as message retains its own stack trace.
+  const custom = new TypeError("keep-my-stack");
+  const originalStack = custom.stack;
+  let caughtCustom: unknown = null;
+  try {
+    assert.equal(1, 2, custom);
+  } catch (e) {
+    caughtCustom = e;
+  }
+  assert.equal(caughtCustom, custom);
+  assert.equal((caughtCustom as Error).stack, originalStack);
 });
 
 test("createJsdom and jsdomFragment realms also get cheap DOM inspection", () => {

@@ -227,77 +227,99 @@ function failCheap(
   });
 }
 
+function forwardOriginal(
+  orig: (...args: unknown[]) => unknown,
+  thisArg: unknown,
+  args: IArguments,
+  wrapper: (...args: never[]) => unknown,
+): void {
+  try {
+    Reflect.apply(orig, thisArg, args);
+  } catch (err) {
+    // Strip our wrapper frame so non-DOM failure stacks start at the test's own
+    // assertion line, while leaving caller-supplied Error messages untouched.
+    if (err instanceof Error && err !== args[2] && typeof Error.captureStackTrace === "function") {
+      try {
+        Error.captureStackTrace(err, wrapper);
+      } catch {
+        // Ignore non-writable stack properties.
+      }
+    }
+    throw err;
+  }
+}
+
 function patchAssertModule(mod: typeof assertStrict | typeof assertLegacy, isStrict: boolean): void {
   const target = mod as unknown as Record<string | symbol, unknown>;
   if (target[ASSERT_PATCHED]) return;
   target[ASSERT_PATCHED] = true;
 
-  const origEqual = mod.equal;
-  const origStrictEqual = mod.strictEqual;
-  const origNotEqual = mod.notEqual;
-  const origNotStrictEqual = mod.notStrictEqual;
-  const origDeepEqual = mod.deepEqual;
-  const origDeepStrictEqual = mod.deepStrictEqual;
-  const origNotDeepEqual = mod.notDeepEqual;
-  const origNotDeepStrictEqual = mod.notDeepStrictEqual;
+  const origEqual = mod.equal as (...args: unknown[]) => unknown;
+  const origStrictEqual = mod.strictEqual as (...args: unknown[]) => unknown;
+  const origNotEqual = mod.notEqual as (...args: unknown[]) => unknown;
+  const origNotStrictEqual = mod.notStrictEqual as (...args: unknown[]) => unknown;
+  const origDeepEqual = mod.deepEqual as (...args: unknown[]) => unknown;
+  const origDeepStrictEqual = mod.deepStrictEqual as (...args: unknown[]) => unknown;
+  const origNotDeepEqual = mod.notDeepEqual as (...args: unknown[]) => unknown;
+  const origNotDeepStrictEqual = mod.notDeepStrictEqual as (...args: unknown[]) => unknown;
 
-  const strictEq = function strictEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    if (Object.is(actual, expected)) return;
-    if (!isDomObject(actual) && !isDomObject(expected)) {
-      origStrictEqual(actual, expected, message);
+  const strictEq = function strictEqual(this: unknown, actual: unknown, expected: unknown, message?: string | Error): void {
+    if (arguments.length < 2 || (!isDomObject(actual) && !isDomObject(expected))) {
+      forwardOriginal(origStrictEqual, this, arguments, strictEq);
       return;
     }
+    if (Object.is(actual, expected)) return;
     const [a, b] = formatPairForAssertion(actual, expected);
     failCheap(a, b, "strictEqual", message, strictEq);
   };
 
-  const looseEq = function equal(actual: unknown, expected: unknown, message?: string | Error): void {
-    // biome-ignore lint/suspicious/noDoubleEquals: legacy node:assert.equal uses abstract equality
-    if (actual == expected) return;
-    if (!isDomObject(actual) && !isDomObject(expected)) {
-      origEqual(actual, expected, message);
+  const looseEq = function equal(this: unknown, actual: unknown, expected: unknown, message?: string | Error): void {
+    if (arguments.length < 2 || (!isDomObject(actual) && !isDomObject(expected))) {
+      forwardOriginal(origEqual, this, arguments, looseEq);
       return;
     }
+    // biome-ignore lint/suspicious/noDoubleEquals: legacy node:assert.equal uses abstract equality
+    if (actual == expected) return;
     const [a, b] = formatPairForAssertion(actual, expected);
     failCheap(a, b, "==", message, looseEq);
   };
 
-  const notStrictEq = function notStrictEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    if (!Object.is(actual, expected)) return;
-    if (!isDomObject(actual)) {
-      origNotStrictEqual(actual, expected, message);
+  const notStrictEq = function notStrictEqual(this: unknown, actual: unknown, expected: unknown, message?: string | Error): void {
+    if (arguments.length < 2 || (!isDomObject(actual) && !isDomObject(expected))) {
+      forwardOriginal(origNotStrictEqual, this, arguments, notStrictEq);
       return;
     }
+    if (!Object.is(actual, expected)) return;
     const s = summarizeDomObject(actual);
     failCheap(s, s, "notStrictEqual", message, notStrictEq);
   };
 
-  const notLooseEq = function notEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    // biome-ignore lint/suspicious/noDoubleEquals: legacy node:assert.notEqual uses abstract inequality
-    if (actual != expected) return;
-    if (!isDomObject(actual) && !isDomObject(expected)) {
-      origNotEqual(actual, expected, message);
+  const notLooseEq = function notEqual(this: unknown, actual: unknown, expected: unknown, message?: string | Error): void {
+    if (arguments.length < 2 || (!isDomObject(actual) && !isDomObject(expected))) {
+      forwardOriginal(origNotEqual, this, arguments, notLooseEq);
       return;
     }
+    // biome-ignore lint/suspicious/noDoubleEquals: legacy node:assert.notEqual uses abstract inequality
+    if (actual != expected) return;
     const [a, b] = formatPairForAssertion(actual, expected);
     failCheap(a, b, "!=", message, notLooseEq);
   };
 
-  const deepStrictEq = function deepStrictEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    if (isDeepStrictEqual(actual, expected)) return;
-    if (!containsDomObject(actual) && !containsDomObject(expected)) {
-      origDeepStrictEqual(actual, expected, message);
+  const deepStrictEq = function deepStrictEqual(this: unknown, actual: unknown, expected: unknown, message?: string | Error): void {
+    if (arguments.length < 2 || (!containsDomObject(actual) && !containsDomObject(expected))) {
+      forwardOriginal(origDeepStrictEqual, this, arguments, deepStrictEq);
       return;
     }
+    if (isDeepStrictEqual(actual, expected)) return;
     failCheap(sanitizeForDiff(actual), sanitizeForDiff(expected), "deepStrictEqual", message, deepStrictEq);
   };
 
-  const notDeepStrictEq = function notDeepStrictEqual(actual: unknown, expected: unknown, message?: string | Error): void {
-    if (!isDeepStrictEqual(actual, expected)) return;
-    if (!containsDomObject(actual)) {
-      origNotDeepStrictEqual(actual, expected, message);
+  const notDeepStrictEq = function notDeepStrictEqual(this: unknown, actual: unknown, expected: unknown, message?: string | Error): void {
+    if (arguments.length < 2 || (!containsDomObject(actual) && !containsDomObject(expected))) {
+      forwardOriginal(origNotDeepStrictEqual, this, arguments, notDeepStrictEq);
       return;
     }
+    if (!isDeepStrictEqual(actual, expected)) return;
     const s = sanitizeForDiff(actual);
     failCheap(s, s, "notDeepStrictEqual", message, notDeepStrictEq);
   };
@@ -319,11 +341,25 @@ function patchAssertModule(mod: typeof assertStrict | typeof assertLegacy, isStr
  * Node's `AssertionError` formats `actual`/`expected` with
  * `util.inspect(..., { customInspect: false, depth: 1000 })`, which walks
  * React's enumerable `__reactFiber$`/`__reactProps$` graph attached to every
- * mounted DOM node and can exhaust 16 GiB of memory on a single failed
+ * mounted DOM node and can exhaust runner memory on a single failed
  * `assert.equal(el, null)`. Defining `nodejs.util.inspect.custom` handles
  * direct `util.inspect` / reporter output, and wrapping `node:assert`
- * comparison failures summarizes DOM objects before `AssertionError` inspects
- * them.
+ * comparison methods intercepts only calls with `>= 2` arguments where at least
+ * one argument is (or contains) a DOM `Node` or `Window`, delegating all other
+ * calls unchanged to the original method.
+ *
+ * Scope & known boundaries:
+ * - Covers default imports (`import assert from "node:assert/strict"` and
+ *   `import assert from "node:assert"`). Named imports (`import { equal } ...`)
+ *   bypass the wrapper (none exist in `web/test/`).
+ * - On legacy `node:assert`, non-strict `deepEqual` and `notDeepEqual` stay
+ *   unwrapped (`web/test/` uses `node:assert/strict`).
+ * - In `deepEqual`/`deepStrictEqual`, DOM scanning stops after
+ *   `MAX_SCAN_OBJECTS` (200) visited objects and `sanitizeForDiff` clones only
+ *   plain objects, arrays, `Map`, and `Set` (DOM nodes nested inside custom
+ *   class instances are left as-is).
+ * - Non-`Node` DOM collections (e.g. `NodeList`, `HTMLCollection`) passed
+ *   directly to `equal` are not summarized (they hold no React fiber keys).
  */
 export function installCheapDomInspect(win: unknown): void {
   const w = win as {
