@@ -232,7 +232,7 @@ async fn a_schedule_whose_report_to_is_archived_starts_all_the_same_and_says_so(
     assert_eq!(run.status, ScheduleRunStatus::Started);
     let warning = run.warning.0.expect("a warning");
     assert!(warning.contains("claude/archived-boss") && warning.contains("archived"), "{warning}");
-    assert_eq!(stored_run(&state, "claude/r-1").body.warning.as_deref(), Some(warning.as_str()));
+    assert_eq!(stored_run(&state, "claude/r-1").body().warning.as_deref(), Some(warning.as_str()));
     let meta = get_meta(&state.paths, Source::Claude, "r-1").expect("its record");
     assert_eq!(meta.report_to, "claude/archived-boss");
 }
@@ -255,7 +255,7 @@ async fn a_schedule_that_archives_its_session_does_so_a_minute_after_its_turn() 
     assert_eq!(kept.archive.0, None);
 
     let ended = ms_of("2026-01-01T00:00:01Z").expect("the fake turn's end");
-    assert_eq!(stored_run(&state, "claude/ended-a-1").body.archive_due_ms, Some(ended + 60_000));
+    assert_eq!(stored_run(&state, "claude/ended-a-1").body().archive_due_ms, Some(ended + 60_000));
     assert!(
         after_run::take_due(&db, time_of(ended + 59_000)).expect("take").is_empty(),
         "not before the minute is up"
@@ -267,8 +267,8 @@ async fn a_schedule_that_archives_its_session_does_so_a_minute_after_its_turn() 
     assert!(was_archived(&state.paths, "ended-a-1"));
     assert!(!was_archived(&state.paths, "ended-k-1"));
     let after = stored_run(&state, "claude/ended-a-1");
-    assert_eq!(after.body.archive, Some(ScheduleRunArchive::Archived));
-    assert_eq!(after.body.archive_error, None);
+    assert_eq!(after.body().archive, Some(ScheduleRunArchive::Archived));
+    assert_eq!(after.body().archive_error, None);
     let audit = list_audit(&state.paths, Some("claude/ended-a-1"), 10);
     let entry = audit.iter().find(|entry| entry.action == "archive_session").expect("audited");
     assert_eq!(entry.caller_ref, "schedule/a");
@@ -293,11 +293,11 @@ async fn a_session_that_is_not_idle_is_kept_and_archived_after_its_next_turn() {
     after_run::archive(&state, due.into_iter().next().expect("due")).await;
     assert!(!was_archived(&state.paths, "ended-b-1"));
     let refused = stored_run(&state, "claude/ended-b-1");
-    assert_eq!(refused.body.archive, Some(ScheduleRunArchive::Pending));
+    assert_eq!(refused.body().archive, Some(ScheduleRunArchive::Pending));
     assert!(
-        refused.body.archive_error.as_deref().is_some_and(|why| why.contains("message queued")),
+        refused.body().archive_error.as_deref().is_some_and(|why| why.contains("message queued")),
         "{:?}",
-        refused.body.archive_error
+        refused.body().archive_error
     );
     assert!(
         after_run::take_due(&db, SystemTime::now() + Duration::from_secs(3600))
@@ -313,6 +313,6 @@ async fn a_session_that_is_not_idle_is_kept_and_archived_after_its_next_turn() {
     after_run::archive(&state, due.into_iter().next().expect("due again")).await;
     assert!(was_archived(&state.paths, "ended-b-1"));
     let archived = stored_run(&state, "claude/ended-b-1");
-    assert_eq!(archived.body.archive, Some(ScheduleRunArchive::Archived));
-    assert_eq!(archived.body.archive_error, None);
+    assert_eq!(archived.body().archive, Some(ScheduleRunArchive::Archived));
+    assert_eq!(archived.body().archive_error, None);
 }

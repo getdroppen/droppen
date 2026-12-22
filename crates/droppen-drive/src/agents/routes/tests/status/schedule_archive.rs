@@ -78,12 +78,12 @@ async fn look(state: &DriveState, session: &str) -> Run {
 /// `run` still waits, says it is for `helper`, and is looked at again in a
 /// minute, without another turn of its session.
 fn waits_for(run: &Run, helper: &str) {
-    assert_eq!(run.body.archive, Some(ScheduleRunArchive::Pending));
+    assert_eq!(run.body().archive, Some(ScheduleRunArchive::Pending));
     assert_eq!(
-        run.body.archive_error.as_deref(),
+        run.body().archive_error.as_deref(),
         Some(format!("sessions that report to it have not finished: claude/{helper}").as_str())
     );
-    let again = run.body.archive_due_ms.expect("due again") - now_ms();
+    let again = run.body().archive_due_ms.expect("due again") - now_ms();
     assert!((50_000..=60_000).contains(&again), "in a minute: {again}ms");
 }
 
@@ -184,7 +184,7 @@ async fn a_session_stays_while_a_helper_of_its_is_not_finished() {
         finish(&state, &cfg, &helper);
         let run = look(&state, &session).await;
         assert_eq!(
-            (run.body.archive, run.body.archive_error),
+            (run.body().archive, run.body().archive_error.clone()),
             (Some(ScheduleRunArchive::Archived), None),
             "{case}"
         );
@@ -211,7 +211,7 @@ async fn a_session_stays_for_a_helper_it_has_not_touched_for_long() {
 
     waits_for(&look(&state, &session).await, &helper);
     cfg.lock().unwrap().busy_sessions.remove(&working);
-    assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+    assert_eq!(look(&state, &session).await.body().archive, Some(ScheduleRunArchive::Archived));
 }
 
 /// The session's own `turn_end` is held while its helper works: neither is it
@@ -227,12 +227,12 @@ async fn the_receipt_reaches_its_report_to_before_the_session_is_archived() {
     assert!(sent_to(&cfg, "inbox").is_empty(), "held while the helper works");
 
     let run = look(&state, &session).await;
-    assert_eq!(run.body.archive, Some(ScheduleRunArchive::Pending));
+    assert_eq!(run.body().archive, Some(ScheduleRunArchive::Pending));
     assert_eq!(
-        run.body.archive_error.as_deref(),
+        run.body().archive_error.as_deref(),
         Some("how its turn ended has not reached its reportTo yet")
     );
-    assert!(run.body.archive_due_ms.is_some(), "looked at again without another turn");
+    assert!(run.body().archive_due_ms.is_some(), "looked at again without another turn");
 
     // The helper finishes, the session takes that in, and so its own end goes.
     cfg.lock().unwrap().busy_sessions.remove(&working);
@@ -247,7 +247,7 @@ async fn the_receipt_reaches_its_report_to_before_the_session_is_archived() {
     // So lately ended, the helper's end might not have been told yet.
     waits_for(&look(&state, &session).await, &helper);
     a_while_after(&state, &helper);
-    assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+    assert_eq!(look(&state, &session).await.body().archive, Some(ScheduleRunArchive::Archived));
 }
 
 /// A receipt that could not be handed over yet is as good as a held one.
@@ -263,7 +263,7 @@ async fn a_session_stays_while_its_receipt_is_tried_again() {
     turn_over(&state, &cfg, &session, "done").await;
     let run = look(&state, &session).await;
     assert_eq!(
-        run.body.archive_error.as_deref(),
+        run.body().archive_error.as_deref(),
         Some("how its turn ended has not reached its reportTo yet")
     );
     assert!(!archived(&cfg, &session));
@@ -271,7 +271,7 @@ async fn a_session_stays_while_its_receipt_is_tried_again() {
     cfg.lock().unwrap().fail_send = false;
     assert_eq!(until_sent(&cfg, "inbox", 1).await.len(), 1);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while look(&state, &session).await.body.archive != Some(ScheduleRunArchive::Archived) {
+    while look(&state, &session).await.body().archive != Some(ScheduleRunArchive::Archived) {
         assert!(std::time::Instant::now() < deadline, "archived once the receipt went");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -301,7 +301,7 @@ async fn a_receipt_given_up_on_does_not_keep_the_session() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(sent_to(&cfg, "inbox").is_empty());
-    assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+    assert_eq!(look(&state, &session).await.body().archive, Some(ScheduleRunArchive::Archived));
 }
 
 /// Right after a restart a receipt the last run left is on disk only, until
@@ -343,7 +343,7 @@ async fn a_receipt_left_on_disk_by_a_restart_keeps_its_session_and_its_receiver(
             waits_for(&run, &helper);
         } else {
             assert_eq!(
-                run.body.archive_error.as_deref(),
+                run.body().archive_error.as_deref(),
                 Some("how its turn ended has not reached its reportTo yet")
             );
         }
@@ -352,7 +352,7 @@ async fn a_receipt_left_on_disk_by_a_restart_keeps_its_session_and_its_receiver(
         status::restore(&state.drive).await;
         assert!(sent_to(&cfg, &receiver).last().expect("a receipt").contains("THE RESULT"));
         assert_eq!(pending_rows(&state), 0);
-        assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+        assert_eq!(look(&state, &session).await.body().archive, Some(ScheduleRunArchive::Archived));
     }
 }
 
@@ -374,7 +374,7 @@ async fn a_helpers_own_helper_counts_until_the_helper_is_archived() {
     waits_for(&look(&state, &session).await, &deep);
 
     cfg.lock().unwrap().archived.insert((Source::Claude, between));
-    assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+    assert_eq!(look(&state, &session).await.body().archive, Some(ScheduleRunArchive::Archived));
 }
 
 /// A restart forgets who waits for whom and lets the held receipt go; the
@@ -397,7 +397,7 @@ async fn a_restart_does_not_archive_a_session_whose_helper_still_works() {
         }
         let run = look(&state, &session).await;
         assert_eq!(
-            run.body.archive_error.as_deref(),
+            run.body().archive_error.as_deref(),
             Some("how its turn ended has not reached its reportTo yet")
         );
     }
@@ -407,7 +407,7 @@ async fn a_restart_does_not_archive_a_session_whose_helper_still_works() {
     assert!(!archived(&cfg, &session));
 
     cfg.lock().unwrap().busy_sessions.remove(&working);
-    assert_eq!(look(&state, &session).await.body.archive, Some(ScheduleRunArchive::Archived));
+    assert_eq!(look(&state, &session).await.body().archive, Some(ScheduleRunArchive::Archived));
 }
 
 /// A session that is itself at work is refused as `archive_session` refuses
@@ -420,7 +420,7 @@ async fn a_session_at_work_itself_waits_for_its_next_turn() {
     turn_over(&state, &cfg, &session, "done").await;
     cfg.lock().unwrap().busy_sessions.insert((Source::Claude, session.clone()));
     let run = look(&state, &session).await;
-    assert_eq!((run.body.archive, run.body.archive_due_ms), (Some(ScheduleRunArchive::Pending), None));
-    let why = run.body.archive_error.expect("why");
+    assert_eq!((run.body().archive, run.body().archive_due_ms), (Some(ScheduleRunArchive::Pending), None));
+    let why = run.body().archive_error.clone().expect("why");
     assert!(why.contains("busy") && !why.contains("report to it"), "{why}");
 }
