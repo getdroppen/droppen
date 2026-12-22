@@ -225,6 +225,13 @@ impl Schedules<'_> {
         Ok(())
     }
 
+    /// One run.
+    pub fn run(&self, id: &str) -> StoreResult<Option<RunRow>> {
+        self.conn
+            .query_row(&format!("SELECT {RUN_COLUMNS} FROM schedule_runs WHERE id = ?1"), [id], run_of)
+            .optional()
+    }
+
     /// A schedule's newest run, or its newest with `status`.
     pub fn newest_run(&self, schedule_id: &str, status: Option<&str>) -> StoreResult<Option<RunRow>> {
         self.conn

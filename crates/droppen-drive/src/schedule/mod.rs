@@ -40,6 +40,9 @@
 //! * [`cron`] — the expression;
 //! * [`launch`] — how a run starts its session;
 //! * [`message`] — how a run sends its message;
+//! * [`failure_notice`] — how a session hears that the runs of a schedule fail;
+//! * [`phone`] — what of a schedule a person's phone shows, and the notice that
+//!   one waits for approval;
 //! * [`runner`] — the five-second loop, and everything it does when a
 //!   schedule is due;
 //! * [`alerts`] — how a started session's first turn is told to its run;
@@ -67,10 +70,12 @@ pub(crate) mod approval;
 pub(crate) mod audit;
 pub(crate) mod compat;
 pub mod cron;
+pub(crate) mod failure_notice;
 pub(crate) mod launch;
 pub(crate) mod legacy;
 pub(crate) mod message;
 pub mod model;
+pub(crate) mod phone;
 pub mod runner;
 pub(crate) mod store;
 #[cfg(test)]
@@ -433,6 +438,19 @@ pub(crate) fn write_failed(error: impl std::fmt::Display) -> ApiError {
     ApiError::internal(format!("failed to write scheduled tasks: {error}"))
 }
 
+/// What follows a write of `writer`'s, once it is stored: its audit entry, and
+/// the notice to the person who is to approve the schedule, where this write is
+/// what made it wait. `before` is the schedule as it was, if it was.
+pub(crate) fn written(paths: &Arc<Paths>, writer: &Writer, before: Option<&Stored>, after: &Stored) {
+    match before {
+        Some(before) => audit::changed(paths, writer, before, after),
+        None => audit::created(paths, writer, after),
+    }
+    if approval::is_waiting(after) && !before.is_some_and(approval::is_waiting) {
+        phone::ask_to_approve(paths, after);
+    }
+}
+
 /// A change that would bring back one schedule too many, which the client
 /// sees as a `409`.
 impl From<store::Refused> for ApiError {
@@ -611,7 +629,7 @@ pub async fn create_scheduled_task(
     store::insert(&db, stored, |count| sanitize_name(name.as_deref(), &format!("task {}", count + 1)))
         .map_err(write_failed)?
         .map_err(|_| ApiError::conflict(format!("at most {} scheduled tasks", store::MAX_SCHEDULES)))
-        .map(|stored| audit::created(paths, &writer, &stored))?;
+        .map(|stored| written(&state.paths, &writer, None, &stored))?;
     legacy::task(&db, &id)
         .map_err(write_failed)?
         .map(Json)
@@ -757,7 +775,7 @@ pub async fn update_scheduled_task(
     })
     .map_err(write_failed)??;
     let (before, after) = updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
-    audit::changed(paths, &writer, &before, &after);
+    written(&state.paths, &writer, Some(&before), &after);
 
     legacy::task(&db, &id)
         .map_err(write_failed)?

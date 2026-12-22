@@ -559,12 +559,12 @@ fn the_alert_budget_is_spent_and_then_refilled() {
     // enough back that anything an earlier test left has aged out.
     let base = Instant::now();
     {
-        let mut recent = RECENT_ALERTS.lock().expect("limiter");
+        let mut recent = RECENT_ALERTS.0.lock().expect("limiter");
         recent.clear();
     }
     for _ in 0..ALERT_BURST {
-        assert!(take_alert_slot(base));
+        assert!(RECENT_ALERTS.take(base));
     }
-    assert!(!take_alert_slot(base), "a schedule failing every minute is not a notification a minute");
-    assert!(take_alert_slot(base + ALERT_WINDOW + Duration::from_secs(1)), "the window rolls forward");
+    assert!(!RECENT_ALERTS.take(base), "a schedule failing every minute is not a notification a minute");
+    assert!(RECENT_ALERTS.take(base + ALERT_WINDOW + Duration::from_secs(1)), "the window rolls forward");
 }

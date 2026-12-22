@@ -27,7 +27,9 @@ use super::store::{self, ms, ms_of, Stored};
 use crate::agents::AgentsCaller;
 use crate::credential_settings::{PrimaryCaller, PrimaryWords};
 
-use super::{flag, message, new_id, reschedule, runner, sanitize_name, switch, timing, validated_cwd, validated_expr, write_failed, ScheduleState};
+use super::{
+    flag, message, new_id, reschedule, runner, sanitize_name, switch, timing, validated_cwd, validated_expr, write_failed, written, ScheduleState,
+};
 
 /// What the refusals of the approve route say.
 const APPROVE_WORDS: PrimaryWords = PrimaryWords {
@@ -193,6 +195,14 @@ async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_
     Ok(ScheduleAction::StartSession(start))
 }
 
+/// The ref of the session to tell of failures, checked; none for a blank one.
+async fn told_of_failures(state: &ScheduleState, session: Option<&str>) -> Result<Option<String>, ApiError> {
+    match flag(session) {
+        Some(session) => message::receiver(state, &session).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 /// The refusal of a change made to a schedule that is no longer as it was read.
 fn changed_meanwhile() -> ApiError {
     ApiError::conflict("this schedule was changed at the same moment; read it again and make the change again")
@@ -229,8 +239,8 @@ pub async fn list_schedules(State(state): State<ScheduleState>) -> Result<Json<S
     responses(200 = "Schedule created"),
     errors(
         400 = "Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take",
-        404 = "The session a message is to go to was not found",
-        409 = "This instance already holds the maximum number of schedules that are not completed or expired, or the session a message is to go to is archived or cannot be sent one"
+        404 = "The session a message or a failure notice is to go to was not found",
+        409 = "This instance already holds the maximum number of schedules that are not completed or expired, or the session a message or a failure notice is to go to is archived or cannot be sent one"
     )
 )]
 pub async fn create_schedule(
@@ -264,6 +274,7 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     check_rules(&trigger, jitter, expires_at.as_deref(), body.max_runs.0)?;
     let action = validated_action(state, body.action, false).await?;
     check_report_to(writer, None, &action)?;
+    let notify_on_failure = told_of_failures(state, body.notify_on_failure.as_deref()).await?;
 
     let missed = body.missed.0.unwrap_or(match trigger {
         ScheduleTrigger::Cron(_) => ScheduleMissed::Skip,
@@ -284,6 +295,7 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     stored_body.set_action(&action);
     message::settle(&mut stored_body, body.overlap.0)?;
     message::note_author(&mut stored_body, None, writer);
+    stored_body.set_notify_on_failure(notify_on_failure.as_deref());
     if let Writer::Agent(who) = writer {
         stored_body.set_created_by(who, key);
     }
@@ -303,7 +315,7 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
         .map_err(|_| ApiError::conflict(format!("at most {} schedules that are not completed or expired", store::MAX_SCHEDULES)))?;
     let duplicate = stored.id() != id;
     if !duplicate {
-        audit::created(&state.paths, writer, &stored);
+        written(&state.paths, writer, None, &stored);
     }
     read_back(state, stored.id()).map(|schedule| (schedule, duplicate))
 }
@@ -316,8 +328,8 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     responses(200 = "Schedule updated"),
     errors(
         400 = "Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take",
-        404 = "Schedule not found, or the session a message is to go to",
-        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message is to go to is archived or cannot be sent one"
+        404 = "Schedule not found, or the session a message or a failure notice is to go to",
+        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message or a failure notice is to go to is archived or cannot be sent one"
     )
 )]
 pub async fn update_schedule(
@@ -382,6 +394,10 @@ pub(crate) async fn update(
         Some(action) => Some(validated_action(state, action, current_body.legacy_start).await?),
         None => None,
     };
+    let notify_on_failure = match patch.notify_on_failure.as_deref() {
+        Some(session) => Some(told_of_failures(state, Some(session)).await?),
+        None => None,
+    };
 
     let change = Change {
         patch: &patch,
@@ -391,6 +407,7 @@ pub(crate) async fn update(
         action,
         expires_at,
         max_runs,
+        notify_on_failure,
     };
     let write = Write::new(writer, now, &state.drive.providers);
     let updated = store::update(&db, id, |stored| {
@@ -405,7 +422,7 @@ pub(crate) async fn update(
     })
     .map_err(write_failed)??;
     let (before, after) = updated.ok_or_else(|| ApiError::not_found("schedule not found"))?;
-    audit::changed(&state.paths, writer, &before, &after);
+    written(&state.paths, writer, Some(&before), &after);
     read_back(state, id)
 }
 
@@ -473,6 +490,8 @@ struct Change<'a> {
     expires_at: Option<Option<String>>,
     /// A new run limit, or `Some(None)` for none.
     max_runs: Option<Option<u32>>,
+    /// Another session to tell of failures, checked, or `Some(None)` for none.
+    notify_on_failure: Option<Option<String>>,
 }
 
 /// Put `change` onto `stored`, inside the write.
@@ -517,6 +536,9 @@ fn apply_update(stored: &mut Stored, change: &Change<'_>, now: SystemTime) -> Re
     if let Some(max_runs) = change.max_runs {
         body.max_runs = max_runs;
         rescheduled = true;
+    }
+    if let Some(session) = &change.notify_on_failure {
+        body.set_notify_on_failure(session.as_deref());
     }
     // Again, against the schedule as it now is: the check before the write saw
     // it as it was then, and two changes each allowed alone can together make
@@ -807,6 +829,7 @@ mod tests {
             action: None,
             expires_at: None,
             max_runs: None,
+            notify_on_failure: None,
         };
         let refused = apply_update(&mut stored, &change, now).expect_err("a one-shot takes no jitter");
         assert_eq!(refused.status().as_u16(), 400);

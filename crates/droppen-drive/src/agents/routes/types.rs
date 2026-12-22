@@ -358,6 +358,20 @@ pub struct ArchiveAgentSessionResponse {
     /// retirement (`TimedOut` exception only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force_killed: Option<String>,
+    /// The schedules that still go to the session: their messages, the status
+    /// receipts of what they start, or word of their failures. They are left as
+    /// they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules_targeting_session: Vec<NamedSchedule>,
+}
+
+/// A schedule, by what `list_schedules` finds it under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedSchedule {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
 }
 
 /// Request body of `POST /api/agents/sessions/unarchive`.

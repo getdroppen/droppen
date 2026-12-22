@@ -113,6 +113,7 @@ fn differences(before: &Stored, after: &Stored) -> Vec<String> {
             missed,
             expires_at,
             max_runs,
+            parties,
             ..
         } = body;
         let mut fields = vec![
@@ -123,6 +124,7 @@ fn differences(before: &Stored, after: &Stored) -> Vec<String> {
             ("missed".to_string(), serde_json::json!(missed)),
             ("expiresAt".to_string(), serde_json::json!(expires_at)),
             ("maxRuns".to_string(), serde_json::json!(max_runs)),
+            ("notifyOnFailure".to_string(), serde_json::json!(parties.notify_on_failure)),
             ("enabled".to_string(), (state == Some(ScheduleStatus::Active)).into()),
         ];
         if let Value::Object(action) = action {

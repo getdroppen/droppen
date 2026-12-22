@@ -34,7 +34,7 @@
 //! slow one cannot hold up the tick behind it, and each writes its own run
 //! when it knows what happened.
 
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::time::MissedTickBehavior;
@@ -82,18 +82,29 @@ const ALERT_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// does not make it five situations.
 const ALERT_BURST: usize = 3;
 
-/// When the recent scheduler alerts went out.
-static RECENT_ALERTS: LazyLock<Mutex<Vec<Instant>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// The scheduler alerts that went out lately.
+static RECENT_ALERTS: Budget = Budget::new();
 
-/// Take a slot for a scheduler alert, or report that the window is full.
-fn take_alert_slot(now: Instant) -> bool {
-    let mut recent = RECENT_ALERTS.lock().expect("schedule alert limiter poisoned");
-    recent.retain(|sent| now.duration_since(*sent) < ALERT_WINDOW);
-    if recent.len() >= ALERT_BURST {
-        return false;
+/// [`ALERT_BURST`] notifications in any [`ALERT_WINDOW`], by when the recent
+/// ones went out.
+pub(super) struct Budget(Mutex<Vec<Instant>>);
+
+impl Budget {
+    /// One with nothing spent.
+    pub(super) const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
     }
-    recent.push(now);
-    true
+
+    /// Take a slot, or report that the window is full.
+    pub(super) fn take(&self, now: Instant) -> bool {
+        let mut recent = self.0.lock().expect("schedule alert limiter poisoned");
+        recent.retain(|sent| now.duration_since(*sent) < ALERT_WINDOW);
+        if recent.len() >= ALERT_BURST {
+            return false;
+        }
+        recent.push(now);
+        true
+    }
 }
 
 /// Take in the older binary's tasks and give the schedules their next times,
@@ -452,17 +463,24 @@ fn archive_due(state: &ScheduleState, db: &Db, now: SystemTime) {
     }
 }
 
-/// Do what a claimed run is for, record what happened, and hand back the run.
+/// Do what a claimed run is for, record what happened, tell the session that
+/// is to hear of a failure, and hand back the run.
 pub(crate) async fn fire(state: &ScheduleState, claim: Claim) -> Option<ScheduleRun> {
+    let run = act(state, &claim).await?;
+    Some(super::failure_notice::after(state, &claim, run).await)
+}
+
+/// Do what a claimed run is for, and record what happened.
+async fn act(state: &ScheduleState, claim: &Claim) -> Option<ScheduleRun> {
     let action = match claim.action.clone() {
         ScheduleAction::StartSession(action) => action,
-        ScheduleAction::SendMessage(action) => return super::message::send(state, &claim, action).await,
+        ScheduleAction::SendMessage(action) => return super::message::send(state, claim, action).await,
     };
 
     if claim.overlap == ScheduleOverlap::Skip {
         if let Some(reason) = still_busy(state, &claim.schedule_id) {
             tracing::info!(schedule = %claim.name, reason, "a schedule's previous session is still working; skipping this run");
-            return record(state, &claim, claim.run(ScheduleRunStatus::SkippedBusy, None, None)).await;
+            return record(state, claim, claim.run(ScheduleRunStatus::SkippedBusy, None, None)).await;
         }
     }
 
@@ -639,14 +657,14 @@ pub(crate) async fn alert(paths: &Paths, title: &str, subject: &str, reason: &st
     if !stored.is_live() {
         return;
     }
-    if !take_alert_slot(Instant::now()) {
+    if !RECENT_ALERTS.take(Instant::now()) {
         tracing::warn!(subject, "a scheduler alert is due, but the alert budget for this window is spent");
         return;
     }
     let nudge = Nudge {
         title: title.to_string(),
         body: reason.to_string(),
-        subtitle: Some(subject.to_string()),
+        subtitle: Some(super::phone::shown_name(subject)),
         group: Some("Droppen · schedule".to_string()),
         // The settings page is where the schedule can be fixed, and the only
         // place this failure is visible; a link to a session would be a link to

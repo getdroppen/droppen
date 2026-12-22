@@ -1,10 +1,17 @@
 //! The envelope around what a schedule says: the first message of a session it
-//! started, and a message to a session that was there.
+//! started, a message to a session that was there, and the notice that a run of
+//! it failed.
 
 use std::time::Duration;
 
-use super::{escape_attr, neutralize_closing_tags};
+use droppen_base::text::clip;
+
+use super::{escape_attr, neutralize_closing_tags, neutralize_receipt_text};
 use crate::agents::store::{AgentAccount, LOCAL_LOGIN_MARKER};
+
+/// How much of the reason a failure notice carries, in characters. A CLI that
+/// does not start may answer with pages.
+const MAX_REASON: usize = 1_000;
 
 /// The run a schedule's envelope names.
 #[derive(Debug, Clone, Copy)]
@@ -37,10 +44,11 @@ pub struct ScheduleEnvelope<'a> {
     pub permission_source: &'a str,
 }
 
-/// The start of the envelope of whatever `run` sends, up to and with `late-by`.
-fn head(run: &ScheduledRun<'_>) -> String {
+/// The start of the envelope of the `kind` of thing `run` sends, up to and
+/// with `late-by`.
+fn head(kind: &str, run: &ScheduledRun<'_>) -> String {
     format!(
-        "<cross-session-message from=\"{}\" from-name=\"Droppen\" kind=\"schedule\" created-by=\"schedule/{}\" schedule=\"{}\" schedule-name=\"{}\" run=\"{}\" trigger=\"{}\" scheduled-for=\"{}\" late-by=\"{}s\"",
+        "<cross-session-message from=\"{}\" from-name=\"Droppen\" kind=\"{kind}\" created-by=\"schedule/{}\" schedule=\"{}\" schedule-name=\"{}\" run=\"{}\" trigger=\"{}\" scheduled-for=\"{}\" late-by=\"{}s\"",
         crate::agents::status::STATUS_SENDER,
         escape_attr(run.schedule_id),
         escape_attr(run.schedule_id),
@@ -65,10 +73,13 @@ fn head(run: &ScheduledRun<'_>) -> String {
 /// no lookalike of an envelope's tag in it ([`as_one_line`]).
 pub fn wrap_scheduled_message(run: &ScheduledRun<'_>, written_by: &str, message: &str) -> String {
     let name = as_one_line(run.schedule_name);
-    let head = head(&ScheduledRun {
-        schedule_name: &name,
-        ..*run
-    });
+    let head = head(
+        "schedule",
+        &ScheduledRun {
+            schedule_name: &name,
+            ..*run
+        },
+    );
     let body = neutralize_closing_tags(message.trim());
     format!(
         "{head} written-by=\"{}\">\n\n{body}\n</cross-session-message>",
@@ -76,12 +87,42 @@ pub fn wrap_scheduled_message(run: &ScheduledRun<'_>, written_by: &str, message:
     )
 }
 
-/// `text` with a space for each control character and line break, and its
-/// lookalikes of an envelope's tag neutralized: what an attribute may say.
-fn as_one_line(text: &str) -> String {
+/// What a session is told when `run` failed, or did what it is for and yet
+/// has something wrong with it (`started`). The server says what happened; the
+/// `reason` is a CLI's words, or names what somebody set, so it stands in an
+/// element of its own, on one line, escaped, and cut to [`MAX_REASON`].
+///
+/// It is a `kind` of its own, so that nobody takes it for the schedule's
+/// message, and has no `written-by`: nobody wrote it.
+pub fn wrap_schedule_failure(run: &ScheduledRun<'_>, started: bool, reason: &str) -> String {
+    let name = as_one_line(run.schedule_name);
+    let head = head(
+        "schedule_failure",
+        &ScheduledRun {
+            schedule_name: &name,
+            ..*run
+        },
+    );
+    let what = match started {
+        true => "A run of this schedule started its session, but not all is well with it.",
+        false => "A run of this schedule could not start its session or send its message.",
+    };
+    let reason = neutralize_receipt_text(&escape_attr(&unbroken(&clip(reason.trim(), MAX_REASON))));
+    format!(
+        "{head}>\n\n{what} The runs after it that fail for the same reason are not told, until one has worked.\n<error>{reason}</error>\n</cross-session-message>"
+    )
+}
+
+/// `text` with a space for each control character and line break.
+fn unbroken(text: &str) -> String {
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-    let text = neutralize_closing_tags(text);
     text.chars().map(|c| if breaks(c) { ' ' } else { c }).collect()
+}
+
+/// [`unbroken`] `text` with its lookalikes of an envelope's tag neutralized:
+/// what an attribute may say.
+fn as_one_line(text: &str) -> String {
+    unbroken(&neutralize_closing_tags(text))
 }
 
 /// The first message of a session a schedule started: the prompt in the
@@ -113,7 +154,7 @@ pub fn wrap_schedule_prompt(envelope: &ScheduleEnvelope<'_>, prompt: &str) -> St
     let body = neutralize_closing_tags(prompt.trim());
     format!(
         "{}{report_attr}{account_attr}{perm_attr} permission-source=\"{}\">\n\n{body}\n</cross-session-message>",
-        head(&envelope.run),
+        head("schedule", &envelope.run),
         escape_attr(envelope.permission_source),
     )
 }

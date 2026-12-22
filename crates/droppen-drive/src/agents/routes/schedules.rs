@@ -41,7 +41,7 @@ const TEXT_SHOWN: usize = 200;
 /// and at most.
 const PAGE: (usize, usize) = (50, 200);
 /// The fields of a create and of a change.
-pub(super) const FIELDS: [&str; 9] = [
+pub(super) const FIELDS: [&str; 10] = [
     "name",
     "trigger",
     "action",
@@ -51,6 +51,7 @@ pub(super) const FIELDS: [&str; 9] = [
     "missed",
     "expiresAt",
     "maxRuns",
+    "notifyOnFailure",
 ];
 
 /// The query of `GET /api/agents/schedules`. `self` is the calling session.
@@ -172,6 +173,15 @@ fn action_fields(value: Value, caller: &AgentsCaller) -> Result<Map<String, Valu
     Ok(action)
 }
 
+/// Make `self` as the `notifyOnFailure` of a request the caller's ref.
+fn name_the_caller(body: &mut Map<String, Value>, caller: &AgentsCaller) {
+    if let Some(Value::String(session)) = body.get_mut("notifyOnFailure") {
+        if session.trim() == "self" {
+            *session = caller.key();
+        }
+    }
+}
+
 /// The `kind` an action of a request has: `start_session` where it says none.
 fn kind_of(action: &Map<String, Value>) -> Option<&str> {
     match action.get("kind") {
@@ -275,6 +285,7 @@ pub async fn create_agent_schedule(
         }
         body.insert("action".to_string(), Value::Object(action));
     }
+    name_the_caller(&mut body, &caller);
     let (schedule, duplicate) = api::create(&state, &writer, read_body(body)?, key.as_deref()).await?;
     Ok(Json(AgentSchedule {
         duplicate,
@@ -294,11 +305,16 @@ pub async fn update_agent_schedule(
 ) -> Result<Json<AgentSchedule>, ApiError> {
     let writer = allowed(&state, &caller, true).await?;
     // The words the schedule routes have for "none".
-    for (field, none) in [("expiresAt", Value::from("")), ("maxRuns", Value::from(0))] {
+    for (field, none) in [
+        ("expiresAt", Value::from("")),
+        ("maxRuns", Value::from(0)),
+        ("notifyOnFailure", Value::from("")),
+    ] {
         if let Some(value) = body.get_mut(field).filter(|value| value.is_null()) {
             *value = none;
         }
     }
+    name_the_caller(&mut body, &caller);
     let mut read = None;
     if let Some(changes) = body.remove("action").filter(|action| !action.is_null()) {
         let stored = api::known(&store::db(&state.paths), &id)?;

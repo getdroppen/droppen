@@ -18,7 +18,9 @@ use droppen_sessions::{ScopeFilter, SessionSummary, Source};
 use crate::feed::global::GlobalFeed;
 use crate::Drive;
 
-use super::super::bus::{wrap_cross_session_message, wrap_scheduled_message, DeliveryReservation, ScheduledMessageReservation, ThrottleError};
+use super::super::bus::{
+    wrap_cross_session_message, wrap_schedule_failure, wrap_scheduled_message, DeliveryReservation, ScheduledMessageReservation, ThrottleError,
+};
 use super::super::store::{self, AgentSessionMeta, AuditAction};
 use super::super::token::AgentsCaller;
 use super::resolve::{bus_send_options, can_receive, is_chat, listed, resolve_target, sender_display_name};
@@ -45,6 +47,14 @@ pub(crate) enum Sender {
         run: ScheduleRunRef,
         /// Who wrote the message, as its envelope says it.
         written_by: String,
+    },
+    /// A schedule that is to tell the target what is wrong with a run of its:
+    /// the message is that reason.
+    ScheduleFailure {
+        /// The run.
+        run: ScheduleRunRef,
+        /// Whether it did what it is for all the same.
+        started: bool,
     },
 }
 
@@ -96,7 +106,7 @@ impl Sender {
     fn caller_ref(&self) -> String {
         match self {
             Self::Session { caller, .. } => caller.key(),
-            Self::Schedule { run, .. } => run.schedule_ref(),
+            Self::Schedule { run, .. } | Self::ScheduleFailure { run, .. } => run.schedule_ref(),
         }
     }
 
@@ -105,14 +115,16 @@ impl Sender {
         let (bus, now) = (&drive.agents, Instant::now());
         let place = match self {
             Self::Session { caller, .. } => bus.reserve(&caller.key(), target_ref, now).map(Place::Session),
-            Self::Schedule { run, .. } => bus.reserve_scheduled_message(&run.schedule_ref(), target_ref, now).map(Place::Schedule),
+            Self::Schedule { run, .. } | Self::ScheduleFailure { run, .. } => {
+                bus.reserve_scheduled_message(&run.schedule_ref(), target_ref, now).map(Place::Schedule)
+            }
         };
         place.map_err(|err| {
             let why = match (err, self) {
                 (ThrottleError::RateLimited, Self::Session { .. }) => {
                     "cross-session rate limit reached for this target; wait before sending again".to_string()
                 }
-                (ThrottleError::RateLimited, Self::Schedule { .. }) => {
+                (ThrottleError::RateLimited, Self::Schedule { .. } | Self::ScheduleFailure { .. }) => {
                     "this schedule has sent its session as many messages as a minute takes; wait before running it again".to_string()
                 }
                 (ThrottleError::ScheduledMessageRateLimited, _) => format!(
@@ -141,6 +153,7 @@ impl Sender {
                 wrap_cross_session_message(&caller.key(), &from_name, hop, message)
             }
             Self::Schedule { run, written_by } => wrap_scheduled_message(&run.named(), written_by, message),
+            Self::ScheduleFailure { run, started } => wrap_schedule_failure(&run.named(), *started, message),
         }
     }
 
@@ -152,7 +165,7 @@ impl Sender {
             Self::Session { caller, .. } => super::status::note_bus_input(drive, source, id, Some(qid), &caller.key()),
             // Nobody waits for the target, and no person spoke: the chain it
             // is in goes on where it is, neither longer nor started over.
-            Self::Schedule { .. } => drive.agent_status.note_plugin_input(source, id, Some(qid)),
+            Self::Schedule { .. } | Self::ScheduleFailure { .. } => drive.agent_status.note_plugin_input(source, id, Some(qid)),
         }
     }
 
@@ -171,6 +184,12 @@ impl Sender {
                 "sent a schedule's message (status={status}, run={}, trigger={}, written-by={written_by})",
                 run.run_id, run.trigger
             ),
+            Self::ScheduleFailure { run, .. } => {
+                format!(
+                    "sent a schedule's failure notice (status={status}, run={}, trigger={})",
+                    run.run_id, run.trigger
+                )
+            }
         }
     }
 }

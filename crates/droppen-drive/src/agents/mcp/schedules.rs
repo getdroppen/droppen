@@ -89,6 +89,7 @@ fn changing() -> [ToolDef; 4] {
                     "missed": { "type": "string", "enum": ["skip", "run_once"], "description": "A time that went by while the server was down (default skip for cron, run_once for at)." },
                     "expiresAt": { "type": "string", "description": "RFC 3339, when a cron schedule ends." },
                     "maxRuns": { "type": "integer", "minimum": 1 },
+                    "notifyOnFailure": { "type": "string", "description": "Session ref or 'self', told once when runs start to fail." },
                     "idempotencyKey": { "type": "string", "description": "Asking again under it creates no second one." }
                 }
             }),
@@ -110,7 +111,8 @@ fn changing() -> [ToolDef; 4] {
                     "overlap": { "type": "string" },
                     "missed": { "type": "string" },
                     "expiresAt": { "type": ["string", "null"] },
-                    "maxRuns": { "type": ["integer", "null"] }
+                    "maxRuns": { "type": ["integer", "null"] },
+                    "notifyOnFailure": { "type": ["string", "null"] }
                 }
             }),
             annotations: None,
