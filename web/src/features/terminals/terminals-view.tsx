@@ -14,8 +14,10 @@ import {
 } from "@/components/ui/context-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { requestPrompt } from "@/components/confirm-dialog";
+import { NoticeBar } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
+import { useCopy } from "@/lib/clipboard";
 import { basename, formatRelative } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { useTerminals } from "@/lib/machines/queries";
@@ -41,6 +43,11 @@ export function TerminalsView() {
   const terminals = data?.terminals ?? [];
 
   const [createError, setCreateError] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState<string | null>(null);
+  const { copy: copyTerminalId } = useCopy({
+    onSuccess: () => setCopyFailed(null),
+    onError: (value) => setCopyFailed(value),
+  });
 
   const create = useMutation({
     mutationFn: async () => {
@@ -50,6 +57,16 @@ export function TerminalsView() {
     },
     onSuccess: (t) => {
       setCreateError(null);
+      queryClient.setQueryData(
+        mq(machine, "terminals"),
+        (prev: { terminals: TerminalInfo[] } | undefined) =>
+          prev
+            ? {
+                ...prev,
+                terminals: prev.terminals.some((x) => x.id === t.id) ? prev.terminals : [t, ...prev.terminals],
+              }
+            : { terminals: [t] },
+      );
       void queryClient.invalidateQueries({ queryKey: mq(machine, "terminals") });
       void navigate({ to: "/terminals", search: { id: t.id } });
     },
@@ -87,6 +104,7 @@ export function TerminalsView() {
   };
 
   const active = terminals.find((t) => t.id === activeId);
+  const missing = Boolean(activeId && data && !active);
 
   // Keep-alive, on the same rule as the app iframes and the screen frames: a
   // terminal's pane mounts the first time it is selected and then stays mounted
@@ -124,6 +142,14 @@ export function TerminalsView() {
             </button>
           }
         />
+        {copyFailed && (
+          <NoticeBar
+            signal="failed"
+            message={tr("cannot copy · select it below")}
+            copyValue={copyFailed}
+            onDismiss={() => setCopyFailed(null)}
+          />
+        )}
         <div className="min-h-0 flex-1 overflow-y-auto">
           {isPending && <Spinner />}
           {terminals.map((t) => (
@@ -150,7 +176,7 @@ export function TerminalsView() {
               />
               <ContextMenuContent>
                 <ContextMenuItem onClick={() => void doRename(t)}>{tr("rename")}</ContextMenuItem>
-                <ContextMenuItem onClick={() => void navigator.clipboard.writeText(t.id)}>
+                <ContextMenuItem onClick={() => copyTerminalId(t.id)}>
                   {tr("copy terminal id")}
                 </ContextMenuItem>
                 <ContextMenuItem danger onClick={() => kill.mutate(t.id)}>
@@ -175,23 +201,51 @@ export function TerminalsView() {
         </div>
       </Panel>
       <Content className={activeId ? "" : "max-md:hidden"}>
-        {active && (
+        {(active || missing || (activeId && !data && error)) && (
           <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border bg-panel px-3 md:hidden">
             <button
               type="button"
               title={tr("back to terminal list")}
+              aria-label={tr("back to terminal list")}
               onClick={() => void navigate({ to: "/terminals", search: {} })}
               className="flex size-6 shrink-0 items-center justify-center text-muted hover:bg-hover"
             >
               <CaretLeftIcon className="size-4" />
             </button>
-            <span className="truncate font-mono text-xs">{active.title}</span>
+            <span className="truncate font-mono text-xs">{active ? active.title : tr("Terminals")}</span>
           </header>
         )}
         <div className="min-h-0 flex-1">
           {mounted.map((id) => (
             <XtermPane key={id} id={id} visible={id === activeId} />
           ))}
+          {activeId && isPending && <Spinner />}
+          {activeId && !isPending && !data && error && (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+              <span className="font-mono text-xs text-warn">{errorText(error)}</span>
+              <button
+                type="button"
+                onClick={() => void navigate({ to: "/terminals", search: {} })}
+                className="inline-flex h-8 items-center gap-1.5 border border-border-strong bg-bg px-3 font-mono text-2xs font-medium text-fg hover:bg-hover"
+              >
+                <CaretLeftIcon className="size-3.5" />
+                {tr("back to terminal list")}
+              </button>
+            </div>
+          )}
+          {missing && (
+            <div data-terminal-missing="" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+              <span className="font-mono text-xs text-muted">{tr("this terminal has exited")}</span>
+              <button
+                type="button"
+                onClick={() => void navigate({ to: "/terminals", search: {} })}
+                className="inline-flex h-8 items-center gap-1.5 border border-border-strong bg-bg px-3 font-mono text-2xs font-medium text-fg hover:bg-hover"
+              >
+                <CaretLeftIcon className="size-3.5" />
+                {tr("back to terminal list")}
+              </button>
+            </div>
+          )}
           {!activeId && (
             <div className="flex h-full items-center justify-center font-mono text-xs text-faint">
               {tr("select or create a terminal")}

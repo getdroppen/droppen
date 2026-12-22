@@ -17,7 +17,7 @@ import {
   MagnifyingGlassIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ContextMenu,
@@ -98,6 +98,16 @@ export function FilesBrowser({
   const [notice, setNotice] = useState("");
   const pathRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const replaceRef = useRef(false);
+  const savedScrollTopRef = useRef<number | null>(null);
+  const prevLocRef = useRef<{ path?: string; file?: string }>({ path, file });
+  const go = useCallback(
+    (next: FilesLocation, replace?: boolean) => {
+      replaceRef.current = Boolean(replace);
+      onNavigate(next, replace);
+    },
+    [onNavigate],
+  );
   const [history, setHistory] = useState({ entries: [location], index: 0 });
   const [initialRestore] = useState(() =>
     file ? null : restoreFilesDir(path, readLastFilesDir(safeLocalStorage(), machine)),
@@ -133,12 +143,15 @@ export function FilesBrowser({
     getScrollElement: () => listRef.current,
     estimateSize: () => 40,
     overscan: 12,
-    getItemKey: (i) => entries[i]?.name ?? i,
+    getItemKey: (i) => {
+      const entry = entries[i];
+      return entry ? joinFilePath(directory, entry.name) : `${directory}:${i}`;
+    },
   });
 
   useEffect(() => {
     if (initialRestore !== null) {
-      onNavigate({ path: initialRestore }, true);
+      go({ path: initialRestore }, true);
     }
   }, []);
   useEffect(() => {
@@ -148,9 +161,9 @@ export function FilesBrowser({
     // A newly picked pane must persist its own location, not restore whatever
     // a different file browser happened to visit before the next reload.
     if (path === undefined && restored.current === null)
-      onNavigate({ path: data.path, file }, true);
+      go({ path: data.path, file }, true);
     if (data.path === restored.current) restored.current = null;
-  }, [data?.path, path, file, onNavigate, machine]);
+  }, [data?.path, path, file, go, machine]);
   useEffect(() => {
     if (
       shouldAbandonRestoredDir({
@@ -161,24 +174,48 @@ export function FilesBrowser({
     ) {
       restored.current = null;
       clearLastFilesDir(safeLocalStorage(), machine);
-      onNavigate({ path: "~" }, true);
+      go({ path: "~" }, true);
     }
-  }, [isError, path, onNavigate, machine]);
+  }, [isError, path, go, machine]);
   useEffect(() => {
     setPathInput(directory);
   }, [directory]);
   useEffect(() => {
     setQuery("");
     setNotice("");
+    savedScrollTopRef.current = null;
     listRef.current?.scrollTo(0, 0);
   }, [path]);
   useEffect(() => {
+    savedScrollTopRef.current = null;
     listRef.current?.scrollTo(0, 0);
   }, [query, sort, showHidden]);
+  useLayoutEffect(() => {
+    const prev = prevLocRef.current;
+    prevLocRef.current = { path, file };
+    if (prev.file && !file && prev.path === path) {
+      const top = savedScrollTopRef.current;
+      savedScrollTopRef.current = null;
+      if (top !== null && top > 0 && listRef.current && listRef.current.scrollTop === 0) {
+        listRef.current.scrollTo?.(0, top);
+        if (listRef.current.scrollTop !== top) listRef.current.scrollTop = top;
+      }
+      virtualizer.measure();
+    } else if (prev.path !== path) {
+      savedScrollTopRef.current = null;
+    }
+  }, [path, file, virtualizer]);
   useEffect(() => {
+    const replace = replaceRef.current;
+    replaceRef.current = false;
     setHistory((prev) => {
       const current = prev.entries[prev.index];
       if (current?.path === path && current?.file === file) return prev;
+      if (replace || current?.path === undefined) {
+        const entries = prev.entries.slice();
+        entries[prev.index] = { path, file };
+        return { entries, index: prev.index };
+      }
       return {
         entries: [...prev.entries.slice(0, prev.index + 1), { path, file }],
         index: prev.index + 1,
@@ -190,8 +227,11 @@ export function FilesBrowser({
     const index = history.index + delta;
     const target = history.entries[index];
     if (target) {
+      if (!file && target.file && listRef.current) {
+        savedScrollTopRef.current = listRef.current.scrollTop;
+      }
       setHistory({ ...history, index });
-      onNavigate(target);
+      go(target);
     }
   };
   const copy = useCopy({
@@ -221,7 +261,7 @@ export function FilesBrowser({
         onSubmit={(e) => {
           e.preventDefault();
           const next = directoryInput(pathInput, directory);
-          if (next) onNavigate({ path: next });
+          if (next) go({ path: next });
         }}
       >
         <button
@@ -250,7 +290,7 @@ export function FilesBrowser({
           title={t("parent directory")}
           aria-label={t("parent directory")}
           disabled={!data?.parent}
-          onClick={() => onNavigate({ path: data?.parent ?? "~" })}
+          onClick={() => go({ path: data?.parent ?? "~" })}
         >
           <ArrowUpIcon className="size-4" />
         </button>
@@ -259,7 +299,7 @@ export function FilesBrowser({
           className={tool}
           title={t("home directory")}
           aria-label={t("home directory")}
-          onClick={() => onNavigate({ path: "~" })}
+          onClick={() => go({ path: "~" })}
         >
           <HouseIcon className="size-4" />
         </button>
@@ -315,7 +355,7 @@ export function FilesBrowser({
               type="button"
               className="max-w-64 truncate rounded px-1 py-1 text-muted hover:bg-hover hover:text-accent"
               title={part.path}
-              onClick={() => onNavigate({ path: part.path })}
+              onClick={() => go({ path: part.path })}
             >
               {part.label}
             </button>
@@ -401,6 +441,9 @@ export function FilesBrowser({
             ref={listRef}
             className="min-h-0 flex-1 overflow-auto"
             aria-label={t("file list")}
+            onScroll={(e) => {
+              if (!file) savedScrollTopRef.current = e.currentTarget.scrollTop;
+            }}
           >
             {isPending && <Spinner />}
             {isError && (
@@ -464,13 +507,16 @@ export function FilesBrowser({
                           >
                             <button
                               type="button"
-                              onClick={() =>
-                                onNavigate(
+                              onClick={() => {
+                                if (!isDir && listRef.current) {
+                                  savedScrollTopRef.current = listRef.current.scrollTop;
+                                }
+                                go(
                                   isDir
                                     ? { path: full }
                                     : { path: directory, file: full },
-                                )
-                              }
+                                );
+                              }}
                               title={entry.name}
                               aria-current={file === full ? "true" : undefined}
                               className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left outline-offset-[-2px]"
@@ -549,7 +595,7 @@ export function FilesBrowser({
           <FilePreview
             key={file}
             file={file}
-            onClose={() => onNavigate({ path: directory })}
+            onClose={() => go({ path: directory })}
           />
         )}
       </div>

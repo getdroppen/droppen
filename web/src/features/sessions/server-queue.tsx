@@ -347,6 +347,7 @@ export function ServerQueueList({
   busyHint = false,
   pendingId,
   pendingAction,
+  groupBusy = false,
   restartId,
   parkedReason,
   notice,
@@ -364,6 +365,8 @@ export function ServerQueueList({
   pendingId: string | null;
   /** Which route action is in flight for `pendingId` so a drop does not render as a restart. */
   pendingAction?: "restart" | "steer" | "drop" | null;
+  /** True while any queue mutation is in flight so sibling rows stay locked until it settles. */
+  groupBusy?: boolean;
   /**
    * The message whose action would *restart* the session rather than deliver it.
    *
@@ -447,6 +450,7 @@ export function ServerQueueList({
         )}
         {messages.map((message, i) => {
           const busy = pendingId === message.id;
+          const disabled = busy || groupBusy;
           const restarts = restartId === message.id;
           if (restarts && !message.steered) {
             const restarting = busy && pendingAction !== "drop";
@@ -475,7 +479,7 @@ export function ServerQueueList({
                     {source !== "acp" && source !== "agy" && (
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={disabled}
                         aria-busy={restarting || undefined}
                         data-queue-restart=""
                         data-signal="warn"
@@ -498,7 +502,7 @@ export function ServerQueueList({
                     )}
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={disabled}
                       title={t("remove from queue")}
                       aria-label={t("remove from queue")}
                       onClick={() => onDrop(message.id)}
@@ -561,7 +565,7 @@ export function ServerQueueList({
                   {source !== "acp" && source !== "agy" && (
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={disabled}
                       title={
                         source === "codex"
                           ? t("steer into the active Codex turn")
@@ -579,7 +583,7 @@ export function ServerQueueList({
                   )}
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={disabled}
                     title={t("remove from queue")}
                     onClick={() => onDrop(message.id)}
                     data-signal="failed"
@@ -752,6 +756,7 @@ export function ServerQueue({
   // anywhere else.
   const session = sessionKey({ machine: useMachine(), source, id });
   const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -859,6 +864,7 @@ export function ServerQueue({
     // Whichever way it went, the queue this client is drawing is now at least
     // one event out of date — a 404 or timeout says so outright.
     onSettled: () => {
+      inFlightRef.current = false;
       if (mountedRef.current) onChanged();
     },
   });
@@ -888,12 +894,13 @@ export function ServerQueue({
       busyHint={busyHint}
       pendingId={activePendingId}
       pendingAction={activePendingAction}
+      groupBusy={act.isPending || lockActive}
       restartId={restartId}
       parkedReason={parkedReason}
       notice={notice}
       receipts={receipts}
       onSteer={async (qid) => {
-        if (activePendingId === qid) return;
+        if (inFlightRef.current || act.isPending || lockActive) return;
         const restart = qid === restartId;
         // The one press in this panel that destroys something. The server will
         // do it without arguing — that is the fix for a park with no way out —
@@ -902,12 +909,15 @@ export function ServerQueue({
           const ask = restartConfirmMessage(resident?.background ?? 0, resident?.scheduled ?? 0, t);
           // In the app's own dialog: the macOS app's webview answers `window.confirm` with no, unseen.
           if (!(await requestConfirm(ask, { title: t("Restart & send"), confirmLabel: t("restart"), danger: true }))) return;
+          if (inFlightRef.current || act.isPending || lockActive) return;
         }
+        inFlightRef.current = true;
         setNotice(null);
         act.mutate({ qid, steer: true, restart, session });
       }}
       onDrop={(qid) => {
-        if (activePendingId === qid) return;
+        if (inFlightRef.current || act.isPending || lockActive) return;
+        inFlightRef.current = true;
         setNotice(null);
         act.mutate({ qid, steer: false, session });
       }}
