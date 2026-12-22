@@ -130,6 +130,90 @@ pub struct StartSessionAction {
     /// Permission / sandbox mode, or `null`.
     #[serde(default)]
     pub permission: Nullable<String>,
+    /// The configured ACP agent the session runs on: required for `acp`,
+    /// refused for any other source.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub acp_agent: Optional<String>,
+    /// The login it runs under: a stored account's id or name, or `"local"`
+    /// for the CLI's own. Absent, the account a new session starts on.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub account: Optional<String>,
+    /// The session's title. `{date}` and `{time}` become the run's local date
+    /// (`YYYY-MM-DD`) and time (`HH:MM`).
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub title: Optional<String>,
+    /// The session the started one reports to, as `start_session`'s
+    /// `reportTo`. Absent, it reports to none.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub report_to: Optional<String>,
+    /// Whether `reportTo` gets the started session's automatic status
+    /// receipts; `true` when absent.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub status_receipts: Optional<bool>,
+    /// What becomes of the started session once its first turn is over;
+    /// `keep` when absent.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub after_run: Optional<ScheduleAfterRun>,
+}
+
+impl StartSessionAction {
+    /// A start of `prompt` in `cwd` on `source`, with no flag and no start
+    /// option set.
+    pub fn new(source: Source, cwd: String, prompt: String) -> Self {
+        Self {
+            source,
+            cwd,
+            prompt,
+            model: Nullable(None),
+            effort: Nullable(None),
+            permission: Nullable(None),
+            acp_agent: Optional::default(),
+            account: Optional::default(),
+            title: Optional::default(),
+            report_to: Optional::default(),
+            status_receipts: Optional::default(),
+            after_run: Optional::default(),
+        }
+    }
+
+    /// Whether any of the start options beyond a scheduled task's fields is
+    /// set: an ACP agent, a login, a title, a `reportTo`, receipts turned off
+    /// or `afterRun: archive`. A schedule that sets one is not one the
+    /// scheduled-task routes, or an older build, can represent.
+    pub fn uses_start_options(&self) -> bool {
+        !self.acp_agent.is_none()
+            || !self.account.is_none()
+            || !self.title.is_none()
+            || !self.report_to.is_none()
+            || self.status_receipts.0 == Some(false)
+            || self.after_run.0.unwrap_or_default() != ScheduleAfterRun::Keep
+    }
+}
+
+/// What becomes of a session a schedule started, once its first turn is over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleAfterRun {
+    /// It stays, as any session does.
+    #[default]
+    Keep,
+    /// It is archived a minute after its first turn ends, if it is idle then
+    /// (not working, nothing queued, nothing waiting for an answer), with the
+    /// checks `archive_session` makes and never by force. If it is not idle,
+    /// it is tried again a minute after each later turn ends, for a day.
+    Archive,
+}
+
+/// Where archiving a run's session after its first turn has got to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleRunArchive {
+    /// Waiting for a turn to end and the minute after it to pass.
+    Pending,
+    /// Archived.
+    Archived,
+    /// Not archived within a day of the run; no longer tried.
+    GaveUp,
 }
 
 /// How a run came about.
@@ -243,6 +327,13 @@ pub struct ScheduleRun {
     /// Why the run failed, or what went wrong in its first turn, for a person
     /// to read.
     pub error: Nullable<String>,
+    /// Something worth knowing that did not stop the run, such as a
+    /// `reportTo` that was archived when it started.
+    pub warning: Nullable<String>,
+    /// For `afterRun: archive`, where archiving the session has got to.
+    pub archive: Nullable<ScheduleRunArchive>,
+    /// For `afterRun: archive`, why the last try was refused.
+    pub archive_error: Nullable<String>,
 }
 
 /// One schedule.
@@ -493,6 +584,15 @@ pub struct RunBody {
     pub late_by_ms: u64,
     /// See [`ScheduleRun::error`].
     pub error: Option<String>,
+    /// See [`ScheduleRun::warning`].
+    pub warning: Option<String>,
+    /// See [`ScheduleRun::archive`].
+    pub archive: Option<ScheduleRunArchive>,
+    /// When the next try to archive is due, in epoch milliseconds: a minute
+    /// after a turn ended. `None` while waiting for a turn to end.
+    pub archive_due_ms: Option<i64>,
+    /// See [`ScheduleRun::archive_error`].
+    pub archive_error: Option<String>,
     /// Keys a newer binary wrote, kept as they are.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -517,12 +617,8 @@ mod tests {
     #[test]
     fn an_action_is_tagged_with_its_kind() {
         let action = ScheduleAction::StartSession(StartSessionAction {
-            source: Source::Claude,
-            cwd: "/tmp".into(),
-            prompt: "go".into(),
-            model: Nullable(None),
-            effort: Nullable(None),
             permission: Nullable(Some("auto".into())),
+            ..StartSessionAction::new(Source::Claude, "/tmp".into(), "go".into())
         });
         let json = serde_json::to_value(&action).expect("json");
         assert_eq!(json["kind"], "start_session");

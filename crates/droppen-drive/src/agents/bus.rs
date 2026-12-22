@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use droppen_http::config::{
-    AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
+    AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE, DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR,
     DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
 };
 use droppen_sessions::attention::seen::key_of;
@@ -33,6 +33,10 @@ const STATUS_RATE_PREFIX: &str = "droppen-status:";
 const HOP_RESET_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Sliding window for per-caller `start_session` rate limiting.
 const START_WINDOW: Duration = Duration::from_secs(60 * 60);
+/// The start bucket every schedule shares. Not a session ref (those are
+/// `source/id`), so no caller's own bucket can be it.
+const SCHEDULED_STARTS_KEY: &str = "schedules";
+
 /// Sliding window for per-caller answer rate limiting.
 const ANSWER_WINDOW: Duration = Duration::from_secs(60);
 
@@ -45,6 +49,8 @@ pub struct AgentsLimits {
     pub max_active_spawned: Option<usize>,
     /// Maximum `answer_permission` / `answer_question` calls per caller per minute (`None` = unlimited).
     pub max_answers_per_minute: Option<usize>,
+    /// Maximum sessions all schedules together start per hour (`None` = unlimited).
+    pub max_scheduled_starts_per_hour: Option<usize>,
 }
 
 impl Default for AgentsLimits {
@@ -56,6 +62,8 @@ impl Default for AgentsLimits {
                 .then_some(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED as usize),
             max_answers_per_minute: (DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE > 0)
                 .then_some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize),
+            max_scheduled_starts_per_hour: (DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR > 0)
+                .then_some(DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR as usize),
         }
     }
 }
@@ -66,6 +74,7 @@ impl From<&AgentsSettings> for AgentsLimits {
             max_starts_per_hour: settings.max_starts_per_hour(),
             max_active_spawned: settings.max_active_spawned(),
             max_answers_per_minute: settings.max_answers_per_minute(),
+            max_scheduled_starts_per_hour: settings.max_scheduled_starts_per_hour(),
         }
     }
 }
@@ -366,6 +375,9 @@ pub enum ThrottleError {
     ActiveSpawnLimitExceeded,
     /// The caller answered too many permissions/questions inside the minute window.
     AnswerRateLimited,
+    /// Schedules together started too many sessions inside the hourly window
+    /// ([`AgentsLimits::max_scheduled_starts_per_hour`]).
+    ScheduledStartRateLimited,
 }
 
 impl AgentsBus {
@@ -464,6 +476,28 @@ impl AgentsBus {
         Ok(StartReservation {
             bus: self,
             caller_key: caller_key.to_string(),
+            reserved_at: now,
+            spawned: false,
+            active: true,
+        })
+    }
+
+    /// Reserve a start in the hourly bucket every schedule shares. A session's
+    /// own start limits never apply to a schedule, and a schedule's starts
+    /// never spend a session's.
+    pub(super) fn reserve_scheduled_start(&self, now: Instant) -> Result<StartReservation<'_>, ThrottleError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.prune(now);
+        let cap = state.limits.max_scheduled_starts_per_hour;
+        let slot = state.start_windows.entry(SCHEDULED_STARTS_KEY.to_string()).or_default();
+        if cap.is_some_and(|cap| slot.len() >= cap) {
+            return Err(ThrottleError::ScheduledStartRateLimited);
+        }
+        slot.push_back(now);
+        *state.in_flight_starts.entry(SCHEDULED_STARTS_KEY.to_string()).or_insert(0) += 1;
+        Ok(StartReservation {
+            bus: self,
+            caller_key: SCHEDULED_STARTS_KEY.to_string(),
             reserved_at: now,
             spawned: false,
             active: true,
@@ -932,31 +966,68 @@ pub fn wrap_initial_agent_prompt(
     )
 }
 
+/// What the envelope of a schedule's first message says.
+pub struct ScheduleEnvelope<'a> {
+    /// The schedule's id; the envelope's `created-by` is `schedule/<id>`.
+    pub schedule_id: &'a str,
+    /// Its name.
+    pub schedule_name: &'a str,
+    /// The run's id.
+    pub run_id: &'a str,
+    /// How the run came about: `timer`, `manual` or `catch_up`.
+    pub trigger: &'a str,
+    /// The time the run is for.
+    pub scheduled_for: &'a str,
+    /// How late it is.
+    pub late_by: Duration,
+    /// The session status receipts go to, when there is one.
+    pub report_to: Option<&'a str>,
+    /// The login the session runs under, when its CLI has logins.
+    pub account: Option<&'a AgentAccount>,
+    /// Its permission or sandbox mode.
+    pub permission: Option<&'a str>,
+    /// Whether the mode was asked for (`explicit`) or is the safe default (`default`).
+    pub permission_source: &'a str,
+}
+
 /// The first message of a session a schedule started: the prompt in the
 /// envelope the server signs as itself (`from="droppen"`, as a status receipt
 /// is), `kind="schedule"`, naming the schedule and the run, how the run came
 /// about, the time it was for and how late it is. The session can tell a
 /// timer from a person and from another session, and a run made up after
-/// downtime says so in `trigger` and `late-by`.
-pub fn wrap_schedule_prompt(
-    schedule_id: &str,
-    schedule_name: &str,
-    run_id: &str,
-    trigger: &str,
-    scheduled_for: &str,
-    late_by: Duration,
-    prompt: &str,
-) -> String {
+/// downtime says so in `trigger` and `late-by`. Like `start_session`'s
+/// envelope it carries `created-by`, the `report-to` when there is one, the
+/// login and the permission mode with where that came from.
+pub fn wrap_schedule_prompt(envelope: &ScheduleEnvelope<'_>, prompt: &str) -> String {
+    let report_attr = envelope
+        .report_to
+        .map(|to| format!(" report-to=\"{}\"", escape_attr(to)))
+        .unwrap_or_default();
+    let account_attr = envelope
+        .account
+        .map(|account| match account.id.as_deref() {
+            Some(id) => format!(" account=\"{}\" account-id=\"{}\"", escape_attr(&account.name), escape_attr(id)),
+            None => format!(" account=\"{LOCAL_LOGIN_MARKER}\""),
+        })
+        .unwrap_or_default();
+    let perm_attr = envelope
+        .permission
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| format!(" permission=\"{}\"", escape_attr(p)))
+        .unwrap_or_default();
     let body = neutralize_closing_tags(prompt.trim());
     format!(
-        "<cross-session-message from=\"{}\" from-name=\"Droppen\" kind=\"schedule\" schedule=\"{}\" schedule-name=\"{}\" run=\"{}\" trigger=\"{}\" scheduled-for=\"{}\" late-by=\"{}s\">\n\n{body}\n</cross-session-message>",
+        "<cross-session-message from=\"{}\" from-name=\"Droppen\" kind=\"schedule\" created-by=\"schedule/{}\" schedule=\"{}\" schedule-name=\"{}\" run=\"{}\" trigger=\"{}\" scheduled-for=\"{}\" late-by=\"{}s\"{report_attr}{account_attr}{perm_attr} permission-source=\"{}\">\n\n{body}\n</cross-session-message>",
         super::status::STATUS_SENDER,
-        escape_attr(schedule_id),
-        escape_attr(schedule_name),
-        escape_attr(run_id),
-        escape_attr(trigger),
-        escape_attr(scheduled_for),
-        late_by.as_secs(),
+        escape_attr(envelope.schedule_id),
+        escape_attr(envelope.schedule_id),
+        escape_attr(envelope.schedule_name),
+        escape_attr(envelope.run_id),
+        escape_attr(envelope.trigger),
+        escape_attr(envelope.scheduled_for),
+        envelope.late_by.as_secs(),
+        escape_attr(envelope.permission_source),
     )
 }
 

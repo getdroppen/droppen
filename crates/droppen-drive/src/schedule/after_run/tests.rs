@@ -1,0 +1,100 @@
+use std::time::{Duration, SystemTime};
+
+use super::*;
+use crate::schedule::model::{ScheduleRunStatus, ScheduleRunTrigger};
+use crate::schedule::store::NewRun;
+use crate::schedule::testing::{self, paths, task};
+
+/// A started run of schedule `t` that made `session`, fired at `fired_ms`.
+fn started(db: &Db, session: &str, fired_ms: i64, archive: Option<ScheduleRunArchive>, due_ms: Option<i64>) {
+    let mut run = Run::new(NewRun {
+        id: format!("run-{session}"),
+        schedule_id: "t",
+        scheduled_ms: fired_ms,
+        fired_ms,
+        trigger: ScheduleRunTrigger::Timer,
+        status: ScheduleRunStatus::Started,
+        session_ref: Some(session.to_string()),
+        error: None,
+    });
+    run.body.archive = archive;
+    run.body.archive_due_ms = due_ms;
+    db.schedules(|s| store::put_run(s, &run)).expect("write the run");
+}
+
+/// The run that made `session`, as stored.
+fn run_of(db: &Db, session: &str) -> Run {
+    let row = db
+        .schedules_read(|s| s.newest_run_of_session(session))
+        .expect("read")
+        .expect("the run is there");
+    Run::from_row(row)
+}
+
+#[test]
+fn a_turn_that_ends_makes_a_waiting_run_due_a_minute_later() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    testing::put(&db, task("t", "0 9 * * *", "/w"));
+    started(&db, "claude/waits", 1_000, Some(ScheduleRunArchive::Pending), None);
+    started(&db, "claude/keeps", 1_000, None, None);
+
+    assert!(turn_ended(&db, "claude/waits", 5_000).expect("note"));
+    assert_eq!(run_of(&db, "claude/waits").body.archive_due_ms, Some(65_000));
+    assert!(
+        !turn_ended(&db, "claude/waits", 5_000).expect("note"),
+        "the same end twice changes nothing"
+    );
+    assert!(turn_ended(&db, "claude/waits", 90_000).expect("note"), "a later turn moves it on");
+    assert_eq!(run_of(&db, "claude/waits").body.archive_due_ms, Some(150_000));
+
+    assert!(!turn_ended(&db, "claude/keeps", 5_000).expect("note"), "a run that keeps its session");
+    assert_eq!(run_of(&db, "claude/keeps").body.archive_due_ms, None);
+}
+
+#[test]
+fn a_due_run_is_taken_once_and_one_a_day_old_is_given_up() {
+    let (_dir, paths) = paths();
+    let db = store::db(&paths);
+    testing::put(&db, task("t", "0 9 * * *", "/w"));
+    let now = SystemTime::now();
+    let at = |ago: Duration| ms(now - ago);
+    started(
+        &db,
+        "claude/due",
+        at(Duration::from_secs(120)),
+        Some(ScheduleRunArchive::Pending),
+        Some(ms(now) - 1),
+    );
+    started(
+        &db,
+        "claude/later",
+        at(Duration::from_secs(60)),
+        Some(ScheduleRunArchive::Pending),
+        Some(ms(now) + 30_000),
+    );
+    started(
+        &db,
+        "claude/waiting",
+        at(Duration::from_secs(60)),
+        Some(ScheduleRunArchive::Pending),
+        None,
+    );
+    started(
+        &db,
+        "claude/old",
+        at(Duration::from_secs(25 * 3600)),
+        Some(ScheduleRunArchive::Pending),
+        None,
+    );
+
+    let taken = take_due(&db, now).expect("take");
+    assert_eq!(
+        taken.iter().map(|run| run.row.session_ref.as_deref()).collect::<Vec<_>>(),
+        [Some("claude/due")]
+    );
+    assert!(take_due(&db, now).expect("take").is_empty(), "not taken twice");
+    assert_eq!(run_of(&db, "claude/old").body.archive, Some(ScheduleRunArchive::GaveUp));
+    assert_eq!(run_of(&db, "claude/later").body.archive_due_ms, Some(ms(now) + 30_000));
+    assert_eq!(run_of(&db, "claude/waiting").body.archive, Some(ScheduleRunArchive::Pending));
+}

@@ -4,8 +4,10 @@
 //! wraps whatever the server already hands them and, beside passing every alert
 //! on exactly as it came, writes the outcome, the end and the duration onto the
 //! run that started that session — only the first turn's, since a run is
-//! matched while it has none ([`super::store::finish_first_turn`]). Off the
-//! driver's thread: a driver raises alerts while it holds a run's lock.
+//! matched while it has none ([`super::store::finish_first_turn`]) — and,
+//! for every turn, makes a run waiting to archive its session due
+//! ([`super::after_run`]). Off the driver's thread: a driver raises alerts
+//! while it holds a run's lock.
 
 use std::sync::Arc;
 
@@ -59,9 +61,12 @@ impl Alerts for ScheduleAlerts {
             let (paths, session) = (paths.clone(), key_of(source, &id));
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn_blocking(move || {
-                    let at = store::ms(std::time::SystemTime::now());
-                    if let Err(error) = store::finish_first_turn(&store::db(&paths), &session, ended, why, at) {
+                    let (db, at) = (store::db(&paths), store::ms(std::time::SystemTime::now()));
+                    if let Err(error) = store::finish_first_turn(&db, &session, ended, why, at) {
                         tracing::warn!(%session, %error, "cannot note how a scheduled session's first turn ended");
+                    }
+                    if let Err(error) = super::after_run::turn_ended(&db, &session, at) {
+                        tracing::warn!(%session, %error, "cannot note that a scheduled session's turn ended");
                     }
                 });
             }
@@ -195,6 +200,59 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "the outcome was never written");
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Every turn of a session whose schedule archives it, not only the
+    /// first, makes it due a minute after that turn ended.
+    #[tokio::test]
+    async fn each_turn_end_makes_a_waiting_archive_due_a_minute_later() {
+        let (_dir, paths) = paths();
+        let db = store::db(&paths);
+        let mut run = Run::new(NewRun {
+            id: "r1".into(),
+            schedule_id: "s1",
+            scheduled_ms: 1_000,
+            fired_ms: 1_000,
+            trigger: ScheduleRunTrigger::Timer,
+            status: ScheduleRunStatus::Started,
+            session_ref: Some("claude/abc".into()),
+            error: None,
+        });
+        run.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+        db.schedules(|s| store::put_run(s, &run)).expect("seed");
+        let due = || {
+            let row = db
+                .schedules_read(|s| s.newest_run_of_session("claude/abc"))
+                .expect("read")
+                .expect("the run");
+            Run::from_row(row).body.archive_due_ms
+        };
+
+        let wrapped = alerts(Arc::new(Recorder::default()));
+        let mut last = None;
+        for turn in 0..2 {
+            let before = store::ms(std::time::SystemTime::now());
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            wrapped.turn(
+                paths.clone(),
+                Source::Claude,
+                "abc".into(),
+                InjectionRunState::Ok,
+                None,
+                false,
+                DriverStates::default(),
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(at) = due().filter(|at| Some(*at) != last) {
+                    assert!(at > before + 60_000, "turn {turn}: a minute after it ended");
+                    last = Some(at);
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "turn {turn}: never made due");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
     }
 

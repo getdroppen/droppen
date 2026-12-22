@@ -278,6 +278,34 @@ impl Schedules<'_> {
         rows.collect()
     }
 
+    /// The newest started run that started `session_ref`.
+    pub fn newest_run_of_session(&self, session_ref: &str) -> StoreResult<Option<RunRow>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLUMNS} FROM schedule_runs
+                     WHERE session_ref = ?1 AND status = 'started'
+                     ORDER BY fired_ms DESC, rowid DESC LIMIT 1"
+                ),
+                [session_ref],
+                run_of,
+            )
+            .optional()
+    }
+
+    /// Started runs whose session is still to be archived once a turn of it
+    /// is over (their payload's `archive` is `pending`), oldest first.
+    pub fn runs_waiting_to_archive(&self) -> StoreResult<Vec<RunRow>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {RUN_COLUMNS} FROM schedule_runs
+             WHERE session_ref IS NOT NULL AND status = 'started'
+               AND json_valid(payload) AND json_extract(payload, '$.archive') = 'pending'
+             ORDER BY fired_ms"
+        ))?;
+        let rows = stmt.query_map([], run_of)?;
+        rows.collect()
+    }
+
     /// Remove every run fired before `cutoff_ms`; says how many.
     pub fn delete_runs_before(&self, cutoff_ms: i64) -> StoreResult<usize> {
         self.conn.execute("DELETE FROM schedule_runs WHERE fired_ms < ?1", [cutoff_ms])
@@ -483,6 +511,40 @@ mod tests {
         assert!(
             db.schedules_read(|s| s.open_run_of_session("claude/s")).expect("read").is_none(),
             "a later turn is not the first"
+        );
+    }
+
+    #[test]
+    fn a_session_finds_its_newest_run_whatever_its_turn_did() {
+        let (_dir, db) = db();
+        let mut older = run("r1", "a", 10);
+        older.session_ref = Some("claude/s".into());
+        let mut newer = run("r2", "a", 20);
+        newer.session_ref = Some("claude/s".into());
+        newer.finished_ms = Some(25);
+        newer.outcome = Some("completed".into());
+        let mut other = run("r3", "a", 30);
+        other.session_ref = Some("claude/t".into());
+        other.payload = r#"{"archive":"pending"}"#.into();
+        newer.payload = r#"{"archive":"archived"}"#.into();
+        let skipped = RunRow {
+            status: "skipped_busy".into(),
+            ..run("r4", "a", 40)
+        };
+        db.schedules(|s| {
+            for run in [&older, &newer, &other, &skipped] {
+                s.put_run(run)?;
+            }
+            Ok(())
+        })
+        .expect("write");
+        let newest = db.schedules_read(|s| s.newest_run_of_session("claude/s")).expect("read");
+        assert_eq!(newest.map(|run| run.id).as_deref(), Some("r2"));
+        let waiting = db.schedules_read(|s| s.runs_waiting_to_archive()).expect("read");
+        assert_eq!(
+            waiting.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(),
+            ["r3"],
+            "only a run still to archive its session"
         );
     }
 

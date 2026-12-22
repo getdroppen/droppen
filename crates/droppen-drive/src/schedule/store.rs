@@ -216,7 +216,7 @@ impl Run {
             trigger: Some(new.trigger),
             late_by_ms: u64::try_from(new.fired_ms.saturating_sub(new.scheduled_ms)).unwrap_or(0),
             error: new.error,
-            extra: Default::default(),
+            ..RunBody::default()
         };
         let row = RunRow {
             id: new.id,
@@ -263,6 +263,9 @@ impl Run {
                     .map(|finished| u64::try_from(finished.saturating_sub(row.fired_ms)).unwrap_or(0)),
             ),
             error: Nullable(self.body.error.clone()),
+            warning: Nullable(self.body.warning.clone()),
+            archive: Nullable(self.body.archive),
+            archive_error: Nullable(self.body.archive_error.clone()),
         })
     }
 }

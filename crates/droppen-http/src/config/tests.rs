@@ -359,6 +359,8 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
     assert_eq!(default.max_starts_per_hour(), Some(DEFAULT_AGENT_MAX_STARTS_PER_HOUR as usize));
     assert_eq!(default.max_active_spawned(), Some(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED as usize));
     assert_eq!(default.max_answers_per_minute(), Some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize));
+    // Written out rather than read from the constant: changing it is a choice.
+    assert_eq!(default.max_scheduled_starts_per_hour(), Some(60));
     assert_eq!(
         default.status_waiting_after(),
         Some(std::time::Duration::from_secs(
@@ -374,6 +376,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         max_starts_per_hour: Some(0),
         max_active_spawned: Some(0),
         max_answers_per_minute: Some(0),
+        max_scheduled_starts_per_hour: Some(0),
         status_waiting_minutes: Some(0),
         status_waiting_threshold_minutes: None,
         status_turn_end_hold_minutes: None,
@@ -382,6 +385,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
     assert_eq!(unlimited.max_starts_per_hour(), None);
     assert_eq!(unlimited.max_active_spawned(), None);
     assert_eq!(unlimited.max_answers_per_minute(), None);
+    assert_eq!(unlimited.max_scheduled_starts_per_hour(), None);
     assert_eq!(unlimited.status_waiting_after(), None, "0 turns waiting receipts off");
     assert_eq!(
         unlimited.status_turn_end_hold_cap(),
@@ -396,6 +400,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         max_starts_per_hour: Some(25),
         max_active_spawned: Some(40),
         max_answers_per_minute: Some(15),
+        max_scheduled_starts_per_hour: Some(90),
         status_waiting_minutes: Some(2),
         status_waiting_threshold_minutes: None,
         status_turn_end_hold_minutes: None,
@@ -404,6 +409,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
     assert_eq!(legacy.max_starts_per_hour(), Some(25));
     assert_eq!(legacy.max_active_spawned(), Some(40));
     assert_eq!(legacy.max_answers_per_minute(), Some(15));
+    assert_eq!(legacy.max_scheduled_starts_per_hour(), Some(90));
     assert_eq!(legacy.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
     assert_eq!(legacy.status_turn_end_hold_cap(), std::time::Duration::from_secs(120));
     assert_eq!(legacy.status_receipt_max_depth(), Some(7));

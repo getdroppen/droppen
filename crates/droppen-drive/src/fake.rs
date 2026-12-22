@@ -292,6 +292,11 @@ impl Transcripts for FakeReader {
         Box::pin(std::future::ready(Self::row(paths, id)))
     }
 
+    /// A session whose id starts `archived-` is one archived already.
+    fn is_archived<'a>(&'a self, _paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(std::future::ready(id.starts_with("archived-")))
+    }
+
     fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
         let probe_error_on_missing = self.probe_error_on_missing;
         Box::pin(async move {
@@ -386,10 +391,12 @@ impl Provider for FakeProvider {
     }
 
     /// Its sessions ask questions, so the drive's rules for answering one
-    /// can be tested; nothing else.
+    /// can be tested, and it takes scheduled runs, so a schedule's checks can
+    /// be; nothing else.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             questions: true,
+            schedules: true,
             ..Capabilities::default()
         }
     }

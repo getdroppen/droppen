@@ -291,9 +291,10 @@ pub async fn send_agent_message(
             ),
             // Other calls' quotas: `reserve` refuses only on the pair's rate.
             // Named rather than `_`, so a new refusal has to be placed here.
-            ThrottleError::StartRateLimited | ThrottleError::ActiveSpawnLimitExceeded | ThrottleError::AnswerRateLimited => {
-                ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached")
-            }
+            ThrottleError::StartRateLimited
+            | ThrottleError::ActiveSpawnLimitExceeded
+            | ThrottleError::AnswerRateLimited
+            | ThrottleError::ScheduledStartRateLimited => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached"),
         })?;
         let hop = reservation.hop();
 
