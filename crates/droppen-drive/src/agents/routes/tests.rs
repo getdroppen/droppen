@@ -94,6 +94,11 @@ struct HarnessConfig {
     busy_sessions: HashSet<(Source, String)>,
     queues: HashMap<(Source, String), Vec<droppen_sessions::QueuedMessage>>,
     refuse_steer_for: HashMap<(Source, String), String>,
+    /// Sessions `Run::send_block` refuses, and why: their agent was removed.
+    blocked: HashMap<(Source, String), String>,
+    /// What `TranscriptReader::live_block` says of a session no driver holds:
+    /// it is open in a terminal.
+    live_block: Option<String>,
     interrupted_sessions: Vec<(Source, String)>,
     acp_permissions: HashMap<String, Vec<String>>,
     open_questions: HashMap<String, String>,
@@ -262,7 +267,7 @@ impl Transcripts for MockReader {
         "external".to_string()
     }
     fn live_block(&self, _: SessionStatus) -> Option<String> {
-        None
+        self.cfg.lock().unwrap().live_block.clone()
     }
     fn foreign_sessions(&self) -> bool {
         false
@@ -453,6 +458,10 @@ impl Run for MockProvider {
             (_, None) => Ok(()),
             (_, Some(_)) => Err(ApiError::bad_request("acpAgent is only for ACP sessions")),
         }
+    }
+    fn send_block(&self, summary: &SessionSummary) -> Option<String> {
+        let key = (summary.source, summary.id.clone());
+        self.cfg.lock().unwrap().blocked.get(&key).cloned()
     }
     fn send<'a>(&'a self, _: &'a SpawnGate, to: SendTo<'a>) -> BoxFuture<'a, Result<Sent, InjectError>> {
         let gate = self.cfg.lock().unwrap().send_gates.remove(&(self.source, to.id.to_string()));

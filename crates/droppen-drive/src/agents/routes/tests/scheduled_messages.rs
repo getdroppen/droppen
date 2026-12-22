@@ -75,6 +75,16 @@ fn archived(cfg: &Config, id: &str, is: bool) {
     };
 }
 
+/// The agent of session `id` is gone, for this reason, or back.
+fn blocked(cfg: &Config, id: &str, why: Option<&str>) {
+    let key = (Source::Claude, id.to_string());
+    let mut cfg = cfg.lock().unwrap();
+    match why {
+        Some(why) => cfg.blocked.insert(key, why.to_string()),
+        None => cfg.blocked.remove(&key),
+    };
+}
+
 /// The time of schedule `id` comes, `ago` before now.
 async fn due(state: &ScheduleState, id: &str, ago: Duration) -> ScheduleRun {
     let db = schedules::db(&state.paths);
@@ -165,15 +175,24 @@ async fn a_session_that_takes_no_messages_is_refused_when_it_is_saved() {
     let (dir, state, cfg, cwd) = with_target();
     let chats = chats_cwd(&state.paths).to_string_lossy().into_owned();
     add_session(dir.path(), &cfg, "chat", SessionScope::Owned, &chats);
+    // The same directory by another path, which the session list lets through.
+    let link = dir.path().join("a-link");
+    std::fs::create_dir_all(&chats).expect("the chats' directory");
+    std::os::unix::fs::symlink(&chats, &link).expect("a link to it");
+    add_session(dir.path(), &cfg, "linked-chat", SessionScope::Owned, &link.to_string_lossy());
     add_session(dir.path(), &cfg, "external", SessionScope::External, &cwd);
     add_session(dir.path(), &cfg, "old", SessionScope::Owned, &cwd);
     archived(&cfg, "old", true);
+    add_session(dir.path(), &cfg, "agentless", SessionScope::Owned, &cwd);
+    blocked(&cfg, "agentless", Some("its agent was removed"));
     let too_long = "x".repeat(16 * 1024 + 1);
     let cases = [
         (send("claude/nobody", "hi"), 404, "target session not found: claude/nobody"),
         (send("claude/chat", "hi"), 404, "target session not found"),
         (send("claude/external", "hi"), 404, "target session not found"),
         (send("claude/old", "hi"), 409, "claude/old is archived"),
+        (send("claude/linked-chat", "hi"), 404, "target session not found"),
+        (send("claude/agentless", "hi"), 409, "its agent was removed"),
         (send("@nobody", "hi"), 404, "target agent not found"),
         (send("", "hi"), 400, "target is required"),
         (send("claude/target", "  "), 400, "message is empty"),
@@ -204,7 +223,7 @@ async fn a_session_that_takes_no_messages_is_refused_when_it_is_saved() {
     assert_eq!(list(&state, json!({})).await.expect("listed")["total"], 0);
 
     let id = id_of(&create(&state, daily(send("self", "wake up"))).await.expect("to itself"));
-    for (action, status, words) in &cases[..5] {
+    for (action, status, words) in &cases[..7] {
         let error = update(&state, &id, json!({"action": {"target": action["target"]}})).await;
         refused(&error.expect_err(words), *status, words);
     }
@@ -257,6 +276,18 @@ async fn a_lost_session_fails_the_run_and_a_returned_one_gets_the_next() {
     cfg.lock().unwrap().sessions.insert(key.clone(), foreign);
     assert_eq!(due(&state, &id, Duration::ZERO).await.status, ScheduleRunStatus::Failed);
     cfg.lock().unwrap().sessions.insert(key, session);
+    // One whose agent was removed, and one open in a terminal: either may pass.
+    blocked(&cfg, "target", Some("its agent was removed"));
+    let why = due(&state, &id, Duration::ZERO).await.error.0;
+    assert_eq!(why.as_deref(), Some("its agent was removed"));
+    blocked(&cfg, "target", None);
+    cfg.lock().unwrap().live_block = Some("it is open in a terminal".into());
+    let why = due(&state, &id, Duration::ZERO).await.error.0;
+    assert_eq!(why.as_deref(), Some("it is open in a terminal"));
+    let while_open = create(&state, daily(send("claude/target", "hi"))).await;
+    assert!(while_open.is_ok(), "which is no reason not to save one");
+    cfg.lock().unwrap().live_block = None;
+    assert_eq!(got(&cfg, "target").len(), 1, "none of them arrived");
     cfg.lock().unwrap().fail_send = true;
     let failed = due(&state, &id, Duration::ZERO).await;
     assert_eq!(
@@ -525,7 +556,7 @@ async fn the_envelope_says_who_wrote_the_message() {
     update(&state, &turned, json!({"action": {"target": "claude/next"}}))
         .await
         .expect("changed");
-    assert_eq!(wrote(turned).await, "claude/boss");
+    assert_eq!(wrote(turned.clone()).await, "claude/boss");
 
     // Whatever else acts for a person is named as it is.
     for who in ["cloud:agent-sync", "plugin:notes"] {
@@ -537,9 +568,9 @@ async fn the_envelope_says_who_wrote_the_message() {
 
     // A session it starts instead has no author of a message.
     let start = json!({"action": {"kind": "start_session", "cwd": cwd, "prompt": "go"}});
-    let started = update(&state, &id, start).await.expect("changed");
+    let started = update(&state, &turned, start).await.expect("changed");
     assert_eq!(started["action"]["source"], "claude");
-    let body = testing::get(&schedules::db(&state.paths), &id).body.expect("a body");
+    let body = testing::get(&schedules::db(&state.paths), &turned).body.expect("a body");
     assert_eq!((body.parties.written_by, body.ignorable), (None, vec![]));
 }
 
@@ -570,12 +601,18 @@ async fn a_message_is_neither_a_person_nor_a_hop() {
     let (_dir, state, cfg, _) = with_target();
     let id = id_of(&create(&state, daily(send("claude/target", "hi"))).await.expect("created"));
     state.drive.agents.record_hop_for_test(Source::Claude, "target", 7, Instant::now());
+    state.drive.agent_status.turn_was("claude/target", 4);
     let sent = due(&state, &id, Duration::ZERO).await;
     assert_eq!(state.drive.agents.hop_for("claude/target"), Some(7), "neither reset nor advanced");
     assert_eq!(
         state.drive.agent_status.inputs_waiting("claude/target"),
         [sent.qid.0],
         "on record as the message it is"
+    );
+    assert_eq!(
+        state.drive.agent_status.chains_waiting("claude/target"),
+        [(4, false)],
+        "as deep as the session was"
     );
     cfg.lock().unwrap().fail_send = true;
     assert_eq!(due(&state, &id, Duration::ZERO).await.status, ScheduleRunStatus::Failed);
