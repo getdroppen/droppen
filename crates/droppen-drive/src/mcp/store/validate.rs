@@ -6,8 +6,8 @@ use gotcha::axum::http::header::{HeaderName, HeaderValue};
 
 use droppen_base::env_block::{parse_env_block, EnvVar};
 use droppen_base::process_env::{
-    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
-    NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
+    AGENTS_CONFIG_ENV, AGENTS_SCHEDULES_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV,
+    MCP_URL_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
 };
 
 use crate::credential_settings::valid_slug;
@@ -47,6 +47,7 @@ pub(in crate::mcp) const DENIED_MCP_ENV_KEYS: &[&str] = &[
     AGENTS_URL_ENV,
     AGENTS_TOKEN_ENV,
     AGENTS_CONFIG_ENV,
+    AGENTS_SCHEDULES_ENV,
     MCP_URL_ENV,
     MCP_TOKEN_ENV,
     MCP_CONFIG_ENV,

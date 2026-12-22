@@ -1,16 +1,35 @@
 //! The schedule tools of `droppen mcp-agents`, over `/api/agents/schedules`.
 //!
 //! Arguments go to the server as they came: it refuses what it does not know,
-//! where a check here would only be a second opinion.
+//! where a check here would only be a second opinion. Which of the tools are
+//! listed is `[agents] schedules`, handed over when the session starts
+//! ([`AGENTS_SCHEDULES_ENV`]); a call to one that is not is the server's to
+//! refuse.
 
 use serde_json::{json, Map, Value};
+
+use droppen_base::process_env::AGENTS_SCHEDULES_ENV;
+use droppen_http::config::AgentSchedules;
 
 use super::super::routes::AGENTS_SCHEDULES_PATH;
 use super::{execute_request, ToolCallResult, ToolDef, READ_ONLY_ANNOTATIONS, SPAWN_HTTP_TIMEOUT};
 
-/// The schedule tools.
-pub(super) fn tools() -> Vec<ToolDef> {
-    reading().into_iter().chain(changing()).collect()
+/// What of the schedules this session is offered: nothing, where the server
+/// that started it did not say.
+pub(super) fn offered() -> AgentSchedules {
+    std::env::var(AGENTS_SCHEDULES_ENV)
+        .ok()
+        .and_then(|word| AgentSchedules::parse(&word))
+        .unwrap_or(AgentSchedules::Off)
+}
+
+/// The tools `offered` allows.
+pub(super) fn tools(offered: AgentSchedules) -> Vec<ToolDef> {
+    match offered {
+        AgentSchedules::Off => Vec::new(),
+        AgentSchedules::Read => reading().into(),
+        AgentSchedules::Manage => reading().into_iter().chain(changing()).collect(),
+    }
 }
 
 /// The tools that change nothing.

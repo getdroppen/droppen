@@ -315,6 +315,46 @@ fn in_an_hour() -> String {
     droppen_base::time::iso8601(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
 }
 
+/// A person's schedule may run every minute; one a plugin asks for keeps the
+/// distance a session's does.
+#[tokio::test]
+async fn a_person_may_have_it_every_minute_and_a_plugin_may_not() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let every_minute = || serde_json::json!({"trigger": {"cron": "* * * * *"}});
+    let made = create_schedule(State(state.clone()), person(), ApiJson(schedule_body(&cwd, every_minute())))
+        .await
+        .expect("created")
+        .0;
+    let theirs = create_schedule(
+        State(state.clone()),
+        caller(None, None, true),
+        ApiJson(schedule_body(&cwd, serde_json::json!({}))),
+    )
+    .await
+    .expect("created")
+    .0;
+    let change = |who: PrimaryCaller, id: &str| {
+        let patch: ScheduleUpdate = serde_json::from_value(every_minute()).expect("a patch");
+        update_schedule(State(state.clone()), who, ApiPath(id.to_string()), ApiJson(patch))
+    };
+    for id in [&made.id, &theirs.id] {
+        let changed = change(person(), id).await.expect("changed").0;
+        assert_eq!(changed.trigger, ScheduleTrigger::Cron("* * * * *".into()));
+        let refused = refusal(change(caller(None, None, true), id).await.expect_err("refused"));
+        assert!(refused.0 == 400 && refused.1.contains("at least 5 minutes"), "{refused:?}");
+    }
+    let refused = refusal(
+        create_schedule(
+            State(state.clone()),
+            caller(None, None, true),
+            ApiJson(schedule_body(&cwd, every_minute())),
+        )
+        .await
+        .expect_err("refused"),
+    );
+    assert!(refused.0 == 400 && refused.1.contains("at least 5 minutes"), "{refused:?}");
+}
+
 /// A one-shot is made with the defaults a one-shot has, is listed with the
 /// schedules, and is not a task the scheduled-task routes can show.
 #[tokio::test]
@@ -442,10 +482,10 @@ async fn a_deleted_schedule_and_its_runs_are_gone() {
         .expect("runs")
         .0;
     assert!(runs.runs.is_empty());
-    delete_schedule(State(state.clone()), ApiPath(made.id.clone()))
+    delete_schedule(State(state.clone()), person(), ApiPath(made.id.clone()))
         .await
         .expect("deleted");
-    let error = delete_schedule(State(state.clone()), ApiPath(made.id.clone()))
+    let error = delete_schedule(State(state.clone()), person(), ApiPath(made.id.clone()))
         .await
         .expect_err("gone");
     assert_eq!(error.status().as_u16(), 404);
@@ -490,7 +530,7 @@ async fn a_schedule_from_a_newer_version_is_listed_refused_and_deletable() {
             .expect_err("refused"),
     );
     let run = refusal(
-        run_schedule(State(state.clone()), ApiPath(made.id.clone()))
+        run_schedule(State(state.clone()), person(), ApiPath(made.id.clone()))
             .await
             .expect_err("refused"),
     );
@@ -503,7 +543,7 @@ async fn a_schedule_from_a_newer_version_is_listed_refused_and_deletable() {
         .0;
     assert!(runs.runs.is_empty());
 
-    delete_schedule(State(state.clone()), ApiPath(made.id.clone()))
+    delete_schedule(State(state.clone()), person(), ApiPath(made.id.clone()))
         .await
         .expect("deleted");
     assert!(list_schedules(State(state)).await.expect("listed").0.unsupported.is_empty());
@@ -528,7 +568,7 @@ async fn only_a_person_approves_and_only_by_the_approve_route() {
     .0;
     assert_eq!((made.state, made.next_run_at.0.as_deref()), (ScheduleStatus::NeedsApproval, None));
     assert_eq!(made.approval.0.as_ref().map(|approval| approval.then), Some(ScheduleStatus::Active));
-    let run = || run_schedule(State(state.clone()), ApiPath(made.id.clone()));
+    let run = || run_schedule(State(state.clone()), person(), ApiPath(made.id.clone()));
     let refused = refusal(run().await.expect_err("refused"));
     assert!(refused.0 == 409 && refused.1.contains("waiting for approval"), "{refused:?}");
 
@@ -585,6 +625,20 @@ async fn only_a_person_approves_and_only_by_the_approve_route() {
     );
     assert!(approved.schedule.next_run_at.0.is_some() && approved.schedule.approval.0.is_none());
 
+    // Every write has its row, over either set of routes.
+    let rows = || {
+        let mut rows = droppen_drive::agents::store::list_audit(&state.paths, Some(&format!("schedule/{}", made.id)), 100);
+        rows.sort_by_key(|row| row.id);
+        rows.into_iter().map(|row| (row.caller_ref, row.action, row.summary)).collect::<Vec<_>>()
+    };
+    let said: Vec<(String, String)> = rows().into_iter().map(|(who, what, _)| (who, what)).collect();
+    let row = |who: &str, what: &str| (who.to_string(), what.to_string());
+    assert_eq!(said[0], row("cloud:phone", "create_schedule"));
+    assert_eq!(said[1..5], vec![row("user:ada", "update_schedule"); 4], "a refused one has none");
+    assert_eq!(said[5..], [row("cloud:phone", "approve_schedule")]);
+    assert!(rows()[0].2.contains("waits for approval of: created"), "{}", rows()[0].2);
+    assert!(rows()[1].2.contains("changed name "), "{}", rows()[1].2);
+
     // A task of the older routes by a plugin, its permission left to the CLI.
     let body = serde_json::json!({"source": "claude", "expr": "0 9 * * *", "cwd": cwd, "prompt": "hi"});
     let task = create_scheduled_task(
@@ -601,4 +655,9 @@ async fn only_a_person_approves_and_only_by_the_approve_route() {
         .expect("created")
         .0;
     assert!(mine.enabled, "a person's does not");
+    droppen_drive::schedule::delete_scheduled_task(State(state.clone()), person(), ApiPath(mine.id.clone()))
+        .await
+        .expect("deleted");
+    let row = droppen_drive::agents::store::list_audit(&state.paths, Some(&format!("schedule/{}", mine.id)), 1).remove(0);
+    assert_eq!((row.caller_ref.as_str(), row.action.as_str()), ("user:ada", "delete_schedule"));
 }

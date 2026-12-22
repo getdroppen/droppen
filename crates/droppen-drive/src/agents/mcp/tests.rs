@@ -188,7 +188,7 @@ async fn stdio_mcp_handles_handshake_and_proxies_all_eleven_tools_over_loopback(
     assert_eq!(lines[1]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(lines[1]["result"]["serverInfo"]["name"], "droppen-agents");
     let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 13);
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         names,
@@ -206,22 +206,9 @@ async fn stdio_mcp_handles_handshake_and_proxies_all_eleven_tools_over_loopback(
             "list_accounts",
             "subscribe_status",
             "set_status_receipts",
-            "list_schedules",
-            "list_schedule_runs",
-            "create_schedule",
-            "update_schedule",
-            "delete_schedule",
-            "run_schedule",
         ]
     );
-    let read_only_whitelist = [
-        "list_agents",
-        "read_session",
-        "list_pending",
-        "list_accounts",
-        "list_schedules",
-        "list_schedule_runs",
-    ];
+    let read_only_whitelist = ["list_agents", "read_session", "list_pending", "list_accounts"];
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name");
         if read_only_whitelist.contains(&name) {
@@ -421,7 +408,7 @@ async fn config_file_credentials_resolve_lazily_after_handshake() {
     let init = serde_json::to_value(dispatch(&client, &creds, json!(1), "initialize", json!({ "protocolVersion": "2025-06-18" })).await).unwrap();
     assert_eq!(init["result"]["serverInfo"]["name"], "droppen-agents");
     let list = serde_json::to_value(dispatch(&client, &creds, json!(2), "tools/list", json!({})).await).unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), listed_tools().len());
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), tool_definitions().len());
 
     let before =
         serde_json::to_value(dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await).unwrap();

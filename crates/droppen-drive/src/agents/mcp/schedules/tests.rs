@@ -7,13 +7,19 @@ use gotcha::axum::{Json, Router};
 use super::super::{http_client, listed_tools, tool_definitions};
 use super::*;
 
-/// Six tools, of which two only read, and none that approves.
+fn names(offered: AgentSchedules) -> Vec<&'static str> {
+    tools(offered).iter().map(|tool| tool.name).collect()
+}
+
+/// `[agents] schedules` decides which tools there are, and the ones that only
+/// read say so.
 #[test]
-fn the_tools_that_only_read_say_so() {
+fn the_switch_decides_which_tools_are_listed() {
     let reads = ["list_schedules", "list_schedule_runs"];
-    let names: Vec<&str> = tools().iter().map(|tool| tool.name).collect();
+    assert_eq!(names(AgentSchedules::Off), Vec::<&str>::new());
+    assert_eq!(names(AgentSchedules::Read), reads);
     assert_eq!(
-        names,
+        names(AgentSchedules::Manage),
         [
             "list_schedules",
             "list_schedule_runs",
@@ -23,14 +29,16 @@ fn the_tools_that_only_read_say_so() {
             "run_schedule"
         ]
     );
-    for tool in tools() {
+    for tool in tools(AgentSchedules::Manage) {
         assert_eq!(
             tool.annotations.is_some_and(|hints| hints.read_only_hint),
             reads.contains(&tool.name),
             "{}",
             tool.name
         );
+        assert!(!tool.name.contains("approve"));
     }
+    assert_eq!(offered(), AgentSchedules::Off, "a server that did not say offers none");
 }
 
 /// Every session that lists its tools reads this list, whole and each time:
@@ -38,7 +46,7 @@ fn the_tools_that_only_read_say_so() {
 #[test]
 fn the_list_of_tools_stays_small() {
     let size = |tools: Vec<ToolDef>| serde_json::to_vec(&json!({ "tools": tools })).expect("json").len();
-    let (before, after) = (size(tool_definitions()), size(listed_tools()));
+    let (before, after) = (size(tool_definitions()), size(listed_tools(AgentSchedules::Manage)));
     // 22,449 bytes, 3,968 of them for schedules.
     assert!(after <= 24_700, "tools/list is {after} bytes");
     assert!(after - before <= 4_400, "the schedule tools are {} bytes", after - before);

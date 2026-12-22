@@ -22,6 +22,8 @@ use tokio::sync::mpsc;
 
 use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 
+use droppen_http::config::AgentSchedules;
+
 use crate::mcp_io::{read_bounded_line, StdinLine};
 
 use super::routes::{
@@ -492,7 +494,12 @@ async fn dispatch(
             )
         }
         "ping" | "server/discover" => RpcResponse::ok(id, serde_json::Map::<String, Value>::new()),
-        "tools/list" => RpcResponse::ok(id, ToolListResult { tools: listed_tools() }),
+        "tools/list" => RpcResponse::ok(
+            id,
+            ToolListResult {
+                tools: listed_tools(schedules::offered()),
+            },
+        ),
         "tools/call" => {
             let parsed: ToolCallParams = match serde_json::from_value(params) {
                 Ok(parsed) => parsed,
@@ -515,9 +522,9 @@ async fn dispatch(
 }
 
 /// Every tool a session is offered.
-fn listed_tools() -> Vec<ToolDef> {
+fn listed_tools(offered: AgentSchedules) -> Vec<ToolDef> {
     let mut tools = tool_definitions();
-    tools.extend(schedules::tools());
+    tools.extend(schedules::tools(offered));
     tools
 }
 

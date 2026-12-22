@@ -30,6 +30,7 @@
 //!
 //! * [`model`] — the wire shapes and the stored body;
 //! * [`approval`] — when a schedule waits for a person's yes, and what gives it;
+//! * [`audit`] — who did what to which schedule;
 //! * [`compat`] — what of a stored schedule only a newer binary knows, and why
 //!   it then does not run;
 //! * [`store`] — the rows, and what they mean;
@@ -61,6 +62,7 @@ pub(crate) mod after_run;
 pub mod alerts;
 pub mod api;
 pub(crate) mod approval;
+pub(crate) mod audit;
 pub(crate) mod compat;
 pub mod cron;
 pub(crate) mod launch;
@@ -596,14 +598,16 @@ pub async fn create_scheduled_task(
     let status = if enabled { ScheduleStatus::Active } else { ScheduleStatus::Paused };
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
     reschedule(&mut stored, now);
-    approval::created(&mut stored, &Writer::of(&caller), now);
+    let writer = Writer::of(&caller);
+    approval::created(&mut stored, &writer, now);
 
     let name = body.name.0;
     let db = store::db(paths);
     let id = stored.id().to_string();
     store::insert(&db, stored, |count| sanitize_name(name.as_deref(), &format!("task {}", count + 1)))
         .map_err(write_failed)?
-        .map_err(|_| ApiError::conflict(format!("at most {} scheduled tasks", store::MAX_SCHEDULES)))?;
+        .map_err(|_| ApiError::conflict(format!("at most {} scheduled tasks", store::MAX_SCHEDULES)))
+        .map(|stored| audit::created(paths, &writer, &stored))?;
     legacy::task(&db, &id)
         .map_err(write_failed)?
         .map(Json)
@@ -735,7 +739,8 @@ pub async fn update_scheduled_task(
         approval::change(stored, &writer, now, enabled == Some(true), |stored| apply(stored, enabled))
     })
     .map_err(write_failed)??;
-    updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
+    let (before, after) = updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
+    audit::changed(paths, &writer, &before, &after);
 
     legacy::task(&db, &id)
         .map_err(write_failed)?
@@ -751,7 +756,11 @@ pub async fn update_scheduled_task(
     responses(200 = "Scheduled task deleted"),
     errors(404 = "Scheduled task not found")
 )]
-pub async fn delete_scheduled_task(State(state): State<ScheduleState>, ApiPath(id): ApiPath<String>) -> Result<Json<SendResult>, ApiError> {
+pub async fn delete_scheduled_task(
+    State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiPath(id): ApiPath<String>,
+) -> Result<Json<SendResult>, ApiError> {
     let db = store::db(state.paths.as_ref());
     // Only a task these routes can show is one they can delete.
     legacy::task(&db, &id)
@@ -760,6 +769,7 @@ pub async fn delete_scheduled_task(State(state): State<ScheduleState>, ApiPath(i
     if !store::delete(&db, &id).map_err(write_failed)? {
         return Err(ApiError::not_found("scheduled task not found"));
     }
+    audit::deleted(&state.paths, &Writer::of(&caller), &id);
     Ok(Json(SendResult { accepted: true }))
 }
 

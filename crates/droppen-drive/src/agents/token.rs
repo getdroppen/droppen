@@ -10,7 +10,8 @@ use gotcha::axum::extract::FromRequestParts;
 use gotcha::axum::http::request::Parts;
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 
-use droppen_base::process_env::{AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_base::process_env::{AGENTS_SCHEDULES_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_http::config::AgentSchedules;
 use droppen_http::error::ApiError;
 use droppen_http::identity::AgentsGrant;
 use droppen_instance::instance::InstanceDirs;
@@ -179,7 +180,8 @@ pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Optio
 ///
 /// Returns `None` when the server has not written its loopback port file (for
 /// instance in lock-less unit tests) or when no signing secret can be obtained.
-pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str) -> Option<StdioMcpServer> {
+/// `schedules` is which of the schedule tools it offers.
+pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, schedules: AgentSchedules, source: Source, id: &str) -> Option<StdioMcpServer> {
     let port: u16 = tokio::fs::read_to_string(instance.port_file()).await.ok()?.trim().parse().ok()?;
     let secret = match droppen_notify::notify::store::secret(paths).await {
         Ok(secret) => secret,
@@ -197,6 +199,7 @@ pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, source: Sour
         env: vec![
             (AGENTS_URL_ENV.to_string(), format!("http://127.0.0.1:{port}")),
             (AGENTS_TOKEN_ENV.to_string(), token),
+            (AGENTS_SCHEDULES_ENV.to_string(), schedules.as_str().to_string()),
         ],
     })
 }
@@ -207,7 +210,7 @@ pub async fn mcp_server_for(paths: &Paths, instance: &InstanceDirs, source: Sour
 /// Used when a provider (such as Codex `thread/start`) must register the MCP
 /// server command line before the canonical session id is known, avoiding a
 /// throwaway token mint.
-pub async fn pending_mcp_server_for(paths: &Paths, instance: &InstanceDirs) -> Option<StdioMcpServer> {
+pub async fn pending_mcp_server_for(paths: &Paths, instance: &InstanceDirs, schedules: AgentSchedules) -> Option<StdioMcpServer> {
     let _port: u16 = tokio::fs::read_to_string(instance.port_file()).await.ok()?.trim().parse().ok()?;
     if let Err(error) = droppen_notify::notify::store::secret(paths).await {
         tracing::warn!(%error, "agents: no usable token secret; skipping droppen-agents MCP server");
@@ -218,7 +221,7 @@ pub async fn pending_mcp_server_for(paths: &Paths, instance: &InstanceDirs) -> O
         name: MCP_SERVER_NAME.to_string(),
         command: binary,
         args: vec!["mcp-agents".to_string()],
-        env: Vec::new(),
+        env: vec![(AGENTS_SCHEDULES_ENV.to_string(), schedules.as_str().to_string())],
     })
 }
 

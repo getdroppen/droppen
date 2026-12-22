@@ -5,16 +5,21 @@
 //!
 //! * a session's dangerous schedule waits for a person
 //!   ([`crate::schedule::approval`]), and there is no route here to approve one;
-//! * a `reportTo` is a session's ref and nothing else;
-//! * a create can be asked for twice under one key.
+//! * a recurring one leaves five minutes between its runs;
+//! * a run by hand counts against the hour's scheduled starts;
+//! * `[agents] schedules` can take away the changes, or all of it. Every
+//!   request is checked against it, so it holds for sessions that were open
+//!   before it changed.
 //!
 //! What a session sees is cut to what it needs: prompts are clipped, except
 //! where it asks for one schedule by its id.
 
+use gotcha::axum::http::StatusCode;
 use gotcha::{Json, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use droppen_http::config::AgentSchedules;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{deserialize_json, ApiJson, ApiPath, ApiQuery};
 use droppen_http::SendResult;
@@ -116,8 +121,17 @@ impl AgentSchedule {
     }
 }
 
-/// The caller, if it may be on the bus.
-async fn allowed(state: &ScheduleState, caller: &AgentsCaller) -> Result<Writer, ApiError> {
+/// The caller, if it may be on the bus and may do this with schedules:
+/// `changes` is whether it asks for more than to read.
+async fn allowed(state: &ScheduleState, caller: &AgentsCaller, changes: bool) -> Result<Writer, ApiError> {
+    let refused = match (state.drive.agents.limits().schedules, changes) {
+        (AgentSchedules::Manage, _) | (AgentSchedules::Read, false) => None,
+        (AgentSchedules::Read, true) => Some("sessions may only read schedules on this device ([agents] schedules = \"read\")"),
+        (AgentSchedules::Off, _) => Some("sessions have no access to schedules on this device ([agents] schedules = \"off\")"),
+    };
+    if let Some(refused) = refused {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, refused));
+    }
     validate_caller(&state.drive, caller, None).await?;
     Ok(Writer::Agent(caller.key()))
 }
@@ -173,7 +187,7 @@ pub async fn list_agent_schedules(
     caller: AgentsCaller,
     ApiQuery(query): ApiQuery<ListAgentSchedulesQuery>,
 ) -> Result<Json<ListAgentSchedulesResponse>, ApiError> {
-    allowed(&state, &caller).await?;
+    allowed(&state, &caller, false).await?;
     let named = |raw: &Option<String>| match raw.as_deref() {
         Some("self") => Some(caller.key()),
         Some(raw) if !raw.trim().is_empty() => Some(raw.trim().to_string()),
@@ -225,7 +239,7 @@ pub async fn create_agent_schedule(
     caller: AgentsCaller,
     ApiJson(mut body): ApiJson<Map<String, Value>>,
 ) -> Result<Json<AgentSchedule>, ApiError> {
-    let writer = allowed(&state, &caller).await?;
+    let writer = allowed(&state, &caller, true).await?;
     let key = match body.remove("idempotencyKey") {
         None | Some(Value::Null) => None,
         Some(Value::String(key)) if key.trim().is_empty() => None,
@@ -254,7 +268,7 @@ pub async fn update_agent_schedule(
     ApiPath(id): ApiPath<String>,
     ApiJson(mut body): ApiJson<Map<String, Value>>,
 ) -> Result<Json<AgentSchedule>, ApiError> {
-    let writer = allowed(&state, &caller).await?;
+    let writer = allowed(&state, &caller, true).await?;
     // The words the schedule routes have for "none".
     for (field, none) in [("expiresAt", Value::from("")), ("maxRuns", Value::from(0))] {
         if let Some(value) = body.get_mut(field).filter(|value| value.is_null()) {
@@ -288,8 +302,8 @@ pub async fn delete_agent_schedule(
     caller: AgentsCaller,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<SendResult>, ApiError> {
-    allowed(&state, &caller).await?;
-    api::delete(&state, &id).map(Json)
+    let writer = allowed(&state, &caller, true).await?;
+    api::delete(&state, &writer, &id).map(Json)
 }
 
 /// `GET /api/agents/schedules/{id}/runs` — a schedule's runs, newest first.
@@ -299,7 +313,7 @@ pub async fn list_agent_schedule_runs(
     id: ApiPath<String>,
     query: ApiQuery<ScheduleRunsQuery>,
 ) -> Result<Json<ScheduleRunList>, ApiError> {
-    allowed(&state, &caller).await?;
+    allowed(&state, &caller, false).await?;
     api::list_schedule_runs(State(state), id, query).await
 }
 
@@ -309,10 +323,10 @@ pub async fn run_agent_schedule(
     caller: AgentsCaller,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<ScheduleRun>, ApiError> {
-    allowed(&state, &caller).await?;
+    let writer = allowed(&state, &caller, true).await?;
     // On a task of its own: a session can take minutes to start, and its run
     // is recorded even when the caller has gone away meanwhile.
-    tokio::spawn(async move { api::run(&state, &id).await })
+    tokio::spawn(async move { api::run(&state, &writer, &id).await })
         .await
         .unwrap_or_else(|_| Err(ApiError::internal("the schedule could not be run")))
         .map(Json)

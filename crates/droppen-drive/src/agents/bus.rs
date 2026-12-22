@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use droppen_http::config::{
-    AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE, DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR,
+    AgentSchedules, AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE, DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR,
     DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
 };
 use droppen_sessions::attention::seen::key_of;
@@ -55,6 +55,8 @@ pub struct AgentsLimits {
     pub max_answers_per_minute: Option<usize>,
     /// Maximum sessions all schedules together start per hour (`None` = unlimited).
     pub max_scheduled_starts_per_hour: Option<usize>,
+    /// What sessions may do with schedules.
+    pub schedules: AgentSchedules,
 }
 
 impl Default for AgentsLimits {
@@ -68,6 +70,7 @@ impl Default for AgentsLimits {
                 .then_some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize),
             max_scheduled_starts_per_hour: (DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR > 0)
                 .then_some(DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR as usize),
+            schedules: AgentSchedules::Manage,
         }
     }
 }
@@ -79,6 +82,7 @@ impl From<&AgentsSettings> for AgentsLimits {
             max_active_spawned: settings.max_active_spawned(),
             max_answers_per_minute: settings.max_answers_per_minute(),
             max_scheduled_starts_per_hour: settings.max_scheduled_starts_per_hour(),
+            schedules: settings.schedules(),
         }
     }
 }
@@ -436,6 +440,12 @@ impl AgentsBus {
     pub fn configure(&self, settings: &AgentsSettings) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.limits = AgentsLimits::from(settings);
+        if let Some(word) = settings.unknown_schedules() {
+            tracing::warn!(
+                schedules = word,
+                "[agents] schedules is none of manage, read and off; sessions get no schedule tools"
+            );
+        }
     }
 
     /// Update runtime quota limits directly.

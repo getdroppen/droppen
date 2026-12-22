@@ -3,11 +3,12 @@
 use super::super::schedules::FIELDS;
 use super::*;
 
+use droppen_http::config::AgentSchedules;
 use droppen_http::extract::deserialize_json;
 use serde_json::json;
 
 use crate::schedule::model::{ScheduleApprovedRun, ScheduleRunsQuery, ScheduleStatus, ScheduleTrigger};
-use crate::schedule::{approval, store as schedules, testing, ScheduleState};
+use crate::schedule::{approval, runner, store as schedules, testing, ScheduleState};
 
 /// The harness with the session `boss` on it, and a directory to work in.
 fn with_boss() -> (tempfile::TempDir, ScheduleState, Arc<Mutex<HarnessConfig>>, String) {
@@ -60,6 +61,16 @@ fn id_of(schedule: &Value) -> String {
 fn refused(error: &ApiError, status: u16, words: &str) {
     let said = error.body()["error"].as_str().unwrap_or_default().to_string();
     assert!(error.status().as_u16() == status && said.contains(words), "{} {said}", error.status());
+}
+
+/// The audit rows of a schedule, oldest first: who, what, summary.
+fn audited(state: &ScheduleState, id: &str) -> Vec<(String, String, String)> {
+    let mut rows: Vec<_> = store::list_audit(&state.paths, Some(&format!("schedule/{id}")), 100)
+        .into_iter()
+        .map(|row| (row.id, (row.caller_ref, row.action, row.summary)))
+        .collect();
+    rows.sort_by_key(|(id, _)| *id);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 #[tokio::test]
@@ -132,6 +143,25 @@ async fn a_safe_schedule_of_a_session_runs_and_can_be_changed_field_by_field() {
         .await
         .expect("deleted");
     refused(&list(&state, json!({"id": id})).await.expect_err("gone"), 404, "not found");
+
+    let rows = audited(&state, &id);
+    let said: Vec<(&str, &str)> = rows.iter().map(|(who, what, _)| (who.as_str(), what.as_str())).collect();
+    let boss = "claude/boss";
+    assert_eq!(
+        said,
+        [
+            (boss, "create_schedule"),
+            (boss, "update_schedule"),
+            (boss, "update_schedule"),
+            (boss, "run_schedule"),
+            (boss, "delete_schedule")
+        ],
+        "one row each, and none for the second asking"
+    );
+    for field in ["expiresAt", "maxRuns", "action.reportTo", "action.title"] {
+        assert!(rows[1].2.contains(field), "{field}: {}", rows[1].2);
+    }
+    assert!(rows.iter().all(|row| !row.2.contains("xxx")), "no row says what the prompt is");
 }
 
 #[tokio::test]
@@ -177,6 +207,8 @@ async fn a_dangerous_schedule_of_a_session_waits_and_a_change_makes_it_wait_agai
         (&again["state"], &again["approval"]["changed"]),
         (&json!("needs_approval"), &json!(["prompt"]))
     );
+    let last = audited(&state, &id).pop().expect("a row");
+    assert!(last.2.contains("action.prompt") && last.2.contains("waits for approval"), "{}", last.2);
     let safe = update(&state, &id, json!({"action": {"permission": "auto"}})).await.expect("changed");
     assert_eq!((&safe["state"], &safe["approval"]), (&json!("active"), &Value::Null));
 }
@@ -195,6 +227,8 @@ async fn what_a_session_may_not_ask_for_is_refused_and_nothing_is_stored() {
         body
     };
     for (changes, words) in [
+        (json!({"trigger": {"cron": "*/4 * * * *"}}), "at least 5 minutes"),
+        (json!({"trigger": {"cron": "58,2 * * * *"}}), "at least 5 minutes"),
         (json!({"ignorable": ["action.timezone"]}), "invalid JSON body: unknown field"),
         (json!({"action.ignorable": ["x"]}), "action: unknown field"),
         (json!({"timezone": "UTC"}), "invalid JSON body: unknown field"),
@@ -212,9 +246,12 @@ async fn what_a_session_may_not_ask_for_is_refused_and_nothing_is_stored() {
     }
     assert_eq!(list(&state, json!({})).await.expect("listed")["total"], 0);
 
-    let made = create(&state, body(json!({}))).await.expect("created");
+    let made = create(&state, body(json!({"trigger": {"cron": "*/5 * * * *"}})))
+        .await
+        .expect("five minutes are enough");
     let id = id_of(&made);
     for (change, words) in [
+        (json!({"trigger": {"cron": "* * * * *"}}), "at least 5 minutes"),
         (json!({"action": {"timezone": "UTC"}}), "action: unknown field"),
         (json!({"action": {"timezone": null}}), "action: unknown field"),
         (json!({"trigger": {"cron": "0 9 * * *", "timezone": "UTC"}}), "trigger: unknown field"),
@@ -232,6 +269,16 @@ async fn what_a_session_may_not_ask_for_is_refused_and_nothing_is_stored() {
         let patch = json!({ field: null }).to_string();
         deserialize_json::<crate::schedule::model::ScheduleUpdate>(patch.as_bytes()).expect(field);
     }
+    // What a person set up every minute may have its title changed, not its time.
+    let db = schedules::db(&state.paths);
+    let often = testing::schedule(
+        "often",
+        ScheduleTrigger::Cron("* * * * *".into()),
+        testing::start(&cwd, "go"),
+        ScheduleStatus::Active,
+    );
+    testing::put(&db, often);
+    update(&state, "often", json!({"action": {"title": "t"}})).await.expect("changed");
 }
 
 #[tokio::test]
@@ -284,11 +331,42 @@ async fn the_list_is_filtered_and_paged() {
     assert_eq!((one["total"].as_u64(), one["unsupported"].as_array().map(Vec::len)), (Some(0), Some(1)));
 }
 
-/// A session that is not on the bus gets nothing.
+/// The switch is asked at every request, so it holds for a session that was
+/// there before it was turned; what is stored goes on running.
 #[tokio::test]
-async fn a_stranger_is_refused() {
-    let (_dir, state, _cfg, _cwd) = with_boss();
-    let stranger = list_agent_schedules(State(state), caller_of("nobody"), ApiQuery(Default::default())).await;
+async fn the_switch_takes_away_the_changes_or_all_of_it() {
+    let (_dir, state, _cfg, cwd) = with_boss();
+    let body = json!({"trigger": {"cron": "0 9 * * *"}, "action": {"cwd": cwd, "prompt": "go"}});
+    let id = id_of(&create(&state, body.clone()).await.expect("created"));
+    let set = |schedules| {
+        let limits = state.drive.agents.limits();
+        state.drive.agents.set_limits(crate::agents::AgentsLimits { schedules, ..limits });
+    };
+    for (access, reads) in [(AgentSchedules::Read, true), (AgentSchedules::Off, false)] {
+        set(access);
+        let words = access.as_str();
+        refused(&create(&state, body.clone()).await.expect_err("create"), 403, words);
+        refused(&update(&state, &id, json!({"name": "n"})).await.expect_err("update"), 403, words);
+        refused(&run(&state, &id).await.expect_err("run"), 403, words);
+        let deleted = delete_agent_schedule(State(state.clone()), caller_of("boss"), ApiPath(id.clone())).await;
+        refused(&deleted.expect_err("delete"), 403, words);
+        assert_eq!(list(&state, json!({})).await.is_ok(), reads, "{words}");
+        let runs = list_agent_schedule_runs(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiPath(id.clone()),
+            ApiQuery(ScheduleRunsQuery::default()),
+        );
+        assert_eq!(runs.await.is_ok(), reads, "{words}");
+    }
+    let db = schedules::db(&state.paths);
+    let tomorrow = std::time::SystemTime::now() + Duration::from_secs(25 * 3600);
+    assert!(runner::claim_due(&db, tomorrow).is_ok_and(|claims| claims.len() <= 1));
+    assert_eq!(testing::get(&db, &id).status(), Some(ScheduleStatus::Active));
+    set(AgentSchedules::Manage);
+    update(&state, &id, json!({"name": "n"})).await.expect("changed");
+
+    let stranger = list_agent_schedules(State(state.clone()), caller_of("nobody"), ApiQuery(Default::default())).await;
     assert_eq!(stranger.expect_err("not on the bus").status().as_u16(), 403);
 }
 
@@ -315,4 +393,27 @@ async fn a_change_made_from_an_older_action_is_refused() {
     crate::schedule::api::update(&state, &writer, &id, patch(), Some(&read))
         .await
         .expect("made from what is there");
+}
+
+/// A session's runs by hand are all among the hour's scheduled starts, those
+/// of the older routes' tasks too, which a person may run without end.
+#[tokio::test]
+async fn a_sessions_runs_by_hand_are_counted() {
+    let (_dir, state, _cfg, cwd) = with_boss();
+    let limits = state.drive.agents.limits();
+    state.drive.agents.set_limits(crate::agents::AgentsLimits {
+        max_scheduled_starts_per_hour: Some(2),
+        ..limits
+    });
+    let db = schedules::db(&state.paths);
+    let mut task = testing::task("old", "0 9 * * *", &cwd);
+    task.body_mut().overlap = Some(crate::schedule::model::ScheduleOverlap::Allow);
+    testing::put(&db, task);
+    for n in 1..=2 {
+        assert_eq!(run(&state, "old").await.expect("ran")["status"], "started", "run {n}");
+    }
+    refused(&run(&state, "old").await.expect_err("refused"), 429, "2/hour");
+    let person = approval::Writer::Person("user:ada".into());
+    let ran = crate::schedule::api::run(&state, &person, "old").await.expect("a person's run");
+    assert_eq!(ran.status, crate::schedule::model::ScheduleRunStatus::Started);
 }

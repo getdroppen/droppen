@@ -146,7 +146,7 @@ impl RemoteHandApp {
         });
         let auth = droppen_auth::Auth::new(&paths, &instance, &auth_settings, false, loopback_credentials());
         let logins = logins();
-        let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::new(paths.clone(), instance.as_ref().clone()));
+        let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::offering(paths.clone(), instance.as_ref().clone(), config.app.agents.schedules()));
         drive.agents.configure(&config.app.agents);
         drive.agent_status.configure(&config.app.agents);
         let feeds = FeedRegistry::new();
@@ -894,12 +894,21 @@ pub(crate) struct NotifyDecoration {
     paths: Arc<Paths>,
     /// This server's own instance directory: its port and the program.
     instance: InstanceDirs,
+    /// Which of the schedule tools a session's agent bus offers.
+    schedules: droppen_http::config::AgentSchedules,
 }
 
 impl NotifyDecoration {
-    /// The channel of the server at `paths` and `instance`.
+    /// [`NotifyDecoration::offering`] all of them.
+    #[cfg(test)]
     pub(crate) fn new(paths: Arc<Paths>, instance: InstanceDirs) -> Arc<Self> {
-        Arc::new(Self { paths, instance })
+        Self::offering(paths, instance, droppen_http::config::AgentSchedules::Manage)
+    }
+
+    /// The channel of the server at `paths` and `instance`, its sessions
+    /// offered what `schedules` says of the schedule tools.
+    pub(crate) fn offering(paths: Arc<Paths>, instance: InstanceDirs, schedules: droppen_http::config::AgentSchedules) -> Arc<Self> {
+        Arc::new(Self { paths, instance, schedules })
     }
 }
 
@@ -910,7 +919,7 @@ impl droppen_provider::SpawnDecoration for NotifyDecoration {
 
     fn mcp_servers<'a>(&'a self, source: Source, id: &'a str) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         Box::pin(async move {
-            droppen_drive::agents::mcp_server_for(&self.paths, &self.instance, source, id)
+            droppen_drive::agents::mcp_server_for(&self.paths, &self.instance, self.schedules, source, id)
                 .await
                 .into_iter()
                 .collect()
@@ -937,7 +946,7 @@ impl droppen_provider::SpawnDecoration for NotifyDecoration {
 
     fn pending_mcp_servers<'a>(&'a self, _source: Source) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         Box::pin(async move {
-            droppen_drive::agents::pending_mcp_server_for(&self.paths, &self.instance)
+            droppen_drive::agents::pending_mcp_server_for(&self.paths, &self.instance, self.schedules)
                 .await
                 .into_iter()
                 .collect()
