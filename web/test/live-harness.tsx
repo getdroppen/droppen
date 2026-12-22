@@ -101,6 +101,7 @@ export async function bootLiveTest(options: LiveHarnessOptions = {}) {
     });
   }
 
+  const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
   const router = await import("@tanstack/react-router");
@@ -147,33 +148,50 @@ export async function bootLiveTest(options: LiveHarnessOptions = {}) {
     const queryClient = makeTestQueryClient(mountOpts.queryOptions, mountOpts.mutationOptions);
     mountOpts.seed?.(queryClient);
 
+    const useAct = options.act ?? false;
     const withRouter = mountOpts.withRouter ?? true;
     const renderNode = async (next: React.ReactNode) => {
+      let tree: React.ReactNode;
       if (withRouter) {
         const routes = router.createRouter({
           routeTree: router.createRootRoute({ component: () => <>{next}</> }),
           history: router.createMemoryHistory({ initialEntries: mountOpts.initialEntries ?? ["/"] }),
         });
         await routes.load();
-        root.render(
+        tree = (
           <QueryClientProvider client={queryClient}>
             <MachineProvider machine={LOCAL}>
               <router.RouterProvider router={routes} />
             </MachineProvider>
-          </QueryClientProvider>,
+          </QueryClientProvider>
         );
       } else {
-        root.render(
+        tree = (
           <QueryClientProvider client={queryClient}>
             <MachineProvider machine={LOCAL}>{next}</MachineProvider>
-          </QueryClientProvider>,
+          </QueryClientProvider>
         );
+      }
+      if (useAct) {
+        await act(async () => {
+          root.render(tree);
+        });
+      } else {
+        root.render(tree);
       }
     };
 
     await renderNode(node);
     const waitMs = mountOpts.flushMs ?? 30;
-    if (waitMs > 0) await flush(waitMs);
+    if (waitMs > 0) {
+      if (useAct) {
+        await act(async () => {
+          await flush(waitMs);
+        });
+      } else {
+        await flush(waitMs);
+      }
+    }
 
     return {
       root,
@@ -181,7 +199,13 @@ export async function bootLiveTest(options: LiveHarnessOptions = {}) {
       queryClient,
       rerender: renderNode,
       unmount: () => {
-        root.unmount();
+        if (useAct) {
+          act(() => {
+            root.unmount();
+          });
+        } else {
+          root.unmount();
+        }
         queryClient.clear();
       },
     };
