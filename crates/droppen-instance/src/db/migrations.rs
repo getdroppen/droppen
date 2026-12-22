@@ -450,6 +450,47 @@ pub const SCHEMA: &[&str] = &[
          payload    TEXT    NOT NULL,
          updated_at INTEGER NOT NULL DEFAULT (unixepoch())
      ) STRICT",
+    // 17 — schedules, and what each of their runs did.
+    //
+    // Beside `scheduled_tasks` rather than in it. That table is the one an
+    // older binary reads and rewrites whole, field by field, so anything new
+    // stored there would be erased by the first save after a demotion; it is
+    // kept as that binary's view of the tasks it can still run
+    // (`droppen-drive`'s `schedule::legacy`).
+    //
+    // The columns are what the runner and the routes ask about: what is due
+    // (`next_run_ms`), what a schedule acts on (`action_kind`, `target_ref`),
+    // which finished long ago (`finished_ms`). The definition itself stays in
+    // `payload`, by step 2's rule. A run's `session_ref` is indexed because a
+    // turn's end is matched to the run that started the session.
+    "CREATE TABLE IF NOT EXISTS schedules (
+         id          TEXT    NOT NULL PRIMARY KEY,
+         state       TEXT    NOT NULL,
+         next_run_ms INTEGER,
+         action_kind TEXT    NOT NULL,
+         target_ref  TEXT,
+         created_ms  INTEGER NOT NULL,
+         updated_ms  INTEGER NOT NULL,
+         finished_ms INTEGER,
+         payload     TEXT    NOT NULL
+     ) STRICT;
+     CREATE INDEX IF NOT EXISTS schedules_by_next_run ON schedules (next_run_ms) WHERE next_run_ms IS NOT NULL;
+     CREATE INDEX IF NOT EXISTS schedules_by_target ON schedules (target_ref) WHERE target_ref IS NOT NULL;
+
+     CREATE TABLE IF NOT EXISTS schedule_runs (
+         id           TEXT    NOT NULL PRIMARY KEY,
+         schedule_id  TEXT    NOT NULL,
+         scheduled_ms INTEGER NOT NULL,
+         fired_ms     INTEGER NOT NULL,
+         status       TEXT    NOT NULL,
+         session_ref  TEXT,
+         finished_ms  INTEGER,
+         outcome      TEXT,
+         payload      TEXT    NOT NULL
+     ) STRICT;
+     CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule ON schedule_runs (schedule_id, fired_ms DESC);
+     CREATE INDEX IF NOT EXISTS schedule_runs_by_fired ON schedule_runs (fired_ms);
+     CREATE INDEX IF NOT EXISTS schedule_runs_by_session ON schedule_runs (session_ref) WHERE session_ref IS NOT NULL",
 ];
 
 /// Bring `conn` up to the newest step, and say nothing if it is already there.

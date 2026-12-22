@@ -157,13 +157,18 @@ impl RemoteHandApp {
         let refresh = droppen_http::refresh::Refresh::new(global.clone());
         drive.injections.host.attach_listeners(feeds.clone(), refresh.clone());
         // The phone's alerts, untouched, with the agent bus's status receipts
-        // beside them: a session that stops tells the sessions watching it.
-        drive.injections.host.attach_alerts(droppen_drive::agents::status::alerts(
-            Arc::new(PushAlerts {
-                transcripts: drive.transcripts.clone(),
-            }),
-            &drive,
-        ));
+        // beside them: a session that stops tells the sessions watching it;
+        // and a session a schedule started tells that schedule's run how its
+        // first turn ended.
+        drive
+            .injections
+            .host
+            .attach_alerts(droppen_drive::schedule::alerts::alerts(droppen_drive::agents::status::alerts(
+                Arc::new(PushAlerts {
+                    transcripts: drive.transcripts.clone(),
+                }),
+                &drive,
+            )));
         // Exits and long waits raise no alert; they are looked for.
         droppen_drive::agents::status::watch(&drive, cancel.clone());
         // Found once, here: an entry that registers no ACP provider fails
@@ -496,7 +501,12 @@ impl RemoteHandApp {
                 // would have each of them fire the user's real nine-o'clock
                 // task. Acting on a schedule without owning the instance is
                 // exactly the thing this block exists to prevent.
-                droppen_drive::schedule::runner::spawn(&droppen_drive::schedule::ScheduleState::from_ref(&state));
+                //
+                // Awaited, because it first takes in the tasks an older
+                // binary left and gives each schedule its next time: the
+                // listener is bound further down, so no request sees the list
+                // from before that.
+                droppen_drive::schedule::runner::spawn(&droppen_drive::schedule::ScheduleState::from_ref(&state)).await;
                 // The quota fallback probe starts CLIs as well — against the
                 // usage logins every instance on this machine shares — so it
                 // sits behind the same gate. It only probes a login nothing has

@@ -86,8 +86,14 @@ pub fn next_after<Tz: TimeZone>(expr: &str, now: &DateTime<Tz>) -> Option<DateTi
 /// The same question against the server's local clock, in the units the store
 /// and the runner speak.
 pub fn next_occurrence(expr: &str, now: SystemTime) -> Option<SystemTime> {
+    next_of(&parse(expr).ok()?, now)
+}
+
+/// [`next_occurrence`] for an expression already parsed, for a caller that
+/// asks it the question many times over.
+pub fn next_of(cron: &Cron, now: SystemTime) -> Option<SystemTime> {
     let now: DateTime<Local> = now.into();
-    next_after(expr, &now).map(SystemTime::from)
+    cron.find_next_occurrence(&now, false).ok().map(SystemTime::from)
 }
 
 #[cfg(test)]

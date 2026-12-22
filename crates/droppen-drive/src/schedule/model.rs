@@ -1,0 +1,588 @@
+//! A schedule as the routes serve it and the store keeps it.
+//!
+//! Two shapes, on purpose. [`Schedule`] and [`ScheduleRun`] are the wire: what
+//! the routes answer with and what the generated client types. [`Body`] is the
+//! `payload` column: the same definition plus what only the store needs, kept
+//! as JSON that a newer binary may have added keys to. Everything here that a
+//! later release may extend (the trigger, the action) is held in the body as a
+//! [`Value`] and decoded on the way out, so a schedule this binary does not
+//! understand is kept, left alone and never fired, rather than lost.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use gotcha::Schematic;
+
+use droppen_http::openapi_ext::{Nullable, Optional};
+use droppen_sessions::Source;
+
+/* ── the wire ────────────────────────────────────────────────────────── */
+
+/// Where a schedule is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleStatus {
+    /// It fires when its time comes.
+    Active,
+    /// Switched off; it keeps its definition and its runs, and has no next run.
+    Paused,
+    /// Done: a one-shot that has been through its moment, or a recurring
+    /// schedule that reached its `maxRuns`.
+    Completed,
+    /// A recurring schedule whose `expiresAt` went by.
+    Expired,
+}
+
+impl ScheduleStatus {
+    /// The column value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Expired => "expired",
+        }
+    }
+
+    /// A column value this binary knows, or `None` for one a newer one wrote.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "active" => Some(Self::Active),
+            "paused" => Some(Self::Paused),
+            "completed" => Some(Self::Completed),
+            "expired" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+
+    /// Completed or expired: it will not fire again unless someone changes it,
+    /// and it does not count against the instance's limit.
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Completed | Self::Expired)
+    }
+}
+
+/// When a schedule fires: a recurring expression, or one moment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleTrigger {
+    /// A five-field cron expression, read in the server's local time zone.
+    Cron(String),
+    /// One moment, RFC 3339 with an offset, so no zone rules are needed.
+    At(String),
+}
+
+/// What a recurring schedule does when the previous run's session is still
+/// working.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleOverlap {
+    /// Skip this run and record why.
+    Skip,
+    /// Start another session beside it.
+    Allow,
+}
+
+/// What a schedule does about a time that went by while nothing could run it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleMissed {
+    /// Record the miss and wait for the next time.
+    Skip,
+    /// Run once when the server is back, if it is back within a day, saying
+    /// how late the run is.
+    RunOnce,
+}
+
+/// What a schedule does when it fires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleAction {
+    /// Start a new session with a prompt.
+    StartSession(StartSessionAction),
+}
+
+impl ScheduleAction {
+    /// The `action_kind` column.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::StartSession(_) => "start_session",
+        }
+    }
+}
+
+/// Start a new session in `cwd` on `source` with `prompt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct StartSessionAction {
+    /// Which CLI the session runs on.
+    pub source: Source,
+    /// Working directory, resolved and checked to be a directory when stored.
+    pub cwd: String,
+    /// The first message.
+    pub prompt: String,
+    /// `--model`, or `null` (see `legacyStart` for what an unset one means).
+    #[serde(default)]
+    pub model: Nullable<String>,
+    /// Reasoning effort, or `null`.
+    #[serde(default)]
+    pub effort: Nullable<String>,
+    /// Permission / sandbox mode, or `null`.
+    #[serde(default)]
+    pub permission: Nullable<String>,
+}
+
+/// How a run came about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleRunTrigger {
+    /// Its time came.
+    Timer,
+    /// Someone asked for it now.
+    Manual,
+    /// Its time went by while the server was down, and it is being made up.
+    CatchUp,
+}
+
+/// What a run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleRunStatus {
+    /// A session was started; it is `sessionRef`.
+    Started,
+    /// The previous run's session was still working and `overlap` is `skip`.
+    SkippedBusy,
+    /// The time went by unattended and the schedule does not make it up.
+    SkippedMissed,
+    /// Nothing could be started; `error` says why.
+    Failed,
+}
+
+impl ScheduleRunStatus {
+    /// The column value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::SkippedBusy => "skipped_busy",
+            Self::SkippedMissed => "skipped_missed",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// A column value this binary knows.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "started" => Some(Self::Started),
+            "skipped_busy" => Some(Self::SkippedBusy),
+            "skipped_missed" => Some(Self::SkippedMissed),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// How the first turn of a started session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleRunOutcome {
+    /// The turn finished cleanly.
+    Completed,
+    /// The turn ended with an error, or was stopped.
+    Error,
+    /// The session's process went away without its turn ending.
+    Exited,
+}
+
+impl ScheduleRunOutcome {
+    /// The column value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Error => "error",
+            Self::Exited => "exited",
+        }
+    }
+
+    /// A column value this binary knows.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "completed" => Some(Self::Completed),
+            "error" => Some(Self::Error),
+            "exited" => Some(Self::Exited),
+            _ => None,
+        }
+    }
+}
+
+/// One time a schedule's time came, or someone ran it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRun {
+    /// Stable id, a uuid v4; also the `run` the session's first message names.
+    pub run_id: String,
+    /// The schedule it belongs to.
+    pub schedule_id: String,
+    /// The moment it was for, ISO-8601.
+    pub scheduled_for: String,
+    /// When the scheduler acted on it, ISO-8601.
+    pub fired_at: String,
+    /// How it came about.
+    pub trigger: ScheduleRunTrigger,
+    /// What it did.
+    pub status: ScheduleRunStatus,
+    /// How far after `scheduledFor` it fired, in milliseconds.
+    pub late_by_ms: u64,
+    /// The session it started, `<source>/<id>`.
+    pub session_ref: Nullable<String>,
+    /// How that session's first turn ended, once it has.
+    pub outcome: Nullable<ScheduleRunOutcome>,
+    /// When that first turn ended, ISO-8601.
+    pub finished_at: Nullable<String>,
+    /// From `firedAt` to `finishedAt`, in milliseconds.
+    pub duration_ms: Nullable<u64>,
+    /// Why the run failed, or what went wrong in its first turn, for a person
+    /// to read.
+    pub error: Nullable<String>,
+}
+
+/// One schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct Schedule {
+    /// Stable id, a uuid v4.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Where it is in its life.
+    pub state: ScheduleStatus,
+    /// When it fires.
+    pub trigger: ScheduleTrigger,
+    /// The most a recurring schedule's runs are moved after their time, in
+    /// seconds: each schedule is moved by a fixed amount within it, taken from
+    /// its id, so runs set for the same minute do not all start at once.
+    pub jitter_seconds: u32,
+    /// What it does.
+    pub action: ScheduleAction,
+    /// What happens while the previous run's session is still working.
+    pub overlap: ScheduleOverlap,
+    /// What happens to a time that went by while the server was down.
+    pub missed: ScheduleMissed,
+    /// When a recurring schedule stops, ISO-8601.
+    pub expires_at: Nullable<String>,
+    /// How many sessions a recurring schedule starts before it is done.
+    pub max_runs: Nullable<u32>,
+    /// How many sessions its time has started so far (manual runs are not
+    /// counted).
+    pub run_count: u32,
+    /// A task made by the scheduled-task routes, or brought over from them.
+    /// It starts exactly as those tasks always have: an unset model, effort or
+    /// permission is left to the CLI's own default, and the prompt is sent as
+    /// written. Otherwise an unset permission is the provider's safe mode, an
+    /// unset model and effort New Session's defaults, and the prompt arrives in
+    /// an envelope that says which schedule and run sent it.
+    pub legacy_start: bool,
+    /// When it was created, ISO-8601.
+    pub created_at: String,
+    /// When its definition last changed, ISO-8601.
+    pub updated_at: String,
+    /// When it next fires, ISO-8601, or `null` when it will not.
+    pub next_run_at: Nullable<String>,
+    /// When it completed or expired, ISO-8601. Such a schedule is removed,
+    /// with its runs, ninety days later.
+    pub finished_at: Nullable<String>,
+    /// Why it cannot be scheduled (an expression that no longer parses, or one
+    /// that never comes round), for a person to read.
+    pub problem: Nullable<String>,
+    /// The newest run.
+    pub last_run: Nullable<ScheduleRun>,
+}
+
+/// `GET /api/schedules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+pub struct ScheduleList {
+    /// Every schedule this binary understands, oldest first.
+    pub schedules: Vec<Schedule>,
+    /// How many there are.
+    pub total: usize,
+}
+
+/// `GET /api/schedules/{id}/runs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+pub struct ScheduleRunList {
+    /// Newest first.
+    pub runs: Vec<ScheduleRun>,
+}
+
+/// The query of `GET /api/schedules/{id}/runs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRunsQuery {
+    /// How many, at most 100; 20 when absent.
+    pub limit: Option<u32>,
+    /// Only runs fired before this moment (RFC 3339), for paging back.
+    pub before: Option<String>,
+}
+
+/// The body of `POST /api/schedules`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleCreate {
+    /// Display name; blank or missing becomes `schedule N`.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub name: Optional<String>,
+    /// When it fires.
+    pub trigger: ScheduleTrigger,
+    /// What it does.
+    pub action: ScheduleAction,
+    /// Whether it starts active. Defaults to `true`.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub enabled: Optional<bool>,
+    /// 0 to 900; a recurring schedule only. Defaults to 0.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub jitter_seconds: Optional<u32>,
+    /// Defaults to `skip`.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub overlap: Optional<ScheduleOverlap>,
+    /// Defaults to `skip` for a recurring schedule and `run_once` for a
+    /// one-shot.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub missed: Optional<ScheduleMissed>,
+    /// When a recurring schedule stops, RFC 3339 with an offset.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub expires_at: Optional<String>,
+    /// How many sessions a recurring schedule starts before it is done.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub max_runs: Optional<u32>,
+}
+
+/// The body of `PATCH /api/schedules/{id}`; every field is a patch.
+///
+/// Changing `trigger`, or switching the schedule back on, reschedules it from
+/// now; switching on a completed or expired one starts it over.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleUpdate {
+    /// New display name; a blank one is ignored.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub name: Optional<String>,
+    /// New trigger.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub trigger: Optional<ScheduleTrigger>,
+    /// New action, whole.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub action: Optional<ScheduleAction>,
+    /// Switch it on or off.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub enabled: Optional<bool>,
+    /// New jitter.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub jitter_seconds: Optional<u32>,
+    /// New overlap rule.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub overlap: Optional<ScheduleOverlap>,
+    /// New missed-time rule.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub missed: Optional<ScheduleMissed>,
+    /// New end; `""` clears it.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub expires_at: Optional<String>,
+    /// New run limit; `0` clears it.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub max_runs: Optional<u32>,
+}
+
+/* ── the payload column ──────────────────────────────────────────────── */
+
+/// A schedule's `payload`: its definition, and the store's own bookkeeping.
+///
+/// Every field has a default, because a row is read field by field rather
+/// than refused whole, and `extra` keeps whatever keys a newer binary wrote so
+/// that this one writes them back untouched.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Body {
+    /// Display name.
+    pub name: String,
+    /// A [`ScheduleTrigger`], as JSON.
+    pub trigger: Value,
+    /// See [`Schedule::jitter_seconds`].
+    pub jitter_seconds: u32,
+    /// A [`ScheduleAction`], as JSON.
+    pub action: Value,
+    /// `skip` when absent, the safe reading.
+    pub overlap: Option<ScheduleOverlap>,
+    /// `skip` when absent.
+    pub missed: Option<ScheduleMissed>,
+    /// See [`Schedule::expires_at`].
+    pub expires_at: Option<String>,
+    /// See [`Schedule::max_runs`].
+    pub max_runs: Option<u32>,
+    /// See [`Schedule::run_count`].
+    pub run_count: u32,
+    /// See [`Schedule::legacy_start`].
+    pub legacy_start: bool,
+    /// Whether `scheduled_tasks` holds this schedule's row for an older
+    /// binary. Written in the same transaction as that row, so a mirrored
+    /// schedule whose row is gone was deleted by that binary.
+    pub mirrored: bool,
+    /// When it was created, ISO-8601.
+    pub created_at: String,
+    /// When its definition last changed, ISO-8601.
+    pub updated_at: String,
+    /// When it completed or expired, ISO-8601.
+    pub finished_at: Option<String>,
+    /// See [`Schedule::problem`].
+    pub problem: Option<String>,
+    /// When the problem was found, ISO-8601.
+    pub problem_at: Option<String>,
+    /// Keys a newer binary wrote, kept as they are.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Body {
+    /// The trigger, if it is one this binary knows.
+    pub fn trigger(&self) -> Option<ScheduleTrigger> {
+        serde_json::from_value(self.trigger.clone()).ok()
+    }
+
+    /// The action, if it is one this binary knows.
+    pub fn action(&self) -> Option<ScheduleAction> {
+        serde_json::from_value(self.action.clone()).ok()
+    }
+
+    /// Replace the trigger.
+    pub fn set_trigger(&mut self, trigger: &ScheduleTrigger) {
+        self.trigger = serde_json::to_value(trigger).unwrap_or(Value::Null);
+    }
+
+    /// Replace the action.
+    pub fn set_action(&mut self, action: &ScheduleAction) {
+        self.action = serde_json::to_value(action).unwrap_or(Value::Null);
+    }
+
+    /// The overlap rule, `skip` when unset.
+    pub fn overlap(&self) -> ScheduleOverlap {
+        self.overlap.unwrap_or(ScheduleOverlap::Skip)
+    }
+
+    /// The missed-time rule, `skip` when unset.
+    pub fn missed(&self) -> ScheduleMissed {
+        self.missed.unwrap_or(ScheduleMissed::Skip)
+    }
+
+    /// The `action_kind` column: the action's own tag, whichever binary wrote it.
+    pub fn action_kind(&self) -> String {
+        self.action.get("kind").and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
+    /// The `target_ref` column: the session an action is addressed to, when it
+    /// is addressed to one.
+    pub fn target_ref(&self) -> Option<String> {
+        self.action.get("target").and_then(Value::as_str).map(str::to_owned)
+    }
+}
+
+/// A run's `payload`: what is not a column.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RunBody {
+    /// How it came about; `timer` when absent.
+    pub trigger: Option<ScheduleRunTrigger>,
+    /// See [`ScheduleRun::late_by_ms`].
+    pub late_by_ms: u64,
+    /// See [`ScheduleRun::error`].
+    pub error: Option<String>,
+    /// Keys a newer binary wrote, kept as they are.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trigger_is_one_key_naming_its_kind() {
+        assert_eq!(
+            serde_json::to_value(ScheduleTrigger::Cron("0 9 * * *".into())).expect("json"),
+            serde_json::json!({"cron": "0 9 * * *"})
+        );
+        assert_eq!(
+            serde_json::from_value::<ScheduleTrigger>(serde_json::json!({"at": "2027-03-12T00:00:00Z"})).expect("parse"),
+            ScheduleTrigger::At("2027-03-12T00:00:00Z".into())
+        );
+    }
+
+    #[test]
+    fn an_action_is_tagged_with_its_kind() {
+        let action = ScheduleAction::StartSession(StartSessionAction {
+            source: Source::Claude,
+            cwd: "/tmp".into(),
+            prompt: "go".into(),
+            model: Nullable(None),
+            effort: Nullable(None),
+            permission: Nullable(Some("auto".into())),
+        });
+        let json = serde_json::to_value(&action).expect("json");
+        assert_eq!(json["kind"], "start_session");
+        assert_eq!(json["permission"], "auto");
+        assert_eq!(serde_json::from_value::<ScheduleAction>(json).expect("round trip"), action);
+        let unset: ScheduleAction =
+            serde_json::from_value(serde_json::json!({"kind": "start_session", "source": "codex", "cwd": "/w", "prompt": "p"}))
+                .expect("optional flags");
+        let ScheduleAction::StartSession(unset) = unset;
+        assert_eq!(unset.model, Nullable(None));
+    }
+
+    /// A newer binary's schedule stays whole through this one: its unknown
+    /// keys are written back, and an action of a kind this binary has never
+    /// heard of is held as it was rather than read as something it is not.
+    #[test]
+    fn a_body_keeps_what_a_newer_binary_wrote() {
+        let raw = serde_json::json!({
+            "name": "later",
+            "trigger": {"cron": "0 9 * * *"},
+            "action": {"kind": "send_message", "target": "claude/abc", "message": "hi"},
+            "approval": {"state": "needed"},
+        });
+        let body: Body = serde_json::from_value(raw.clone()).expect("a body");
+        assert_eq!(body.action(), None, "not an action this binary runs");
+        assert_eq!(body.action_kind(), "send_message");
+        assert_eq!(body.target_ref().as_deref(), Some("claude/abc"));
+        let back = serde_json::to_value(&body).expect("json");
+        assert_eq!(back["approval"], raw["approval"]);
+        assert_eq!(back["action"], raw["action"]);
+    }
+
+    #[test]
+    fn a_body_missing_its_rules_reads_the_safe_ones() {
+        let body: Body = serde_json::from_value(serde_json::json!({"name": "x"})).expect("a body");
+        assert_eq!(body.overlap(), ScheduleOverlap::Skip, "a run never piles onto a busy session by default");
+        assert_eq!(body.missed(), ScheduleMissed::Skip);
+    }
+
+    #[test]
+    fn every_status_round_trips_through_its_column() {
+        for status in [
+            ScheduleStatus::Active,
+            ScheduleStatus::Paused,
+            ScheduleStatus::Completed,
+            ScheduleStatus::Expired,
+        ] {
+            assert_eq!(ScheduleStatus::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(ScheduleStatus::parse("needs_approval"), None, "a newer binary's state is not guessed at");
+        for status in [
+            ScheduleRunStatus::Started,
+            ScheduleRunStatus::SkippedBusy,
+            ScheduleRunStatus::SkippedMissed,
+            ScheduleRunStatus::Failed,
+        ] {
+            assert_eq!(ScheduleRunStatus::parse(status.as_str()), Some(status));
+        }
+        for outcome in [ScheduleRunOutcome::Completed, ScheduleRunOutcome::Error, ScheduleRunOutcome::Exited] {
+            assert_eq!(ScheduleRunOutcome::parse(outcome.as_str()), Some(outcome));
+        }
+    }
+}

@@ -316,6 +316,58 @@ fn a_database_at_step_fifteen_gains_the_voice_providers_table() {
     assert_eq!((providers, servers), (0, 1));
 }
 
+/// Step 17 adds the schedule tables beside `scheduled_tasks`, and leaves that
+/// table's rows exactly as the previous release wrote them: they are what an
+/// older binary reads after a demotion, and the new store imports them by id.
+#[test]
+fn a_database_at_step_sixteen_gains_the_schedule_tables_and_keeps_its_tasks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("state.db");
+    {
+        let conn = database_at(&path, 16);
+        conn.execute("INSERT INTO scheduled_tasks (id, payload) VALUES ('t1', '{\"id\":\"t1\"}')", [])
+            .expect("a task the previous release wrote");
+    }
+    let db = Db::open(&path);
+    assert_eq!(db.user_version(), SCHEMA.len() as i64);
+    let (schedules, runs, legacy): (i64, i64, String) = db
+        .read(|conn| {
+            Ok((
+                conn.query_row("SELECT count(*) FROM schedules", [], |row| row.get(0))?,
+                conn.query_row("SELECT count(*) FROM schedule_runs", [], |row| row.get(0))?,
+                conn.query_row("SELECT payload FROM scheduled_tasks WHERE id = 't1'", [], |row| row.get(0))?,
+            ))
+        })
+        .expect("all three tables exist");
+    assert_eq!((schedules, runs), (0, 0), "the step creates tables and moves nothing");
+    assert_eq!(legacy, "{\"id\":\"t1\"}", "the old row keeps its bytes");
+}
+
+/// The binary before the schedule tables runs against a database that has
+/// them: it reads a newer `user_version`, carries on, and its own table is
+/// still readable and writable while the new ones go unread.
+#[test]
+fn the_release_before_schedules_still_runs_against_a_database_that_has_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("state.db");
+    Db::open(&path).commit("a schedule from the new binary", |tx| {
+        tx.execute(
+            "INSERT INTO schedules (id, state, action_kind, created_ms, updated_ms, payload) VALUES ('s1', 'active', 'start_session', 1, 1, '{}')",
+            [],
+        )?;
+        Ok(())
+    });
+
+    let mut old = Connection::open(&path).expect("open");
+    apply(&mut old, &SCHEMA[..16]).expect("the older binary opens it rather than refusing");
+    assert_eq!(version(&old), SCHEMA.len() as i64, "and leaves the version where it found it");
+    old.execute("DELETE FROM scheduled_tasks", []).expect("its whole-table rewrite");
+    old.execute("INSERT INTO scheduled_tasks (id, payload) VALUES ('t2', '{}')", [])
+        .expect("its insert");
+    let kept: i64 = old.query_row("SELECT count(*) FROM schedules", [], |row| row.get(0)).expect("read");
+    assert_eq!(kept, 1, "the rewrite of its own table leaves the new one alone");
+}
+
 /// The release gate: the binary this one replaces must still work against
 /// the database this one migrated.
 ///

@@ -145,3 +145,155 @@ async fn a_task_on_a_cli_no_provider_runs_is_refused() {
         assert_eq!(refusal(error), (400, "scheduled tasks run on Claude Code or Codex".to_string()), "{source}");
     }
 }
+
+/* ── the schedule routes ─────────────────────────────────────────────── */
+
+use droppen_drive::schedule::api::{create_schedule, delete_schedule, list_schedule_runs, list_schedules, update_schedule};
+use droppen_drive::schedule::model::{ScheduleCreate, ScheduleMissed, ScheduleRunsQuery, ScheduleStatus, ScheduleTrigger, ScheduleUpdate};
+use droppen_http::extract::ApiQuery;
+
+/// A create body for a Claude session in `cwd`, with `extra` laid over it.
+fn schedule_body(cwd: &str, extra: serde_json::Value) -> ScheduleCreate {
+    let mut body = serde_json::json!({
+        "trigger": {"cron": "0 9 * * *"},
+        "action": {"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "hi"},
+    });
+    for (key, value) in extra.as_object().expect("an object") {
+        body[key] = value.clone();
+    }
+    serde_json::from_value(body).expect("a create body")
+}
+
+fn in_an_hour() -> String {
+    droppen_base::time::iso8601(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+}
+
+/// A one-shot is made with the defaults a one-shot has, is listed with the
+/// schedules, and is not a task the scheduled-task routes can show.
+#[tokio::test]
+async fn a_one_shot_is_made_with_its_defaults_and_kept_off_the_task_list() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let at = in_an_hour();
+    let made = create_schedule(
+        State(state.clone()),
+        ApiJson(schedule_body(&cwd, serde_json::json!({"trigger": {"at": at}}))),
+    )
+    .await
+    .expect("created")
+    .0;
+    assert_eq!(made.state, ScheduleStatus::Active);
+    assert_eq!(made.missed, ScheduleMissed::RunOnce, "a one-shot is made up by default");
+    assert!(!made.legacy_start);
+    assert_eq!(made.next_run_at.0.as_deref(), Some(at.as_str()));
+    assert_eq!(made.name, "schedule 1");
+
+    let listed = list_schedules(State(state.clone())).await.expect("list").0;
+    assert_eq!(listed.total, 1);
+    assert_eq!(listed.schedules[0].id, made.id);
+    assert!(read_tasks(&state.paths).await.is_empty(), "not a cron task");
+}
+
+/// Every rule is checked when the schedule is written, and nothing is
+/// stored for a refusal.
+#[tokio::test]
+async fn the_schedule_routes_refuse_what_cannot_run_and_store_nothing() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let past = droppen_base::time::iso8601(std::time::SystemTime::now() - std::time::Duration::from_secs(3600));
+    let refused = [
+        serde_json::json!({"trigger": {"at": past}}),
+        serde_json::json!({"trigger": {"at": "2027-03-12 09:00"}}),
+        serde_json::json!({"trigger": {"at": in_an_hour()}, "jitterSeconds": 30}),
+        serde_json::json!({"trigger": {"at": in_an_hour()}, "maxRuns": 2}),
+        serde_json::json!({"jitterSeconds": 901}),
+        serde_json::json!({"maxRuns": 0}),
+        serde_json::json!({"expiresAt": past}),
+        serde_json::json!({"trigger": {"cron": "* * * * * *"}}),
+        serde_json::json!({"action": {"kind": "start_session", "source": "acp", "cwd": cwd, "prompt": "hi"}}),
+        serde_json::json!({"action": {"kind": "start_session", "source": "claude", "cwd": "/nonexistent-dir-for-schedules", "prompt": "hi"}}),
+        serde_json::json!({"action": {"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": ""}}),
+        serde_json::json!({"action": {"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "hi", "permission": "read-only"}}),
+    ];
+    for extra in refused {
+        let error = create_schedule(State(state.clone()), ApiJson(schedule_body(&cwd, extra.clone())))
+            .await
+            .expect_err("refused");
+        assert_eq!(error.status().as_u16(), 400, "{extra}");
+    }
+    assert_eq!(list_schedules(State(state)).await.expect("list").0.total, 0);
+}
+
+#[tokio::test]
+async fn a_schedule_is_paused_resumed_and_given_a_new_time() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let made = create_schedule(
+        State(state.clone()),
+        ApiJson(schedule_body(&cwd, serde_json::json!({"jitterSeconds": 120}))),
+    )
+    .await
+    .expect("created")
+    .0;
+    assert!(made.next_run_at.0.is_some());
+    assert_eq!(read_tasks(&state.paths).await.len(), 1, "a cron schedule is still drawn as a task");
+
+    let patch = |value: serde_json::Value| -> ScheduleUpdate { serde_json::from_value(value).expect("a patch") };
+    let paused = update_schedule(
+        State(state.clone()),
+        ApiPath(made.id.clone()),
+        ApiJson(patch(serde_json::json!({"enabled": false}))),
+    )
+    .await
+    .expect("paused")
+    .0;
+    assert_eq!((paused.state, paused.next_run_at.0.as_deref()), (ScheduleStatus::Paused, None));
+
+    let at = in_an_hour();
+    let moved = update_schedule(
+        State(state.clone()),
+        ApiPath(made.id.clone()),
+        ApiJson(patch(serde_json::json!({"enabled": true, "trigger": {"at": at}, "jitterSeconds": 0}))),
+    )
+    .await
+    .expect("moved")
+    .0;
+    assert_eq!(moved.state, ScheduleStatus::Active);
+    assert_eq!(moved.trigger, ScheduleTrigger::At(at.clone()));
+    assert_eq!(moved.next_run_at.0.as_deref(), Some(at.as_str()));
+
+    let error = update_schedule(
+        State(state.clone()),
+        ApiPath(made.id.clone()),
+        ApiJson(patch(serde_json::json!({"jitterSeconds": 60}))),
+    )
+    .await
+    .expect_err("a one-shot takes no jitter");
+    assert_eq!(error.status().as_u16(), 400);
+    let error = update_schedule(
+        State(state),
+        ApiPath("nope".into()),
+        ApiJson(patch(serde_json::json!({"enabled": false}))),
+    )
+    .await
+    .expect_err("no such schedule");
+    assert_eq!(error.status().as_u16(), 404);
+}
+
+#[tokio::test]
+async fn a_deleted_schedule_and_its_runs_are_gone() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let made = create_schedule(State(state.clone()), ApiJson(schedule_body(&cwd, serde_json::json!({}))))
+        .await
+        .expect("created")
+        .0;
+    let runs = list_schedule_runs(State(state.clone()), ApiPath(made.id.clone()), ApiQuery(ScheduleRunsQuery::default()))
+        .await
+        .expect("runs")
+        .0;
+    assert!(runs.runs.is_empty());
+    delete_schedule(State(state.clone()), ApiPath(made.id.clone())).await.expect("deleted");
+    let error = delete_schedule(State(state.clone()), ApiPath(made.id.clone())).await.expect_err("gone");
+    assert_eq!(error.status().as_u16(), 404);
+    let error = list_schedule_runs(State(state), ApiPath(made.id), ApiQuery(ScheduleRunsQuery::default()))
+        .await
+        .expect_err("gone");
+    assert_eq!(error.status().as_u16(), 404);
+}

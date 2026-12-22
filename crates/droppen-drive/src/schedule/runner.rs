@@ -1,4 +1,4 @@
-//! The loop that watches the clock, and everything it does when a task is due.
+//! The loop that watches the clock, and everything it does when a schedule is due.
 //!
 //! # Where it is started, and why that matters more than it looks
 //!
@@ -7,7 +7,9 @@
 //! the adoptions. Anywhere else and it would run in two servers that must not
 //! both act: every integration test builds a throwaway in-process server per
 //! case. A runner outside the lock would have each of those start the user's
-//! real nine-o'clock session — a `cargo test` run would spend tokens.
+//! real nine-o'clock session — a `cargo test` run would spend tokens. The
+//! import of the older binary's tasks ([`super::legacy::reconcile`]) runs here
+//! for the same reason: it is the one place that owns the list.
 //!
 //! # The shape of the loop
 //!
@@ -16,101 +18,75 @@
 //! first immediate tick swallowed and all. Five seconds is the grain: the
 //! schedules are minute-grained, so the only thing a shorter tick would buy is a
 //! more punctual second, and the only thing a longer one would cost is a
-//! late-looking task.
+//! late-looking run. Once a minute it also retries an import that failed and
+//! looks for started sessions that went away mid-turn; once an hour it trims
+//! old runs and long-finished schedules.
 //!
-//! # Nothing is caught up
+//! # What a tick does
 //!
-//! Two independent guards, for two different gaps:
-//!
-//! * **the server was down.** [`reschedule_all`] runs once before the loop and
-//!   recomputes every enabled task's next occurrence from *now*, throwing away
-//!   whatever the file said. A nightly job whose time passed during a restart
-//!   waits for tomorrow.
-//! * **the machine was asleep.** A due time more than [`LATE_GRACE`] in the past
-//!   is recorded as [`TaskStatus::SkippedMissed`] and not run.
-//!
-//! The reasoning is the same for both, and it is worth stating once: a scheduled
-//! prompt is a question about a moment. "Summarise what changed overnight" asked
-//! at four in the afternoon is answering about an overnight that has already been
-//! worked through, and a weekend's worth of them arriving at once is a dozen CLIs
-//! starting together, each spending tokens on a context that has moved on. The
-//! honest answer to a missed window is to say it was missed.
-//!
-//! # `nextRunAt` moves before the task fires
-//!
-//! Always, and even when the run is then skipped or fails. A run that took longer
-//! than the interval between two occurrences would otherwise still be due when
-//! the next tick came round, and the task would fire again — and again — while
-//! the first was still starting.
+//! One transaction takes every schedule that is due: it decides about each
+//! ([`timing::decide`]), writes its next time down, records a run that was
+//! missed, and hands back the ones to fire. Writing the next time first is the
+//! whole defence against firing twice: a run that took longer than the
+//! interval between two occurrences would otherwise still be due when the
+//! next tick came round, and a server that crashed while starting one would
+//! start it again when it came back. The runs go out on their own tasks so a
+//! slow one cannot hold up the tick behind it, and each writes its own run
+//! when it knows what happened.
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::time::MissedTickBehavior;
 
-use super::{cron, ScheduleState, ScheduledTask, TaskStatus};
-use droppen_provider::SendOptions;
-use droppen_notify::notify::{self, Level, Nudge};
-use droppen_http::openapi_ext::Nullable;
+use super::model::{
+    ScheduleAction, ScheduleOverlap, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger, StartSessionAction,
+};
+use super::store::{self, ms, time_of, NewRun, Run, Stored};
+use super::{legacy, timing, ScheduleState};
+use droppen_instance::db::{Db, StoreResult};
 use droppen_instance::paths::Paths;
-use droppen_base::time::{iso8601, parse_iso};
+use droppen_notify::notify::{self, Level, Nudge};
+use droppen_provider::SendOptions;
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::Source;
 
 /// How often the clock is consulted.
 const TICK: Duration = Duration::from_secs(5);
 
-/// How late a due time may be and still be honoured.
-///
-/// Generous next to a five-second tick because the loop is not the only thing
-/// that can be late: a laptop that suspends for thirty seconds, a machine under
-/// a heavy build, a filesystem that stalls. Short next to the schedules it
-/// guards, because past this point the run is being made up rather than made.
-const LATE_GRACE: Duration = Duration::from_secs(5 * 60);
+/// How often a failed import is retried and open runs are looked at.
+const HOUSEKEEPING: Duration = Duration::from_secs(60);
+
+/// How often old runs and long-finished schedules are removed.
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+
+/// How long after it started a session may be gone before its run is marked
+/// `exited`: long enough that a CLI still starting is not mistaken for one
+/// that died.
+const EXITED_AFTER: Duration = Duration::from_secs(60);
+
+/// How far back the look for open runs goes. A run older than this whose turn
+/// never ended keeps no outcome.
+const OPEN_RUNS_FOR: Duration = Duration::from_secs(24 * 3600);
 
 /// How long scheduler-level alerts are counted over, and how many fit.
 ///
 /// The nudge below goes to [`notify::bark::send`] directly, which means it does
 /// **not** pass the per-session limiter on `POST /api/notify` — so it brings its
-/// own. Without one, a task on `* * * * *` whose `cwd` has been deleted is a
+/// own. Without one, a schedule on `* * * * *` whose `cwd` has been deleted is a
 /// notification a minute, forever, and the user's answer to that is to turn the
 /// whole channel off.
 const ALERT_WINDOW: Duration = Duration::from_secs(10 * 60);
-/// How many scheduler alerts fit inside [`ALERT_WINDOW`], across every task.
+/// How many scheduler alerts fit inside [`ALERT_WINDOW`], across every schedule
+/// and every kind of trouble.
 ///
-/// Counted across all of them rather than per task on purpose: five tasks all
-/// failing is one situation, and hearing about it five times over does not make
-/// it five situations.
+/// Counted across all of them rather than per schedule on purpose: five
+/// schedules all failing is one situation, and hearing about it five times over
+/// does not make it five situations.
 const ALERT_BURST: usize = 3;
 
 /// When the recent scheduler alerts went out.
 static RECENT_ALERTS: LazyLock<Mutex<Vec<Instant>>> = LazyLock::new(|| Mutex::new(Vec::new()));
-
-/// What this tick should do about one task's stored due time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Due {
-    /// The time has not come.
-    NotYet,
-    /// It has, recently enough to honour.
-    Fire,
-    /// It has, but long enough ago that running now would be making it up.
-    Missed,
-    /// There is no usable stored time; compute one and wait for it.
-    Unscheduled,
-}
-
-/// The tick's whole decision, as a function of two instants.
-///
-/// Pure, so the boundary that decides whether a task runs can be asserted
-/// without a clock, a file or a CLI.
-fn due_state(next_run_at: Option<SystemTime>, now: SystemTime, grace: Duration) -> Due {
-    let Some(at) = next_run_at else { return Due::Unscheduled };
-    match now.duration_since(at) {
-        // `duration_since` errs when `at` is in the future, which is the common
-        // case and not an error here.
-        Err(_) => Due::NotYet,
-        Ok(late) if late <= grace => Due::Fire,
-        Ok(_) => Due::Missed,
-    }
-}
 
 /// Take a slot for a scheduler alert, or report that the window is full.
 fn take_alert_slot(now: Instant) -> bool {
@@ -123,16 +99,44 @@ fn take_alert_slot(now: Instant) -> bool {
     true
 }
 
-/// Start the loop. Returns immediately; the task stops on the shutdown token.
-pub fn spawn(state: &ScheduleState) {
+/// Take in the older binary's tasks and give the schedules their next times,
+/// then start the loop. Returns once both are done, so a caller that awaits it
+/// before it serves anything never shows a list from before the import; the
+/// loop runs on its own task and stops on the shutdown token.
+pub async fn spawn(state: &ScheduleState) {
     let state = state.clone();
-    tokio::spawn(async move { run(state).await });
+    let db = store::db(&state.paths);
+    let failed = take_in(&db, SystemTime::now()).err().map(|error| error.to_string());
+    tokio::spawn(async move { run(state, db, failed).await });
 }
 
-/// Watch the clock until the server stops.
-async fn run(state: ScheduleState) {
-    let paths = state.paths.clone();
-    reschedule_all(&paths, SystemTime::now()).await;
+/// What the loop remembers between ticks.
+struct Loop {
+    /// Whether the older binary's tasks have been taken in this boot. Until
+    /// they are, nothing fires: a task the older binary deleted or changed
+    /// would otherwise run as it was.
+    reconciled: bool,
+    /// Whether the store failed last time, so a broken one is logged once.
+    broken: bool,
+    /// When the runner last did its once-a-minute work.
+    housekept: Instant,
+    /// When it last pruned.
+    pruned: Instant,
+}
+
+/// Watch the clock until the server stops. `failed` is why the import at
+/// startup did not work, if it did not.
+async fn run(state: ScheduleState, db: Arc<Db>, failed: Option<String>) {
+    let mut looped = Loop {
+        reconciled: failed.is_none(),
+        broken: false,
+        housekept: Instant::now(),
+        pruned: Instant::now(),
+    };
+    if let Some(error) = failed {
+        import_failed(&state, &error).await;
+    }
+    prune(&db, SystemTime::now());
 
     let mut ticks = tokio::time::interval(TICK);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -141,170 +145,317 @@ async fn run(state: ScheduleState) {
     loop {
         tokio::select! {
             _ = state.cancel.cancelled() => break,
-            _ = ticks.tick() => tick(&state).await,
-        }
-    }
-
-    tracing::debug!("scheduled task runner stopped");
-}
-
-/// Recompute every enabled task's next occurrence from `now`.
-///
-/// Run once at startup, and the whole of the "no catch-up" promise for the
-/// server-was-down case: whatever the file said is discarded rather than
-/// compared, so a due time that passed during the downtime cannot be honoured by
-/// the first tick.
-///
-/// It is also where a task with an expression that no longer parses — a
-/// hand-edited file, or a croner that has tightened — gets said so, once, rather
-/// than every five seconds.
-async fn reschedule_all(paths: &Paths, now: SystemTime) {
-    let outcome = super::update(paths, |tasks| {
-        let mut changed = false;
-        for task in tasks.iter_mut() {
-            changed |= reschedule(task, now);
-        }
-        changed.then_some(())
-    })
-    .await;
-    if let Err(error) = outcome {
-        tracing::error!(%error, "cannot write the scheduled task list; schedules will be recomputed next boot");
-    }
-}
-
-/// Put `task.next_run_at` where it belongs for `now`, and say whether that
-/// changed anything.
-fn reschedule(task: &mut ScheduledTask, now: SystemTime) -> bool {
-    let next = task.enabled.then(|| cron::next_occurrence(&task.expr, now)).flatten().map(iso8601);
-    // A task whose expression stopped parsing says so once and then stays quiet:
-    // the status is only written when it is not already what it would be.
-    let mut changed = false;
-    if task.enabled && next.is_none() && task.last_status.0 != Some(TaskStatus::InvalidExpression) {
-        task.last_run_at = Nullable(Some(iso8601(now)));
-        task.last_status = Nullable(Some(TaskStatus::InvalidExpression));
-        task.last_error = Nullable(cron::parse(&task.expr).err().or_else(|| Some("the schedule never comes round".into())));
-        changed = true;
-    }
-    if task.next_run_at.0 != next {
-        task.next_run_at = Nullable(next);
-        changed = true;
-    }
-    changed
-}
-
-/// One pass of the clock: advance everything that came due, then act on it.
-///
-/// The advance happens first and under the store lock, so what comes back is a
-/// list of tasks whose next occurrence is already written down. A slow spawn
-/// therefore cannot make the same task due twice, and the runs go out on their
-/// own tasks so a slow one cannot hold up the tick behind it.
-async fn tick(state: &ScheduleState) {
-    let now = SystemTime::now();
-    let paths = state.paths.clone();
-    let due = super::update(paths.as_ref(), |tasks| {
-        let mut due: Vec<ScheduledTask> = Vec::new();
-        let mut changed = false;
-        for task in tasks.iter_mut() {
-            if !task.enabled {
-                // A task switched off keeps no schedule, so the UI does not show
-                // a time it will not honour.
-                if task.next_run_at.0.is_some() {
-                    task.next_run_at = Nullable(None);
-                    changed = true;
+            _ = ticks.tick() => {
+                if looped.reconciled {
+                    tick(&state, &db, &mut looped.broken, SystemTime::now()).await;
                 }
+                if looped.housekept.elapsed() >= HOUSEKEEPING {
+                    looped.housekept = Instant::now();
+                    if !looped.reconciled {
+                        match take_in(&db, SystemTime::now()) {
+                            Ok(()) => looped.reconciled = true,
+                            Err(error) => import_failed(&state, &error.to_string()).await,
+                        }
+                    }
+                    sweep_exited(&state, &db, SystemTime::now());
+                }
+                if looped.pruned.elapsed() >= PRUNE_EVERY {
+                    looped.pruned = Instant::now();
+                    prune(&db, SystemTime::now());
+                }
+            }
+        }
+    }
+
+    tracing::debug!("schedule runner stopped");
+}
+
+/// Take in the older binary's tasks, then [`boot`]. When the import does not
+/// work it is tried again a minute later; nothing is lost meanwhile, since the
+/// import never changes the task rows.
+fn take_in(db: &Db, now: SystemTime) -> StoreResult<()> {
+    let done = legacy::reconcile(db)?;
+    if done != legacy::Reconciled::default() {
+        tracing::info!(
+            imported = done.imported,
+            updated = done.updated,
+            deleted = done.deleted,
+            runs = done.runs,
+            "took in the scheduled tasks an older build left"
+        );
+    }
+    boot(db, now);
+    Ok(())
+}
+
+/// Say that the import did not work, once per alert budget.
+async fn import_failed(state: &ScheduleState, error: &str) {
+    tracing::error!(%error, "cannot take in the scheduled tasks; retrying in a minute");
+    alert(
+        &state.paths,
+        "scheduled tasks",
+        &format!("the scheduled tasks could not be brought over: {error}"),
+    )
+    .await;
+}
+
+/// Give every active schedule that has no next time one.
+///
+/// Run once at startup. A schedule that has a next time keeps it: the first
+/// tick decides about it exactly as any tick would, so a time that came while
+/// the server was down is on time within the grace, made up if the schedule
+/// asks for that, and recorded as missed otherwise ([`timing`]).
+///
+/// It is also where a schedule whose expression no longer parses — a croner
+/// that has tightened, or a hand-edited row — gets said so, once.
+pub(crate) fn boot(db: &Db, now: SystemTime) {
+    let outcome = db.schedules(|s| {
+        for row in s.all()? {
+            let mut stored = Stored::from_row(row);
+            if !stored.is_known() || stored.status() != Some(ScheduleStatus::Active) || stored.row.next_run_ms.is_some() {
                 continue;
             }
-            match due_state(task.next_run_at.as_ref().and_then(|at| parse_iso(at)), now, LATE_GRACE) {
-                Due::NotYet => {}
-                Due::Unscheduled => changed |= reschedule(task, now),
-                Due::Fire => {
-                    reschedule(task, now);
-                    changed = true;
-                    due.push(task.clone());
-                }
-                Due::Missed => {
-                    reschedule(task, now);
-                    task.last_run_at = Nullable(Some(iso8601(now)));
-                    task.last_status = Nullable(Some(TaskStatus::SkippedMissed));
-                    task.last_error = Nullable(None);
-                    changed = true;
-                    tracing::info!(task = %task.name, "a scheduled task's window went by unattended; not making it up");
-                }
+            let before = (stored.row.clone(), stored.body.clone());
+            super::reschedule(&mut stored, now);
+            if (stored.row.clone(), stored.body.clone()) != before {
+                store::put(s, &mut stored)?;
             }
         }
-        changed.then_some(due)
-    })
-    .await;
-
-    let due = match due {
-        Ok(due) => due.unwrap_or_default(),
-        Err(error) => {
-            // The list could not be written, so nothing may be fired: a run whose
-            // advance was not persisted would fire again on the next tick.
-            tracing::error!(%error, "cannot write the scheduled task list; skipping this tick");
-            return;
-        }
-    };
-
-    for task in due {
-        let state = state.clone();
-        tokio::spawn(async move { fire(&state, task).await });
+        Ok(())
+    });
+    if let Err(error) = outcome {
+        tracing::error!(%error, "cannot schedule the schedules; the first tick will try again");
     }
 }
 
-/// Start one task's session, or record why it did not start.
-async fn fire(state: &ScheduleState, task: ScheduledTask) {
-    let paths = state.paths.clone();
-    let at = iso8601(SystemTime::now());
+/// Remove old runs and long-finished schedules.
+fn prune(db: &Db, now: SystemTime) {
+    match store::prune(db, now) {
+        Ok((0, 0)) => {}
+        Ok((runs, schedules)) => tracing::info!(runs, schedules, "removed old schedule runs and long-finished schedules"),
+        Err(error) => tracing::warn!(%error, "cannot remove old schedule runs"),
+    }
+}
 
-    if task.skip_if_busy {
-        if let Some(reason) = still_busy(state, &task) {
-            tracing::info!(task = %task.name, reason, "a scheduled task's previous session is still working; skipping this run");
-            record(&paths, &task.id, |stored| {
-                stored.last_run_at = Nullable(Some(at.clone()));
-                stored.last_status = Nullable(Some(TaskStatus::SkippedBusy));
-                stored.last_error = Nullable(None);
-            })
-            .await;
+/// A due schedule, taken: its next time is already written down.
+#[derive(Debug, Clone)]
+pub(crate) struct Claim {
+    /// The schedule's id.
+    pub schedule_id: String,
+    /// Its name, for the envelope and the log.
+    pub name: String,
+    /// What to do.
+    pub action: ScheduleAction,
+    /// Whether a busy previous session skips this run.
+    pub overlap: ScheduleOverlap,
+    /// Whether it starts the way the scheduled-task routes always did.
+    pub legacy_start: bool,
+    /// The run's id, minted now so the envelope can name it.
+    pub run_id: String,
+    /// How the run came about.
+    pub trigger: ScheduleRunTrigger,
+    /// The time it is for.
+    pub scheduled_ms: i64,
+    /// When it was taken.
+    pub fired_ms: i64,
+}
+
+impl Claim {
+    /// A claim on `stored`, which [`Stored::is_known`] said yes to.
+    fn of(stored: &Stored, trigger: ScheduleRunTrigger, scheduled_for: SystemTime, now: SystemTime) -> Option<Self> {
+        let body = stored.body.as_ref()?;
+        Some(Self {
+            schedule_id: stored.id().to_string(),
+            name: body.name.clone(),
+            action: stored.action()?,
+            overlap: body.overlap(),
+            legacy_start: body.legacy_start,
+            run_id: super::new_id(),
+            trigger,
+            scheduled_ms: ms(scheduled_for),
+            fired_ms: ms(now),
+        })
+    }
+}
+
+/// Move a schedule on past the run that is going out now.
+///
+/// A one-shot is done. A recurring one gets its next time, unless the run
+/// going out is the last its `maxRuns` allows: then it has none until that run
+/// says whether it started anything ([`settle`]).
+fn advance(stored: &mut Stored, now: SystemTime) {
+    match stored.trigger() {
+        Some(ScheduleTrigger::At(_)) => stored.set_status(ScheduleStatus::Completed, ms(now)),
+        Some(ScheduleTrigger::Cron(_)) => {
+            let last = stored
+                .body
+                .as_ref()
+                .is_some_and(|body| body.max_runs.is_some_and(|max| body.run_count.saturating_add(1) >= max));
+            if last {
+                stored.row.next_run_ms = None;
+            } else {
+                super::reschedule(stored, now);
+            }
+        }
+        None => {}
+    }
+}
+
+/// Take everything that is due at `now`.
+///
+/// Decided outside the write lock, since a schedule making up a gap walks its
+/// times; then written in one transaction, each decision only if its row is
+/// still the one it was made about. A row that changed meanwhile is left to
+/// the next tick, which decides about it as it is.
+pub(crate) fn claim_due(db: &Db, now: SystemTime) -> StoreResult<Vec<Claim>> {
+    let decided = decide_due(db, now)?;
+    take_decided(db, decided, now)
+}
+
+/// The schedules due at `now`, each with what to do about it.
+fn decide_due(db: &Db, now: SystemTime) -> StoreResult<Vec<(Stored, timing::Due)>> {
+    Ok(db
+        .schedules_read(|s| s.due(ms(now)))?
+        .into_iter()
+        .map(Stored::from_row)
+        .filter_map(|stored| {
+            let due = decide(&stored, now)?;
+            (due != timing::Due::NotYet).then_some((stored, due))
+        })
+        .collect())
+}
+
+/// Write down what [`decide_due`] decided, for the rows still as it saw them,
+/// and hand back the runs to fire.
+fn take_decided(db: &Db, decided: Vec<(Stored, timing::Due)>, now: SystemTime) -> StoreResult<Vec<Claim>> {
+    if decided.is_empty() {
+        return Ok(Vec::new());
+    }
+    db.schedules(|s| {
+        let mut claims = Vec::new();
+        for (mut stored, due) in decided {
+            if s.get(stored.id())?.as_ref() != Some(&stored.row) {
+                continue;
+            }
+            let (Some(trigger), Some(name)) = (stored.trigger(), stored.body.as_ref().map(|body| body.name.clone())) else {
+                continue;
+            };
+            match due {
+                timing::Due::NotYet => continue,
+                timing::Due::OnTime { scheduled_for, .. } => {
+                    claims.extend(Claim::of(&stored, ScheduleRunTrigger::Timer, scheduled_for, now));
+                    advance(&mut stored, now);
+                }
+                timing::Due::CatchUp { scheduled_for, late } => {
+                    tracing::info!(schedule = %name, late_secs = late.as_secs(), "a schedule's time went by while the server was down; running it once now");
+                    claims.extend(Claim::of(&stored, ScheduleRunTrigger::CatchUp, scheduled_for, now));
+                    advance(&mut stored, now);
+                }
+                timing::Due::Missed { scheduled_for, late } => {
+                    tracing::info!(schedule = %name, late_secs = late.as_secs(), "a schedule's time went by unattended; not making it up");
+                    let run = Run::new(NewRun {
+                        id: super::new_id(),
+                        schedule_id: stored.id(),
+                        scheduled_ms: ms(scheduled_for),
+                        fired_ms: ms(now),
+                        trigger: ScheduleRunTrigger::Timer,
+                        status: ScheduleRunStatus::SkippedMissed,
+                        session_ref: None,
+                        error: None,
+                    });
+                    store::put_run(s, &run)?;
+                    match trigger {
+                        ScheduleTrigger::At(_) => stored.set_status(ScheduleStatus::Completed, ms(now)),
+                        ScheduleTrigger::Cron(_) => super::reschedule(&mut stored, now),
+                    }
+                }
+                timing::Due::Expired => stored.set_status(ScheduleStatus::Expired, ms(now)),
+            }
+            store::put(s, &mut stored)?;
+        }
+        Ok(claims)
+    })
+}
+
+/// What a tick does about one schedule, if it is one this binary runs.
+fn decide(stored: &Stored, now: SystemTime) -> Option<timing::Due> {
+    if !stored.is_known() {
+        return None;
+    }
+    let (trigger, next, body) = (stored.trigger()?, stored.row.next_run_ms?, stored.body.as_ref()?);
+    let offset = match trigger {
+        ScheduleTrigger::Cron(_) => timing::jitter_offset(stored.id(), body.jitter_seconds),
+        ScheduleTrigger::At(_) => Duration::ZERO,
+    };
+    let expires = body.expires_at.as_deref().and_then(store::ms_of).map(time_of);
+    Some(timing::decide(&trigger, offset, time_of(next), body.missed(), expires, now))
+}
+
+/// One pass of the clock: take what came due, then act on it.
+async fn tick(state: &ScheduleState, db: &Db, broken: &mut bool, now: SystemTime) {
+    let claims = match claim_due(db, now) {
+        Ok(claims) => {
+            if *broken {
+                tracing::info!("the schedule store can be written again");
+                *broken = false;
+            }
+            claims
+        }
+        Err(error) => {
+            // Nothing may be fired: a run whose next time was not written down
+            // would fire again on the next tick.
+            if !*broken {
+                tracing::error!(%error, "cannot read or write the schedules; nothing runs until they can be");
+                *broken = true;
+            }
             return;
+        }
+    };
+    for claim in claims {
+        let state = state.clone();
+        tokio::spawn(async move { fire(&state, claim).await });
+    }
+}
+
+/// Do what a claimed run is for, record what happened, and hand back the run.
+pub(crate) async fn fire(state: &ScheduleState, claim: Claim) -> Option<ScheduleRun> {
+    let ScheduleAction::StartSession(action) = claim.action.clone();
+
+    if claim.overlap == ScheduleOverlap::Skip {
+        if let Some(reason) = still_busy(state, &claim.schedule_id) {
+            tracing::info!(schedule = %claim.name, reason, "a schedule's previous session is still working; skipping this run");
+            return record(state, &claim, ScheduleRunStatus::SkippedBusy, None, None).await;
         }
     }
 
-    // Re-checked at the moment of the spawn as well as when the task was saved:
-    // a directory that was there in March can be gone in April, and the failure
-    // is worth a message rather than an unexplained CLI error.
-    let cwd = match droppen_workbench::files::resolve_safe(&paths, Some(&task.cwd)) {
+    // Re-checked at the moment of the spawn as well as when the schedule was
+    // saved: a directory that was there in March can be gone in April, and the
+    // failure is worth a message rather than an unexplained CLI error.
+    let paths = state.paths.clone();
+    let cwd = match droppen_workbench::files::resolve_safe(&paths, Some(&action.cwd)) {
         Ok(resolved) if tokio::fs::metadata(&resolved).await.map(|meta| meta.is_dir()).unwrap_or(false) => resolved.to_string_lossy().into_owned(),
-        _ => {
-            failed(state, &task, &at, format!("the working directory is gone: {}", task.cwd)).await;
-            return;
-        }
+        _ => return failed(state, &claim, format!("the working directory is gone: {}", action.cwd)).await,
     };
 
-    let options = SendOptions {
-        model: task.model.0.clone(),
-        effort: task.effort.0.clone(),
-        permission: task.permission.0.clone(),
-        // The same choice `POST /api/sessions/new` makes: without an explicit
-        // account a new session follows the default configured for its own CLI;
-        // with none, the machine's own login, unless that login is known to be
-        // signed out (`accounts::rotation::start_for`).
-        use_default_account: true,
-        ..Default::default()
-    };
-
-    match state.drive.providers.start_new_session(task.source, &cwd, &task.prompt, &options).await {
+    let (options, prompt) = start_with(state, &claim, &action).await;
+    match state.drive.providers.start_new_session(action.source, &cwd, &prompt, &options).await {
         Ok(id) => {
-            tracing::info!(task = %task.name, source = %task.source, session = %id, "a scheduled task started a session");
-            // The session started with the task's configured model, effort and
-            // permission, which are explicit choices, so they stay this
+            tracing::info!(schedule = %claim.name, source = %action.source, session = %id, "a schedule started a session");
+            // The run first, so a first turn that ends from here on finds it;
+            // one that ended sooner found nothing to tell, and is asked after.
+            let run = record(state, &claim, ScheduleRunStatus::Started, Some(key_of(action.source, &id)), None).await;
+            if run.is_some() {
+                note_ended_turn(state, action.source, &id);
+            }
+            // The session started with the model, effort and permission it was
+            // handed, which are this schedule's own choices, so they stay this
             // session's own across cold `--resume` restarts (#563).
             if let Err(error) = state
                 .drive
                 .composer
                 .record_start_choice(
-                    task.source,
-                    state.drive.providers.model_rule(task.source),
+                    action.source,
+                    state.drive.providers.model_rule(action.source),
                     &id,
                     options.model.as_deref(),
                     options.effort.as_deref(),
@@ -314,95 +465,248 @@ async fn fire(state: &ScheduleState, task: ScheduledTask) {
             {
                 tracing::warn!(session = %id, %error, "cannot record the scheduled session's startup settings");
             }
-            record(&paths, &task.id, |stored| {
-                stored.last_run_at = Nullable(Some(at.clone()));
-                stored.last_status = Nullable(Some(TaskStatus::Ok));
-                stored.last_error = Nullable(None);
-                stored.last_session_id = Nullable(Some(id.clone()));
-            })
-            .await;
             // The sidebar has to show the new session before its first transcript
             // line lands, so the refresh names it and the feed retries until it
             // appears — exactly as the composer's own new-session route does.
-            state.global.request_refresh(Some((task.source, &id)));
+            state.global.request_refresh(Some((action.source, &id)));
+            run
         }
-        Err(error) => failed(state, &task, &at, error.client_message("could not start the session")).await,
+        Err(error) => failed(state, &claim, error.client_message("could not start the session")).await,
     }
 }
 
-/// Whether the session this task last started is still working.
-///
-/// `None` — not busy — covers every way there is nothing to wait for: the task
-/// has never run, or the process it started has since exited.
-///
-/// The question is the same for every CLI and each answers it from where it
-/// keeps its runs ([`droppen_provider::Run::schedule_busy`]), because they run
-/// differently rather than because one is half-supported.
-fn still_busy(state: &ScheduleState, task: &ScheduledTask) -> Option<&'static str> {
-    let previous = task.last_session_id.as_ref()?;
-    state.drive.providers.schedule_busy(task.source, previous)
+/// Write how the first turn of `id` ended onto its run, for a turn that was
+/// over before the run was: the alert it raised then had no run to tell.
+fn note_ended_turn(state: &ScheduleState, source: Source, id: &str) {
+    let Some(injection) = state.drive.providers.injection_for(source, id) else {
+        return;
+    };
+    let Some((outcome, why)) = super::alerts::ended(injection.state, injection.error.0, injection.interrupted) else {
+        return;
+    };
+    let at = injection
+        .finished_at
+        .0
+        .as_deref()
+        .and_then(store::ms_of)
+        .unwrap_or_else(|| ms(SystemTime::now()));
+    if let Err(error) = store::finish_first_turn(&store::db(&state.paths), &key_of(source, id), outcome, why, at) {
+        tracing::warn!(session = %id, %error, "cannot note how a scheduled session's first turn ended");
+    }
 }
 
-/// Record a failure, and tell the user's phone if there is one to tell.
+/// The options and the first message a run starts its session with.
+///
+/// A task from the scheduled-task routes starts as those always have: what it
+/// leaves unset is left to the CLI, and the prompt goes as written. Any other
+/// schedule starts as `start_session` does: an unset model and effort are New
+/// Session's defaults, an unset permission is the provider's safe mode and
+/// never the web's default, and the prompt arrives in the schedule's envelope.
+async fn start_with(state: &ScheduleState, claim: &Claim, action: &StartSessionAction) -> (SendOptions, String) {
+    let drive = &state.drive;
+    let mut options = SendOptions {
+        model: action.model.0.clone(),
+        effort: action.effort.0.clone(),
+        permission: action.permission.0.clone(),
+        // The same choice `POST /api/sessions/new` makes: without an explicit
+        // account a new session follows the default configured for its own CLI;
+        // with none, the machine's own login, unless that login is known to be
+        // signed out (`accounts::rotation::start_for`).
+        use_default_account: true,
+        ..Default::default()
+    };
+    if claim.legacy_start {
+        return (options, action.prompt.clone());
+    }
+    if options.model.is_none() {
+        options.model = crate::agents::routes::ui_default_model(drive, action.source).await;
+    }
+    if options.effort.is_none() {
+        options.effort = crate::agents::routes::ui_default_effort(drive, action.source).await;
+    }
+    if options.permission.is_none() {
+        options.permission = crate::agents::routes::default_start_permission(drive, action.source, None).await;
+    }
+    let late = Duration::from_millis(u64::try_from(claim.fired_ms.saturating_sub(claim.scheduled_ms)).unwrap_or(0));
+    let trigger = match claim.trigger {
+        ScheduleRunTrigger::Timer => "timer",
+        ScheduleRunTrigger::Manual => "manual",
+        ScheduleRunTrigger::CatchUp => "catch_up",
+    };
+    let prompt = crate::agents::bus::wrap_schedule_prompt(
+        &claim.schedule_id,
+        &claim.name,
+        &claim.run_id,
+        trigger,
+        &store::iso_ms(claim.scheduled_ms),
+        late,
+        &action.prompt,
+    );
+    (options, prompt)
+}
+
+/// The session a schedule's newest started run made, as a source and an id.
+fn previous_session(paths: &Paths, schedule_id: &str) -> Option<(Source, String)> {
+    let db = store::db(paths);
+    let run = db.schedules_read(|s| store::newest_started(s, schedule_id)).ok().flatten()?;
+    let session = run.row.session_ref?;
+    let (source, id) = session.split_once('/')?;
+    Some((Source::parse(source)?, id.to_string()))
+}
+
+/// Whether the session this schedule last started is still working.
+///
+/// `None` — not busy — covers every way there is nothing to wait for: the
+/// schedule has never started one, or the process it started has since
+/// exited. Each CLI answers from where it keeps its runs
+/// ([`droppen_provider::Run::schedule_busy`]).
+fn still_busy(state: &ScheduleState, schedule_id: &str) -> Option<&'static str> {
+    let (source, id) = previous_session(&state.paths, schedule_id)?;
+    state.drive.providers.schedule_busy(source, &id)
+}
+
+/// Record a run that started nothing, and tell the user's phone if there is
+/// one to tell.
 ///
 /// Only *this* kind of failure: the run never started, so no turn exists and
 /// nothing downstream will ever report it. A session that starts and then goes
 /// wrong is already covered — [`droppen_notify::push::notify_turn`] fires when its turn
-/// ends, exactly as it would for a session started by hand, and for both CLIs.
+/// ends, exactly as it would for a session started by hand, and for every CLI.
 ///
 /// The two go out over different channels, and that is worth naming rather than
 /// hiding: the turn notification is Web Push to a subscribed browser, while this
-/// one is Bark to the phone [`droppen_notify::notify`] was configured with. They are not
-/// interchangeable, and a user who has set up only one will only hear about the
-/// half it covers. Sending this over Web Push instead would be worse: it is
-/// addressed to a *session*, and there is no session to address.
-async fn failed(state: &ScheduleState, task: &ScheduledTask, at: &str, reason: String) {
-    tracing::error!(task = %task.name, reason, "a scheduled task could not start a session");
-    record(&state.paths, &task.id, |stored| {
-        stored.last_run_at = Nullable(Some(at.to_string()));
-        stored.last_status = Nullable(Some(TaskStatus::Failed));
-        stored.last_error = Nullable(Some(reason.clone()));
-    })
-    .await;
-    alert(&state.paths, &task.name, &reason).await;
+/// one is Bark to the phone [`droppen_notify::notify`] was configured with.
+async fn failed(state: &ScheduleState, claim: &Claim, reason: String) -> Option<ScheduleRun> {
+    tracing::error!(schedule = %claim.name, reason, "a schedule could not start a session");
+    let run = record(state, claim, ScheduleRunStatus::Failed, None, Some(reason.clone())).await;
+    alert(&state.paths, &claim.name, &reason).await;
+    run
 }
 
-/// Put the last run's outcome on the stored task.
-async fn record(paths: &Paths, id: &str, patch: impl FnOnce(&mut ScheduledTask)) {
-    let outcome = super::update(paths, |tasks| {
-        let task = tasks.iter_mut().find(|task| task.id == id)?;
-        patch(task);
-        Some(())
-    })
-    .await;
+/// Write a run, and what it means for its schedule, in one transaction.
+async fn record(
+    state: &ScheduleState,
+    claim: &Claim,
+    status: ScheduleRunStatus,
+    session_ref: Option<String>,
+    error: Option<String>,
+) -> Option<ScheduleRun> {
+    let run = Run::new(NewRun {
+        id: claim.run_id.clone(),
+        schedule_id: &claim.schedule_id,
+        scheduled_ms: claim.scheduled_ms,
+        fired_ms: claim.fired_ms,
+        trigger: claim.trigger,
+        status,
+        session_ref,
+        error,
+    });
+    let db = store::db(&state.paths);
+    let now = SystemTime::now();
+    let outcome = db.schedules(|s| {
+        let Some(row) = s.get(&claim.schedule_id)? else { return Ok(false) };
+        // The run first, so the older binary's row written with the schedule
+        // below shows it.
+        store::put_run(s, &run)?;
+        let mut stored = Stored::from_row(row);
+        if stored.is_known() {
+            if claim.trigger != ScheduleRunTrigger::Manual {
+                settle(&mut stored, status, now);
+            }
+            store::put(s, &mut stored)?;
+        }
+        Ok(true)
+    });
     match outcome {
-        Ok(None) => tracing::debug!(task = id, "the scheduled task was deleted while its run was starting"),
-        Ok(Some(())) => {}
-        Err(error) => tracing::error!(task = id, %error, "cannot record a scheduled task's outcome"),
+        Ok(true) => run.to_wire(),
+        Ok(false) => {
+            tracing::debug!(schedule = %claim.schedule_id, "the schedule was deleted while its run was starting");
+            None
+        }
+        Err(error) => {
+            tracing::error!(schedule = %claim.schedule_id, %error, "cannot record a schedule's run");
+            None
+        }
     }
 }
 
-/// Nudge the phone about a run that never started.
+/// What a timer's run means for a schedule's count: one more session started.
+/// A one-shot was done when it was taken; a recurring one is done when the
+/// count reaches `maxRuns`, and has a next time again when [`advance`] held it
+/// back for a run that started nothing.
+fn settle(stored: &mut Stored, status: ScheduleRunStatus, now: SystemTime) {
+    let Some(trigger) = stored.trigger() else { return };
+    let body = stored.body_mut();
+    if status == ScheduleRunStatus::Started {
+        body.run_count = body.run_count.saturating_add(1);
+    }
+    if matches!(trigger, ScheduleTrigger::At(_)) {
+        return;
+    }
+    let done = body.max_runs.is_some_and(|max| body.run_count >= max);
+    if done {
+        stored.set_status(ScheduleStatus::Completed, ms(now));
+    } else if stored.status() == Some(ScheduleStatus::Active) && stored.row.next_run_ms.is_none() {
+        super::reschedule(stored, now);
+    }
+}
+
+/// Run a schedule now, whatever its state: a person asked. Its next time and
+/// its run count stay as they are.
+pub(crate) async fn run_now(state: &ScheduleState, stored: &Stored) -> Option<ScheduleRun> {
+    let now = SystemTime::now();
+    let claim = Claim::of(stored, ScheduleRunTrigger::Manual, now, now)?;
+    fire(state, claim).await
+}
+
+/// Mark the runs whose session went away before its first turn ended.
+fn sweep_exited(state: &ScheduleState, db: &Db, now: SystemTime) {
+    let since = ms(now.checked_sub(OPEN_RUNS_FOR).unwrap_or(SystemTime::UNIX_EPOCH));
+    let open = match db.schedules_read(|s| s.open_runs_since(since)) {
+        Ok(open) => open,
+        Err(error) => {
+            tracing::debug!(%error, "cannot read the open schedule runs");
+            return;
+        }
+    };
+    for row in open {
+        let Some((source, id)) = row.session_ref.as_deref().and_then(|session| session.split_once('/')) else {
+            continue;
+        };
+        let Some(source) = Source::parse(source) else { continue };
+        let started_long_enough_ago = ms(now).saturating_sub(row.fired_ms) >= i64::try_from(EXITED_AFTER.as_millis()).unwrap_or(i64::MAX);
+        let providers = &state.drive.providers;
+        if started_long_enough_ago && !providers.is_running(source, id) && !providers.has_resident(source, id) {
+            let session = row.session_ref.clone().unwrap_or_default();
+            if let Err(error) = store::finish_first_turn(db, &session, super::model::ScheduleRunOutcome::Exited, None, ms(now)) {
+                tracing::debug!(%error, "cannot mark a schedule run's session as gone");
+            }
+        }
+    }
+}
+
+/// Nudge the phone about something the scheduler could not do.
 ///
 /// Gated on [`droppen_notify::notify::store::StoredNotify::is_live`], so a user who has
-/// not configured Bark — or has silenced it — is never the reason a task's
-/// failure turns into an HTTP request.
-async fn alert(paths: &Paths, task_name: &str, reason: &str) {
+/// not configured Bark — or has silenced it — is never the reason a failure
+/// turns into an HTTP request; and on the one budget every scheduler alert
+/// shares ([`ALERT_BURST`]).
+pub(crate) async fn alert(paths: &Paths, subject: &str, reason: &str) {
     let stored = notify::store::read(paths).await;
     if !stored.is_live() {
         return;
     }
     if !take_alert_slot(Instant::now()) {
-        tracing::warn!(task = task_name, "a scheduled task failed, but the alert budget for this window is spent");
+        tracing::warn!(subject, "a scheduler alert is due, but the alert budget for this window is spent");
         return;
     }
     let nudge = Nudge {
         title: "scheduled task did not run".to_string(),
         body: reason.to_string(),
-        subtitle: Some(task_name.to_string()),
+        subtitle: Some(subject.to_string()),
         group: Some("Droppen · schedule".to_string()),
-        // The settings page is where the task can be fixed, and the only place
-        // this failure is visible; a link to a session would be a link to
+        // The settings page is where the schedule can be fixed, and the only
+        // place this failure is visible; a link to a session would be a link to
         // something that was never created.
         url: (!stored.base_url.is_empty()).then(|| format!("{}/settings", stored.base_url)),
         // Not `timeSensitive`: a schedule that missed is worth knowing about at
@@ -410,150 +714,9 @@ async fn alert(paths: &Paths, task_name: &str, reason: &str) {
         level: Level::Active,
     };
     if let Err(error) = notify::bark::send(&stored.endpoint, &nudge).await {
-        tracing::warn!(task = task_name, %error, "could not tell the phone about a failed scheduled task");
+        tracing::warn!(subject, %error, "could not tell the phone about a scheduler problem");
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use droppen_sessions::Source;
-
-    fn task(expr: &str, enabled: bool) -> ScheduledTask {
-        ScheduledTask {
-            id: "a".into(),
-            name: "nightly".into(),
-            enabled,
-            source: Source::Claude,
-            expr: expr.into(),
-            cwd: "/tmp".into(),
-            prompt: "go".into(),
-            model: Nullable(None),
-            effort: Nullable(None),
-            permission: Nullable(None),
-            skip_if_busy: true,
-            created_at: iso8601(SystemTime::now()),
-            updated_at: iso8601(SystemTime::now()),
-            next_run_at: Nullable(None),
-            last_run_at: Nullable(None),
-            last_status: Nullable(None),
-            last_error: Nullable(None),
-            last_session_id: Nullable(None),
-        }
-    }
-
-    /// #563: a session a scheduled task starts has the task's configured mode
-    /// as its own. The composer opening it later reads that row, so `fire` has
-    /// to record it — the mode may be dangerous and only an explicit start may
-    /// store one.
-    #[tokio::test]
-    async fn a_fired_task_records_the_permission_it_started_with() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (paths, drive) = crate::fake::drive(dir.path());
-        let cwd = dir.path().join("workspace");
-        std::fs::create_dir_all(&cwd).expect("workspace");
-        // The fake provider starts a session only when this test asks it to:
-        // the file names the id the start answers with.
-        std::fs::write(cwd.join("fake-start-ok"), "scheduled-1").expect("start marker");
-        let state = ScheduleState {
-            paths: paths.clone(),
-            drive: drive.clone(),
-            global: crate::feed::global::GlobalFeed::new(),
-            cancel: tokio_util::sync::CancellationToken::new(),
-        };
-        let mut task = task("0 * * * *", true);
-        task.cwd = cwd.to_string_lossy().into_owned();
-        task.skip_if_busy = false;
-        task.model = Nullable(Some("claude-opus-4-6".into()));
-        task.effort = Nullable(Some("high".into()));
-        task.permission = Nullable(Some("bypassPermissions".into()));
-
-        fire(&state, task).await;
-
-        let row = drive.composer.session(Source::Claude, "scheduled-1").expect("the session's row");
-        assert_eq!(row.model.as_deref(), Some("claude-opus-4-6"), "the task's model is the session's");
-        assert_eq!(row.effort.as_deref(), Some("high"), "the task's effort is the session's");
-        assert_eq!(row.permission.as_deref(), Some("bypassPermissions"), "the task's mode is the session's");
-        assert!(drive.composer.read().await.defaults.is_empty(), "and it is not a source default");
-    }
-
-    #[test]
-    fn a_time_in_the_future_is_not_yet_due() {
-        let now = SystemTime::now();
-        assert_eq!(due_state(Some(now + Duration::from_secs(30)), now, LATE_GRACE), Due::NotYet);
-    }
-
-    #[test]
-    fn a_time_just_gone_fires_and_one_long_gone_does_not() {
-        let now = SystemTime::now();
-        assert_eq!(due_state(Some(now), now, LATE_GRACE), Due::Fire, "exactly due is due");
-        assert_eq!(due_state(Some(now - Duration::from_secs(4)), now, LATE_GRACE), Due::Fire);
-        assert_eq!(
-            due_state(Some(now - LATE_GRACE), now, LATE_GRACE),
-            Due::Fire,
-            "the grace itself is inside"
-        );
-        assert_eq!(
-            due_state(Some(now - LATE_GRACE - Duration::from_secs(1)), now, LATE_GRACE),
-            Due::Missed,
-            "a suspended laptop's backlog is not made up"
-        );
-        assert_eq!(due_state(Some(now - Duration::from_secs(8 * 3600)), now, LATE_GRACE), Due::Missed);
-    }
-
-    #[test]
-    fn a_task_with_no_stored_time_is_scheduled_rather_than_fired() {
-        assert_eq!(due_state(None, SystemTime::now(), LATE_GRACE), Due::Unscheduled);
-    }
-
-    #[test]
-    fn rescheduling_an_enabled_task_puts_its_next_run_in_the_future() {
-        let now = SystemTime::now();
-        let mut task = task("*/5 * * * *", true);
-        assert!(reschedule(&mut task, now), "the first schedule is a change");
-        let next = parse_iso(task.next_run_at.as_ref().expect("a time")).expect("parse");
-        assert!(next > now);
-        assert!(
-            !reschedule(&mut task, now),
-            "the same instant computes the same answer, and writes nothing"
-        );
-    }
-
-    #[test]
-    fn a_disabled_task_keeps_no_schedule() {
-        let mut task = task("*/5 * * * *", false);
-        task.next_run_at = Nullable(Some(iso8601(SystemTime::now())));
-        assert!(reschedule(&mut task, SystemTime::now()));
-        assert_eq!(task.next_run_at, Nullable(None));
-    }
-
-    #[test]
-    fn an_unparseable_expression_is_reported_once() {
-        let now = SystemTime::now();
-        let mut task = task("not a cron", true);
-        assert!(reschedule(&mut task, now));
-        assert_eq!(task.last_status, Nullable(Some(TaskStatus::InvalidExpression)));
-        assert!(task.last_error.as_ref().is_some_and(|why| !why.is_empty()));
-        assert_eq!(task.next_run_at, Nullable(None));
-        assert!(
-            !reschedule(&mut task, now),
-            "saying it again every five seconds would rewrite the file all day"
-        );
-    }
-
-    #[test]
-    fn the_alert_budget_is_spent_and_then_refilled() {
-        // A fresh window: the static is process-global, so the test starts far
-        // enough back that anything an earlier test left has aged out.
-        let base = Instant::now();
-        {
-            let mut recent = RECENT_ALERTS.lock().expect("limiter");
-            recent.clear();
-        }
-        for _ in 0..ALERT_BURST {
-            assert!(take_alert_slot(base));
-        }
-        assert!(!take_alert_slot(base), "a task failing every minute is not a notification a minute");
-        assert!(take_alert_slot(base + ALERT_WINDOW + Duration::from_secs(1)), "the window rolls forward");
-    }
-}
+mod tests;
