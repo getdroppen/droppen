@@ -15,8 +15,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use droppen_http::config::{
-    AgentSchedules, AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE, DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR,
-    DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
+    AgentSchedules, AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
+    DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR, DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
 };
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
