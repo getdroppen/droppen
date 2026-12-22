@@ -180,6 +180,7 @@ export const ja: Record<string, string> = {
   "dark": "ダーク",
   "default model": "デフォルトモデル",
   "delete chat": "チャットを削除",
+  'Delete "{{title}}"? This cannot be undone.': "「{{title}}」を削除しますか？この操作は取り消せません。",
   "directory": "ディレクトリ別",
   "dismiss": "閉じる",
   "closes by itself in {{n}} s": "{{n}} 秒後に自動で閉じます",
