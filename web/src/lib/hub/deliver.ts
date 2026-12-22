@@ -209,8 +209,9 @@ function isPending(p: unknown): p is PendingReencrypt {
 }
 
 export function pendingReencrypts(account: string): PendingReencrypt[] {
+  if (pendingMemory.has(account)) return [...pendingMemory.get(account)!];
   const s = storage();
-  if (!s) return [...(pendingMemory.get(account) ?? [])];
+  if (!s) return [];
   try {
     const list = JSON.parse(s.getItem(pendingKey(account)) ?? "[]") as unknown;
     return Array.isArray(list) ? list.filter(isPending) : [];
@@ -224,14 +225,16 @@ function savePending(account: string, list: PendingReencrypt[], gate?: Stopped):
   if (gate?.stopped) return;
   const s = storage();
   if (!s) {
-    pendingMemory.set(account, list);
+    if (list.length) pendingMemory.set(account, [...list]);
+    else pendingMemory.delete(account);
     return;
   }
   try {
     if (list.length) s.setItem(pendingKey(account), JSON.stringify(list));
     else s.removeItem(pendingKey(account));
+    pendingMemory.delete(account);
   } catch {
-    pendingMemory.set(account, list);
+    pendingMemory.set(account, [...list]);
   }
 }
 
