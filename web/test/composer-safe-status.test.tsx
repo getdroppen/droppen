@@ -77,14 +77,29 @@ function win(
 }
 
 function makeQuota(overrides: Record<string, unknown> = {}, baseMs: number = Date.now()) {
+  const gaugeWindows = (overrides.gaugeWindows as ReturnType<typeof win>[] | undefined) ?? [
+    win("5h", 62, 300, { baseMs }),
+    win("7d", 81, 10080, { baseMs }),
+  ];
+  const source = (overrides.source as "claude" | "codex" | "agy" | undefined) ?? "claude";
+  const accountId = overrides.accountId === undefined ? "acc-1" : (overrides.accountId as string | null);
   return {
-    source: "claude" as const,
-    accountId: "acc-1",
+    source,
+    accountId,
     accounts: [],
-    active: null,
+    active: {
+      id: accountId ?? "loc-1",
+      provider: source,
+      kind: accountId ? ("oauth_token" as const) : ("local" as const),
+      label: "work",
+      usageEnabled: true,
+      updatedAt: isoAt(-60_000, baseMs),
+      source: "session" as const,
+      windows: gaugeWindows,
+    },
     legacyCodex: null,
     legacyLocal: null,
-    gaugeWindows: [win("5h", 62, 300, { baseMs }), win("7d", 81, 10080, { baseMs })],
+    gaugeWindows,
     isBlocked: false,
     gaugeDoubt: null,
     ...overrides,
@@ -531,7 +546,19 @@ test("offline device reuses cached quota snapshot with ~ in neutral faint and no
       info: { readOnly: false },
       stateIn: true,
       quota: makeQuota(
-        { gaugeDoubt: "stale", gaugeWindows: [win("5h", 62, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now })] },
+        {
+          active: {
+            id: "acc-1",
+            provider: "claude" as const,
+            kind: "oauth_token" as const,
+            label: "work",
+            usageEnabled: true,
+            updatedAt: isoAt(-35 * 60_000, now),
+            source: "session" as const,
+            windows: [win("5h", 62, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now })],
+          },
+          gaugeWindows: [win("5h", 62, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now })],
+        },
         now,
       ) as never,
       accountList: makeAccountList() as never,
@@ -673,7 +700,19 @@ test("stale reading (~) stays faint with no reset time when healthy, and colors 
       stateIn: true,
       quota: makeQuota(
         {
-          gaugeDoubt: "stale",
+          active: {
+            id: "acc-1",
+            provider: "claude" as const,
+            kind: "oauth_token" as const,
+            label: "work",
+            usageEnabled: true,
+            updatedAt: isoAt(-35 * 60_000, now),
+            source: "session" as const,
+            windows: [
+              win("5h", 62, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now }),
+              win("7d", 81, 10080, { resetsAt: isoAt(72 * 3_600_000, now), baseMs: now }),
+            ],
+          },
           gaugeWindows: [
             win("5h", 62, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now }),
             win("7d", 81, 10080, { resetsAt: isoAt(72 * 3_600_000, now), baseMs: now }),
@@ -703,7 +742,19 @@ test("stale reading (~) stays faint with no reset time when healthy, and colors 
       stateIn: true,
       quota: makeQuota(
         {
-          gaugeDoubt: "stale",
+          active: {
+            id: "acc-1",
+            provider: "claude" as const,
+            kind: "oauth_token" as const,
+            label: "work",
+            usageEnabled: true,
+            updatedAt: isoAt(-35 * 60_000, now),
+            source: "session" as const,
+            windows: [
+              win("5h", 18, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now }),
+              win("7d", 81, 10080, { baseMs: now }),
+            ],
+          },
           gaugeWindows: [
             win("5h", 18, 300, { resetsAt: isoAt(3_600_000, now), baseMs: now }),
             win("7d", 81, 10080, { baseMs: now }),
@@ -1011,6 +1062,76 @@ test("shared ticker automatically clears expired rests, removes past-reset windo
   const afterReset = container.querySelector("[data-safe-status-line]")?.textContent ?? "";
   assert.doesNotMatch(afterReset, /5h 8%/);
   assert.match(afterReset, /7d 81%~/);
+});
+
+test("reading-only updatedAt (windows without updatedAt) gains ~ and screen-reader stale label after crossing stale threshold on tick", async (t) => {
+  const startMs = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: startMs });
+  await i18n.changeLanguage("zh-CN");
+
+  const windows = [
+    win("5h", 62, 300, { resetsAt: isoAt(3_600_000, startMs), baseMs: startMs }),
+    win("7d", 81, 10080, { resetsAt: isoAt(72 * 3_600_000, startMs), baseMs: startMs }),
+  ];
+  assert.equal(windows[0]?.updatedAt, undefined);
+  assert.equal(windows[1]?.updatedAt, undefined);
+
+  const activeQuota = {
+    id: "acc-1",
+    provider: "claude" as const,
+    kind: "oauth_token" as const,
+    label: "work",
+    usageEnabled: true,
+    updatedAt: isoAt(-9.5 * 60_000, startMs),
+    source: "session" as const,
+    windows,
+  };
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData(["m", LOCAL, "accounts"], makeAccountList());
+
+  const snapshot = {
+    source: "claude" as const,
+    info: { key: LOCAL, name: "Test", state: "online" as const, since: 0, canManage: true, live: "live" as const },
+    detail: makeDetail({}, startMs),
+    checklist: null,
+    quota: makeQuota(
+      {
+        active: activeQuota,
+        gaugeWindows: windows,
+        gaugeDoubt: null,
+      },
+      startMs,
+    ),
+    loading: false,
+    stateIn: true,
+  };
+
+  await render(<ComposerSafeStatus snapshot={snapshot as never} />, qc);
+
+  // T=0s (9.5m old, fresh): no `~`, no "数据较旧" in SR text
+  const beforeSegs = [...container.querySelectorAll<HTMLElement>("[data-safe-status-segment]")];
+  assert.deepEqual(
+    beforeSegs.map((el) => el.textContent),
+    [" · 5h 62%", " · 7d 81%"],
+  );
+  const beforeSr = container.querySelector("[data-safe-status-sr]")?.textContent ?? "";
+  assert.doesNotMatch(beforeSr, /数据较旧/);
+
+  // T=+30s (10m old, stale): `~` appears on screen (neutral faint) and SR announces "数据较旧" despite frozen gaugeDoubt: null
+  await act(async () => {
+    t.mock.timers.tick(SAFE_STATUS_TICK_MS);
+  });
+  const afterSegs = [...container.querySelectorAll<HTMLElement>("[data-safe-status-segment]")];
+  assert.deepEqual(
+    afterSegs.map((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") })),
+    [
+      { text: " · 5h 62%~", signal: null },
+      { text: " · 7d 81%~", signal: null },
+    ],
+  );
+  const afterSr = container.querySelector("[data-safe-status-sr]")?.textContent ?? "";
+  assert.match(afterSr, /数据较旧/);
 });
 
 test("ComposerSafeStatus mounts only on mobile viewport (<768px) and stays absent on desktop", async () => {

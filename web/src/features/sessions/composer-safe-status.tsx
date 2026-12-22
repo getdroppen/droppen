@@ -171,11 +171,7 @@ export function buildSafeStatusModel(
 
   const live = quota ? activeWindows(quota.gaugeWindows, now) : [];
   const isBlocked = quota?.isBlocked === true;
-  const readingDoubt = quota
-    ? quota.legacyCodex || quota.active || quota.legacyLocal
-      ? quotaDoubtLabel(activeQuotaDoubt(quota, now), t)
-      : (quota.gaugeDoubt ?? null)
-    : null;
+  const readingDoubt = quota ? quotaDoubtLabel(activeQuotaDoubt(quota, now), t) : null;
 
   if (live.length === 0) {
     if (isBlocked) {
