@@ -98,12 +98,12 @@ export function FilesBrowser({
   const [notice, setNotice] = useState("");
   const pathRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const replaceRef = useRef(false);
+  const replaceRef = useRef<FilesLocation | null>(null);
   const savedScrollTopRef = useRef<number | null>(null);
   const prevLocRef = useRef<{ path?: string; file?: string }>({ path, file });
   const go = useCallback(
     (next: FilesLocation, replace?: boolean) => {
-      replaceRef.current = Boolean(replace);
+      replaceRef.current = replace ? { path: next.path, file: next.file } : null;
       onNavigate(next, replace);
     },
     [onNavigate],
@@ -206,8 +206,10 @@ export function FilesBrowser({
     }
   }, [path, file, virtualizer]);
   useEffect(() => {
-    const replace = replaceRef.current;
-    replaceRef.current = false;
+    const replaceTarget = replaceRef.current;
+    replaceRef.current = null;
+    const replace =
+      replaceTarget !== null && replaceTarget.path === path && replaceTarget.file === file;
     setHistory((prev) => {
       const current = prev.entries[prev.index];
       if (current?.path === path && current?.file === file) return prev;

@@ -53,17 +53,19 @@ export function NoticeBar({
   signal,
   message,
   copyValue,
+  role,
   onDismiss,
 }: {
   signal: NoticeSignal;
   message: string;
   copyValue?: string;
+  role?: "status" | "alert";
   onDismiss: () => void;
 }) {
   const { t } = useTranslation();
   return (
     <div
-      role="status"
+      role={role}
       data-signal={signal}
       data-audit-row="notice-bar"
       className={cn(

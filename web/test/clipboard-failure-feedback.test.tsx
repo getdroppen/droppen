@@ -138,6 +138,15 @@ test("SessionRowMenu reports copy failure via NoticeBar without throwing when cl
   assert.equal(page.errors.length, 0, "no uncaught TypeError when clipboard is undefined");
   await until("copy failure notice rendered for session id", () => document.querySelector("[data-copy-fallback]") !== null);
   assert.equal(document.querySelector("[data-copy-fallback]")!.textContent, "sess-copy-fail-9999");
+  assert.equal(document.querySelector('[data-audit-row="notice-bar"]')?.getAttribute("role"), "status");
+
+  // Non-copy notices keep NoticeBar without a live-region role attribute
+  const { emitSessionNotice } = await import("../src/features/sessions/sessions-layout.js");
+  await act(async () => {
+    emitSessionNotice("archived (stopped child processes: worker-1)", "warn");
+    await flush(20);
+  });
+  assert.equal(document.querySelector('[data-audit-row="notice-bar"]')?.getAttribute("role"), null);
 
   // 2. Rejected writeText -> copy agent name
   setClipboard({ writeText: () => Promise.reject(new Error("NotAllowedError")) });

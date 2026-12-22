@@ -141,7 +141,7 @@ test("SessionVirtualList resets scrollTop to 0 on filter query and grouping chan
   await until("sessions rendered", () => scroller().querySelectorAll("a").length > 0);
   Object.defineProperty(scroller(), "clientHeight", { configurable: true, value: 400 });
 
-  // 1. Scroll down and type a filter query -> scrollTop must reset to 0
+  // 1. Live feed updates (session status change + new session arriving) must NOT reset scrollTop
   await act(async () => {
     scroller().scrollTop = 900;
     scroller().dispatchEvent(new window.Event("scroll"));
@@ -149,6 +149,17 @@ test("SessionVirtualList resets scrollTop to 0 on filter query and grouping chan
   });
   assert.equal(scroller().scrollTop, 900);
 
+  const updated = sessions.map((s, idx) => (idx === 0 ? { ...s, activity: "working" as const, updatedAt: "2026-12-01T02:00:00.000Z" } : s));
+  const extra = makeSessions(1)[0]!;
+  (extra as { id: string; title: string }).id = "s-new-live";
+  (extra as { id: string; title: string }).title = "Alpha live arrived";
+  await act(async () => {
+    feed.publish({ sessions: [extra, ...updated] });
+    await flush(40);
+  });
+  assert.equal(scroller().scrollTop, 900, "live feed updates must preserve scrollTop");
+
+  // 2. Type a filter query -> scrollTop must reset to 0
   const input = container.querySelector<HTMLInputElement>('input[placeholder="filter title / path…"]')!;
   assert.ok(input, "filter input rendered");
   const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
@@ -159,7 +170,7 @@ test("SessionVirtualList resets scrollTop to 0 on filter query and grouping chan
   });
   assert.equal(scroller().scrollTop, 0, "scrollTop resets to 0 when filter query changes");
 
-  // 2. Scroll down again and switch grouping from flat -> directory -> scrollTop must reset to 0
+  // 3. Scroll down again and switch grouping from flat -> directory -> scrollTop must reset to 0
   await act(async () => {
     scroller().scrollTop = 600;
     scroller().dispatchEvent(new window.Event("scroll"));

@@ -279,3 +279,56 @@ test("FilesBrowser virtualizer keys include directory path so same-named files a
   const secondNode = document.querySelector('button[title="README.md"]')!.closest("[style*='translateY']")!;
   assert.notEqual(secondNode, firstNode, "navigating to another directory with the same filename must mount a fresh row key");
 });
+
+test("FilesBrowser does not leave replaceRef stuck when a replace navigation targets the current location", async (t) => {
+  const { safeLocalStorage } = await import("../src/lib/storage.js");
+  const { writeLastFilesDir } = await import("../src/features/files/files-prefs.js");
+  const { LOCAL } = await import("../src/lib/machines/key.js");
+  const store = safeLocalStorage();
+  store?.clear();
+  writeLastFilesDir(store, LOCAL, "~");
+
+  harness.openLocalMachine({
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/settings") return Response.json({ homeDir: "/home/demo" });
+      if (url.pathname === "/api/fs/list") {
+        const reqPath = url.searchParams.get("path") ?? "~";
+        if (reqPath === "~") return Response.json({ error: "unreadable home" }, { status: 404 });
+        if (reqPath === "/home/demo/work") {
+          return Response.json({ path: "/home/demo/work", parent: "/home/demo", entries: [] });
+        }
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  });
+
+  let setLoc!: (next: FilesLocation) => void;
+  function Host() {
+    const [loc, _setLoc] = React.useState<FilesLocation>({});
+    setLoc = _setLoc;
+    return <FilesBrowser location={loc} onNavigate={_setLoc} />;
+  }
+
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<Host />, { withRouter: false });
+  });
+  t.after(() => page.unmount());
+
+  // Restored "~" fails to list -> shouldAbandonRestoredDir calls go({ path: "~" }, true) on the same location.
+  await until("error rendered for ~", () => (document.body.textContent ?? "").includes("unreadable home"));
+  await act(async () => void (await flush(30)));
+
+  const backBtn = () => document.querySelector<HTMLButtonElement>('button[aria-label="back"]')!;
+  assert.equal(backBtn().disabled, true, "Back starts disabled at ~");
+
+  // Next normal navigation (e.g. via external location update) must push onto history rather than replace.
+  await act(async () => {
+    setLoc({ path: "/home/demo/work" });
+    await flush(40);
+  });
+  assert.equal(backBtn().disabled, false, "normal navigation after same-location replace must enable Back");
+});

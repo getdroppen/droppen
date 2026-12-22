@@ -12,16 +12,19 @@ import { until } from "./live-dom.js";
 import { bootLiveTest, flush } from "./live-harness.js";
 
 const harness = await bootLiveTest({ act: true, queryBody: true });
-globalThis.AbortController = window.AbortController;
-globalThis.AbortSignal = window.AbortSignal;
 
 const { act } = await import("react");
+const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
 const { ServerQueue } = await import("../src/features/sessions/server-queue.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 type ResidentInfo = import("../src/features/sessions/session-activity.js").ResidentInfo;
 
 const enI18n = makeI18n({ lng: "en", resources: { en: { translation: {} } }, keySeparator: false, nsSeparator: false });
 const click = (el: Element) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+const dialogButton = (text: string) =>
+  [...(document.querySelector('[role="dialog"]')?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+    (b) => b.textContent === text,
+  ) ?? null;
 
 test("ServerQueue disables sibling rows and ignores concurrent clicks while a queue request is in flight", async (t) => {
   const requests: Array<{ method: string; path: string; release: () => void }> = [];
@@ -100,4 +103,145 @@ test("ServerQueue disables sibling rows and ignores concurrent clicks while a qu
     requests[1]!.release();
     await flush(20);
   });
+});
+
+test("ServerQueue unlocks buttons after a DELETE 500 failure so the user can retry", async (t) => {
+  let deleteCalls = 0;
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      if (request.method === "DELETE") {
+        deleteCalls += 1;
+        if (deleteCalls === 1) {
+          return Response.json({ error: "internal_error" }, { status: 500 });
+        }
+        return Response.json({});
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const resident = {
+    phase: "working",
+    queued: 2,
+    queuedMessages: [
+      { id: "q-err-1", text: "first queued message", steered: false },
+      { id: "q-err-2", text: "second queued message", steered: false },
+    ],
+    background: 0,
+    scheduled: 0,
+    tasks: [],
+    awaitingBackground: false,
+    stalled: false,
+  } as unknown as ResidentInfo;
+
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <I18nextProvider i18n={enI18n}>
+        <ServerQueue source="claude" id="s-err" resident={resident} onChanged={() => {}} />
+      </I18nextProvider>,
+      { withRouter: false },
+    );
+  });
+  t.after(() => page.unmount());
+
+  const dropBtns = () => [...document.querySelectorAll<HTMLButtonElement>('button[title="remove from queue"]')];
+  await act(async () => {
+    click(dropBtns()[0]!);
+    await flush(40);
+  });
+  await until("first DELETE returned 500", () => deleteCalls === 1);
+  await until("buttons unlock after 500 error", () => dropBtns().every((b) => !b.disabled));
+
+  await act(async () => {
+    click(dropBtns()[1]!);
+    await flush(40);
+  });
+  await until("second DELETE succeeds after retry", () => deleteCalls === 2);
+});
+
+test("ServerQueue keeps sibling rows actionable while a parked row is under the post-timeout restart lock", async (t) => {
+  const dropPaths: string[] = [];
+  const origTimeout = AbortSignal.timeout;
+  t.after(() => {
+    AbortSignal.timeout = origTimeout;
+  });
+  AbortSignal.timeout = () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), 30);
+    return controller.signal;
+  };
+
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (request.method === "DELETE") {
+        dropPaths.push(url.pathname);
+        return Response.json({});
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        const sig = request.signal;
+        if (sig.aborted) {
+          reject(sig.reason ?? new DOMException("timed out", "TimeoutError"));
+          return;
+        }
+        sig.addEventListener("abort", () => reject(sig.reason ?? new DOMException("timed out", "TimeoutError")), {
+          once: true,
+        });
+      });
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  const resident = {
+    phase: "idle",
+    queued: 2,
+    queuedMessages: [
+      { id: "q-parked", text: "parked settings change", steered: false },
+      { id: "q-sibling", text: "ordinary follow-up", steered: false },
+    ],
+    background: 1,
+    scheduled: 0,
+    tasks: [],
+    awaitingBackground: true,
+    stalled: false,
+  } as unknown as ResidentInfo;
+
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <I18nextProvider i18n={enI18n}>
+        <ServerQueue source="claude" id="s-lock" resident={resident} onChanged={() => {}} />
+        <ConfirmHost />
+      </I18nextProvider>,
+      { withRouter: false },
+    );
+  });
+  t.after(() => page.unmount());
+
+  const parkedRow = () => document.querySelector<HTMLElement>('[data-queue-row="parked"]')!;
+  const siblingRow = () => document.querySelector<HTMLElement>('[data-queue-row="queued"]')!;
+  const restartBtn = () => parkedRow().querySelector<HTMLButtonElement>("[data-queue-restart]")!;
+  const parkedDropBtn = () => parkedRow().querySelector<HTMLButtonElement>('button[title="remove from queue"]')!;
+  const siblingDropBtn = () => siblingRow().querySelector<HTMLButtonElement>('button[title="remove from queue"]')!;
+
+  await act(async () => void click(restartBtn()));
+  await until("confirm dialog opens", () => dialogButton("restart") !== null);
+  await act(async () => void click(dialogButton("restart")!));
+  await until("post-timeout warning shown", () => parkedRow().querySelector('[data-queue-notice-banner="warn"]') !== null);
+
+  assert.equal(restartBtn().disabled, true, "timed-out parked row restart button stays locked");
+  assert.equal(parkedDropBtn().disabled, true, "timed-out parked row drop button stays locked");
+  assert.equal(siblingDropBtn().disabled, false, "sibling row stays enabled under timed-out lock");
+
+  await act(async () => {
+    click(siblingDropBtn());
+    await flush(40);
+  });
+  assert.deepEqual(dropPaths, ["/api/sessions/claude/s-lock/queue/q-sibling"], "sibling row DELETE succeeds while parked row is locked");
 });

@@ -887,6 +887,8 @@ export function ServerQueue({
         : null;
 
   if (messages.length === 0 && !notice) return null;
+  const rowBlocked = (qid: string) =>
+    inFlightRef.current || act.isPending || (lockActive && qid === timedOutLock.qid);
   return (
     <ServerQueueList
       source={source}
@@ -894,13 +896,13 @@ export function ServerQueue({
       busyHint={busyHint}
       pendingId={activePendingId}
       pendingAction={activePendingAction}
-      groupBusy={act.isPending || lockActive}
+      groupBusy={act.isPending}
       restartId={restartId}
       parkedReason={parkedReason}
       notice={notice}
       receipts={receipts}
       onSteer={async (qid) => {
-        if (inFlightRef.current || act.isPending || lockActive) return;
+        if (rowBlocked(qid)) return;
         const restart = qid === restartId;
         // The one press in this panel that destroys something. The server will
         // do it without arguing — that is the fix for a park with no way out —
@@ -909,14 +911,14 @@ export function ServerQueue({
           const ask = restartConfirmMessage(resident?.background ?? 0, resident?.scheduled ?? 0, t);
           // In the app's own dialog: the macOS app's webview answers `window.confirm` with no, unseen.
           if (!(await requestConfirm(ask, { title: t("Restart & send"), confirmLabel: t("restart"), danger: true }))) return;
-          if (inFlightRef.current || act.isPending || lockActive) return;
+          if (rowBlocked(qid)) return;
         }
         inFlightRef.current = true;
         setNotice(null);
         act.mutate({ qid, steer: true, restart, session });
       }}
       onDrop={(qid) => {
-        if (inFlightRef.current || act.isPending || lockActive) return;
+        if (rowBlocked(qid)) return;
         inFlightRef.current = true;
         setNotice(null);
         act.mutate({ qid, steer: false, session });

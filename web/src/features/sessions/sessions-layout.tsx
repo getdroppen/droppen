@@ -1212,7 +1212,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
             </span>
           }
         />
-        {notice && <NoticeBar signal={notice.signal} message={notice.message} copyValue={notice.copyValue} onDismiss={() => setNotice(null)} />}
+        {notice && <NoticeBar role={notice.copyValue ? "status" : undefined} signal={notice.signal} message={notice.message} copyValue={notice.copyValue} onDismiss={() => setNotice(null)} />}
         {/* The Droppen app's first-run guide: unfinished, or never started with no AI tool ready. */}
         <SetupBars />
         {/* On a phone the list is the page: the first-run card leads it (local page only). */}

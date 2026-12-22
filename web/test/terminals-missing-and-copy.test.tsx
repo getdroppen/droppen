@@ -177,5 +177,35 @@ test("TerminalsView reports copy failure with selectable terminal id when clipbo
   assert.ok(fallback, "copy failure fallback renders");
   assert.equal(fallback.textContent, "term-copy-1234");
   assert.ok(fallback.classList.contains("select-all"), "fallback terminal id is selectable");
+  assert.equal(fallback.closest('[data-audit-row="notice-bar"]')?.getAttribute("role"), "status");
   assert.match(document.body.textContent ?? "", /cannot copy/);
+});
+
+test("TerminalsView shows the error state instead of exited notice when listing terminals fails with 5xx", async (t) => {
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals") {
+        return Response.json({ error: "backend unavailable" }, { status: 500 });
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: harness.noopSocket,
+  };
+  harness.openLocalMachine(transport);
+
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<TerminalsView />, { initialEntries: ["/terminals?id=term-abc"] });
+  });
+  t.after(() => page.unmount());
+
+  await until("error text rendered", () => (document.body.textContent ?? "").includes("backend unavailable"));
+  assert.doesNotMatch(document.body.textContent ?? "", /this terminal has exited/, "5xx list failure must not claim terminal exited");
+  const backBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("back to terminal list"),
+  );
+  assert.ok(backBtn, "error state includes back-to-list button");
+  assert.ok(backBtn.classList.contains("pointer-coarse:h-11"), "back-to-list CTA has 44px touch target on coarse pointers");
 });

@@ -30,6 +30,20 @@ export interface TerminalsSearch {
 
 type TerminalInfo = components["schemas"]["TerminalInfo"];
 
+function BackToTerminalListButton({ onClick }: { onClick: () => void }) {
+  const { t: tr } = useTranslation();
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex h-8 items-center gap-1.5 border border-border-strong bg-bg px-3 font-mono text-2xs font-medium text-fg hover:bg-hover pointer-coarse:h-11"
+    >
+      <CaretLeftIcon className="size-3.5" />
+      {tr("back to terminal list")}
+    </button>
+  );
+}
+
 export function TerminalsView() {
   const api = useApi();
   const machine = useMachine();
@@ -144,6 +158,7 @@ export function TerminalsView() {
         />
         {copyFailed && (
           <NoticeBar
+            role="status"
             signal="failed"
             message={tr("cannot copy · select it below")}
             copyValue={copyFailed}
@@ -223,27 +238,13 @@ export function TerminalsView() {
           {activeId && !isPending && !data && error && (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
               <span className="font-mono text-xs text-warn">{errorText(error)}</span>
-              <button
-                type="button"
-                onClick={() => void navigate({ to: "/terminals", search: {} })}
-                className="inline-flex h-8 items-center gap-1.5 border border-border-strong bg-bg px-3 font-mono text-2xs font-medium text-fg hover:bg-hover"
-              >
-                <CaretLeftIcon className="size-3.5" />
-                {tr("back to terminal list")}
-              </button>
+              <BackToTerminalListButton onClick={() => void navigate({ to: "/terminals", search: {} })} />
             </div>
           )}
           {missing && (
             <div data-terminal-missing="" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
               <span className="font-mono text-xs text-muted">{tr("this terminal has exited")}</span>
-              <button
-                type="button"
-                onClick={() => void navigate({ to: "/terminals", search: {} })}
-                className="inline-flex h-8 items-center gap-1.5 border border-border-strong bg-bg px-3 font-mono text-2xs font-medium text-fg hover:bg-hover"
-              >
-                <CaretLeftIcon className="size-3.5" />
-                {tr("back to terminal list")}
-              </button>
+              <BackToTerminalListButton onClick={() => void navigate({ to: "/terminals", search: {} })} />
             </div>
           )}
           {!activeId && (
