@@ -6117,10 +6117,14 @@ export interface components {
              *     permission is left to the CLI's own default, and the prompt is sent as
              *     written. Otherwise an unset permission is the provider's safe mode, an
              *     unset model and effort New Session's defaults, and the prompt arrives in
-             *     an envelope that says which schedule and run sent it.
+             *     an envelope that says which schedule and run sent it. Never one that
+             *     sends a message.
              */
             legacyStart: boolean;
-            /** @description How many sessions a recurring schedule starts before it is done. */
+            /**
+             * @description How many sessions a recurring schedule starts, or messages it sends,
+             *     before it is done.
+             */
             maxRuns: number | null;
             /** @description What happens to a time that went by while the server was down. */
             missed: components["schemas"]["ScheduleMissed"];
@@ -6136,7 +6140,7 @@ export interface components {
              */
             problem: string | null;
             /**
-             * @description How many sessions its time has started so far (manual runs are not
+             * @description How many its time has started or sent so far (manual runs are not
              *     counted).
              */
             runCount: number;
@@ -6196,6 +6200,18 @@ export interface components {
              *     (`YYYY-MM-DD`) and time (`HH:MM`).
              */
             title?: string;
+        } | {
+            /** @description What to do while the session is busy; `queue` when absent. */
+            ifBusy?: components["schemas"]["ScheduleIfBusy"];
+            /** @enum {string} */
+            kind: "send_message";
+            /** @description The message, at most 16 KiB. */
+            message: string;
+            /**
+             * @description The session, `<source>/<id>`. An agent's name is taken as well, and the
+             *     ref it stands for then is what is stored.
+             */
+            target: string;
         };
         /**
          * @description What becomes of a session a schedule started, once its first turn is over.
@@ -6253,7 +6269,10 @@ export interface components {
             expiresAt?: string;
             /** @description 0 to 900; a recurring schedule only. Defaults to 0. */
             jitterSeconds?: number;
-            /** @description How many sessions a recurring schedule starts before it is done. */
+            /**
+             * @description How many sessions a recurring schedule starts, or messages it sends,
+             *     before it is done.
+             */
             maxRuns?: number;
             /**
              * @description Defaults to `skip` for a recurring schedule and `run_once` for a
@@ -6262,11 +6281,20 @@ export interface components {
             missed?: components["schemas"]["ScheduleMissed"];
             /** @description Display name; blank or missing becomes `schedule N`. */
             name?: string;
-            /** @description Defaults to `skip`. */
+            /** @description Defaults to `skip`; the only one there is for a message. */
             overlap?: components["schemas"]["ScheduleOverlap"];
             /** @description When it fires. */
             trigger: components["schemas"]["ScheduleTrigger"];
         };
+        /**
+         * @description What a schedule does with its message while the session it goes to is busy:
+         *     a turn going on, messages waiting, or a permission or a question open.
+         *
+         *     With either, a run whose schedule's last message still waits in that
+         *     session's queue sends none: there is never more than one of them there.
+         * @enum {string}
+         */
+        ScheduleIfBusy: "queue" | "skip";
         /** @description `GET /api/schedules`. */
         ScheduleList: {
             /** @description Every schedule this binary understands, oldest first. */
@@ -6285,8 +6313,9 @@ export interface components {
          */
         ScheduleMissed: "skip" | "run_once";
         /**
-         * @description What a recurring schedule does when the previous run's session is still
-         *     working.
+         * @description What a recurring schedule does when the session its previous run started is
+         *     still working. One that sends a message has `ifBusy` for that, and is always
+         *     `skip` here.
          * @enum {string}
          */
         ScheduleOverlap: "skip" | "allow";
@@ -6312,23 +6341,25 @@ export interface components {
             firedAt: string;
             /** @description How far after `scheduledFor` it fired, in milliseconds. */
             lateByMs: number;
-            /** @description How that session's first turn ended, once it has. */
+            /** @description How the first turn of a session it started ended, once it has. */
             outcome: components["schemas"]["ScheduleRunOutcome"];
+            /** @description The id of its message in that session's queue. */
+            qid: string | null;
             /** @description Stable id, a uuid v4; also the `run` the session's first message names. */
             runId: string;
             /** @description The schedule it belongs to. */
             scheduleId: string;
             /** @description The moment it was for, ISO-8601. */
             scheduledFor: string;
-            /** @description The session it started, `<source>/<id>`. */
+            /** @description The session it started, or sent its message to, `<source>/<id>`. */
             sessionRef: string | null;
             /** @description What it did. */
             status: components["schemas"]["ScheduleRunStatus"];
             /** @description How it came about. */
             trigger: components["schemas"]["ScheduleRunTrigger"];
             /**
-             * @description Something worth knowing that did not stop the run, such as a
-             *     `reportTo` that was archived when it started.
+             * @description Something worth knowing that is no failure, such as a `reportTo` that
+             *     was archived when it started, or why a message was not sent.
              */
             warning: string | null;
         } | null;
@@ -6351,7 +6382,7 @@ export interface components {
          * @description What a run did.
          * @enum {string}
          */
-        ScheduleRunStatus: "started" | "skipped_busy" | "skipped_missed" | "failed";
+        ScheduleRunStatus: "started" | "delivered" | "queued" | "skipped_busy" | "skipped_missed" | "failed";
         /**
          * @description How a run came about.
          * @enum {string}
@@ -11874,7 +11905,7 @@ export interface operations {
                     "application/json": components["schemas"]["Schedule"];
                 };
             };
-            /** @description Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take */
+            /** @description Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11883,7 +11914,16 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description This instance already holds the maximum number of schedules that are not completed or expired */
+            /** @description The session a message is to go to was not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description This instance already holds the maximum number of schedules that are not completed or expired, or the session a message is to go to is archived or cannot be sent one */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11956,7 +11996,7 @@ export interface operations {
                     "application/json": components["schemas"]["Schedule"];
                 };
             };
-            /** @description Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take */
+            /** @description Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11965,7 +12005,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Schedule not found */
+            /** @description Schedule not found, or the session a message is to go to */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -11974,7 +12014,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, or it uses something this version does not know */
+            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message is to go to is archived or cannot be sent one */
             409: {
                 headers: {
                     [name: string]: unknown;

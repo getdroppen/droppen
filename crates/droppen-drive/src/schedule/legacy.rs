@@ -166,7 +166,7 @@ pub(crate) fn exact(stored: &Stored) -> bool {
 /// What a run's status was called on a task.
 fn task_status(status: ScheduleRunStatus) -> TaskStatus {
     match status {
-        ScheduleRunStatus::Started => TaskStatus::Ok,
+        ScheduleRunStatus::Started | ScheduleRunStatus::Delivered | ScheduleRunStatus::Queued => TaskStatus::Ok,
         ScheduleRunStatus::SkippedBusy => TaskStatus::SkippedBusy,
         ScheduleRunStatus::SkippedMissed => TaskStatus::SkippedMissed,
         ScheduleRunStatus::Failed => TaskStatus::Failed,

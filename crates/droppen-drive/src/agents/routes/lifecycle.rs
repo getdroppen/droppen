@@ -94,21 +94,33 @@ pub async fn archive_agent_session(
         return Err(ApiError::bad_request("cannot archive your own session"));
     }
 
-    let summary_busy = matches!(
-        &resolved,
-        ResolvedTarget::Summary(s)
-            if s.status == SessionStatus::Running
-                || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
-    );
     let ask = ArchiveAsk {
         target_source,
         target_id,
-        summary_busy,
+        summary_busy: listed_busy(&resolved),
         caller_ref,
         reason,
         force: body.force,
     };
     archive_resolved(state.drive.clone(), state.global.clone(), ask).await.map(Json)
+}
+
+/// Whether the session list says `target` is busy.
+fn listed_busy(target: &ResolvedTarget) -> bool {
+    matches!(
+        target,
+        ResolvedTarget::Summary(s)
+            if s.status == SessionStatus::Running
+                || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
+    )
+}
+
+/// Why `target` is not idle, if it is not: a turn going on, messages waiting,
+/// or a permission or a question open. One whose agent does not run is idle.
+pub(crate) fn busy_reason(drive: &crate::Drive, target: &ResolvedTarget) -> Option<String> {
+    let resident = drive.providers.resident_info(target.source(), target.id());
+    let counts = AgentBusyCounts::snapshot(drive, target.source(), target.id(), listed_busy(target), resident.as_ref(), true);
+    counts.is_busy().then(|| format!("{} is busy ({})", target.key(), counts.said()))
 }
 
 /// An archive whose target has been found.
@@ -396,10 +408,17 @@ impl AgentBusyCounts {
         self.running || self.queued > 0 || self.pending_permissions > 0 || self.pending_questions > 0
     }
 
+    fn said(&self) -> String {
+        format!(
+            "running={}, queued={}, pendingPermissions={}, pendingQuestions={}",
+            self.running, self.queued, self.pending_permissions, self.pending_questions
+        )
+    }
+
     fn conflict(&self, target_ref: &str) -> ApiError {
         ApiError::conflict(format!(
-            "target session {target_ref} is busy (running={}, queued={}, pendingPermissions={}, pendingQuestions={}); pass force=true to interrupt and archive",
-            self.running, self.queued, self.pending_permissions, self.pending_questions
+            "target session {target_ref} is busy ({}); pass force=true to interrupt and archive",
+            self.said()
         ))
     }
 }

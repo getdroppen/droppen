@@ -95,8 +95,9 @@ impl ScheduleTrigger {
     }
 }
 
-/// What a recurring schedule does when the previous run's session is still
-/// working.
+/// What a recurring schedule does when the session its previous run started is
+/// still working. One that sends a message has `ifBusy` for that, and is always
+/// `skip` here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleOverlap {
@@ -123,6 +124,8 @@ pub enum ScheduleMissed {
 pub enum ScheduleAction {
     /// Start a new session with a prompt.
     StartSession(StartSessionAction),
+    /// Send a message to a session that is there.
+    SendMessage(SendMessageAction),
 }
 
 impl ScheduleAction {
@@ -130,12 +133,13 @@ impl ScheduleAction {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::StartSession(_) => "start_session",
+            Self::SendMessage(_) => "send_message",
         }
     }
 
-    /// An action of the kind and on the source `action` names with nothing
-    /// asked of it, which is what a stored one is read against, key by key; or
-    /// which of the two this binary does not know.
+    /// An action of the kind and, for a start, on the source `action` names
+    /// with nothing asked of it, which is what a stored one is read against,
+    /// key by key; or which of the two this binary does not know.
     pub(crate) fn blank(action: &Map<String, Value>) -> Result<Self, &'static str> {
         let word = |key: &str| action.get(key).and_then(Value::as_str);
         match word("kind") {
@@ -143,6 +147,7 @@ impl ScheduleAction {
                 let source = word("source").and_then(Source::parse).ok_or("source")?;
                 Ok(Self::StartSession(StartSessionAction::new(source, String::new(), String::new())))
             }
+            Some("send_message") => Ok(Self::SendMessage(SendMessageAction::new(String::new(), String::new()))),
             _ => Err("kind"),
         }
     }
@@ -151,6 +156,7 @@ impl ScheduleAction {
     pub(crate) fn has_key(&self, key: &str) -> bool {
         match self {
             Self::StartSession(_) => key == "kind" || StartSessionAction::KEYS.contains(&key),
+            Self::SendMessage(_) => key == "kind" || SendMessageAction::KEYS.contains(&key),
         }
     }
 }
@@ -251,6 +257,51 @@ impl StartSessionAction {
     }
 }
 
+/// Send `message` to `target`, as `send_message` does, on the session's own
+/// login, model and permission mode. One whose agent is not running is started
+/// for it, and a busy one gets it once its turn is over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessageAction {
+    /// The session, `<source>/<id>`. An agent's name is taken as well, and the
+    /// ref it stands for then is what is stored.
+    pub target: String,
+    /// The message, at most 16 KiB.
+    pub message: String,
+    /// What to do while the session is busy; `queue` when absent.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub if_busy: Optional<ScheduleIfBusy>,
+}
+
+impl SendMessageAction {
+    /// The keys it has in JSON, as [`StartSessionAction::KEYS`].
+    pub(crate) const KEYS: [&'static str; 3] = ["target", "message", "ifBusy"];
+
+    /// `message` to `target`, waiting its turn there.
+    pub fn new(target: String, message: String) -> Self {
+        Self {
+            target,
+            message,
+            if_busy: Optional::default(),
+        }
+    }
+}
+
+/// What a schedule does with its message while the session it goes to is busy:
+/// a turn going on, messages waiting, or a permission or a question open.
+///
+/// With either, a run whose schedule's last message still waits in that
+/// session's queue sends none: there is never more than one of them there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleIfBusy {
+    /// Put it at the end of the session's queue.
+    #[default]
+    Queue,
+    /// Skip this run and record why.
+    Skip,
+}
+
 /// What becomes of a session a schedule started, once its first turn is over.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "snake_case")]
@@ -297,11 +348,19 @@ pub enum ScheduleRunTrigger {
 pub enum ScheduleRunStatus {
     /// A session was started; it is `sessionRef`.
     Started,
-    /// The previous run's session was still working and `overlap` is `skip`.
+    /// Its message was handed to the session `sessionRef`, which took it up at
+    /// once.
+    Delivered,
+    /// Its message was put in the queue of the session `sessionRef`. It says
+    /// how that was then, and does not change once the message's turn comes.
+    Queued,
+    /// The previous run's session was still working and `overlap` is `skip`;
+    /// or, for a message, its session was busy and `ifBusy` is `skip`, or the
+    /// schedule's last one still waits there. `warning` says which.
     SkippedBusy,
     /// The time went by unattended and the schedule does not make it up.
     SkippedMissed,
-    /// Nothing could be started; `error` says why.
+    /// Nothing could be started or sent; `error` says why.
     Failed,
 }
 
@@ -310,16 +369,26 @@ impl ScheduleRunStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Started => "started",
+            Self::Delivered => "delivered",
+            Self::Queued => "queued",
             Self::SkippedBusy => "skipped_busy",
             Self::SkippedMissed => "skipped_missed",
             Self::Failed => "failed",
         }
     }
 
+    /// Whether it did what its schedule is for: such a run counts toward
+    /// `maxRuns`.
+    pub fn is_done(self) -> bool {
+        matches!(self, Self::Started | Self::Delivered | Self::Queued)
+    }
+
     /// A column value this binary knows.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "started" => Some(Self::Started),
+            "delivered" => Some(Self::Delivered),
+            "queued" => Some(Self::Queued),
             "skipped_busy" => Some(Self::SkippedBusy),
             "skipped_missed" => Some(Self::SkippedMissed),
             "failed" => Some(Self::Failed),
@@ -379,9 +448,11 @@ pub struct ScheduleRun {
     pub status: ScheduleRunStatus,
     /// How far after `scheduledFor` it fired, in milliseconds.
     pub late_by_ms: u64,
-    /// The session it started, `<source>/<id>`.
+    /// The session it started, or sent its message to, `<source>/<id>`.
     pub session_ref: Nullable<String>,
-    /// How that session's first turn ended, once it has.
+    /// The id of its message in that session's queue.
+    pub qid: Nullable<String>,
+    /// How the first turn of a session it started ended, once it has.
     pub outcome: Nullable<ScheduleRunOutcome>,
     /// When that first turn ended, ISO-8601.
     pub finished_at: Nullable<String>,
@@ -390,8 +461,8 @@ pub struct ScheduleRun {
     /// Why the run failed, or what went wrong in its first turn, for a person
     /// to read.
     pub error: Nullable<String>,
-    /// Something worth knowing that did not stop the run, such as a
-    /// `reportTo` that was archived when it started.
+    /// Something worth knowing that is no failure, such as a `reportTo` that
+    /// was archived when it started, or why a message was not sent.
     pub warning: Nullable<String>,
     /// For `afterRun: archive`, where archiving the session has got to.
     pub archive: Nullable<ScheduleRunArchive>,
@@ -473,9 +544,10 @@ pub struct Schedule {
     pub missed: ScheduleMissed,
     /// When a recurring schedule stops, ISO-8601.
     pub expires_at: Nullable<String>,
-    /// How many sessions a recurring schedule starts before it is done.
+    /// How many sessions a recurring schedule starts, or messages it sends,
+    /// before it is done.
     pub max_runs: Nullable<u32>,
-    /// How many sessions its time has started so far (manual runs are not
+    /// How many its time has started or sent so far (manual runs are not
     /// counted).
     pub run_count: u32,
     /// A task made by the scheduled-task routes, or brought over from them.
@@ -483,7 +555,8 @@ pub struct Schedule {
     /// permission is left to the CLI's own default, and the prompt is sent as
     /// written. Otherwise an unset permission is the provider's safe mode, an
     /// unset model and effort New Session's defaults, and the prompt arrives in
-    /// an envelope that says which schedule and run sent it.
+    /// an envelope that says which schedule and run sent it. Never one that
+    /// sends a message.
     pub legacy_start: bool,
     /// The session that created it, `<source>/<id>`, or `null` for a person.
     pub created_by: Nullable<String>,
@@ -575,7 +648,7 @@ pub struct ScheduleCreate {
     /// 0 to 900; a recurring schedule only. Defaults to 0.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub jitter_seconds: Optional<u32>,
-    /// Defaults to `skip`.
+    /// Defaults to `skip`; the only one there is for a message.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub overlap: Optional<ScheduleOverlap>,
     /// Defaults to `skip` for a recurring schedule and `run_once` for a
@@ -585,7 +658,8 @@ pub struct ScheduleCreate {
     /// When a recurring schedule stops, RFC 3339 with an offset.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub expires_at: Optional<String>,
-    /// How many sessions a recurring schedule starts before it is done.
+    /// How many sessions a recurring schedule starts, or messages it sends,
+    /// before it is done.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub max_runs: Optional<u32>,
 }
@@ -675,16 +749,22 @@ fn whole_action_if_any<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 
 /* ── the payload column ──────────────────────────────────────────────── */
 
-/// Who created a schedule, where that was a session. Its keys stand beside
-/// those of the [`Body`] it is part of.
+/// Who a schedule is from, where that was not a person. Its keys stand beside
+/// those of the [`Body`] it is part of, and a run does not depend on them: each
+/// is in [`Body::ignorable`] where it is written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Origin {
+pub struct Parties {
     /// See [`Schedule::created_by`].
     pub created_by: Option<String>,
     /// The key the session gave for that, so that asking again does not make a
     /// second one.
     pub create_key: Option<String>,
+    /// Who last wrote the message or whom it goes to, for an action that sends
+    /// one: a session's ref, or that of a plugin or the cloud's sync. `None`
+    /// for a person. The message's envelope says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written_by: Option<String>,
 }
 
 /// A schedule's `payload`: its definition, and the store's own bookkeeping.
@@ -732,13 +812,13 @@ pub struct Body {
     /// See [`Schedule::approval`]. A binary that does not know it does not run
     /// the schedule.
     pub approval: Option<ScheduleApproval>,
-    /// Who created it.
+    /// Who it is from.
     #[serde(flatten)]
-    pub origin: Origin,
+    pub parties: Parties,
     /// The paths (`action.note`) of keys a binary that does not know them may
     /// ignore: the schedule runs the same without them. Only the server writes
-    /// it, never a request. This release names `createdBy` and `createKey`
-    /// where it writes them.
+    /// it, never a request. This release names `createdBy`, `createKey` and
+    /// `writtenBy` where it writes them.
     pub ignorable: Vec<String>,
     /// Keys a newer binary wrote, kept as they are.
     #[serde(flatten)]
@@ -788,11 +868,26 @@ impl Body {
 
     /// Note which session created the schedule, and under which key.
     pub fn set_created_by(&mut self, who: &str, key: Option<&str>) {
-        self.origin = Origin {
-            created_by: Some(who.to_string()),
-            create_key: key.map(str::to_string),
-        };
-        self.ignorable = vec!["createdBy".to_string(), "createKey".to_string()];
+        self.parties.created_by = Some(who.to_string());
+        self.parties.create_key = key.map(str::to_string);
+        self.may_ignore("createdBy");
+        self.may_ignore("createKey");
+    }
+
+    /// Note who wrote the message or whom it goes to; `None` for a person.
+    pub fn set_written_by(&mut self, who: Option<&str>) {
+        self.parties.written_by = who.map(str::to_string);
+        match who {
+            Some(_) => self.may_ignore("writtenBy"),
+            None => self.ignorable.retain(|path| path != "writtenBy"),
+        }
+    }
+
+    /// Say that a binary that does not know the key at `path` may ignore it.
+    fn may_ignore(&mut self, path: &str) {
+        if !self.ignorable.iter().any(|ignorable| ignorable == path) {
+            self.ignorable.push(path.to_string());
+        }
     }
 
     /// The overlap rule, `skip` when unset.
@@ -825,6 +920,9 @@ pub struct RunBody {
     pub trigger: Option<ScheduleRunTrigger>,
     /// See [`ScheduleRun::late_by_ms`].
     pub late_by_ms: u64,
+    /// See [`ScheduleRun::qid`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qid: Option<String>,
     /// See [`ScheduleRun::error`].
     pub error: Option<String>,
     /// See [`ScheduleRun::warning`].
@@ -871,7 +969,7 @@ mod tests {
         let unset: ScheduleAction =
             serde_json::from_value(serde_json::json!({"kind": "start_session", "source": "codex", "cwd": "/w", "prompt": "p"}))
                 .expect("optional flags");
-        let ScheduleAction::StartSession(unset) = unset;
+        let ScheduleAction::StartSession(unset) = unset else { panic!("a start") };
         assert_eq!(unset.model, Nullable(None));
     }
 
@@ -883,12 +981,12 @@ mod tests {
         let raw = serde_json::json!({
             "name": "later",
             "trigger": {"cron": "0 9 * * *"},
-            "action": {"kind": "send_message", "target": "claude/abc", "message": "hi"},
+            "action": {"kind": "wave_at", "target": "claude/abc", "message": "hi"},
             "quietHours": {"from": "22:00"},
         });
         let body: Body = serde_json::from_value(raw.clone()).expect("a body");
         assert_eq!(body.action(), None, "not an action this binary runs");
-        assert_eq!(body.action_kind(), "send_message");
+        assert_eq!(body.action_kind(), "wave_at");
         assert_eq!(body.target_ref().as_deref(), Some("claude/abc"));
         let back = serde_json::to_value(&body).expect("json");
         assert_eq!(back["quietHours"], raw["quietHours"]);
@@ -916,6 +1014,8 @@ mod tests {
         assert_eq!(ScheduleStatus::parse("suspended"), None, "a newer binary's state is not guessed at");
         for status in [
             ScheduleRunStatus::Started,
+            ScheduleRunStatus::Delivered,
+            ScheduleRunStatus::Queued,
             ScheduleRunStatus::SkippedBusy,
             ScheduleRunStatus::SkippedMissed,
             ScheduleRunStatus::Failed,

@@ -48,7 +48,7 @@ use crate::feed::global::GlobalFeed;
 use crate::routes::{spawn_refusal, validate_flags};
 use crate::Drive;
 
-use super::super::bus::{wrap_initial_agent_prompt, wrap_schedule_prompt, ScheduleEnvelope, StartReservation, ThrottleError};
+use super::super::bus::{wrap_initial_agent_prompt, wrap_schedule_prompt, ScheduleEnvelope, ScheduledRun, StartReservation, ThrottleError};
 use super::super::store::{self, AgentAccount, AgentSessionMeta, AuditAction, LOCAL_ACCOUNT};
 use super::super::token::AgentsCaller;
 use super::resolve::{account_pick, is_chat_path, sender_display_name, AccountPick};
@@ -188,7 +188,7 @@ pub(crate) async fn validate(drive: &Drive, ask: Ask<'_>) -> Result<Checked, Api
     })
 }
 
-/// The run a schedule starts a session for.
+/// The run a schedule starts a session for, or sends its message for.
 #[derive(Debug, Clone)]
 pub(crate) struct ScheduleRunRef {
     /// The schedule's id.
@@ -203,6 +203,25 @@ pub(crate) struct ScheduleRunRef {
     pub scheduled_for: String,
     /// How late it is.
     pub late_by: Duration,
+}
+
+impl ScheduleRunRef {
+    /// The schedule's ref: the `caller` of what it does.
+    pub(crate) fn schedule_ref(&self) -> String {
+        format!("schedule/{}", self.schedule_id)
+    }
+
+    /// The run, as its envelope names it.
+    pub(super) fn named(&self) -> ScheduledRun<'_> {
+        ScheduledRun {
+            schedule_id: &self.schedule_id,
+            schedule_name: &self.name,
+            run_id: &self.run_id,
+            trigger: self.trigger,
+            scheduled_for: &self.scheduled_for,
+            late_by: self.late_by,
+        }
+    }
 }
 
 /// Who is starting the session.
@@ -227,7 +246,7 @@ impl Origin {
     pub(crate) fn caller_ref(&self) -> String {
         match self {
             Origin::Agent { caller, .. } => caller.key(),
-            Origin::Schedule(run) => format!("schedule/{}", run.schedule_id),
+            Origin::Schedule(run) => run.schedule_ref(),
         }
     }
 
@@ -583,12 +602,7 @@ impl LaunchPlan {
             }
             Origin::Schedule(run) => {
                 let envelope = ScheduleEnvelope {
-                    schedule_id: &run.schedule_id,
-                    schedule_name: &run.name,
-                    run_id: &run.run_id,
-                    trigger: run.trigger,
-                    scheduled_for: &run.scheduled_for,
-                    late_by: run.late_by,
+                    run: run.named(),
                     report_to: (!self.report_to.is_empty()).then_some(self.report_to.as_str()),
                     account: self.account.as_ref(),
                     permission: self.choices.permission.as_deref(),

@@ -27,7 +27,7 @@ use super::store::{self, ms, ms_of, Stored};
 use crate::agents::AgentsCaller;
 use crate::credential_settings::{PrimaryCaller, PrimaryWords};
 
-use super::{flag, new_id, reschedule, runner, sanitize_name, switch, timing, validated_cwd, validated_expr, write_failed, ScheduleState};
+use super::{flag, message, new_id, reschedule, runner, sanitize_name, switch, timing, validated_cwd, validated_expr, write_failed, ScheduleState};
 
 /// What the refusals of the approve route say.
 const APPROVE_WORDS: PrimaryWords = PrimaryWords {
@@ -83,8 +83,10 @@ pub(super) fn check_gap(writer: &Writer, trigger: &ScheduleTrigger) -> Result<()
 /// text would be one more line of prompt. One that `was` there already is a
 /// person's, and no reason to refuse a change of something else.
 fn check_report_to(writer: &Writer, was: Option<&ScheduleAction>, action: &ScheduleAction) -> Result<(), ApiError> {
-    let ScheduleAction::StartSession(start) = action;
-    let same = was.is_some_and(|ScheduleAction::StartSession(was)| was.report_to == start.report_to);
+    let ScheduleAction::StartSession(start) = action else {
+        return Ok(());
+    };
+    let same = matches!(was, Some(ScheduleAction::StartSession(was)) if was.report_to == start.report_to);
     let is_ref = |to: &str| {
         let id = AgentsCaller::parse(to).map(|session| session.id().to_string()).unwrap_or_default();
         !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -128,8 +130,8 @@ fn check_rules(trigger: &ScheduleTrigger, jitter_seconds: u32, expires_at: Optio
     Ok(())
 }
 
-/// An action, checked against the CLI that will run it, with its directory
-/// resolved.
+/// An action, checked: a message with its session ([`message::checked`]), a
+/// start against the CLI that will run it, with its directory resolved.
 ///
 /// A task from the scheduled-task routes (`legacy_start`) is checked as those
 /// routes check it, and takes none of the start options. Any other schedule
@@ -138,7 +140,10 @@ fn check_rules(trigger: &ScheduleTrigger, jitter_seconds: u32, expires_at: Optio
 /// are checked against its CLI here as well, which `start_session` does not
 /// do: a mode the CLI does not have is refused now, not at every run.
 async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_start: bool) -> Result<ScheduleAction, ApiError> {
-    let ScheduleAction::StartSession(mut start) = action;
+    let mut start = match action {
+        ScheduleAction::StartSession(start) => start,
+        ScheduleAction::SendMessage(action) => return message::checked(state, action).await.map(ScheduleAction::SendMessage),
+    };
     start.model = Nullable(flag(start.model.0.as_deref()));
     start.effort = Nullable(flag(start.effort.0.as_deref()));
     start.permission = Nullable(flag(start.permission.0.as_deref()));
@@ -188,6 +193,11 @@ async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_
     Ok(ScheduleAction::StartSession(start))
 }
 
+/// The refusal of a change made to a schedule that is no longer as it was read.
+fn changed_meanwhile() -> ApiError {
+    ApiError::conflict("this schedule was changed at the same moment; read it again and make the change again")
+}
+
 /// The wire shape of one stored schedule, read back.
 fn read_back(state: &ScheduleState, id: &str) -> Result<Schedule, ApiError> {
     let db = store::db(&state.paths);
@@ -218,8 +228,9 @@ pub async fn list_schedules(State(state): State<ScheduleState>) -> Result<Json<S
     summary = "Create a schedule",
     responses(200 = "Schedule created"),
     errors(
-        400 = "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take",
-        409 = "This instance already holds the maximum number of schedules that are not completed or expired"
+        400 = "Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take",
+        404 = "The session a message is to go to was not found",
+        409 = "This instance already holds the maximum number of schedules that are not completed or expired, or the session a message is to go to is archived or cannot be sent one"
     )
 )]
 pub async fn create_schedule(
@@ -271,6 +282,8 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     };
     stored_body.set_trigger(&trigger);
     stored_body.set_action(&action);
+    message::settle(&mut stored_body, body.overlap.0)?;
+    message::note_author(&mut stored_body, None, writer);
     if let Writer::Agent(who) = writer {
         stored_body.set_created_by(who, key);
     }
@@ -302,9 +315,9 @@ pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: Schedul
     summary = "Update a schedule",
     responses(200 = "Schedule updated"),
     errors(
-        400 = "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take",
-        404 = "Schedule not found",
-        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, or it uses something this version does not know"
+        400 = "Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take",
+        404 = "Schedule not found, or the session a message is to go to",
+        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message is to go to is archived or cannot be sent one"
     )
 )]
 pub async fn update_schedule(
@@ -372,6 +385,8 @@ pub(crate) async fn update(
 
     let change = Change {
         patch: &patch,
+        writer,
+        checked_as_a_task: current_body.legacy_start,
         trigger,
         action,
         expires_at,
@@ -380,9 +395,7 @@ pub(crate) async fn update(
     let write = Write::new(writer, now, &state.drive.providers);
     let updated = store::update(&db, id, |stored| {
         if read.is_some_and(|read| stored.body.as_ref().is_none_or(|body| body.action != *read)) {
-            return Err(ApiError::conflict(
-                "this schedule was changed at the same moment; read it again and make the change again",
-            ));
+            return Err(changed_meanwhile());
         }
         if let Some(action) = &change.action {
             check_report_to(writer, stored.action().as_ref(), action)?;
@@ -447,6 +460,11 @@ pub(crate) fn known(db: &Db, id: &str) -> Result<Stored, ApiError> {
 struct Change<'a> {
     /// The fields that need no checking.
     patch: &'a ScheduleUpdate,
+    /// Who asks for it.
+    writer: &'a Writer,
+    /// Whether a new start was checked as one of the scheduled-task routes'
+    /// tasks (`legacyStart`).
+    checked_as_a_task: bool,
     /// A new trigger, checked.
     trigger: Option<ScheduleTrigger>,
     /// A new action, checked against its CLI.
@@ -472,7 +490,14 @@ fn apply_update(stored: &mut Stored, change: &Change<'_>, now: SystemTime) -> Re
         rescheduled = true;
     }
     if let Some(action) = &change.action {
+        // Another change can have made it send a message meanwhile, which ends
+        // its being such a task: its start is then held to other rules.
+        if matches!(action, ScheduleAction::StartSession(_)) && body.legacy_start != change.checked_as_a_task {
+            return Err(changed_meanwhile());
+        }
+        let before = body.action();
         body.set_action(action);
+        message::note_author(body, before.as_ref(), change.writer);
     }
     if let Some(jitter) = patch.jitter_seconds.0 {
         rescheduled |= body.jitter_seconds != jitter;
@@ -481,6 +506,7 @@ fn apply_update(stored: &mut Stored, change: &Change<'_>, now: SystemTime) -> Re
     if let Some(overlap) = patch.overlap.0 {
         body.overlap = Some(overlap);
     }
+    message::settle(body, patch.overlap.0)?;
     if let Some(missed) = patch.missed.0 {
         body.missed = Some(missed);
     }
@@ -593,7 +619,8 @@ pub async fn run_schedule(
 
 /// Run a schedule now, for `writer`. A session's runs all count against the
 /// hour's scheduled starts, also those of the scheduled-task routes' tasks,
-/// which nothing else counts.
+/// which nothing else counts; a message counts for the session it goes to,
+/// whoever runs it.
 pub(crate) async fn run(state: &ScheduleState, writer: &Writer, id: &str) -> Result<ScheduleRun, ApiError> {
     let stored = known(&store::db(&state.paths), id)?;
     if approval::is_waiting(&stored) {
@@ -700,9 +727,10 @@ mod tests {
         );
         // 200 characters written out, whatever the names' own length.
         for title in [format!("{}{{date}}", "x".repeat(190)), format!("{}{{time}}", "x".repeat(195))] {
-            let ScheduleAction::StartSession(kept) = validated_action(&state, ScheduleAction::StartSession(titled(title.clone())), false)
+            let kept = validated_action(&state, ScheduleAction::StartSession(titled(title.clone())), false)
                 .await
                 .expect("a run can have it");
+            let ScheduleAction::StartSession(kept) = kept else { panic!("a start") };
             assert_eq!(kept.title.0, Some(title), "kept as it was given");
         }
     }
@@ -749,7 +777,7 @@ mod tests {
         )
         .await
         .expect("a schedule takes them");
-        let ScheduleAction::StartSession(kept) = kept;
+        let ScheduleAction::StartSession(kept) = kept else { panic!("a start") };
         assert_eq!(kept.title.0.as_deref(), Some("nightly"));
         assert_eq!(kept.report_to.0.as_deref(), Some("claude/boss"));
         assert_eq!(kept.account.0.as_deref(), Some("local"));
@@ -758,10 +786,12 @@ mod tests {
 
     /// Two changes each allowed against the schedule they were checked on
     /// can still meet in the write: a one-shot from one and a jitter from the
-    /// other is refused there.
+    /// other is refused there, and so is a start that was checked as a task of
+    /// the scheduled-task routes, on what has become no such task.
     #[test]
     fn a_change_is_checked_again_against_the_schedule_as_it_is() {
         let now = SystemTime::now();
+        let writer = Writer::Agent("claude/boss".into());
         let at = ScheduleTrigger::At(iso8601(now + Duration::from_secs(3600)));
         // As the other change left it: no longer recurring.
         let mut stored = schedule("s", at, testing::start("/w", "go"), ScheduleStatus::Active);
@@ -769,8 +799,10 @@ mod tests {
             jitter_seconds: droppen_http::openapi_ext::Optional(Some(60)),
             ..ScheduleUpdate::default()
         };
-        let change = Change {
+        let mut change = Change {
             patch: &patch,
+            writer: &writer,
+            checked_as_a_task: false,
             trigger: None,
             action: None,
             expires_at: None,
@@ -778,5 +810,23 @@ mod tests {
         };
         let refused = apply_update(&mut stored, &change, now).expect_err("a one-shot takes no jitter");
         assert_eq!(refused.status().as_u16(), 400);
+
+        let mut stored = schedule(
+            "s",
+            ScheduleTrigger::Cron("0 9 * * *".into()),
+            testing::start("/w", "go"),
+            ScheduleStatus::Active,
+        );
+        let unchanged = ScheduleUpdate::default();
+        change.patch = &unchanged;
+        change.action = Some(testing::start("/w", "other"));
+        for (task, checked_as_a_task) in [(false, true), (true, false)] {
+            stored.body_mut().legacy_start = task;
+            change.checked_as_a_task = checked_as_a_task;
+            let refused = apply_update(&mut stored, &change, now).expect_err("checked as something else");
+            assert_eq!(refused.status().as_u16(), 409);
+            change.checked_as_a_task = task;
+            assert!(apply_update(&mut stored, &change, now).expect("checked as what it is").is_some());
+        }
     }
 }

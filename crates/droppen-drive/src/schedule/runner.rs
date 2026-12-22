@@ -252,6 +252,8 @@ pub(crate) struct Claim {
     pub overlap: ScheduleOverlap,
     /// Whether it starts the way the scheduled-task routes always did.
     pub legacy_start: bool,
+    /// Who wrote its message, where that was not a person.
+    pub written_by: Option<String>,
     /// The run's id, minted now so the envelope can name it.
     pub run_id: String,
     /// How the run came about.
@@ -287,6 +289,7 @@ impl Claim {
             action: stored.action()?,
             overlap: body.overlap(),
             legacy_start: body.legacy_start,
+            written_by: body.parties.written_by.clone(),
             run_id: super::new_id(),
             trigger,
             scheduled_ms: ms(scheduled_for),
@@ -451,7 +454,10 @@ fn archive_due(state: &ScheduleState, db: &Db, now: SystemTime) {
 
 /// Do what a claimed run is for, record what happened, and hand back the run.
 pub(crate) async fn fire(state: &ScheduleState, claim: Claim) -> Option<ScheduleRun> {
-    let ScheduleAction::StartSession(action) = claim.action.clone();
+    let action = match claim.action.clone() {
+        ScheduleAction::StartSession(action) => action,
+        ScheduleAction::SendMessage(action) => return super::message::send(state, &claim, action).await,
+    };
 
     if claim.overlap == ScheduleOverlap::Skip {
         if let Some(reason) = still_busy(state, &claim.schedule_id) {
@@ -511,8 +517,8 @@ fn still_busy(state: &ScheduleState, schedule_id: &str) -> Option<&'static str> 
     state.drive.providers.schedule_busy(source, &id)
 }
 
-/// Record a run that started nothing, and tell the user's phone if there is
-/// one to tell.
+/// Record a run that started or sent nothing, and tell the user's phone if
+/// there is one to tell.
 ///
 /// Only *this* kind of failure: the run never started, so no turn exists and
 /// nothing downstream will ever report it. A session that starts and then goes
@@ -523,7 +529,7 @@ fn still_busy(state: &ScheduleState, schedule_id: &str) -> Option<&'static str> 
 /// hiding: the turn notification is Web Push to a subscribed browser, while this
 /// one is Bark to the phone [`droppen_notify::notify`] was configured with.
 pub(super) async fn failed(state: &ScheduleState, claim: &Claim, reason: String) -> Option<ScheduleRun> {
-    tracing::error!(schedule = %claim.name, reason, "a schedule could not start a session");
+    tracing::error!(schedule = %claim.name, reason, "a schedule's run failed");
     let run = record(state, claim, claim.run(ScheduleRunStatus::Failed, None, Some(reason.clone()))).await;
     alert(&state.paths, "scheduled task did not run", &claim.name, &reason).await;
     run
@@ -562,14 +568,15 @@ pub(super) async fn record(state: &ScheduleState, claim: &Claim, run: Run) -> Op
     }
 }
 
-/// What a timer's run means for a schedule's count: one more session started.
+/// What a timer's run means for a schedule's count: one more session started,
+/// or message sent.
 /// A one-shot was done when it was taken; a recurring one is done when the
 /// count reaches `maxRuns`, and has a next time again when [`advance`] held it
-/// back for a run that started nothing.
+/// back for a run that did nothing.
 fn settle(stored: &mut Stored, status: ScheduleRunStatus, now: SystemTime) {
     let Some(trigger) = stored.trigger() else { return };
     let body = stored.body_mut();
-    if status == ScheduleRunStatus::Started {
+    if status.is_done() {
         body.run_count = body.run_count.saturating_add(1);
     }
     if matches!(trigger, ScheduleTrigger::At(_)) {

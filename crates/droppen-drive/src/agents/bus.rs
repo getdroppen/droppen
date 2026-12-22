@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use droppen_http::config::{
     AgentSchedules, AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
-    DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR, DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
+    DEFAULT_AGENT_MAX_SCHEDULED_MESSAGES_PER_HOUR, DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR, DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
 };
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
@@ -24,8 +24,10 @@ use droppen_sessions::Source;
 use super::store::{AgentAccount, LOCAL_LOGIN_MARKER};
 
 mod schedule_envelope;
+mod scheduled_messages;
 
-pub use schedule_envelope::{wrap_schedule_prompt, ScheduleEnvelope};
+pub use schedule_envelope::{wrap_schedule_prompt, wrap_scheduled_message, ScheduleEnvelope, ScheduledRun};
+pub(super) use scheduled_messages::ScheduledMessageReservation;
 
 /// Maximum messages one caller may send to the same target inside [`RATE_WINDOW`].
 const RATE_LIMIT_MAX: usize = 6;
@@ -55,6 +57,8 @@ pub struct AgentsLimits {
     pub max_answers_per_minute: Option<usize>,
     /// Maximum sessions all schedules together start per hour (`None` = unlimited).
     pub max_scheduled_starts_per_hour: Option<usize>,
+    /// Maximum messages all schedules together send to one session per hour (`None` = unlimited).
+    pub max_scheduled_messages_per_hour: Option<usize>,
     /// What sessions may do with schedules.
     pub schedules: AgentSchedules,
 }
@@ -70,6 +74,8 @@ impl Default for AgentsLimits {
                 .then_some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize),
             max_scheduled_starts_per_hour: (DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR > 0)
                 .then_some(DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR as usize),
+            max_scheduled_messages_per_hour: (DEFAULT_AGENT_MAX_SCHEDULED_MESSAGES_PER_HOUR > 0)
+                .then_some(DEFAULT_AGENT_MAX_SCHEDULED_MESSAGES_PER_HOUR as usize),
             schedules: AgentSchedules::Manage,
         }
     }
@@ -82,6 +88,7 @@ impl From<&AgentsSettings> for AgentsLimits {
             max_active_spawned: settings.max_active_spawned(),
             max_answers_per_minute: settings.max_answers_per_minute(),
             max_scheduled_starts_per_hour: settings.max_scheduled_starts_per_hour(),
+            max_scheduled_messages_per_hour: settings.max_scheduled_messages_per_hour(),
             schedules: settings.schedules(),
         }
     }
@@ -124,6 +131,7 @@ impl BusState {
 #[derive(Default)]
 pub struct AgentsBus {
     state: Mutex<BusState>,
+    scheduled_messages: scheduled_messages::ScheduledMessages,
     /// Sends made under an idempotency key.
     pub(crate) keyed: super::routes::KeyedSends,
 }
@@ -386,6 +394,9 @@ pub enum ThrottleError {
     /// Schedules together started too many sessions inside the hourly window
     /// ([`AgentsLimits::max_scheduled_starts_per_hour`]).
     ScheduledStartRateLimited,
+    /// Schedules together sent one session too many messages inside the hourly
+    /// window ([`AgentsLimits::max_scheduled_messages_per_hour`]).
+    ScheduledMessageRateLimited,
 }
 
 impl AgentsBus {

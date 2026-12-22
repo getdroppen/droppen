@@ -13,16 +13,19 @@ use gotcha::axum::http::StatusCode;
 
 use droppen_http::error::ApiError;
 use droppen_provider::QueueOutcome;
-use droppen_sessions::{SessionSummary, Source};
+use droppen_sessions::{ScopeFilter, SessionSummary, Source};
 
 use crate::feed::global::GlobalFeed;
 use crate::Drive;
 
-use super::super::bus::{wrap_cross_session_message, DeliveryReservation, ThrottleError};
+use super::super::bus::{wrap_cross_session_message, wrap_scheduled_message, DeliveryReservation, ScheduledMessageReservation, ThrottleError};
 use super::super::store::{self, AgentSessionMeta, AuditAction};
 use super::super::token::AgentsCaller;
-use super::resolve::{bus_send_options, can_receive, sender_display_name, ResolvedTarget};
+use super::resolve::{bus_send_options, can_receive, is_chat, listed, resolve_target, sender_display_name};
+use super::start::ScheduleRunRef;
 use super::types::{QueuePosition, SendAgentMessageResponse, SendDeliveryMode, SendDeliveryStatus};
+
+pub(crate) use super::resolve::ResolvedTarget;
 
 /// Who a message is from. It decides the ref in the audit log, the envelope,
 /// the rate limit, and whose chain of automatic messages it belongs to.
@@ -36,6 +39,56 @@ pub(crate) enum Sender {
         /// Its lineage, for the same.
         meta: Option<AgentSessionMeta>,
     },
+    /// A schedule whose time came.
+    Schedule {
+        /// The run.
+        run: ScheduleRunRef,
+        /// Who wrote the message, as its envelope says it.
+        written_by: String,
+    },
+}
+
+/// The place a message takes in its sender's rate limits.
+enum Place<'a> {
+    /// A session's: the pair's minute, and a hop of its chain.
+    Session(DeliveryReservation<'a>),
+    /// A schedule's: the pair's minute and the target's hour.
+    Schedule(ScheduledMessageReservation<'a>),
+}
+
+impl Place<'_> {
+    /// The hop the message is; a timer's is none.
+    fn hop(&self) -> u32 {
+        match self {
+            Self::Session(place) => place.hop(),
+            Self::Schedule(_) => 0,
+        }
+    }
+
+    /// Keep it: the message was handed over.
+    fn commit(self) {
+        match self {
+            Self::Session(place) => place.commit(),
+            Self::Schedule(place) => place.commit(),
+        }
+    }
+
+    /// Give it back: the message was not handed over.
+    fn rollback(self) {
+        match self {
+            Self::Session(place) => place.rollback(),
+            Self::Schedule(place) => place.rollback(),
+        }
+    }
+}
+
+/// How a message was handed over, for the audit log.
+struct Handed {
+    mode: SendDeliveryMode,
+    queue_end: QueuePosition,
+    status: SendDeliveryStatus,
+    hop: u32,
+    interrupted: bool,
 }
 
 impl Sender {
@@ -43,25 +96,41 @@ impl Sender {
     fn caller_ref(&self) -> String {
         match self {
             Self::Session { caller, .. } => caller.key(),
+            Self::Schedule { run, .. } => run.schedule_ref(),
         }
     }
 
     /// Take a place in the sender's rate limit for `target_ref`.
-    fn reserve<'a>(&self, drive: &'a Drive, target_ref: &str) -> Result<DeliveryReservation<'a>, ApiError> {
-        match self {
-            Self::Session { caller, .. } => drive.agents.reserve(&caller.key(), target_ref, Instant::now()).map_err(|err| match err {
-                ThrottleError::RateLimited => ApiError::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "cross-session rate limit reached for this target; wait before sending again",
+    fn reserve<'a>(&self, drive: &'a Drive, target_ref: &str) -> Result<Place<'a>, ApiError> {
+        let (bus, now) = (&drive.agents, Instant::now());
+        let place = match self {
+            Self::Session { caller, .. } => bus.reserve(&caller.key(), target_ref, now).map(Place::Session),
+            Self::Schedule { run, .. } => bus.reserve_scheduled_message(&run.schedule_ref(), target_ref, now).map(Place::Schedule),
+        };
+        place.map_err(|err| {
+            let why = match (err, self) {
+                (ThrottleError::RateLimited, Self::Session { .. }) => {
+                    "cross-session rate limit reached for this target; wait before sending again".to_string()
+                }
+                (ThrottleError::RateLimited, Self::Schedule { .. }) => {
+                    "this schedule has sent its session as many messages as a minute takes; wait before running it again".to_string()
+                }
+                (ThrottleError::ScheduledMessageRateLimited, _) => format!(
+                    "the hourly limit on messages schedules send to one session ({}/hour) is reached for {target_ref}",
+                    bus.limits().max_scheduled_messages_per_hour.unwrap_or(0)
                 ),
-                // Other calls' quotas: `reserve` refuses only on the pair's rate.
-                // Named rather than `_`, so a new refusal has to be placed here.
-                ThrottleError::StartRateLimited
-                | ThrottleError::ActiveSpawnLimitExceeded
-                | ThrottleError::AnswerRateLimited
-                | ThrottleError::ScheduledStartRateLimited => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached"),
-            }),
-        }
+                // Other calls' quotas. Named rather than `_`, so a new refusal
+                // has to be placed here.
+                (
+                    ThrottleError::StartRateLimited
+                    | ThrottleError::ActiveSpawnLimitExceeded
+                    | ThrottleError::AnswerRateLimited
+                    | ThrottleError::ScheduledStartRateLimited,
+                    _,
+                ) => "agent bus rate limit reached".to_string(),
+            };
+            ApiError::new(StatusCode::TOO_MANY_REQUESTS, why)
+        })
     }
 
     /// `message` in its envelope.
@@ -71,6 +140,7 @@ impl Sender {
                 let from_name = sender_display_name(&drive.paths, caller, summary.as_ref(), meta.as_ref());
                 wrap_cross_session_message(&caller.key(), &from_name, hop, message)
             }
+            Self::Schedule { run, written_by } => wrap_scheduled_message(&run.named(), written_by, message),
         }
     }
 
@@ -80,6 +150,27 @@ impl Sender {
             // The message carries the depth of the caller's turn into the
             // target's, and the caller now waits for the target.
             Self::Session { caller, .. } => super::status::note_bus_input(drive, source, id, Some(qid), &caller.key()),
+            // Nobody waits for the target, and no person spoke: the chain it
+            // is in goes on where it is, neither longer nor started over.
+            Self::Schedule { .. } => drive.agent_status.note_plugin_input(source, id, Some(qid)),
+        }
+    }
+
+    /// What the audit log says of the message.
+    fn summary(&self, handed: &Handed) -> String {
+        let status = handed.status.as_str();
+        match self {
+            Self::Session { .. } => format!(
+                "sent cross-session message (delivery={}, queue={}, status={status}, hop={}, interrupted={})",
+                handed.mode.as_str(),
+                handed.queue_end.as_str(),
+                handed.hop,
+                handed.interrupted
+            ),
+            Self::Schedule { run, written_by } => format!(
+                "sent a schedule's message (status={status}, run={}, trigger={}, written-by={written_by})",
+                run.run_id, run.trigger
+            ),
         }
     }
 }
@@ -98,6 +189,20 @@ pub(crate) struct Delivery {
     pub(crate) queue_position: Option<QueuePosition>,
     /// Why, for the audit log.
     pub(crate) reason: Option<String>,
+}
+
+/// The session `target` names, by its ref or its agent name, for a sender that
+/// is no session itself. An archived one is refused as that: a schedule may
+/// have been set for it long before.
+pub(crate) async fn find(drive: &Drive, target: &str) -> Result<ResolvedTarget, ApiError> {
+    if let Some(session) = AgentsCaller::parse(target.trim()) {
+        if drive.transcripts.is_archived(&drive.paths, session.source(), session.id()).await {
+            return Err(ApiError::conflict(format!("the session {} is archived", session.key())));
+        }
+    }
+    let (_, sessions) = listed(drive, ScopeFilter::Owned).await;
+    let eligible: Vec<&SessionSummary> = sessions.iter().filter(|session| !is_chat(&drive.paths, session)).collect();
+    resolve_target(drive, target, &eligible, &store::all_meta(&drive.paths)).await
 }
 
 /// Refuse a target that takes no message from another session, now or later.
@@ -241,12 +346,13 @@ pub(crate) async fn deliver(drive: Arc<Drive>, global: Arc<GlobalFeed>, delivery
             action: "send_message",
             target_ref: Some(&target_ref),
             request_id: Some(&qid),
-            summary: &format!(
-                "sent cross-session message (delivery={}, queue={}, status={}, hop={hop}, interrupted={interrupted})",
-                mode.as_str(),
-                queue_end.as_str(),
-                delivery_status.as_str(),
-            ),
+            summary: &from.summary(&Handed {
+                mode,
+                queue_end,
+                status: delivery_status,
+                hop,
+                interrupted,
+            }),
             reason: reason.as_deref(),
             content: &message,
         },

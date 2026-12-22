@@ -13,6 +13,14 @@
 //! that name none; a task of the scheduled-task routes leaves that to the CLI
 //! instead, whose own settings may say anything.
 //!
+//! A message to a session that is there is safe, whatever that session may do:
+//! any session can send it one now, with `send_message`, and the message
+//! changes no permission mode. What a schedule adds is that it goes on, which
+//! its limits, the audit log and the list of schedules are for. So one that
+//! waits and is made to send a message instead waits no longer, as with a safe
+//! permission; and one made to start a session again is looked at as if it had
+//! never been approved.
+//!
 //! A word nothing here can place is not safe: a newer CLI may take it to skip
 //! every question. An ACP agent has modes of its own, none of which are known
 //! here, so whichever a session names is looked at by a person.
@@ -102,8 +110,10 @@ pub(crate) struct Write<'a> {
 /// (see the [module](self)). Those of an action this binary does not know are
 /// not.
 fn is_safe(body: &Body, providers: &ProviderRegistry) -> bool {
-    let Some(ScheduleAction::StartSession(start)) = body.action() else {
-        return false;
+    let start = match body.action() {
+        Some(ScheduleAction::StartSession(start)) => start,
+        Some(ScheduleAction::SendMessage(_)) => return true,
+        None => return false,
     };
     match start.permission.0.as_deref() {
         Some(permission) => {
@@ -143,7 +153,8 @@ pub(crate) fn notice(start: &StartSessionAction, legacy_start: bool) -> String {
 pub(crate) fn refusal(stored: &Stored) -> ApiError {
     let reason = match stored.action() {
         Some(ScheduleAction::StartSession(start)) => reason(&start),
-        None => "it does something this version does not know",
+        // One that sends a message is safe, and does not wait.
+        Some(ScheduleAction::SendMessage(_)) | None => "it does something this version does not know",
     };
     ApiError::conflict(format!(
         "this schedule is waiting for approval: {reason}. It runs once a person approves it, or its permission is one that is known to be safe"

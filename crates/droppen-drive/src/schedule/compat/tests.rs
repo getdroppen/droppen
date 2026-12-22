@@ -1,7 +1,9 @@
 use serde_json::json;
 
 use super::*;
-use crate::schedule::model::{Origin, ScheduleAfterRun, ScheduleApproval, ScheduleMissed, ScheduleOverlap, StartSessionAction};
+use crate::schedule::model::{
+    Parties, ScheduleAfterRun, ScheduleApproval, ScheduleIfBusy, ScheduleMissed, ScheduleOverlap, SendMessageAction, StartSessionAction,
+};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_sessions::Source;
 
@@ -55,6 +57,15 @@ fn every_option() -> ScheduleAction {
     })
 }
 
+/// A message with every option set.
+fn every_message_option() -> ScheduleAction {
+    ScheduleAction::SendMessage(SendMessageAction {
+        target: "claude/a".into(),
+        message: "hi".into(),
+        if_busy: Optional(Some(ScheduleIfBusy::Skip)),
+    })
+}
+
 /// A definition with every key set, written out whole: a field added to
 /// [`Body`] does not compile here until it is in it, which is what
 /// [`a_new_key_is_a_decision_about_every_older_release`] sees it by.
@@ -82,9 +93,10 @@ fn every_key() -> Body {
             changed: vec!["prompt".into()],
             then: ScheduleStatus::Active,
         }),
-        origin: Origin {
+        parties: Parties {
             created_by: Some("claude/boss".into()),
             create_key: Some("k".into()),
+            written_by: Some("claude/boss".into()),
         },
         ignorable: vec!["note".into()],
         extra: Map::new(),
@@ -120,13 +132,13 @@ fn the_stored_text_stays_as_it_is() {
     // As written by a release without approvals, then what this one adds.
     let start = r#"{"name":"nightly","trigger":{"cron":"0 9 * * *"},"jitterSeconds":30,"action":{"kind":"start_session","source":"claude","cwd":"/w","prompt":"go","model":"opus","effort":"high","permission":"auto","acpAgent":"agent","account":"local","title":"nightly {date}","reportTo":"claude/boss","statusReceipts":false,"afterRun":"archive"},"overlap":"allow","missed":"run_once","expiresAt":"2027-03-12T00:00:00.000Z","maxRuns":3,"runCount":1,"legacyStart":true,"mirrored":true,"createdAt":"2027-01-01T00:00:00.000Z","updatedAt":"2027-01-01T00:00:00.000Z","finishedAt":"2027-03-12T00:00:00.000Z","problem":"why","problemAt":"2027-01-01T00:00:00.000Z","#;
     let end = r#""ignorable":["note"]}"#;
-    let ours = r#""approval":{"askedBy":"claude/boss","askedAt":"2027-01-01T00:00:00.000Z","changed":["prompt"],"then":"active"},"createdBy":"claude/boss","createKey":"k","#;
+    let ours = r#""approval":{"askedBy":"claude/boss","askedAt":"2027-01-01T00:00:00.000Z","changed":["prompt"],"then":"active"},"createdBy":"claude/boss","createKey":"k","writtenBy":"claude/boss","#;
     let unset = r#""approval":null,"createdBy":null,"createKey":null,"#;
 
     let whole = every_key();
     let mut before = every_key();
     before.approval = None;
-    before.origin = Origin::default();
+    before.parties = Parties::default();
     let text = |body: &Body| serde_json::to_string(body).expect("json");
     assert_eq!(text(&whole), format!("{start}{ours}{end}"));
     assert_eq!(text(&before), format!("{start}{unset}{end}"));
@@ -137,6 +149,42 @@ fn the_stored_text_stays_as_it_is() {
     ] {
         assert_eq!(read("active", &payload), (Some(body.clone()), Vec::new()), "{payload}");
     }
+}
+
+/// A message as it is stored, and what the release before it makes of that:
+/// `action.kind` is the one thing it does not know, and enough not to run it.
+#[test]
+fn the_stored_text_of_a_message_stays_as_it_is() {
+    let mut body = Body {
+        name: "wake up".into(),
+        ..Body::default()
+    };
+    body.set_trigger(&ScheduleTrigger::Cron("0 9 * * *".into()));
+    body.set_action(&every_message_option());
+    body.set_written_by(Some("claude/boss"));
+    body.set_created_by("claude/boss", None);
+    let text = serde_json::to_value(&body).expect("json");
+    assert_eq!(
+        text["action"].to_string(),
+        r#"{"kind":"send_message","target":"claude/a","message":"hi","ifBusy":"skip"}"#
+    );
+    assert_eq!(
+        (&text["writtenBy"], &text["ignorable"]),
+        (&json!("claude/boss"), &json!(["writtenBy", "createdBy", "createKey"]))
+    );
+    assert_eq!(read("active", &text.to_string()), (Some(body.clone()), Vec::new()));
+
+    // Written once, whoever writes it again; gone with its key.
+    body.set_written_by(Some("claude/other"));
+    body.set_created_by("claude/boss", Some("k"));
+    assert_eq!(body.ignorable, ["writtenBy", "createdBy", "createKey"]);
+    body.set_written_by(None);
+    assert_eq!(body.ignorable, ["createdBy", "createKey"]);
+    assert_eq!(
+        serde_json::to_value(&body).expect("json").get("writtenBy"),
+        None,
+        "a person's has no such key"
+    );
 }
 
 /// Whatever a key holds, a schedule reads whole or says what of it does not:
@@ -247,11 +295,27 @@ fn whatever_a_newer_release_added_is_named() {
         (vec![("trigger", json!({}))], vec!["trigger"]),
         (vec![("trigger", json!("0 9 * * *"))], vec!["trigger"]),
         (
-            vec![("action", json!({"kind": "send_message", "target": "claude/a", "message": "hi"}))],
-            vec!["action.kind \"send_message\""],
+            vec![("action", json!({"kind": "wave_at", "target": "claude/a", "message": "hi"}))],
+            vec!["action.kind \"wave_at\""],
         ),
         (vec![("action", json!({"source": "claude"}))], vec!["action.kind"]),
         (vec![("action", Value::Null)], vec!["action"]),
+        // What it does not know of a message, or misses.
+        (
+            vec![(
+                "action",
+                json!({"kind": "send_message", "target": "claude/a", "message": "hi", "ifBusy": "steer"}),
+            )],
+            vec!["action.ifBusy \"steer\""],
+        ),
+        (
+            vec![(
+                "action",
+                json!({"kind": "send_message", "target": "claude/a", "message": "hi", "cwd": "/w"}),
+            )],
+            vec!["action.cwd"],
+        ),
+        (vec![("action", json!({"kind": "send_message", "target": "claude/a"}))], vec!["action"]),
         // Less than an action needs.
         (vec![("action", json!({"kind": "start_session", "source": "claude"}))], vec!["action"]),
         (vec![("action.prompt", Value::Null)], vec!["action"]),
@@ -321,8 +385,8 @@ fn only_the_path_that_is_named_may_be_ignored() {
         ["action.afterRun \"delete\""]
     );
     assert_eq!(
-        only(json!(["action", "action.kind"]), &[("action", json!({"kind": "send_message"}))]),
-        ["action.kind \"send_message\""]
+        only(json!(["action", "action.kind"]), &[("action", json!({"kind": "wave_at"}))]),
+        ["action.kind \"wave_at\""]
     );
     assert_eq!(only(json!(["trigger.event"]), &[("trigger", json!({"event": "push"}))]), ["trigger"]);
     // Another kind of trigger beside the one that reads, in a shape of its own.
@@ -428,7 +492,7 @@ fn another_kind_of_action_takes_nothing_over() {
     let mut body: Body = serde_json::from_value(definition(&[
         (
             "action",
-            json!({"kind": "send_message", "target": "claude/a", "message": "hi", "note": "ask first"}),
+            json!({"kind": "wave_at", "target": "claude/a", "message": "hi", "note": "ask first"}),
         ),
         ("ignorable", json!(["action.note", "action.target"])),
     ]))
@@ -436,6 +500,8 @@ fn another_kind_of_action_takes_nothing_over() {
     let plain = ScheduleAction::StartSession(StartSessionAction::new(Source::Claude, "/w".into(), "go".into()));
     body.set_action(&plain);
     assert_eq!(body.action, again(&plain));
+    body.set_action(&every_message_option());
+    assert_eq!(body.action, again(&every_message_option()), "nor of one it knows");
 }
 
 /// Keys go where they were, and an object that was taken away is not brought
@@ -452,7 +518,7 @@ fn a_kept_key_goes_back_to_its_own_place() {
 ///
 /// Red here means a key was added, which every release before it answers by
 /// not running a schedule that has it set. If that is what the key is for,
-/// add it to the list, or to [`StartSessionAction::KEYS`]. If a release without
+/// add it to the list, or to the action's `KEYS`. If a release without
 /// it runs the schedule the same, name it in `ignorable` wherever it is written
 /// as well; see the module docs.
 #[test]
@@ -479,17 +545,23 @@ fn a_new_key_is_a_decision_about_every_older_release() {
             "problemAt",
             "runCount",
             "trigger",
-            "updatedAt"
+            "updatedAt",
+            "writtenBy"
         ]
     );
-    // Who created it changes no run, and says so.
+    // Who created it and who wrote its message change no run, and say so.
     let mut created = Body::default();
     created.set_created_by("claude/boss", Some("k"));
-    assert_eq!(created.ignorable, ["createdBy", "createKey"]);
+    created.set_written_by(Some("claude/boss"));
+    assert_eq!(created.ignorable, ["createdBy", "createKey", "writtenBy"]);
     let mut action = StartSessionAction::KEYS.to_vec();
     action.push("kind");
     action.sort_unstable();
     assert_eq!(keys(&again(&every_option())), action);
+    let mut message = SendMessageAction::KEYS.to_vec();
+    message.push("kind");
+    message.sort_unstable();
+    assert_eq!(keys(&again(&every_message_option())), message);
     for trigger in [ScheduleTrigger::Cron(String::new()), ScheduleTrigger::At(String::new())] {
         let key = match trigger {
             ScheduleTrigger::Cron(_) => "cron",
