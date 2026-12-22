@@ -3,9 +3,10 @@
 //!
 //! Unpacking holds the decompressed stream to [`MAX_DECOMPRESSED_BYTES`], caps
 //! total entries and regular files, refuses symlinks, hard links, absolute
-//! paths, `..` traversal, duplicate entries, and any reserved install-record
-//! name ([`RECORD_FILE`]), and validates the package's `droppen` manifest,
-//! engine range, and relative `.js`/`.mjs` entry module.
+//! paths, `..` traversal, duplicate entries, and the install record's own name
+//! ([`RECORD_FILE`], in any case) at the package root, and validates the
+//! package's `droppen` manifest, engine range, and relative `.js`/`.mjs` entry
+//! module.
 
 use std::fs;
 use std::io::{self, Read, Write};
