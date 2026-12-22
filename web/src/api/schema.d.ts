@@ -6174,8 +6174,9 @@ export interface components {
         /**
          * @description The body of `POST /api/schedules`.
          *
-         *     A field this version does not know is refused, here and in the action: a
-         *     schedule stored without it would run as something nobody asked for.
+         *     A field this version does not know is refused, here, in the trigger and in
+         *     the action: a schedule stored without it would run as something nobody
+         *     asked for.
          */
         ScheduleCreate: {
             /** @description What it does. */
@@ -11788,8 +11789,9 @@ export interface operations {
         /**
          * @description The body of `POST /api/schedules`.
          *
-         *     A field this version does not know is refused, here and in the action: a
-         *     schedule stored without it would run as something nobody asked for.
+         *     A field this version does not know is refused, here, in the trigger and in
+         *     the action: a schedule stored without it would run as something nobody
+         *     asked for.
          */
         requestBody: {
             content: {

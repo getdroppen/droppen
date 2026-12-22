@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 
 use gotcha::Schematic;
 
+use droppen_http::extract::ONE_FIELD;
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_sessions::Source;
 
@@ -77,6 +78,11 @@ pub enum ScheduleTrigger {
 }
 
 impl ScheduleTrigger {
+    /// Whether `key` names a kind of trigger this binary has.
+    pub(crate) fn has_key(key: &str) -> bool {
+        matches!(key, "cron" | "at")
+    }
+
     /// The trigger `key` and `value` make, if this binary knows it.
     pub(crate) fn of_key(key: &str, value: &Value) -> Option<Self> {
         serde_json::from_value(Value::Object(Map::from_iter([(key.to_string(), value.clone())]))).ok()
@@ -134,6 +140,13 @@ impl ScheduleAction {
             _ => Err("kind"),
         }
     }
+
+    /// Whether `key` is one an action of this kind has.
+    pub(crate) fn has_key(&self, key: &str) -> bool {
+        match self {
+            Self::StartSession(_) => key == "kind" || StartSessionAction::KEYS.contains(&key),
+        }
+    }
 }
 
 /// Start a new session in `cwd` on `source` with `prompt`.
@@ -182,6 +195,23 @@ pub struct StartSessionAction {
 }
 
 impl StartSessionAction {
+    /// The keys it has in JSON: whatever else a stored action holds, a newer
+    /// binary wrote.
+    pub(crate) const KEYS: [&'static str; 12] = [
+        "source",
+        "cwd",
+        "prompt",
+        "model",
+        "effort",
+        "permission",
+        "acpAgent",
+        "account",
+        "title",
+        "reportTo",
+        "statusReceipts",
+        "afterRun",
+    ];
+
     /// A start of `prompt` in `cwd` on `source`, with no flag and no start
     /// option set.
     pub fn new(source: Source, cwd: String, prompt: String) -> Self {
@@ -464,8 +494,9 @@ pub struct ScheduleRunsQuery {
 
 /// The body of `POST /api/schedules`.
 ///
-/// A field this version does not know is refused, here and in the action: a
-/// schedule stored without it would run as something nobody asked for.
+/// A field this version does not know is refused, here, in the trigger and in
+/// the action: a schedule stored without it would run as something nobody
+/// asked for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleCreate {
@@ -473,6 +504,7 @@ pub struct ScheduleCreate {
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub name: Optional<String>,
     /// When it fires.
+    #[serde(deserialize_with = "whole_trigger")]
     pub trigger: ScheduleTrigger,
     /// What it does.
     #[serde(deserialize_with = "whole_action")]
@@ -510,7 +542,7 @@ pub struct ScheduleUpdate {
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub name: Optional<String>,
     /// New trigger.
-    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    #[serde(default, deserialize_with = "whole_trigger_if_any", skip_serializing_if = "Optional::is_none")]
     pub trigger: Optional<ScheduleTrigger>,
     /// New action, whole.
     #[serde(default, deserialize_with = "whole_action_if_any", skip_serializing_if = "Optional::is_none")]
@@ -535,16 +567,42 @@ pub struct ScheduleUpdate {
     pub max_runs: Optional<u32>,
 }
 
+/// A trigger from a request: one of the two fields, and no other. A stored one
+/// is read more leniently ([`super::compat`]).
+///
+/// The errors here and in [`whole_action`] name no field: what a request says
+/// is not repeated to whoever sent it ([`droppen_http::extract::ApiJson`]).
+fn whole_trigger<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ScheduleTrigger, D::Error> {
+    use serde::de::Error;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Given {
+        cron: Option<String>,
+        at: Option<String>,
+    }
+    match Given::deserialize(deserializer)? {
+        Given { cron: Some(cron), at: None } => Ok(ScheduleTrigger::Cron(cron)),
+        Given { cron: None, at: Some(at) } => Ok(ScheduleTrigger::At(at)),
+        _ => Err(D::Error::custom(ONE_FIELD)),
+    }
+}
+
+/// [`whole_trigger`], for a field that may be left out.
+fn whole_trigger_if_any<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Optional<ScheduleTrigger>, D::Error> {
+    #[derive(Deserialize)]
+    struct Whole(#[serde(deserialize_with = "whole_trigger")] ScheduleTrigger);
+    Ok(Optional(Option::<Whole>::deserialize(deserializer)?.map(|Whole(trigger)| trigger)))
+}
+
 /// An action from a request, refused when it holds a field this version does
 /// not know. A stored one is read more leniently ([`super::compat`]).
 fn whole_action<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ScheduleAction, D::Error> {
     use serde::de::Error;
     let given = Value::deserialize(deserializer)?;
-    let unknown = compat::unknown_in_action(&given);
-    let action = serde_json::from_value(given).map_err(D::Error::custom)?;
-    match unknown.is_empty() {
+    let action = serde_json::from_value(given.clone()).map_err(D::Error::custom)?;
+    match compat::knows_action(&given, &action) {
         true => Ok(action),
-        false => Err(D::Error::custom(format!("unknown field {}", unknown.join(", ")))),
+        false => Err(D::Error::custom("unknown field in the action")),
     }
 }
 
@@ -609,8 +667,14 @@ pub struct Body {
 }
 
 impl Body {
+    /// Whether `key` is one this binary has, and not one [`Body::extra`] keeps.
+    pub(crate) fn has_key(key: &str) -> bool {
+        let alone = Map::from_iter([(key.to_string(), Value::Null)]);
+        !serde_json::from_value::<Self>(Value::Object(alone)).is_ok_and(|body| body.extra.contains_key(key))
+    }
+
     /// The trigger, if it is of a kind this binary knows. Whether it knows
-    /// all of it is [`compat::unknown`]'s to say.
+    /// all of it is [`compat::read`]'s to say.
     pub fn trigger(&self) -> Option<ScheduleTrigger> {
         let mut known = self
             .trigger
@@ -622,19 +686,21 @@ impl Body {
     }
 
     /// The action, if it is of a kind this binary knows. Whether it knows all
-    /// of it is [`compat::unknown`]'s to say.
+    /// of it is [`compat::read`]'s to say.
     pub fn action(&self) -> Option<ScheduleAction> {
         serde_json::from_value(self.action.clone()).ok()
     }
 
-    /// Replace the trigger, less what [`Body::ignorable`] names of it.
+    /// Replace the trigger. What only a newer binary knows of it, and says may
+    /// be ignored, stays ([`compat::carry_over`]).
     pub fn set_trigger(&mut self, trigger: &ScheduleTrigger) {
         let mut new = serde_json::to_value(trigger).unwrap_or(Value::Null);
         compat::carry_over("trigger", &self.trigger, &mut new, &self.ignorable);
         self.trigger = new;
     }
 
-    /// Replace the action, less what [`Body::ignorable`] names of it.
+    /// Replace the action. What only a newer binary knows of it, and says may
+    /// be ignored, stays ([`compat::carry_over`]).
     pub fn set_action(&mut self, action: &ScheduleAction) {
         let mut new = serde_json::to_value(action).unwrap_or(Value::Null);
         compat::carry_over("action", &self.action, &mut new, &self.ignorable);

@@ -19,8 +19,8 @@ use droppen_instance::paths::Paths;
 
 use super::compat;
 use super::model::{
-    Body, RunBody, Schedule, ScheduleAction, ScheduleList, ScheduleRun, ScheduleRunOutcome, ScheduleRunStatus, ScheduleRunTrigger, ScheduleStatus,
-    ScheduleTrigger, UnsupportedSchedule,
+    Body, RunBody, Schedule, ScheduleAction, ScheduleList, ScheduleRun, ScheduleRunArchive, ScheduleRunOutcome, ScheduleRunStatus,
+    ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger, UnsupportedSchedule,
 };
 
 /// How many schedules that are not yet completed or expired one instance may
@@ -67,15 +67,14 @@ pub(crate) struct Stored {
     pub(crate) row: ScheduleRow,
     /// Its payload, or `None` when it is not one this binary can read.
     pub(crate) body: Option<Body>,
-    /// What of it this binary does not know ([`compat::unknown`]).
+    /// What of it this binary does not know ([`compat::read`]).
     unknown: Vec<String>,
 }
 
 impl Stored {
     /// Decode a row.
     pub(crate) fn from_row(row: ScheduleRow) -> Self {
-        let body = serde_json::from_str::<Body>(&row.payload).ok();
-        let unknown = compat::unknown(&row.state, &row.payload);
+        let (body, unknown) = compat::read(&row.state, &row.payload);
         Self { row, body, unknown }
     }
 
@@ -120,9 +119,10 @@ impl Stored {
     }
 
     /// Whether everything about it is something this binary understands: only
-    /// then is it fired, changed or written back.
+    /// then is it fired, changed or written back. No is never without a reason
+    /// for [`Stored::unsupported`] to give.
     pub(crate) fn is_known(&self) -> bool {
-        self.unknown.is_empty() && self.status().is_some() && self.trigger().is_some() && self.action().is_some()
+        self.unknown.is_empty()
     }
 
     /// The wire shape of a schedule [`Stored::is_known`] says no to.
@@ -231,10 +231,11 @@ pub(crate) struct NewRun<'a> {
 pub(crate) struct Run {
     /// The row as it is in the table.
     pub(crate) row: RunRow,
-    /// Its payload, as far as this binary reads it.
-    pub(crate) body: RunBody,
-    /// The keys of its payload whose value this binary cannot read, written
-    /// back as they were.
+    /// Its payload, as far as this binary reads it. Written by the setters
+    /// only, so that what they set is not taken for what could not be read.
+    body: RunBody,
+    /// The keys of its payload whose value this binary cannot read and has not
+    /// set, written back as they were.
     unread: Map<String, Value>,
 }
 
@@ -283,6 +284,41 @@ impl Run {
         }
     }
 
+    /// Its payload, as far as this binary reads it.
+    pub(crate) fn body(&self) -> &RunBody {
+        &self.body
+    }
+
+    /// Set why it failed, or how its first turn did.
+    pub(crate) fn set_error(&mut self, error: Option<String>) {
+        self.unread.remove("error");
+        self.body.error = error;
+    }
+
+    /// Set what its start had to say.
+    pub(crate) fn set_warning(&mut self, warning: Option<String>) {
+        self.unread.remove("warning");
+        self.body.warning = warning;
+    }
+
+    /// Set where archiving its session has got to.
+    pub(crate) fn set_archive(&mut self, archive: Option<ScheduleRunArchive>) {
+        self.unread.remove("archive");
+        self.body.archive = archive;
+    }
+
+    /// Set when the next try to archive its session is due.
+    pub(crate) fn set_archive_due(&mut self, due_ms: Option<i64>) {
+        self.unread.remove("archiveDueMs");
+        self.body.archive_due_ms = due_ms;
+    }
+
+    /// Set why its session is not archived yet.
+    pub(crate) fn set_archive_error(&mut self, error: Option<String>) {
+        self.unread.remove("archiveError");
+        self.body.archive_error = error;
+    }
+
     /// What it did, if this binary knows the word.
     pub(crate) fn status(&self) -> Option<ScheduleRunStatus> {
         ScheduleRunStatus::parse(&self.row.status)
@@ -292,11 +328,8 @@ impl Run {
     fn to_row(&self) -> RunRow {
         let mut row = self.row.clone();
         let mut payload = serde_json::to_value(&self.body).unwrap_or_default();
-        for (key, value) in &self.unread {
-            // What this binary set since is newer than what it could not read.
-            if payload[key].is_null() {
-                payload[key] = value.clone();
-            }
+        if let Some(payload) = payload.as_object_mut() {
+            payload.extend(self.unread.clone());
         }
         row.payload = payload.to_string();
         row
@@ -477,7 +510,7 @@ pub(crate) fn finish_first_turn(db: &Db, session_ref: &str, outcome: ScheduleRun
         run.row.finished_ms = Some(at_ms.max(run.row.fired_ms));
         run.row.outcome = Some(outcome.as_str().to_string());
         if error.is_some() {
-            run.body.error = error;
+            run.set_error(error);
         }
         put_run(s, &run)?;
         Ok(true)

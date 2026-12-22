@@ -387,15 +387,25 @@ async fn a_schedule_from_a_newer_version_is_listed_refused_and_deletable() {
     let unsupported = &listed.unsupported[0];
     assert_eq!((unsupported.id.as_str(), unsupported.name.as_str()), (made.id.as_str(), "nightly"));
     assert_eq!(unsupported.unknown, ["action.timezone"]);
-    assert!(read_tasks(&state.paths).await.is_empty(), "nor is it a task the scheduled-task routes would show without it");
+    assert!(
+        read_tasks(&state.paths).await.is_empty(),
+        "nor is it a task the scheduled-task routes would show without it"
+    );
 
     let patch: ScheduleUpdate = serde_json::from_value(serde_json::json!({"enabled": false})).expect("a patch");
-    let change = refusal(update_schedule(State(state.clone()), ApiPath(made.id.clone()), ApiJson(patch)).await.expect_err("refused"));
+    let change = refusal(
+        update_schedule(State(state.clone()), ApiPath(made.id.clone()), ApiJson(patch))
+            .await
+            .expect_err("refused"),
+    );
     let run = refusal(run_schedule(State(state.clone()), ApiPath(made.id.clone())).await.expect_err("refused"));
     assert_eq!(change, (409, unsupported.reason.clone()));
     assert_eq!(run, change);
     assert_eq!(row(), newer, "byte for byte");
-    let runs = list_schedule_runs(State(state.clone()), ApiPath(made.id.clone()), ApiQuery(ScheduleRunsQuery::default())).await.expect("runs").0;
+    let runs = list_schedule_runs(State(state.clone()), ApiPath(made.id.clone()), ApiQuery(ScheduleRunsQuery::default()))
+        .await
+        .expect("runs")
+        .0;
     assert!(runs.runs.is_empty());
 
     delete_schedule(State(state.clone()), ApiPath(made.id.clone())).await.expect("deleted");

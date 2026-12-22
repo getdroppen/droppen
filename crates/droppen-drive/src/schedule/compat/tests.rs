@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::schedule::model::{ScheduleAfterRun, StartSessionAction};
+use crate::schedule::model::{ScheduleAfterRun, ScheduleMissed, ScheduleOverlap, StartSessionAction};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_sessions::Source;
 
@@ -24,6 +24,11 @@ fn definition(changes: &[(&str, Value)]) -> Value {
         }
     }
     definition
+}
+
+/// What is not known of a schedule in `state` with `payload`.
+fn unknown(state: &str, payload: &str) -> Vec<String> {
+    read(state, payload).1
 }
 
 /// What is not known of an active schedule with `changes`.
@@ -50,17 +55,41 @@ fn every_option() -> ScheduleAction {
     })
 }
 
-#[test]
-fn everything_this_binary_writes_is_known_to_it() {
-    let mut body = Body {
+/// A definition with every key set, written out whole: a field added to
+/// [`Body`] does not compile here until it is in it, which is what
+/// [`a_new_key_is_a_decision_about_every_older_release`] sees it by.
+fn every_key() -> Body {
+    Body {
         name: "nightly".into(),
+        trigger: json!({"cron": "0 9 * * *"}),
         jitter_seconds: 30,
+        action: again(&every_option()),
+        overlap: Some(ScheduleOverlap::Allow),
+        missed: Some(ScheduleMissed::RunOnce),
         expires_at: Some("2027-03-12T00:00:00.000Z".into()),
         max_runs: Some(3),
+        run_count: 1,
+        legacy_start: true,
+        mirrored: true,
+        created_at: "2027-01-01T00:00:00.000Z".into(),
+        updated_at: "2027-01-01T00:00:00.000Z".into(),
+        finished_at: Some("2027-03-12T00:00:00.000Z".into()),
         problem: Some("why".into()),
-        ..Body::default()
-    };
-    body.set_action(&every_option());
+        problem_at: Some("2027-01-01T00:00:00.000Z".into()),
+        ignorable: vec!["note".into()],
+        extra: Map::new(),
+    }
+}
+
+fn keys(value: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = value.as_object().expect("an object").keys().cloned().collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn everything_this_binary_writes_is_known_to_it() {
+    let mut body = every_key();
     for trigger in [
         ScheduleTrigger::Cron("0 9 * * *".into()),
         ScheduleTrigger::At("2027-03-12T00:00:00.000Z".into()),
@@ -68,10 +97,87 @@ fn everything_this_binary_writes_is_known_to_it() {
         body.set_trigger(&trigger);
         let payload = serde_json::to_string(&body).expect("json");
         for state in ["active", "paused", "completed", "expired"] {
-            assert_eq!(unknown(state, &payload), Vec::<String>::new(), "{state} {payload}");
+            assert_eq!(read(state, &payload), (Some(body.clone()), Vec::new()), "{state} {payload}");
         }
     }
     assert!(of(&[]).is_empty(), "a definition without the keys that are not set");
+}
+
+/// Whatever a key holds, a schedule reads whole or says what of it does not:
+/// none runs that this binary cannot read, and none is held without a reason.
+/// `null` in a key is as good as no such key, and what the definition says may
+/// be ignored changes nothing about the keys this binary has.
+#[test]
+fn a_schedule_reads_whole_or_says_why_not() {
+    let values = [
+        json!(null),
+        json!(false),
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!(""),
+        json!("x"),
+        json!([]),
+        json!([null]),
+        json!({}),
+        json!({"a": 1}),
+    ];
+    let mut known = keys(&again(&every_key()));
+    known.extend(["trigger.cron", "trigger.at", "action.kind"].map(String::from));
+    known.extend(StartSessionAction::KEYS.map(|key| format!("action.{key}")));
+    let newer = ["onlyOnPower", "trigger.timezone", "action.sandbox"].map(String::from);
+    let needed = [
+        "trigger",
+        "trigger.cron",
+        "action",
+        "action.kind",
+        "action.source",
+        "action.cwd",
+        "action.prompt",
+    ];
+    for path in known.iter().chain(&newer) {
+        for value in &values {
+            let definition = definition(&[(path, value.clone())]);
+            let (body, unknown) = read("active", &definition.to_string());
+            let whole = body.as_ref().is_some_and(|body| body.trigger().is_some() && body.action().is_some());
+            assert!(whole || !unknown.is_empty(), "{path}: {value}: it does not read, and no reason is given");
+            assert!(unknown.iter().all(|what| !what.is_empty()), "{path}: {value}: {unknown:?}");
+            if value.is_null() {
+                assert_eq!(unknown.is_empty(), !needed.contains(&path.as_str()), "{path}: {unknown:?}");
+            }
+            if path == "ignorable" {
+                continue;
+            }
+            let excused = of(&[(path, value.clone()), ("ignorable", json!([path]))]);
+            match newer.contains(path) {
+                true => assert!(excused.is_empty(), "{path}: {value}: {excused:?}"),
+                false => assert_eq!(excused, unknown, "{path}: {value}: only a key this binary does not have can be ignored"),
+            }
+        }
+    }
+}
+
+/// A key of its own that is `null` reads as the default, whatever its type.
+#[test]
+fn a_null_reads_as_a_key_that_is_not_there() {
+    let whole = again(&every_key());
+    for key in keys(&whole) {
+        if key == "trigger" || key == "action" {
+            continue;
+        }
+        let (mut null, mut absent) = (whole.clone(), whole.clone());
+        null[key.as_str()] = Value::Null;
+        absent.as_object_mut().expect("an object").remove(&key);
+        let (body, unknown) = read("active", &null.to_string());
+        assert_eq!((body.is_some(), unknown), (true, Vec::new()), "{key}");
+        assert_eq!(body, read("active", &absent.to_string()).0, "{key}");
+    }
+    let (body, _) = read(
+        "active",
+        &definition(&[("ignorable", Value::Null), ("onlyOnPower", Value::Null)]).to_string(),
+    );
+    let back = again(&body.expect("it reads"));
+    assert!(back["ignorable"] == json!([]) && back.get("onlyOnPower") == Some(&Value::Null), "{back}");
 }
 
 /// Everything a newer release can put where this one does not look for it is
@@ -183,6 +289,18 @@ fn only_the_path_that_is_named_may_be_ignored() {
         ["action.kind \"send_message\""]
     );
     assert_eq!(only(json!(["trigger.event"]), &[("trigger", json!({"event": "push"}))]), ["trigger"]);
+    // Another kind of trigger beside the one that reads, in a shape of its own.
+    assert_eq!(
+        only(json!(["trigger.at"]), &[("trigger.at", json!({"until": "2027-01-01"}))]),
+        ["trigger.at"]
+    );
+    assert_eq!(
+        only(
+            json!(["trigger.cron"]),
+            &[("trigger", json!({"cron": ["0 9 * * *"], "at": "2027-03-12T00:00:00Z"}))]
+        ),
+        ["trigger.cron"]
+    );
     // A list this binary cannot read allows nothing.
     assert_eq!(
         only(json!({"note": true}), &[("note", json!("x"))]).len(),
@@ -191,17 +309,30 @@ fn only_the_path_that_is_named_may_be_ignored() {
     );
 }
 
-/// A key inside an object this binary has, which it would drop.
+/// A key inside an object or a list this binary has, which it would drop.
 #[test]
-fn a_key_deep_in_an_object_is_found_by_its_path() {
+fn a_key_deep_inside_a_value_is_found_by_its_path() {
+    let lost = |given: Value, kept: Value, ignorable: &[&str]| {
+        let ignorable: Vec<String> = ignorable.iter().map(|path| path.to_string()).collect();
+        let mut reader = Reader::new(&ignorable);
+        reader.lost("action.sandbox", &given, Some(&kept));
+        reader.found
+    };
     let given = json!({"mode": "strict", "limits": {"cpu": 2, "gpu": 1, "none": null}});
     let kept = json!({"mode": "strict", "limits": {"cpu": 2}});
-    let mut found = Vec::new();
-    lost("action.sandbox", &given, &kept, &[], &mut found);
-    assert_eq!(found, ["action.sandbox.limits.gpu"]);
-    found.clear();
-    lost("action.sandbox", &given, &kept, &["action.sandbox.limits.gpu".to_string()], &mut found);
-    assert!(found.is_empty());
+    assert_eq!(lost(given.clone(), kept.clone(), &[]), ["action.sandbox.limits.gpu"]);
+    assert!(lost(given, kept, &["action.sandbox.limits.gpu"]).is_empty());
+
+    // Every element of a list, each path once.
+    let given = json!([{"kind": "a", "deny": true}, {"kind": "b"}, null, {"kind": "c", "deny": true, "when": [{"on": 1}]}]);
+    let kept = json!([{"kind": "a"}, {"kind": "b"}, null, {"kind": "c", "when": [{}]}]);
+    assert_eq!(lost(given.clone(), kept.clone(), &[]), ["action.sandbox.deny", "action.sandbox.when.on"]);
+    assert_eq!(lost(given.clone(), kept.clone(), &["action.sandbox.deny"]), ["action.sandbox.when.on"]);
+    assert!(lost(kept.clone(), kept, &[]).is_empty(), "nothing is lost of what it knows");
+    // Elements it left out: the list itself, which it has, so none may be ignored.
+    for kept in [json!([{"kind": "a"}]), json!(null)] {
+        assert_eq!(lost(given.clone(), kept, &["action.sandbox"]), ["action.sandbox"]);
+    }
 }
 
 /// Replacing the action or the trigger of a schedule keeps the keys that may
@@ -233,21 +364,65 @@ fn what_may_be_ignored_outlives_a_change() {
     assert_eq!(unknown("active", &payload.to_string()), Vec::<String>::new(), "and it still runs");
 }
 
-/// The keys a definition may hold in the first release that has schedules.
+/// A key this binary knows is as the change has it, whatever the definition
+/// says may be ignored of it: the release that wrote that did not know which
+/// keys this one has.
+#[test]
+fn what_was_cleared_stays_cleared() {
+    let stored = definition(&[
+        ("action.title", json!("old")),
+        ("action.note", json!("ask first")),
+        ("action.gone", Value::Null),
+        ("action.other", json!("not to be ignored")),
+        ("ignorable", json!(["trigger.cron", "action.title", "action.note", "action.gone"])),
+    ]);
+    let mut body: Body = serde_json::from_value(stored).expect("a body");
+    let plain = ScheduleAction::StartSession(StartSessionAction::new(Source::Codex, "/w".into(), "go".into()));
+    body.set_action(&plain);
+    let mut expected = again(&plain);
+    expected["note"] = json!("ask first");
+    assert_eq!(body.action, expected);
+    body.set_trigger(&ScheduleTrigger::At("2027-03-12T00:00:00.000Z".into()));
+    assert_eq!(body.trigger, json!({"at": "2027-03-12T00:00:00.000Z"}), "of one kind, not of two");
+}
+
+/// Of an action of another kind nothing is kept.
+#[test]
+fn another_kind_of_action_takes_nothing_over() {
+    let mut body: Body = serde_json::from_value(definition(&[
+        (
+            "action",
+            json!({"kind": "send_message", "target": "claude/a", "message": "hi", "note": "ask first"}),
+        ),
+        ("ignorable", json!(["action.note", "action.target"])),
+    ]))
+    .expect("a body");
+    let plain = ScheduleAction::StartSession(StartSessionAction::new(Source::Claude, "/w".into(), "go".into()));
+    body.set_action(&plain);
+    assert_eq!(body.action, again(&plain));
+}
+
+/// Keys go where they were, and an object that was taken away is not brought
+/// back for one of them.
+#[test]
+fn a_kept_key_goes_back_to_its_own_place() {
+    let old = json!({"limits": {"cpu": 2, "gpu": 1}, "gone": {"gpu": 1}});
+    let mut new = json!({"limits": {"cpu": 3}, "mode": "strict"});
+    fill("action", &old, &mut new, &|path| path.ends_with(".gpu"));
+    assert_eq!(new, json!({"limits": {"cpu": 3, "gpu": 1}, "mode": "strict"}));
+}
+
+/// The keys a definition may hold.
 ///
 /// Red here means a key was added, which every release before it answers by
 /// not running a schedule that has it set. If that is what the key is for,
-/// add it to the list. If a release without it runs the schedule the same,
-/// name it in `ignorable` wherever it is written as well; see the module docs.
+/// add it to the list, or to [`StartSessionAction::KEYS`]. If a release without
+/// it runs the schedule the same, name it in `ignorable` wherever it is written
+/// as well; see the module docs.
 #[test]
 fn a_new_key_is_a_decision_about_every_older_release() {
-    let keys = |value: Value| -> Vec<String> { value.as_object().expect("an object").keys().cloned().collect() };
-    let sorted = |mut keys: Vec<String>| {
-        keys.sort();
-        keys
-    };
     assert_eq!(
-        sorted(keys(again(&Body::default()))),
+        keys(&again(&every_key())),
         [
             "action",
             "createdAt",
@@ -268,31 +443,29 @@ fn a_new_key_is_a_decision_about_every_older_release() {
             "updatedAt"
         ]
     );
-    assert_eq!(
-        sorted(keys(again(&every_option()))),
-        [
-            "account",
-            "acpAgent",
-            "afterRun",
-            "cwd",
-            "effort",
-            "kind",
-            "model",
-            "permission",
-            "prompt",
-            "reportTo",
-            "source",
-            "statusReceipts",
-            "title"
-        ]
-    );
+    let mut action = StartSessionAction::KEYS.to_vec();
+    action.push("kind");
+    action.sort_unstable();
+    assert_eq!(keys(&again(&every_option())), action);
+    for trigger in [ScheduleTrigger::Cron(String::new()), ScheduleTrigger::At(String::new())] {
+        let key = match trigger {
+            ScheduleTrigger::Cron(_) => "cron",
+            ScheduleTrigger::At(_) => "at",
+        };
+        assert_eq!(keys(&again(&trigger)), [key]);
+        assert!(ScheduleTrigger::has_key(key), "{key}");
+    }
+    assert!(!ScheduleTrigger::has_key("event"));
 }
 
 /// A request cannot leave something for this binary to drop: a field it does
-/// not know is refused, `ignorable` with the rest, wherever it is.
+/// not know is refused, `ignorable` with the rest, wherever it is and `null`
+/// or not. A field it does know may be `null`. What is said names the place and
+/// not the field, which may be a secret in the wrong place.
 #[test]
 fn a_request_with_a_field_this_binary_does_not_know_is_refused() {
     use crate::schedule::model::{ScheduleCreate, ScheduleUpdate};
+    use droppen_http::extract::deserialize_json;
     let create = |changes: &[(&str, Value)]| {
         let mut body = json!({
             "trigger": {"cron": "0 9 * * *"},
@@ -301,33 +474,65 @@ fn a_request_with_a_field_this_binary_does_not_know_is_refused() {
         for (path, value) in changes {
             match path.split_once('.') {
                 Some((object, key)) => body[object][key] = value.clone(),
-                None => body[*path] = value.clone(),
+                None => body[path] = value.clone(),
             }
         }
         body
     };
-    serde_json::from_value::<ScheduleCreate>(create(&[("action.title", json!("t"))])).expect("a body it knows");
-    for (path, value) in [
-        ("ignorable", json!(["action.timezone"])),
-        ("timezone", json!("UTC")),
-        ("action.ignorable", json!(["action.timezone"])),
-        ("action.timezone", json!("UTC")),
-        ("trigger.timezone", json!("UTC")),
+    let bytes = |body: &Value| body.to_string().into_bytes();
+    let known = |body: &Value| deserialize_json::<ScheduleCreate>(&bytes(body)).unwrap_or_else(|refused| panic!("{body}: {refused:?}"));
+    known(&create(&[("action.title", json!("t"))]));
+    for key in [
+        "model",
+        "effort",
+        "permission",
+        "acpAgent",
+        "account",
+        "title",
+        "reportTo",
+        "statusReceipts",
+        "afterRun",
     ] {
+        known(&create(&[(&format!("action.{key}"), Value::Null)]));
+    }
+    let at = "2027-03-12T00:00:00Z";
+    let one_shot = known(&create(&[("trigger", json!({"cron": null, "at": at}))]));
+    assert_eq!(one_shot.trigger, ScheduleTrigger::At(at.into()));
+
+    let mut refused = Vec::new();
+    for value in [json!("UTC"), json!(["action.timezone"]), Value::Null] {
+        for (path, says) in [
+            ("ignorable", "invalid JSON body: unknown field"),
+            ("timezone", "invalid JSON body: unknown field"),
+            ("action.ignorable", "action: unknown field"),
+            ("action.timezone", "action: unknown field"),
+            ("trigger.timezone", "trigger: unknown field"),
+        ] {
+            refused.push((path, value.clone(), says));
+        }
+    }
+    refused.extend([
+        ("trigger.at", json!(at), "trigger: exactly one field is allowed"),
+        ("trigger", json!({}), "trigger: exactly one field is allowed"),
+        ("trigger.cron", Value::Null, "trigger: exactly one field is allowed"),
+        ("trigger.cron", json!(5), "trigger.cron: invalid type"),
+        ("trigger", json!("0 9 * * *"), "trigger: invalid type"),
+    ]);
+    for (path, value, says) in refused {
         let body = create(&[(path, value)]);
-        let key = path.rsplit('.').next().unwrap_or(path);
-        let refused = serde_json::from_value::<ScheduleCreate>(body.clone()).expect_err(path).to_string();
-        assert!(path == "trigger.timezone" || refused.contains(key), "{path}: {refused}");
+        let error = deserialize_json::<ScheduleCreate>(&bytes(&body)).expect_err(path).to_string();
+        assert_eq!(error, says, "{body}");
 
         // The same field in a change, which leaves the rest alone.
         let part = path.split('.').next().unwrap_or(path);
         let patch = json!({ part: body[part] });
-        assert!(serde_json::from_value::<ScheduleUpdate>(patch.clone()).is_err(), "{patch}");
+        let error = deserialize_json::<ScheduleUpdate>(&bytes(&patch)).expect_err(path).to_string();
+        assert_eq!(error, says, "{patch}");
     }
-    let known = serde_json::from_value::<ScheduleUpdate>(json!({"action": create(&[])["action"]})).expect("a change it knows");
-    assert!(known.action.0.is_some());
-    assert!(serde_json::from_value::<ScheduleUpdate>(json!({"enabled": false}))
-        .expect("no action")
-        .action
-        .is_none());
+
+    let change = deserialize_json::<ScheduleUpdate>(&bytes(&create(&[]))).expect("a change it knows");
+    assert!(change.action.0.is_some());
+    assert_eq!(change.trigger.0, Some(ScheduleTrigger::Cron("0 9 * * *".into())));
+    let change = deserialize_json::<ScheduleUpdate>(br#"{"enabled": false, "trigger": null, "action": null}"#).expect("neither");
+    assert!(change.action.is_none() && change.trigger.is_none());
 }

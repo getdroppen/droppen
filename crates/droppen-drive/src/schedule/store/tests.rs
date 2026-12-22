@@ -113,6 +113,9 @@ fn a_newer_schedule_that_uses_nothing_unknown_runs_and_keeps_its_keys() {
         "trigger": {"cron": "* * * * *", "timezone": null, "note": "mornings"},
         "action": {"kind": "start_session", "source": "claude", "cwd": "/w", "prompt": "go", "sandbox": null, "note": "ask first"},
         "onlyOnPower": null,
+        "jitterSeconds": null,
+        "legacyStart": null,
+        "mirrored": null,
         "color": "red",
         "ignorable": ["trigger.note", "action.note", "color"],
     });
@@ -199,6 +202,77 @@ fn a_run_keeps_what_this_binary_cannot_read_of_it() {
         (7, Some("careful")),
         "and the rest of it reads"
     );
+}
+
+/// A key this binary sets or clears on a run is as it left it, whatever it
+/// held before; one it does not touch keeps a value this binary cannot read.
+#[test]
+fn what_this_binary_sets_on_a_run_is_not_undone_by_what_it_could_not_read() {
+    let unread = serde_json::json!({
+        "lateByMs": "10s",
+        "error": {"code": 1},
+        "warning": ["careful"],
+        "archive": "deferred",
+        "archiveDueMs": "soon",
+        "archiveError": {"code": "busy"},
+    });
+    let read = || {
+        Run::from_row(RunRow {
+            id: "r".into(),
+            schedule_id: "t".into(),
+            scheduled_ms: 0,
+            fired_ms: 0,
+            status: "started".into(),
+            session_ref: None,
+            finished_ms: None,
+            outcome: None,
+            payload: unread.to_string(),
+        })
+    };
+    let written = |run: &Run| serde_json::from_str::<Value>(&run.to_row().payload).expect("json");
+    let mut untouched = written(&read());
+    assert_eq!(untouched["trigger"], Value::Null, "a key it did not have");
+    untouched.as_object_mut().expect("an object").remove("trigger");
+    assert_eq!(untouched, unread);
+
+    type Set = fn(&mut Run);
+    let sets: [(&str, Set, Set, Value); 5] = [
+        ("error", |run| run.set_error(Some("no".into())), |run| run.set_error(None), "no".into()),
+        (
+            "warning",
+            |run| run.set_warning(Some("no".into())),
+            |run| run.set_warning(None),
+            "no".into(),
+        ),
+        (
+            "archive",
+            |run| run.set_archive(Some(ScheduleRunArchive::GaveUp)),
+            |run| run.set_archive(None),
+            "gave_up".into(),
+        ),
+        (
+            "archiveDueMs",
+            |run| run.set_archive_due(Some(5)),
+            |run| run.set_archive_due(None),
+            5.into(),
+        ),
+        (
+            "archiveError",
+            |run| run.set_archive_error(Some("no".into())),
+            |run| run.set_archive_error(None),
+            "no".into(),
+        ),
+    ];
+    for (key, set, clear, value) in sets {
+        for (change, expected) in [(set, value), (clear, Value::Null)] {
+            let mut run = read();
+            change(&mut run);
+            let mut after = unread.clone();
+            after[key] = expected;
+            after["trigger"] = Value::Null;
+            assert_eq!(written(&run), after, "{key}");
+        }
+    }
 }
 
 #[test]

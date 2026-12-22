@@ -488,7 +488,7 @@ async fn a_started_session_that_went_away_is_marked_exited() {
             session_ref: Some("claude/gone".into()),
             error: None,
         });
-        gone.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+        gone.set_archive(Some(crate::schedule::model::ScheduleRunArchive::Pending));
         store::put_run(s, &gone)?;
         store::put_run(
             s,
@@ -515,7 +515,7 @@ async fn a_started_session_that_went_away_is_marked_exited() {
         .expect("read")
         .expect("the run");
     assert_eq!(
-        Run::from_row(gone).body.archive_due_ms,
+        Run::from_row(gone).body().archive_due_ms,
         Some(ms(now) + 60_000),
         "no turn of it is left to end, so it is archived a minute from now"
     );
@@ -540,7 +540,7 @@ async fn a_start_goes_on_with_an_archive_a_stop_cut_short() {
         session_ref: Some("claude/taken".into()),
         error: None,
     });
-    taken.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+    taken.set_archive(Some(crate::schedule::model::ScheduleRunArchive::Pending));
     db.schedules(|s| store::put_run(s, &taken)).expect("the run");
     store::finish_first_turn(&db, "claude/taken", ScheduleRunOutcome::Completed, None, fired).expect("its turn's end");
 
@@ -549,7 +549,7 @@ async fn a_start_goes_on_with_an_archive_a_stop_cut_short() {
         .schedules_read(|s| s.newest_run_of_session("claude/taken"))
         .expect("read")
         .expect("the run");
-    assert!(Run::from_row(row).body.archive_due_ms.is_some_and(|due| due > ms(SystemTime::now())));
+    assert!(Run::from_row(row).body().archive_due_ms.is_some_and(|due| due > ms(SystemTime::now())));
     state.cancel.cancel();
 }
 

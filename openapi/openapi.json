@@ -5686,7 +5686,7 @@
       },
       "ScheduleCreate": {
         "additionalProperties": false,
-        "description": "The body of `POST /api/schedules`.\n\nA field this version does not know is refused, here and in the action: a\nschedule stored without it would run as something nobody asked for.",
+        "description": "The body of `POST /api/schedules`.\n\nA field this version does not know is refused, here, in the trigger and in\nthe action: a schedule stored without it would run as something nobody\nasked for.",
         "properties": {
           "action": {
             "$ref": "#/components/schemas/ScheduleAction",
@@ -13972,7 +13972,7 @@
               }
             }
           },
-          "description": "The body of `POST /api/schedules`.\n\nA field this version does not know is refused, here and in the action: a\nschedule stored without it would run as something nobody asked for.",
+          "description": "The body of `POST /api/schedules`.\n\nA field this version does not know is refused, here, in the trigger and in\nthe action: a schedule stored without it would run as something nobody\nasked for.",
           "required": true
         },
         "responses": {

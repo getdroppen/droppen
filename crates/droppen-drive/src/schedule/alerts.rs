@@ -219,7 +219,7 @@ mod tests {
             session_ref: Some("claude/abc".into()),
             error: None,
         });
-        run.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+        run.set_archive(Some(crate::schedule::model::ScheduleRunArchive::Pending));
         db.schedules(|s| store::put_run(s, &run)).expect("seed");
         let stored = || {
             let row = db
@@ -243,7 +243,7 @@ mod tests {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             let mut run = loop {
                 let run = stored();
-                if run.body.archive_due_ms.is_some() {
+                if run.body().archive_due_ms.is_some() {
                     break run;
                 }
                 assert!(std::time::Instant::now() < deadline, "turn {turn}: never made due");
@@ -251,10 +251,10 @@ mod tests {
             };
             if turn == 0 {
                 let ended = run.row.finished_ms.expect("when the first turn ended");
-                assert_eq!(run.body.archive_due_ms, Some(ended + 60_000));
+                assert_eq!(run.body().archive_due_ms, Some(ended + 60_000));
             }
             // Taken, as the runner takes it: only another turn makes it due.
-            run.body.archive_due_ms = None;
+            run.set_archive_due(None);
             db.schedules(|s| store::put_run(s, &run)).expect("take it");
         }
     }
