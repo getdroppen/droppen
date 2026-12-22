@@ -1196,8 +1196,8 @@ async fn a_child_waiting_on_a_permission_prompt_does_not_hold_the_leader() {
     assert!(told[0].contains(" event=\"waiting\" "), "{}", told[0]);
 }
 
-/// The hold is capped: past `status_waiting_minutes`, the held turn_end goes
-/// anyway, saying how long it waited and for how many sessions.
+/// The hold is capped: past `status_turn_end_hold_minutes`, the held turn_end
+/// goes anyway, saying how long it waited and for how many sessions.
 #[tokio::test]
 async fn a_held_turn_end_goes_at_the_hold_cap() {
     let (dir, state, cfg) = harness_with_inbox();
@@ -1584,4 +1584,620 @@ async fn delayed_grace_period_clean_exit_emits_no_spurious_exit_receipt() {
 
     let sent = sent_to(&cfg, "boss");
     assert_eq!(sent.len(), 1, "delayed clean exit must emit zero exit receipts: {sent:#?}");
+}
+
+#[tokio::test]
+async fn split_waiting_threshold_and_hold_cap_act_independently_and_honor_legacy_key() {
+    use droppen_http::config::AgentsSettings;
+
+    // 1. Waiting threshold = 2m, hold cap = default (5m): each fires at its own boundary.
+    let (dir, state, cfg) = harness_with_inbox();
+    state.drive.agent_status.configure(&AgentsSettings {
+        status_waiting_threshold_minutes: Some(2),
+        ..AgentsSettings::default()
+    });
+    let (leader, worker) = leader_waiting_on_a_busy_worker(&state, dir.path(), &cfg).await;
+    let t0 = now_ms();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-split-1", &worker, "Bash: echo hi"), t0));
+    // Re-add a second busy child so the leader stays held even though worker is blocked on a prompt.
+    let busy_sibling = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    send(&state, &leader, &format!("claude/{busy_sibling}"), "still running").await;
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, busy_sibling.clone()));
+
+    status::tick(&state.drive, t0 + MINUTE).await;
+    assert!(receipts_in(&sent_to(&cfg, &leader)).is_empty(), "under 2m waiting threshold");
+    assert!(sent_to(&cfg, "inbox").is_empty(), "under 5m hold cap");
+
+    status::tick(&state.drive, t0 + 2 * MINUTE + 1_000).await;
+    let leader_sent = sent_to(&cfg, &leader);
+    let leader_receipts = receipts_in(&leader_sent);
+    assert_eq!(leader_receipts.len(), 1, "waiting fired at 2m: {leader_receipts:#?}");
+    assert!(leader_receipts[0].contains(" event=\"waiting\" "), "{}", leader_receipts[0]);
+    assert!(sent_to(&cfg, "inbox").is_empty(), "hold cap is still 5m, not 2m");
+
+    status::tick(&state.drive, t0 + 4 * MINUTE).await;
+    assert!(sent_to(&cfg, "inbox").is_empty(), "still under 5m hold cap");
+
+    status::tick(&state.drive, t0 + 5 * MINUTE + 1_000).await;
+    let inbox_sent = sent_to(&cfg, "inbox");
+    let inbox_receipts = receipts_in(&inbox_sent);
+    assert_eq!(inbox_receipts.len(), 1, "hold cap fired at 5m: {inbox_receipts:#?}");
+    assert!(inbox_receipts[0].contains(" held=\"5m\" "), "{}", inbox_receipts[0]);
+
+    // 2. Waiting threshold = 0 (off), hold cap = 3m: waiting never fires, hold cap fires at 3m.
+    let (dir2, state2, cfg2) = harness_with_inbox();
+    state2.drive.agent_status.configure(&AgentsSettings {
+        status_waiting_threshold_minutes: Some(0),
+        status_turn_end_hold_minutes: Some(3),
+        ..AgentsSettings::default()
+    });
+    let (leader2, worker2) = leader_waiting_on_a_busy_worker(&state2, dir2.path(), &cfg2).await;
+    let t1 = now_ms();
+    assert!(state2
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-split-2", &worker2, "Bash: ls"), t1));
+    let busy_sib2 = start_worker(&state2, dir2.path(), &leader2, Value::Null).await;
+    send(&state2, &leader2, &format!("claude/{busy_sib2}"), "working").await;
+    cfg2.lock().unwrap().busy_sessions.insert((Source::Claude, busy_sib2));
+
+    status::tick(&state2.drive, t1 + 2 * MINUTE).await;
+    assert!(sent_to(&cfg2, "inbox").is_empty(), "under 3m hold cap");
+    status::tick(&state2.drive, t1 + 3 * MINUTE + 1_000).await;
+    assert_eq!(receipts_in(&sent_to(&cfg2, "inbox")).len(), 1, "hold cap fired at 3m");
+    status::tick(&state2.drive, t1 + 60 * MINUTE).await;
+    assert!(
+        receipts_in(&sent_to(&cfg2, &leader2)).is_empty(),
+        "waiting receipts stay off when status_waiting_threshold_minutes = 0"
+    );
+
+    // 3. Legacy key alone (`status_waiting_minutes = 2`) drives both.
+    let (dir3, state3, cfg3) = harness_with_inbox();
+    state3.drive.agent_status.configure(&AgentsSettings {
+        status_waiting_minutes: Some(2),
+        ..AgentsSettings::default()
+    });
+    let (leader3, worker3) = leader_waiting_on_a_busy_worker(&state3, dir3.path(), &cfg3).await;
+    let t2 = now_ms();
+    assert!(state3
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-legacy", &worker3, "Bash: pwd"), t2));
+    let busy_sib3 = start_worker(&state3, dir3.path(), &leader3, Value::Null).await;
+    send(&state3, &leader3, &format!("claude/{busy_sib3}"), "working").await;
+    cfg3.lock().unwrap().busy_sessions.insert((Source::Claude, busy_sib3));
+
+    status::tick(&state3.drive, t2 + 2 * MINUTE + 1_000).await;
+    assert_eq!(receipts_in(&sent_to(&cfg3, &leader3)).len(), 1, "legacy 2m waiting threshold");
+    assert_eq!(receipts_in(&sent_to(&cfg3, "inbox")).len(), 1, "legacy 2m hold cap");
+}
+
+#[tokio::test]
+async fn wildcard_subscribe_receives_waiting_from_future_sessions_and_excludes_self_and_unreadable() {
+    let (dir, state, cfg) = build_harness();
+    let chat_cwd = chats_cwd(&state.paths).to_string_lossy().into_owned();
+    add_session(dir.path(), &cfg, "watcher", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "archived-s", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "chat-s", SessionScope::Owned, &chat_cwd);
+    add_session(dir.path(), &cfg, "external-s", SessionScope::External, "/repo");
+    cfg.lock().unwrap().archived.insert((Source::Claude, "archived-s".to_string()));
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(2 * 60)));
+
+    // Unauthorized callers are refused 403 for wildcard just like single-session subscribe.
+    for rejected in ["archived-s", "deleted-s", "chat-s", "external-s"] {
+        let err = subscribe(&state, rejected, "*", &["waiting"]).await.expect_err(rejected);
+        assert_eq!(err.status(), StatusCode::FORBIDDEN, "{rejected}");
+    }
+
+    // Subscribe to all Droppen-driven sessions' `waiting` events.
+    let res = subscribe(&state, "watcher", " * ", &["waiting"]).await.expect("wildcard subscribe");
+    assert_eq!(res.target, "*");
+    assert_eq!(res.events, vec![StatusEvent::Waiting]);
+    assert!(!res.report_to);
+
+    // Create a brand-new owned session AFTER the wildcard subscription (no WatchRow).
+    add_session(dir.path(), &cfg, "future-owned", SessionScope::Owned, "/repo");
+    // Also add a fresh live resident whose transcript has not hit disk yet.
+    cfg.lock().unwrap().residents.insert((Source::Claude, "fresh-resident".to_string()));
+
+    let host = &state.drive.injections.host;
+    let t0 = now_ms();
+    assert!(host
+        .permissions()
+        .open(&make_perm_spec("perm-future", "future-owned", "Bash: rm -rf tmp"), t0));
+    assert!(host.questions().open("q-fresh", "fresh-resident", None, &make_question("Proceed?"), t0));
+    // Prompts on self and on unreadable / non-driven sessions must NEVER notify watcher.
+    assert!(host.permissions().open(&make_perm_spec("perm-self", "watcher", "Bash: self"), t0));
+    assert!(host.permissions().open(&make_perm_spec("perm-ext", "external-s", "Bash: ext"), t0));
+    assert!(host.permissions().open(&make_perm_spec("perm-chat", "chat-s", "Bash: chat"), t0));
+    assert!(host.permissions().open(&make_perm_spec("perm-arch", "archived-s", "Bash: arch"), t0));
+
+    status::tick(&state.drive, t0 + MINUTE).await;
+    assert!(sent_to(&cfg, "watcher").is_empty(), "under 2m threshold");
+
+    status::tick(&state.drive, t0 + 2 * MINUTE).await;
+    let sent = sent_to(&cfg, "watcher");
+    assert_eq!(sent.len(), 2, "only future-owned and fresh-resident: {sent:#?}");
+    assert!(sent
+        .iter()
+        .any(|m| m.contains("subject=\"claude/future-owned\"") && m.contains("request-id=\"perm-future\"")));
+    assert!(sent
+        .iter()
+        .any(|m| m.contains("subject=\"claude/fresh-resident\"") && m.contains("request-id=\"q-fresh\"")));
+    assert!(sent.iter().all(|m| !m.contains("claude/watcher")), "never yourself");
+    assert!(sent
+        .iter()
+        .all(|m| !m.contains("external-s") && !m.contains("chat-s") && !m.contains("archived-s")));
+
+    // Repeating ticks — including across prune cycles — must NOT re-deliver the same waiting prompts.
+    for i in 1..=35 {
+        status::tick(&state.drive, t0 + (2 + i) * MINUTE).await;
+    }
+    assert_eq!(sent_to(&cfg, "watcher").len(), 2, "debounced across prune cycles");
+
+    // Unsubscribe from wildcard with empty events list; single-session sub stays unaffected.
+    add_session(dir.path(), &cfg, "single-target", SessionScope::Owned, "/repo");
+    subscribe(&state, "watcher", "claude/single-target", &["waiting"])
+        .await
+        .expect("single sub");
+    let unsub = subscribe(&state, "watcher", "*", &[]).await.expect("wildcard unsub");
+    assert_eq!(unsub.target, "*");
+    assert!(unsub.events.is_empty());
+
+    add_session(dir.path(), &cfg, "after-unsub", SessionScope::Owned, "/repo");
+    let t1 = t0 + 40 * MINUTE;
+    assert!(host
+        .permissions()
+        .open(&make_perm_spec("perm-after-unsub", "after-unsub", "Bash: nope"), t1));
+    assert!(host.permissions().open(&make_perm_spec("perm-single", "single-target", "Bash: yes"), t1));
+    status::tick(&state.drive, t1 + 3 * MINUTE).await;
+    let sent = sent_to(&cfg, "watcher");
+    assert_eq!(sent.len(), 3, "only single-target after wildcard unsub: {sent:#?}");
+    assert!(sent[2].contains("subject=\"claude/single-target\""), "{}", sent[2]);
+}
+
+#[tokio::test]
+async fn wildcard_subscribe_persists_across_restart_and_prunes_deleted_subscribers() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "watcher", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "archived-watcher", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "s1", SessionScope::Owned, "/repo");
+    subscribe(&state, "watcher", "*", &["waiting"]).await.expect("watcher sub");
+    subscribe(&state, "archived-watcher", "*", &["waiting"])
+        .await
+        .expect("archived-watcher sub");
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(2 * 60)));
+
+    let t0 = now_ms();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-before-restart", "s1", "Bash: ls"), t0));
+    status::tick(&state.drive, t0 + 2 * MINUTE).await;
+    assert_eq!(sent_to(&cfg, "watcher").len(), 1);
+    drop(state);
+
+    // Restart server over the same DB: wildcard subscription and pending prompts persist.
+    let state = restart(dir.path(), &cfg);
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(2 * 60)));
+    status::restore(&state.drive).await;
+
+    // `perm-before-restart` is still open in SQLite and must not duplicate; a new session's prompt DOES fire.
+    add_session(dir.path(), &cfg, "s2", SessionScope::Owned, "/repo");
+    let t1 = t0 + 10 * MINUTE;
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-after-restart", "s2", "Bash: pwd"), t1));
+    status::tick(&state.drive, t1 + 2 * MINUTE).await;
+    let sent = sent_to(&cfg, "watcher");
+    assert_eq!(sent.len(), 2, "persisted wildcard fires for s2 without re-sending s1: {sent:#?}");
+    assert!(sent[1].contains("subject=\"claude/s2\""), "{}", sent[1]);
+
+    // Deleting a wildcard subscriber prunes it after 3 prune cycles; archiving keeps it.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.sessions.remove(&(Source::Claude, "watcher".to_string()));
+        guard.residents.remove(&(Source::Claude, "watcher".to_string()));
+        guard.archived.insert((Source::Claude, "archived-watcher".to_string()));
+        guard.residents.remove(&(Source::Claude, "archived-watcher".to_string()));
+    }
+    let wc_keys = || -> Vec<String> {
+        store::db(&state.paths)
+            .kv_scope(droppen_instance::db::scope::AGENT_STATUS_ALL)
+            .into_keys()
+            .collect()
+    };
+    for _ in 0..60 {
+        status::tick(&state.drive, t1 + 20 * MINUTE).await;
+    }
+    assert_eq!(wc_keys().len(), 2, "two misses are not enough to prune");
+    for _ in 0..30 {
+        status::tick(&state.drive, t1 + 25 * MINUTE).await;
+    }
+    assert_eq!(
+        wc_keys(),
+        vec!["claude/archived-watcher".to_string()],
+        "deleted subscriber pruned; archived subscriber kept"
+    );
+}
+
+#[tokio::test]
+async fn deduplication_across_report_to_single_session_and_wildcard_identities() {
+    let (dir, state, cfg) = harness_with_inbox();
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(2 * 60)));
+
+    // Subscribe inbox to wildcard waiting.
+    subscribe(&state, "inbox", "*", &["waiting"]).await.expect("wildcard waiting");
+
+    // Case A: inbox is reportTo of leader AND wildcard subscriber for waiting.
+    let (leader, child) = leader_waiting_on_a_busy_worker(&state, dir.path(), &cfg).await;
+    assert!(sent_to(&cfg, "inbox").is_empty(), "reportTo turn_end is still held while child is busy");
+
+    let t0 = now_ms();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-dedup-a", &leader, "Bash: check"), t0));
+    status::tick(&state.drive, t0 + 2 * MINUTE).await;
+    let inbox_sent = sent_to(&cfg, "inbox");
+    let inbox_waiting: Vec<_> = receipts_in(&inbox_sent)
+        .into_iter()
+        .filter(|m| m.contains(" event=\"waiting\" ") && m.contains(&format!("subject=\"claude/{leader}\"")))
+        .collect();
+    assert_eq!(
+        inbox_waiting.len(),
+        1,
+        "reportTo + wildcard delivers exactly 1 waiting receipt: {inbox_waiting:#?}"
+    );
+
+    // Child settles (archived) -> leader's held turn_end arrives once.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.archived.insert((Source::Claude, child.clone()));
+        guard.residents.remove(&(Source::Claude, child.clone()));
+        guard.busy_sessions.remove(&(Source::Claude, child.clone()));
+    }
+    status::tick(&state.drive, t0 + 3 * MINUTE).await;
+    let inbox_sent = sent_to(&cfg, "inbox");
+    let inbox_turn_ends: Vec<_> = receipts_in(&inbox_sent)
+        .into_iter()
+        .filter(|m| m.contains(" event=\"turn_end\" ") && m.contains(&format!("subject=\"claude/{leader}\"")))
+        .collect();
+    assert_eq!(inbox_turn_ends.len(), 1, "held turn_end delivered once: {inbox_turn_ends:#?}");
+
+    // Case B: three identities stacked (reportTo + single-session + wildcard) on w2.
+    let w2 = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    subscribe(&state, "inbox", &format!("claude/{w2}"), &["waiting", "error"])
+        .await
+        .expect("single-session sub");
+    subscribe(&state, "inbox", "*", &["waiting", "error", "exit"])
+        .await
+        .expect("wildcard sub");
+
+    let before = sent_to(&cfg, "inbox").len();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-dedup-b", &w2, "Bash: deploy"), t0));
+    status::tick(&state.drive, t0 + 2 * MINUTE).await;
+    assert_eq!(
+        sent_to(&cfg, "inbox").len() - before,
+        1,
+        "stacked reportTo + single-session + wildcard delivers 1 waiting receipt"
+    );
+
+    say(&cfg, &w2, "failed once");
+    ended(&state, &w2, InjectionRunState::Failed, Some("API Error: 500")).await;
+    assert_eq!(sent_to(&cfg, "inbox").len() - before, 2, "stacked identities deliver 1 error receipt");
+
+    say(&cfg, &w2, "clean finish");
+    ended(&state, &w2, InjectionRunState::Ok, None).await;
+    assert_eq!(
+        sent_to(&cfg, "inbox").len() - before,
+        2,
+        "single-session sub replaced reportTo default and wildcard excludes turn_end"
+    );
+
+    let key2 = (Source::Claude, w2.clone());
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.insert(key2.clone());
+        guard.busy_sessions.insert(key2.clone());
+    }
+    status::tick(&state.drive, t0 + 3 * MINUTE).await;
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&key2);
+        guard.busy_sessions.remove(&key2);
+    }
+    status::tick(&state.drive, t0 + 3 * MINUTE).await;
+    assert_eq!(
+        sent_to(&cfg, "inbox").len() - before,
+        3,
+        "wildcard exit still fires additively alongside single-session sub"
+    );
+
+    // Case C: single-session [] unsubscribes per-session / reportTo default for that session
+    // without stopping '*', while reportTo hold on another session stays intact.
+    subscribe(&state, "inbox", "*", &["waiting", "error", "exit"])
+        .await
+        .expect("wildcard sub");
+    let (leader3, child3) = leader_waiting_on_a_busy_worker(&state, dir.path(), &cfg).await;
+    let count_for_l3 = || {
+        receipts_in(&sent_to(&cfg, "inbox"))
+            .into_iter()
+            .filter(|m| m.contains(&format!("subject=\"claude/{leader3}\"")) && m.contains(" event=\"turn_end\" "))
+            .count()
+    };
+    assert_eq!(count_for_l3(), 0, "still held for reportTo while child is busy");
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.archived.insert((Source::Claude, child3.clone()));
+        guard.residents.remove(&(Source::Claude, child3.clone()));
+        guard.busy_sessions.remove(&(Source::Claude, child3.clone()));
+    }
+    status::tick(&state.drive, t0 + 4 * MINUTE).await;
+    assert_eq!(count_for_l3(), 1, "reportTo held turn_end delivers exactly 1 receipt");
+
+    // Unsubscribing a single session with [] stops its reportTo turn_end but does NOT stop '*'.
+    let w3 = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    subscribe(&state, "inbox", &format!("claude/{w3}"), &[])
+        .await
+        .expect("single-session unsub");
+    let before_w3 = sent_to(&cfg, "inbox").len();
+    say(&cfg, &w3, "single-unsubbed turn");
+    ended(&state, &w3, InjectionRunState::Ok, None).await;
+    assert_eq!(sent_to(&cfg, "inbox").len(), before_w3, "single-session [] muted reportTo turn_end");
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-dedup-c", &w3, "Bash: still-wildcard"), t0));
+    status::tick(&state.drive, t0 + 2 * MINUTE).await;
+    assert_eq!(
+        sent_to(&cfg, "inbox").len(),
+        before_w3 + 1,
+        "single-session [] does not stop wildcard '*'"
+    );
+
+    // Case D: muted reportTo default (`set_status_receipts(false)`) still receives wildcard events.
+    set_agent_status_receipts(State(state.clone()), caller_of("inbox"), ApiJson(StatusReceiptsBody { enabled: false }))
+        .await
+        .expect("mute reportTo");
+    subscribe(&state, "inbox", "*", &["waiting"]).await.expect("wildcard waiting");
+    let w4 = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    let before_w4 = sent_to(&cfg, "inbox").len();
+    say(&cfg, &w4, "muted turn");
+    ended(&state, &w4, InjectionRunState::Ok, None).await;
+    assert_eq!(sent_to(&cfg, "inbox").len(), before_w4, "reportTo turn_end is muted");
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-dedup-d", &w4, "Bash: muted-test"), t0));
+    status::tick(&state.drive, t0 + 2 * MINUTE).await;
+    assert_eq!(
+        sent_to(&cfg, "inbox").len(),
+        before_w4 + 1,
+        "wildcard waiting still fires when reportTo is muted"
+    );
+}
+
+#[tokio::test]
+async fn wildcard_rejects_turn_end_and_error_receipts_do_not_cascade_on_clean_turns() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["w1", "w2", "w3", "worker"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+
+    // Wildcard rejects turn_end alone or combined with allowed events, naming supported events.
+    for events in [&["turn_end"][..], &["waiting", "turn_end"][..]] {
+        let err = subscribe(&state, "w1", "*", events).await.expect_err("wildcard turn_end refused");
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        let msg = format!("{err:?}");
+        assert!(msg.contains("waiting") && msg.contains("error") && msg.contains("exit"), "{msg}");
+    }
+
+    // Single-session subscriptions still accept turn_end unchanged.
+    let single = subscribe(&state, "w1", "claude/worker", &["turn_end"])
+        .await
+        .expect("single-session turn_end allowed");
+    assert_eq!(single.events, vec![StatusEvent::TurnEnd]);
+    subscribe(&state, "w1", "claude/worker", &[]).await.expect("clear single-session sub");
+
+    // Three wildcard subscribers on waiting/error/exit each receive one error receipt and no extra
+    // receipts when they finish their own turns cleanly.
+    for watcher in ["w1", "w2", "w3"] {
+        subscribe(&state, watcher, "*", &["waiting", "error", "exit"])
+            .await
+            .expect("wildcard sub");
+    }
+
+    // Clean turn_end on worker wakes none of the three wildcard subscribers.
+    say(&cfg, "worker", "clean finish");
+    ended(&state, "worker", InjectionRunState::Ok, None).await;
+    for watcher in ["w1", "w2", "w3"] {
+        assert!(sent_to(&cfg, watcher).is_empty(), "{watcher} must not receive turn_end");
+    }
+
+    // Error on worker notifies each of w1/w2/w3 once; when each finishes its own turn cleanly,
+    // no further receipts are sent to the other wildcard subscribers.
+    say(&cfg, "worker", "boom");
+    ended(&state, "worker", InjectionRunState::Failed, Some("API Error: 500")).await;
+    for watcher in ["w1", "w2", "w3"] {
+        assert_eq!(sent_to(&cfg, watcher).len(), 1, "{watcher} gets 1 error receipt");
+        say(&cfg, watcher, "acknowledged");
+        ended(&state, watcher, InjectionRunState::Ok, None).await;
+    }
+    for watcher in ["w1", "w2", "w3"] {
+        assert_eq!(
+            sent_to(&cfg, watcher).len(),
+            1,
+            "{watcher} must not receive extra receipts after clean turns"
+        );
+    }
+
+    // Defensive store guard: a legacy or hand-edited AGENT_STATUS_ALL row containing turn_end
+    // still never fires turn_end (even through `adopt`), while waiting continues to work.
+    store::db(&state.paths).kv_set(droppen_instance::db::scope::AGENT_STATUS_ALL, "claude/w1", r#"["turn_end","waiting"]"#);
+    state.drive.agent_status.invalidate();
+    say(&cfg, "worker", "second clean finish");
+    ended(&state, "worker", InjectionRunState::Ok, None).await;
+    assert_eq!(sent_to(&cfg, "w1").len(), 1, "turn_end filtered defensively on read");
+    // Also exercise `adopt` where `wildcard_for_subject` runs before inspecting the stashed outcome.
+    add_session(dir.path(), &cfg, "legacy-adopt", SessionScope::Owned, "/repo");
+    say(&cfg, "legacy-adopt", "early clean finish");
+    ended(&state, "legacy-adopt", InjectionRunState::Ok, None).await;
+    status::adopt(&state.drive, Source::Claude, "legacy-adopt").await;
+    assert_eq!(sent_to(&cfg, "w1").len(), 1, "adopt also filters legacy turn_end from AGENT_STATUS_ALL");
+}
+
+#[tokio::test]
+async fn archived_wildcard_subscriber_is_skipped_without_marking_waiting_and_resumes_on_unarchive() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "watcher", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "worker", SessionScope::Owned, "/repo");
+    subscribe(&state, "watcher", "*", &["waiting", "error", "exit"])
+        .await
+        .expect("wildcard sub");
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(2 * 60)));
+
+    // Populate the cached WatchIndex while watcher is active.
+    let t0 = now_ms();
+    status::tick(&state.drive, t0).await;
+
+    // Archive watcher (keeping its AGENT_STATUS_ALL row on disk).
+    cfg.lock().unwrap().archived.insert((Source::Claude, "watcher".to_string()));
+    cfg.lock().unwrap().residents.remove(&(Source::Claude, "watcher".to_string()));
+
+    // Open a pending prompt and fail a turn on worker while watcher is archived.
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-while-archived", "worker", "Bash: echo hi"), t0));
+    status::tick(&state.drive, t0 + 2 * MINUTE).await;
+    say(&cfg, "worker", "failed while watcher archived");
+    ended(&state, "worker", InjectionRunState::Failed, Some("API Error: 500")).await;
+
+    assert!(
+        sent_to(&cfg, "watcher").is_empty(),
+        "archived wildcard subscriber gets no delivery attempts"
+    );
+    let last_raw = store::db(&state.paths)
+        .kv_get(droppen_instance::db::scope::AGENT_STATUS_LAST, "claude/worker")
+        .unwrap_or_default();
+    assert!(
+        !last_raw.contains("perm-while-archived"),
+        "waiting debounce marker must not be burned while only subscriber is archived: {last_raw}"
+    );
+
+    // Unarchiving resumes delivery and delivers the still-pending waiting prompt on next tick.
+    cfg.lock().unwrap().archived.remove(&(Source::Claude, "watcher".to_string()));
+    status::tick(&state.drive, t0 + 3 * MINUTE).await;
+    let sent = sent_to(&cfg, "watcher");
+    assert_eq!(sent.len(), 1, "unarchived wildcard subscriber receives pending waiting: {sent:#?}");
+    assert!(sent[0].contains(" event=\"waiting\" ") && sent[0].contains("request-id=\"perm-while-archived\""));
+}
+
+#[tokio::test]
+async fn wildcard_supports_error_exit_and_adopt_without_duplicates() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "watcher", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    subscribe(&state, "watcher", "*", &["error", "exit"]).await.expect("wildcard sub");
+
+    // Brand-new session with no WatchRow emits error and exit (never turn_end) to wildcard subscriber.
+    add_session(dir.path(), &cfg, "new-worker", SessionScope::Owned, "/repo");
+    say(&cfg, "new-worker", "turn one complete");
+    ended(&state, "new-worker", InjectionRunState::Ok, None).await;
+    say(&cfg, "new-worker", "failed turn");
+    ended(&state, "new-worker", InjectionRunState::Failed, Some("API Error: 500")).await;
+
+    let key = (Source::Claude, "new-worker".to_string());
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.insert(key.clone());
+        guard.busy_sessions.insert(key.clone());
+    }
+    status::tick(&state.drive, now_ms()).await;
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&key);
+        guard.busy_sessions.remove(&key);
+    }
+    status::tick(&state.drive, now_ms()).await;
+
+    let got = sent_to(&cfg, "watcher");
+    assert_eq!(got.len(), 2, "error + exit only: {got:#?}");
+    assert!(got[0].contains(" event=\"error\" ") && got[0].contains("subject=\"claude/new-worker\""));
+    assert!(got[1].contains(" event=\"exit\" ") && got[1].contains("subject=\"claude/new-worker\""));
+
+    // Adopt race: failed turn ends before lineage lands; watcher gets 1 error immediately,
+    // then adopt delivers 1 error to boss without duplicating to watcher.
+    add_session(dir.path(), &cfg, "early", SessionScope::Owned, "/repo");
+    say(&cfg, "early", "early failure");
+    ended(&state, "early", InjectionRunState::Failed, Some("API Error: 500")).await;
+    assert_eq!(sent_to(&cfg, "watcher").len(), 3, "watcher heard early error immediately");
+    assert!(sent_to(&cfg, "boss").is_empty(), "boss has no lineage yet");
+
+    let lineage: AgentSessionMeta = serde_json::from_value(serde_json::json!({
+        "createdBy": "claude/boss",
+        "reportTo": "claude/boss",
+        "createdAt": "2026-11-29T00:00:00.000Z",
+    }))
+    .expect("lineage");
+    status::set_receipts(&state.paths, "claude/early", true);
+    store::save_meta(&state.paths, Source::Claude, "early", &lineage);
+    status::adopt(&state.drive, Source::Claude, "early").await;
+    assert_eq!(sent_to(&cfg, "boss").len(), 1, "boss gets adopted error");
+    assert_eq!(sent_to(&cfg, "watcher").len(), 3, "watcher does not get a duplicate on adopt");
+}
+
+#[tokio::test]
+async fn wildcard_respects_status_receipt_max_depth() {
+    let (dir, state, cfg) = build_harness();
+    state.drive.agent_status.set_max_depth(Some(3));
+    add_session(dir.path(), &cfg, "watcher", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "worker", SessionScope::Owned, "/repo");
+    subscribe(&state, "watcher", "*", &["error"]).await.expect("wildcard error");
+
+    let mut seen = 0;
+    for round in 0..8 {
+        say(&cfg, "worker", &format!("round {round}"));
+        ended(&state, "worker", InjectionRunState::Failed, Some("API Error: 500")).await;
+        let heard = receipts_in(&sent_to(&cfg, "watcher")).len();
+        if heard == seen {
+            break;
+        }
+        seen = heard;
+        send(&state, "watcher", "claude/worker", "next").await;
+        say(&cfg, "watcher", &format!("sent {round}"));
+        ended(&state, "watcher", InjectionRunState::Ok, None).await;
+    }
+    let receipts: Vec<String> = receipts_in(&sent_to(&cfg, "watcher")).into_iter().cloned().collect();
+    assert_eq!(receipts.len(), 4, "three receipts then one loop_limit notice: {receipts:#?}");
+    assert!(receipts[3].contains(" event=\"loop_limit\" "), "{}", receipts[3]);
+    assert!(receipts[3].contains("max-depth=\"3\""), "{}", receipts[3]);
 }

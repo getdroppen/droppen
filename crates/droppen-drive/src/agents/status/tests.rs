@@ -69,13 +69,14 @@ fn errors_are_classified_limits_first_then_deaths() {
 fn a_report_to_hears_everything_only_when_its_session_was_started_watched() {
     let lineage = meta("claude/boss");
     let never = |_: &str| false;
+    let empty_wc = Wildcard::new();
     let all: BTreeSet<StatusEvent> = StatusEvent::ALL.into_iter().collect();
     let on = WatchRow {
         report_to_receipts: true,
         ..WatchRow::default()
     };
 
-    let default = watchers("claude/w", Some(&lineage), &on, &never);
+    let default = watchers("claude/w", Some(&lineage), &on, &empty_wc, &never);
     assert_eq!(
         default,
         vec![Watcher {
@@ -86,19 +87,25 @@ fn a_report_to_hears_everything_only_when_its_session_was_started_watched() {
     );
 
     assert!(
-        watchers("claude/w", Some(&lineage), &WatchRow::default(), &never).is_empty(),
+        watchers("claude/w", Some(&lineage), &WatchRow::default(), &empty_wc, &never).is_empty(),
         "lineage from before receipts, or statusReceipts: false"
     );
-    assert!(watchers("claude/w", Some(&lineage), &on, &|r| r == "claude/boss").is_empty(), "muted");
-    assert!(watchers("claude/w", None, &on, &never).is_empty(), "no lineage, no subscribers");
-    assert!(watchers("claude/boss", Some(&lineage), &on, &never).is_empty(), "never itself");
+    assert!(
+        watchers("claude/w", Some(&lineage), &on, &empty_wc, &|r| r == "claude/boss").is_empty(),
+        "muted"
+    );
+    assert!(
+        watchers("claude/w", None, &on, &empty_wc, &never).is_empty(),
+        "no lineage, no subscribers"
+    );
+    assert!(watchers("claude/boss", Some(&lineage), &on, &empty_wc, &never).is_empty(), "never itself");
 
     let mut row = on.clone();
     row.subscribers.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Error]));
     row.subscribers
         .insert("codex/inbox".into(), BTreeSet::from([StatusEvent::Exit, StatusEvent::Waiting]));
     row.subscribers.insert("acp/quiet".into(), BTreeSet::new());
-    let found = watchers("claude/w", Some(&lineage), &row, &never);
+    let found = watchers("claude/w", Some(&lineage), &row, &empty_wc, &never);
     assert_eq!(
         found,
         vec![
@@ -117,7 +124,80 @@ fn a_report_to_hears_everything_only_when_its_session_was_started_watched() {
     );
     // Turning a session's receipts off leaves explicit subscriptions alone.
     row.report_to_receipts = false;
-    assert_eq!(watchers("claude/w", Some(&lineage), &row, &|_| true).len(), 2);
+    assert_eq!(watchers("claude/w", Some(&lineage), &row, &empty_wc, &|_| true).len(), 2);
+}
+
+#[test]
+fn wildcard_watchers_combine_additively_deduplicate_per_receiver_and_exclude_self() {
+    let lineage = meta("claude/boss");
+    let never = |_: &str| false;
+    let on = WatchRow {
+        report_to_receipts: true,
+        ..WatchRow::default()
+    };
+    let mut wildcard = Wildcard::new();
+    wildcard.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Waiting]));
+    wildcard.insert("claude/watcher".into(), BTreeSet::from([StatusEvent::Waiting]));
+    wildcard.insert("claude/w".into(), BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]));
+
+    // reportTo + wildcard on the same receiver produces ONE Watcher, keeping report_to = true.
+    let found = watchers("claude/w", Some(&lineage), &on, &wildcard, &never);
+    assert_eq!(
+        found,
+        vec![
+            Watcher {
+                receiver: "claude/boss".into(),
+                events: StatusEvent::ALL.into_iter().collect(),
+                report_to: true,
+            },
+            Watcher {
+                receiver: "claude/watcher".into(),
+                events: BTreeSet::from([StatusEvent::Waiting]),
+                report_to: false,
+            },
+        ],
+        "deduplicated per receiver and never includes self (claude/w)"
+    );
+
+    // Three identities stacked (reportTo + per-session sub + wildcard) produce ONE Watcher
+    // with the union of per-session + wildcard events and report_to = false.
+    let mut row = on.clone();
+    row.subscribers.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Error]));
+    wildcard.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]));
+    let stacked = watchers("claude/w", Some(&lineage), &row, &wildcard, &never);
+    assert_eq!(
+        stacked,
+        vec![
+            Watcher {
+                receiver: "claude/boss".into(),
+                events: BTreeSet::from([StatusEvent::Error, StatusEvent::Waiting]),
+                report_to: false,
+            },
+            Watcher {
+                receiver: "claude/watcher".into(),
+                events: BTreeSet::from([StatusEvent::Waiting]),
+                report_to: false,
+            },
+        ]
+    );
+
+    // Muted reportTo default still receives its explicit wildcard subscription.
+    let muted_boss = watchers("claude/w", Some(&lineage), &on, &wildcard, &|r| r == "claude/boss");
+    assert_eq!(
+        muted_boss,
+        vec![
+            Watcher {
+                receiver: "claude/boss".into(),
+                events: BTreeSet::from([StatusEvent::Error, StatusEvent::Waiting]),
+                report_to: false,
+            },
+            Watcher {
+                receiver: "claude/watcher".into(),
+                events: BTreeSet::from([StatusEvent::Waiting]),
+                report_to: false,
+            },
+        ]
+    );
 }
 
 #[test]
