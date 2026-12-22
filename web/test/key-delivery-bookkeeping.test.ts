@@ -627,3 +627,45 @@ test("HubMachine.recheckKey sends no follow-up check and publishes nothing after
   assert.equal(infoCalls, 1, "no follow-up RPC after account stopped");
   assert.deepEqual(states, [], "no state published after account stopped");
 });
+
+test("HubMachine.recheckKey publishes nothing when the account stops mid-check with no epoch change", async (t) => {
+  const machineKey = `m-recheck-stop-only-${Date.now()}`;
+  let infoCalls = 0;
+  let releaseFirstInfo!: () => void;
+  let markFirstInfo!: () => void;
+  const firstInfoReady = new Promise<void>((resolve) => (markFirstInfo = resolve));
+
+  const { machine, life } = makeRecheckMachine(t, machineKey, {
+    initialEpoch: 0,
+    keyBytes: async () => null,
+    handleRpc: async (meta) => {
+      if (meta.method === "GET" && meta.path === "/rh/info") {
+        infoCalls++;
+        if (infoCalls === 1) {
+          markFirstInfo();
+          await new Promise<void>((resolve) => (releaseFirstInfo = resolve));
+        }
+        return { status: 200, body: { mkEpoch: 0 } };
+      }
+      throw new Error(`unexpected RPC: ${meta.method} ${meta.path}`);
+    },
+  });
+
+  const states: string[] = [];
+  const off = onAgentKeyState(() => {
+    const s = agentKeyState(machineKey);
+    if (s) states.push(s);
+  });
+  t.after(off);
+
+  machine.recheckKey(true);
+  await firstInfoReady;
+
+  // Only the account stops mid-check; epoch stays unchanged and nothing else is pending.
+  life.stopped = true;
+  releaseFirstInfo();
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(infoCalls, 1, "no follow-up RPC after account stopped");
+  assert.deepEqual(states, [], "no state published after account stopped");
+});
