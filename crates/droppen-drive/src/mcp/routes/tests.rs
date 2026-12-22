@@ -24,7 +24,7 @@ fn require_primary_refuses_scoped_grants_plugins_agent_sync_and_missing_identity
             token_sha256: Some("abc".into()),
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     assert!(user.require_primary(&guarded).is_ok());
@@ -36,7 +36,7 @@ fn require_primary_refuses_scoped_grants_plugins_agent_sync_and_missing_identity
             token_sha256: Some("def".into()),
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     assert!(owner.require_primary(&guarded).is_ok());
@@ -45,7 +45,7 @@ fn require_primary_refuses_scoped_grants_plugins_agent_sync_and_missing_identity
     let scoped_grant = McpCaller {
         identity: None,
         has_scoped_grant: true,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     assert_eq!(scoped_grant.require_primary(&guarded).unwrap_err().status(), StatusCode::FORBIDDEN);
@@ -54,7 +54,7 @@ fn require_primary_refuses_scoped_grants_plugins_agent_sync_and_missing_identity
     let scoped_bearer = McpCaller {
         identity: None,
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: true,
     };
     assert_eq!(scoped_bearer.require_primary(&guarded).unwrap_err().status(), StatusCode::FORBIDDEN);
@@ -66,7 +66,7 @@ fn require_primary_refuses_scoped_grants_plugins_agent_sync_and_missing_identity
             token_sha256: None,
         }),
         has_scoped_grant: false,
-        has_plugin_caller: true,
+        plugin: Some("tasks".into()),
         has_scoped_bearer: false,
     };
     assert_eq!(plugin.require_primary(&guarded).unwrap_err().status(), StatusCode::FORBIDDEN);
@@ -78,7 +78,7 @@ fn require_primary_refuses_scoped_grants_plugins_agent_sync_and_missing_identity
             token_sha256: None,
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     assert_eq!(agent_sync.require_primary(&guarded).unwrap_err().status(), StatusCode::FORBIDDEN);
@@ -86,7 +86,7 @@ fn require_primary_refuses_scoped_grants_plugins_agent_sync_and_missing_identity
     let anon = McpCaller {
         identity: None,
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     assert_eq!(anon.require_primary(&guarded).unwrap_err().status(), StatusCode::FORBIDDEN);
@@ -109,13 +109,13 @@ async fn handlers_enforce_primary_credentials_directly_without_guard_and_filter_
             token_sha256: Some("tok".into()),
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     let scoped = McpCaller {
         identity: None,
         has_scoped_grant: true,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     let cloud_use = McpCaller {
@@ -124,7 +124,7 @@ async fn handlers_enforce_primary_credentials_directly_without_guard_and_filter_
             token_sha256: None,
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     let agent_sync = McpCaller {
@@ -133,7 +133,7 @@ async fn handlers_enforce_primary_credentials_directly_without_guard_and_filter_
             token_sha256: None,
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
 
@@ -296,7 +296,7 @@ async fn the_check_route_reaches_a_server_on_this_computer_without_the_proxy() {
             token_sha256: Some("tok".into()),
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     let body = McpServerUpdate {
@@ -432,7 +432,7 @@ async fn changing_what_a_stdio_server_runs_ends_its_processes() {
             token_sha256: Some("tok".into()),
         }),
         has_scoped_grant: false,
-        has_plugin_caller: false,
+        plugin: None,
         has_scoped_bearer: false,
     };
     let script = crate::mcp::host::test_support::write(dir.path());
