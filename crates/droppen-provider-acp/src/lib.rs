@@ -358,6 +358,7 @@ impl Provider for Acp {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             permissions: true,
+            schedules: true,
             ..Capabilities::default()
         }
     }
@@ -415,10 +416,12 @@ impl Run for Acp {
         self.runs.acp_handle(id).filter(|h| h.visible()).map(|h| h.state())
     }
 
-    /// Never asked: a schedule cannot start an ACP session, so no task's
-    /// previous session is one.
-    fn schedule_busy(&self, _id: &str) -> Option<&'static str> {
-        None
+    /// Busy while the agent process holds work for the session: a turn under
+    /// way, a message queued, or background work.
+    fn schedule_busy(&self, id: &str) -> Option<&'static str> {
+        self.resident(id)
+            .filter(|state| droppen_provider::has_work_in_flight(Some(state)))
+            .map(|_| "previous ACP agent run is still in progress")
     }
 
     // The agent id becomes a path segment, the agent's transcript directory
