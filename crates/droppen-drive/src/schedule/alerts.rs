@@ -221,19 +221,16 @@ mod tests {
         });
         run.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
         db.schedules(|s| store::put_run(s, &run)).expect("seed");
-        let due = || {
+        let stored = || {
             let row = db
                 .schedules_read(|s| s.newest_run_of_session("claude/abc"))
                 .expect("read")
                 .expect("the run");
-            Run::from_row(row).body.archive_due_ms
+            Run::from_row(row)
         };
 
         let wrapped = alerts(Arc::new(Recorder::default()));
-        let mut last = None;
         for turn in 0..2 {
-            let before = store::ms(std::time::SystemTime::now());
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             wrapped.turn(
                 paths.clone(),
                 Source::Claude,
@@ -244,15 +241,21 @@ mod tests {
                 DriverStates::default(),
             );
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                if let Some(at) = due().filter(|at| Some(*at) != last) {
-                    assert!(at > before + 60_000, "turn {turn}: a minute after it ended");
-                    last = Some(at);
-                    break;
+            let mut run = loop {
+                let run = stored();
+                if run.body.archive_due_ms.is_some() {
+                    break run;
                 }
                 assert!(std::time::Instant::now() < deadline, "turn {turn}: never made due");
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            };
+            if turn == 0 {
+                let ended = run.row.finished_ms.expect("when the first turn ended");
+                assert_eq!(run.body.archive_due_ms, Some(ended + 60_000));
             }
+            // Taken, as the runner takes it: only another turn makes it due.
+            run.body.archive_due_ms = None;
+            db.schedules(|s| store::put_run(s, &run)).expect("take it");
         }
     }
 

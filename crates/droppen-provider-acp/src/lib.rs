@@ -353,8 +353,8 @@ impl Provider for Acp {
     }
 
     /// Tool permission requests (`session/request_permission`) are held open
-    /// for the user to approve or reject on any connected device. Its sessions
-    /// are conversations only: no instant chats, and no scheduled tasks.
+    /// for the user to approve or reject on any connected device. A schedule
+    /// may start its sessions; instant chats may not.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             permissions: true,
