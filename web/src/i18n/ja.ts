@@ -777,6 +777,8 @@ export const ja: Record<string, string> = {
   "until cleared": "解除するまで",
   "{{n}} min": "{{n}} 分",
   "resumes {{at}}": "{{at}} に復帰",
+  "resets {{at}}": "{{at}} にリセット",
+  "account {{label}}": "アカウント {{label}}",
   "session: {{id}}": "セッション: {{id}}",
   "observed: {{at}}": "記録: {{at}}",
   "clear this rest so the account is used again": "休止を解除して、このアカウントを再び使えるようにする",
