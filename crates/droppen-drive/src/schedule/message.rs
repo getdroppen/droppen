@@ -38,12 +38,17 @@ use super::approval::Writer;
 use super::launch::{refusal_text, run_ref};
 use super::model::{Body, ScheduleAction, ScheduleIfBusy, ScheduleOverlap, ScheduleRun, ScheduleRunStatus, SendMessageAction};
 use super::runner::{failed, record, Claim};
+use super::store::Run;
 use super::{store, ScheduleState};
 use crate::agents::routes::deliver::{self, Delivery, ResolvedTarget, Sender};
+use crate::agents::routes::start::ScheduleRunRef;
 use crate::agents::routes::{busy_reason, start, SendDeliveryMode};
 
-/// Who wrote a person's message, as its envelope says it.
+/// Who wrote a person's message, as it is stored and its envelope says it.
 const A_PERSON: &str = "user";
+/// What the envelope of a message says that has no author on record. Nothing
+/// here writes one without, so it is no person's until somebody says so.
+const UNKNOWN: &str = "unknown";
 
 /// `action`, checked as `send_message` checks what it is to send, with its
 /// session's ref for whatever name it was given.
@@ -84,10 +89,10 @@ pub(super) fn note_author(body: &mut Body, before: Option<&ScheduleAction>, writ
     };
     let same = matches!(before, Some(ScheduleAction::SendMessage(before)) if before.target == after.target && before.message == after.message);
     if !same {
-        body.set_written_by(match writer {
-            Writer::Person(_) => None,
-            Writer::Agent(who) => Some(who),
-        });
+        body.set_written_by(Some(match writer {
+            Writer::Person(_) => A_PERSON,
+            Writer::Agent(who) => who,
+        }));
     }
 }
 
@@ -107,21 +112,48 @@ pub(super) async fn send(state: &ScheduleState, claim: &Claim, action: SendMessa
 
 async fn send_now(state: &ScheduleState, claim: &Claim, action: SendMessageAction) -> Option<ScheduleRun> {
     let run = run_ref(claim);
-    // Held until the run is recorded: that is what the next one looks at.
-    let Some(_sending) = state.drive.agents.sending(&run.schedule_ref()) else {
+    let Some(sending) = state.drive.agents.sending(&run.schedule_ref()) else {
         return skipped(state, claim, "another run of this schedule is sending its message just now".to_string()).await;
     };
-    let target = match find(state, &action.target).await {
-        Ok(target) => target,
-        Err(refusal) => return failed(state, claim, refusal_text(&refusal)).await,
+    let why = match hand_over(state, claim, run, action).await {
+        // Recorded before `sending` goes: that is what the next run looks at.
+        Ok(done) => return record(state, claim, done).await,
+        Err(why) => why,
     };
+    // Nothing is on its way. Telling a phone of it takes as long as it takes,
+    // and whoever puts it right meanwhile can run the schedule again.
+    drop(sending);
+    match why {
+        NotSent::HeldBack(why) => skipped(state, claim, why).await,
+        NotSent::Refused(refusal) => failed(state, claim, refusal_text(&refusal)).await,
+    }
+}
+
+/// Why a run sent nothing.
+enum NotSent {
+    /// It is not its turn: its session is busy, or its last message waits.
+    HeldBack(String),
+    /// It could not.
+    Refused(ApiError),
+}
+
+impl From<ApiError> for NotSent {
+    fn from(refusal: ApiError) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// Hand the message of `run`, which `claim` made, to its session; the run to
+/// record for it.
+async fn hand_over(state: &ScheduleState, claim: &Claim, run: ScheduleRunRef, action: SendMessageAction) -> Result<Run, NotSent> {
+    let target = find(state, &action.target).await?;
     if let Some(why) = held_back(state, claim, &action, &target) {
-        return skipped(state, claim, why).await;
+        return Err(NotSent::HeldBack(why));
     }
     let delivery = Delivery {
         from: Sender::Schedule {
             run,
-            written_by: claim.written_by.clone().unwrap_or_else(|| A_PERSON.to_string()),
+            written_by: claim.written_by.clone().unwrap_or_else(|| UNKNOWN.to_string()),
         },
         target,
         message: action.message,
@@ -129,10 +161,7 @@ async fn send_now(state: &ScheduleState, claim: &Claim, action: SendMessageActio
         queue_position: None,
         reason: None,
     };
-    let sent = match deliver::deliver(state.drive.clone(), state.global.clone(), delivery).await {
-        Ok(sent) => sent,
-        Err(refusal) => return failed(state, claim, refusal_text(&refusal)).await,
-    };
+    let sent = deliver::deliver(state.drive.clone(), state.global.clone(), delivery).await?;
     tracing::info!(schedule = %claim.name, session = %sent.target, queued = sent.queued, "a schedule sent its message");
     let status = match sent.queued {
         true => ScheduleRunStatus::Queued,
@@ -140,7 +169,7 @@ async fn send_now(state: &ScheduleState, claim: &Claim, action: SendMessageActio
     };
     let mut done = claim.run(status, Some(sent.target), None);
     done.set_qid(sent.qid);
-    record(state, claim, done).await
+    Ok(done)
 }
 
 /// The session `target` is, if it can take a message now.

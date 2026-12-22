@@ -482,13 +482,54 @@ async fn a_session_that_keeps_being_woken_is_slowed_down_and_a_person_told() {
     assert_eq!(due(&state, &start, Duration::ZERO).await.status, ScheduleRunStatus::Started);
 }
 
+/// A run that failed holds nothing back while a phone is being told of it: who
+/// puts it right runs the schedule again at once.
+#[tokio::test]
+async fn a_failed_run_makes_way_before_the_phone_hears_of_it() {
+    let (_dir, state, cfg, _) = with_target();
+    let rung = Arc::new(tokio::sync::Semaphore::new(0));
+    let phone = phone_that(&state, {
+        let rung = rung.clone();
+        move || {
+            rung.add_permits(1);
+            std::future::pending::<()>()
+        }
+    })
+    .await;
+    let id = id_of(&create(&state, daily(send("claude/target", "hi"))).await.expect("created"));
+    archived(&cfg, "target", true);
+    let failing = tokio::spawn({
+        let (state, id) = (state.clone(), id.clone());
+        async move { due(&state, &id, Duration::ZERO).await }
+    });
+    let ringing = tokio::time::timeout(Duration::from_secs(20), rung.acquire()).await;
+    ringing.expect("the phone rings").expect("open").forget();
+    assert!(!failing.is_finished(), "the phone has not answered yet");
+    assert_eq!(phone.lock().unwrap().len(), 1);
+
+    archived(&cfg, "target", false);
+    let again = run(&state, &id).await.expect("a run");
+    assert_eq!((&again["status"], &again["warning"]), (&json!("delivered"), &json!(null)));
+    assert_eq!(got(&cfg, "target").len(), 1);
+    failing.abort();
+}
+
 /// A phone of the user's: what it was sent.
 async fn phone(state: &ScheduleState) -> Arc<Mutex<Vec<Value>>> {
+    phone_that(state, || std::future::ready(())).await
+}
+
+/// [`phone`], which answers once what `rings` gives is done.
+async fn phone_that<F>(state: &ScheduleState, rings: impl Fn() -> F + Clone + Send + Sync + 'static) -> Arc<Mutex<Vec<Value>>>
+where
+    F: std::future::Future<Output = ()> + Send,
+{
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let app = gotcha::axum::Router::new().fallback({
         let seen = seen.clone();
         move |gotcha::axum::Json(nudge): gotcha::axum::Json<Value>| async move {
             seen.lock().unwrap().push(nudge);
+            rings().await;
             gotcha::axum::Json(json!({"code": 200}))
         }
     });
@@ -529,7 +570,8 @@ async fn the_envelope_says_who_wrote_the_message() {
             author(&got(&cfg, &to).pop().expect("a message")).to_string()
         }
     };
-    let ignorable = |id: &str| testing::get(&schedules::db(&state.paths), id).body.expect("a body").ignorable;
+    let db = schedules::db(&state.paths);
+    let ignorable = |id: &str| testing::get(&db, id).body.expect("a body").ignorable;
     let unlimited = crate::agents::AgentsLimits {
         max_scheduled_messages_per_hour: None,
         ..state.drive.agents.limits()
@@ -538,7 +580,7 @@ async fn the_envelope_says_who_wrote_the_message() {
 
     let id = by_a_person(&state, daily(send("claude/target", "hi"))).await.id;
     assert_eq!(wrote(id.clone()).await, "user");
-    assert!(ignorable(&id).is_empty());
+    assert_eq!(ignorable(&id), ["writtenBy"], "a release without it reads the schedule all the same");
     // Another name, time or `ifBusy`, and the same message again: still theirs.
     let same = json!({"name": "n", "trigger": {"cron": "0 8 * * *"}, "action": {"ifBusy": "skip", "message": " hi ", "target": "claude/target"}});
     update(&state, &id, same).await.expect("changed");
@@ -546,17 +588,28 @@ async fn the_envelope_says_who_wrote_the_message() {
     // Other words, and then another session for them.
     update(&state, &id, json!({"action": {"message": "ho"}})).await.expect("changed");
     assert_eq!(wrote(id.clone()).await, "claude/boss");
-    assert_eq!(ignorable(&id), ["writtenBy"], "a release without it reads the schedule all the same");
+    assert_eq!(ignorable(&id), ["writtenBy"]);
     person_changes(id.clone(), json!({"name": "renamed"})).await;
     assert_eq!(wrote(id.clone()).await, "claude/boss", "a new name is no new message");
     person_changes(id.clone(), json!({"action": send("claude/target", "hum")})).await;
     assert_eq!(wrote(id.clone()).await, "user");
-    assert!(ignorable(&id).is_empty());
     let turned = by_a_person(&state, daily(send("claude/target", "hi"))).await.id;
     update(&state, &turned, json!({"action": {"target": "claude/next"}}))
         .await
         .expect("changed");
     assert_eq!(wrote(turned.clone()).await, "claude/boss");
+
+    // One with nobody on record is no person's, though a session is known to
+    // have made it, nor does a change that writes no message make it one.
+    let lost = id_of(&create(&state, daily(send("claude/next", "hi"))).await.expect("created"));
+    let mut stored = testing::get(&db, &lost);
+    stored.body_mut().set_written_by(None);
+    testing::put(&db, stored);
+    assert_eq!(wrote(lost.clone()).await, "unknown");
+    person_changes(lost.clone(), json!({"name": "renamed"})).await;
+    assert_eq!(wrote(lost.clone()).await, "unknown");
+    person_changes(lost.clone(), json!({"action": send("claude/next", "mine")})).await;
+    assert_eq!(wrote(lost).await, "user");
 
     // Whatever else acts for a person is named as it is.
     for who in ["cloud:agent-sync", "plugin:notes"] {
@@ -570,7 +623,7 @@ async fn the_envelope_says_who_wrote_the_message() {
     let start = json!({"action": {"kind": "start_session", "cwd": cwd, "prompt": "go"}});
     let started = update(&state, &turned, start).await.expect("changed");
     assert_eq!(started["action"]["source"], "claude");
-    let body = testing::get(&schedules::db(&state.paths), &turned).body.expect("a body");
+    let body = testing::get(&db, &turned).body.expect("a body");
     assert_eq!((body.parties.written_by, body.ignorable), (None, vec![]));
 }
 

@@ -3,10 +3,11 @@
 //! The something is a [`model::ScheduleAction`]: starting a new session in a
 //! directory with a prompt, or sending a message to a session that is there.
 //! The action is an enum, and the store keeps its kind and its target as
-//! columns, so another can be added without moving any data. A schedule is either recurring (a cron expression) or a
-//! one-shot (a moment), and every time it is acted on leaves a run
-//! ([`model::ScheduleRun`]): what was due, what happened, the session it
-//! started and how that session's first turn ended.
+//! columns, so another can be added without moving any data. A schedule is
+//! either recurring (a cron expression) or a one-shot (a moment), and every
+//! time it is acted on leaves a run ([`model::ScheduleRun`]): what was due,
+//! what happened, the session it started and how that session's first turn
+//! ended, or the session it sent its message to.
 //!
 //! # Which CLI
 //!

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::{escape_attr, neutralize_closing_tags};
+use super::{escape_attr, ignorable, neutralize_closing_tags};
 use crate::agents::store::{AgentAccount, LOCAL_LOGIN_MARKER};
 
 /// The run a schedule's envelope names.
@@ -37,14 +37,15 @@ pub struct ScheduleEnvelope<'a> {
     pub permission_source: &'a str,
 }
 
-/// The start of the envelope of whatever `run` sends, up to and with `late-by`.
-fn head(run: &ScheduledRun<'_>) -> String {
+/// The start of the envelope of whatever `run` sends, up to and with
+/// `late-by`, with `name`, its schedule's, as an attribute has it.
+fn head(run: &ScheduledRun<'_>, name: &str) -> String {
     format!(
         "<cross-session-message from=\"{}\" from-name=\"Droppen\" kind=\"schedule\" created-by=\"schedule/{}\" schedule=\"{}\" schedule-name=\"{}\" run=\"{}\" trigger=\"{}\" scheduled-for=\"{}\" late-by=\"{}s\"",
         crate::agents::status::STATUS_SENDER,
         escape_attr(run.schedule_id),
         escape_attr(run.schedule_id),
-        escape_attr(run.schedule_name),
+        name,
         escape_attr(run.run_id),
         escape_attr(run.trigger),
         escape_attr(run.scheduled_for),
@@ -61,27 +62,27 @@ fn head(run: &ScheduledRun<'_>) -> String {
 /// says nothing of its own, and the envelope is signed by the server: without
 /// it, words another session wrote would read as Droppen's.
 ///
-/// The name is whatever its schedule was given, so it is one line here, with
-/// no lookalike of an envelope's tag in it ([`as_one_line`]).
+/// The name is whatever its schedule was given, so it is made plain here
+/// ([`plain_attr`]).
 pub fn wrap_scheduled_message(run: &ScheduledRun<'_>, written_by: &str, message: &str) -> String {
-    let name = as_one_line(run.schedule_name);
-    let head = head(&ScheduledRun {
-        schedule_name: &name,
-        ..*run
-    });
+    let head = head(run, &plain_attr(run.schedule_name));
     let body = neutralize_closing_tags(message.trim());
-    format!(
-        "{head} written-by=\"{}\">\n\n{body}\n</cross-session-message>",
-        escape_attr(&as_one_line(written_by))
-    )
+    format!("{head} written-by=\"{}\">\n\n{body}\n</cross-session-message>", plain_attr(written_by))
 }
 
-/// `text` with a space for each control character and line break, and its
-/// lookalikes of an envelope's tag neutralized: what an attribute may say.
-fn as_one_line(text: &str) -> String {
+/// `text`, which somebody chose, as the value of an attribute that reads as it
+/// is: a space for each control character and line break, none of the
+/// characters that draw nothing or turn the text around, escaped, and its
+/// lookalikes of an envelope's tag neutralized. In that order: what escaping
+/// makes of a `<` is not to be escaped again.
+fn plain_attr(text: &str) -> String {
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-    let text = neutralize_closing_tags(text);
-    text.chars().map(|c| if breaks(c) { ' ' } else { c }).collect()
+    let plain: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !ignorable(*c))
+        .map(|c| if breaks(c) { ' ' } else { c })
+        .collect();
+    neutralize_closing_tags(&escape_attr(&plain))
 }
 
 /// The first message of a session a schedule started: the prompt in the
@@ -113,7 +114,7 @@ pub fn wrap_schedule_prompt(envelope: &ScheduleEnvelope<'_>, prompt: &str) -> St
     let body = neutralize_closing_tags(prompt.trim());
     format!(
         "{}{report_attr}{account_attr}{perm_attr} permission-source=\"{}\">\n\n{body}\n</cross-session-message>",
-        head(&envelope.run),
+        head(&envelope.run, &escape_attr(envelope.run.schedule_name)),
         escape_attr(envelope.permission_source),
     )
 }
