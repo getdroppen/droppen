@@ -65,6 +65,8 @@ fn devices_that_are_not_admins_reach_only_what_uses_the_computer() {
         ("POST", "/api/schedules"),
         ("GET", "/api/schedules/abc/runs?limit=5"),
         ("POST", "/api/schedules/abc/run"),
+        // A person does it on their phone too; the route refuses the rest.
+        ("POST", "/api/schedules/abc/approve"),
         ("GET", "/rh/info"),
         ("HEAD", "/api/sessions"),
         ("GET", "/api/sessions/claude/a%20b"),

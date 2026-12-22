@@ -297,6 +297,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("DELETE", "/api/schedules/{id}", Use),
         ("GET", "/api/schedules/{id}/runs", Use),
         ("POST", "/api/schedules/{id}/run", Use),
+        ("POST", "/api/schedules/{id}/approve", Use),
         ("GET", "/api/screens", Use),
         ("POST", "/api/screens", Use),
         ("PUT", "/api/screens/order", Use),

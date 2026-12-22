@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::schedule::model::{ScheduleAfterRun, ScheduleMissed, ScheduleOverlap, StartSessionAction};
+use crate::schedule::model::{ScheduleAfterRun, ScheduleApproval, ScheduleMissed, ScheduleOverlap, StartSessionAction};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_sessions::Source;
 
@@ -76,6 +76,14 @@ fn every_key() -> Body {
         finished_at: Some("2027-03-12T00:00:00.000Z".into()),
         problem: Some("why".into()),
         problem_at: Some("2027-01-01T00:00:00.000Z".into()),
+        approval: Some(ScheduleApproval {
+            asked_by: "claude/boss".into(),
+            asked_at: "2027-01-01T00:00:00.000Z".into(),
+            changed: vec!["prompt".into()],
+            then: ScheduleStatus::Active,
+        }),
+        created_by: Some("claude/boss".into()),
+        create_key: Some("k".into()),
         ignorable: vec!["note".into()],
         extra: Map::new(),
     }
@@ -96,7 +104,7 @@ fn everything_this_binary_writes_is_known_to_it() {
     ] {
         body.set_trigger(&trigger);
         let payload = serde_json::to_string(&body).expect("json");
-        for state in ["active", "paused", "completed", "expired"] {
+        for state in ["active", "paused", "completed", "expired", "needs_approval"] {
             assert_eq!(read(state, &payload), (Some(body.clone()), Vec::new()), "{state} {payload}");
         }
     }
@@ -425,7 +433,10 @@ fn a_new_key_is_a_decision_about_every_older_release() {
         keys(&again(&every_key())),
         [
             "action",
+            "approval",
+            "createKey",
             "createdAt",
+            "createdBy",
             "expiresAt",
             "finishedAt",
             "ignorable",
@@ -443,6 +454,10 @@ fn a_new_key_is_a_decision_about_every_older_release() {
             "updatedAt"
         ]
     );
+    // Who created it changes no run, and says so.
+    let mut created = Body::default();
+    created.set_created_by("claude/boss", Some("k"));
+    assert_eq!(created.ignorable, ["createdBy", "createKey"]);
     let mut action = StartSessionAction::KEYS.to_vec();
     action.push("kind");
     action.sort_unstable();

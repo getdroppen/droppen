@@ -149,7 +149,8 @@ pub(crate) fn drawable(stored: &Stored) -> bool {
 }
 
 /// Whether an older binary would run a schedule exactly as this one does: a
-/// task as those routes made it, with nothing set they never had.
+/// task as those routes made it, with nothing set they never had. One that
+/// waits for approval is neither active nor paused.
 pub(crate) fn exact(stored: &Stored) -> bool {
     let Some(body) = stored.body.as_ref() else { return false };
     drawable(stored)

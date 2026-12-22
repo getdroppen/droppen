@@ -29,6 +29,7 @@
 //! # Layout
 //!
 //! * [`model`] — the wire shapes and the stored body;
+//! * [`approval`] — when a schedule waits for a person's yes, and what gives it;
 //! * [`compat`] — what of a stored schedule only a newer binary knows, and why
 //!   it then does not run;
 //! * [`store`] — the rows, and what they mean;
@@ -59,6 +60,7 @@
 pub(crate) mod after_run;
 pub mod alerts;
 pub mod api;
+pub(crate) mod approval;
 pub(crate) mod compat;
 pub mod cron;
 pub(crate) mod launch;
@@ -86,6 +88,9 @@ use droppen_http::SendResult;
 use droppen_instance::paths::Paths;
 use droppen_sessions::Source;
 
+pub use crate::credential_settings::PrimaryCaller;
+
+use approval::Writer;
 use model::{Body, ScheduleAction, ScheduleMissed, ScheduleOverlap, ScheduleStatus, ScheduleTrigger, StartSessionAction};
 use store::{ms, ms_of, Stored};
 
@@ -548,6 +553,7 @@ pub async fn list_scheduled_tasks(State(state): State<ScheduleState>) -> Json<Sc
 )]
 pub async fn create_scheduled_task(
     State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
     ApiJson(body): ApiJson<ScheduledTaskCreate>,
 ) -> Result<Json<ScheduledTask>, ApiError> {
     let paths = state.paths.as_ref();
@@ -589,6 +595,7 @@ pub async fn create_scheduled_task(
     let status = if enabled { ScheduleStatus::Active } else { ScheduleStatus::Paused };
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
     reschedule(&mut stored, now);
+    approval::created(&mut stored, &Writer::of(&caller), now);
 
     let name = body.name.0;
     let db = store::db(paths);
@@ -611,11 +618,12 @@ pub async fn create_scheduled_task(
     errors(
         400 = "Unusable schedule, working directory, prompt, or a flag value this CLI does not take",
         404 = "Scheduled task not found",
-        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
+        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the task waits for approval and this would switch it on"
     )
 )]
 pub async fn update_scheduled_task(
     State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
     ApiPath(id): ApiPath<String>,
     ApiJson(body): ApiJson<ScheduledTaskUpdate>,
 ) -> Result<Json<ScheduledTask>, ApiError> {
@@ -662,7 +670,8 @@ pub async fn update_scheduled_task(
     };
 
     let now = SystemTime::now();
-    let updated = store::update(&db, &id, |stored| {
+    let writer = Writer::of(&caller);
+    let apply = |stored: &mut Stored, enabled: Option<bool>| {
         if !legacy::drawable(stored) {
             return Ok(None);
         }
@@ -678,7 +687,7 @@ pub async fn update_scheduled_task(
         // the runner next looked, which is precisely the catch-up a task does
         // not do.
         let mut rescheduled = expr.is_some();
-        if let Some(enabled) = body.enabled.0 {
+        if let Some(enabled) = enabled {
             rescheduled |= switch(stored, enabled, ms(now));
         }
         if let Some(expr) = expr {
@@ -713,11 +722,16 @@ pub async fn update_scheduled_task(
         }
         stored_body.set_trigger(&ScheduleTrigger::Cron(task_expr));
         stored_body.set_action(&ScheduleAction::StartSession(action));
-        stored_body.updated_at = iso8601(now);
         if rescheduled {
             reschedule(stored, now);
         }
         Ok::<_, ApiError>(Some(()))
+    };
+    let updated = store::update(&db, &id, |stored| {
+        // A task that waits is shown as switched off, and that is no request
+        // to leave it off once it is approved.
+        let enabled = body.enabled.0.filter(|enabled| *enabled || !approval::is_waiting(stored));
+        approval::change(stored, &writer, now, enabled == Some(true), |stored| apply(stored, enabled))
     })
     .map_err(write_failed)??;
     updated.ok_or_else(|| ApiError::not_found("scheduled task not found"))?;
@@ -766,6 +780,7 @@ impl ScheduleState {
             .delete("/api/schedules/{id}", api::delete_schedule)
             .get("/api/schedules/{id}/runs", api::list_schedule_runs)
             .post("/api/schedules/{id}/run", api::run_schedule)
+            .post("/api/schedules/{id}/approve", api::approve_schedule)
     }
 }
 

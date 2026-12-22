@@ -36,6 +36,9 @@ pub enum ScheduleStatus {
     Completed,
     /// A recurring schedule whose `expiresAt` went by.
     Expired,
+    /// A session asked for it to run with a dangerous permission, and no
+    /// person has approved that yet. It does not run, not by hand either.
+    NeedsApproval,
 }
 
 impl ScheduleStatus {
@@ -46,6 +49,7 @@ impl ScheduleStatus {
             Self::Paused => "paused",
             Self::Completed => "completed",
             Self::Expired => "expired",
+            Self::NeedsApproval => "needs_approval",
         }
     }
 
@@ -56,6 +60,7 @@ impl ScheduleStatus {
             "paused" => Some(Self::Paused),
             "completed" => Some(Self::Completed),
             "expired" => Some(Self::Expired),
+            "needs_approval" => Some(Self::NeedsApproval),
             _ => None,
         }
     }
@@ -394,6 +399,54 @@ pub struct ScheduleRun {
     pub archive_error: Nullable<String>,
 }
 
+/// What a schedule that needs approval is waiting for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleApproval {
+    /// Who asked for it, `<source>/<id>` for a session.
+    pub asked_by: String,
+    /// When, ISO-8601.
+    pub asked_at: String,
+    /// What was changed since a person last had a say: `created` for a new
+    /// schedule, else the fields.
+    pub changed: Vec<String>,
+    /// The state it has once it is approved.
+    pub then: ScheduleStatus,
+}
+
+/// The body of `POST /api/schedules/{id}/approve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleApprove {
+    /// The `updatedAt` of the schedule as the person read it. One that has
+    /// changed since is refused.
+    pub updated_at: String,
+}
+
+/// What becomes of an approved schedule's time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleApprovedRun {
+    /// It runs at `nextRunAt`.
+    Scheduled,
+    /// Its time went by while it waited, and is made up now.
+    Now,
+    /// Its time went by while it waited, and is not made up.
+    Missed,
+    /// It has no time to come: it is switched off, or done.
+    Never,
+}
+
+/// The answer of `POST /api/schedules/{id}/approve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleApproved {
+    /// The schedule, approved.
+    pub schedule: Schedule,
+    /// What becomes of its time.
+    pub run: ScheduleApprovedRun,
+}
+
 /// One schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
@@ -430,9 +483,14 @@ pub struct Schedule {
     /// unset model and effort New Session's defaults, and the prompt arrives in
     /// an envelope that says which schedule and run sent it.
     pub legacy_start: bool,
+    /// The session that created it, `<source>/<id>`, or `null` for a person.
+    pub created_by: Nullable<String>,
+    /// What it is waiting for, while `state` is `needs_approval`.
+    pub approval: Nullable<ScheduleApproval>,
     /// When it was created, ISO-8601.
     pub created_at: String,
-    /// When its definition last changed, ISO-8601.
+    /// When its definition last changed, ISO-8601. No two changes of a
+    /// schedule have the same.
     pub updated_at: String,
     /// When it next fires, ISO-8601, or `null` when it will not.
     pub next_run_at: Nullable<String>,
@@ -657,9 +715,18 @@ pub struct Body {
     pub problem: Option<String>,
     /// When the problem was found, ISO-8601.
     pub problem_at: Option<String>,
+    /// See [`Schedule::approval`]. A binary that does not know it does not run
+    /// the schedule.
+    pub approval: Option<ScheduleApproval>,
+    /// See [`Schedule::created_by`].
+    pub created_by: Option<String>,
+    /// The key the session that created it gave for that, so that asking again
+    /// does not make a second one.
+    pub create_key: Option<String>,
     /// The paths (`action.note`) of keys a binary that does not know them may
     /// ignore: the schedule runs the same without them. Only the server writes
-    /// it, never a request. This release has no such key.
+    /// it, never a request. This release names `createdBy` and `createKey`
+    /// where it writes them.
     pub ignorable: Vec<String>,
     /// Keys a newer binary wrote, kept as they are.
     #[serde(flatten)]
@@ -705,6 +772,13 @@ impl Body {
         let mut new = serde_json::to_value(action).unwrap_or(Value::Null);
         compat::carry_over("action", &self.action, &mut new, &self.ignorable);
         self.action = new;
+    }
+
+    /// Note which session created the schedule, and under which key.
+    pub fn set_created_by(&mut self, who: &str, key: Option<&str>) {
+        self.created_by = Some(who.to_string());
+        self.create_key = key.map(str::to_string);
+        self.ignorable = vec!["createdBy".to_string(), "createKey".to_string()];
     }
 
     /// The overlap rule, `skip` when unset.
@@ -796,14 +870,14 @@ mod tests {
             "name": "later",
             "trigger": {"cron": "0 9 * * *"},
             "action": {"kind": "send_message", "target": "claude/abc", "message": "hi"},
-            "approval": {"state": "needed"},
+            "quietHours": {"from": "22:00"},
         });
         let body: Body = serde_json::from_value(raw.clone()).expect("a body");
         assert_eq!(body.action(), None, "not an action this binary runs");
         assert_eq!(body.action_kind(), "send_message");
         assert_eq!(body.target_ref().as_deref(), Some("claude/abc"));
         let back = serde_json::to_value(&body).expect("json");
-        assert_eq!(back["approval"], raw["approval"]);
+        assert_eq!(back["quietHours"], raw["quietHours"]);
         assert_eq!(back["action"], raw["action"]);
     }
 
@@ -821,10 +895,11 @@ mod tests {
             ScheduleStatus::Paused,
             ScheduleStatus::Completed,
             ScheduleStatus::Expired,
+            ScheduleStatus::NeedsApproval,
         ] {
             assert_eq!(ScheduleStatus::parse(status.as_str()), Some(status));
         }
-        assert_eq!(ScheduleStatus::parse("needs_approval"), None, "a newer binary's state is not guessed at");
+        assert_eq!(ScheduleStatus::parse("suspended"), None, "a newer binary's state is not guessed at");
         for status in [
             ScheduleRunStatus::Started,
             ScheduleRunStatus::SkippedBusy,

@@ -5502,8 +5502,17 @@
             "$ref": "#/components/schemas/ScheduleAction",
             "description": "What it does."
           },
+          "approval": {
+            "$ref": "#/components/schemas/ScheduleApproval",
+            "description": "What it is waiting for, while `state` is `needs_approval`."
+          },
           "createdAt": {
             "description": "When it was created, ISO-8601.",
+            "type": "string"
+          },
+          "createdBy": {
+            "description": "The session that created it, `<source>/<id>`, or `null` for a person.",
+            "nullable": true,
             "type": "string"
           },
           "expiresAt": {
@@ -5572,7 +5581,7 @@
             "description": "When it fires."
           },
           "updatedAt": {
-            "description": "When its definition last changed, ISO-8601.",
+            "description": "When its definition last changed, ISO-8601. No two changes of a\nschedule have the same.",
             "type": "string"
           }
         },
@@ -5589,6 +5598,8 @@
           "maxRuns",
           "runCount",
           "legacyStart",
+          "createdBy",
+          "approval",
           "createdAt",
           "updatedAt",
           "nextRunAt",
@@ -5681,6 +5692,80 @@
         "enum": [
           "keep",
           "archive"
+        ],
+        "type": "string"
+      },
+      "ScheduleApproval": {
+        "description": "What a schedule that needs approval is waiting for.",
+        "nullable": true,
+        "properties": {
+          "askedAt": {
+            "description": "When, ISO-8601.",
+            "type": "string"
+          },
+          "askedBy": {
+            "description": "Who asked for it, `<source>/<id>` for a session.",
+            "type": "string"
+          },
+          "changed": {
+            "description": "What was changed since a person last had a say: `created` for a new\nschedule, else the fields.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "then": {
+            "$ref": "#/components/schemas/ScheduleStatus",
+            "description": "The state it has once it is approved."
+          }
+        },
+        "required": [
+          "askedBy",
+          "askedAt",
+          "changed",
+          "then"
+        ],
+        "type": "object"
+      },
+      "ScheduleApprove": {
+        "additionalProperties": false,
+        "description": "The body of `POST /api/schedules/{id}/approve`.",
+        "properties": {
+          "updatedAt": {
+            "description": "The `updatedAt` of the schedule as the person read it. One that has\nchanged since is refused.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ScheduleApproved": {
+        "description": "The answer of `POST /api/schedules/{id}/approve`.",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/ScheduleApprovedRun",
+            "description": "What becomes of its time."
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/Schedule",
+            "description": "The schedule, approved."
+          }
+        },
+        "required": [
+          "schedule",
+          "run"
+        ],
+        "type": "object"
+      },
+      "ScheduleApprovedRun": {
+        "description": "What becomes of an approved schedule's time.",
+        "enum": [
+          "scheduled",
+          "now",
+          "missed",
+          "never"
         ],
         "type": "string"
       },
@@ -5927,7 +6012,8 @@
           "active",
           "paused",
           "completed",
-          "expired"
+          "expired",
+          "needs_approval"
         ],
         "type": "string"
       },
@@ -13917,7 +14003,7 @@
                 }
               }
             },
-            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
+            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the task waits for approval and this would switch it on"
           }
         },
         "summary": "Update a scheduled task",
@@ -14119,10 +14205,84 @@
                 }
               }
             },
-            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the schedule uses something this version does not know"
+            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, or it uses something this version does not know"
           }
         },
         "summary": "Update a schedule",
+        "tags": [
+          "schedule"
+        ]
+      }
+    },
+    "/api/schedules/{id}/approve": {
+      "post": {
+        "deprecated": false,
+        "description": "Approve a schedule that a session made or changed to run with a dangerous\npermission.\n\nOnly a person can, and only the schedule as they read it: `updatedAt` is\nthe one they saw, and a schedule that has changed since is refused.",
+        "operationId": "approve_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleApprove"
+              }
+            }
+          },
+          "description": "The body of `POST /api/schedules/{id}/approve`.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleApproved"
+                }
+              }
+            },
+            "description": "Schedule approved"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not a person's own login"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Schedule not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The schedule changed since it was read, is not waiting for approval, or uses something this version does not know"
+          }
+        },
+        "summary": "Approve a schedule",
         "tags": [
           "schedule"
         ]
@@ -14172,7 +14332,7 @@
                 }
               }
             },
-            "description": "The schedule uses something this version does not know"
+            "description": "The schedule waits for approval, or uses something this version does not know"
           }
         },
         "summary": "Run a schedule now",
