@@ -13808,6 +13808,16 @@
               }
             },
             "description": "Scheduled task not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
           }
         },
         "summary": "Update a scheduled task",
@@ -14000,6 +14010,16 @@
               }
             },
             "description": "Schedule not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
           }
         },
         "summary": "Update a schedule",

@@ -11651,6 +11651,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     list_schedules: {
@@ -11802,6 +11811,15 @@ export interface operations {
             };
             /** @description Schedule not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
