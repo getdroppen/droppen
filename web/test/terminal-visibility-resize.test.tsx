@@ -1,0 +1,235 @@
+// Terminal visibility & PTY resize behavior across screens:
+// hidden instances never push their size (including on websocket open), and
+// becoming visible again re-asserts the pane's grid size even when FitAddon
+// sees unchanged dimensions and does not fire `onResize`.
+import * as React from "react";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test, { type TestContext } from "node:test";
+import { bootLiveTest } from "./live-harness.js";
+import type { SocketLike } from "../src/lib/transport/types.js";
+
+// Fake `@xterm/xterm` + `@xterm/addon-fit` kit so `XtermPane` runs in jsdom
+// with controllable proposed dimensions and realistic `FitAddon.fit()` behavior
+// (only firing `onResize` when cols or rows actually change).
+const fakeKitState = {
+  targetCols: 120,
+  targetRows: 40,
+  fitCalls: 0,
+};
+(globalThis as Record<string, unknown>).__fakeXtermKit = fakeKitState;
+
+register(
+  `data:text/javascript,${encodeURIComponent(
+    `export async function resolve(specifier, context, next) {
+      if (specifier.endsWith("/xterm-kit") || specifier.endsWith("/xterm-kit.ts") || specifier.endsWith("/xterm-kit.js") || specifier === "./xterm-kit") {
+        return {
+          url: "data:text/javascript," + encodeURIComponent(\`
+            export class Terminal {
+              constructor() {
+                this.cols = 80;
+                this.rows = 24;
+                this._resizeListeners = new Set();
+                this._dataListeners = new Set();
+              }
+              loadAddon(addon) { addon.activate?.(this); }
+              open(el) { this.element = el; }
+              resize(cols, rows) {
+                if (cols === this.cols && rows === this.rows) return;
+                this.cols = cols;
+                this.rows = rows;
+                for (const fn of this._resizeListeners) fn({ cols, rows });
+              }
+              onResize(fn) {
+                this._resizeListeners.add(fn);
+                return { dispose: () => this._resizeListeners.delete(fn) };
+              }
+              onData(fn) {
+                this._dataListeners.add(fn);
+                return { dispose: () => this._dataListeners.delete(fn) };
+              }
+              reset() {}
+              write() {}
+              dispose() {
+                this._resizeListeners.clear();
+                this._dataListeners.clear();
+              }
+            }
+            export class FitAddon {
+              activate(term) { this._term = term; }
+              fit() {
+                const st = globalThis.__fakeXtermKit;
+                st.fitCalls += 1;
+                if (this._term) this._term.resize(st.targetCols, st.targetRows);
+              }
+              dispose() {}
+            }
+            export class WebglAddon {
+              onContextLoss() {}
+              dispose() {}
+            }
+          \`),
+          shortCircuit: true,
+        };
+      }
+      return next(specifier, context);
+    }`,
+  )}`,
+);
+
+const { container, createRoot, MachineProvider, LOCAL, registry, openLocalMachine } = await bootLiveTest({
+  act: true,
+  resizeObserver: true,
+  visible: true,
+});
+
+const { linkTerminal, XtermPane } = await import("../src/features/terminals/xterm-pane.js");
+
+class FakeSocket implements SocketLike {
+  readyState = 0;
+  binaryType = "blob";
+  sent: string[] = [];
+  closed = false;
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+  send(data: string) {
+    this.sent.push(data);
+  }
+  close() {
+    this.closed = true;
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+  frame(data: string) {
+    this.onmessage?.({ data });
+  }
+  resizes() {
+    return this.sent
+      .map((raw) => JSON.parse(raw) as { type: string; cols?: number; rows?: number })
+      .filter((msg) => msg.type === "resize");
+  }
+}
+
+const settle = () => new Promise<void>((done) => setImmediate(done));
+
+test("hidden linkTerminal does not send resize on open or via resize()", async (t: TestContext) => {
+  const sockets: FakeSocket[] = [];
+  let visible = false;
+  const link = linkTerminal({
+    id: "term-1",
+    transport: () => ({
+      socketUrl: async (path: string) => `ws://device.test${path}`,
+      openSocket: () => {
+        const ws = new FakeSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    }),
+    screen: {
+      cols: 120,
+      rows: 40,
+      reset() {},
+      write() {},
+      writeReplay() {},
+    },
+    setLink() {},
+    failed() {},
+    visible: () => visible,
+    stale: () => () => undefined,
+  });
+  t.after(() => link.dispose());
+
+  await settle();
+  const ws = sockets[0]!;
+  ws.open();
+  ws.frame("$ ");
+  assert.deepEqual(ws.resizes(), [], "hidden terminal must not send resize in onopen");
+
+  link.resize(120, 40);
+  assert.deepEqual(ws.resizes(), [], "hidden terminal must not send resize via resize()");
+
+  visible = true;
+  link.resize(120, 40);
+  assert.deepEqual(ws.resizes(), [{ type: "resize", cols: 120, rows: 40 }], "visible terminal sends resize");
+});
+
+test("XtermPane re-asserts its cols/rows when returning to view even if dimensions did not change", async (t) => {
+  fakeKitState.targetCols = 120;
+  fakeKitState.targetRows = 40;
+  fakeKitState.fitCalls = 0;
+
+  const sockets: FakeSocket[] = [];
+  openLocalMachine({
+    fetch: async () => Response.json({}),
+    socketUrl: async (path: string) => `ws://device.test${path}`,
+    openSocket: () => {
+      const ws = new FakeSocket();
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    host.remove();
+  });
+
+  const render = async (visible: boolean) => {
+    await React.act(async () => {
+      root.render(
+        React.createElement(
+          MachineProvider,
+          { machine: LOCAL },
+          React.createElement(XtermPane, { id: "term-shared", visible }),
+        ),
+      );
+    });
+    // Allow LazyChunk's dynamic import and effects to flush.
+    await React.act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+  };
+
+  // Screen A mounts visible at 120x40.
+  await render(true);
+  assert.equal(sockets.length, 1);
+  const ws = sockets[0]!;
+  await React.act(async () => {
+    ws.open();
+    ws.frame("$ ");
+  });
+  assert.deepEqual(ws.resizes(), [{ type: "resize", cols: 120, rows: 40 }]);
+
+  // Switch away to Screen B (which resizes the shared PTY to 70x40 on the server).
+  ws.sent.length = 0;
+  await render(false);
+  assert.deepEqual(ws.resizes(), [], "hiding pane must not send resize");
+
+  // Switch back to Screen A: its local xterm is still 120x40, so fit() is a no-op
+  // for onResize, yet the pane must actively re-sync 120x40 to the PTY.
+  await render(true);
+  assert.deepEqual(
+    ws.resizes(),
+    [{ type: "resize", cols: 120, rows: 40 }],
+    "returning to view must re-send current cols/rows even when fit() sees no local change",
+  );
+
+  // Switch away, resize viewport while hidden (to 95x32), then return:
+  // fit() changes cols/rows and fires onResize — resize should be sent once, not duplicated.
+  ws.sent.length = 0;
+  await render(false);
+  fakeKitState.targetCols = 95;
+  fakeKitState.targetRows = 32;
+  await render(true);
+  assert.deepEqual(
+    ws.resizes(),
+    [{ type: "resize", cols: 95, rows: 32 }],
+    "returning to view after a real resize sends the new dimensions once",
+  );
+});
