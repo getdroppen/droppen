@@ -112,6 +112,42 @@ async fn the_task_routes_do_not_move_a_schedule_off_the_cli_of_its_login() {
     assert_eq!((&kept["prompt"], &kept["account"], &kept["title"]), (&"hello".into(), &"local".into(), &"nightly".into()));
 }
 
+/// The task routes show a schedule from the schedule routes too, and hold
+/// what they change of it to the checks its start makes, in the same words:
+/// stored, a prompt or a directory a start refuses would fail every run. A
+/// task of their own takes what tasks always took.
+#[tokio::test]
+async fn the_task_routes_hold_a_schedule_to_the_checks_of_its_start() {
+    let (_dir, state, cwd) = state_with(crate::app::register_providers);
+    let schedule = create_schedule(State(state.clone()), ApiJson(schedule_body(&cwd, serde_json::json!({})))).await.expect("created").0;
+    let body = serde_json::json!({"source": "claude", "expr": "0 9 * * *", "cwd": cwd, "prompt": "hi"});
+    let task = create_scheduled_task(State(state.clone()), ApiJson(serde_json::from_value(body).expect("a create body"))).await.expect("created").0;
+    let chats = droppen_sessions::chats_cwd(&state.paths);
+    std::fs::create_dir_all(&chats).expect("the chats directory");
+    let long = "x".repeat(16 * 1024 + 1);
+    let patch = |id: &str, body: &serde_json::Value| {
+        let body: ScheduledTaskUpdate = serde_json::from_value(body.clone()).expect("a patch body");
+        update_scheduled_task(State(state.clone()), ApiPath(id.to_string()), ApiJson(body))
+    };
+
+    for change in [serde_json::json!({"prompt": long}), serde_json::json!({"cwd": chats}), serde_json::json!({"prompt": "  "}), serde_json::json!({"cwd": " "})] {
+        let refused = refusal(patch(&schedule.id, &change).await.expect_err("a start would refuse it"));
+        let mut action = serde_json::json!({"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "hi"});
+        for (field, value) in change.as_object().expect("an object") {
+            action[field] = value.clone();
+        }
+        let made = create_schedule(State(state.clone()), ApiJson(schedule_body(&cwd, serde_json::json!({"action": action})))).await;
+        assert_eq!(refused, refusal(made.expect_err("a start would refuse it")));
+        assert_eq!(refused.0, 400);
+    }
+    let kept = serde_json::to_value(&list_schedules(State(state.clone())).await.expect("listed").0.schedules[0].action).expect("json");
+    assert_eq!((&kept["prompt"], &kept["cwd"]), (&"hi".into(), &cwd.as_str().into()), "nothing refused was stored");
+
+    for change in [serde_json::json!({"prompt": long}), serde_json::json!({"cwd": chats})] {
+        patch(&task.id, &change).await.expect("a task takes it, as tasks always have");
+    }
+}
+
 #[tokio::test]
 async fn each_cli_is_checked_against_its_own_permission_modes() {
     let (_dir, paths) = paths();

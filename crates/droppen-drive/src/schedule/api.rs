@@ -85,7 +85,9 @@ fn check_rules(trigger: &ScheduleTrigger, jitter_seconds: u32, expires_at: Optio
 /// A task from the scheduled-task routes (`legacy_start`) is checked as those
 /// routes check it, and takes none of the start options. Any other schedule
 /// is checked as `start_session` checks a start, with the same words when it
-/// is refused, and again when its time comes.
+/// is refused, and again when its time comes. Its effort and permission mode
+/// are checked against its CLI here as well, which `start_session` does not
+/// do: a mode the CLI does not have is refused now, not at every run.
 async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_start: bool) -> Result<ScheduleAction, ApiError> {
     let ScheduleAction::StartSession(mut start) = action;
     start.model = Nullable(flag(start.model.0.as_deref()));
@@ -109,7 +111,14 @@ async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_
         start.cwd = validated_cwd(&state.paths, &start.cwd).await?;
         return Ok(ScheduleAction::StartSession(start));
     }
-    let checked = crate::agents::routes::start::validate(&state.drive, super::launch::ask(&start, start.title.0.as_deref())).await?;
+    // The title is checked as a run would have it and kept as it was given:
+    // written out, `{date}` is longer than its name.
+    let title = start
+        .title
+        .0
+        .as_deref()
+        .map(|title| super::launch::expand_title(title, SystemTime::now()));
+    let checked = crate::agents::routes::start::validate(&state.drive, super::launch::ask(&start, title.as_deref())).await?;
     // What each CLI's flags mean, as the scheduled-task routes check them; an
     // ACP agent's are its own, and the shape check above is what it gets.
     if super::legacy::task_source(start.source) {
@@ -124,7 +133,7 @@ async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_
     }
     start.cwd = checked.cwd;
     start.acp_agent = Optional(checked.acp_agent);
-    start.title = Optional(checked.title);
+    start.title = Optional(flag(start.title.0.as_deref()));
     start.report_to = Optional(checked.report_to);
     start.account = Optional(flag(start.account.0.as_deref()));
     Ok(ScheduleAction::StartSession(start))
@@ -489,6 +498,33 @@ mod tests {
                 };
             assert_eq!(ours.status(), theirs.status(), "{case}");
             assert_eq!(ours.body(), theirs.body(), "{case}");
+        }
+    }
+
+    /// A title is as long as its runs will have it, `{date}` and `{time}`
+    /// written out, and is kept as it was given.
+    #[tokio::test]
+    async fn a_title_is_measured_as_its_runs_will_have_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = testing::state(dir.path());
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let titled = |title: String| start_with(Source::Claude, &cwd, "go", |a| a.title = Optional(Some(title)));
+        // 200 characters as given, 204 with the date written out.
+        let action = titled(format!("{}{{date}}", "x".repeat(194)));
+        let refused = validated_action(&state, ScheduleAction::StartSession(action), false)
+            .await
+            .expect_err("too long for a run");
+        assert!(
+            refused.body().to_string().contains("title exceeds the 200 character limit"),
+            "{}",
+            refused.body()
+        );
+        // 200 characters written out, whatever the names' own length.
+        for title in [format!("{}{{date}}", "x".repeat(190)), format!("{}{{time}}", "x".repeat(195))] {
+            let ScheduleAction::StartSession(kept) = validated_action(&state, ScheduleAction::StartSession(titled(title.clone())), false)
+                .await
+                .expect("a run can have it");
+            assert_eq!(kept.title.0, Some(title), "kept as it was given");
         }
     }
 

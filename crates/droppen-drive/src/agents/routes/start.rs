@@ -1,9 +1,12 @@
 //! Starting a session for something other than a person at the composer: an
 //! agent calling `start_session`, or a schedule whose time came.
 //!
-//! Both go through the same two steps, so what one refuses the other refuses
-//! with the same words, and a session started either way carries the same
-//! defaults, lineage, audit entry, title, recorded choices and receipts:
+//! Both go through the same two steps, so what [`validate`] refuses is refused
+//! with the same words either way, and a session started either way carries the
+//! same defaults, lineage, audit entry, title, recorded choices and receipts.
+//! A schedule is held to one thing more when it is saved: that its CLI has the
+//! effort and the permission mode it names, which `start_session` leaves for
+//! the CLI to say.
 //!
 //! * [`validate`] checks what was asked — the prompt, the title, the CLI and
 //!   its flags, the login, the directory and `reportTo` — and starts nothing.
@@ -13,11 +16,18 @@
 //!   limit, the login, the first message's envelope, the spawn, and everything
 //!   written down after it.
 //!
-//! [`Origin`] is the only difference between the two, and it decides four
-//! things: the ref recorded as the session's creator (`schedule/<id>` for a
-//! schedule, in the audit log and in `createdBy`), the envelope, the
-//! rate-limit bucket, and where status receipts go when no `reportTo` is
-//! given (back to the calling agent; nowhere for a schedule).
+//! [`Origin`] is the only difference between the two. It decides:
+//!
+//! * the ref recorded as the session's creator (`schedule/<id>` for a
+//!   schedule), in the audit log and in `createdBy`;
+//! * the envelope around the first message;
+//! * the rate-limit bucket;
+//! * where status receipts go when no `reportTo` is given: back to the calling
+//!   agent, nowhere for a schedule;
+//! * whose chain of automatic messages the first message belongs to: the
+//!   calling agent's, which now waits for the session, or one of its own;
+//! * whether the launch waits for the CLI to say what the session is called
+//!   and what it runs on, which only an agent is told.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,6 +38,7 @@ use gotcha::axum::http::StatusCode;
 use droppen_accounts::store::AccountProvider;
 use droppen_base::time::iso8601;
 use droppen_http::error::ApiError;
+use droppen_instance::paths::Paths;
 use droppen_provider::{AccountChoice, SendOptions};
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::{SessionActivity, SessionStatus, SessionSummary, Source};
@@ -99,10 +110,10 @@ fn trimmed(value: Option<&str>) -> Option<String> {
     value.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string)
 }
 
-/// Check everything a start asks for. Nothing is started.
-pub(crate) async fn validate(drive: &Drive, ask: Ask<'_>) -> Result<Checked, ApiError> {
-    let field = ask.prompt_field;
-    let prompt = ask.prompt.trim();
+/// A first message, trimmed: something to say, and within the limit. `field`
+/// is what the request calls it.
+pub(crate) fn checked_prompt<'a>(field: &str, prompt: &'a str) -> Result<&'a str, ApiError> {
+    let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err(ApiError::bad_request(format!("{field} is empty")));
     }
@@ -112,6 +123,29 @@ pub(crate) async fn validate(drive: &Drive, ask: Ask<'_>) -> Result<Checked, Api
             MAX_MESSAGE_BYTES / 1024
         )));
     }
+    Ok(prompt)
+}
+
+/// The directory a session is to start in, resolved: one that is there, and
+/// not where the instant chats live.
+pub(crate) async fn checked_cwd(paths: &Paths, cwd: &str) -> Result<String, ApiError> {
+    let cwd = cwd.trim();
+    if cwd.is_empty() {
+        return Err(ApiError::bad_request("cwd is required"));
+    }
+    let resolved = droppen_workbench::files::resolve_safe(paths, Some(cwd)).map_err(|e| e.into_api("invalid working directory"))?;
+    if !tokio::fs::metadata(&resolved).await.map(|m| m.is_dir()).unwrap_or(false) {
+        return Err(ApiError::bad_request(format!("not a directory: {}", resolved.display())));
+    }
+    if is_chat_path(paths, &resolved) {
+        return Err(ApiError::bad_request("cannot start an agent session in the instant chats directory"));
+    }
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
+/// Check everything a start asks for. Nothing is started.
+pub(crate) async fn validate(drive: &Drive, ask: Ask<'_>) -> Result<Checked, ApiError> {
+    let prompt = checked_prompt(ask.prompt_field, ask.prompt)?;
 
     let title = trimmed(ask.title);
     if title.as_ref().is_some_and(|title| title.chars().count() > MAX_TITLE_CHARS) {
@@ -132,17 +166,7 @@ pub(crate) async fn validate(drive: &Drive, ask: Ask<'_>) -> Result<Checked, Api
     .map_err(ApiError::bad_request)?;
     let account = account_pick(drive, source, ask.account).await?;
 
-    let cwd_raw = ask.cwd.trim();
-    if cwd_raw.is_empty() {
-        return Err(ApiError::bad_request("cwd is required"));
-    }
-    let resolved_cwd = droppen_workbench::files::resolve_safe(&drive.paths, Some(cwd_raw)).map_err(|e| e.into_api("invalid working directory"))?;
-    if !tokio::fs::metadata(&resolved_cwd).await.map(|m| m.is_dir()).unwrap_or(false) {
-        return Err(ApiError::bad_request(format!("not a directory: {}", resolved_cwd.display())));
-    }
-    if is_chat_path(&drive.paths, &resolved_cwd) {
-        return Err(ApiError::bad_request("cannot start an agent session in the instant chats directory"));
-    }
+    let cwd = checked_cwd(&drive.paths, ask.cwd).await?;
 
     let report_to = trimmed(ask.report_to);
     if report_to.as_ref().is_some_and(|to| to.chars().count() > MAX_TITLE_CHARS) {
@@ -151,7 +175,7 @@ pub(crate) async fn validate(drive: &Drive, ask: Ask<'_>) -> Result<Checked, Api
 
     Ok(Checked {
         source,
-        cwd: resolved_cwd.to_string_lossy().into_owned(),
+        cwd,
         prompt: prompt.to_string(),
         acp_agent: ask.acp_agent.map(str::to_string),
         title,

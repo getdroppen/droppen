@@ -619,8 +619,19 @@ pub async fn update_scheduled_task(
     let paths = state.paths.as_ref();
     let db = store::db(paths);
     let expr = body.expr.as_deref().map(validated_expr).transpose()?;
+    // These routes show a schedule from the schedule routes too, and that one
+    // starts as `start_session` does: what they change of it is held to the
+    // checks its start makes, or every run of it would fail.
+    let starts_as_a_session = store::get(&db, &id)
+        .map_err(write_failed)?
+        .and_then(|stored| stored.body)
+        .is_some_and(|stored| !stored.legacy_start);
     if let Some(prompt) = body.prompt.as_deref() {
-        crate::routes::validate_text(prompt).map_err(ApiError::bad_request)?;
+        if starts_as_a_session {
+            crate::agents::routes::start::checked_prompt("prompt", prompt)?;
+        } else {
+            crate::routes::validate_text(prompt).map_err(ApiError::bad_request)?;
+        }
     }
     // Read before the write, because what the flags have to be checked against
     // is the task *as it will be*: a patch that only switches `source` still has
@@ -642,6 +653,7 @@ pub async fn update_scheduled_task(
         )
         .await?;
     let cwd = match body.cwd.as_deref() {
+        Some(cwd) if starts_as_a_session => Some(crate::agents::routes::start::checked_cwd(paths, cwd).await?),
         Some(cwd) => Some(validated_cwd(paths, cwd).await?),
         None => None,
     };
