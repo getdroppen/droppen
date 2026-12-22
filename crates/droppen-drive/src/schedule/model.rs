@@ -773,8 +773,10 @@ pub struct Parties {
     /// second one.
     pub create_key: Option<String>,
     /// Who last wrote the message or whom it goes to, for an action that sends
-    /// one: a session's ref, or that of a plugin or the cloud's sync. `None`
-    /// for a person. The message's envelope says it.
+    /// one: `user` for a person, a session's ref, or that of a plugin or the
+    /// cloud's sync. The message's envelope says it. `None` for an action that
+    /// sends none; beside one that does, nobody noted who wrote it, and that is
+    /// not to be taken for a person.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub written_by: Option<String>,
     /// See [`Schedule::notify_on_failure`].
@@ -893,7 +895,8 @@ impl Body {
         self.may_ignore("createKey");
     }
 
-    /// Note who wrote the message or whom it goes to; `None` for a person.
+    /// Note who wrote the message or whom it goes to; `None` where the action
+    /// sends none.
     pub fn set_written_by(&mut self, who: Option<&str>) {
         self.parties.written_by = who.map(str::to_string);
         self.ignorable_while("writtenBy", who.is_some());

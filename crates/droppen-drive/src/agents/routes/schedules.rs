@@ -323,7 +323,7 @@ pub async fn update_agent_schedule(
             return Err(ApiError::internal("the schedule's action cannot be read"));
         };
         let changes = action_fields(changes, &caller)?;
-        if changes.get("kind").is_some_and(|kind| *kind != action["kind"]) {
+        if changes.get("kind").is_some_and(|kind| Some(kind) != action.get("kind")) {
             action = changes;
             if kind_of(&action) == Some("start_session") {
                 action.entry("source").or_insert_with(|| "claude".into());

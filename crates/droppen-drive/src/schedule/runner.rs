@@ -263,7 +263,7 @@ pub(crate) struct Claim {
     pub overlap: ScheduleOverlap,
     /// Whether it starts the way the scheduled-task routes always did.
     pub legacy_start: bool,
-    /// Who wrote its message, where that was not a person.
+    /// Who wrote its message, if it has one and that is on record.
     pub written_by: Option<String>,
     /// The run's id, minted now so the envelope can name it.
     pub run_id: String,

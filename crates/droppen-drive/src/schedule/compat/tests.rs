@@ -183,7 +183,7 @@ fn the_stored_text_of_a_message_stays_as_it_is() {
     assert_eq!(
         serde_json::to_value(&body).expect("json").get("writtenBy"),
         None,
-        "a person's has no such key"
+        "one that sends no message has no such key"
     );
 }
 
