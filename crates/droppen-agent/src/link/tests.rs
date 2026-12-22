@@ -298,7 +298,7 @@ async fn connect(a: &Account, key: &MachineIdentity, device: &str, ch: u32, rout
     let hello = initiator.write_hello(a.shared.clock.now_ms(), &body.encode().unwrap()).unwrap();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let (text_tx, _text_rx) = mpsc::unbounded_channel();
-    accept(&a.shared, ch, device.into(), &hello, routes, &out_tx, &text_tx);
+    a.shared.accept(ch, device.into(), &hello, routes, &out_tx, &text_tx);
     let reply = match out_rx.try_recv() {
         Ok(Frame::Data { payload, .. }) if routes.contains_key(&ch) => payload,
         Ok(first) => {
@@ -874,13 +874,13 @@ async fn concurrent_handshakes_of_a_new_device_while_saves_fail_let_it_in_on_non
     );
 }
 
-/// One hub (or relay) handshake on `ch`, as [`on_channel_frame`] runs
+/// One hub (or relay) handshake on `ch`, as [`Shared::on_channel_frame`] runs
 /// it: whether a channel opened, and the closes the agent sent.
 fn hub_attempt(shared: &Arc<Shared>, ch: u32, device: &str, hello: &[u8]) -> (bool, Vec<(u32, u16)>) {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let (text_tx, _text_rx) = mpsc::unbounded_channel();
     let mut routes = Routes::new();
-    accept(shared, ch, device.into(), hello, &mut routes, &out_tx, &text_tx);
+    shared.accept(ch, device.into(), hello, &mut routes, &out_tx, &text_tx);
     (!routes.is_empty(), closes(&mut out_rx))
 }
 
@@ -1090,9 +1090,9 @@ fn open_via(a: &Account, key: &MachineIdentity, device: &str, ch: u32, relay: bo
     ];
     for frame in frames {
         if relay {
-            on_channel_frame(&a.shared, frame, &mut routes, &mut pending, &out_tx, &text_tx);
+            a.shared.on_channel_frame(frame, &mut routes, &mut pending, &out_tx, &text_tx);
         } else {
-            on_frame(&a.shared, frame, &mut routes, &mut pending, &out_tx, &text_tx);
+            a.shared.on_frame(frame, &mut routes, &mut pending, &out_tx, &text_tx);
         }
     }
     (routes.contains_key(&ch), closes(&mut out_rx))
@@ -1393,7 +1393,7 @@ async fn a_renewal_replaced_before_the_channel_looked_still_keeps_it_open() {
     let mut a = clocked_account();
     // The link's clock runs ahead of the wall's by more than an
     // attestation's skew: the renewal, dated by it, counts only as that
-    // clock judges it ([`take_attestation`]).
+    // clock judges it ([`Shared::take_attestation`]).
     tokio::time::advance(Duration::from_millis(2 * droppen_proto::chain::ATTESTATION_SKEW_MS)).await;
     take(
         &mut a,
@@ -1413,7 +1413,7 @@ async fn a_renewal_replaced_before_the_channel_looked_still_keeps_it_open() {
             ch: 0,
             attestation: att.encode(),
         };
-        on_frame(&a.shared, frame, &mut Routes::new(), &mut Pending::new(), &out, &text);
+        a.shared.on_frame(frame, &mut Routes::new(), &mut Pending::new(), &out, &text);
     };
     // It renews (still the sole admin)…
     relayed(&a, Attestation::create(&a.hub, "d-1", a.d1.signing_key(), a.shared.clock.now_ms()));
@@ -1464,7 +1464,7 @@ async fn a_renewal_arriving_just_after_admission_reaches_the_channel() {
     let replacing = Attestation::create(&a.hub, "d-1", a.d1.signing_key(), a.shared.clock.now_ms());
     let shared = a.shared.clone();
     *a.shared.after_admission.lock().unwrap() = Some(Box::new(move || {
-        assert!(take_attestation(&shared, renewal));
+        assert!(shared.take_attestation(renewal));
         assert!(shared
             .state
             .lock()
@@ -1472,7 +1472,7 @@ async fn a_renewal_arriving_just_after_admission_reaches_the_channel() {
             .absorb(std::slice::from_ref(&pairing), shared.clock.now_ms())
             .error
             .is_none());
-        assert!(take_attestation(&shared, replacing));
+        assert!(shared.take_attestation(replacing));
     }));
     let mut routes = Routes::new();
     let channel = connect(&a, &a.d1, "d-1", 4, &mut routes).await.expect("the sole admin's own word");
@@ -1741,7 +1741,7 @@ async fn a_member_that_stops_running_ai_writes_no_streams_accepts_no_channels_an
         ch: 0,
         entries: vec![stop.encode()],
     };
-    on_frame(&a.shared, frame, &mut routes, &mut Pending::new(), &out_tx, &text);
+    a.shared.on_frame(frame, &mut routes, &mut Pending::new(), &out_tx, &text);
     assert!(routes.is_empty() && closes(&mut out_rx) == vec![(1, 4403)], "every channel closes");
     {
         let st = a.shared.state.lock().unwrap();
@@ -1790,7 +1790,7 @@ async fn a_member_that_stops_running_ai_writes_no_streams_accepts_no_channels_an
         ch: 0,
         entries: entries.iter().map(Entry::encode).collect(),
     };
-    on_frame(&a.shared, frame, &mut routes, &mut Pending::new(), &out_tx, &text);
+    a.shared.on_frame(frame, &mut routes, &mut Pending::new(), &out_tx, &text);
     assert!(a.shared.state.lock().unwrap().hosting(), "it runs AI again");
     sync_streams(&a.shared, &mut writing, &frames, &text);
     assert!(writing);
@@ -1813,7 +1813,7 @@ async fn a_hub_batch_that_fails_half_way_is_acted_on_for_what_took_effect() {
         ch: 0,
         entries: batch.iter().map(Entry::encode).collect(),
     };
-    on_frame(&a.shared, frame, &mut routes, &mut Pending::new(), &out_tx, &text_tx);
+    a.shared.on_frame(frame, &mut routes, &mut Pending::new(), &out_tx, &text_tx);
     assert_acted_on(&a, &routes, &mut out_rx);
 }
 
@@ -1840,7 +1840,7 @@ async fn a_hello_that_fails_half_way_is_acted_on_for_what_took_effect() {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let (text_tx, _text_rx) = mpsc::unbounded_channel();
     let mut routes = routes_with_d2();
-    accept(&a.shared, 9, "d-1".into(), &hello, &mut routes, &out_tx, &text_tx);
+    a.shared.accept(9, "d-1".into(), &hello, &mut routes, &out_tx, &text_tx);
     assert_acted_on(&a, &routes, &mut out_rx);
 }
 
@@ -2225,12 +2225,12 @@ async fn channels_opening_are_bounded_per_connection() {
     let mut pending = Pending::new();
     for ch in 1..=300u32 {
         let open = Frame::Open { ch, peer: "d-1".into() };
-        on_channel_frame(&a.shared, open, &mut routes, &mut pending, &out_tx, &text_tx);
+        a.shared.on_channel_frame(open, &mut routes, &mut pending, &out_tx, &text_tx);
     }
     assert_eq!(pending.len(), 256);
     assert_eq!(closes(&mut out_rx), (257..=300).map(|ch| (ch, 4409)).collect::<Vec<_>>());
     let again = Frame::Open { ch: 1, peer: "d-1".into() };
-    on_channel_frame(&a.shared, again, &mut routes, &mut pending, &out_tx, &text_tx);
+    a.shared.on_channel_frame(again, &mut routes, &mut pending, &out_tx, &text_tx);
     assert!(closes(&mut out_rx).is_empty(), "an OPEN already waiting takes no more room");
 }
 
@@ -2245,7 +2245,7 @@ async fn channels_opening_wait_thirty_seconds_at_most() {
     let mut pending = Pending::new();
     for ch in 1..=MAX_PENDING as u32 {
         let open = Frame::Open { ch, peer: "d-1".into() };
-        on_channel_frame(&a.shared, open, &mut routes, &mut pending, &out_tx, &text_tx);
+        a.shared.on_channel_frame(open, &mut routes, &mut pending, &out_tx, &text_tx);
     }
     let long_ago = Instant::now() - PENDING_FOR - Duration::from_secs(1);
     for ch in 1..=10 {
@@ -2255,7 +2255,7 @@ async fn channels_opening_wait_thirty_seconds_at_most() {
         ch: 1000,
         peer: "d-1".into(),
     };
-    on_channel_frame(&a.shared, open, &mut routes, &mut pending, &out_tx, &text_tx);
+    a.shared.on_channel_frame(open, &mut routes, &mut pending, &out_tx, &text_tx);
     let mut closed = closes(&mut out_rx);
     closed.sort();
     assert_eq!(closed, (1..=10).map(|ch| (ch, 4408)).collect::<Vec<_>>(), "refused, not left waiting");
@@ -2345,7 +2345,7 @@ async fn the_verified_chain_removing_this_machine_stops_the_link() {
         ch: 0,
         entries: vec![rm.encode()],
     };
-    on_frame(&a.shared, frame, &mut Routes::new(), &mut Pending::new(), &out_tx, &text_tx);
+    a.shared.on_frame(frame, &mut Routes::new(), &mut Pending::new(), &out_tx, &text_tx);
     assert!(a.shared.state.lock().unwrap().removed());
     assert!(a.shared.cancel.is_cancelled(), "the link stops");
     assert!(AgentState::load(&a.shared.files).unwrap().unwrap().removed(), "and stays stopped");
@@ -2708,7 +2708,7 @@ async fn a_removal_learnt_from_a_relay_or_direct_hello_closes_the_hub_paths_chan
             let (relay_text, _relay_said) = mpsc::unbounded_channel();
             let mut relay_routes = Routes::new();
             let taught = hello(&a, &a.d1, "d-1", vec![rm]);
-            accept(&a.shared, 100, "d-1".into(), &taught, &mut relay_routes, &relay_out, &relay_text);
+            a.shared.accept(100, "d-1".into(), &taught, &mut relay_routes, &relay_out, &relay_text);
         } else {
             let bind = DirectBinding {
                 binding: Binding {
@@ -2792,7 +2792,7 @@ fn a_stale_link_stops_without_overwriting_a_newer_enrollment_on_disk() {
         ch: 0,
         entries: vec![rm.encode()],
     };
-    on_frame(&a.shared, frame, &mut Routes::new(), &mut Pending::new(), &out_tx, &text_tx);
+    a.shared.on_frame(frame, &mut Routes::new(), &mut Pending::new(), &out_tx, &text_tx);
 
     assert!(a.shared.cancel.is_cancelled(), "stale link cancels itself on conflict");
     let on_disk = AgentState::load(&files).unwrap().unwrap();
