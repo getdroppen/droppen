@@ -238,6 +238,7 @@ export class HubMachine implements MachineDriver {
   private path: { info: MachineInfo["path"]; at: number } = { info: undefined, at: 0 };
   private checking = false;
   private checkedEpoch: number | null | undefined;
+  private recheckPending: "normal" | "force" | null = null;
   private flushing = false;
   private disposed = false;
   private rememberedName: string | null = null;
@@ -540,11 +541,18 @@ export class HubMachine implements MachineDriver {
    */
   recheckKey(force = false): void {
     const { account } = this.opts;
-    if (!account.isAdmin || this.disposed) return;
+    if (!account.isAdmin || this.disposed || account.life?.stopped) return;
     const latest = account.chain?.latestMachineEpoch(this.key) ?? null;
-    if (this.channel.status !== "open" || this.checking || (!force && latest === this.checkedEpoch)) return;
+    if (this.channel.status !== "open") return;
+    if (this.checking) {
+      if (force) this.recheckPending = "force";
+      else if (latest !== this.checkedEpoch && this.recheckPending !== "force") this.recheckPending = "normal";
+      return;
+    }
+    if (!force && latest === this.checkedEpoch) return;
     this.checking = true;
     this.checkedEpoch = latest;
+    this.recheckPending = null;
     void checkAgentKey({
       latest,
       agentEpoch: () => agentKeyEpoch(this.channel),
@@ -555,10 +563,19 @@ export class HubMachine implements MachineDriver {
         return postMachineKey(this.channel, body);
       },
     })
-      .then((state) => noteAgentKeyState(this.key, state))
+      .then((state) => {
+        const currentLatest = account.chain?.latestMachineEpoch(this.key) ?? null;
+        if (this.disposed || account.life?.stopped || !account.isAdmin || this.channel.status !== "open" || this.recheckPending !== null || currentLatest !== latest) return;
+        noteAgentKeyState(this.key, state);
+      })
       .catch((error: unknown) => console.warn("cloud: agent key check:", error))
       .finally(() => {
         this.checking = false;
+        const pending = this.recheckPending;
+        this.recheckPending = null;
+        if (!this.disposed && !account.life?.stopped && (pending !== null || (account.chain?.latestMachineEpoch(this.key) ?? null) !== latest)) {
+          this.recheckKey(pending === "force");
+        }
       });
   }
 
