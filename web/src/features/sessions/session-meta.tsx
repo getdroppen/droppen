@@ -2,6 +2,7 @@
  * The session header's secondary facts, formatted in one place and shown
  * behind a chip; and the chip for the name other agents message it by.
  */
+import { useState } from "react";
 import { AtIcon, CheckIcon, CopyIcon, InfoIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -63,20 +64,34 @@ export function sessionMetaFacts(input: {
  */
 export function AgentNameChip({ name }: { name: string }) {
   const { t } = useTranslation();
-  // No clipboard permission (or no secure context): nothing to fall back on
-  // but the name on the chip, which is the whole name more often than not.
-  const { copied, copy } = useCopy();
+  const [fallbackOpen, setFallbackOpen] = useState(false);
+  const { copied, copy } = useCopy({
+    onSuccess: () => setFallbackOpen(false),
+    onError: () => setFallbackOpen(true),
+  });
   return (
-    <button
-      type="button"
-      data-agent-name=""
-      title={copied ? t("copied") : t("other agent sessions can message this session by this name")}
-      onClick={() => copy(name)}
-      className="flex h-5 min-w-0 items-center gap-1 rounded-sm px-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg pointer-coarse:h-9"
-    >
-      {copied ? <CheckIcon aria-hidden="true" className="size-3 shrink-0" /> : <AtIcon aria-hidden="true" className="size-3 shrink-0" />}
-      <span className="truncate">{name}</span>
-    </button>
+    <Popover open={fallbackOpen} onOpenChange={(next) => { if (!next) setFallbackOpen(false); }}>
+      <PopoverTrigger
+        type="button"
+        data-agent-name=""
+        title={copied ? t("copied") : t("other agent sessions can message this session by this name")}
+        onClick={() => copy(name)}
+        className="flex h-5 min-w-0 items-center gap-1 rounded-sm px-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg pointer-coarse:h-9"
+      >
+        {copied ? <CheckIcon aria-hidden="true" className="size-3 shrink-0" /> : <AtIcon aria-hidden="true" className="size-3 shrink-0" />}
+        <span className="truncate">{name}</span>
+      </PopoverTrigger>
+      <PopoverContent side="bottom" className="w-72 max-w-[calc(100vw-2rem)]">
+        <div data-copy-fallback="" className="flex flex-col gap-1.5">
+          <span role="status" data-signal="failed" className="font-mono text-2xs text-danger">
+            {t("cannot copy · select it below")}
+          </span>
+          <span className="font-mono text-2xs break-all text-fg select-all">
+            {name}
+          </span>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 

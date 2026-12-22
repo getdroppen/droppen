@@ -11,6 +11,7 @@ export const zhCN: Record<string, string> = {
   "session actions": "会话操作",
   "path copied": "路径已复制",
   "cannot copy path · select it in the address bar": "无法复制，请在地址栏选中路径",
+  "cannot copy · select it below": "无法复制，请在下方选中",
   "forward": "前进",
   "home directory": "主目录",
   "directory path": "目录路径",

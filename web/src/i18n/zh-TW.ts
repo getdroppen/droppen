@@ -11,6 +11,7 @@ export const zhTW: Record<string, string> = {
   "session actions": "工作階段操作",
   "path copied": "路徑已複製",
   "cannot copy path · select it in the address bar": "無法複製，請在網址列選取路徑",
+  "cannot copy · select it below": "無法複製，請在下方選取",
   "forward": "前進",
   "home directory": "家目錄",
   "directory path": "目錄路徑",

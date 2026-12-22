@@ -45,6 +45,7 @@ import { useDeviceSessions, useShellDevices } from "@/features/machines/device-s
 import { type DeviceSessions, needsYou } from "@/features/machines/needs-you";
 import { NeedsYouLedger } from "@/features/machines/needs-you-ledger";
 import { basename, formatRelative } from "@/lib/format";
+import { useCopy } from "@/lib/clipboard";
 import { useTicker } from "@/lib/ticker";
 import { cn } from "@/lib/cn";
 import { useApi, useHomeMachine, useMachine } from "@/lib/machines/context";
@@ -209,23 +210,14 @@ export function SessionRowMenu({
 }) {
   const { t } = useTranslation();
   const agentName = readOnly ? null : session.agentName;
+  const { copy } = useCopy({ onError: (value) => emitSessionNotice(t("cannot copy · select it below"), "failed", value) });
   return (
     <ContextMenuContent>
       {!readOnly && <ContextMenuItem disabled={pinPending} onClick={() => onPin(session)}>{t(session.pinned ? "unpin session" : "pin session")}</ContextMenuItem>}
       {!readOnly && <ContextMenuItem onClick={() => onRename(session)}>{t("rename")}</ContextMenuItem>}
-      <ContextMenuItem onClick={() => void navigator.clipboard.writeText(session.id)}>
-        {t("copy session id")}
-      </ContextMenuItem>
-      {agentName && (
-        <ContextMenuItem onClick={() => void navigator.clipboard.writeText(agentName)}>
-          {t("copy agent name")}
-        </ContextMenuItem>
-      )}
-      {!readOnly && (
-        <ContextMenuItem danger onClick={() => onArchive(session)}>
-          {t("archive session")}
-        </ContextMenuItem>
-      )}
+      <ContextMenuItem onClick={() => copy(session.id)}>{t("copy session id")}</ContextMenuItem>
+      {agentName && <ContextMenuItem onClick={() => copy(agentName)}>{t("copy agent name")}</ContextMenuItem>}
+      {!readOnly && <ContextMenuItem danger onClick={() => onArchive(session)}>{t("archive session")}</ContextMenuItem>}
     </ContextMenuContent>
   );
 }
@@ -611,6 +603,7 @@ const SessionVirtualList = memo(function SessionVirtualList({
   isError,
   emptyText,
   machine,
+  query,
   grouped,
   shown,
   unified,
@@ -630,6 +623,7 @@ const SessionVirtualList = memo(function SessionVirtualList({
   isError: boolean;
   emptyText: string;
   machine: MachineKey;
+  query: string;
   grouped: boolean;
   shown: DeviceChoice;
   unified: boolean;
@@ -741,6 +735,19 @@ const SessionVirtualList = memo(function SessionVirtualList({
     overscan: 12,
     getItemKey,
   });
+
+  const scrollMountedRef = useRef(false);
+  useEffect(() => {
+    if (!scrollMountedRef.current) {
+      scrollMountedRef.current = true;
+      return;
+    }
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+      listRef.current.scrollTo?.(0, 0);
+    }
+    virtualizer.scrollToOffset(0);
+  }, [query, shown, grouped, virtualizer]);
 
   const triggerDiv = useMemo(
     () => (
@@ -939,9 +946,9 @@ export function mergeArchiveCleanups(results: Array<ArchiveCleanupFields | undef
 }
 
 /** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */
-export function emitSessionNotice(message: string, signal: NoticeSignal = "warn") {
+export function emitSessionNotice(message: string, signal: NoticeSignal = "warn", copyValue?: string) {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent("droppen:session-notice", { detail: { message, signal } }));
+  window.dispatchEvent(new CustomEvent("droppen:session-notice", { detail: { message, signal, copyValue } }));
 }
 
 export function SessionsLayout() {
@@ -978,14 +985,14 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   // Failures used to go to `window.alert`, a modal the user has to dismiss
   // before they can look at anything — including the row that failed. A strip
   // under the header says the same thing without taking the app away.
-  const [notice, setNoticeState] = useState<{ message: string; signal: NoticeSignal } | null>(null);
-  const setNotice = useCallback((message: string | null, signal: NoticeSignal = "failed") => {
-    setNoticeState(message ? { message, signal } : null);
+  const [notice, setNoticeState] = useState<{ message: string; signal: NoticeSignal; copyValue?: string } | null>(null);
+  const setNotice = useCallback((message: string | null, signal: NoticeSignal = "failed", copyValue?: string) => {
+    setNoticeState(message ? { message, signal, copyValue } : null);
   }, []);
   useEffect(() => {
     const onNotice = (e: Event) => {
-      const detail = (e as CustomEvent<{ message?: string; signal?: NoticeSignal }>).detail;
-      if (detail?.message) setNotice(detail.message, detail.signal ?? "warn");
+      const detail = (e as CustomEvent<{ message?: string; signal?: NoticeSignal; copyValue?: string }>).detail;
+      if (detail?.message) setNotice(detail.message, detail.signal ?? "warn", detail.copyValue);
     };
     window.addEventListener("droppen:session-notice", onNotice);
     return () => window.removeEventListener("droppen:session-notice", onNotice);
@@ -1205,13 +1212,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
             </span>
           }
         />
-        {notice && (
-          <NoticeBar
-            signal={notice.signal}
-            message={notice.message}
-            onDismiss={() => setNotice(null)}
-          />
-        )}
+        {notice && <NoticeBar role={notice.copyValue ? "status" : undefined} signal={notice.signal} message={notice.message} copyValue={notice.copyValue} onDismiss={() => setNotice(null)} />}
         {/* The Droppen app's first-run guide: unfinished, or never started with no AI tool ready. */}
         <SetupBars />
         {/* On a phone the list is the page: the first-run card leads it (local page only). */}
@@ -1237,6 +1238,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           isError={isError}
           emptyText={emptyText}
           machine={machine}
+          query={deferredQ}
           grouped={grouped}
           shown={shown}
           unified={unified}

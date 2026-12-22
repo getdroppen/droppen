@@ -1065,9 +1065,9 @@ export function SessionSearchBar({ search }: { search: SessionSearch }) {
 
   // The active entry in sight whenever the list opens or the reader steps.
   useEffect(() => {
-    if (!listOpen) return;
-    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [listOpen, position]);
+    if (!search.open) { if (listOpen) setListOpen(false); }
+    else if (listOpen) listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [search.open, listOpen, position]);
 
   if (!search.open) return null;
 
