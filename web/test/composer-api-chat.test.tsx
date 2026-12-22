@@ -178,6 +178,8 @@ test("scheduleSessionDraftWrite coalesces storage I/O, notifies peers without se
       assert.equal(readSessionDraftSnapshot(storage, key).text, "tab backgrounded");
     } finally {
       if (origVis) Object.defineProperty(document, "visibilityState", origVis);
+      else delete (document as unknown as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      document.dispatchEvent(new window.Event("visibilitychange"));
     }
 
     // Immediate writeSessionDraft("") (on submit) cancels any pending debounced write so it never resurrects.
