@@ -49,6 +49,16 @@ async function render(node: React.ReactNode): Promise<void> {
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
 
+/** Poll inside React `act` until `check()` holds, avoiding fixed-sleep races on slow runners. */
+async function waitUntil(what: string, check: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+  }
+  assert.ok(check(), `timed out waiting for ${what}`);
+}
+
 async function key(k: string, target?: Element | null): Promise<void> {
   const el = target ?? document.activeElement ?? document.body;
   await act(async () => {
@@ -1261,6 +1271,10 @@ test("SessionTrayStateProvider mounts narrow summary chip inside [data-composer-
   const checklistPending = new Promise<Response>((r) => {
     resolveChecklist = r;
   });
+  let resolveQuota!: (r: Response) => void;
+  const quotaPending = new Promise<Response>((r) => {
+    resolveQuota = r;
+  });
   registry.openMachine(
     LOCAL,
     {
@@ -1268,24 +1282,7 @@ test("SessionTrayStateProvider mounts narrow summary chip inside [data-composer-
         const path = new URL(req.url).pathname;
         hits.push(path);
         if (path.endsWith("/checklist")) return checklistPending;
-        if (path === "/api/stats/quota") {
-          return Response.json({
-            accounts: [
-              {
-                id: "acc-1",
-                label: "Work",
-                provider: "claude",
-                kind: "oauth_token",
-                usageEnabled: true,
-                updatedAt: new Date().toISOString(),
-                source: "session",
-                windows: [{ label: "5h", usedPercent: 89, remainingPercent: 11, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
-              },
-            ],
-            claude: null,
-            codex: null,
-          });
-        }
+        if (path === "/api/stats/quota") return quotaPending;
         if (path === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
         if (path === "/api/accounts/start") return Response.json({ methods: [] });
         return new Response(null, { status: 404 });
@@ -1349,9 +1346,32 @@ test("SessionTrayStateProvider mounts narrow summary chip inside [data-composer-
   assert.match(loadingTop.className, /\bhidden\b.*@\[40rem\]\/tray:flex/, "loading top bar stays display:none below 40rem");
   assert.equal(container.querySelector("[data-composer-bar] [data-tray-summary]"), null, "no empty narrow summary chip while loading");
 
-  // Resolve checklist and let quota settle -> single query each, narrow chip appears inside [data-composer-bar] immediately after effort.
+  // Resolve checklist and quota -> single query each, narrow chip appears inside [data-composer-bar] immediately after effort.
   resolveChecklist(Response.json({ done: 1, total: 2, items: [{ id: "1", title: "Step", status: "completed" }] }));
-  await settle();
+  resolveQuota(
+    Response.json({
+      accounts: [
+        {
+          id: "acc-1",
+          label: "Work",
+          provider: "claude",
+          kind: "oauth_token",
+          usageEnabled: true,
+          updatedAt: new Date().toISOString(),
+          source: "session",
+          windows: [{ label: "5h", usedPercent: 89, remainingPercent: 11, windowMinutes: 300, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
+        },
+      ],
+      claude: null,
+      codex: null,
+    }),
+  );
+  await waitUntil(
+    "narrow summary chip and checklist readout to commit",
+    () =>
+      Boolean(container.querySelector("[data-composer-bar] [data-tray-summary]")?.textContent?.includes("11%")) &&
+      Boolean(container.querySelector("[data-tray-extra]")?.textContent?.includes("1/2")),
+  );
   assert.equal(hits.filter((p) => p.endsWith("/checklist")).length, 1, "shared checklist query runs once");
   assert.equal(hits.filter((p) => p === "/api/stats/quota").length, 1, "shared quota query runs once");
 
