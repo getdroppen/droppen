@@ -1,7 +1,9 @@
 //! Builders the schedule tests share.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+use serde_json::{json, Value};
 
 use droppen_base::time::iso8601;
 use droppen_instance::db::Db;
@@ -82,4 +84,51 @@ pub(crate) fn put(db: &Db, mut stored: Stored) -> Stored {
 /// Read one back.
 pub(crate) fn get(db: &Db, id: &str) -> Stored {
     store::get(db, id).expect("read").expect("the schedule is there")
+}
+
+/// A phone of the user's, which Bark reaches: what it was sent.
+pub(crate) async fn phone(state: &ScheduleState) -> Arc<Mutex<Vec<Value>>> {
+    phone_that(state, || std::future::ready(())).await
+}
+
+/// [`phone`], which answers once what `rings` gives is done.
+pub(crate) async fn phone_that<F>(state: &ScheduleState, rings: impl Fn() -> F + Clone + Send + Sync + 'static) -> Arc<Mutex<Vec<Value>>>
+where
+    F: std::future::Future<Output = ()> + Send,
+{
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let app = gotcha::axum::Router::new().fallback({
+        let seen = seen.clone();
+        move |gotcha::axum::Json(nudge): gotcha::axum::Json<Value>| async move {
+            seen.lock().unwrap().push(nudge);
+            rings().await;
+            gotcha::axum::Json(json!({"code": 200}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let endpoint = format!("http://{}/a-device-key", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = gotcha::axum::serve(listener, app).await;
+    });
+    std::env::set_var(droppen_notify::notify::bark::ALLOW_INSECURE_ENDPOINT_ENV, "1");
+    droppen_notify::notify::store::update(&state.paths, |stored| {
+        stored.enabled = true;
+        stored.endpoint = endpoint;
+    })
+    .await
+    .expect("configured");
+    seen
+}
+
+/// What a [`phone`] was sent, once that is `count` notifications.
+pub(crate) async fn rung(phone: &Arc<Mutex<Vec<Value>>>, count: usize) -> Vec<Value> {
+    let waits = std::time::Instant::now();
+    loop {
+        let seen = phone.lock().unwrap().clone();
+        if seen.len() >= count {
+            return seen;
+        }
+        assert!(waits.elapsed().as_secs() < 20, "{count} notifications are due: {seen:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
 }
