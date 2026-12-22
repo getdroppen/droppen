@@ -79,30 +79,46 @@ const ApiChatMessage = memo(function ApiChatMessage({
   );
 });
 
-const ApiChatHistory = memo(function ApiChatHistory({
-  messages,
-  model,
-  bubble,
-}: {
-  messages: readonly StoredApiChatMessage[];
-  model: string;
-  bubble: boolean;
-}) {
-  return (
-    <>
-      {messages.map((m, i) => (
-        <ApiChatMessage
-          key={i}
-          role={m.role}
-          content={m.content}
-          model={model}
-          bubble={bubble}
-          streaming={false}
-        />
-      ))}
-    </>
-  );
-});
+const ApiChatHistory = memo(
+  function ApiChatHistory({
+    messages,
+    count,
+    model,
+    bubble,
+  }: {
+    messages: readonly StoredApiChatMessage[];
+    count: number;
+    model: string;
+    bubble: boolean;
+  }) {
+    if (count <= 0) return null;
+    const items = count === messages.length ? messages : messages.slice(0, count);
+    return (
+      <>
+        {items.map((m, i) => (
+          <ApiChatMessage
+            key={i}
+            role={m.role}
+            content={m.content}
+            model={model}
+            bubble={bubble}
+            streaming={false}
+          />
+        ))}
+      </>
+    );
+  },
+  (prev, next) => {
+    if (prev.count !== next.count || prev.model !== next.model || prev.bubble !== next.bubble) return false;
+    if (prev.messages === next.messages) return true;
+    for (let i = 0; i < next.count; i++) {
+      const a = prev.messages[i];
+      const b = next.messages[i];
+      if (a !== b && (a?.role !== b?.role || a?.content !== b?.content)) return false;
+    }
+    return true;
+  },
+);
 
 const ApiChatInput = memo(function ApiChatInput({
   machine,
@@ -187,6 +203,7 @@ export function ApiChatViewInner({ id }: { id: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const chatLenRef = useRef(0);
+  const prefixRef = useRef<{ key: string; count: number } | null>(null);
 
   const { data: chat, isPending } = useQuery({
     queryKey: mq(machine, "api-chat", id),
@@ -254,6 +271,38 @@ export function ApiChatViewInner({ id }: { id: string }) {
   const showStreaming = !replyPersisted && streaming !== null;
   const isEmpty = chat.messages.length === 0 && !showPending && !showStreaming;
 
+  // Pin the memoized history boundary at the initial message count so 50ms SSE
+  // ticks skip the prefix while keeping streaming and persisted tail rows in
+  // the same keyed sibling list (avoiding remounts when a reply persists).
+  const viewKey = `${machine}\0${id}`;
+  if (prefixRef.current === null || prefixRef.current.key !== viewKey) {
+    const initial = pendingBaseLen !== null ? Math.min(pendingBaseLen, chat.messages.length) : chat.messages.length;
+    prefixRef.current = { key: viewKey, count: initial };
+  }
+  const prefixCount = Math.min(prefixRef.current.count, chat.messages.length);
+  const tailRows: Array<{ index: number; role: "user" | "assistant"; content: string; streaming: boolean }> = [];
+  for (let i = prefixCount; i < chat.messages.length; i++) {
+    const m = chat.messages[i]!;
+    tailRows.push({ index: i, role: m.role, content: m.content, streaming: false });
+  }
+  const pendingIndex = Math.max(pendingBaseLen ?? 0, chat.messages.length);
+  if (showPending) {
+    tailRows.push({
+      index: pendingIndex,
+      role: "user",
+      content: pendingUser,
+      streaming: false,
+    });
+  }
+  if (showStreaming) {
+    tailRows.push({
+      index: showPending ? pendingIndex + 1 : Math.max((pendingBaseLen ?? 0) + 1, chat.messages.length),
+      role: "assistant",
+      content: streaming,
+      streaming: true,
+    });
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-2 border-b border-border bg-panel px-3 py-1.5">
@@ -278,25 +327,17 @@ export function ApiChatViewInner({ id }: { id: string }) {
       >
         <MathRendering.Provider value={renderMath}>
           <DiagramRendering.Provider value={renderDiagrams}>
-            <ApiChatHistory messages={chat.messages} model={chat.model} bubble={bubble} />
-            {showPending && (
+            <ApiChatHistory messages={chat.messages} count={prefixCount} model={chat.model} bubble={bubble} />
+            {tailRows.map((m) => (
               <ApiChatMessage
-                role="user"
-                content={pendingUser}
+                key={m.index}
+                role={m.role}
+                content={m.content}
                 model={chat.model}
                 bubble={bubble}
-                streaming={false}
+                streaming={m.streaming}
               />
-            )}
-            {showStreaming && (
-              <ApiChatMessage
-                role="assistant"
-                content={streaming}
-                model={chat.model}
-                bubble={bubble}
-                streaming
-              />
-            )}
+            ))}
           </DiagramRendering.Provider>
         </MathRendering.Provider>
         {isEmpty && (

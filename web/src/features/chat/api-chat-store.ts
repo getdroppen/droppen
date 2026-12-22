@@ -380,13 +380,10 @@ export function useApiChatStream(
     [key, visible, queryClient],
   );
 
-  const frozenRef = useRef<{ key: string; snapshot: ApiChatStreamSnapshot }>({
-    key,
-    snapshot: snapshotOf(entries.get(key)),
-  });
+  const frozenRef = useRef<{ key: string; snapshot: ApiChatStreamSnapshot } | null>(null);
 
   const getSnapshot = useCallback(() => {
-    if (visible || frozenRef.current.key !== key) {
+    if (visible || frozenRef.current === null || frozenRef.current.key !== key) {
       const next = snapshotOf(entries.get(key));
       frozenRef.current = { key, snapshot: next };
       return next;

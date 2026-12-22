@@ -16,6 +16,7 @@ const { act, Profiler } = await import("react");
 const { ApiChatViewInner } = await import("../src/features/chat/api-chat-view.js");
 const { getApiChatDraft, resetApiChatStoreForTests, setApiChatDraft } = await import("../src/features/chat/api-chat-store.js");
 const { ChatLayout } = await import("../src/features/chat/chat-layout.js");
+const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
 const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
 const { PaneVisibilityProvider } = await import("../src/lib/pane-visibility.js");
 const { PaneTreeView } = await import("../src/app/pane-tree-view.js");
@@ -187,6 +188,7 @@ test("in-flight API chat stream is not aborted on unmount and reattaches on remo
     { role: "assistant", content: "Old answer", at: "2026-12-01T09:00:05Z" },
   ];
   let streamAborted = false;
+  let postCalls = 0;
   let pushChunk: ((chunk: string) => void) | null = null;
   let finishStream: (() => void) | null = null;
 
@@ -198,6 +200,7 @@ test("in-flight API chat stream is not aborted on unmount and reattaches on remo
         return Response.json({ id: "chat-stream", title: "Stream Chat", model: "Model A", messages: [...storedMessages] });
       }
       if (url.pathname === "/api/api-chats/chat-stream/message" && req.method === "POST") {
+        postCalls++;
         const body = (await req.json()) as { text: string };
         storedMessages.push({ role: "user", content: body.text, at: "2026-12-01T10:00:00Z" });
         req.signal?.addEventListener("abort", () => {
@@ -277,6 +280,7 @@ test("in-flight API chat stream is not aborted on unmount and reattaches on remo
   root = createRoot(host);
   await mountView();
   assert.match(host.textContent ?? "", /Part one part two/, "remounted view shows accumulated stream text");
+  assert.equal(postCalls, 1, "remounting during an active stream must not fire a second POST");
 
   await act(async () => {
     pushChunk!("part three.");
@@ -284,6 +288,98 @@ test("in-flight API chat stream is not aborted on unmount and reattaches on remo
     await new Promise((r) => setTimeout(r, 80));
   });
   assert.match(host.textContent ?? "", /Part one part two part three\./, "remounted view receives final stream output");
+  assert.equal(postCalls, 1, "completing the reattached stream keeps total POST count at 1");
+});
+
+test("completed streaming reply keeps the same DOM node after persisted N+2 refetch", async (t) => {
+  const storedMessages: Array<{ role: "user" | "assistant"; content: string; at: string }> = [
+    { role: "user", content: "History Q", at: "2026-12-01T09:00:00Z" },
+    { role: "assistant", content: "History A", at: "2026-12-01T09:00:05Z" },
+  ];
+  let finishStream: (() => void) | null = null;
+
+  const transport: Transport = {
+    fetch: async (req: Request) => {
+      const url = new URL(req.url, "http://device.test");
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter", transcriptStyle: "flat" });
+      if (url.pathname === "/api/api-chats/chat-dom" && req.method === "GET") {
+        return Response.json({ id: "chat-dom", title: "DOM Stability Chat", model: "Model A", messages: [...storedMessages] });
+      }
+      if (url.pathname === "/api/api-chats/chat-dom/message" && req.method === "POST") {
+        const body = (await req.json()) as { text: string };
+        storedMessages.push({ role: "user", content: body.text, at: "2026-12-01T10:00:00Z" });
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "delta", text: "Streaming reply body" })}\n\n`));
+            let closed = false;
+            finishStream = () => {
+              if (closed) return;
+              closed = true;
+              storedMessages.push({ role: "assistant", content: "Streaming reply body — done.", at: "2026-12-01T10:00:05Z" });
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "delta", text: " — done." })}\n\n`));
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "done" })}\n\n`));
+              controller.close();
+            };
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: noopSocket,
+  };
+  openLocalMachine(transport);
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = container.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    finishStream?.();
+    resetApiChatStoreForTests();
+    await act(async () => root.unmount());
+    qc.clear();
+    host.remove();
+  });
+
+  const app = await createRouterShell(<ApiChatViewInner id="chat-dom" />, qc);
+  await act(async () => {
+    root.render(app);
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 80));
+  });
+
+  const historyEl = [...host.querySelectorAll("div.mb-3")].find((el) => (el.textContent ?? "").includes("History A"));
+  assert.ok(historyEl, "historical message node mounted");
+
+  const ta = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    setTextareaValue(ta, "Check DOM stability");
+  });
+  await act(async () => {
+    ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 40));
+  });
+
+  const streamingReplyEl = [...host.querySelectorAll("div.mb-3")].find((el) =>
+    (el.textContent ?? "").includes("Streaming reply body"),
+  );
+  assert.ok(streamingReplyEl, "streaming reply wrapper mounted");
+
+  await act(async () => {
+    finishStream!();
+    await new Promise((r) => setTimeout(r, 80));
+  });
+
+  const persistedReplyEl = [...host.querySelectorAll("div.mb-3")].find((el) =>
+    (el.textContent ?? "").includes("Streaming reply body — done."),
+  );
+  assert.ok(persistedReplyEl, "persisted reply wrapper present");
+  assert.equal(streamingReplyEl.isConnected, true, "streaming reply DOM node must stay connected after persistence");
+  assert.equal(persistedReplyEl, streamingReplyEl, "persisted reply must reuse the exact same DOM node without remounting");
+  assert.equal(historyEl.isConnected, true, "historical message DOM node stays intact");
 });
 
 test("hidden API chat pauses SSE renders and scroll geometry reads until visible again", async (t) => {
@@ -585,8 +681,9 @@ test("API chat input footer clears the bottom safe area with pb-safe", async (t)
   );
 });
 
-test("ChatLayout delete/archive buttons are reachable on touch and keyboard and disabled while pending", async (t) => {
+test("ChatLayout delete/archive buttons meet touch/keyboard rules, confirm API delete, and disable cleanly while pending", async (t) => {
   let deleteCalls = 0;
+  let archiveCalls = 0;
   let releaseDelete: (() => void) | null = null;
 
   const transport: Transport = {
@@ -605,6 +702,10 @@ test("ChatLayout delete/archive buttons are reachable on touch and keyboard and 
         await new Promise<void>((resolve) => {
           releaseDelete = resolve;
         });
+        return Response.json({ ok: true });
+      }
+      if (req.method === "POST" && url.pathname === "/api/sessions/claude/cli-1/archive") {
+        archiveCalls++;
         return Response.json({ ok: true });
       }
       return Response.json({});
@@ -628,6 +729,7 @@ test("ChatLayout delete/archive buttons are reachable on touch and keyboard and 
   const root = createRoot(host);
   t.after(async () => {
     releaseDelete?.();
+    resetApiChatStoreForTests();
     await act(async () => root.unmount());
     qc.clear();
     host.remove();
@@ -639,6 +741,7 @@ test("ChatLayout delete/archive buttons are reachable on touch and keyboard and 
         <MachineProvider machine={LOCAL}>
           <GlobalFeedProvider>
             <router.RouterProvider router={routes} />
+            <ConfirmHost />
           </GlobalFeedProvider>
         </MachineProvider>
       </QueryClientProvider>,
@@ -651,28 +754,71 @@ test("ChatLayout delete/archive buttons are reachable on touch and keyboard and 
   await until("delete button rendered", () => !!host.querySelector('button[title="delete chat"]'));
   const delBtn = host.querySelector<HTMLButtonElement>('button[title="delete chat"]')!;
   const archiveBtn = host.querySelector<HTMLButtonElement>('button[title="archive chat"]')!;
-  assert.ok(delBtn && archiveBtn, "both delete and archive buttons exist");
+  const rowLink = host.querySelector<HTMLAnchorElement>('a[href="/chat/api/api-1"]')!;
+  assert.ok(delBtn && archiveBtn && rowLink, "delete button, archive button, and row link exist");
+
+  const linkClasses = rowLink.className.split(/\s+/);
+  assert.ok(
+    linkClasses.includes("pointer-coarse:pr-11") && linkClasses.includes("max-md:pr-11"),
+    `row link must reserve width for 36px touch button (got "${rowLink.className}")`,
+  );
 
   for (const btn of [delBtn, archiveBtn]) {
     const classes = btn.className.split(/\s+/);
     assert.ok(!classes.includes("hidden"), `button must not use display:none (hidden) so keyboard focus can reach it (got "${btn.className}")`);
     assert.ok(
-      classes.some((c) => c.includes("pointer-coarse:opacity-100") || c.includes("max-md:opacity-100")),
+      classes.includes("pointer-coarse:opacity-100") && classes.includes("max-md:opacity-100"),
       `button must stay visible on touch/mobile (got "${btn.className}")`,
+    );
+    assert.ok(
+      classes.includes("pointer-coarse:size-9") && classes.includes("max-md:size-9"),
+      `touch button must be 36px (size-9) per UI spec (got "${btn.className}")`,
     );
     assert.ok(
       classes.includes("group-focus-within:opacity-100") && classes.includes("focus-visible:opacity-100"),
       `button must appear on keyboard focus (got "${btn.className}")`,
     );
+    assert.ok(
+      !classes.includes("disabled:opacity-40"),
+      `unscoped disabled:opacity-40 must not reveal hidden desktop buttons while pending (got "${btn.className}")`,
+    );
+    assert.ok(
+      classes.includes("disabled:cursor-wait"),
+      `disabled button uses cursor-wait feedback (got "${btn.className}")`,
+    );
   }
 
-  // Click delete once: while in flight, the button becomes disabled and a second click does not duplicate the request.
+  // Clicking delete on an API chat opens confirmation; cancelling sends 0 DELETE requests.
   setApiChatDraft(LOCAL, "api-1", "draft to clear");
   await act(async () => {
     delBtn.click();
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 30));
   });
-  assert.equal(deleteCalls, 1);
+  assert.equal(deleteCalls, 0, "clicking delete on an API chat must wait for confirmation before sending DELETE");
+  assert.match(document.body.textContent ?? "", /Delete "Release Q&A"\? This cannot be undone\./);
+  const cancelBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent?.trim() === "cancel",
+  );
+  assert.ok(cancelBtn, "confirm dialog renders cancel button");
+  await act(async () => {
+    cancelBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  assert.equal(deleteCalls, 0, "cancelling confirmation must not send DELETE");
+  assert.equal(getApiChatDraft(LOCAL, "api-1"), "draft to clear", "cancelling keeps the stored draft");
+
+  // Confirming delete sends 1 DELETE, disables the button while in flight, and clears draft on success.
+  await act(async () => {
+    delBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  const confirmDelBtn = document.body.querySelector<HTMLButtonElement>('button[data-variant="danger"]');
+  assert.ok(confirmDelBtn, "confirm dialog renders danger delete button");
+  await act(async () => {
+    confirmDelBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  assert.equal(deleteCalls, 1, "confirming sends exactly 1 DELETE");
   assert.equal(delBtn.disabled, true, "delete button is disabled while removal is pending");
   await act(async () => {
     delBtn.click();
@@ -685,4 +831,132 @@ test("ChatLayout delete/archive buttons are reachable on touch and keyboard and 
     await new Promise((r) => setTimeout(r, 40));
   });
   assert.equal(getApiChatDraft(LOCAL, "api-1"), "", "deleting an API chat clears its stored draft");
+
+  // Archiving a CLI chat proceeds immediately without confirmation.
+  await act(async () => {
+    archiveBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  assert.equal(archiveCalls, 1, "archiving a CLI chat proceeds without confirmation dialog");
+});
+
+test("deleting an API chat mid-stream aborts the in-flight request and clears busy state", async (t) => {
+  let streamAborted = false;
+  let closeStream: (() => void) | null = null;
+  let chatDeleted = false;
+
+  const transport: Transport = {
+    fetch: async (req: Request) => {
+      const url = new URL(req.url, "http://device.test");
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter", transcriptStyle: "flat" });
+      if (req.method === "GET" && url.pathname === "/api/chats") {
+        return Response.json({
+          chats: chatDeleted
+            ? []
+            : [{ kind: "api", id: "api-live", title: "Live Stream", model: "Model A", updatedAt: "2026-12-01T10:00:00Z" }],
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/api-chats/api-live") {
+        return Response.json({ id: "api-live", title: "Live Stream", model: "Model A", messages: [] });
+      }
+      if (req.method === "POST" && url.pathname === "/api/api-chats/api-live/message") {
+        req.signal?.addEventListener("abort", () => {
+          streamAborted = true;
+        });
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "delta", text: "Still streaming..." })}\n\n`));
+            let closed = false;
+            closeStream = () => {
+              if (closed) return;
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+                // already cancelled
+              }
+            };
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      if (req.method === "DELETE" && url.pathname === "/api/api-chats/api-live") {
+        chatDeleted = true;
+        return Response.json({ ok: true });
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: noopSocket,
+  };
+  openLocalMachine(transport);
+
+  const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
+  const chatRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "chat", component: ChatLayout });
+  const indexRoute = router.createRoute({ getParentRoute: () => chatRoute, path: "/", component: () => null });
+  const apiChatRoute = router.createRoute({
+    getParentRoute: () => chatRoute,
+    path: "api/$id",
+    component: () => <ApiChatViewInner id="api-live" />,
+  });
+  const routes = router.createRouter({
+    routeTree: rootRoute.addChildren([chatRoute.addChildren([indexRoute, apiChatRoute])]),
+    history: router.createMemoryHistory({ initialEntries: ["/chat/api/api-live"] }),
+  });
+  await routes.load();
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = container.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    closeStream?.();
+    resetApiChatStoreForTests();
+    await act(async () => root.unmount());
+    qc.clear();
+    host.remove();
+  });
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <GlobalFeedProvider>
+            <router.RouterProvider router={routes} />
+            <ConfirmHost />
+          </GlobalFeedProvider>
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 80));
+  });
+
+  const ta = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  assert.ok(ta, "API chat textarea mounted");
+  await act(async () => {
+    setTextareaValue(ta, "Stream before delete");
+  });
+  await act(async () => {
+    ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  assert.equal(streamAborted, false, "stream is active before delete");
+  assert.ok(host.querySelector(".animate-spin"), "busy spinner is shown while streaming");
+
+  const delBtn = host.querySelector<HTMLButtonElement>('button[title="delete chat"]')!;
+  await act(async () => {
+    delBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  const confirmDelBtn = document.body.querySelector<HTMLButtonElement>('button[data-variant="danger"]')!;
+  assert.ok(confirmDelBtn, "confirm danger button shown");
+  await act(async () => {
+    confirmDelBtn.click();
+    await new Promise((r) => setTimeout(r, 60));
+  });
+
+  assert.equal(streamAborted, true, "deleting a streaming API chat aborts req.signal");
+  assert.equal(host.querySelector(".animate-spin"), null, "busy spinner clears once the deleted chat stream aborts");
 });
