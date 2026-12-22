@@ -17,33 +17,9 @@ use droppen_sessions::account::LimitClass;
 use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::InjectionRunState;
 
-use super::{claim_receipt, install_driver_fake_agy, receipt_status, setup_providers, wait_for};
+use super::{claim_receipt, install_driver_fake_agy, prompts, prompts_on, receipt_status, setup_providers, wait_for};
 use crate::sessions::store as agy_store;
 use crate::Agy;
-
-/// Every prompt the fake agy was given, in order, with the account directory it ran under.
-fn prompts(log: &Path) -> Vec<(String, String)> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|entry| entry["cmd"] == "prompt")
-        .map(|entry| {
-            (
-                entry["gemini_dir"].as_str().unwrap_or_default().to_string(),
-                entry["text"].as_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect()
-}
-
-fn prompts_on(log: &Path, account_id: &str) -> Vec<String> {
-    prompts(log)
-        .into_iter()
-        .filter(|(dir, _)| dir.contains(account_id))
-        .map(|(_, text)| text)
-        .collect()
-}
 
 async fn transcript(paths: &Paths, session_id: &str) -> PathBuf {
     agy_store(paths).locate_flat(session_id).await.expect("transcript")
