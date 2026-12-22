@@ -496,9 +496,10 @@ test("renders modal section order, full prompt with scroll chaining, untrusted t
   const footerTexts = [...dialog.querySelectorAll("[data-approval-footer] button")].map((b) => b.textContent?.trim());
   assert.deepEqual(footerTexts, ["delete task", "not now", "approve"]);
 
-  // One-shot guarded-field notice (runs once, not recurring, lists guarded changes accurately)
+  // One-shot guarded-field notice (runs once, not recurring, lists all guarded changes accurately)
   const noticeText = dialog.querySelector("[data-approval-notice]")?.textContent ?? "";
   assert.match(noticeText, /Once approved, it runs once automatically when due without asking again\./i);
+  assert.match(noticeText, /CLI, or ACP agent, switches to another dangerous or an unknown permission/i);
   assert.match(noticeText, /turns a one-shot into a recurring schedule, or restarts a finished task/i);
 });
 
@@ -684,6 +685,7 @@ test("409 conflict resets scroll, focuses banner, requires acknowledgement, show
           schedule: { ...currentVersion, state: "active", approval: null, nextRunAt: isoFromNow(3_600_000, now) },
         });
       },
+      deleteSchedule: () => Response.json({ error: "limited_device" }, { status: 403 }),
     }),
   );
 
@@ -726,6 +728,33 @@ test("409 conflict resets scroll, focuses banner, requires acknowledgement, show
   );
   assert.equal(document.querySelector<HTMLButtonElement>("[data-approve-submit]")?.disabled, true);
   assert.equal(approveCalls.length, 1);
+
+  // Attempting delete while in refresh_failed and getting 403 shows delete-specific permission wording;
+  // clicking cancel clears the delete error so the "reload latest" button reappears and works.
+  const deleteTaskBtn = [...document.querySelectorAll("[data-approval-footer] button")].find((b) =>
+    /delete task/i.test(b.textContent ?? ""),
+  )!;
+  await click(deleteTaskBtn);
+  const removeBtn = [...document.querySelectorAll("[data-approval-footer] button")].find((b) =>
+    /^remove$/i.test(b.textContent?.trim() ?? ""),
+  )!;
+  await click(removeBtn);
+  await until(
+    "delete 403 alert shown",
+    () => document.querySelector('[data-approval-footer] [data-approval-action-error][role="alert"]') !== null,
+  );
+  const deleteErrText = document.querySelector("[data-approval-action-error]")?.textContent ?? "";
+  assert.match(deleteErrText, /permission to delete schedules/i);
+  assert.doesNotMatch(deleteErrText, /permission to approve schedules/i);
+
+  const cancelDeleteBtn = [...document.querySelectorAll("[data-approval-footer] button")].find((b) =>
+    /^cancel$/i.test(b.textContent?.trim() ?? ""),
+  )!;
+  await click(cancelDeleteBtn);
+  await until(
+    "reload latest button restored after cancelling failed delete",
+    () => document.querySelector('[data-approval-footer] [data-approval-conflict="refresh_failed"][role="alert"]') !== null,
+  );
 
   // Reload succeeds -> enters needs_ack gate!
   failReload = false;
@@ -770,7 +799,14 @@ test("409 conflict resets scroll, focuses banner, requires acknowledgement, show
   assert.ok(dialog.querySelector("[data-approve-ack]"), "double-click must not bypass acknowledgement button");
   assert.equal(dialog.querySelector("[data-approve-submit]"), null);
 
-  // Single click (or Enter) on "i've seen the changes" swaps to a distinct disabled Approve button for 500ms and moves focus to conflict banner
+  // Single click (or Enter) on "i've seen the changes" swaps to a distinct disabled Approve button for 500ms
+  // and focuses the conflict banner with preventScroll so the user's scroll position does not jump back to top.
+  const focusArgs: Array<FocusOptions | undefined> = [];
+  const origFocus = conflictBanner.focus.bind(conflictBanner);
+  conflictBanner.focus = ((opts?: FocusOptions) => {
+    focusArgs.push(opts);
+    return origFocus(opts);
+  }) as typeof conflictBanner.focus;
   await click(ackBtn);
   await until("approve button swapped in", () => dialog.querySelector<HTMLButtonElement>("[data-approve-submit]") !== null);
   const submitBtn = dialog.querySelector<HTMLButtonElement>("[data-approve-submit]")!;
@@ -781,6 +817,7 @@ test("409 conflict resets scroll, focuses banner, requires acknowledgement, show
     dialog.querySelector('[data-approval-conflict="refreshed"]'),
     "focus returns to conflict banner after acknowledgement",
   );
+  assert.deepEqual(focusArgs, [{ preventScroll: true }], "acknowledgement focuses banner with preventScroll: true");
 
   // Rapid Enter (detail: 0) or quick tap (detail: 1) during cooldown cannot submit approval
   await act(async () => {
@@ -1244,12 +1281,13 @@ test("403 approve error in alert slot, offline disables approve inside open moda
   );
   assert.match(document.querySelector("[data-approval-action-error]")?.textContent ?? "", /limited device/i);
 
-  // Test inline two-step delete
+  // Clicking "delete task" clears the previous approve 403 error before showing inline two-step confirm
   const deleteBtn = [...document.querySelectorAll("[data-approval-footer] button")].find((b) =>
     /delete task/i.test(b.textContent ?? ""),
   )!;
   await click(deleteBtn);
   await until("inline delete confirm", () => /delete this task\?/i.test(document.querySelector("[data-approval-footer]")?.textContent ?? ""));
+  assert.equal(document.querySelector("[data-approval-action-error]"), null, "previous approve error cleared when opening delete confirm");
   const removeBtn = [...document.querySelectorAll("[data-approval-footer] button")].find((b) =>
     /^remove$/i.test(b.textContent?.trim() ?? ""),
   )!;

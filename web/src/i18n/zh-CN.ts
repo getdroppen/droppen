@@ -830,8 +830,8 @@ export const zhCN: Record<string, string> = {
   "Once approved, it runs once automatically when due without asking again.": "批准后到时间自动运行一次，不再询问。",
   "Once approved, it starts paused and runs automatically without asking again after you turn it on.":
     "批准后先关着，打开以后自动运行，不再询问。",
-  "If a session later changes its name, prompt, directory, account, or CLI, switches to another dangerous permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.":
-    "会话之后改名称、提示词、目录、账号或 CLI，换成别的危险权限，放宽结束条件，把一次性改成循环，或让跑完的任务重新开始，都会重新等你批准。其他改动（比如运行时间、模型、汇报对象、开关）不会。",
+  "If a session later changes its name, prompt, directory, account, CLI, or ACP agent, switches to another dangerous or an unknown permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.":
+    "会话之后改名称、提示词、目录、账号、CLI 或 ACP agent，换成别的危险权限或不认识的权限，放宽结束条件，把一次性改成循环，或让跑完的任务重新开始，都会重新等你批准。其他改动（比如运行时间、模型、汇报对象、开关）不会。",
   "This schedule just changed — loading the latest version…": "内容刚被改过，正在拉取最新内容…",
   "This schedule just changed — please review it again": "内容刚被改过，请再看一遍",
   "Changed since you opened it: {{fields}}": "和刚才相比改了：{{fields}}",
@@ -851,6 +851,9 @@ export const zhCN: Record<string, string> = {
   "you do not have permission to approve schedules on this device": "当前登录没有在这台设备上批准定时任务的权限",
   "you do not have permission to approve schedules on this device: {{reason}}":
     "当前登录没有在这台设备上批准定时任务的权限：{{reason}}",
+  "you do not have permission to delete schedules on this device": "当前登录没有在这台设备上删除定时任务的权限",
+  "you do not have permission to delete schedules on this device: {{reason}}":
+    "当前登录没有在这台设备上删除定时任务的权限：{{reason}}",
   "this device is offline; reconnect to review and approve schedules": "这台设备当前离线，重新连上后再查看和批准",
   "could not reach this device": "暂时连不上这台设备",
   "This version of the web app cannot read this schedule yet; update before approving.":

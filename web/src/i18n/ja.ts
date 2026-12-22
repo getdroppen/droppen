@@ -833,8 +833,8 @@ export const ja: Record<string, string> = {
     "承認すると、予定時刻に確認なしで 1 回だけ自動実行されます。",
   "Once approved, it starts paused and runs automatically without asking again after you turn it on.":
     "承認後は一時停止のままになり、オンにすると確認なしで自動実行されます。",
-  "If a session later changes its name, prompt, directory, account, or CLI, switches to another dangerous permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.":
-    "セッションが後から名前・プロンプト・ディレクトリ・アカウント・CLI を変更したり、別の危険な権限に切り替えたり、終了条件を緩めたり、1 回限りを繰り返しに変えたり、完了済みタスクを再開したりすると、再び承認待ちになります。その他の変更（実行時刻・モデル・報告先・オン/オフなど）では再承認を求めません。",
+  "If a session later changes its name, prompt, directory, account, CLI, or ACP agent, switches to another dangerous or an unknown permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.":
+    "セッションが後から名前・プロンプト・ディレクトリ・アカウント・CLI または ACP agent を変更したり、別の危険な権限や不明な権限に切り替えたり、終了条件を緩めたり、1 回限りを繰り返しに変えたり、完了済みタスクを再開したりすると、再び承認待ちになります。その他の変更（実行時刻・モデル・報告先・オン/オフなど）では再承認を求めません。",
   "This schedule just changed — loading the latest version…": "内容が変更されたため、最新の内容を読み込んでいます…",
   "This schedule just changed — please review it again": "内容が変更されました。もう一度確認してください",
   "Changed since you opened it: {{fields}}": "開いた時点からの変更点: {{fields}}",
@@ -854,6 +854,9 @@ export const ja: Record<string, string> = {
   "you do not have permission to approve schedules on this device": "このデバイスで定期タスクを承認する権限がありません",
   "you do not have permission to approve schedules on this device: {{reason}}":
     "このデバイスで定期タスクを承認する権限がありません: {{reason}}",
+  "you do not have permission to delete schedules on this device": "このデバイスで定期タスクを削除する権限がありません",
+  "you do not have permission to delete schedules on this device: {{reason}}":
+    "このデバイスで定期タスクを削除する権限がありません: {{reason}}",
   "this device is offline; reconnect to review and approve schedules": "このデバイスはオフラインです。再接続してから確認・承認してください",
   "could not reach this device": "このデバイスに接続できませんでした",
   "This version of the web app cannot read this schedule yet; update before approving.":

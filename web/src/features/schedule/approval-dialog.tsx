@@ -229,7 +229,7 @@ function ApprovalDialogBody({
       ackTimerRef.current = null;
       if (mountedRef.current) setAckCooldown(false);
     }, 500);
-    conflictBannerRef.current?.focus();
+    conflictBannerRef.current?.focus({ preventScroll: true });
   };
 
   const handleApprove = async (event?: MouseEvent<HTMLButtonElement>) => {
@@ -286,7 +286,7 @@ function ApprovalDialogBody({
         params: { path: { id: targetId } },
       });
       if (res.error) {
-        const failure = classifyScheduleFailure(res.response.status, res.error, t);
+        const failure = classifyScheduleFailure(res.response.status, res.error, t, undefined, "delete");
         if (failure.kind === "not_found") {
           invalidateBothLists();
           if (!mountedRef.current) return;
@@ -304,7 +304,7 @@ function ApprovalDialogBody({
       onClose(targetId);
     } catch (err) {
       if (!mountedRef.current) return;
-      const failure = classifyScheduleFailure(null, null, t, err);
+      const failure = classifyScheduleFailure(null, null, t, err, "delete");
       setActionError(failure.message);
     } finally {
       deletingRef.current = false;
@@ -418,7 +418,7 @@ function ApprovalDialogBody({
       return t("This version of the web app cannot read this schedule yet; update before approving.");
     }
     const second = t(
-      "If a session later changes its name, prompt, directory, account, or CLI, switches to another dangerous permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.",
+      "If a session later changes its name, prompt, directory, account, CLI, or ACP agent, switches to another dangerous or an unknown permission, widens its end conditions, turns a one-shot into a recurring schedule, or restarts a finished task, it will wait for approval again. Other changes (such as run time, model, report target, or on/off state) will not.",
     );
     if (willNotRunAfterApproval) return second;
     const first = startsPaused
@@ -724,7 +724,10 @@ function ApprovalDialogBody({
               <Button
                 variant="ghost"
                 disabled={deleting}
-                onClick={() => setConfirmingDelete(false)}
+                onClick={() => {
+                  setActionError(null);
+                  setConfirmingDelete(false);
+                }}
                 className="pointer-coarse:h-11"
               >
                 {t("cancel")}
@@ -832,7 +835,10 @@ function ApprovalDialogBody({
               variant="danger"
               data-signal="failed"
               disabled={approving || deleting || isGone}
-              onClick={() => setConfirmingDelete(true)}
+              onClick={() => {
+                setActionError(null);
+                setConfirmingDelete(true);
+              }}
               className="mr-auto pointer-coarse:h-11 sm:order-1"
             >
               {t("delete task")}

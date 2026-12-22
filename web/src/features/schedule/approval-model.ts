@@ -149,6 +149,7 @@ export function classifyScheduleFailure(
   body: unknown,
   t: TranslateFn,
   thrown?: unknown,
+  action: "approve" | "delete" = "approve",
 ): ClassifiedFailure {
   if (status === 409) {
     return {
@@ -162,6 +163,14 @@ export function classifyScheduleFailure(
     const apiErr = new ApiError(body);
     const hostMsg = hostRefusalText(apiErr.code, apiErr.body);
     const detail = hostMsg ?? apiErr.hint ?? (apiErr.code !== "request failed" ? apiErr.code : null);
+    if (action === "delete") {
+      return {
+        kind: "forbidden",
+        message: detail
+          ? t("you do not have permission to delete schedules on this device: {{reason}}", { reason: detail })
+          : t("you do not have permission to delete schedules on this device"),
+      };
+    }
     return {
       kind: "forbidden",
       message: detail
