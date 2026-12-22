@@ -6121,6 +6121,21 @@ export interface components {
         };
         /** @description What a schedule does when it fires. */
         ScheduleAction: {
+            /**
+             * @description The login it runs under: a stored account's id or name, or `"local"`
+             *     for the CLI's own. Absent, the account a new session starts on.
+             */
+            account?: string;
+            /**
+             * @description The configured ACP agent the session runs on: required for `acp`,
+             *     refused for any other source.
+             */
+            acpAgent?: string;
+            /**
+             * @description What becomes of the started session once its first turn is over;
+             *     `keep` when absent.
+             */
+            afterRun?: components["schemas"]["ScheduleAfterRun"];
             /** @description Working directory, resolved and checked to be a directory when stored. */
             cwd: string;
             /** @description Reasoning effort, or `null`. */
@@ -6133,9 +6148,29 @@ export interface components {
             permission?: string | null;
             /** @description The first message. */
             prompt: string;
+            /**
+             * @description The session the started one reports to, as `start_session`'s
+             *     `reportTo`. Absent, it reports to none.
+             */
+            reportTo?: string;
             /** @description Which CLI the session runs on. */
             source: components["schemas"]["Source"];
+            /**
+             * @description Whether `reportTo` gets the started session's automatic status
+             *     receipts; `true` when absent.
+             */
+            statusReceipts?: boolean;
+            /**
+             * @description The session's title. `{date}` and `{time}` become the run's local date
+             *     (`YYYY-MM-DD`) and time (`HH:MM`).
+             */
+            title?: string;
         };
+        /**
+         * @description What becomes of a session a schedule started, once its first turn is over.
+         * @enum {string}
+         */
+        ScheduleAfterRun: "keep" | "archive";
         /** @description The body of `POST /api/schedules`. */
         ScheduleCreate: {
             /** @description What it does. */
@@ -6180,6 +6215,10 @@ export interface components {
         ScheduleOverlap: "skip" | "allow";
         /** @description One time a schedule's time came, or someone ran it. */
         ScheduleRun: {
+            /** @description For `afterRun: archive`, where archiving the session has got to. */
+            archive: components["schemas"]["ScheduleRunArchive"];
+            /** @description For `afterRun: archive`, why the last try was refused. */
+            archiveError: string | null;
             /** @description From `firedAt` to `finishedAt`, in milliseconds. */
             durationMs: number | null;
             /**
@@ -6207,7 +6246,17 @@ export interface components {
             status: components["schemas"]["ScheduleRunStatus"];
             /** @description How it came about. */
             trigger: components["schemas"]["ScheduleRunTrigger"];
+            /**
+             * @description Something worth knowing that did not stop the run, such as a
+             *     `reportTo` that was archived when it started.
+             */
+            warning: string | null;
         } | null;
+        /**
+         * @description Where archiving a run's session after its first turn has got to.
+         * @enum {string|null}
+         */
+        ScheduleRunArchive: "pending" | "archived" | "gave_up" | null;
         /** @description `GET /api/schedules/{id}/runs`. */
         ScheduleRunList: {
             /** @description Newest first. */
