@@ -68,7 +68,9 @@ export function SubagentDetail() {
   const path = useMemo(() => (tree ? agentPath(tree, agentId) : null), [tree, agentId]);
   const self = path?.at(-1) ?? null;
   const parent = path && path.length > 1 ? path.at(-2)! : null;
-  const query = useAgentTranscript({ source, id }, agentId, true);
+  const session = useMemo<SubagentCtx>(() => ({ source, id }), [source, id]);
+  const active = self !== null && (self.status === "working" || self.status === "waiting");
+  const query = useAgentTranscript(session, agentId, true, active, self?.updatedAt ?? null);
   useReportAgentSeen(machine, source, id, agentId, self?.updatedAt ?? null);
   const openSessionNav = useOpenSessionNav();
 
@@ -110,7 +112,7 @@ export function SubagentDetail() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         {query.data || query.error ? (
           <OpenSessionContext.Provider value={openSessionNav}>
-            <AgentTranscriptBody query={query} session={{ source, id }} flush />
+            <AgentTranscriptBody query={query} session={session} flush />
           </OpenSessionContext.Provider>
         ) : (
           <Spinner className="py-4" />

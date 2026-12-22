@@ -327,6 +327,12 @@ export const StepGroup = memo(function StepGroup({
 );
 
 /**
+ * Number of leading items preserved when the server truncates an over-long
+ * subagent transcript. Mirrors `HEAD_KEEP` in `crates/droppen-drive/src/feed.rs`.
+ */
+export const SUBAGENT_HEAD_KEEP = 200;
+
+/**
  * One agent's own transcript, fetched on demand.
  *
  * Shared by the card a `Task` call draws in the stream and by the list of
@@ -334,12 +340,19 @@ export const StepGroup = memo(function StepGroup({
  * that list, and giving it a different reader would have been two answers to
  * "what did this agent do".
  */
-export function useAgentTranscript(session: SubagentCtx, agentId: string | null, open: boolean, active = true) {
+export function useAgentTranscript(
+  session: SubagentCtx,
+  agentId: string | null,
+  open: boolean,
+  active = true,
+  revision: string | null = null,
+) {
   const api = useApi();
   const machine = useMachine();
   const visible = usePaneVisible();
-  return useQuery({
-    enabled: open && !!agentId,
+  const enabled = open && !!agentId;
+  const query = useQuery({
+    enabled,
     queryKey: mq(machine, "subagent", session.source, session.id, agentId),
     queryFn: async () => {
       const res = await api.GET("/api/sessions/{source}/{id}/agents/{agentId}", {
@@ -351,6 +364,45 @@ export function useAgentTranscript(session: SubagentCtx, agentId: string | null,
     // A running subagent keeps appending; once settled or hidden, stop polling.
     refetchInterval: visible && open && active ? 4000 : false,
   });
+
+  // When an active subagent reaches a terminal state (or its metadata revision
+  // advances while idle), do one final fetch so trailing steps written after
+  // the last poll are not missed, then remain idle.
+  const targetKey = `${machine}\0${session.source}\0${session.id}\0${agentId ?? ""}`;
+  const stateRef = useRef<{
+    key: string;
+    active: boolean;
+    revision: string | null;
+    everEnabled: boolean;
+    pendingFinal: boolean;
+  } | null>(null);
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
+
+  useEffect(() => {
+    const prev = stateRef.current;
+    if (!prev || prev.key !== targetKey) {
+      stateRef.current = { key: targetKey, active, revision, everEnabled: enabled, pendingFinal: false };
+      return;
+    }
+    const settled = prev.active && !active;
+    const revised = prev.revision !== null && revision !== null && prev.revision !== revision;
+    if (active) {
+      prev.pendingFinal = false;
+    } else if (prev.everEnabled && (settled || revised)) {
+      prev.pendingFinal = true;
+    }
+    if (enabled) prev.everEnabled = true;
+    prev.active = active;
+    prev.revision = revision;
+
+    if (prev.pendingFinal && enabled && visible) {
+      prev.pendingFinal = false;
+      void refetchRef.current();
+    }
+  }, [enabled, visible, targetKey, active, revision]);
+
+  return query;
 }
 
 type AgentTranscriptQuery = ReturnType<typeof useAgentTranscript>;
@@ -368,10 +420,17 @@ export function AgentTranscriptBody({
   const { t } = useTranslation();
   const live = useContext(LiveContext);
   const stateLive = useContext(StateLiveContext);
-  const { data, error, isFetching, refetch } = query;
+  // Read `query.isFetching` only inside the error-retry branch so TanStack Query's
+  // tracked properties do not re-render a populated transcript on background polls.
+  const { data, error, refetch } = query;
   // The subagent's transcript is its own window, so it pairs and tracks
   // in-flight calls on its own (never inheriting the parent session's ids,
   // and still gated on `StateLiveContext` so disconnects clear its dots too).
+  const items = data?.items ?? [];
+  const omitted = data?.omittedItems ?? 0;
+  const headCount = omitted > 0 && items.length <= SUBAGENT_HEAD_KEEP ? 0 : SUBAGENT_HEAD_KEEP;
+  const headItems = items.slice(0, headCount);
+  const tailItems = items.slice(headCount);
   const subPairing = useMemo(() => pairToolResults(data?.items ?? []), [data?.items]);
   const subRunningCalls = useStableIdSet(
     useMemo(
@@ -391,7 +450,7 @@ export function AgentTranscriptBody({
           </span>
           <button
             type="button"
-            disabled={isFetching}
+            disabled={query.isFetching}
             onClick={() => void refetch()} data-signal="failed" className="shrink-0 rounded bg-danger/15 px-1.5 py-0.5 text-danger hover:bg-danger/25 disabled:opacity-50"
           >
             {t("retry")}
@@ -399,18 +458,24 @@ export function AgentTranscriptBody({
         </div>
       )}
       {!data && !error && <Spinner className="py-2" />}
-      {data && data.omittedItems > 0 && (
-        <div className="px-3 py-1 font-mono text-2xs text-faint">
-          {t("…{{n}} earlier steps omitted", { n: data.omittedItems })}
-        </div>
-      )}
       <PairingContext.Provider value={subPairing}>
         <RunningCallsContext.Provider value={subRunningCalls}>
           {/* The card's own header names the *parent's* model; these messages are
               the child's, so nothing above them has said which model wrote them. */}
           <BubbleModelContext.Provider value={null}>
-            {data?.items.map((sub: TranscriptItem, i: number) => (
-              <ItemBlock key={i} item={sub} subagentSession={session} />
+            {headItems.map((sub: TranscriptItem, i: number) => (
+              <ItemBlock key={stepRowKey(sub, i)} item={sub} subagentSession={session} />
+            ))}
+            {omitted > 0 && (
+              <div
+                data-subagent-omitted=""
+                className="my-1 border-y border-border px-3 py-1 font-mono text-2xs tabular-nums text-faint"
+              >
+                {t("…{{n}} earlier steps omitted", { n: omitted })}
+              </div>
+            )}
+            {tailItems.map((sub: TranscriptItem, i: number) => (
+              <ItemBlock key={stepRowKey(sub, headCount + i + omitted)} item={sub} subagentSession={session} />
             ))}
           </BubbleModelContext.Provider>
         </RunningCallsContext.Provider>
