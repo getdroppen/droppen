@@ -673,7 +673,11 @@ test("a DataChannel the agent closes with the peer connection up is a drop under
   await until(() => s.paths.state === "waiting", "let go");
   const pastRunAt = performance.now();
   const before = s.peers.length;
-  await sleep(1_000);
+  // Wait a full second on the same clock `assert.ok` reads: Node's `setTimeout`
+  // can fire a fraction of a millisecond early against `performance.now()`.
+  for (let remaining = 1_000; remaining > 0; remaining = pastRunAt + 1_000 - performance.now()) {
+    await sleep(Math.ceil(remaining));
+  }
   assert.equal(s.peers.length, before, "no attempt within a second: the 2560 ms backoff, uncut");
   assert.ok(performance.now() - pastRunAt >= 1_000);
 });

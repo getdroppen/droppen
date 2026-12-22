@@ -112,9 +112,6 @@ async function graceField(t: test.TestContext, modifier = false) {
   let now = 50_000;
   const clock = ime.imeClock.now;
   ime.imeClock.now = () => now;
-  t.after(() => {
-    ime.imeClock.now = clock;
-  });
   const seen: { key: string; send: boolean; ime: boolean; prevented: boolean }[] = [];
   const page = await harness.mountTree(
     <>
@@ -130,11 +127,19 @@ async function graceField(t: test.TestContext, modifier = false) {
     </>,
     { withRouter: false },
   );
-  t.after(() => page.unmount());
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    page.unmount();
+    ime.imeClock.now = clock;
+  };
+  t.after(close);
   const field = document.querySelector<HTMLTextAreaElement>('[data-field="g"]')!;
   return {
     field,
     seen,
+    close,
     later: (ms: number) => {
       now += ms;
     },
@@ -226,12 +231,16 @@ test("a key let go ends the grace: a candidate picked with Space, and Enter 60 m
 test("a character typed ends the grace: punctuation, then Enter, sends", async (t) => {
   for (const typed of ["key", "input"] as const) {
     const g = await graceField(t);
-    await g.end();
-    if (typed === "key") await g.key(keydown("."));
-    else await act(async () => void g.field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "，" })));
-    g.later(20);
-    await g.key(keydown("Enter"));
-    assert.equal(g.seen.at(-1)?.send, true, `after a ${typed === "key" ? "key" : "character"} the Enter is the reader's`);
+    try {
+      await g.end();
+      if (typed === "key") await g.key(keydown("."));
+      else await act(async () => void g.field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "，" })));
+      g.later(20);
+      await g.key(keydown("Enter"));
+      assert.equal(g.seen.at(-1)?.send, true, `after a ${typed === "key" ? "key" : "character"} the Enter is the reader's`);
+    } finally {
+      g.close();
+    }
   }
 });
 
