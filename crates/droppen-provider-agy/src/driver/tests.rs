@@ -491,6 +491,23 @@ async fn wait_for<F: Fn() -> bool>(label: &str, cond: F) {
     panic!("timed out waiting for {label}");
 }
 
+fn prompts_for_account<'a>(entries: &'a [serde_json::Value], account_id: &str) -> Vec<&'a str> {
+    entries
+        .iter()
+        .filter(|e| e["cmd"] == "prompt" && e["gemini_dir"].as_str().unwrap_or("").contains(account_id))
+        .filter_map(|e| e["text"].as_str())
+        .collect()
+}
+
+fn logged_prompts_for_account(log: &Path, account_id: &str) -> Vec<String> {
+    let entries: Vec<serde_json::Value> = std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    prompts_for_account(&entries, account_id).into_iter().map(str::to_owned).collect()
+}
+
 #[test]
 fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -1081,10 +1098,10 @@ async fn closed_rate_limit_with_candidate_switches_and_runs_queued_messages() {
         .await
         .expect("start solo switch on A");
     wait_for("solo switch rotated to B and settled", || {
-        agy.run().resident(&sid_solo_switch).is_some_and(|s| s.phase == Phase::Idle)
-            && std::fs::read_to_string(&log)
-                .unwrap_or_default()
-                .contains("LIMIT_EOF_NOW switch without queue")
+        logged_prompts_for_account(&log, &acct_b.id)
+            .iter()
+            .any(|text| text.contains("LIMIT_EOF_NOW switch without queue"))
+            && agy.run().resident(&sid_solo_switch).is_some_and(|s| s.phase == Phase::Idle)
     })
     .await;
     assert_eq!(
@@ -1151,11 +1168,7 @@ async fn closed_rate_limit_with_candidate_switches_and_runs_queued_messages() {
         .lines()
         .map(|l| serde_json::from_str(l).expect("json"))
         .collect();
-    let pool_b_prompts: Vec<&str> = entries
-        .iter()
-        .filter(|e| e["cmd"] == "prompt" && e["gemini_dir"].as_str().unwrap_or("").contains(&acct_b.id))
-        .filter_map(|e| e["text"].as_str())
-        .collect();
+    let pool_b_prompts = prompts_for_account(&entries, &acct_b.id);
     assert_eq!(
         pool_b_prompts.len(),
         3,
