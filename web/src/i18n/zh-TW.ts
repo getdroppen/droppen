@@ -776,6 +776,8 @@ export const zhTW: Record<string, string> = {
   "until cleared": "直到手動清除",
   "{{n}} min": "{{n}} 分鐘",
   "resumes {{at}}": "{{at}} 恢復",
+  "resets {{at}}": "{{at}} 重置",
+  "account {{label}}": "帳號 {{label}}",
   "session: {{id}}": "工作階段：{{id}}",
   "observed: {{at}}": "記錄於：{{at}}",
   "clear this rest so the account is used again": "清除休息狀態，讓此帳號重新可用",
