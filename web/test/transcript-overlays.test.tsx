@@ -8,7 +8,7 @@ import test, { afterEach } from "node:test";
 import { installJsdom } from "./jsdom.js";
 import { makeI18n } from "./render.js";
 
-const { container } = installJsdom();
+const { window: win, document: doc, container } = installJsdom();
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
@@ -17,6 +17,11 @@ const {
   JumpToNewestOverlay,
   TranscriptOverlays,
 } = await import("../src/features/sessions/transcript-overlays.js");
+const {
+  SetupToasts,
+  dismissSetupToast,
+  showSetupToast,
+} = await import("../src/features/setup/toast.js");
 
 const i18n = makeI18n({
   lng: "en",
@@ -40,6 +45,7 @@ function mount(node: React.ReactNode): void {
 }
 
 afterEach(() => {
+  dismissSetupToast();
   if (activeRoot) {
     act(() => {
       activeRoot!.unmount();
@@ -47,6 +53,9 @@ afterEach(() => {
     activeRoot = null;
   }
   container.innerHTML = "";
+  for (const child of [...doc.body.children]) {
+    if (child !== container) child.remove();
+  }
 });
 
 test("when both controls are hidden, TranscriptOverlays renders nothing and leaves no focusable elements", () => {
@@ -63,6 +72,67 @@ test("when both controls are hidden, TranscriptOverlays renders nothing and leav
   assert.equal(container.querySelector("[data-composer-band]"), null);
   assert.equal(container.querySelector("[data-first-unread-overlay]"), null);
   assert.equal(container.querySelectorAll("button, [tabindex]").length, 0);
+});
+
+test("SetupToasts clamps maxHeight with overflow-y-auto above the 44px touch jump band on a compressed 520px viewport", () => {
+  const origMatchMedia = win.matchMedia;
+  const origInnerHeight = Object.getOwnPropertyDescriptor(win, "innerHeight");
+  try {
+    win.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as Window["matchMedia"];
+    Object.defineProperty(win, "innerHeight", { configurable: true, writable: true, value: 520 });
+
+    const stubRect = (el: Element, top: number, bottom: number) => {
+      el.getBoundingClientRect = () =>
+        ({
+          top,
+          bottom,
+          left: 0,
+          right: 390,
+          width: 390,
+          height: bottom - top,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    };
+
+    const nav = doc.createElement("nav");
+    nav.className = "pb-safe";
+    stubRect(nav, 472, 520);
+    doc.body.appendChild(nav);
+
+    const dock = doc.createElement("div");
+    dock.className = "pb-safe";
+    stubRect(dock, 113.5, 472);
+    doc.body.appendChild(dock);
+
+    // Touch jump-to-newest overlay band: 36px button + 8px pb-2 = 44px flush above dock.
+    const band = doc.createElement("div");
+    band.setAttribute("data-composer-band", "");
+    stubRect(band, 69.5, 113.5);
+    doc.body.appendChild(band);
+
+    showSetupToast("Long notification that needs height clamping under a 520px mobile keyboard.", undefined, 60_000);
+    mount(<SetupToasts />);
+
+    const toast = container.querySelector<HTMLElement>('[data-testid="setup-toast"]');
+    assert.ok(toast, "toast is mounted");
+    assert.match(toast.className, /\boverflow-y-auto\b/);
+    // clearance = ceil(520 - 69.5) = 451 -> basePx = 459 -> available = 520 - 459 - 8 = 53px.
+    assert.equal(toast.style.maxHeight, "53px");
+  } finally {
+    win.matchMedia = origMatchMedia;
+    if (origInnerHeight) Object.defineProperty(win, "innerHeight", origInnerHeight);
+  }
 });
 
 test("JumpToNewestOverlay floats at bottom-right with pointer-events-none wrapper, pop surface, and touch hit target", () => {
@@ -245,4 +315,65 @@ test("FirstUnreadOverlay floats at top-center across offer, jumping, and failed 
   });
   assert.equal(container.querySelector("[data-first-unread-overlay]"), null);
   assert.equal(container.querySelectorAll("button, [tabindex]").length, 0);
+});
+
+test("SetupToasts clamps maxHeight with overflow-y-auto above the 44px touch jump band on a compressed 520px viewport", () => {
+  const origMatchMedia = win.matchMedia;
+  const origInnerHeight = Object.getOwnPropertyDescriptor(win, "innerHeight");
+  try {
+    win.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as Window["matchMedia"];
+    Object.defineProperty(win, "innerHeight", { configurable: true, writable: true, value: 520 });
+
+    const stubRect = (el: Element, top: number, bottom: number) => {
+      el.getBoundingClientRect = () =>
+        ({
+          top,
+          bottom,
+          left: 0,
+          right: 390,
+          width: 390,
+          height: bottom - top,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    };
+
+    const nav = doc.createElement("nav");
+    nav.className = "pb-safe";
+    stubRect(nav, 472, 520);
+    doc.body.appendChild(nav);
+
+    const dock = doc.createElement("div");
+    dock.className = "pb-safe";
+    stubRect(dock, 113.5, 472);
+    doc.body.appendChild(dock);
+
+    // Touch jump-to-newest overlay band: 36px button + 8px pb-2 = 44px flush above dock.
+    const band = doc.createElement("div");
+    band.setAttribute("data-composer-band", "");
+    stubRect(band, 69.5, 113.5);
+    doc.body.appendChild(band);
+
+    showSetupToast("Long notification that needs height clamping under a 520px mobile keyboard.", undefined, 60_000);
+    mount(<SetupToasts />);
+
+    const toast = container.querySelector<HTMLElement>('[data-testid="setup-toast"]');
+    assert.ok(toast, "toast is mounted");
+    assert.match(toast.className, /\boverflow-y-auto\b/);
+    // clearance = ceil(520 - 69.5) = 451 -> basePx = 459 -> available = 520 - 459 - 8 = 53px.
+    assert.equal(toast.style.maxHeight, "53px");
+  } finally {
+    win.matchMedia = origMatchMedia;
+    if (origInnerHeight) Object.defineProperty(win, "innerHeight", origInnerHeight);
+  }
 });

@@ -232,6 +232,13 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
     // Open in-session search bar too, verifying first-unread sits below both search bar and background-task strip.
     await page.locator('header button[aria-label="search in this session"]').click();
     await expect(page.locator("[data-session-search-input]")).toBeVisible();
+
+    // Ensure the scroller sits truly at maxScrollTop (bypassing open-landing `rowStartAtTop` top-row alignment).
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".transcript-scroll")!;
+      scroller.scrollTop = scroller.scrollHeight;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
     const check = await page.evaluate(() => {
@@ -244,6 +251,8 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
       const searchBar = document.querySelector<HTMLElement>("[data-session-search-input]")!.closest<HTMLElement>("div.border-b")!;
       const scrollerRect = scroller.getBoundingClientRect();
       return {
+        bottomGap: Math.max(0, scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight),
+        scrollerRect: scrollerRect.toJSON() as Rect,
         lastRowRect: lastRow.getBoundingClientRect().toJSON() as Rect,
         pillRect: pill.getBoundingClientRect().toJSON() as Rect,
         bgRect: bgPanel.getBoundingClientRect().toJSON() as Rect,
@@ -256,7 +265,10 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
       };
     });
 
-    // Stopped at bottom: no floating control intersects the newest row, and no bottom band is mounted.
+    // Stopped truly at bottom (<= 1px gap): last row is completely visible and unobstructed, with no bottom band mounted.
+    expect(check.bottomGap).toBeLessThanOrEqual(1);
+    expect(check.lastRowRect.top).toBeGreaterThanOrEqual(check.scrollerRect.top - 0.5);
+    expect(check.lastRowRect.bottom).toBeLessThanOrEqual(check.scrollerRect.bottom + 0.5);
     expect(check.hasBand).toBe(false);
     expect(rectsOverlap(check.pillRect, check.lastRowRect)).toBe(false);
     // First-unread floats 8px below the top of the transcript (below SearchBar and BackgroundTaskPanel, never overlapping them).
