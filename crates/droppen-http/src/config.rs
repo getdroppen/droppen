@@ -98,10 +98,23 @@ pub struct AgentsSettings {
     /// Maximum `answer_permission` / `answer_question` calls per caller per minute (`0` = unlimited, default `20`).
     #[serde(default)]
     pub max_answers_per_minute: Option<u32>,
-    /// Minutes a session may wait on a permission prompt or a question before
-    /// the sessions watching it get a `waiting` status receipt (`0` = never, default `5`).
-    #[serde(default)]
+    /// Legacy combined setting for both the `waiting` receipt threshold and the
+    /// `reportTo` `turn_end` hold cap, in minutes (`0` disables `waiting`
+    /// receipts while keeping the default hold cap). Still honoured when set
+    /// alone; overridden individually by `status_waiting_threshold_minutes` and
+    /// `status_turn_end_hold_minutes`.
+    #[serde(default, deserialize_with = "lenient_u32")]
     pub status_waiting_minutes: Option<u32>,
+    /// Minutes a session may wait on a permission prompt or a question before
+    /// the sessions watching it get a `waiting` status receipt (`0` = never,
+    /// `1..=1440`, default `5`; falls back to `status_waiting_minutes` if unset).
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub status_waiting_threshold_minutes: Option<u32>,
+    /// Maximum minutes a `reportTo` `turn_end` receipt is held while waiting for
+    /// the session's children to settle (`1..=1440`, `0` falls back to default
+    /// `5`; falls back to `status_waiting_minutes` if unset and non-zero).
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub status_turn_end_hold_minutes: Option<u32>,
     /// How many automatic steps — status receipts and the agent messages they
     /// lead to — a chain may take with no person in it before Droppen stops
     /// passing receipts on (`0` = only the per-pair rate limit, default `100`).
@@ -115,8 +128,16 @@ pub const DEFAULT_AGENT_MAX_STARTS_PER_HOUR: u32 = 10;
 pub const DEFAULT_AGENT_MAX_ACTIVE_SPAWNED: u32 = 15;
 /// Default `answer_*` per-minute cap (`0` = unlimited).
 pub const DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE: u32 = 20;
-/// Default minutes on a pending prompt before a `waiting` status receipt (`0` = never).
+/// Legacy default minutes for both the `waiting` receipt threshold and the
+/// `turn_end` hold cap.
 pub const DEFAULT_AGENT_STATUS_WAITING_MINUTES: u32 = 5;
+/// Default minutes on a pending prompt before a `waiting` status receipt (`0` = never).
+pub const DEFAULT_AGENT_STATUS_WAITING_THRESHOLD_MINUTES: u32 = DEFAULT_AGENT_STATUS_WAITING_MINUTES;
+/// Default maximum minutes a `reportTo` `turn_end` receipt is held for busy children.
+pub const DEFAULT_AGENT_STATUS_TURN_END_HOLD_MINUTES: u32 = DEFAULT_AGENT_STATUS_WAITING_MINUTES;
+/// Upper bound in minutes for `status_waiting_threshold_minutes` and
+/// `status_turn_end_hold_minutes` (24 hours).
+pub const MAX_AGENT_STATUS_MINUTES: u32 = 1440;
 /// Default depth an automatic receipt chain may reach (`0` = rate limit only).
 pub const DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH: u32 = 100;
 
@@ -141,9 +162,54 @@ impl AgentsSettings {
 
     /// How long a pending prompt waits before a `waiting` status receipt, or
     /// `None` when those receipts are off.
+    ///
+    /// Precedence: `status_waiting_threshold_minutes` → legacy
+    /// `status_waiting_minutes` → default (`5` minutes). Values above
+    /// [`MAX_AGENT_STATUS_MINUTES`] are clamped; `0` disables `waiting` receipts.
     pub fn status_waiting_after(&self) -> Option<std::time::Duration> {
-        let value = self.status_waiting_minutes.unwrap_or(DEFAULT_AGENT_STATUS_WAITING_MINUTES);
+        let value = self
+            .status_waiting_threshold_minutes
+            .or(self.status_waiting_minutes)
+            .unwrap_or(DEFAULT_AGENT_STATUS_WAITING_THRESHOLD_MINUTES)
+            .min(MAX_AGENT_STATUS_MINUTES);
         (value > 0).then(|| std::time::Duration::from_secs(u64::from(value) * 60))
+    }
+
+    /// Maximum time a `reportTo` `turn_end` receipt is held while waiting for
+    /// busy children to settle.
+    ///
+    /// Precedence: `status_turn_end_hold_minutes` → legacy
+    /// `status_waiting_minutes` → default (`5` minutes). A zero value falls
+    /// back to the default, and values above [`MAX_AGENT_STATUS_MINUTES`] are
+    /// clamped.
+    pub fn status_turn_end_hold_cap(&self) -> std::time::Duration {
+        let minutes = self
+            .status_turn_end_hold_minutes
+            .or(self.status_waiting_minutes)
+            .filter(|minutes| *minutes > 0)
+            .unwrap_or(DEFAULT_AGENT_STATUS_TURN_END_HOLD_MINUTES)
+            .min(MAX_AGENT_STATUS_MINUTES);
+        std::time::Duration::from_secs(u64::from(minutes) * 60)
+    }
+
+    /// Any effective status-receipt minute setting that exceeds
+    /// [`MAX_AGENT_STATUS_MINUTES`] and will be clamped, as `(key, raw_value)`.
+    ///
+    /// Legacy `status_waiting_minutes` is reported only when it actually takes
+    /// effect (at least one of the split keys is unset).
+    pub fn clamped_status_minutes(&self) -> Vec<(&'static str, u32)> {
+        let legacy_effective = self.status_waiting_threshold_minutes.is_none() || self.status_turn_end_hold_minutes.is_none();
+        [
+            ("status_waiting_threshold_minutes", self.status_waiting_threshold_minutes),
+            ("status_turn_end_hold_minutes", self.status_turn_end_hold_minutes),
+            (
+                "status_waiting_minutes",
+                legacy_effective.then_some(self.status_waiting_minutes).flatten(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.filter(|v| *v > MAX_AGENT_STATUS_MINUTES).map(|v| (key, v)))
+        .collect()
     }
 
     /// The deepest automatic receipt chain Droppen passes on, or `None` when
@@ -259,6 +325,26 @@ impl AuthSettings {
     }
 }
 
+/// Deserialize a `u32` that may have arrived as the string an environment
+/// variable is, while leaving an absent key as `None`.
+fn lenient_u32<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum IntOrText {
+        Int(u32),
+        Text(String),
+    }
+    match Option::<IntOrText>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(IntOrText::Int(value)) => Ok(Some(value)),
+        Some(IntOrText::Text(raw)) => raw
+            .trim()
+            .parse::<u32>()
+            .map(Some)
+            .map_err(|_| serde::de::Error::custom(format!("expected a non-negative integer, not {raw:?}"))),
+    }
+}
+
 /// Deserialize a boolean that may have arrived as the string an environment
 /// variable is.
 ///
@@ -330,12 +416,15 @@ struct Defaults {
 }
 
 /// The numeric agent-bus quota defaults, typed so `APP_AGENTS__*` env vars coerce cleanly.
+///
+/// The three status-waiting / hold-cap keys are deliberately omitted here so
+/// "unset" remains distinguishable from the default when applying legacy
+/// `status_waiting_minutes` fallback; each carries [`lenient_u32`] instead.
 #[derive(Serialize)]
 struct AgentsDefaults {
     max_starts_per_hour: u32,
     max_active_spawned: u32,
     max_answers_per_minute: u32,
-    status_waiting_minutes: u32,
     status_receipt_max_depth: u32,
 }
 
@@ -375,7 +464,6 @@ impl Default for Defaults {
                 max_starts_per_hour: DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
                 max_active_spawned: DEFAULT_AGENT_MAX_ACTIVE_SPAWNED,
                 max_answers_per_minute: DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
-                status_waiting_minutes: DEFAULT_AGENT_STATUS_WAITING_MINUTES,
                 status_receipt_max_depth: DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH,
             },
         }
