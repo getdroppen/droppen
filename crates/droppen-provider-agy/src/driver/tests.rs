@@ -491,6 +491,30 @@ async fn wait_for<F: Fn() -> bool>(label: &str, cond: F) {
     panic!("timed out waiting for {label}");
 }
 
+/// Every prompt the fake agy was given, in order, with the account directory it ran under.
+fn prompts(log: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["cmd"] == "prompt")
+        .map(|entry| {
+            (
+                entry["gemini_dir"].as_str().unwrap_or_default().to_string(),
+                entry["text"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn prompts_on(log: &Path, account_id: &str) -> Vec<String> {
+    prompts(log)
+        .into_iter()
+        .filter(|(dir, _)| dir.contains(account_id))
+        .map(|(_, text)| text)
+        .collect()
+}
+
 #[test]
 fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -1081,10 +1105,10 @@ async fn closed_rate_limit_with_candidate_switches_and_runs_queued_messages() {
         .await
         .expect("start solo switch on A");
     wait_for("solo switch rotated to B and settled", || {
-        agy.run().resident(&sid_solo_switch).is_some_and(|s| s.phase == Phase::Idle)
-            && std::fs::read_to_string(&log)
-                .unwrap_or_default()
-                .contains("LIMIT_EOF_NOW switch without queue")
+        prompts_on(&log, &acct_b.id)
+            .iter()
+            .any(|text| text.contains("LIMIT_EOF_NOW switch without queue"))
+            && agy.run().resident(&sid_solo_switch).is_some_and(|s| s.phase == Phase::Idle)
     })
     .await;
     assert_eq!(
