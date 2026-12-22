@@ -24,18 +24,16 @@ import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { restChipText, restSignal, restUntilText, sessionRest, type Translate } from "@/features/accounts/account-rest";
 import { quotaDoubtLabel } from "@/features/accounts/providers";
-import { quotaGaugesAriaLabel, quotaWindowLabel } from "@/features/accounts/quota-bits";
+import { quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
 import {
-  accountUsageState,
   accountsForProvider,
+  activeQuotaDoubt,
   activeWindows,
   isLocalAccountSignedOut,
-  isWindowActive,
   localAccountFor,
   localLoginOf,
   localLoginSignedOut,
   quotaAge,
-  quotaDoubt,
   tightestWindow,
   useAccounts,
   type AccountList,
@@ -98,22 +96,6 @@ export interface BuildSafeStatusInput {
 
 function windowKey(w: Pick<QuotaWindow, "label" | "windowMinutes">): string {
   return `${w.label}\0${w.windowMinutes}`;
-}
-
-/** Recompute reading-level doubt against `now` using the same rule as `useComposerQuotaState`. */
-function liveReadingDoubt(quota: ComposerQuotaData, t: Translate, now: number): string | null {
-  if (quota.legacyCodex) {
-    const age = quotaAge(quota.legacyCodex.updatedAt, now);
-    return quotaDoubtLabel(age === "stale" || age === "unknown" ? age : null, t);
-  }
-  if (quota.active) {
-    const usage = accountUsageState(quota.active.kind, quota.active.usageEnabled, quota.active.error);
-    return quotaDoubtLabel(quotaDoubt(usage, quota.active.updatedAt, now), t);
-  }
-  if (quota.legacyLocal) {
-    return quotaDoubtLabel(quotaDoubt("ready", quota.legacyLocal.updatedAt, now), t);
-  }
-  return quota.gaugeDoubt ?? null;
 }
 
 /**
@@ -189,7 +171,11 @@ export function buildSafeStatusModel(
 
   const live = quota ? activeWindows(quota.gaugeWindows, now) : [];
   const isBlocked = quota?.isBlocked === true;
-  const readingDoubt = quota ? liveReadingDoubt(quota, t, now) : null;
+  const readingDoubt = quota
+    ? quota.legacyCodex || quota.active || quota.legacyLocal
+      ? quotaDoubtLabel(activeQuotaDoubt(quota, now), t)
+      : (quota.gaugeDoubt ?? null)
+    : null;
 
   if (live.length === 0) {
     if (isBlocked) {
@@ -276,26 +262,10 @@ export function buildSafeStatusAriaLabel(
   if (model.blockedOnly) return `${accountPart}, ${t("subscription quota")}: ${t("blocked")}`;
   if (model.windows.length === 0) return accountPart;
 
-  const hasAlertReset = Object.keys(model.windowResets).length > 0;
-  let quotaPart: string;
-  if (!hasAlertReset) {
-    quotaPart = quotaGaugesAriaLabel(model.windows, t, now);
-  } else {
-    const live = model.windows.filter((w) => isWindowActive(w, now));
-    const heading = t("subscription quota");
-    quotaPart =
-      live.length === 0
-        ? `${heading}: ${t("no current data")}`
-        : `${heading}: ${live
-            .map((w) => {
-              const base = quotaWindowLabel(w, t);
-              const reset = model.windowResets[windowKey(w)];
-              return reset ? `${base}, ${reset}` : base;
-            })
-            .join(", ")}`;
-  }
-
-  const parts = [accountPart, quotaPart];
+  const parts = [
+    accountPart,
+    quotaGaugesAriaLabel(model.windows, t, now, (w) => model.windowResets[windowKey(w)]),
+  ];
   if (model.isBlocked) parts.push(t("blocked"));
   if (model.gaugeDoubt) parts.push(model.gaugeDoubt);
   return parts.join(", ");

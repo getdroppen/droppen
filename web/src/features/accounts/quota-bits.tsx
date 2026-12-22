@@ -111,7 +111,7 @@ export function quotaWindowIcon(window: Pick<QuotaWindow, "label" | "windowMinut
 
 type QuotaTranslate = (key: string, vars?: Record<string, string | number>) => string;
 
-export function quotaWindowLabel(
+function quotaWindowLabel(
   w: Pick<QuotaWindow, "label" | "remainingPercent">,
   t: QuotaTranslate,
 ): string {
@@ -124,11 +124,18 @@ export function quotaGaugesAriaLabel(
   windows: readonly QuotaWindow[] | null | undefined,
   t: QuotaTranslate,
   now: number = Date.now(),
+  windowSuffix?: (w: QuotaWindow) => string | null | undefined,
 ): string {
   const heading = t("subscription quota");
   const live = activeWindows(windows, now);
   if (live.length === 0) return `${heading}: ${t("no current data")}`;
-  return `${heading}: ${live.map((w) => quotaWindowLabel(w, t)).join(", ")}`;
+  return `${heading}: ${live
+    .map((w) => {
+      const base = quotaWindowLabel(w, t);
+      const suffix = windowSuffix?.(w);
+      return suffix ? `${base}, ${suffix}` : base;
+    })
+    .join(", ")}`;
 }
 
 /** The composer's inline fuel gauges: one tiny bar per active window, % left. */
