@@ -708,6 +708,10 @@ fn strip_line_col_suffix(message: &str) -> &str {
     }
 }
 
+/// What a type that takes one of several fields says, as its whole error, of a
+/// value with none of them or more than one. It is passed on as it is.
+pub const ONE_FIELD: &str = "exactly one field is allowed";
+
 /// Classify a `serde_json` data error into a fixed allowlist of safe labels.
 ///
 /// `serde_json::Error` does not expose a structured enum for `Category::Data`
@@ -732,6 +736,8 @@ fn classify_data_error(core: &str) -> DataErrorKind<'_> {
         DataErrorKind::DuplicateField(extract_static_field(core, "duplicate field `"))
     } else if core.starts_with("number out of range") {
         DataErrorKind::Simple("number out of range")
+    } else if core == ONE_FIELD {
+        DataErrorKind::Simple(ONE_FIELD)
     } else {
         DataErrorKind::Simple("invalid value")
     }

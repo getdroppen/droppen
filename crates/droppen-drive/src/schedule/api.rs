@@ -151,14 +151,16 @@ fn read_back(state: &ScheduleState, id: &str) -> Result<Json<Schedule>, ApiError
     .ok_or_else(|| ApiError::not_found("schedule not found"))
 }
 
-/// Every schedule this instance runs.
+/// The refusal for changing or running a schedule this version does not know
+/// all of, which says what it does not know.
+fn unsupported(stored: &Stored) -> ApiError {
+    ApiError::conflict(stored.unsupported().reason)
+}
+
+/// Every schedule of this instance.
 #[api(id = "list_schedules", group = "schedule", summary = "List schedules", responses(200 = "Every schedule, oldest first, each with its newest run"))]
 pub async fn list_schedules(State(state): State<ScheduleState>) -> Result<Json<ScheduleList>, ApiError> {
-    let schedules = store::list(&store::db(&state.paths)).map_err(write_failed)?;
-    Ok(Json(ScheduleList {
-        total: schedules.len(),
-        schedules,
-    }))
+    store::list(&store::db(&state.paths)).map(Json).map_err(write_failed)
 }
 
 /// Create a schedule.
@@ -229,7 +231,7 @@ pub async fn create_schedule(State(state): State<ScheduleState>, ApiJson(body): 
     errors(
         400 = "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take",
         404 = "Schedule not found",
-        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules"
+        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the schedule uses something this version does not know"
     )
 )]
 pub async fn update_schedule(
@@ -241,8 +243,10 @@ pub async fn update_schedule(
     let now = SystemTime::now();
     let current = store::get(&db, &id)
         .map_err(write_failed)?
-        .filter(Stored::is_known)
         .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+    if !current.is_known() {
+        return Err(unsupported(&current));
+    }
     let current_body = current.body.clone().unwrap_or_default();
 
     let trigger = patch.trigger.0.as_ref().map(|trigger| validated_trigger(trigger, now)).transpose()?;
@@ -420,13 +424,15 @@ pub async fn list_schedule_runs(
     group = "schedule",
     summary = "Run a schedule now",
     responses(200 = "The run, as recorded"),
-    errors(404 = "Schedule not found")
+    errors(404 = "Schedule not found", 409 = "The schedule uses something this version does not know")
 )]
 pub async fn run_schedule(State(state): State<ScheduleState>, ApiPath(id): ApiPath<String>) -> Result<Json<ScheduleRun>, ApiError> {
     let stored = store::get(&store::db(&state.paths), &id)
         .map_err(write_failed)?
-        .filter(Stored::is_known)
         .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+    if !stored.is_known() {
+        return Err(unsupported(&stored));
+    }
     runner::run_now(&state, &stored)
         .await
         .map(Json)

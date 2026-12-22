@@ -139,9 +139,9 @@ pub(super) async fn start(state: &ScheduleState, claim: &Claim, action: &StartSe
     };
     tracing::info!(schedule = %claim.name, source = %started.source, session = %started.id, "a schedule started a session");
     let mut run = claim.run(ScheduleRunStatus::Started, Some(started.session_ref.clone()), None);
-    run.body.warning = warning.clone();
+    run.set_warning(warning.clone());
     if action.after_run.0.unwrap_or_default() == ScheduleAfterRun::Archive {
-        run.body.archive = Some(ScheduleRunArchive::Pending);
+        run.set_archive(Some(ScheduleRunArchive::Pending));
     }
     let recorded = record(state, claim, run).await;
     if recorded.is_some() {

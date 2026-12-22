@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 
 use super::error::ApiError;
 
-pub use json_body::{deserialize_json, JsonBodyError};
+pub use json_body::{deserialize_json, JsonBodyError, ONE_FIELD};
 
 /// A JSON body whose rejection is a `400 {"error": …}` with a sanitized message
 /// that never echoes input values, dynamic map keys, or logs the raw error.
@@ -223,6 +223,20 @@ mod tests {
         }
     }
 
+    /// Refuses everything, in the words of [`ONE_FIELD`] and what it was given.
+    #[derive(Debug)]
+    struct OneOf;
+
+    impl<'de> Deserialize<'de> for OneOf {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            let value = String::deserialize(deserializer)?;
+            Err(serde::de::Error::custom(format!("{ONE_FIELD}{value}")))
+        }
+    }
+
     #[derive(Debug, Deserialize)]
     struct Nested {
         port: u16,
@@ -267,6 +281,8 @@ mod tests {
         flattened: Option<Flattened>,
         #[serde(default)]
         custom: Option<CustomToken>,
+        #[serde(default)]
+        one: Option<OneOf>,
     }
 
     async fn reject_json<T: DeserializeOwned + std::fmt::Debug>(
@@ -349,6 +365,13 @@ mod tests {
         let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"custom":"{SECRET}"}}"#), true, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(msg, "custom: invalid value");
+        assert!(!raw.contains(SECRET), "leaked secret: {raw}");
+
+        // One error of a type's own is passed on, and only as a whole.
+        let (_, _, msg) = reject_json::<Payload>(r#"{"count":1,"one":""}"#, true, None).await;
+        assert_eq!(msg, "one: exactly one field is allowed");
+        let (_, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"one":" {SECRET}"}}"#), true, None).await;
+        assert_eq!(msg, "one: invalid value");
         assert!(!raw.contains(SECRET), "leaked secret: {raw}");
     }
 

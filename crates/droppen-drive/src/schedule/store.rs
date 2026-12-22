@@ -3,20 +3,24 @@
 //! The SQL is `droppen_instance::db`'s ([`Schedules`]); this is what the rows
 //! mean. Every change to a schedule goes through [`put`], which writes the row
 //! an older binary reads ([`super::legacy::mirror`]) in the same transaction,
-//! and a row this binary cannot fully read — a newer one's action, trigger or
-//! state — is never written back at all: it is listed nowhere, fired never,
-//! and only ever deleted whole.
+//! and a row this binary does not know all of ([`super::compat`]) is never
+//! written back at all: it is listed as unsupported, fired never, and only
+//! ever deleted whole, by someone who asked.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value};
 
 use droppen_base::time::{iso8601, parse_iso};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::db::{Db, RunRow, ScheduleRow, Schedules, StoreResult};
 use droppen_instance::paths::Paths;
 
+use super::compat;
 use super::model::{
-    Body, RunBody, Schedule, ScheduleAction, ScheduleRun, ScheduleRunOutcome, ScheduleRunStatus, ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger,
+    Body, RunBody, Schedule, ScheduleAction, ScheduleList, ScheduleRun, ScheduleRunArchive, ScheduleRunOutcome, ScheduleRunStatus,
+    ScheduleRunTrigger, ScheduleStatus, ScheduleTrigger, UnsupportedSchedule,
 };
 
 /// How many schedules that are not yet completed or expired one instance may
@@ -63,13 +67,15 @@ pub(crate) struct Stored {
     pub(crate) row: ScheduleRow,
     /// Its payload, or `None` when it is not one this binary can read.
     pub(crate) body: Option<Body>,
+    /// What of it this binary does not know ([`compat::read`]).
+    unknown: Vec<String>,
 }
 
 impl Stored {
     /// Decode a row.
     pub(crate) fn from_row(row: ScheduleRow) -> Self {
-        let body = serde_json::from_str::<Body>(&row.payload).ok();
-        Self { row, body }
+        let (body, unknown) = compat::read(&row.state, &row.payload);
+        Self { row, body, unknown }
     }
 
     /// A new schedule's row, ready for [`insert`].
@@ -85,7 +91,11 @@ impl Stored {
             finished_ms: None,
             payload: String::new(),
         };
-        Self { row, body: Some(body) }
+        Self {
+            row,
+            body: Some(body),
+            unknown: Vec::new(),
+        }
     }
 
     /// Its id.
@@ -109,9 +119,31 @@ impl Stored {
     }
 
     /// Whether everything about it is something this binary understands: only
-    /// then is it listed, fired, changed or written back.
+    /// then is it fired, changed or written back. No is never without a reason
+    /// for [`Stored::unsupported`] to give.
     pub(crate) fn is_known(&self) -> bool {
-        self.status().is_some() && self.trigger().is_some() && self.action().is_some()
+        self.unknown.is_empty()
+    }
+
+    /// The wire shape of a schedule [`Stored::is_known`] says no to.
+    pub(crate) fn unsupported(&self) -> UnsupportedSchedule {
+        let name = match &self.body {
+            Some(body) => body.name.clone(),
+            // One value of it does not read; its name still may.
+            None => serde_json::from_str::<Value>(&self.row.payload)
+                .ok()
+                .and_then(|payload| payload.get("name")?.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+        };
+        UnsupportedSchedule {
+            id: self.row.id.clone(),
+            name,
+            unknown: self.unknown.clone(),
+            reason: format!(
+                "this version of Droppen does not know what this schedule uses ({}); a newer version made it. It is kept as it is and does not run here; it runs again once Droppen is updated",
+                self.unknown.join(", ")
+            ),
+        }
     }
 
     /// The body, for a schedule [`Stored::is_known`] said yes to.
@@ -199,15 +231,31 @@ pub(crate) struct NewRun<'a> {
 pub(crate) struct Run {
     /// The row as it is in the table.
     pub(crate) row: RunRow,
-    /// Its payload.
-    pub(crate) body: RunBody,
+    /// Its payload, as far as this binary reads it. Written by the setters
+    /// only, so that what they set is not taken for what could not be read.
+    body: RunBody,
+    /// The keys of its payload whose value this binary cannot read and has not
+    /// set, written back as they were.
+    unread: Map<String, Value>,
 }
 
 impl Run {
-    /// Decode a row; a payload that does not read is an empty one.
+    /// Decode a row. A key whose value does not read, such as a trigger only a
+    /// newer binary has, costs that key and not the rest.
     pub(crate) fn from_row(row: RunRow) -> Self {
-        let body = serde_json::from_str::<RunBody>(&row.payload).unwrap_or_default();
-        Self { row, body }
+        if let Ok(body) = serde_json::from_str::<RunBody>(&row.payload) {
+            return Self {
+                row,
+                body,
+                unread: Map::new(),
+            };
+        }
+        let payload = serde_json::from_str::<Map<String, Value>>(&row.payload).unwrap_or_default();
+        let (read, unread): (Map<_, _>, Map<_, _>) = payload
+            .into_iter()
+            .partition(|(key, value)| serde_json::from_value::<RunBody>(Value::Object(Map::from_iter([(key.clone(), value.clone())]))).is_ok());
+        let body = serde_json::from_value(Value::Object(read)).unwrap_or_default();
+        Self { row, body, unread }
     }
 
     /// A run about to be written.
@@ -229,7 +277,46 @@ impl Run {
             outcome: None,
             payload: String::new(),
         };
-        Self { row, body }
+        Self {
+            row,
+            body,
+            unread: Map::new(),
+        }
+    }
+
+    /// Its payload, as far as this binary reads it.
+    pub(crate) fn body(&self) -> &RunBody {
+        &self.body
+    }
+
+    /// Set why it failed, or how its first turn did.
+    pub(crate) fn set_error(&mut self, error: Option<String>) {
+        self.unread.remove("error");
+        self.body.error = error;
+    }
+
+    /// Set what its start had to say.
+    pub(crate) fn set_warning(&mut self, warning: Option<String>) {
+        self.unread.remove("warning");
+        self.body.warning = warning;
+    }
+
+    /// Set where archiving its session has got to.
+    pub(crate) fn set_archive(&mut self, archive: Option<ScheduleRunArchive>) {
+        self.unread.remove("archive");
+        self.body.archive = archive;
+    }
+
+    /// Set when the next try to archive its session is due.
+    pub(crate) fn set_archive_due(&mut self, due_ms: Option<i64>) {
+        self.unread.remove("archiveDueMs");
+        self.body.archive_due_ms = due_ms;
+    }
+
+    /// Set why its session is not archived yet.
+    pub(crate) fn set_archive_error(&mut self, error: Option<String>) {
+        self.unread.remove("archiveError");
+        self.body.archive_error = error;
     }
 
     /// What it did, if this binary knows the word.
@@ -240,7 +327,11 @@ impl Run {
     /// The row as it will be written.
     fn to_row(&self) -> RunRow {
         let mut row = self.row.clone();
-        row.payload = serde_json::to_string(&self.body).unwrap_or_else(|_| "{}".to_string());
+        let mut payload = serde_json::to_value(&self.body).unwrap_or_default();
+        if let Some(payload) = payload.as_object_mut() {
+            payload.extend(self.unread.clone());
+        }
+        row.payload = payload.to_string();
         row
     }
 
@@ -297,20 +388,25 @@ pub(crate) fn get(db: &Db, id: &str) -> StoreResult<Option<Stored>> {
     db.schedules_read(|s| Ok(s.get(id)?.map(Stored::from_row)))
 }
 
-/// Every schedule this binary understands, oldest first, each with its
-/// newest run.
-pub(crate) fn list(db: &Db) -> StoreResult<Vec<Schedule>> {
+/// Every schedule, oldest first: the ones this binary understands, each with
+/// its newest run, and the ones it does not.
+pub(crate) fn list(db: &Db) -> StoreResult<ScheduleList> {
     db.schedules_read(|s| {
-        let mut out = Vec::new();
+        let (mut schedules, mut unsupported) = (Vec::new(), Vec::new());
         for row in s.all()? {
             let stored = Stored::from_row(row);
             if !stored.is_known() {
+                unsupported.push(stored.unsupported());
                 continue;
             }
             let last = newest_run(s, stored.id())?.and_then(|run| run.to_wire());
-            out.extend(stored.to_wire(last));
+            schedules.extend(stored.to_wire(last));
         }
-        Ok(out)
+        Ok(ScheduleList {
+            total: schedules.len(),
+            schedules,
+            unsupported,
+        })
     })
 }
 
@@ -382,14 +478,15 @@ pub(crate) fn delete(db: &Db, id: &str) -> StoreResult<bool> {
     db.schedules(|s| delete_in(s, id))
 }
 
-/// [`delete`], inside a transaction already open.
+/// [`delete`], inside a transaction already open. The older binary's row goes
+/// whether or not this one can read that there is one: left behind, it would
+/// be taken in as a new schedule at the next start.
 pub(crate) fn delete_in(s: &Schedules<'_>, id: &str) -> StoreResult<bool> {
-    let Some(row) = s.get(id)? else { return Ok(false) };
-    let stored = Stored::from_row(row);
-    if stored.body.as_ref().is_some_and(|body| body.mirrored) {
+    let there = s.delete(id)?;
+    if there {
         s.delete_legacy(id)?;
     }
-    s.delete(id)
+    Ok(there)
 }
 
 /// The runs of a schedule, newest first.
@@ -413,7 +510,7 @@ pub(crate) fn finish_first_turn(db: &Db, session_ref: &str, outcome: ScheduleRun
         run.row.finished_ms = Some(at_ms.max(run.row.fired_ms));
         run.row.outcome = Some(outcome.as_str().to_string());
         if error.is_some() {
-            run.body.error = error;
+            run.set_error(error);
         }
         put_run(s, &run)?;
         Ok(true)
@@ -421,13 +518,17 @@ pub(crate) fn finish_first_turn(db: &Db, session_ref: &str, outcome: ScheduleRun
 }
 
 /// Remove runs older than [`RUNS_KEPT_FOR`] and schedules that finished more
-/// than [`FINISHED_KEPT_FOR`] ago. Says how many of each.
+/// than [`FINISHED_KEPT_FOR`] ago, less those this binary does not know all
+/// of: how long a newer one keeps them is not known either. Says how many of
+/// each.
 pub(crate) fn prune(db: &Db, now: SystemTime) -> StoreResult<(usize, usize)> {
     db.schedules(|s| {
         let runs = s.delete_runs_before(ms(now.checked_sub(RUNS_KEPT_FOR).unwrap_or(UNIX_EPOCH)))?;
         let mut schedules = 0;
         for id in s.finished_before(ms(now.checked_sub(FINISHED_KEPT_FOR).unwrap_or(UNIX_EPOCH)))? {
-            schedules += usize::from(delete_in(s, &id)?);
+            if s.get(&id)?.is_some_and(|row| Stored::from_row(row).is_known()) {
+                schedules += usize::from(delete_in(s, &id)?);
+            }
         }
         Ok((runs, schedules))
     })

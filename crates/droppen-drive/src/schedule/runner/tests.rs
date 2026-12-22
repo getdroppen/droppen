@@ -448,6 +448,26 @@ async fn a_manual_run_moves_nothing() {
     assert_eq!(after.body.expect("body").run_count, 0);
 }
 
+/// Nothing asks for a run of a schedule this binary does not know all of and
+/// gets one, whoever looked at it before.
+#[tokio::test]
+async fn a_schedule_with_an_unknown_option_starts_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = testing::state(dir.path());
+    let db = store::db(&state.paths);
+    let cwd = workspace(dir.path(), "never");
+    testing::put(
+        &db,
+        schedule("s", at(SystemTime::now()), testing::start(&cwd, "go"), ScheduleStatus::Active),
+    );
+    let mut row = testing::get(&db, "s").row;
+    row.payload = row.payload.replacen('{', r#"{"onlyOnPower":true,"#, 1);
+    assert!(row.payload.contains("onlyOnPower"), "{}", row.payload);
+    assert!(run_now(&state, &Stored::from_row(row)).await.is_none());
+    assert!(!Path::new(&cwd).join("fake-start-text").exists(), "no session was started");
+    assert!(runs_of(&db, "s").is_empty(), "and none is noted");
+}
+
 #[tokio::test]
 async fn a_started_session_that_went_away_is_marked_exited() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -468,7 +488,7 @@ async fn a_started_session_that_went_away_is_marked_exited() {
             session_ref: Some("claude/gone".into()),
             error: None,
         });
-        gone.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+        gone.set_archive(Some(crate::schedule::model::ScheduleRunArchive::Pending));
         store::put_run(s, &gone)?;
         store::put_run(
             s,
@@ -495,7 +515,7 @@ async fn a_started_session_that_went_away_is_marked_exited() {
         .expect("read")
         .expect("the run");
     assert_eq!(
-        Run::from_row(gone).body.archive_due_ms,
+        Run::from_row(gone).body().archive_due_ms,
         Some(ms(now) + 60_000),
         "no turn of it is left to end, so it is archived a minute from now"
     );
@@ -520,7 +540,7 @@ async fn a_start_goes_on_with_an_archive_a_stop_cut_short() {
         session_ref: Some("claude/taken".into()),
         error: None,
     });
-    taken.body.archive = Some(crate::schedule::model::ScheduleRunArchive::Pending);
+    taken.set_archive(Some(crate::schedule::model::ScheduleRunArchive::Pending));
     db.schedules(|s| store::put_run(s, &taken)).expect("the run");
     store::finish_first_turn(&db, "claude/taken", ScheduleRunOutcome::Completed, None, fired).expect("its turn's end");
 
@@ -529,7 +549,7 @@ async fn a_start_goes_on_with_an_archive_a_stop_cut_short() {
         .schedules_read(|s| s.newest_run_of_session("claude/taken"))
         .expect("read")
         .expect("the run");
-    assert!(Run::from_row(row).body.archive_due_ms.is_some_and(|due| due > ms(SystemTime::now())));
+    assert!(Run::from_row(row).body().archive_due_ms.is_some_and(|due| due > ms(SystemTime::now())));
     state.cancel.cancel();
 }
 
