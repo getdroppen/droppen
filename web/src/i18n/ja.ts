@@ -11,6 +11,7 @@ export const ja: Record<string, string> = {
   "session actions": "セッション操作",
   "path copied": "パスをコピーしました",
   "cannot copy path · select it in the address bar": "コピーできません。アドレス欄から選択してください",
+  "cannot copy · select it below": "コピーできません。下から選択してください",
   "forward": "進む",
   "home directory": "ホーム",
   "directory path": "ディレクトリのパス",
