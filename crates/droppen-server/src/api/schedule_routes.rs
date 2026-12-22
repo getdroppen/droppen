@@ -793,7 +793,7 @@ async fn only_a_person_approves_and_only_by_the_approve_route() {
     };
     let said: Vec<(String, String)> = rows().into_iter().map(|(who, what, _)| (who, what)).collect();
     let row = |who: &str, what: &str| (who.to_string(), what.to_string());
-    assert_eq!(said[0], row("cloud:phone", "create_schedule"));
+    assert_eq!(said[0], row("plugin:a-plugin", "create_schedule"));
     assert_eq!(said[1..5], vec![row("user:ada", "update_schedule"); 4], "a refused one has none");
     assert_eq!(said[5..], [row("cloud:phone", "approve_schedule")]);
     assert!(rows()[0].2.contains("waits for approval of: created"), "{}", rows()[0].2);
@@ -820,4 +820,93 @@ async fn only_a_person_approves_and_only_by_the_approve_route() {
         .expect("deleted");
     let row = droppen_drive::agents::store::list_audit(&state.paths, Some(&format!("schedule/{}", mine.id)), 1).remove(0);
     assert_eq!((row.caller_ref.as_str(), row.action.as_str()), ("user:ada", "delete_schedule"));
+}
+
+/// The schedule `id`, as `GET /api/schedules` shows it to `headers`.
+async fn listed(router: &mut gotcha::axum::Router, headers: &[(&str, &str)], id: &str) -> serde_json::Value {
+    let (status, all) = send(router, "GET", "/api/schedules", headers, None).await;
+    assert_eq!(status, 200, "{all}");
+    let mut all = all["schedules"].as_array().expect("the schedules").iter();
+    all.find(|one| one["id"] == id).expect("the schedule").clone()
+}
+
+/// A plugin's frame runs on a person's device and asks over that device's
+/// channel, but it is the plugin that asked, and the person who is to approve
+/// it has to see so. Through the guard, with the headers the bridge sets: what
+/// a plugin makes, or changes of a person's, names the plugin, over both sets
+/// of routes; what the device and the cloud's own sync write names them.
+#[tokio::test]
+async fn a_schedule_names_the_plugin_that_asked_for_it() {
+    use droppen_http::bridge::{CREDENTIAL_HEADER, DEVICE_HEADER, PLUGIN_HEADER};
+    let home = tempfile::tempdir().expect("tempdir");
+    let cwd = home.path().join("w");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let (state, mut router) = super::test_support::guarded_router(home.path(), Some(true)).await;
+    // A frame is let in for a plugin that is installed and shown in the cloud.
+    let package = droppen_plugins::testing::package_bytes("tasks", "0.1.0");
+    state.plugins.install(&package, None).expect("installed");
+    state
+        .plugins
+        .set_cloud("tasks", true, None, droppen_plugins::DecisionReason::Settings)
+        .expect("shown in the cloud");
+    let credential = state.drive.auth.internal_credential().to_string();
+    let device = [(CREDENTIAL_HEADER, credential.as_str()), (DEVICE_HEADER, "d-1")];
+    let plugin = [device[0], device[1], (PLUGIN_HEADER, "tasks")];
+    let sync = [device[0], (DEVICE_HEADER, "agent-sync")];
+    let dangerous = serde_json::json!({
+        "trigger": {"cron": "0 9 * * *"},
+        "action": {"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "hi", "permission": "bypassPermissions"},
+    });
+    let task = serde_json::json!({"source": "claude", "expr": "0 9 * * *", "cwd": cwd, "prompt": "hi", "permission": "bypassPermissions"});
+    let audited = |id: &str| {
+        let mut rows = droppen_drive::agents::store::list_audit(&state.drive.paths, Some(&format!("schedule/{id}")), 100);
+        rows.sort_by_key(|row| row.id);
+        rows.into_iter().map(|row| (row.caller_ref, row.action)).collect::<Vec<_>>()
+    };
+    let rows = |rows: &[(&str, &str)]| rows.iter().map(|(who, what)| (who.to_string(), what.to_string())).collect::<Vec<_>>();
+    let (created, updated) = ("create_schedule", "update_schedule");
+
+    for (path, body, prompt) in [
+        (
+            "/api/schedules",
+            &dangerous,
+            serde_json::json!({"action": {"kind": "start_session", "source": "claude", "cwd": cwd, "prompt": "other", "permission": "bypassPermissions"}}),
+        ),
+        ("/api/scheduled-tasks", &task, serde_json::json!({"prompt": "other"})),
+    ] {
+        for (who, headers, name) in [
+            ("a plugin", &plugin[..], "plugin:tasks"),
+            ("the cloud's own sync", &sync[..], "cloud:agent-sync"),
+        ] {
+            let (status, made) = send(&mut router, "POST", path, headers, Some(body.clone())).await;
+            assert_eq!(status, 200, "{path} by {who}: {made}");
+            let id = made["id"].as_str().expect("an id").to_string();
+            let listed = listed(&mut router, &device, &id).await;
+            assert_eq!(
+                (&listed["state"], &listed["approval"]["askedBy"]),
+                (&"needs_approval".into(), &name.into()),
+                "{path} by {who}"
+            );
+            assert_eq!(audited(&id), rows(&[(name, created)]), "{path} by {who}");
+        }
+
+        // A person's own, over the cloud, and then changed by the plugin.
+        let (status, mine) = send(&mut router, "POST", path, &device, Some(body.clone())).await;
+        assert_eq!(status, 200, "{path}: {mine}");
+        let id = mine["id"].as_str().expect("an id").to_string();
+        let one = format!("{path}/{id}");
+        assert_eq!(audited(&id), rows(&[("cloud:d-1", created)]));
+        let (status, _) = send(&mut router, "PATCH", &one, &device, Some(serde_json::json!({"name": "mine"}))).await;
+        assert_eq!(status, 200);
+        let (status, changed) = send(&mut router, "PATCH", &one, &plugin, Some(prompt)).await;
+        assert_eq!(status, 200, "{changed}");
+        let listed = listed(&mut router, &device, &id).await;
+        assert_eq!(listed["approval"]["askedBy"], "plugin:tasks", "{path}");
+        assert_eq!(listed["approval"]["changed"], serde_json::json!(["prompt"]), "{path}");
+        assert_eq!(
+            audited(&id),
+            rows(&[("cloud:d-1", created), ("cloud:d-1", updated), ("plugin:tasks", updated)]),
+            "{path}"
+        );
+    }
 }
