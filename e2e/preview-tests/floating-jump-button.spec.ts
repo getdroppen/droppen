@@ -101,6 +101,7 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
         radius: st.borderTopLeftRadius,
         bg: st.backgroundColor,
         shadow: st.boxShadow,
+        touchAction: st.touchAction,
         bandPointerEvents: getComputedStyle(band).pointerEvents,
         afterContent: afterSt.content,
         afterWidth: Number.parseFloat(afterSt.width) || 0,
@@ -119,6 +120,7 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
     expect(shownMetrics.radius).toBe("6px");
     expect(shownMetrics.shadow).not.toBe("none");
     expect(shownMetrics.bg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(shownMetrics.touchAction).toBe("none");
     expect(shownMetrics.bandPointerEvents).toBe("none");
     expect(Math.abs(shownMetrics.dockRect.top - shownMetrics.btnRect.bottom - 8)).toBeLessThanOrEqual(1);
     expect(Math.abs(shownMetrics.btnRect.right - shownMetrics.cardRect.right)).toBeLessThanOrEqual(1);
@@ -143,17 +145,73 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
     expect(shownMetrics.besideInsideBand).toBe(false);
     expect(shownMetrics.besideInsideScroller).toBe(true);
 
-    // 3. Single click/tap returns to newest and unmounts the button without changing clientHeight.
+    // 3. Touch drag (40px) and pointercancel must NOT jump; in-place tap/click jumps once and intercepts click-through.
     if (isMobile) {
-      // Simulate trailing touch momentum immediately before tapping the jump button.
-      await page.evaluate(() => {
+      const gestureCheck = await page.evaluate(() => {
         const scroller = document.querySelector<HTMLElement>(".transcript-scroll")!;
+        const btn = document.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]')!;
+        const r = btn.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const startTop = scroller.scrollTop;
+
+        // 3a. Touch pointerdown + 40px upward drag + pointerup: must NOT jump.
+        btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 21, button: 0, clientX: cx, clientY: cy }));
+        const topAfterDown = scroller.scrollTop;
+        btn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 21, button: 0, clientX: cx, clientY: cy - 40 }));
+        const topAfterDrag = scroller.scrollTop;
+
+        // 3b. Touch pointerdown + pointercancel: must NOT jump.
+        btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 22, button: 0, clientX: cx, clientY: cy }));
+        btn.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 22 }));
+        btn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 22, button: 0, clientX: cx, clientY: cy }));
+        const topAfterCancel = scroller.scrollTop;
+
+        return {
+          startTop,
+          topAfterDown,
+          topAfterDrag,
+          topAfterCancel,
+          stillMounted: document.body.contains(btn),
+        };
+      });
+      expect(gestureCheck.topAfterDown).toBe(gestureCheck.startTop);
+      expect(gestureCheck.topAfterDrag).toBe(gestureCheck.startTop);
+      expect(gestureCheck.topAfterCancel).toBe(gestureCheck.startTop);
+      expect(gestureCheck.stillMounted).toBe(true);
+
+      // 3c. Touch tap during trailing momentum jumps once and intercepts synthesized follow-up click-through.
+      const clickThrough = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".transcript-scroll")!;
+        const btn = document.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]')!;
+        const r = btn.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
         scroller.scrollTop = Math.max(0, scroller.scrollTop - 40);
         scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
         scroller.dispatchEvent(new Event("touchmove", { bubbles: true }));
+
+        let exposedClicks = 0;
+        const onScrollerClick = () => { exposedClicks += 1; };
+        scroller.addEventListener("click", onScrollerClick);
+
+        btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 23, button: 0, clientX: cx, clientY: cy }));
+        btn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 23, button: 0, clientX: cx + 2, clientY: cy - 2 }));
+        // Synthesized click landing on the newly exposed transcript at the same coordinates must be suppressed.
+        const exposed = document.elementFromPoint(cx, cy) ?? scroller;
+        exposed.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: cx, clientY: cy }));
+        scroller.removeEventListener("click", onScrollerClick);
+        return { exposedClicks };
       });
-      await jumpBtn.tap();
+      expect(clickThrough.exposedClicks).toBe(0);
     } else {
+      // Desktop: keyboard Enter returns to bottom, then (past JUMP_GRACE_MS) scroll up again and mouse click returns to bottom.
+      await jumpBtn.focus();
+      await page.keyboard.press("Enter");
+      await expect(jumpBtn).toHaveCount(0);
+      await page.waitForTimeout(250);
+      await scrollTranscript(page, targetScrollTop);
+      await expect(jumpBtn).toBeVisible();
       await jumpBtn.click();
     }
     await expect(jumpBtn).toHaveCount(0);
@@ -219,6 +277,40 @@ function registerSharedViewportSuite(kind: "mobile-touch" | "desktop"): void {
     // Toast & transfers sit strictly above the jump button.
     expect(geom.toast!.bottom).toBeLessThanOrEqual(geom.jump!.top + 0.5);
     expect(geom.transfers!.bottom).toBeLessThanOrEqual(geom.toast!.top + 0.5);
+
+    // On a compressed 520px mobile viewport, safe-center clamping keeps the first line of a multi-line toast visible.
+    if (isMobile) {
+      await page.evaluate(() => {
+        window.__floatingJump?.clearDownloads();
+        window.__floatingJump?.showToast(
+          "First line must remain visible when the viewport shrinks under a soft keyboard and a tall bottom dock with approvals, queue, and touch jump button.",
+        );
+      });
+      await page.setViewportSize({ width: 390, height: 520 });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const clamped = await page.evaluate(() => {
+        const toast = document.querySelector<HTMLElement>('[data-testid="setup-toast"]')!;
+        const span = toast.querySelector("span")!;
+        const textNode = span.firstChild!;
+        const range = document.createRange();
+        range.setStart(textNode, 0);
+        range.setEnd(textNode, Math.min(10, textNode.textContent?.length ?? 0));
+        const firstLine = range.getBoundingClientRect();
+        const tr = toast.getBoundingClientRect();
+        return {
+          toastTop: +tr.top.toFixed(1),
+          toastHeight: +tr.height.toFixed(1),
+          toastScrollHeight: toast.scrollHeight,
+          toastScrollTop: toast.scrollTop,
+          firstLineTop: +firstLine.top.toFixed(1),
+          alignItems: getComputedStyle(toast).alignItems,
+        };
+      });
+      expect(clamped.toastTop).toBeGreaterThanOrEqual(-0.5);
+      expect(clamped.toastScrollHeight).toBeGreaterThan(clamped.toastHeight);
+      expect(clamped.toastScrollTop).toBe(0);
+      expect(clamped.firstLineTop).toBeGreaterThanOrEqual(clamped.toastTop - 0.5);
+    }
   });
 
   test("at bottom with first-unread pill, zero floating controls intersect the newest row, search bar, or background-task strip", async ({

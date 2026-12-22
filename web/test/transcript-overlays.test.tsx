@@ -127,6 +127,7 @@ test("SetupToasts clamps maxHeight with overflow-y-auto above the 44px touch jum
     const toast = container.querySelector<HTMLElement>('[data-testid="setup-toast"]');
     assert.ok(toast, "toast is mounted");
     assert.match(toast.className, /\boverflow-y-auto\b/);
+    assert.match(toast.className, /\[align-items:safe_center\]/);
     // clearance = ceil(520 - 69.5) = 451 -> basePx = 459 -> available = 520 - 459 - 8 = 53px.
     assert.equal(toast.style.maxHeight, "53px");
   } finally {
@@ -172,6 +173,8 @@ test("JumpToNewestOverlay floats at bottom-right with pointer-events-none wrappe
   assert.match(btn.className, /\bmin-w-7\b/);
   assert.match(btn.className, /\bpointer-coarse:h-9\b/);
   assert.match(btn.className, /\bpointer-coarse:min-w-9\b/);
+  assert.match(btn.className, /\btouch-none\b/);
+  assert.equal(btn.style.touchAction, "none");
   assert.match(btn.className, /pointer-coarse:after:-inset-\[5px\]/);
   assert.doesNotMatch(btn.className, /\bpx-2\b/, "no extra horizontal padding when unread is 0");
   assert.equal(btn.textContent, "");
@@ -182,9 +185,9 @@ test("JumpToNewestOverlay floats at bottom-right with pointer-events-none wrappe
   });
   assert.equal(jumps, 0);
 
-  // Primary pointerdown triggers synchronously; follow-up mouse click (detail=1) does not double-fire.
+  // Primary mouse pointerdown triggers synchronously; follow-up mouse click (detail=1) does not double-fire.
   act(() => {
-    propsOf(btn).onPointerDown?.({ pointerType: "mouse", button: 0, preventDefault() {} });
+    propsOf(btn).onPointerDown?.({ pointerType: "mouse", button: 0, preventDefault() {}, currentTarget: btn });
   });
   assert.equal(jumps, 1);
   act(() => {
@@ -192,11 +195,46 @@ test("JumpToNewestOverlay floats at bottom-right with pointer-events-none wrappe
   });
   assert.equal(jumps, 1);
 
+  // Touch drag (40px travel) does not trigger jump on pointerdown, pointerup, or follow-up click.
+  act(() => {
+    propsOf(btn).onPointerDown?.({ pointerType: "touch", button: 0, pointerId: 1, clientX: 350, clientY: 700, preventDefault() {}, currentTarget: btn });
+  });
+  assert.equal(jumps, 1, "touch pointerdown alone must not jump");
+  act(() => {
+    propsOf(btn).onPointerUp?.({ pointerType: "touch", pointerId: 1, clientX: 350, clientY: 660, preventDefault() {}, currentTarget: btn });
+    propsOf(btn).onClick?.({ detail: 1 });
+  });
+  assert.equal(jumps, 1, "40px touch drag must not jump");
+
+  // Touch pointercancel clears origin without jumping.
+  act(() => {
+    propsOf(btn).onPointerDown?.({ pointerType: "touch", button: 0, pointerId: 2, clientX: 350, clientY: 700, preventDefault() {}, currentTarget: btn });
+    propsOf(btn).onPointerCancel?.({ pointerType: "touch", pointerId: 2 });
+    propsOf(btn).onPointerUp?.({ pointerType: "touch", pointerId: 2, clientX: 350, clientY: 700, preventDefault() {}, currentTarget: btn });
+  });
+  assert.equal(jumps, 1, "pointercancel must not jump");
+
+  // Touch in-place tap (<10px) jumps once on pointerup and intercepts follow-up click-through on underlying content.
+  const underlying = doc.createElement("button");
+  let underlyingClicks = 0;
+  underlying.addEventListener("click", () => { underlyingClicks += 1; });
+  doc.body.appendChild(underlying);
+  act(() => {
+    propsOf(btn).onPointerDown?.({ pointerType: "touch", button: 0, pointerId: 3, clientX: 350, clientY: 700, preventDefault() {}, currentTarget: btn });
+  });
+  assert.equal(jumps, 1);
+  act(() => {
+    propsOf(btn).onPointerUp?.({ pointerType: "touch", pointerId: 3, clientX: 353, clientY: 704, preventDefault() {}, currentTarget: btn });
+  });
+  assert.equal(jumps, 2, "touch tap within 10px jumps once on pointerup");
+  underlying.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(underlyingClicks, 0, "follow-up click after touch tap must be intercepted");
+
   // Keyboard activation (detail=0) triggers jump.
   act(() => {
     propsOf(btn).onClick?.({ detail: 0 });
   });
-  assert.equal(jumps, 2);
+  assert.equal(jumps, 3);
 });
 
 test("JumpToNewestOverlay expands horizontally for unread counts and caps at 99+", () => {
@@ -370,6 +408,7 @@ test("SetupToasts clamps maxHeight with overflow-y-auto above the 44px touch jum
     const toast = container.querySelector<HTMLElement>('[data-testid="setup-toast"]');
     assert.ok(toast, "toast is mounted");
     assert.match(toast.className, /\boverflow-y-auto\b/);
+    assert.match(toast.className, /\[align-items:safe_center\]/);
     // clearance = ceil(520 - 69.5) = 451 -> basePx = 459 -> available = 520 - 459 - 8 = 53px.
     assert.equal(toast.style.maxHeight, "53px");
   } finally {

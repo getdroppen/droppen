@@ -80,7 +80,7 @@ export function SetupToasts() {
           ref={toastRef}
           role="status"
           data-testid="setup-toast"
-          className="pointer-events-auto flex max-w-[34rem] items-center gap-3 overflow-y-auto rounded-md border border-fg bg-fg py-2 pr-2 pl-3.5 text-xs leading-[18px] text-bg shadow-popover"
+          className="pointer-events-auto flex max-w-[34rem] [align-items:safe_center] gap-3 overflow-y-auto rounded-md border border-fg bg-fg py-2 pr-2 pl-3.5 text-xs leading-[18px] text-bg shadow-popover"
           style={floatingStyle?.maxHeight ? { maxHeight: floatingStyle.maxHeight } : undefined}
         >
           <span className="min-w-0">{t(toast.text, toast.vars)}</span>

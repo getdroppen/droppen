@@ -14,7 +14,10 @@ import {
   compensateUnpinnedHeadShift,
   createBottomClampGuard,
   handleJumpClick,
+  handleJumpPointerCancel,
   handleJumpPointerDown,
+  handleJumpPointerUp,
+  type JumpTouchOrigin,
   holdBottomEdge,
   isAtBottom,
   isDeliberateHistoryBrowse,
@@ -758,38 +761,42 @@ test("jump button helpers trigger on pointerdown, suppress follow-up click-throu
 
   let jumps = 0;
   const pending = { current: false };
+  const touchOrigin: { current: JumpTouchOrigin | null } = { current: null };
   let prevented = false;
 
-  // Right-click ignored.
+  // Mouse right-click ignored.
   handleJumpPointerDown(
     { pointerType: "mouse", button: 2, preventDefault: () => { prevented = true; } },
     pending,
     () => { jumps++; },
+    touchOrigin,
   );
   assert.equal(jumps, 0);
   assert.equal(prevented, false);
 
-  // Left-click / touch pointerdown fires immediately; capture suppressor swallows click-through on exposed <summary>.
+  // Mouse left-click fires immediately on pointerdown; capture suppressor swallows click-through on exposed <summary>.
   let summaryClicks = 0;
   summary.addEventListener("click", () => { summaryClicks++; });
   handleJumpPointerDown(
-    { pointerType: "touch", button: 0, preventDefault: () => { prevented = true; }, currentTarget: jumpBtn },
+    { pointerType: "mouse", button: 0, preventDefault: () => { prevented = true; }, currentTarget: jumpBtn },
     pending,
     () => { jumps++; },
+    touchOrigin,
   );
   assert.equal(jumps, 1);
   assert.equal(prevented, true);
 
   // Synthesized follow-up click landing on exposed <summary> is swallowed and resets pending.
   summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
-  assert.equal(summaryClicks, 0, "follow-up touch click-through onto exposed summary must be suppressed");
+  assert.equal(summaryClicks, 0, "follow-up mouse click-through onto exposed summary must be suppressed");
   assert.equal(pending.current, false, "pending flag resets after follow-up click");
 
-  // R2-L2: Slow 500ms tap (pointerdown -> 500ms hold -> pointerup -> click) still suppresses click-through.
+  // Slow 500ms mouse press (pointerdown -> 500ms hold -> pointerup -> click) still suppresses click-through.
   handleJumpPointerDown(
-    { pointerType: "touch", button: 0, preventDefault() {}, currentTarget: jumpBtn },
+    { pointerType: "mouse", button: 0, preventDefault() {}, currentTarget: jumpBtn },
     pending,
     () => { jumps++; },
+    touchOrigin,
   );
   await new Promise((r) => setTimeout(r, 500));
   dom.window.dispatchEvent(new dom.window.Event("pointerup"));
@@ -797,13 +804,83 @@ test("jump button helpers trigger on pointerdown, suppress follow-up click-throu
   assert.equal(summaryClicks, 0, "slow 500ms press still swallows follow-up click after pointerup");
   assert.equal(pending.current, false);
 
+  // Touch drag (40px movement before pointerup) must NOT jump (nor via follow-up click).
+  handleJumpPointerDown(
+    { pointerType: "touch", button: 0, pointerId: 11, clientX: 350, clientY: 720, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+    touchOrigin,
+  );
+  assert.equal(jumps, 2, "touch pointerdown records origin without jumping immediately");
+  handleJumpPointerUp(
+    { pointerType: "touch", pointerId: 11, clientX: 350, clientY: 680, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    touchOrigin,
+    () => { jumps++; },
+  );
+  handleJumpClick({ detail: 1 }, pending, () => { jumps++; });
+  assert.equal(jumps, 2, "40px touch drag must not trigger jump on pointerup or follow-up click");
+
+  // Touch pointercancel aborts gesture without jumping.
+  handleJumpPointerDown(
+    { pointerType: "touch", button: 0, pointerId: 12, clientX: 350, clientY: 720, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+    touchOrigin,
+  );
+  handleJumpPointerCancel({ pointerId: 12 }, touchOrigin);
+  handleJumpPointerUp(
+    { pointerType: "touch", pointerId: 12, clientX: 350, clientY: 720, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    touchOrigin,
+    () => { jumps++; },
+  );
+  assert.equal(jumps, 2, "pointercancel must clear touch origin and not jump");
+
+  // Touch in-place tap (<10px) jumps once on pointerup and intercepts follow-up click-through onto exposed <summary>.
+  handleJumpPointerDown(
+    { pointerType: "touch", button: 0, pointerId: 13, clientX: 350, clientY: 720, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+    touchOrigin,
+  );
+  assert.equal(jumps, 2, "touch tap does not jump on pointerdown");
+  handleJumpPointerUp(
+    { pointerType: "touch", pointerId: 13, clientX: 352, clientY: 724, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    touchOrigin,
+    () => { jumps++; },
+  );
+  assert.equal(jumps, 3, "touch tap within 10px jumps once on pointerup");
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 0, "follow-up touch click-through onto exposed summary must be suppressed");
+  assert.equal(pending.current, false);
+
+  // Pen in-place tap (<10px) also defers to pointerup and jumps once.
+  handleJumpPointerDown(
+    { pointerType: "pen", button: 0, pointerId: 14, clientX: 350, clientY: 720, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+    touchOrigin,
+  );
+  assert.equal(jumps, 3);
+  handleJumpPointerUp(
+    { pointerType: "pen", pointerId: 14, clientX: 350, clientY: 723, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    touchOrigin,
+    () => { jumps++; },
+  );
+  assert.equal(jumps, 4);
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 0);
+
   // Subsequent deliberate click on <summary> works normally.
   summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
   assert.equal(summaryClicks, 1, "subsequent deliberate click on summary reaches handler");
 
   // Keyboard activation (detail=0) always triggers jump.
   handleJumpClick({ detail: 0 }, pending, () => { jumps++; });
-  assert.equal(jumps, 3, "keyboard Enter/Space triggers jump");
+  assert.equal(jumps, 5, "keyboard Enter/Space triggers jump");
 
   // R2-L3: bindTranscriptScrollInput keydown cancellation only honors upward keys scoped to el/body.
   const otherPane = doc.createElement("div");

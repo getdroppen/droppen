@@ -4,8 +4,9 @@
  * - {@link FirstUnreadOverlay}: centred 8px below the top of the transcript
  *   (beneath the search bar and background-task strip, never covering them).
  *   It appears while the reader is at the newest messages and points upward,
- *   so placing it at the top guarantees no floating control ever covers the
- *   newest row at the bottom.
+ *   so placing it at the top keeps the tail of the newest message at the
+ *   bottom clear of floating controls (a single message taller than the
+ *   viewport may still have its upper portion under the top pill).
  * - {@link JumpToNewestOverlay}: bottom-right corner, 8px above the composer
  *   and right-aligned with the composer card (`16px` desktop, `8px` mobile).
  *   It only appears while scrolled away from the newest row, so at the bottom
@@ -14,11 +15,18 @@
  *   download progress lift cleanly above it whenever it is visible.
  */
 import { ArrowDownIcon } from "@phosphor-icons/react";
-import type { MutableRefObject } from "react";
+import { useRef, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 import { FirstUnreadButton, type FirstUnreadJump } from "./first-unread-view";
-import { handleJumpClick, handleJumpPointerDown, unreadLabel } from "./transcript-scroll";
+import {
+  handleJumpClick,
+  handleJumpPointerCancel,
+  handleJumpPointerDown,
+  handleJumpPointerUp,
+  unreadLabel,
+  type JumpTouchOrigin,
+} from "./transcript-scroll";
 
 /** Floating "jump to the first unread message" pill over the top of the transcript. */
 export function FirstUnreadOverlay({
@@ -56,7 +64,11 @@ export function JumpToNewestOverlay({
   onJump: () => void;
 }) {
   const { t } = useTranslation();
-  if (!shown) return null;
+  const touchOriginRef = useRef<JumpTouchOrigin | null>(null);
+  if (!shown) {
+    touchOriginRef.current = null;
+    return null;
+  }
   const label = t("jump to the newest messages");
   return (
     <div
@@ -68,10 +80,15 @@ export function JumpToNewestOverlay({
         data-testid="jump-to-newest"
         aria-label={label}
         title={label}
-        onPointerDown={(e) => handleJumpPointerDown(e, pendingRef, onJump)}
+        // Inline `touch-action: none` overrides the unlayered `button { touch-action: manipulation }`
+        // rule in `index.css` so touch/pen taps resolve cleanly in `pointerup` without browser takeover.
+        style={{ touchAction: "none" }}
+        onPointerDown={(e) => handleJumpPointerDown(e, pendingRef, onJump, touchOriginRef)}
+        onPointerUp={(e) => handleJumpPointerUp(e, pendingRef, touchOriginRef, onJump)}
+        onPointerCancel={(e) => handleJumpPointerCancel(e, touchOriginRef)}
         onClick={(e) => handleJumpClick(e, pendingRef, onJump)}
         className={cn(
-          "pointer-events-auto relative flex h-7 min-w-7 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-pop bg-pop text-muted shadow-popover hover:border-border-strong hover:text-fg",
+          "pointer-events-auto relative flex h-7 min-w-7 cursor-pointer touch-none items-center justify-center gap-1 rounded-md border border-border-pop bg-pop text-muted shadow-popover hover:border-border-strong hover:text-fg",
           "pointer-coarse:h-9 pointer-coarse:min-w-9 pointer-coarse:after:absolute pointer-coarse:after:-inset-[5px] pointer-coarse:after:content-['']",
           unread > 0 && "px-2 pointer-coarse:px-2.5",
         )}
