@@ -64,16 +64,6 @@ pub(super) struct Sending {
     pub(super) receivers: Vec<String>,
 }
 
-fn persist_sending(drive: &Drive, flight: &str, sending: &Sending) {
-    if let Ok(encoded) = serde_json::to_string(sending) {
-        store::db(&drive.paths).kv_set(AGENT_STATUS_PENDING, &format!("{SEND_PREFIX}{flight}"), &encoded);
-    }
-}
-
-fn forget_sending(drive: &Drive, flight: &str) {
-    store::db(&drive.paths).kv_remove(AGENT_STATUS_PENDING, &format!("{SEND_PREFIX}{flight}"));
-}
-
 /// Why one receipt did not reach one receiver.
 enum Failure {
     /// Worth trying again: rate limited, busy, not there yet, a failed send,
@@ -95,61 +85,13 @@ pub(super) async fn send_receipts(drive: &Arc<Drive>, slot: Slot, mut notice: No
     let depth = drove.depth.saturating_add(1);
     if let Some(max) = drive.agent_status.settings().max_depth.filter(|max| depth > *max) {
         for receiver in &receivers {
-            loop_limit(drive, &notice, receiver, max).await;
+            StatusDelivery(drive).loop_limit(&notice, receiver, max).await;
         }
         settle(drive, &slot, &notice.subject);
         return;
     }
     notice.depth = depth;
     dispatch(drive, slot, notice, receivers).await;
-}
-
-/// The chain reached `max` at `receiver`: tell it once, for the chain.
-async fn loop_limit(drive: &Arc<Drive>, about: &Notice, receiver: &str, max: u32) {
-    {
-        let mut tracker = drive.agent_status.tracker();
-        let track = tracker.sessions.entry(receiver.to_string()).or_default();
-        let now = Instant::now();
-        if track.loop_limited.is_some_and(|at| now.saturating_duration_since(at) < DEPTH_FADES_AFTER) {
-            return;
-        }
-        track.loop_limited = Some(now);
-    }
-    store::record_audit(
-        &drive.paths,
-        &AuditAction {
-            caller_ref: STATUS_SENDER,
-            action: "status_loop_limit",
-            target_ref: Some(receiver),
-            request_id: None,
-            summary: &format!("stopped passing {} receipts about {} at depth {max}", about.event.as_str(), about.subject),
-            reason: None,
-            content: &about.subject,
-        },
-    );
-    let notice = Notice {
-        event: StatusEvent::LoopLimit,
-        subject: about.subject.clone(),
-        name: about.name.clone(),
-        status: "loop_limit".to_string(),
-        error_kind: None,
-        detail: None,
-        last: None,
-        last_truncated: false,
-        background: 0,
-        rotation: None,
-        request_id: None,
-        loop_limit: Some(LoopLimited {
-            max_depth: max,
-            held_back: about.event,
-        }),
-        since_ms: about.since_ms,
-        now: about.now,
-        depth: max.saturating_add(1),
-        input: InputKind::LoopLimit,
-        held: None,
-    };
-    dispatch(drive, Slot::LoopLimit(receiver.to_string()), notice, vec![receiver.to_string()]).await;
 }
 
 /// Hand `notice` to every receiver, retrying the transient failures on
@@ -169,23 +111,23 @@ pub(super) async fn dispatch(drive: &Arc<Drive>, slot: Slot, notice: Notice, rec
         return;
     }
     let mut sending = Sending { slot, notice, receivers };
-    persist_sending(drive, &flight, &sending);
+    StatusDelivery(drive).persist_sending(&flight, &sending);
     if drive.agent_status.stopping() {
         drive.agent_status.tracker().in_flight.remove(&flight);
         return;
     }
     let mut pending = Vec::new();
     for receiver in std::mem::take(&mut sending.receivers) {
-        if let Err(receiver) = try_deliver(drive, receiver, &sending.notice).await {
+        if let Err(receiver) = StatusDelivery(drive).try_deliver(receiver, &sending.notice).await {
             pending.push(receiver);
         }
     }
     if pending.is_empty() {
-        finish_sending(drive, &flight, &sending);
+        StatusDelivery(drive).finish_sending(&flight, &sending);
         return;
     }
     sending.receivers = pending;
-    persist_sending(drive, &flight, &sending);
+    StatusDelivery(drive).persist_sending(&flight, &sending);
     let retry_after = drive.agent_status.settings().retry_after;
     let cancel = drive.agent_status.cancel.get().cloned().unwrap_or_default();
     let weak = Arc::downgrade(drive);
@@ -199,16 +141,16 @@ pub(super) async fn dispatch(drive: &Arc<Drive>, slot: Slot, notice: Notice, rec
             let Some(drive) = weak.upgrade() else { return };
             let mut still = Vec::new();
             for receiver in std::mem::take(&mut sending.receivers) {
-                if let Err(receiver) = try_deliver(&drive, receiver, &sending.notice).await {
+                if let Err(receiver) = StatusDelivery(&drive).try_deliver(receiver, &sending.notice).await {
                     still.push(receiver);
                 }
             }
             if still.is_empty() {
-                finish_sending(&drive, &flight, &sending);
+                StatusDelivery(&drive).finish_sending(&flight, &sending);
                 return;
             }
             sending.receivers = still;
-            persist_sending(&drive, &flight, &sending);
+            StatusDelivery(&drive).persist_sending(&flight, &sending);
         }
         let Some(drive) = weak.upgrade() else { return };
         tracing::warn!(
@@ -217,32 +159,8 @@ pub(super) async fn dispatch(drive: &Arc<Drive>, slot: Slot, notice: Notice, rec
             event = sending.notice.event.as_str(),
             "agents: gave up on a status receipt after its retries"
         );
-        finish_sending(&drive, &flight, &sending);
+        StatusDelivery(&drive).finish_sending(&flight, &sending);
     });
-}
-
-fn finish_sending(drive: &Drive, flight: &str, sending: &Sending) {
-    settle(drive, &sending.slot, &sending.notice.subject);
-    forget_sending(drive, flight);
-    drive.agent_status.tracker().in_flight.remove(flight);
-}
-
-/// One try at one receiver; the receiver back when it is worth another.
-async fn try_deliver(drive: &Drive, receiver: String, notice: &Notice) -> Result<(), String> {
-    match deliver(drive, &receiver, notice).await {
-        Ok(qid) => {
-            tracing::info!(subject = %notice.subject, %receiver, event = notice.event.as_str(), depth = notice.depth, %qid, "agents: sent a status receipt");
-            Ok(())
-        }
-        Err(Failure::Permanent(reason)) => {
-            tracing::info!(subject = %notice.subject, %receiver, event = notice.event.as_str(), %reason, "agents: status receipt refused");
-            Ok(())
-        }
-        Err(Failure::Transient(reason)) => {
-            tracing::info!(subject = %notice.subject, %receiver, event = notice.event.as_str(), %reason, "agents: status receipt not sent yet");
-            Err(receiver)
-        }
-    }
 }
 
 /// Write the state's key, never over a newer one.
@@ -264,85 +182,178 @@ pub(super) fn settle(drive: &Drive, slot: &Slot, subject: &str) {
     }
 }
 
-/// Hand one receipt to `receiver` the way `send_message` hands a message: the
-/// same eligibility, the receiver's own picks, the same queue. No hop; the
-/// receiver's input record gets it, with its depth, and the receiver now
-/// waits for the subject to settle.
-async fn deliver(drive: &Drive, receiver: &str, notice: &Notice) -> Result<String, Failure> {
-    if drive.agent_status.stopping() {
-        return Err(Failure::Transient("the server is shutting down".to_string()));
-    }
-    let parsed = AgentsCaller::parse(receiver).ok_or_else(|| Failure::Permanent("not a session ref".to_string()))?;
-    let (source, id) = (parsed.source(), parsed.id());
-    if receiver == notice.subject {
-        return Err(Failure::Permanent("a session is never told about itself".to_string()));
-    }
-    if drive.transcripts.is_archived(&drive.paths, source, id).await {
-        return Err(Failure::Permanent("the receiver is archived".to_string()));
-    }
-    let summary = drive.transcripts.find_summary(&drive.paths, source, id).await;
-    let file_path = summary
-        .as_ref()
-        .filter(|s| !s.file_path.is_empty())
-        .map(|s| Path::new(s.file_path.as_str()));
-    let cwd = match &summary {
-        Some(summary) => {
-            if !can_receive(drive, summary) {
-                return Err(Failure::Permanent("the receiver cannot take cross-session messages".to_string()));
-            }
-            let (can_send, reason) = drive.transcripts.sendability(
-                summary.source,
-                summary.scope,
-                summary.status,
-                drive.providers.is_running(source, id),
-                drive.providers.has_resident(source, id),
-            );
-            if !can_send {
-                return Err(Failure::Transient(
-                    reason.unwrap_or_else(|| "the receiver cannot accept input right now".to_string()),
-                ));
-            }
-            summary.cwd.0.clone()
-        }
-        None if drive.providers.has_resident(source, id) => store::get_meta(&drive.paths, source, id).and_then(|m| m.cwd),
-        None => return Err(Failure::Transient("the receiver session was not found".to_string())),
-    };
-    let reservation = drive
-        .agents
-        .reserve_receipt(&notice.subject, receiver, Instant::now())
-        .map_err(|_| Failure::Transient("rate limited".to_string()))?;
-    let qid = uuid::Uuid::new_v4().to_string();
-    let text = notice.render(&qid, notice.now.max(now_ms()));
-    let mut options = bus_send_options(drive, source, id, file_path).await;
-    options.message_id = Some(qid.clone());
-    // On record before it is handed over, so a turn that takes it at once
-    // finds it there; taken back if it is refused.
-    let token = {
-        let mut tracker = drive.agent_status.tracker();
-        tracker.link(receiver, &notice.subject);
-        tracker.note_input(receiver, Some(&qid), notice.input, Some(&notice.subject), notice.depth)
-    };
-    match drive.providers.send_to_session(source, id, cwd.as_deref(), &text, &options).await {
-        Ok(_) => reservation.commit(),
-        Err(error) => {
-            reservation.rollback();
-            drive.agent_status.tracker().forget_token(receiver, token);
-            return Err(Failure::Transient(error.client_message("delivery failed")));
+/// Context borrowing a [`Drive`] for status receipt persistence, loop-limit handling, and delivery helpers.
+#[derive(Clone, Copy)]
+struct StatusDelivery<'a>(&'a Arc<Drive>);
+
+impl StatusDelivery<'_> {
+    fn persist_sending(&self, flight: &str, sending: &Sending) {
+        let drive = self.0;
+        if let Ok(encoded) = serde_json::to_string(sending) {
+            store::db(&drive.paths).kv_set(AGENT_STATUS_PENDING, &format!("{SEND_PREFIX}{flight}"), &encoded);
         }
     }
-    store::record_audit(
-        &drive.paths,
-        &AuditAction {
-            caller_ref: STATUS_SENDER,
-            action: "status_receipt",
-            target_ref: Some(receiver),
-            request_id: Some(&qid),
-            summary: &format!("{} receipt about {} (depth {})", notice.event.as_str(), notice.subject, notice.depth),
-            reason: None,
-            content: &text,
-        },
-    );
-    Ok(qid)
+
+    fn forget_sending(&self, flight: &str) {
+        let drive = self.0;
+        store::db(&drive.paths).kv_remove(AGENT_STATUS_PENDING, &format!("{SEND_PREFIX}{flight}"));
+    }
+
+    /// The chain reached `max` at `receiver`: tell it once, for the chain.
+    async fn loop_limit(&self, about: &Notice, receiver: &str, max: u32) {
+        let drive = self.0;
+        {
+            let mut tracker = drive.agent_status.tracker();
+            let track = tracker.sessions.entry(receiver.to_string()).or_default();
+            let now = Instant::now();
+            if track.loop_limited.is_some_and(|at| now.saturating_duration_since(at) < DEPTH_FADES_AFTER) {
+                return;
+            }
+            track.loop_limited = Some(now);
+        }
+        store::record_audit(
+            &drive.paths,
+            &AuditAction {
+                caller_ref: STATUS_SENDER,
+                action: "status_loop_limit",
+                target_ref: Some(receiver),
+                request_id: None,
+                summary: &format!("stopped passing {} receipts about {} at depth {max}", about.event.as_str(), about.subject),
+                reason: None,
+                content: &about.subject,
+            },
+        );
+        let notice = Notice {
+            event: StatusEvent::LoopLimit,
+            subject: about.subject.clone(),
+            name: about.name.clone(),
+            status: "loop_limit".to_string(),
+            error_kind: None,
+            detail: None,
+            last: None,
+            last_truncated: false,
+            background: 0,
+            rotation: None,
+            request_id: None,
+            loop_limit: Some(LoopLimited {
+                max_depth: max,
+                held_back: about.event,
+            }),
+            since_ms: about.since_ms,
+            now: about.now,
+            depth: max.saturating_add(1),
+            input: InputKind::LoopLimit,
+            held: None,
+        };
+        dispatch(drive, Slot::LoopLimit(receiver.to_string()), notice, vec![receiver.to_string()]).await;
+    }
+
+    fn finish_sending(&self, flight: &str, sending: &Sending) {
+        let drive = self.0;
+        settle(drive, &sending.slot, &sending.notice.subject);
+        self.forget_sending(flight);
+        drive.agent_status.tracker().in_flight.remove(flight);
+    }
+
+    /// One try at one receiver; the receiver back when it is worth another.
+    async fn try_deliver(&self, receiver: String, notice: &Notice) -> Result<(), String> {
+        match self.deliver(&receiver, notice).await {
+            Ok(qid) => {
+                tracing::info!(subject = %notice.subject, %receiver, event = notice.event.as_str(), depth = notice.depth, %qid, "agents: sent a status receipt");
+                Ok(())
+            }
+            Err(Failure::Permanent(reason)) => {
+                tracing::info!(subject = %notice.subject, %receiver, event = notice.event.as_str(), %reason, "agents: status receipt refused");
+                Ok(())
+            }
+            Err(Failure::Transient(reason)) => {
+                tracing::info!(subject = %notice.subject, %receiver, event = notice.event.as_str(), %reason, "agents: status receipt not sent yet");
+                Err(receiver)
+            }
+        }
+    }
+
+    /// Hand one receipt to `receiver` the way `send_message` hands a message: the
+    /// same eligibility, the receiver's own picks, the same queue. No hop; the
+    /// receiver's input record gets it, with its depth, and the receiver now
+    /// waits for the subject to settle.
+    async fn deliver(&self, receiver: &str, notice: &Notice) -> Result<String, Failure> {
+        let drive = self.0;
+        if drive.agent_status.stopping() {
+            return Err(Failure::Transient("the server is shutting down".to_string()));
+        }
+        let parsed = AgentsCaller::parse(receiver).ok_or_else(|| Failure::Permanent("not a session ref".to_string()))?;
+        let (source, id) = (parsed.source(), parsed.id());
+        if receiver == notice.subject {
+            return Err(Failure::Permanent("a session is never told about itself".to_string()));
+        }
+        if drive.transcripts.is_archived(&drive.paths, source, id).await {
+            return Err(Failure::Permanent("the receiver is archived".to_string()));
+        }
+        let summary = drive.transcripts.find_summary(&drive.paths, source, id).await;
+        let file_path = summary
+            .as_ref()
+            .filter(|s| !s.file_path.is_empty())
+            .map(|s| Path::new(s.file_path.as_str()));
+        let cwd = match &summary {
+            Some(summary) => {
+                if !can_receive(drive, summary) {
+                    return Err(Failure::Permanent("the receiver cannot take cross-session messages".to_string()));
+                }
+                let (can_send, reason) = drive.transcripts.sendability(
+                    summary.source,
+                    summary.scope,
+                    summary.status,
+                    drive.providers.is_running(source, id),
+                    drive.providers.has_resident(source, id),
+                );
+                if !can_send {
+                    return Err(Failure::Transient(
+                        reason.unwrap_or_else(|| "the receiver cannot accept input right now".to_string()),
+                    ));
+                }
+                summary.cwd.0.clone()
+            }
+            None if drive.providers.has_resident(source, id) => store::get_meta(&drive.paths, source, id).and_then(|m| m.cwd),
+            None => return Err(Failure::Transient("the receiver session was not found".to_string())),
+        };
+        let reservation = drive
+            .agents
+            .reserve_receipt(&notice.subject, receiver, Instant::now())
+            .map_err(|_| Failure::Transient("rate limited".to_string()))?;
+        let qid = uuid::Uuid::new_v4().to_string();
+        let text = notice.render(&qid, notice.now.max(now_ms()));
+        let mut options = bus_send_options(drive, source, id, file_path).await;
+        options.message_id = Some(qid.clone());
+        // On record before it is handed over, so a turn that takes it at once
+        // finds it there; taken back if it is refused.
+        let token = {
+            let mut tracker = drive.agent_status.tracker();
+            tracker.link(receiver, &notice.subject);
+            tracker.note_input(receiver, Some(&qid), notice.input, Some(&notice.subject), notice.depth)
+        };
+        match drive.providers.send_to_session(source, id, cwd.as_deref(), &text, &options).await {
+            Ok(_) => reservation.commit(),
+            Err(error) => {
+                reservation.rollback();
+                drive.agent_status.tracker().forget_token(receiver, token);
+                return Err(Failure::Transient(error.client_message("delivery failed")));
+            }
+        }
+        store::record_audit(
+            &drive.paths,
+            &AuditAction {
+                caller_ref: STATUS_SENDER,
+                action: "status_receipt",
+                target_ref: Some(receiver),
+                request_id: Some(&qid),
+                summary: &format!("{} receipt about {} (depth {})", notice.event.as_str(), notice.subject, notice.depth),
+                reason: None,
+                content: &text,
+            },
+        );
+        Ok(qid)
+    }
 }
 
 // ------------------------------------------------------------------ the receipt
