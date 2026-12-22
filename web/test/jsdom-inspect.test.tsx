@@ -232,7 +232,24 @@ test("wrapped node:assert methods match native semantics for non-DOM, missing-ar
     }
   }
 
-  // Table of strict and non-strict equality, NaN, deep equality, and throws cases.
+  // Objects whose property reads throw (throwing Proxy traps / throwing getters)
+  // must behave identically to native node:assert rather than throwing in DOM probes.
+  const throwingProxy = new Proxy(
+    {},
+    {
+      get() {
+        throw new RangeError("proxy property read");
+      },
+    },
+  );
+  const throwingGetter = Object.defineProperty({}, "boom", {
+    enumerable: true,
+    get() {
+      throw new RangeError("getter read");
+    },
+  });
+
+  // Table of strict and non-strict equality, NaN, deep equality, throwing objects, and throws cases.
   const cases: Array<{
     desc: string;
     mod: "strict" | "legacy";
@@ -240,6 +257,13 @@ test("wrapped node:assert methods match native semantics for non-DOM, missing-ar
     args: unknown[];
     expectCode?: string;
   }> = [
+    { desc: "strict equal(throwingProxy, throwingProxy) passes", mod: "strict", method: "equal", args: [throwingProxy, throwingProxy] },
+    { desc: "legacy equal(throwingProxy, throwingProxy) passes", mod: "legacy", method: "equal", args: [throwingProxy, throwingProxy] },
+    { desc: "strict notEqual(throwingProxy, 1) passes", mod: "strict", method: "notEqual", args: [throwingProxy, 1] },
+    { desc: "legacy notEqual(throwingProxy, 1) passes", mod: "legacy", method: "notEqual", args: [throwingProxy, 1] },
+    { desc: "strict deepEqual(throwingGetter, throwingGetter) passes", mod: "strict", method: "deepEqual", args: [throwingGetter, throwingGetter] },
+    { desc: "legacy deepStrictEqual(throwingGetter, throwingGetter) passes", mod: "legacy", method: "deepStrictEqual", args: [throwingGetter, throwingGetter] },
+    { desc: "strict deepEqual(throwingProxy, throwingProxy) passes", mod: "strict", method: "deepEqual", args: [throwingProxy, throwingProxy] },
     { desc: "strict notEqual(NaN, NaN) throws", mod: "strict", method: "notEqual", args: [Number.NaN, Number.NaN], expectCode: "ERR_ASSERTION" },
     { desc: "legacy notEqual(NaN, NaN) throws", mod: "legacy", method: "notEqual", args: [Number.NaN, Number.NaN], expectCode: "ERR_ASSERTION" },
     { desc: "strict notStrictEqual(NaN, NaN) throws", mod: "strict", method: "notStrictEqual", args: [Number.NaN, Number.NaN], expectCode: "ERR_ASSERTION" },

@@ -106,17 +106,24 @@ function summarizeWindow(win: unknown): string {
 
 function isDomObject(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
-  if (typeof (value as Record<symbol, unknown>)[DOM_SUMMARY] === "function") return true;
-  const tag = (value as Record<symbol, unknown>)[Symbol.toStringTag];
-  if (typeof tag === "string" && DOM_TO_STRING_TAG_RE.test(tag)) return true;
-  return false;
+  try {
+    if (typeof (value as Record<symbol, unknown>)[DOM_SUMMARY] === "function") return true;
+    const tag = (value as Record<symbol, unknown>)[Symbol.toStringTag];
+    return typeof tag === "string" && DOM_TO_STRING_TAG_RE.test(tag);
+  } catch {
+    return false;
+  }
 }
 
 function summarizeDomObject(value: unknown): string {
-  const custom = (value as Record<symbol, unknown>)[DOM_SUMMARY];
-  if (typeof custom === "function") return (custom as (this: unknown) => string).call(value);
-  const tag = (value as Record<symbol, unknown>)[Symbol.toStringTag];
-  if (tag === "Window") return summarizeWindow(value);
+  try {
+    const custom = (value as Record<symbol, unknown>)[DOM_SUMMARY];
+    if (typeof custom === "function") return (custom as (this: unknown) => string).call(value);
+    const tag = (value as Record<symbol, unknown>)[Symbol.toStringTag];
+    if (tag === "Window") return summarizeWindow(value);
+  } catch {
+    // Fall through to summarizeDomNode.
+  }
   return summarizeDomNode(value);
 }
 
@@ -133,25 +140,39 @@ function containsDomObject(root: unknown): boolean {
     if (seen.has(cur)) continue;
     seen.add(cur);
     visited++;
-    if (Array.isArray(cur)) {
-      for (let i = 0; i < cur.length && i < 64; i++) stack.push(cur[i]);
-    } else if (cur instanceof Set) {
-      let i = 0;
-      for (const item of cur) {
-        if (++i > 64) break;
-        stack.push(item);
+    try {
+      if (Array.isArray(cur)) {
+        for (let i = 0; i < cur.length && i < 64; i++) {
+          try {
+            stack.push(cur[i]);
+          } catch {
+            // Skip unreadable elements so throwing proxies/getters delegate to native assert.
+          }
+        }
+      } else if (cur instanceof Set) {
+        let i = 0;
+        for (const item of cur) {
+          if (++i > 64) break;
+          stack.push(item);
+        }
+      } else if (cur instanceof Map) {
+        let i = 0;
+        for (const [k, v] of cur) {
+          if (++i > 64) break;
+          stack.push(k, v);
+        }
+      } else {
+        const keys = Object.keys(cur);
+        for (let i = 0; i < keys.length && i < 64; i++) {
+          try {
+            stack.push((cur as Record<string, unknown>)[keys[i]!]);
+          } catch {
+            // Skip throwing getters so non-DOM values delegate unchanged to native assert.
+          }
+        }
       }
-    } else if (cur instanceof Map) {
-      let i = 0;
-      for (const [k, v] of cur) {
-        if (++i > 64) break;
-        stack.push(k, v);
-      }
-    } else {
-      const keys = Object.keys(cur);
-      for (let i = 0; i < keys.length && i < 64; i++) {
-        stack.push((cur as Record<string, unknown>)[keys[i]!]);
-      }
+    } catch {
+      // Treat objects whose structural traps throw as non-DOM and let native assert handle them.
     }
   }
   return false;
