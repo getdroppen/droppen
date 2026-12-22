@@ -57,6 +57,23 @@ export interface Clipped {
   more: boolean;
 }
 
+/** Whether Unicode code point `cp` matches JavaScript's `\s` character class. */
+function isJsWhitespace(cp: number): boolean {
+  if (cp <= 0x20) return cp === 0x20 || (cp >= 0x09 && cp <= 0x0d);
+  if (cp < 0x80) return false;
+  return (
+    cp === 0x00a0 ||
+    cp === 0x1680 ||
+    (cp >= 0x2000 && cp <= 0x200a) ||
+    cp === 0x2028 ||
+    cp === 0x2029 ||
+    cp === 0x202f ||
+    cp === 0x205f ||
+    cp === 0x3000 ||
+    cp === 0xfeff
+  );
+}
+
 /**
  * `text` cut to `lines` non-blank lines (split on `\n`, each with its
  * whitespace runs collapsed to one space and trimmed) and `chars` characters
@@ -67,26 +84,57 @@ export function clip(text: string, lines: number, chars: number): Clipped {
   const shown: string[] = [];
   let kept = 0;
   let more = false;
-  outer: for (const line of text.split("\n")) {
-    const words = line.split(/\s/).filter((word) => word !== "");
-    if (words.length === 0) continue;
-    if (kept === lines) {
-      more = true;
+  let lineHasWord = false;
+  let pendingSpace = false;
+
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+
+    if (cp === 0x0a) {
+      lineHasWord = false;
+      pendingSpace = false;
+      i += 1;
+      continue;
+    }
+    if (isJsWhitespace(cp)) {
+      if (lineHasWord) pendingSpace = true;
+      i += 1;
+      continue;
+    }
+
+    if (!lineHasWord) {
+      if (kept === lines) {
+        more = true;
+        break;
+      }
+      if (kept > 0) {
+        if (shown.length >= chars) {
+          shown.push("\n");
+          break;
+        }
+        shown.push("\n");
+      }
+      kept += 1;
+      lineHasWord = true;
+    } else if (pendingSpace) {
+      pendingSpace = false;
+      if (shown.length >= chars) {
+        shown.push(" ");
+        break;
+      }
+      shown.push(" ");
+    }
+
+    // One past the limit is enough to know it is cut.
+    if (shown.length >= chars) {
+      shown.push(text.slice(i, i + step));
       break;
     }
-    let gap: string | null = kept > 0 ? "\n" : null;
-    kept += 1;
-    for (const word of words) {
-      const said = Array.from(word);
-      if (gap !== null) said.unshift(gap);
-      for (const c of said) {
-        // One past the limit is enough to know it is cut.
-        if (shown.length > chars) break outer;
-        shown.push(c);
-      }
-      gap = " ";
-    }
+    shown.push(text.slice(i, i + step));
+    i += step;
   }
+
   if (shown.length > chars) {
     shown.length = Math.max(0, chars - 1);
     while (shown.length > 0 && (shown[shown.length - 1] === " " || shown[shown.length - 1] === "\n")) shown.pop();
@@ -98,7 +146,47 @@ export function clip(text: string, lines: number, chars: number): Clipped {
 
 /** `value`, when it is short enough to be what it says it is. */
 function bounded(value: string | null | undefined): string | null {
-  return value != null && Array.from(value).length <= VALUE_CHARS ? value : null;
+  if (value == null) return null;
+  if (value.length <= VALUE_CHARS) return value;
+  if (value.length > VALUE_CHARS * 2) return null;
+  let count = 0;
+  for (let i = 0; i < value.length; ) {
+    const cp = value.codePointAt(i)!;
+    count += 1;
+    if (count > VALUE_CHARS) return null;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return value;
+}
+
+interface CachedPreview {
+  /** Source text at cache time; written and read only by `previewOf` to guard against mutated items. */
+  text: string;
+  /** Classified origin at cache time; written and read only by `previewOf`. */
+  origin: InputOrigin;
+  /** Clipped preview for `text`; written by `previewOf`, read by `inputOf`. */
+  clipped: Clipped;
+  /** Clipped peer sender name (empty when absent); written by `previewOf`, read by `inputOf`. */
+  fromName: string;
+  /** Bounded peer sender ref (`null` when absent or too long); written by `previewOf`, read by `inputOf`. */
+  fromRef: string | null;
+}
+
+/** Per-item clipped preview cache: written and read only by `previewOf`. */
+const previewCache = new WeakMap<InputItem, CachedPreview>();
+
+function previewOf(part: InputItem, origin: InputOrigin): CachedPreview {
+  const hit = previewCache.get(part);
+  if (hit && hit.text === part.text && hit.origin === origin) return hit;
+  const envelope = origin === "peer" ? crossSessionOf(part.text) : null;
+  const said = envelope ? envelope.body : part.text;
+  const clipped = clip(said, PREVIEW_LINES, PREVIEW_CHARS);
+  // `crossSessionOf` trims the name; one line of it, cut, is what the server sends.
+  const fromName = envelope?.from ? clip(envelope.from, 1, NAME_CHARS).text : "";
+  const fromRef = bounded(envelope?.ref);
+  const entry: CachedPreview = { text: part.text, origin, clipped, fromName, fromRef };
+  previewCache.set(part, entry);
+  return entry;
 }
 
 /** One input: the adjacent items `[first, last]` (absolute indices) it was written as. */
@@ -141,17 +229,21 @@ export function countsOf(runs: readonly InputRun[]): InputCounts {
 
 /** The input `run` is, as the route lists it (`Run::input`); `items` start at `startIndex`. */
 export function inputOf(items: readonly InputItem[], run: InputRun, startIndex = 0): SessionInput {
-  const parts = items.slice(run.first - startIndex, run.last - startIndex + 1);
-  const first = parts[0]!;
+  const firstIndex = run.first - startIndex;
+  const lastIndex = run.last - startIndex;
+  const first = items[firstIndex]!;
   let shown: Clipped | null = null;
   let speaking = 0;
   let images = 0;
   let files = 0;
-  for (const part of parts) {
+  let firstPreview: CachedPreview | null = null;
+  for (let i = firstIndex; i <= lastIndex; i++) {
+    const part = items[i]!;
     images += part.images?.length ?? 0;
     files += part.files?.length ?? 0;
-    const said = run.origin === "peer" ? (crossSessionOf(part.text)?.body ?? part.text) : part.text;
-    const clipped = clip(said, PREVIEW_LINES, PREVIEW_CHARS);
+    const preview = previewOf(part, run.origin);
+    if (i === firstIndex) firstPreview = preview;
+    const clipped = preview.clipped;
     if (clipped.text === "") continue;
     speaking += 1;
     if (shown === null || (shown.text.startsWith("<") && !clipped.text.startsWith("<"))) shown = clipped;
@@ -164,12 +256,8 @@ export function inputOf(items: readonly InputItem[], run: InputRun, startIndex =
     images,
     files,
   };
-  const envelope = run.origin === "peer" ? crossSessionOf(first.text) : null;
-  // `crossSessionOf` trims the name; one line of it, cut, is what the server sends.
-  const name = envelope?.from ? clip(envelope.from, 1, NAME_CHARS).text : "";
-  if (name) input.fromName = name;
-  const ref = bounded(envelope?.ref);
-  if (ref !== null) input.fromRef = ref;
+  if (firstPreview?.fromName) input.fromName = firstPreview.fromName;
+  if (firstPreview && firstPreview.fromRef !== null) input.fromRef = firstPreview.fromRef;
   return input;
 }
 
@@ -262,17 +350,27 @@ export interface HeldWindow {
  * wrote after the server answered. A run that began before `from` is the
  * server's already, so only runs starting at `from` or later count.
  */
-export function windowInputs(held: HeldWindow, origin: InputOrigin, from = 0): SessionInput[] {
+export function windowInputs(
+  held: HeldWindow,
+  origin: InputOrigin,
+  from = 0,
+  runs: readonly InputRun[] = inputRunsOf(held.items, held.startIndex),
+): SessionInput[] {
   const out: SessionInput[] = [];
-  for (const run of inputRunsOf(held.items, held.startIndex)) {
+  for (const run of runs) {
     if (run.origin === origin && run.first >= from) out.push(inputOf(held.items, run, held.startIndex));
   }
   return out;
 }
 
 /** The server's page of `origin` with the window's newer inputs after it. */
-export function listWith(origin: InputOrigin, page: InputPage, held: HeldWindow | null): InputList {
-  const tail = held ? windowInputs(held, origin, page.upTo) : [];
+export function listWith(
+  origin: InputOrigin,
+  page: InputPage,
+  held: HeldWindow | null,
+  runs?: readonly InputRun[],
+): InputList {
+  const tail = held ? windowInputs(held, origin, page.upTo, runs) : [];
   return {
     origin,
     inputs: tail.length === 0 ? page.inputs : [...page.inputs, ...tail],
@@ -283,8 +381,8 @@ export function listWith(origin: InputOrigin, page: InputPage, held: HeldWindow 
 }
 
 /** The window's own inputs of `origin`: all there is without the server. */
-export function windowList(origin: InputOrigin, held: HeldWindow | null): InputList {
-  const inputs = held ? windowInputs(held, origin) : [];
+export function windowList(origin: InputOrigin, held: HeldWindow | null, runs?: readonly InputRun[]): InputList {
+  const inputs = held ? windowInputs(held, origin, 0, runs) : [];
   return { origin, inputs, total: inputs.length, truncated: false, windowOnly: true };
 }
 
