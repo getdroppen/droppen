@@ -177,7 +177,7 @@ struct ArchiveAudit<'a> {
     cleanup: &'a droppen_provider::ArchiveCleanup,
 }
 
-fn record_archive_audit(drive: &crate::Drive, global: &GlobalFeed, audit: &ArchiveAudit<'_>) {
+fn record_archive_audit(drive: &crate::Drive, audit: &ArchiveAudit<'_>) {
     let &ArchiveAudit {
         caller_ref,
         target_ref,
@@ -216,18 +216,6 @@ fn record_archive_audit(drive: &crate::Drive, global: &GlobalFeed, audit: &Archi
             reason: Some(reason),
             content: &audit_payload,
         },
-    );
-    global.request_refresh(None);
-    tracing::info!(
-        caller = %caller_ref,
-        target = %target_ref,
-        force,
-        interrupted,
-        cancelled_scheduled = cleanup.cancelled_scheduled_tasks.len(),
-        terminated_children = cleanup.terminated_children.len(),
-        surviving_children = cleanup.surviving_children.len(),
-        force_killed = ?cleanup.force_killed,
-        "agents: archived session"
     );
 }
 
@@ -284,7 +272,6 @@ pub(crate) async fn archive_resolved(
 
         record_archive_audit(
             drive,
-            &global,
             &ArchiveAudit {
                 caller_ref: &ask.caller_ref,
                 target_ref: &target_ref,
@@ -293,6 +280,18 @@ pub(crate) async fn archive_resolved(
                 interrupted,
                 cleanup: &cleanup,
             },
+        );
+        global.request_refresh(None);
+        tracing::info!(
+            caller = %ask.caller_ref,
+            target = %target_ref,
+            force = ask.force,
+            interrupted,
+            cancelled_scheduled = cleanup.cancelled_scheduled_tasks.len(),
+            terminated_children = cleanup.terminated_children.len(),
+            surviving_children = cleanup.surviving_children.len(),
+            force_killed = ?cleanup.force_killed,
+            "agents: archived session"
         );
 
         Ok(ArchiveAgentSessionResponse {

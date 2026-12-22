@@ -381,24 +381,24 @@ struct StartChoices {
     permission_source: StartPermissionSource,
 }
 
-async fn resolve_start_choices(drive: &Drive, checked: &mut Checked) -> StartChoices {
+async fn resolve_start_choices(drive: &Drive, checked: &Checked) -> StartChoices {
     // Full-featured parity with Droppen's New Session UI: any valid permission
     // mode (including dangerous modes) is accepted when explicitly provided.
     // Omitted model/effort inherit the UI's stored composer defaults for CLI
     // sources; omitted permission defaults to the provider's safe `auto` mode
     // (never inheriting stored UI defaults, dangerous or otherwise, #563).
     let model_rule = drive.providers.model_rule(checked.source);
-    let model = match checked.model.take() {
+    let model = match checked.model.clone() {
         Some(model) => Some(model),
         None if checked.acp_agent.is_none() => ui_default_model(drive, checked.source).await,
         None => None,
     };
-    let effort = match checked.effort.take() {
+    let effort = match checked.effort.clone() {
         Some(effort) => Some(effort),
         None if checked.acp_agent.is_none() => ui_default_effort(drive, checked.source).await,
         None => None,
     };
-    let (permission, permission_source) = match checked.permission.take() {
+    let (permission, permission_source) = match checked.permission.clone() {
         Some(explicit) => (Some(explicit), StartPermissionSource::Explicit),
         None => (
             default_start_permission(drive, checked.source, checked.acp_agent.as_deref()).await,
@@ -459,6 +459,12 @@ async fn resolve_start_account(
     }
 }
 
+struct DiscoveredSessionMeta {
+    agent_name: Option<String>,
+    git_branch: Option<String>,
+    title: Option<String>,
+}
+
 struct SpawnedSession {
     id: String,
     session_ref: String,
@@ -467,28 +473,41 @@ struct SpawnedSession {
     discovered_title: Option<String>,
 }
 
-async fn discover_spawned_metadata(drive: &Drive, source: Source, id: String, poll_for_name: bool) -> SpawnedSession {
+impl SpawnedSession {
+    fn new(source: Source, id: String, discovered: DiscoveredSessionMeta) -> Self {
+        let session_ref = key_of(source, &id);
+        Self {
+            id,
+            session_ref,
+            agent_name: discovered.agent_name,
+            git_branch: discovered.git_branch,
+            discovered_title: discovered.title,
+        }
+    }
+}
+
+async fn discover_spawned_metadata(drive: &Drive, source: Source, id: &str, wait_for_cli_answer: bool) -> DiscoveredSessionMeta {
     // Short bounded poll for Claude CLI's peer `agent_name` (and `git_branch`)
     // so the returned `agentName` is immediately usable for addressing.
     let mut agent_name: Option<String> = None;
     let mut git_branch: Option<String> = None;
-    let mut discovered_title: Option<String> = None;
+    let mut title: Option<String> = None;
     if drive.providers.capabilities(source).questions {
-        let attempts = if poll_for_name { AGENT_NAME_POLL_ATTEMPTS } else { 1 };
+        let attempts = if wait_for_cli_answer { AGENT_NAME_POLL_ATTEMPTS } else { 1 };
         for attempt in 0..attempts {
-            if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, &id).await {
+            if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, id).await {
                 if git_branch.is_none() {
                     git_branch = summary.git_branch.0.clone();
                 }
-                if discovered_title.is_none() && !summary.title.trim().is_empty() {
-                    discovered_title = Some(summary.title.clone());
+                if title.is_none() && !summary.title.trim().is_empty() {
+                    title = Some(summary.title.clone());
                 }
                 if let Some(name) = summary.agent_name.filter(|n| !n.is_empty()) {
-                    if drive.providers.has_resident(source, &id) {
-                        droppen_sessions::agent_names::observe(&drive.paths, source, &id, &name);
+                    if drive.providers.has_resident(source, id) {
+                        droppen_sessions::agent_names::observe(&drive.paths, source, id, &name);
                     }
                     agent_name = Some(
-                        droppen_sessions::agent_names::get(&drive.paths, source, &id)
+                        droppen_sessions::agent_names::get(&drive.paths, source, id)
                             .and_then(|s| s.primary)
                             .unwrap_or(name),
                     );
@@ -499,24 +518,22 @@ async fn discover_spawned_metadata(drive: &Drive, source: Source, id: String, po
                 tokio::time::sleep(AGENT_NAME_POLL_STEP).await;
             }
         }
-    } else if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, &id).await {
+    } else if let Some(summary) = drive.transcripts.find_summary(&drive.paths, source, id).await {
         git_branch = summary.git_branch.0;
         if !summary.title.trim().is_empty() {
-            discovered_title = Some(summary.title);
+            title = Some(summary.title);
         }
     }
-    let session_ref = key_of(source, &id);
-    SpawnedSession {
-        id,
-        session_ref,
+    DiscoveredSessionMeta {
         agent_name,
         git_branch,
-        discovered_title,
+        title,
     }
 }
 
-/// Settled launch inputs shared across envelope building, post-spawn
-/// registration, lineage persistence and audit logging.
+/// Settled launch inputs shared across envelope building, spawn request
+/// construction, post-spawn registration, lineage persistence, audit logging,
+/// `started_on` lookup and response assembly.
 struct LaunchPlan {
     source: Source,
     cwd: String,
@@ -627,8 +644,7 @@ impl LaunchPlan {
         }
     }
 
-    fn persist_lineage_and_audit(&self, drive: &Arc<Drive>, global: &GlobalFeed, spawned: &SpawnedSession, reservation: StartReservation<'_>) {
-        let created_at = iso8601(std::time::SystemTime::now());
+    fn persist_lineage(&self, drive: &Drive, spawned: &SpawnedSession, created_at: String) {
         // Before the lineage, which is what makes the `reportTo` a watcher, so a
         // turn that ends in between finds both. Only sessions started from here
         // on are watched by default: lineage written before status receipts
@@ -651,17 +667,6 @@ impl LaunchPlan {
                 permission_source: Some(self.choices.permission_source.as_str().to_string()),
             },
         );
-        reservation.commit();
-
-        self.record_audit(drive, &spawned.session_ref);
-        global.request_refresh(Some((self.source, &spawned.id)));
-        drive.agent_status.invalidate();
-        // Off the response path: a first turn that hit a limit may wait for the
-        // rotation's decision.
-        tokio::spawn({
-            let (drive, source, id) = (drive.clone(), self.source, spawned.id.clone());
-            async move { super::status::adopt(&drive, source, &id).await }
-        });
     }
 
     fn record_audit(&self, drive: &Drive, session_ref: &str) {
@@ -703,14 +708,14 @@ impl LaunchPlan {
         drive: &Drive,
         models_query: &droppen_provider::models::ModelsQuery,
         id: &str,
-        answers: bool,
+        wait_for_cli_answer: bool,
     ) -> droppen_provider::models::StartedOn {
         // What the session runs on, as its CLI says: an ACP session's own word
         // once its first message set it, else what was picked — accepted, since
         // the start was — and an ACP agent's own default for what was not. Asked
         // last, as it may wait for that first message: a caller that gives up
         // meanwhile loses this answer, not the session's lineage or its record.
-        match drive.providers.models(self.source).filter(|_| answers) {
+        match drive.providers.models(self.source).filter(|_| wait_for_cli_answer) {
             Some(models) => {
                 models
                     .started_on(models_query, id, self.choices.model.as_deref(), self.choices.effort.as_deref())
@@ -752,10 +757,9 @@ pub(crate) async fn launch(
     origin: Origin,
 ) -> Result<StartAgentSessionResponse, ApiError> {
     let drive = &drive;
-    let mut checked = checked;
     let caller_ref = origin.caller_ref();
     let report_to = origin.report_to(checked.report_to.as_deref());
-    let choices = resolve_start_choices(drive, &mut checked).await;
+    let choices = resolve_start_choices(drive, &checked).await;
     let mut reservation = reserve_start_slot(drive, &origin, &caller_ref).await?;
 
     let (account_choice, account) = match resolve_start_account(drive, checked.source, checked.account, choices.model.as_deref()).await {
@@ -797,9 +801,23 @@ pub(crate) async fn launch(
     // no use for either, and its run is written down when this returns: it
     // asks once and waits for nothing, so that a stop meanwhile does not leave
     // a session no run knows of.
-    let answers = matches!(origin, Origin::Agent { .. });
-    let spawned = discover_spawned_metadata(drive, plan.source, id, answers).await;
-    plan.persist_lineage_and_audit(drive, &global, &spawned, reservation);
-    let started_on = plan.resolve_started_on(drive, &models_query, &spawned.id, answers).await;
+    let wait_for_cli_answer = matches!(origin, Origin::Agent { .. });
+    let discovered = discover_spawned_metadata(drive, plan.source, &id, wait_for_cli_answer).await;
+    let created_at = iso8601(std::time::SystemTime::now());
+    let spawned = SpawnedSession::new(plan.source, id, discovered);
+    plan.persist_lineage(drive, &spawned, created_at);
+    reservation.commit();
+
+    plan.record_audit(drive, &spawned.session_ref);
+    global.request_refresh(Some((plan.source, &spawned.id)));
+    drive.agent_status.invalidate();
+    // Off the response path: a first turn that hit a limit may wait for the
+    // rotation's decision.
+    tokio::spawn({
+        let (drive, source, id) = (drive.clone(), plan.source, spawned.id.clone());
+        async move { super::status::adopt(&drive, source, &id).await }
+    });
+
+    let started_on = plan.resolve_started_on(drive, &models_query, &spawned.id, wait_for_cli_answer).await;
     Ok(plan.into_response(spawned, started_on))
 }
