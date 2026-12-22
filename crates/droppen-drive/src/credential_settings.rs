@@ -28,7 +28,9 @@ use droppen_http::openapi_ext::Optional;
 pub struct PrimaryCaller {
     pub(crate) identity: Option<AuthIdentity>,
     pub(crate) has_scoped_grant: bool,
-    pub(crate) has_plugin_caller: bool,
+    /// The plugin whose frame asked, by its id. The identity is then the
+    /// device the frame runs on, which is a person's and did not ask.
+    pub(crate) plugin: Option<String>,
     pub(crate) has_scoped_bearer: bool,
 }
 
@@ -53,7 +55,7 @@ impl PrimaryCaller {
                 token_sha256: Some("tok".into()),
             }),
             has_scoped_grant: false,
-            has_plugin_caller: false,
+            plugin: None,
             has_scoped_bearer: false,
         }
     }
@@ -65,7 +67,7 @@ impl PrimaryCaller {
         if self.has_scoped_grant || self.has_scoped_bearer {
             return Err(ApiError::hinted(StatusCode::FORBIDDEN, "primary_credential_required", words.scoped));
         }
-        if self.has_plugin_caller {
+        if self.plugin.is_some() {
             return Err(ApiError::hinted(StatusCode::FORBIDDEN, "plugin_forbidden", words.plugin));
         }
         if self.identity.as_ref().is_some_and(|id| id.username == "cloud:agent-sync") || (!auth.is_off() && self.identity.is_none()) {
@@ -80,7 +82,7 @@ impl PrimaryCaller {
     pub(crate) fn is_primary(&self) -> bool {
         !self.has_scoped_grant
             && !self.has_scoped_bearer
-            && !self.has_plugin_caller
+            && self.plugin.is_none()
             && self.identity.as_ref().is_none_or(|id| id.username != "cloud:agent-sync")
     }
 
@@ -89,8 +91,12 @@ impl PrimaryCaller {
         self.identity.as_ref().is_some_and(|id| id.username.starts_with("cloud:"))
     }
 
-    /// Audit attribution string for `agent_audit_log.caller_ref`.
+    /// Who asked, as `agent_audit_log.caller_ref` and a schedule say it:
+    /// `plugin:<id>` for a plugin's frame, whichever device it runs on.
     pub(crate) fn audit_ref(&self) -> String {
+        if let Some(plugin) = &self.plugin {
+            return format!("plugin:{plugin}");
+        }
         match &self.identity {
             Some(id) if id.username.contains(':') => id.username.clone(),
             Some(id) => format!("user:{}", id.username),
@@ -107,7 +113,7 @@ impl<S: Send + Sync> FromRequestParts<S> for PrimaryCaller {
         let has_scoped_grant = parts.extensions.get::<AgentsGrant>().is_some()
             || parts.extensions.get::<NotifyGrant>().is_some()
             || parts.extensions.get::<McpProxyGrant>().is_some();
-        let has_plugin_caller = parts.extensions.get::<PluginCaller>().is_some();
+        let plugin = parts.extensions.get::<PluginCaller>().map(|PluginCaller(id)| id.clone());
         let has_scoped_bearer = parts
             .headers
             .get(header::AUTHORIZATION)
@@ -123,7 +129,7 @@ impl<S: Send + Sync> FromRequestParts<S> for PrimaryCaller {
         Ok(Self {
             identity,
             has_scoped_grant,
-            has_plugin_caller,
+            plugin,
             has_scoped_bearer,
         })
     }
