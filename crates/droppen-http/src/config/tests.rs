@@ -377,6 +377,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         max_active_spawned: Some(0),
         max_answers_per_minute: Some(0),
         max_scheduled_starts_per_hour: Some(0),
+        schedules: None,
         status_waiting_minutes: Some(0),
         status_waiting_threshold_minutes: None,
         status_turn_end_hold_minutes: None,
@@ -401,6 +402,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         max_active_spawned: Some(40),
         max_answers_per_minute: Some(15),
         max_scheduled_starts_per_hour: Some(90),
+        schedules: None,
         status_waiting_minutes: Some(2),
         status_waiting_threshold_minutes: None,
         status_turn_end_hold_minutes: None,
@@ -568,4 +570,24 @@ fn split_status_settings_load_from_env_and_toml_with_legacy_fallback() {
     // Invalid string refuses to load rather than silently defaulting.
     std::env::set_var("APP_AGENTS__STATUS_TURN_END_HOLD_MINUTES", "not-a-number");
     assert!(load(None).is_err());
+}
+
+/// What sessions may do with schedules is one of three words, whatever their
+/// case; a word that is none of them allows nothing and can be told.
+#[test]
+fn an_unknown_word_for_the_schedules_switch_allows_nothing() {
+    let says = |word: Option<&str>| {
+        let settings = AgentsSettings {
+            schedules: word.map(str::to_string),
+            ..AgentsSettings::default()
+        };
+        (settings.schedules(), settings.unknown_schedules().map(str::to_string))
+    };
+    assert_eq!(says(None), (AgentSchedules::Manage, None));
+    assert_eq!(says(Some("manage")), (AgentSchedules::Manage, None));
+    assert_eq!(says(Some(" Read ")), (AgentSchedules::Read, None));
+    assert_eq!(says(Some("off")), (AgentSchedules::Off, None));
+    for word in ["", "none", "false", "readonly"] {
+        assert_eq!(says(Some(word)), (AgentSchedules::Off, Some(word.to_string())), "{word:?}");
+    }
 }

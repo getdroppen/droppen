@@ -2,7 +2,6 @@ import { useMutation } from "@tanstack/react-query";
 import { AcpAgentChip, SourceIcon } from "@/components/source-icon";
 import { useParams } from "@tanstack/react-router";
 import {
-  ArrowDownIcon,
   RobotIcon,
   CaretLeftIcon,
   GitBranchIcon,
@@ -48,8 +47,6 @@ import {
   clampScrollToBottomIfDrifted,
   compensateUnpinnedHeadShift,
   createBottomClampGuard,
-  handleJumpClick,
-  handleJumpPointerDown,
   isDeliberateHistoryBrowse,
   lastContentBottom,
   pinAfterScroll,
@@ -60,7 +57,6 @@ import {
   shouldTopUpHistory,
   showJumpToBottom,
   trackUnread,
-  unreadLabel,
   type BottomClampGuard,
   type ScrollBox,
   type UnreadCursor,
@@ -92,7 +88,8 @@ import {
 import { SessionPinButton } from "@/features/sessions/session-pin";
 import { emitSessionNotice, formatArchiveCleanup } from "@/features/sessions/sessions-layout";
 import { useReportSeen } from "@/features/sessions/use-seen";
-import { FirstUnreadButton, useFirstUnread } from "@/features/sessions/first-unread-view";
+import { useFirstUnread } from "@/features/sessions/first-unread-view";
+import { TranscriptOverlays } from "@/features/sessions/transcript-overlays";
 import { InputListButton, InputRail, useInputRail } from "@/features/sessions/input-rail";
 import { PaneUnreadPill, usePaneSeat } from "@/app/pane-seat";
 import { usePaneVisible } from "@/lib/pane-visibility";
@@ -1604,10 +1601,6 @@ export function SessionDetailInner({
         </div>
       )}
       <SessionSearchBar search={search} />
-      {/* The positioning context for the jump-to-bottom button: it floats over
-          the transcript and must stay clear of the composer, so it hangs off
-          the scroller's box rather than scrolling with the rows inside it. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Its own stacking context: the rail's count is drawn over the rows and
           the background-task strip, and stays under everything outside. */}
       <div ref={railRowRef} className="isolate flex min-h-0 flex-1">
@@ -1627,6 +1620,10 @@ export function SessionDetailInner({
           });
         }}
       />
+      {/* Positioning context for floating transcript overlays: sits below the
+          search bar and background-task strip, beside the input rail, and flush
+          against the composer so overlays never shift layout height. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         onScroll={() => {
@@ -1836,44 +1833,15 @@ export function SessionDetailInner({
         </PairingContext.Provider>
         </OpenSessionContext.Provider>
       </div>
+      <TranscriptOverlays
+        firstUnread={firstUnread}
+        jumpShown={jumpShown}
+        unread={unread}
+        jumpPointerPendingRef={jumpPointerPendingRef}
+        onJump={glueToBottom}
+      />
       </div>
       </div>
-      {/* A strip between the transcript and the composer, not a layer over the
-          transcript: both controls used to sit on top of the newest rows and
-          hide their text, timestamps and statuses. The strip only exists while
-          one of them does, so the reading pane keeps its height otherwise. */}
-      {(jumpShown || firstUnread.view !== null) && (
-        <div data-composer-band="" className="relative flex h-8 shrink-0 items-center border-t border-border bg-bg px-3">
-          {/* Where this visit's unread messages begin, for a reader who arrived
-              at the newest of them. Centred, and narrow enough to leave the
-              jump button its corner. */}
-          <FirstUnreadButton
-            view={firstUnread.view}
-            paging={firstUnread.paging}
-            onJump={firstUnread.jump}
-            onCancel={firstUnread.cancel}
-            className="mx-auto max-w-[calc(100%-5rem)]"
-          />
-          <button
-            type="button"
-            inert={!jumpShown}
-            aria-label={t("jump to the newest messages")}
-            title={t("jump to the newest messages")}
-            onPointerDown={(e) => handleJumpPointerDown(e, jumpPointerPendingRef, glueToBottom)}
-            onClick={(e) => handleJumpClick(e, jumpPointerPendingRef, glueToBottom)}
-            className={cn(
-              "ml-auto flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-sm border border-border-strong bg-bg px-1.5 text-muted hover:bg-hover hover:text-fg",
-              !jumpShown && "invisible",
-            )}
-          >
-            <ArrowDownIcon className="size-4 shrink-0" />
-            {/* What arrived while you were reading history — the reason to press it. */}
-            {unread > 0 && (
-              <span className="pr-0.5 font-mono text-2xs text-accent">{unreadLabel(unread)}</span>
-            )}
-          </button>
-        </div>
-      )}
       </div>
       <Composer
         key={`${source}/${id}`}

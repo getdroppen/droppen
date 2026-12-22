@@ -6,7 +6,7 @@ use droppen_agent::bridge::{classify, refusal, RouteClass, Standing, View};
 use serde_json::json;
 use tower_service::Service;
 
-async fn send(
+pub(super) async fn send(
     router: &mut gotcha::axum::Router,
     method: &str,
     path: &str,

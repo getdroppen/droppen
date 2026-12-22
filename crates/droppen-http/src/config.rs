@@ -128,6 +128,42 @@ pub struct AgentsSettings {
     /// passing receipts on (`0` = only the per-pair rate limit, default `100`).
     #[serde(default)]
     pub status_receipt_max_depth: Option<u32>,
+    /// What sessions may do with the schedules of this instance: `manage`
+    /// (default), `read` or `off`. Anything else is `off`, and is said in the
+    /// log. See [`AgentSchedules`].
+    #[serde(default)]
+    pub schedules: Option<String>,
+}
+
+/// What sessions may do with schedules, over the MCP tools. Schedules that are
+/// there run either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentSchedules {
+    /// See, make, change, delete and run them.
+    #[default]
+    Manage,
+    /// See them and their runs.
+    Read,
+    /// Nothing; the tools are not offered.
+    Off,
+}
+
+impl AgentSchedules {
+    /// The word for it in `[agents] schedules`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manage => "manage",
+            Self::Read => "read",
+            Self::Off => "off",
+        }
+    }
+
+    /// What `word` says, or `None` when it is none of the three.
+    pub fn parse(word: &str) -> Option<Self> {
+        [Self::Manage, Self::Read, Self::Off]
+            .into_iter()
+            .find(|access| word.trim().eq_ignore_ascii_case(access.as_str()))
+    }
 }
 
 /// Default `start_session` hourly cap (`0` = unlimited).
@@ -168,6 +204,20 @@ impl AgentsSettings {
     pub fn max_scheduled_starts_per_hour(&self) -> Option<usize> {
         let value = self.max_scheduled_starts_per_hour.unwrap_or(DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR);
         (value > 0).then_some(value as usize)
+    }
+
+    /// What sessions may do with schedules. A word that is none of the three
+    /// allows nothing: whoever wrote it wanted something other than the
+    /// default.
+    pub fn schedules(&self) -> AgentSchedules {
+        self.schedules
+            .as_deref()
+            .map_or(AgentSchedules::Manage, |word| AgentSchedules::parse(word).unwrap_or(AgentSchedules::Off))
+    }
+
+    /// A `schedules` that is none of the three words, for the log.
+    pub fn unknown_schedules(&self) -> Option<&str> {
+        self.schedules.as_deref().filter(|word| AgentSchedules::parse(word).is_none())
     }
 
     /// Configured per-caller per-minute `answer_*` cap, or `None` when unlimited.

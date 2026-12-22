@@ -15,14 +15,29 @@ use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_http::SendResult;
+use droppen_instance::db::Db;
 
+use super::approval::{self, Write, Writer};
+use super::audit;
 use super::model::{
-    Body, Schedule, ScheduleAction, ScheduleCreate, ScheduleList, ScheduleMissed, ScheduleOverlap, ScheduleRun, ScheduleRunList, ScheduleRunsQuery,
-    ScheduleStatus, ScheduleTrigger, ScheduleUpdate,
+    Body, Schedule, ScheduleAction, ScheduleApprove, ScheduleApproved, ScheduleCreate, ScheduleList, ScheduleMissed, ScheduleOverlap, ScheduleRun,
+    ScheduleRunList, ScheduleRunStatus, ScheduleRunsQuery, ScheduleStatus, ScheduleTrigger, ScheduleUpdate,
 };
 use super::store::{self, ms, ms_of, Stored};
+use crate::agents::AgentsCaller;
+use crate::credential_settings::{PrimaryCaller, PrimaryWords};
+
 use super::{flag, new_id, reschedule, runner, sanitize_name, switch, timing, validated_cwd, validated_expr, write_failed, ScheduleState};
 
+/// What the refusals of the approve route say.
+const APPROVE_WORDS: PrimaryWords = PrimaryWords {
+    scoped: "a session cannot approve a schedule; a person does, signed in to Droppen",
+    plugin: "a plugin cannot approve a schedule; a person does, in Droppen itself",
+    primary: "approving a schedule takes a person's own login",
+};
+/// The least time between two runs of a recurring schedule a session sets up,
+/// in minutes. A person may go down to one.
+const SESSION_MIN_GAP: i64 = 5;
 /// How many runs a page holds when the query does not say.
 const DEFAULT_RUNS_PAGE: u32 = 20;
 /// How many runs a page may hold.
@@ -45,6 +60,40 @@ fn validated_trigger(trigger: &ScheduleTrigger, now: SystemTime) -> Result<Sched
             }
             Ok(ScheduleTrigger::At(iso8601(moment)))
         }
+    }
+}
+
+/// Refuse a recurring schedule of a session or a plugin whose runs come too
+/// close together.
+pub(super) fn check_gap(writer: &Writer, trigger: &ScheduleTrigger) -> Result<(), ApiError> {
+    let (Writer::Agent(_), ScheduleTrigger::Cron(expr)) = (writer, trigger) else {
+        return Ok(());
+    };
+    let gap = super::cron::parse(expr).ok().as_ref().and_then(super::cron::shortest_gap);
+    match gap.filter(|gap| *gap < SESSION_MIN_GAP) {
+        Some(gap) => Err(ApiError::bad_request(format!(
+            "a schedule a session or a plugin sets up leaves at least {SESSION_MIN_GAP} minutes between runs; this one has two {gap} apart"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a `reportTo` of a session or a plugin that is no session's ref: it
+/// goes into the first message of every session the schedule starts, where free
+/// text would be one more line of prompt. One that `was` there already is a
+/// person's, and no reason to refuse a change of something else.
+fn check_report_to(writer: &Writer, was: Option<&ScheduleAction>, action: &ScheduleAction) -> Result<(), ApiError> {
+    let ScheduleAction::StartSession(start) = action;
+    let same = was.is_some_and(|ScheduleAction::StartSession(was)| was.report_to == start.report_to);
+    let is_ref = |to: &str| {
+        let id = AgentsCaller::parse(to).map(|session| session.id().to_string()).unwrap_or_default();
+        !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    match (writer, start.report_to.0.as_deref()) {
+        (Writer::Agent(_), Some(to)) if !same && !is_ref(to) => Err(ApiError::bad_request(
+            "`reportTo` is a session ref, `<source>/<id>`; the schedule tools of a session also take `self`",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -140,14 +189,13 @@ async fn validated_action(state: &ScheduleState, action: ScheduleAction, legacy_
 }
 
 /// The wire shape of one stored schedule, read back.
-fn read_back(state: &ScheduleState, id: &str) -> Result<Json<Schedule>, ApiError> {
+fn read_back(state: &ScheduleState, id: &str) -> Result<Schedule, ApiError> {
     let db = store::db(&state.paths);
     db.schedules_read(|s| {
         let Some(row) = s.get(id)? else { return Ok(None) };
         store::wire(s, &Stored::from_row(row))
     })
     .map_err(write_failed)?
-    .map(Json)
     .ok_or_else(|| ApiError::not_found("schedule not found"))
 }
 
@@ -174,16 +222,37 @@ pub async fn list_schedules(State(state): State<ScheduleState>) -> Result<Json<S
         409 = "This instance already holds the maximum number of schedules that are not completed or expired"
     )
 )]
-pub async fn create_schedule(State(state): State<ScheduleState>, ApiJson(body): ApiJson<ScheduleCreate>) -> Result<Json<Schedule>, ApiError> {
+pub async fn create_schedule(
+    State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiJson(body): ApiJson<ScheduleCreate>,
+) -> Result<Json<Schedule>, ApiError> {
+    create(&state, &Writer::of(&caller), body, None).await.map(|(schedule, _)| Json(schedule))
+}
+
+/// Create a schedule for `writer`, under `key` when a session gave one: a
+/// second request under it gets the first one's schedule, as the answer's
+/// second part says.
+pub(crate) async fn create(state: &ScheduleState, writer: &Writer, body: ScheduleCreate, key: Option<&str>) -> Result<(Schedule, bool), ApiError> {
+    let db = store::db(&state.paths);
+    if let Some(key) = key {
+        // Before the checks: a time that was ahead at the first try may be
+        // past at the second.
+        if let Some(made) = store::created_under(&db, writer.name(), key).map_err(write_failed)? {
+            return read_back(state, made.id()).map(|schedule| (schedule, true));
+        }
+    }
     let now = SystemTime::now();
     let trigger = validated_trigger(&body.trigger, now)?;
+    check_gap(writer, &trigger)?;
     let jitter = body.jitter_seconds.0.unwrap_or(0);
     let expires_at = flag(body.expires_at.as_deref()).map(|end| validated_end(&end)).transpose()?;
     if expires_at.as_deref().and_then(ms_of).is_some_and(|end| end <= ms(now)) {
         return Err(ApiError::bad_request("`expiresAt` has already passed"));
     }
     check_rules(&trigger, jitter, expires_at.as_deref(), body.max_runs.0)?;
-    let action = validated_action(&state, body.action, false).await?;
+    let action = validated_action(state, body.action, false).await?;
+    check_report_to(writer, None, &action)?;
 
     let missed = body.missed.0.unwrap_or(match trigger {
         ScheduleTrigger::Cron(_) => ScheduleMissed::Skip,
@@ -202,6 +271,9 @@ pub async fn create_schedule(State(state): State<ScheduleState>, ApiJson(body): 
     };
     stored_body.set_trigger(&trigger);
     stored_body.set_action(&action);
+    if let Writer::Agent(who) = writer {
+        stored_body.set_created_by(who, key);
+    }
     let status = if body.enabled.0.unwrap_or(true) {
         ScheduleStatus::Active
     } else {
@@ -209,17 +281,18 @@ pub async fn create_schedule(State(state): State<ScheduleState>, ApiJson(body): 
     };
     let mut stored = Stored::new(new_id(), status, None, stored_body, ms(now));
     reschedule(&mut stored, now);
+    Write::new(writer, now, &state.drive.providers).created(&mut stored);
 
+    let id = stored.id().to_string();
     let name = body.name.0;
-    let stored = store::insert(&store::db(&state.paths), stored, |count| {
-        sanitize_name(name.as_deref(), &format!("schedule {}", count + 1))
-    })
-    .map_err(write_failed)?
-    .map_err(|_| ApiError::conflict(format!("at most {} schedules that are not completed or expired", store::MAX_SCHEDULES)))?;
-    stored
-        .to_wire(None)
-        .map(Json)
-        .ok_or_else(|| ApiError::internal("the schedule was not stored"))
+    let stored = store::insert(&db, stored, |count| sanitize_name(name.as_deref(), &format!("schedule {}", count + 1)))
+        .map_err(write_failed)?
+        .map_err(|_| ApiError::conflict(format!("at most {} schedules that are not completed or expired", store::MAX_SCHEDULES)))?;
+    let duplicate = stored.id() != id;
+    if !duplicate {
+        audit::created(&state.paths, writer, &stored);
+    }
+    read_back(state, stored.id()).map(|schedule| (schedule, duplicate))
 }
 
 /// Change a schedule. Absent fields are left alone.
@@ -231,25 +304,36 @@ pub async fn create_schedule(State(state): State<ScheduleState>, ApiJson(body): 
     errors(
         400 = "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take",
         404 = "Schedule not found",
-        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, or the schedule uses something this version does not know"
+        409 = "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, or it uses something this version does not know"
     )
 )]
 pub async fn update_schedule(
     State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
     ApiPath(id): ApiPath<String>,
-    ApiJson(mut patch): ApiJson<ScheduleUpdate>,
+    ApiJson(patch): ApiJson<ScheduleUpdate>,
 ) -> Result<Json<Schedule>, ApiError> {
+    update(&state, &Writer::of(&caller), &id, patch, None).await.map(Json)
+}
+
+/// Change a schedule for `writer`. `read` is the action a new one was made
+/// from; the change is refused when the schedule has another by then.
+pub(crate) async fn update(
+    state: &ScheduleState,
+    writer: &Writer,
+    id: &str,
+    mut patch: ScheduleUpdate,
+    read: Option<&serde_json::Value>,
+) -> Result<Schedule, ApiError> {
     let db = store::db(&state.paths);
     let now = SystemTime::now();
-    let current = store::get(&db, &id)
-        .map_err(write_failed)?
-        .ok_or_else(|| ApiError::not_found("schedule not found"))?;
-    if !current.is_known() {
-        return Err(unsupported(&current));
-    }
+    let current = known(&db, id)?;
     let current_body = current.body.clone().unwrap_or_default();
 
     let trigger = patch.trigger.0.as_ref().map(|trigger| validated_trigger(trigger, now)).transpose()?;
+    if let Some(trigger) = &trigger {
+        check_gap(writer, trigger)?;
+    }
     let expires_at = match patch.expires_at.as_deref() {
         Some(end) => Some(flag(Some(end)).map(|end| validated_end(&end)).transpose()?),
         None => None,
@@ -282,7 +366,7 @@ pub async fn update_schedule(
         }
     }
     let action = match patch.action.0.take() {
-        Some(action) => Some(validated_action(&state, action, current_body.legacy_start).await?),
+        Some(action) => Some(validated_action(state, action, current_body.legacy_start).await?),
         None => None,
     };
 
@@ -293,9 +377,69 @@ pub async fn update_schedule(
         expires_at,
         max_runs,
     };
-    let updated = store::update(&db, &id, |stored| apply_update(stored, &change, now)).map_err(write_failed)??;
-    updated.ok_or_else(|| ApiError::not_found("schedule not found"))?;
-    read_back(&state, &id)
+    let write = Write::new(writer, now, &state.drive.providers);
+    let updated = store::update(&db, id, |stored| {
+        if read.is_some_and(|read| stored.body.as_ref().is_none_or(|body| body.action != *read)) {
+            return Err(ApiError::conflict(
+                "this schedule was changed at the same moment; read it again and make the change again",
+            ));
+        }
+        if let Some(action) = &change.action {
+            check_report_to(writer, stored.action().as_ref(), action)?;
+        }
+        let switches_on = change.patch.enabled.0 == Some(true);
+        write.change(stored, switches_on, |stored| apply_update(stored, &change, now))
+    })
+    .map_err(write_failed)??;
+    let (before, after) = updated.ok_or_else(|| ApiError::not_found("schedule not found"))?;
+    audit::changed(&state.paths, writer, &before, &after);
+    read_back(state, id)
+}
+
+/// Approve a schedule that a session made or changed to run with a permission
+/// that is dangerous, or not known to be safe.
+///
+/// Only a person can, and only the schedule as they read it: `updatedAt` is
+/// the one they saw, and a schedule that has changed since is refused.
+#[api(
+    id = "approve_schedule",
+    group = "schedule",
+    summary = "Approve a schedule",
+    responses(200 = "Schedule approved"),
+    errors(
+        403 = "Not a person's own login",
+        404 = "Schedule not found",
+        409 = "The schedule changed since it was read, is not waiting for approval, or uses something this version does not know"
+    )
+)]
+pub async fn approve_schedule(
+    State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiPath(id): ApiPath<String>,
+    ApiJson(body): ApiJson<ScheduleApprove>,
+) -> Result<Json<ScheduleApproved>, ApiError> {
+    caller.require_primary_for(&state.drive.auth, &APPROVE_WORDS)?;
+    let db = store::db(&state.paths);
+    known(&db, &id)?;
+    let (run, approved) = store::update(&db, &id, |stored| {
+        let run = approval::approve(stored, &body.updated_at, SystemTime::now())?;
+        Ok::<_, ApiError>(Some((run, stored.clone())))
+    })
+    .map_err(write_failed)??
+    .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+    audit::approved(&state.paths, &Writer::of(&caller), &approved);
+    read_back(&state, &id).map(|schedule| Json(ScheduleApproved { schedule, run }))
+}
+
+/// A schedule this version knows all of, or the refusal for one it does not.
+pub(crate) fn known(db: &Db, id: &str) -> Result<Stored, ApiError> {
+    let stored = store::get(db, id)
+        .map_err(write_failed)?
+        .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+    match stored.is_known() {
+        true => Ok(stored),
+        false => Err(unsupported(&stored)),
+    }
 }
 
 /// A patch whose fields have been checked, to go onto the schedule as it is
@@ -348,7 +492,6 @@ fn apply_update(stored: &mut Stored, change: &Change<'_>, now: SystemTime) -> Re
         body.max_runs = max_runs;
         rescheduled = true;
     }
-    body.updated_at = iso8601(now);
     // Again, against the schedule as it now is: the check before the write saw
     // it as it was then, and two changes each allowed alone can together make
     // a one-shot with a jitter or an end.
@@ -381,11 +524,22 @@ fn apply_update(stored: &mut Stored, change: &Change<'_>, now: SystemTime) -> Re
     responses(200 = "Schedule deleted"),
     errors(404 = "Schedule not found")
 )]
-pub async fn delete_schedule(State(state): State<ScheduleState>, ApiPath(id): ApiPath<String>) -> Result<Json<SendResult>, ApiError> {
-    if !store::delete(&store::db(&state.paths), &id).map_err(write_failed)? {
+pub async fn delete_schedule(
+    State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiPath(id): ApiPath<String>,
+) -> Result<Json<SendResult>, ApiError> {
+    delete(&state, &Writer::of(&caller), &id).map(Json)
+}
+
+/// Delete a schedule for `writer`, whether or not this version knows all of
+/// it.
+pub(crate) fn delete(state: &ScheduleState, writer: &Writer, id: &str) -> Result<SendResult, ApiError> {
+    if !store::delete(&store::db(&state.paths), id).map_err(write_failed)? {
         return Err(ApiError::not_found("schedule not found"));
     }
-    Ok(Json(SendResult { accepted: true }))
+    audit::deleted(&state.paths, writer, id);
+    Ok(SendResult { accepted: true })
 }
 
 /// A schedule's runs, newest first.
@@ -424,19 +578,38 @@ pub async fn list_schedule_runs(
     group = "schedule",
     summary = "Run a schedule now",
     responses(200 = "The run, as recorded"),
-    errors(404 = "Schedule not found", 409 = "The schedule uses something this version does not know")
+    errors(
+        404 = "Schedule not found",
+        409 = "The schedule waits for approval, or uses something this version does not know"
+    )
 )]
-pub async fn run_schedule(State(state): State<ScheduleState>, ApiPath(id): ApiPath<String>) -> Result<Json<ScheduleRun>, ApiError> {
-    let stored = store::get(&store::db(&state.paths), &id)
-        .map_err(write_failed)?
-        .ok_or_else(|| ApiError::not_found("schedule not found"))?;
-    if !stored.is_known() {
-        return Err(unsupported(&stored));
+pub async fn run_schedule(
+    State(state): State<ScheduleState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiPath(id): ApiPath<String>,
+) -> Result<Json<ScheduleRun>, ApiError> {
+    run(&state, &Writer::of(&caller), &id).await.map(Json)
+}
+
+/// Run a schedule now, for `writer`. A session's runs all count against the
+/// hour's scheduled starts, also those of the scheduled-task routes' tasks,
+/// which nothing else counts.
+pub(crate) async fn run(state: &ScheduleState, writer: &Writer, id: &str) -> Result<ScheduleRun, ApiError> {
+    let stored = known(&store::db(&state.paths), id)?;
+    if approval::is_waiting(&stored) {
+        return Err(approval::refusal(&stored));
     }
-    runner::run_now(&state, &stored)
-        .await
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("schedule not found"))
+    let run = runner::run_now(state, &stored);
+    let run = match (writer, stored.body.as_ref().is_some_and(|body| body.legacy_start)) {
+        (Writer::Agent(_), true) => {
+            let started = |run: &Option<ScheduleRun>| run.as_ref().is_some_and(|run| run.status == ScheduleRunStatus::Started);
+            crate::agents::routes::start::counted(&state.drive, started, run).await?
+        }
+        _ => run.await,
+    }
+    .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+    audit::ran(&state.paths, writer, &run);
+    Ok(run)
 }
 
 #[cfg(test)]

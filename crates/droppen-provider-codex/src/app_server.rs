@@ -23,7 +23,7 @@ use droppen_base::process_env::clean_env_bare;
 #[cfg(test)]
 use droppen_base::process_env::AGENTS_CONFIG_ENV;
 #[cfg(test)]
-use droppen_base::process_env::{AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_base::process_env::{AGENTS_SCHEDULES_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_base::procs;
 use droppen_base::time::iso8601;
 use droppen_sessions::{Injection, InjectionRunState, Source};

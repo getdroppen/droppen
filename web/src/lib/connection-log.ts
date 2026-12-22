@@ -485,7 +485,7 @@ const SHAPED: Readonly<Record<string, RegExp>> = {
  */
 const ROUTE_WORDS = new Set(
   (
-    "access account accounts acp add agents agg aggregator agy-login agy-verify answer api api-chats apply apps archive auth batch cancel candidates chain challenge " +
+    "access account accounts acp add agents agg aggregator agy-login agy-verify answer api api-chats apply approve apps archive auth batch cancel candidates chain challenge " +
     "chat-provider chats check checklist claim client cloud code commands composer-prefs config connect continue default devices " +
     "dismiss disputes docs download email enabled enrollments env events fetch finish first-unread fs git github gone-cwds grant history " +
     "import inputs install interrupt keys limit-events link list local-open login logout mailbox main-device mcp-servers me media message messages models new " +

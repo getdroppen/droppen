@@ -96,6 +96,38 @@ pub fn next_of(cron: &Cron, now: SystemTime) -> Option<SystemTime> {
     cron.find_next_occurrence(&now, false).ok().map(SystemTime::from)
 }
 
+/// The shortest time between two runs of `cron`, in minutes; `None` when it
+/// never comes round.
+///
+/// The minute and hour fields say the same on every day the expression has, so
+/// the times of one such day are the times of all of them. It is therefore
+/// enough to look at the first of those days, all of it, and at the turn from
+/// its last time to its first one a day later. That turn is counted even where
+/// the expression has no two days in a row: a run at 23:58 and one at 00:02
+/// are then refused though they never meet, which costs somebody a minute's
+/// thought and nobody a run every four minutes.
+///
+/// In clock time: a change to or from summer time, twice a year, is left out.
+pub fn shortest_gap(cron: &Cron) -> Option<i64> {
+    // A fixed zone without summer time, and any date: which day it is does not
+    // matter.
+    let start = chrono::Utc.with_ymd_and_hms(2023, 12, 31, 23, 59, 59).single()?;
+    let first = cron.find_next_occurrence(&start, false).ok()?;
+    let (mut last, mut shortest) = (first, 24 * 60);
+    while let Some(next) = cron
+        .find_next_occurrence(&last, false)
+        .ok()
+        .filter(|next| next.date_naive() == first.date_naive())
+    {
+        shortest = shortest.min((next - last).num_minutes());
+        last = next;
+        if shortest <= 1 {
+            break;
+        }
+    }
+    Some(shortest.min(24 * 60 - (last - first).num_minutes()))
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::FixedOffset;
@@ -131,6 +163,30 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }
+    }
+
+    #[test]
+    fn the_shortest_gap_looks_across_the_hour_and_the_day() {
+        for (expr, minutes) in [
+            ("* * * * *", 1),
+            ("*/4 * * * *", 4),
+            ("*/5 * * * *", 5),
+            // 56 to 0 of the next hour.
+            ("*/7 * * * *", 4),
+            ("58,2 * * * *", 4),
+            ("0 * * * *", 60),
+            // Not in the first hours of the day.
+            ("0,3 17 * * *", 3),
+            ("0 9 * * *", 24 * 60),
+            // 23:58 to 00:02 of the next day.
+            ("58,2 0,23 * * *", 4),
+            ("58 23 * * *", 24 * 60),
+            // On a day that is not the first one looked at.
+            ("*/3 9 29 2 *", 3),
+        ] {
+            assert_eq!(shortest_gap(&parse(expr).expect(expr)), Some(minutes), "{expr}");
+        }
+        assert_eq!(shortest_gap(&parse("0 0 31 2 *").expect("parses")), None, "never");
     }
 
     #[test]

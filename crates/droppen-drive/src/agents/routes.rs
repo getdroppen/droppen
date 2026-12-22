@@ -11,6 +11,7 @@ mod lifecycle;
 mod messaging;
 mod pending_answers;
 mod resolve;
+mod schedules;
 mod session_start;
 pub(crate) mod start;
 mod types;
@@ -22,6 +23,9 @@ pub use lifecycle::{archive_agent_session, unarchive_agent_session};
 pub(crate) use lifecycle::{archive_for_schedule, NotYet};
 pub use messaging::{cancel_agent_queued_message, list_agents, read_agent_transcript, read_agent_transcript_by_target, send_agent_message};
 pub use pending_answers::{answer_agent_permission, answer_agent_question, list_pending};
+pub use schedules::{
+    create_agent_schedule, delete_agent_schedule, list_agent_schedule_runs, list_agent_schedules, run_agent_schedule, update_agent_schedule,
+};
 pub use session_start::{list_agent_accounts, start_agent_session};
 pub use types::{
     AgentAccountEntry, AgentLiveState, AgentPeer, AgentQueuedMessage, AgentTranscriptItem, AnswerAgentPermissionBody, AnswerAgentPermissionResponse,
@@ -61,6 +65,9 @@ pub const AGENTS_PERMISSIONS_ANSWER_PATH: &str = "/api/agents/permissions/answer
 pub const AGENTS_QUESTIONS_ANSWER_PATH: &str = "/api/agents/questions/answer";
 /// List the stored logins `start_session` can run a session under (ids and names only).
 pub const AGENTS_ACCOUNTS_PATH: &str = "/api/agents/accounts";
+/// List (`GET`) or create (`POST`) schedules; below it `/{id}` to change or
+/// delete one, `/{id}/runs` for its runs and `/{id}/run` to run it now.
+pub const AGENTS_SCHEDULES_PATH: &str = "/api/agents/schedules";
 
 /// Maximum body size of one cross-session message or initial prompt in bytes.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;

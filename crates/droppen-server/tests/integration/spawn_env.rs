@@ -811,7 +811,7 @@ fn strip_codex_mcp_args(argv: &[String]) -> (Vec<String>, String) {
                 continue;
             }
             if let Some(tail) = val.strip_prefix("mcp_servers.droppen_agents.env={DROPPEN_AGENTS_CONFIG=\"") {
-                if let Some(path) = tail.strip_suffix("\"}") {
+                if let Some(path) = tail.strip_suffix("\",DROPPEN_AGENTS_SCHEDULES=\"manage\"}") {
                     config_path = Some(path.to_string());
                     i += 2;
                     continue;
