@@ -1,7 +1,22 @@
 import { ContextMenu as BaseContextMenu } from "@base-ui/react/context-menu";
+import { useEffect, useRef } from "react";
 import { cn } from "@/lib/cn";
 
-export const ContextMenu = BaseContextMenu.Root;
+/**
+ * Opened over a row of a list, where the pointer was. The list may not be
+ * there on the other side of the phone's width, so the menu closes as the
+ * window crosses it.
+ */
+export function ContextMenu(props: BaseContextMenu.Root.Props) {
+  const actions = useRef<BaseContextMenu.Root.Actions>(null);
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 768px)");
+    const close = () => actions.current?.close();
+    query.addEventListener("change", close);
+    return () => query.removeEventListener("change", close);
+  }, []);
+  return <BaseContextMenu.Root {...props} actionsRef={actions} />;
+}
 export const ContextMenuTrigger = BaseContextMenu.Trigger;
 
 export function ContextMenuContent({ children }: { children: React.ReactNode }) {

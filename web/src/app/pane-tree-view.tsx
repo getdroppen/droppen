@@ -12,7 +12,7 @@ import { cn } from "@/lib/cn";
 import { useHomeMachine, useOpenMachines } from "@/lib/machines/context";
 import { isOpen } from "@/lib/machines/registry";
 import type { MachineKey } from "@/lib/machines/key";
-import { paneMachine, treeMachines, type LeafNode, type PaneContent, type PaneNode, type PaneTreeApi, type SplitNode } from "./pane-tree";
+import { hasLeaf, paneMachine, treeMachines, type LeafNode, type PaneContent, type PaneNode, type PaneTreeApi, type SplitNode } from "./pane-tree";
 
 /**
  * Whether the tree a pane is in shows more than one device: then every pane
@@ -132,6 +132,7 @@ const PaneLeaf = memo(function PaneLeaf({
   onCloseLeaf,
   renderLeaf,
   active,
+  alone,
 }: {
   leaf: LeafNode;
   focused: boolean;
@@ -141,6 +142,8 @@ const PaneLeaf = memo(function PaneLeaf({
   onCloseLeaf: (id: string) => void;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active: boolean;
+  /** No pane beside others, but all there is: its content has no seat, and nothing is drawn around it. */
+  alone: boolean;
 }) {
   // Being read needs all three: this tree is showing, this pane has the focus
   // (an unsplit one always does), and so does every pane it is nested in.
@@ -159,13 +162,13 @@ const PaneLeaf = memo(function PaneLeaf({
   const handleClose = useCallback(() => onCloseLeaf(leaf.id), [onCloseLeaf, leaf.id]);
   return (
     <div
-      onPointerDownCapture={handleFocus}
-      onFocusCapture={handleFocus}
-      data-pane-id={leaf.id}
-      className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      onPointerDownCapture={alone ? undefined : handleFocus}
+      onFocusCapture={alone ? undefined : handleFocus}
+      data-pane-id={alone ? undefined : leaf.id}
+      className={cn("flex min-h-0 min-w-0 flex-1", !alone && "relative overflow-hidden")}
     >
-      <PaneSeatContext.Provider value={seat}>
-        <PaneBadgeContext.Provider value={pane.unread > 0 ? pane : null}>
+      <PaneSeatContext.Provider value={alone ? parent : seat}>
+        <PaneBadgeContext.Provider value={!alone && pane.unread > 0 ? pane : null}>
           {leaf.content.kind === "main" ? (
             // The routed view is the router's: its own boundary resets as the
             // address moves (`RoutedViewBoundary`, around the outlet alone, so
@@ -190,7 +193,7 @@ const PaneLeaf = memo(function PaneLeaf({
       </PaneSeatContext.Provider>
       {/* On the pane's square cell, in the gap around its canvas: the canvas's
           rounded corner never cuts the frame or the focus corners. */}
-      <PaneFrame state={pane.state} focused={focused} />
+      {!alone && <PaneFrame state={pane.state} focused={focused} />}
     </div>
   );
 });
@@ -314,6 +317,7 @@ const PaneTreeNode = memo(function PaneTreeNode({
   onResize,
   renderLeaf,
   active,
+  alone,
 }: {
   node: PaneNode;
   focusedId: string;
@@ -324,6 +328,7 @@ const PaneTreeNode = memo(function PaneTreeNode({
   onResize: (splitId: string, ratio: number) => void;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active: boolean;
+  alone: string | undefined;
 }) {
   if (node.type === "leaf") {
     return (
@@ -336,39 +341,48 @@ const PaneTreeNode = memo(function PaneTreeNode({
         onCloseLeaf={onCloseLeaf}
         renderLeaf={renderLeaf}
         active={active}
+        alone={alone === node.id}
       />
     );
   }
   const pct = node.ratio * 100;
+  // What stands alone keeps its place among the children, and grows into the room of the one gone.
+  const [first, second] = node.children.map((child) => alone === undefined || hasLeaf(child, alone));
   return (
     <div className={`relative flex min-h-0 min-w-0 flex-1 ${node.direction === "column" ? "flex-col" : ""}`}>
-      <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${pct}%` }}>
-        <PaneTreeNode
-          node={node.children[0]}
-          focusedId={focusedId}
-          hasSplit={hasSplit}
-          onFocus={onFocus}
-          onResetLeaf={onResetLeaf}
-          onCloseLeaf={onCloseLeaf}
-          onResize={onResize}
-          renderLeaf={renderLeaf}
-          active={active}
-        />
-      </div>
-      <SplitDivider split={node} onResize={onResize} />
-      <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${100 - pct}%` }}>
-        <PaneTreeNode
-          node={node.children[1]}
-          focusedId={focusedId}
-          hasSplit={hasSplit}
-          onFocus={onFocus}
-          onResetLeaf={onResetLeaf}
-          onCloseLeaf={onCloseLeaf}
-          onResize={onResize}
-          renderLeaf={renderLeaf}
-          active={active}
-        />
-      </div>
+      {first && (
+        <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${pct}%` }}>
+          <PaneTreeNode
+            node={node.children[0]}
+            focusedId={focusedId}
+            hasSplit={hasSplit}
+            onFocus={onFocus}
+            onResetLeaf={onResetLeaf}
+            onCloseLeaf={onCloseLeaf}
+            onResize={onResize}
+            renderLeaf={renderLeaf}
+            active={active}
+            alone={alone}
+          />
+        </div>
+      )}
+      {first && second && <SplitDivider split={node} onResize={onResize} />}
+      {second && (
+        <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${100 - pct}%` }}>
+          <PaneTreeNode
+            node={node.children[1]}
+            focusedId={focusedId}
+            hasSplit={hasSplit}
+            onFocus={onFocus}
+            onResetLeaf={onResetLeaf}
+            onCloseLeaf={onCloseLeaf}
+            onResize={onResize}
+            renderLeaf={renderLeaf}
+            active={active}
+            alone={alone}
+          />
+        </div>
+      )}
     </div>
   );
 });
@@ -379,16 +393,22 @@ const PaneTreeNode = memo(function PaneTreeNode({
  * `active` is false for a tree that is mounted but not on screen — a screen
  * kept alive behind another route — so nothing in it counts as being read,
  * and hidden panes pause timers and websocket-driven renders until shown again.
+ *
+ * `alone` names the one leaf to draw, as if there were no tree around it. It
+ * keeps its place there all the same, so nothing in it starts over when the
+ * others come and go.
  */
 export function PaneTreeView({
   api,
   renderLeaf,
   active = true,
+  alone,
   mainMachine,
 }: {
   api: PaneTreeApi;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active?: boolean;
+  alone?: string;
   /** The device the `main` leaf (the routed view) is about; the home's by default. */
   mainMachine?: MachineKey;
 }) {
@@ -409,7 +429,7 @@ export function PaneTreeView({
   const onResize = useCallback((splitId: string, ratio: number) => apiRef.current.resizeSplit(splitId, ratio), []);
   return (
     <PaneVisibilityProvider visible={active}>
-      <PaneTreeMixedContext.Provider value={mixed}>
+      <PaneTreeMixedContext.Provider value={mixed && alone === undefined}>
         <PaneTreeNode
           node={api.root}
           focusedId={api.focusedId}
@@ -420,6 +440,7 @@ export function PaneTreeView({
           onResize={onResize}
           renderLeaf={renderLeaf}
           active={active}
+          alone={alone}
         />
       </PaneTreeMixedContext.Provider>
     </PaneVisibilityProvider>

@@ -402,6 +402,72 @@ test("ComposerBox stays expanded on desktop, when collapsible is false, or when 
   assert.equal(container.querySelector("[data-composer]")!.hasAttribute("data-composer-collapsed"), false, "new session stays expanded");
 });
 
+// The composer stays the one it is as the window crosses 768px. What the reader did there is not
+// followed at a desktop's width, so a phone's asks again: at once, not after it was drawn once.
+test("becoming a phone's, an empty composer is expanded just while it is in use, from the first frame on", async (t) => {
+  const outside = document.body.appendChild(document.createElement("button"));
+  /** Turn it: is it collapsed now, and how often did that change on the way? */
+  const turn = async (mobile: boolean) => {
+    const card = container.querySelector("[data-composer]")!;
+    let changes = 0;
+    const watch = new window.MutationObserver((all) => void (changes += all.length));
+    watch.observe(card, { attributes: true, attributeFilter: ["data-composer-collapsed"] });
+    await act(async () => setMobile(mobile));
+    changes += watch.takeRecords().length;
+    watch.disconnect();
+    return [card.hasAttribute("data-composer-collapsed") ? "collapsed" : "expanded", changes];
+  };
+  const leave = () => act(async () => outside.focus());
+  t.after(async () => {
+    outside.remove();
+    await act(async () => setMobile(false));
+  });
+
+  await act(async () => setMobile(false));
+  await render(
+    <ComposerBox
+      collapsible
+      collapseResetKey="s-turn"
+      attachments={emptyAttachments()}
+      allowVoice={false}
+      text=""
+      onText={() => {}}
+      onSubmit={() => {}}
+      placeholder="send…"
+      send={{ disabled: true, label: "send", busy: false }}
+    />,
+  );
+  const field = container.querySelector("textarea")!;
+  let blurred = 0;
+  field.addEventListener("blur", () => blurred++);
+
+  // Clicked into while wide: it is in use on the phone, there and back again.
+  await act(async () => field.focus());
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await turn(true), ["expanded", 0], "under the caret");
+    assert.deepEqual(await turn(false), ["expanded", 0]);
+  }
+  assert.equal(document.activeElement === field, true);
+  assert.equal(blurred, 0, "the keyboard was never let go");
+
+  // Opened on the phone, left while wide: it is not, there and back again.
+  await turn(true);
+  await turn(false);
+  await leave();
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await turn(true), ["collapsed", 1], "nobody is in it");
+    assert.deepEqual(await turn(false), ["expanded", 1]);
+  }
+
+  // A menu of its own is open: the button it hangs from stays.
+  const button = container.querySelector("[data-composer] button")!;
+  await act(async () => button.setAttribute("data-popup-open", ""));
+  assert.deepEqual(await turn(true), ["expanded", 0], "with its menu");
+  await act(async () => button.removeAttribute("data-popup-open"));
+  await settle();
+  assert.equal(container.querySelector("[data-composer-collapsed]"), null, "and after it, until something else is tapped, as when opened on the phone");
+});
+
 test("floating SetupToasts and BlobTransfers track collapsed and expanded ComposerBox heights on mobile", async () => {
   setMobile(true);
   const prevInnerHeight = window.innerHeight;

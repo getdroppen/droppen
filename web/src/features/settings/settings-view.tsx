@@ -4,6 +4,7 @@ import { MachineLink, useMachineNavigate } from "@/app/machine-route";
 import { CaretRightIcon } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useMediaQuery } from "usehooks-ts";
 import type { components } from "@/api/schema";
 import { useFeedSessions, useFeedSettings } from "@/app/global-feed";
 import { Input } from "@/components/ui/input";
@@ -53,6 +54,7 @@ import { DevicePicker } from "@/features/machines/device-picker";
 import { useApi, useHomeMachine, useMachine, useOpenMachines } from "@/lib/machines/context";
 import { usePrefs as usePrefsQuery } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
+import { useWidthChange } from "@/lib/use-width-change";
 
 type Prefs = components["schemas"]["Prefs"];
 
@@ -726,8 +728,11 @@ export function SettingsView() {
   // else the home). With more than one device, the header can go to another's.
   const machine = useMachine();
   const several = useOpenMachines().length > 1;
+  const wide = useMediaQuery("(min-width: 768px)");
   const devices = several && (
     <DevicePicker
+      // A phone's is at another place: open at the one, it is closed at the other.
+      key={wide ? "panel" : "header"}
       writable
       ghost
       unbounded
@@ -749,9 +754,14 @@ export function SettingsView() {
     if (search.section) void navigate({ to: "/settings", search: {}, replace: true });
   };
   const strip = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
+  /** Moves the strip only as far as it takes, and not at all when the category is in sight. */
+  const showCategory = () => {
     const tab = strip.current?.querySelector<HTMLElement>(`[data-settings-section="${section}"]`);
     if (tab?.offsetWidth) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  useWidthChange(strip, showCategory);
+  useLayoutEffect(() => {
+    showCategory();
     // Old provider links focused their in-page heading. Normal category navigation keeps focus on the tab.
     if (section === "mcp" && search.provider === "mcp") {
       document.getElementById("provider-heading-mcp")?.focus({ preventScroll: true });

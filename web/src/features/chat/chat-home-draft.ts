@@ -1,8 +1,8 @@
 /*
  * What the new-chat form (`chat-home.tsx`) keeps on this browser for a device,
  * as `/sessions/new` keeps its own (`features/sessions/new-session.ts`): the
- * form is built anew when the window crosses the phone breakpoint, on a
- * reload, and on coming back to it, and finds the message where it was left.
+ * form is built anew on a reload and on coming back to it, and finds the
+ * message where it was left.
  */
 import type { MachineKey } from "@/lib/machines/key";
 import { readMachineItem, removeMachineItem, writeMachineItem, type KeyValueStorage } from "@/lib/machines/storage";

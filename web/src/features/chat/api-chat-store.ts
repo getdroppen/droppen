@@ -1,8 +1,8 @@
 /**
  * Per-(machine, chatId) store for API chat drafts and active streaming turns.
  *
- * Lives above the view tree so responsive breakpoint remounts (crossing 768px)
- * and pane split/close remounts neither drop unsent drafts nor abort an
+ * Lives above the view tree so pane split/close remounts, and a pane that goes
+ * while the window is a phone's width, neither drop unsent drafts nor abort an
  * in-flight reply. Streaming chunks accumulate in memory and only wake mounted
  * views that are currently visible (`usePaneVisible`), letting hidden panes
  * catch up in a single render when shown again.

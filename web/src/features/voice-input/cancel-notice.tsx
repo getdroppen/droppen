@@ -2,10 +2,10 @@
  * The line a composer shows once voice input has been cancelled by the window
  * crossing the phone breakpoint (`use-voice-input.ts`), or lost with the page
  * before this one in the tab: a reload while a recording or a transcription
- * was under way (`interrupted.ts`). The layout on the other side of the
- * breakpoint is built anew, and a reload builds everything anew, so the
- * composer that says it is most often a new one: the line is kept here,
- * outside every composer, for a few seconds, and shown by one composer on
+ * was under way (`interrupted.ts`). On a phone the panes beside the routed
+ * view are gone, their composers with them, and a reload builds everything
+ * anew, so the composer that says it may be another one: the line is kept
+ * here, outside every composer, for a few seconds, and shown by one composer on
  * screen, at the top of its box: the first the reader is in (its pane the
  * current one), else the first there is (the pane the reader is in may hold
  * no composer). There it takes room of its own: the text and the toolbar
@@ -101,7 +101,7 @@ export function dismissResizeCancel(id?: number): void {
   changed();
 }
 
-/** The line to show now, if any (tests read it). */
+/** The line to show now, if any: a composer asks what has just closed its recording (tests read it, too). */
 export function resizeCancelNow(): Cancelled | null {
   return current;
 }

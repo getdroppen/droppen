@@ -6,8 +6,8 @@ import { expect, test, type Page } from "@playwright/test";
 // the draft is under it: every point along the draft's first line is the
 // field's, and a press there puts the cursor where it was pressed. Read out,
 // in each of the four languages, from the page's one status region: outside
-// every composer, there before the crossing and kept across the layout built
-// anew, its words put in once. The line itself is no live region.
+// every composer, there before the crossing and kept across it, its words put
+// in once. The line itself is no live region.
 
 const WIDE = { width: 1440, height: 900 };
 const EDGE = { width: 767, height: 900 };
