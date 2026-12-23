@@ -63,24 +63,24 @@
 pub mod ece;
 #[cfg(test)]
 mod ece_tests;
+mod routes;
 pub mod store;
+
+pub use routes::{subscribe, unsubscribe, vapid_key, PushState, SubscribeBody, SubscriptionKeys, UnsubscribeBody, VapidKey};
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use gotcha::axum::extract::FromRef;
-use gotcha::{api, GotchaRouter, Json, Schematic, State, WithStatus};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use droppen_sessions::attention;
-use droppen_http::error::ApiError;
-use droppen_http::extract::ApiJson;
-use droppen_http::SendResult;
-use droppen_http::openapi_ext::Optional;
 use droppen_instance::paths::Paths;
 use droppen_sessions::{DriverStates, InjectionRunState, ResidentInfo, Source, TranscriptSources};
+
+#[cfg(test)]
+use routes::{endpoint_is_acceptable, insecure_endpoints_allowed, ALLOW_INSECURE_ENDPOINT_ENV};
 
 /// How long the same session's notifications are suppressed after one is sent.
 const THROTTLE: Duration = Duration::from_secs(60);

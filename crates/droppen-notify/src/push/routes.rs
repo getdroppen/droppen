@@ -1,4 +1,22 @@
-/* ── the wire shapes ─────────────────────────────────────────────────── */
+//! Web Push HTTP wire shapes ([`VapidKey`], [`SubscribeBody`],
+//! [`UnsubscribeBody`]), [`PushState`], and route handlers ([`vapid_key`],
+//! [`subscribe`], [`unsubscribe`]).
+
+use std::sync::Arc;
+
+use gotcha::axum::extract::FromRef;
+use gotcha::{api, GotchaRouter, Json, Schematic, State, WithStatus};
+use serde::{Deserialize, Serialize};
+
+use droppen_http::error::ApiError;
+use droppen_http::extract::ApiJson;
+use droppen_http::openapi_ext::Optional;
+use droppen_http::SendResult;
+use droppen_instance::paths::Paths;
+
+use super::store;
+#[cfg(doc)]
+use super::CLIENT;
 
 /// The key a browser passes to `pushManager.subscribe`.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
@@ -51,10 +69,10 @@ pub struct UnsubscribeBody {
 /// a loopback listener over a real socket, and it is also useful while diagnosing
 /// locally — but it is never on unless a deployment says so in so many words:
 /// `1`, `true`, `yes` or `on` (any case), never `0`, `false` or an empty value.
-const ALLOW_INSECURE_ENDPOINT_ENV: &str = "DROPPEN_PUSH_ALLOW_INSECURE_ENDPOINT";
+pub(super) const ALLOW_INSECURE_ENDPOINT_ENV: &str = "DROPPEN_PUSH_ALLOW_INSECURE_ENDPOINT";
 
 /// Whether plain-HTTP loopback endpoints are permitted in this process.
-fn insecure_endpoints_allowed() -> bool {
+pub(super) fn insecure_endpoints_allowed() -> bool {
     droppen_base::env::flag(ALLOW_INSECURE_ENDPOINT_ENV)
 }
 
@@ -66,7 +84,7 @@ fn insecure_endpoints_allowed() -> bool {
 /// the wire to protect. Note this is a *first-hop* check: the shared [`CLIENT`]
 /// does not follow redirects, so an endpoint cannot 3xx its way to somewhere
 /// this would have refused.
-fn endpoint_is_acceptable(endpoint: &str) -> bool {
+pub(super) fn endpoint_is_acceptable(endpoint: &str) -> bool {
     droppen_base::outbound::endpoint_is_acceptable(endpoint, insecure_endpoints_allowed())
 }
 
