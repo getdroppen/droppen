@@ -9,6 +9,13 @@ async function openMenu(page: Page) {
   await page.getByRole("button", { name: "session actions" }).click();
 }
 
+/** The session, with the list to go back to. */
+async function openFromList(page: Page) {
+  await page.goto("/sessions?scenario=session-schedules&lang=en&chrome=0");
+  await page.locator('a[href*="/sessions/claude/sess-checkout-retry"]:visible').first().click();
+  await expect(page).toHaveURL(/sessions\/claude\/sess-checkout-retry/);
+}
+
 async function openForm(page: Page) {
   await page.goto(at());
   await openMenu(page);
@@ -122,12 +129,45 @@ test("closing with something written asks once, by the key, the cross and a pres
   await expect(form(page)).toBeHidden();
 });
 
+test("a window made smaller, or a phone's keyboard up, keeps what is written and save in sight", async ({ page, isMobile }) => {
+  await openForm(page);
+  await message(page).fill("Half a thought");
+  const sizes = isMobile ? [[390, 460], [390, 844]] : [[800, 560], [1440, 900]];
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width: width!, height: height! });
+    await expect(message(page)).toHaveValue("Half a thought");
+    expect(await sticksOut(page), `${width}x${height}`).toEqual([]);
+  }
+});
+
+test("the browser's back with something written asks first, and leaves with the form", async ({ page }) => {
+  await openFromList(page);
+  await openMenu(page);
+  await page.getByRole("menuitem", { name: "send a message later" }).click();
+  await message(page).fill("Half a thought");
+  const question = page.getByRole("dialog", { name: "please confirm" });
+  await page.goBack({ waitUntil: "commit" });
+  await expect(question).toContainText("Leave without saving?");
+  await question.getByRole("button", { name: "keep editing" }).click();
+  await expect(question).toBeHidden();
+  await expect(message(page)).toHaveValue("Half a thought");
+  await expect(page).toHaveURL(/sessions\/claude\/sess-checkout-retry/);
+  await page.goBack({ waitUntil: "commit" });
+  await question.getByRole("button", { name: "leave" }).click();
+  await expect(form(page)).toBeHidden();
+  await expect(page).not.toHaveURL(/sess-checkout-retry/);
+});
+
 test("archiving a session tasks send to says which, and cancel keeps it", async ({ page }) => {
-  await page.goto(at());
+  await openFromList(page);
   await openMenu(page);
   await page.getByRole("menuitem", { name: "archive session" }).click();
   const question = page.getByRole("dialog", { name: "archive session" });
   await expect(question).toContainText("Scheduled tasks still send or report here (2): Stand-up reminder, Clean up the preview branch.");
+  // The question is about this page: nobody goes back from under it.
+  await page.goBack({ waitUntil: "commit" });
+  await expect(page).toHaveURL(/sessions\/claude\/sess-checkout-retry/);
+  await expect(question).toBeVisible();
   await question.getByText("cancel", { exact: true }).click();
   await expect(question).toBeHidden();
   await expect(page.getByRole("button", { name: "session actions" })).toBeVisible();

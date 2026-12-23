@@ -108,6 +108,22 @@ async function pick(label: string, option: RegExp) {
 }
 
 const HERE = "claude/sess-checkout-retry";
+const THERE = "claude/sess-cache-eviction";
+
+/** An answer that is not there yet; call it to let it come: the device's own, unless `response` is another. */
+function held(answers: Opened["answers"], name: string, response: () => Response | undefined | Promise<Response | undefined> = () => undefined) {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  answers.set(name, async () => {
+    await gate;
+    return response();
+  });
+  return () =>
+    act(async () => {
+      release();
+      await sleep(40);
+    });
+}
 /** What is sent there by the tasks of the preview that go on, in the order the device gives them. */
 const SENDING_HERE = ["Stand-up reminder", "Clean up the preview branch"];
 
@@ -116,7 +132,8 @@ interface Opened {
   asked: { name: string; body: unknown }[];
   /** The requests called `name`. */
   requests: (name: string) => unknown[];
-  answers: Map<string, () => Response | Promise<Response>>;
+  /** What to answer instead of the device; undefined leaves it to the device. */
+  answers: Map<string, () => Response | undefined | Promise<Response | undefined>>;
   path: () => string;
   /** Another page, as a link of the app opens it. */
   go: (to: string) => Promise<void>;
@@ -133,7 +150,7 @@ async function open(t: TestContext, prepare?: (state: MockServerState) => void, 
     fetch: async (request: Request) => {
       const name = `${request.method} ${new URL(request.url, "http://device.test").pathname}`;
       asked.push({ name, body: request.method === "GET" ? null : await request.clone().json().catch(() => null) });
-      return answers.get(name)?.() ?? server.transport.fetch(request);
+      return (await answers.get(name)?.()) ?? server.transport.fetch(request);
     },
   } as never);
   const routes = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [`/sessions/${at}`] }) });
@@ -331,28 +348,118 @@ test("another page asks too, and leaving means leaving", async (t) => {
   await until("the other page", () => path() === "/settings");
 });
 
-test("closed while it is being saved: asked about, and nothing comes up later", async (t) => {
-  const { answers, requests } = await open(t);
+// Where the saving has got to × where the person is. The last row is a session archived somewhere else meanwhile.
+const CREATE = "POST /api/schedules";
+const inDialog = (selector: string) => $$(QUESTION).find((dialog) => dialog.querySelector(selector));
+const answerLeaving = async (label: string) => {
+  const open = $$(QUESTION).length;
+  await click($$(`${QUESTION} button`).find((b) => b.textContent === label));
+  await until("the question gone", () => $$(QUESTION).length < open);
+};
+const SAVES: Record<string, { answer?: () => Response | undefined; form: () => void; made: number }> = {
+  "not back yet": {
+    form: () => {
+      assert.ok(inDialog(MESSAGE));
+      assert.equal($<HTMLButtonElement>(SAVE)?.disabled, true);
+      assert.equal($("[data-save-trouble]"), null);
+    },
+    made: 0,
+  },
+  saved: { answer: () => undefined, form: () => assert.ok(inDialog("[data-message-scheduled]")), made: 1 },
+  "refused, the session archived meanwhile": {
+    answer: () => Response.json({ error: `the session ${HERE} is archived` }, { status: 409 }),
+    form: () => {
+      assert.match(text("[data-save-trouble]"), /It was not saved: the session .* is archived/);
+      assert.equal($<HTMLTextAreaElement>(MESSAGE)?.value, "Go on.");
+      assert.equal($<HTMLButtonElement>(SAVE)?.disabled, false);
+    },
+    made: 0,
+  },
+};
+const LEAVING: Record<string, { by: (opened: Opened) => Promise<void>; at: string }> = {
+  "closing it": { by: () => escape(), at: HERE },
+  "another session": { by: ({ go }) => go(`/sessions/${THERE}`), at: THERE },
+};
+for (const [what, { answer, form, made }] of Object.entries(SAVES)) {
+  const start = async (t: TestContext) => {
+    const opened = await open(t);
+    const before = opened.state.schedules.schedules.length;
+    await openForm();
+    await type(MESSAGE, "Go on.");
+    const release = held(opened.answers, CREATE, answer);
+    await click($(SAVE));
+    await until("the request", () => opened.requests(CREATE).length === 1);
+    /** What has come back by then has, and longer than anything here waits. */
+    const back = async () => {
+      if (answer) await release();
+    };
+    const settled = async () => {
+      await act(async () => void (await sleep(200)));
+      assert.equal(opened.state.schedules.schedules.length - before, made, "what goes to the device is the same from anywhere");
+      assert.equal(opened.requests(CREATE).length, 1);
+    };
+    return { ...opened, back, settled };
+  };
+  test(`a message that is ${what} × on the form`, async (t) => {
+    const { back, settled } = await start(t);
+    await back();
+    await settled();
+    assert.equal($$(QUESTION).length, 1);
+    form();
+  });
+  for (const [way, { by, at }] of Object.entries(LEAVING)) {
+    const asked = async (opened: Opened) => {
+      await by(opened);
+      await until("the question", () => $$(QUESTION).length === 2);
+    };
+    test(`a message that is ${what} × ${way}, being asked`, async (t) => {
+      const opened = await start(t);
+      await asked(opened);
+      await opened.back();
+      await opened.settled();
+      assert.equal($$(QUESTION).length, 2);
+      assert.match($$(QUESTION)[1]!.textContent ?? "", /It is still being saved\. Leave now/);
+      assert.ok(inDialog(MESSAGE), "the form is under it");
+      assert.equal(opened.path(), `/sessions/${HERE}`);
+    });
+    test(`a message that is ${what} × ${way}, and staying`, async (t) => {
+      const opened = await start(t);
+      await asked(opened);
+      await opened.back();
+      await answerLeaving("wait here");
+      await opened.settled();
+      assert.equal($$(QUESTION).length, 1);
+      assert.equal(opened.path(), `/sessions/${HERE}`);
+      form();
+    });
+    for (const [when, first] of [["and leaving", false], ["gone before", true]] as const) {
+      test(`a message that is ${what} × ${way}, ${when}`, async (t) => {
+        const opened = await start(t);
+        await asked(opened);
+        if (!first) await opened.back();
+        await answerLeaving("leave");
+        await until("the form gone", () => $$(QUESTION).length === 0);
+        if (first) await opened.back();
+        await opened.settled();
+        assert.equal($$(QUESTION).length, 0, "nothing comes up where the person is now");
+        assert.equal(opened.path(), `/sessions/${at}`);
+      });
+    }
+  }
+}
+
+test("another session opened over what was just scheduled: nothing of it goes along", async (t) => {
+  const { go, path } = await open(t);
   await openForm();
   await type(MESSAGE, "Go on.");
-  let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
-  answers.set("POST /api/schedules", async () => {
-    await held;
-    return Response.json({ error: "the disk is full" }, { status: 500 });
-  });
   await click($(SAVE));
-  await until("the request", () => requests("POST /api/schedules").length === 1);
-  await escape();
-  await until("the question", () => $$(QUESTION).length === 2);
-  assert.match($$(QUESTION)[1]!.textContent ?? "", /still being saved/);
-  await click($$(`${QUESTION} button`).find((b) => b.textContent === "leave"));
-  await until("both closed", () => $$(QUESTION).length === 0);
-  await act(async () => {
-    release();
-    await sleep(30);
-  });
+  await until("saved", () => inDialog("[data-message-scheduled]") !== undefined);
+  await go(`/sessions/${THERE}`);
+  await until("the other one", () => path() === `/sessions/${THERE}`);
   assert.equal($$(QUESTION).length, 0);
+  await until("its page", () => $('button[aria-label="session actions"]') !== null);
+  await openForm();
+  assert.equal($<HTMLTextAreaElement>(MESSAGE)?.value, "");
 });
 
 test("what cannot be sent is said, and what was written stays", async (t) => {
@@ -457,37 +564,102 @@ test("many of them are counted, and the first few named", async (t) => {
   assert.match(text(QUESTION), /here \(7\): task 1, task 2, task 3, task 4, task 5…\. What/);
 });
 
-test("with no task sending to it, or none that can be read, it is archived with no question", async (t) => {
-  const cases: Record<string, (state: MockServerState) => void> = {
-    "none sends to it": (state) => onlyTasks(state, (s) => (s.action.kind === "send_message" ? null : { ...s, notifyOnFailure: null, action: { ...s.action, reportTo: null } as Schedule["action"] })),
-    "a device from before them": (state) => (state.schedulesRoute = "absent"),
-    "a device that fails": (state) => (state.schedulesRoute = "error"),
-  };
-  for (const [name, prepare] of Object.entries(cases)) {
-    await t.test(name, async (t) => {
-      const { requests } = await open(t, prepare);
+// What the device says of its tasks × whether the person is still there to be asked.
+const NO_ANSWER = new Promise<undefined>(() => {});
+const LISTS: Record<string, { prepare?: (state: MockServerState) => void; answer?: () => Response | undefined | Promise<Response | undefined>; asks?: true }> = {
+  "some that send to it": { asks: true },
+  "none that sends to it": {
+    prepare: (state) => onlyTasks(state, (s) => (s.action.kind === "send_message" ? null : { ...s, notifyOnFailure: null, action: { ...s.action, reportTo: null } as Schedule["action"] })),
+  },
+  "no such route": { prepare: (state) => (state.schedulesRoute = "absent") },
+  "no such route, through the account": { answer: () => Response.json({ error: "not_offered" }, { status: 403 }) },
+  "an error": { prepare: (state) => (state.schedulesRoute = "error") },
+  "nothing, the request never got there": { answer: () => Promise.reject(new TypeError("Failed to fetch")) },
+  "nothing for a long time": { answer: () => NO_ANSWER },
+};
+for (const [what, { prepare, answer, asks }] of Object.entries(LISTS)) {
+  for (const gone of [false, true]) {
+    test(`archiving, and the device has ${what} × ${gone ? "gone to another session meanwhile" : "still there"}`, async (t) => {
+      const { answers, requests, go, path } = await open(t, prepare);
+      const release = held(answers, "GET /api/schedules", answer);
+      const from = Date.now();
       await archiveHere();
-      await until("archived", () => requests(ARCHIVE).length === 1);
-      assert.equal($(QUESTION), null);
+      if (gone) {
+        await go(`/sessions/${THERE}`);
+        await until("the other session", () => path() === `/sessions/${THERE}`);
+      }
+      assert.deepEqual(requests(ARCHIVE), [], "not before the tasks are known, or were waited for");
+      await release();
+      if (!asks) await until("archived", () => requests(ARCHIVE).length === 1, 5_000);
+      assert.ok(Date.now() - from < 4_000);
+      await act(async () => void (await sleep(200)));
+      assert.equal(requests(ARCHIVE).length, asks ? 0 : 1);
+      assert.equal($$(QUESTION).length, asks && !gone ? 1 : 0);
+      assert.equal(path(), gone ? `/sessions/${THERE}` : asks ? `/sessions/${HERE}` : "/sessions");
     });
   }
-  await t.test("a request that never got there", async (t) => {
-    const { answers, requests } = await open(t);
-    answers.set("GET /api/schedules", () => Promise.reject(new TypeError("Failed to fetch")));
+}
+
+test("while archiving is being asked about", async (t) => {
+  const asked = async (t: TestContext) => {
+    const opened = await open(t);
     await archiveHere();
-    await until("archived", () => requests(ARCHIVE).length === 1);
-    assert.equal($(QUESTION), null);
-  });
-  await t.test("a device that does not answer: not waited for long", async (t) => {
-    const { answers, requests } = await open(t);
-    answers.set("GET /api/schedules", () => new Promise(() => {}));
-    const from = Date.now();
-    await archiveHere();
+    await until("the question", () => $(QUESTION) !== null);
+    return opened;
+  };
+  const archive = () => click($$(`${QUESTION} button`).find((b) => b.textContent === "archive"));
+  await t.test("nobody leaves from under it", async (t) => {
+    const { go, path, requests } = await asked(t);
+    await go(`/sessions/${THERE}`);
+    assert.equal(path(), `/sessions/${HERE}`);
+    assert.deepEqual(named(), SENDING_HERE);
+    await click(button(QUESTION, /^cancel$/));
+    await until("answered", () => $(QUESTION) === null);
     assert.deepEqual(requests(ARCHIVE), []);
-    await until("archived", () => requests(ARCHIVE).length === 1, 5_000);
-    assert.ok(Date.now() - from < 4_000);
-    assert.equal($(QUESTION), null);
+    await go(`/sessions/${THERE}`);
+    assert.equal(path(), `/sessions/${THERE}`, "and then one does");
   });
+  await t.test("a task changed and another deleted elsewhere: the answer holds, and no task is touched", async (t) => {
+    const { state, asked: sent, requests } = await asked(t);
+    onlyTasks(state, (s) => (s.name === SENDING_HERE[0] ? null : s.name === SENDING_HERE[1] ? { ...s, name: "Renamed", state: "paused" } : s));
+    const now = JSON.stringify(state.schedules);
+    await archive();
+    await until("archived", () => requests(ARCHIVE).length === 1);
+    await act(async () => void (await sleep(50)));
+    assert.equal($(QUESTION), null, "one question");
+    assert.equal(JSON.stringify(state.schedules), now);
+    assert.ok(!sent.some((r) => /^(PATCH|DELETE|POST) \/api\/schedules/.test(r.name)));
+  });
+  await t.test("the session archived elsewhere: what the device says to that is shown", async (t) => {
+    const { answers, path } = await asked(t);
+    answers.set(ARCHIVE, () => Response.json({ error: "session not found" }, { status: 404 }));
+    await archive();
+    await until("why", () => /archive failed: session not found/.test(document.body.textContent ?? ""));
+    assert.equal($(QUESTION), null);
+    assert.equal(path(), `/sessions/${HERE}`);
+  });
+});
+
+test("two sessions archived from the list one right after the other: each is asked about by its name", async (t) => {
+  const { requests, answers, state } = await open(t, (state) => {
+    const [message] = state.schedules.schedules.filter((s) => s.action.kind === "send_message" && s.action.target === HERE);
+    state.schedules = { ...state.schedules, schedules: [...state.schedules.schedules, { ...message!, id: "there", name: "For the other", action: { ...message!.action, target: THERE } as Schedule["action"] }] };
+  });
+  const release = held(answers, "GET /api/schedules");
+  for (const ref of [HERE, THERE]) {
+    await rowMenu(`local|${ref}`);
+    await choose("archive session");
+  }
+  await release();
+  const title = (ref: string) => state.sessions.get(ref)!.summary.title!;
+  await until("the first question", () => text(QUESTION).includes(title(HERE)));
+  assert.deepEqual(named(), SENDING_HERE);
+  await click(button(QUESTION, /^cancel$/));
+  await until("the second", () => text(QUESTION).includes(title(THERE)));
+  assert.deepEqual(named(), ["For the other"]);
+  await click($$(`${QUESTION} button`).find((b) => b.textContent === "archive"));
+  await until("archived", () => requests(`POST /api/sessions/${THERE}/archive`).length === 1);
+  assert.deepEqual(requests(ARCHIVE), []);
 });
 
 test("archiving from the list asks the same, once however often it is pressed", async (t) => {
