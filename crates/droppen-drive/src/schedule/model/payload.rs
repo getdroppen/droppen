@@ -1,4 +1,13 @@
-/* ── the payload column ──────────────────────────────────────────────── */
+//! Stored JSON payload shapes for schedule rows ([`Body`], [`Parties`]) and
+//! run rows ([`RunBody`]).
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::super::compat;
+#[cfg(doc)]
+use super::{Schedule, ScheduleRun};
+use super::{ScheduleAction, ScheduleApproval, ScheduleMissed, ScheduleOverlap, ScheduleRunArchive, ScheduleRunTrigger, ScheduleTrigger};
 
 /// Who a schedule is from, where that was not a person, and whom its failures
 /// are told to. Its keys stand beside those of the [`Body`] it is part of, and

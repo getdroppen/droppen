@@ -21,6 +21,9 @@ use droppen_sessions::Source;
 
 use super::compat;
 
+mod payload;
+pub use payload::{Body, Parties, RunBody};
+
 /* ── the wire ────────────────────────────────────────────────────────── */
 
 /// Where a schedule is in its life.
