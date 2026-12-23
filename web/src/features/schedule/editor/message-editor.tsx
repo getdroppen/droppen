@@ -19,13 +19,14 @@ import { useSchedulesOnce, type Schedule, type SchedulesQueryResult, type SendMe
 import { deviceClockDiff } from "../device-time";
 import { formatDayTime } from "../schedule-words";
 import type { ScheduleSupport } from "../schedule-support";
-import { endIsPast, timesAreWrong } from "./editor-model";
-import { EditorButtons, EditorPage, useLeaveForm } from "./editor-shell";
+import { endProblem, timeProblem } from "./editor-model";
+import { EditorButtons, EditorPage } from "./editor-shell";
 import { isTooLong, MESSAGE_LIMIT, newMessage, type MessageForm } from "./message-model";
 import { MoreOptions } from "./more-options";
 import { SaveNotices } from "./save-notices";
 import { SCHEDULES_SECTION } from "./schedule-address";
 import { SessionRefPicker } from "./session-ref-picker";
+import { useLeaveForm, type LeaveForm } from "./use-leave-form";
 import { MESSAGE_WIRE, useSaveSchedule } from "./use-save-schedule";
 import { WhenField } from "./when-field";
 
@@ -39,7 +40,8 @@ interface MessageFormProps {
   clockDiff: number | null;
   reread: () => Promise<SchedulesQueryResult | undefined>;
   onDone: (made?: Schedule) => void;
-  onLeave: () => void;
+  /** Away from it; `saved`, with nothing to ask about first. */
+  onLeave: (saved?: boolean) => void;
   onReload: () => void;
 }
 
@@ -48,22 +50,23 @@ function useMessageForm({ initial, opened, here, support, clockDiff, reread, onD
   const { t } = useTranslation();
   const wide = useMediaQuery("(min-width: 768px)");
   const [form, setForm] = useState(initial);
-  const [more, setMore] = useState(() => endIsPast(initial.expiresAt, Date.now()));
+  const [more, setMore] = useState(() => endProblem(initial.expiresAt, Date.now()) !== null);
   const change = (part: Partial<MessageForm>) => setForm((now) => ({ ...now, ...part }));
-  const saving = useSaveSchedule({ wire: MESSAGE_WIRE, opened, replaces: null, reread, onDone });
-  const leave = useLeaveForm(JSON.stringify(form) !== JSON.stringify(initial));
+  const saving = useSaveSchedule({ wire: MESSAGE_WIRE, opened, replaces: null, reread, onDone: (made) => leave.saved(() => onDone(made)) });
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+  const leave = useLeaveForm(saving.stored ? "nothing" : saving.saving ? "saving" : dirty ? "changes" : "nothing");
+  const goAway = () => void leave.close(() => onLeave(true));
 
   const nowMs = Date.now();
+  const wrongTime = timeProblem(form, opened && initial, nowMs);
   const lacks = !form.target
     ? t("pick a session first")
     : !form.message.trim()
       ? t("write the message first")
       : isTooLong(form.message)
         ? t("the message is too long: at most {{n}} KB", { n: MESSAGE_LIMIT / 1024 })
-        : timesAreWrong(form, opened && initial, nowMs)
-          ? t("pick a time that is still ahead")
-          : null;
-  const canSave = lacks === null && !saving.saving;
+        : wrongTime && t(wrongTime);
+  const canSave = lacks === null && !saving.saving && !saving.stored;
 
   const fields = (
     <>
@@ -133,27 +136,27 @@ function useMessageForm({ initial, opened, here, support, clockDiff, reread, onD
         onMine={() => void saving.saveMine(form)}
         onSaveAsNew={() => void saving.saveAsNew(form)}
         onRetryRetire={() => {}}
-        onLeave={onLeave}
+        onLeave={() => onLeave(true)}
       />
       <EditorButtons
-        note={lacks}
+        note={saving.stored ? null : lacks}
         canSave={canSave}
         saving={saving.saving}
-        onCancel={() => void leave(onLeave)}
+        onCancel={goAway}
         onSave={() => canSave && void saving.save(form)}
       />
     </>
   );
-  return { fields, footer, leave };
+  return { fields, footer, leave, goAway };
 }
 
 /** On the page of its own, from the list of tasks. */
 export function MessageEditor({ title, ...props }: Omit<MessageFormProps, "here" | "onDone"> & { title: string }) {
-  const { fields, footer, leave } = useMessageForm({ ...props, here: false, onDone: () => props.onLeave() });
+  const { fields, footer, goAway } = useMessageForm({ ...props, here: false, onDone: () => props.onLeave(true) });
   return (
     <EditorPage
       title={title}
-      onBack={() => void leave(props.onLeave)}
+      onBack={goAway}
       data-schedule-editor={props.opened ? "edit" : "new"}
       data-schedule-message=""
       footer={footer}
@@ -172,7 +175,7 @@ export function MessageDialogForm({
   onClose,
 }: {
   target: string;
-  leaveRef: RefObject<((go: () => void) => Promise<void>) | null>;
+  leaveRef: RefObject<LeaveForm["close"] | null>;
   onClose: () => void;
 }) {
   const { data } = useSchedulesOnce();
@@ -188,11 +191,11 @@ export function MessageDialogForm({
     // A new one is compared with nothing.
     reread: async () => undefined,
     onDone: (schedule) => (schedule ? setMade(schedule) : onClose()),
-    onLeave: onClose,
+    onLeave: () => onClose(),
     onReload: () => {},
   });
   useEffect(() => {
-    leaveRef.current = made ? null : leave;
+    leaveRef.current = made ? null : leave.close;
   });
   if (made) return <MessageScheduled schedule={made} onClose={onClose} />;
   return (

@@ -12,7 +12,7 @@ import { SETTINGS_GROUP_BOX_CLASS, SettingRow } from "@/features/settings/layout
 import { cn } from "@/lib/cn";
 import type { Schedule } from "../approval-model";
 import type { ScheduleSupport } from "../schedule-support";
-import { commonSet, endIsPast, missedOf, nameOf, optionsSet, type CommonForm, type EditorForm } from "./editor-model";
+import { commonSet, endProblem, missedOf, nameOf, optionsSet, type CommonForm, type EditorForm } from "./editor-model";
 import { SessionRefPicker } from "./session-ref-picker";
 
 const TOUCH = "max-md:h-11";
@@ -47,6 +47,7 @@ export function MoreOptions({
   const notices = support === "full";
   const set = session ? optionsSet(session.form, opened, { legacy: session.legacy, notices }) : commonSet(form, opened, { text, notices });
   const starts = session && !session.legacy ? session : null;
+  const endIsWrong = endProblem(form.expiresAt, nowMs);
 
   const rows: ReactNode[] = [
     <SettingRow key="name" label={t("name")} hint={t("Left empty, it is the first line of what to do.")}>
@@ -133,9 +134,9 @@ export function MoreOptions({
         label={t("until")}
         hint={t("Left empty, it goes on.")}
         labelExtra={
-          endIsPast(form.expiresAt, nowMs) && (
+          endIsWrong && (
             <p role="alert" data-signal="failed" className="mt-0.5 text-xs leading-[18px] text-danger">
-              {t("that time has already passed")}
+              {t(endIsWrong)}
             </p>
           )
         }

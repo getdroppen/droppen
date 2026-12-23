@@ -11,6 +11,7 @@ import type { Schedule } from "../fixtures/datasets/schedules.js";
 import { createClock } from "../fixtures/datasets/common.js";
 import { createMockServer, type MockServerState } from "../fixtures/mock-transport.js";
 import { getScenario } from "../fixtures/scenarios/index.js";
+import { localInputOf } from "../src/features/schedule/editor/editor-model.js";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
 
@@ -117,6 +118,8 @@ interface Opened {
   requests: (name: string) => unknown[];
   answers: Map<string, () => Response | Promise<Response>>;
   path: () => string;
+  /** Another page, as a link of the app opens it. */
+  go: (to: string) => Promise<void>;
 }
 
 async function open(t: TestContext, prepare?: (state: MockServerState) => void, at = HERE): Promise<Opened> {
@@ -162,6 +165,11 @@ async function open(t: TestContext, prepare?: (state: MockServerState) => void, 
     requests: (name) => asked.filter((r) => r.name === name).map((r) => r.body),
     answers,
     path: () => routes.state.location.href,
+    go: (to) =>
+      act(async () => {
+        void routes.navigate({ to });
+        await sleep(30);
+      }),
   };
 }
 
@@ -304,6 +312,47 @@ test("closing it asks once there is something to lose, and only then", async (t)
   await until("both closed", () => $$(QUESTION).length === 0);
 });
 
+test("another page asks too, and leaving means leaving", async (t) => {
+  const { go, path } = await open(t);
+  await openForm();
+  await type(MESSAGE, "Half a thought");
+  await go("/settings");
+  await until("the question", () => $$(QUESTION).length === 2);
+  assert.match($$(QUESTION)[1]!.textContent ?? "", /Leave without saving\?/);
+  await click($$(`${QUESTION} button`).find((b) => b.textContent === "keep editing"));
+  await until("the form alone", () => $$(QUESTION).length === 1);
+  assert.equal(path(), `/sessions/${HERE}`);
+  assert.equal($<HTMLTextAreaElement>(MESSAGE)?.value, "Half a thought");
+  await go("/settings");
+  await until("the question again", () => $$(QUESTION).length === 2);
+  await click($$(`${QUESTION} button`).find((b) => b.textContent === "leave"));
+  await until("the other page", () => path() === "/settings");
+});
+
+test("closed while it is being saved: asked about, and nothing comes up later", async (t) => {
+  const { answers, requests } = await open(t);
+  await openForm();
+  await type(MESSAGE, "Go on.");
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  answers.set("POST /api/schedules", async () => {
+    await held;
+    return Response.json({ error: "the disk is full" }, { status: 500 });
+  });
+  await click($(SAVE));
+  await until("the request", () => requests("POST /api/schedules").length === 1);
+  await escape();
+  await until("the question", () => $$(QUESTION).length === 2);
+  assert.match($$(QUESTION)[1]!.textContent ?? "", /still being saved/);
+  await click($$(`${QUESTION} button`).find((b) => b.textContent === "leave"));
+  await until("both closed", () => $$(QUESTION).length === 0);
+  await act(async () => {
+    release();
+    await sleep(30);
+  });
+  assert.equal($$(QUESTION).length, 0);
+});
+
 test("what cannot be sent is said, and what was written stays", async (t) => {
   const { answers, requests } = await open(t);
   await openForm();
@@ -314,10 +363,10 @@ test("what cannot be sent is said, and what was written stays", async (t) => {
   await type(MESSAGE, "字".repeat(5_461));
   assert.equal($<HTMLButtonElement>(SAVE)?.disabled, false);
 
-  await type('[aria-label="date and time"]', "2026-01-01T09:00");
+  await type('[aria-label="date and time"]', localInputOf(Date.now() - 3_600_000));
   assert.equal($<HTMLButtonElement>(SAVE)?.disabled, true);
-  assert.match(text("[data-schedule-lacks]"), /pick a time that is still ahead/);
-  await type('[aria-label="date and time"]', "2030-01-01T09:00");
+  assert.match(text("[data-schedule-lacks]"), /that time has already passed/);
+  await type('[aria-label="date and time"]', localInputOf(Date.now() + 7_200_000));
 
   answers.set("POST /api/schedules", () => Response.json({ error: `target session not found: ${HERE}` }, { status: 404 }));
   await type(MESSAGE, "Go on.");

@@ -114,7 +114,8 @@ export function registerScheduleRoutes(router: TypedRouter<paths>, state: Schedu
       ...(body.notifyOnFailure === undefined ? {} : { notifyOnFailure: body.notifyOnFailure || null }),
       updatedAt: new Date().toISOString(),
     };
-    if (body.enabled === undefined && existing.state !== "active") return replace(changed);
+    // Switching off changes only one that is on: what waits for approval goes on waiting.
+    if (!body.enabled && existing.state !== "active") return replace(changed);
     return replace(switched(changed, body.enabled ?? true));
   });
 

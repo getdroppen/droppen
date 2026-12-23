@@ -156,22 +156,23 @@ export function whenProblem(when: WhenState, nowMs: number): string | null {
   }
 }
 
-/** Whether an end is set and is over. */
-export function endIsPast(expiresAt: string, nowMs: number): boolean {
-  if (expiresAt === "") return false;
+/** What is wrong with the end of a task, as words to translate; null for nothing, or no end. */
+export function endProblem(expiresAt: string, nowMs: number): string | null {
+  if (expiresAt === "") return null;
   const end = momentOf(expiresAt);
-  return end === null || Date.parse(end) <= nowMs;
+  if (end === null) return "a clock change skips that time; pick another";
+  return Date.parse(end) <= nowMs ? "that time has already passed" : null;
 }
 
 /**
- * Whether the times of `form` keep it from being saved. The moment a one-time
- * task already has (`before`, as the form opened on it) is not for the form to
+ * What keeps the times of a form from being saved. The moment a one-time task
+ * already has (`before`, the form as it opened on it) is not for the form to
  * refuse: the task may be paused past it.
  */
-export function timesAreWrong(form: CommonForm, before: CommonForm | null, nowMs: number): boolean {
-  const its = before !== null && form.when.kind === "once" && JSON.stringify(form.when) === JSON.stringify(before.when);
-  if (whenProblem(form.when, nowMs) !== null && !its) return true;
-  return form.when.kind !== "once" && endIsPast(form.expiresAt, nowMs);
+export function timeProblem(form: CommonForm, before: CommonForm | null, nowMs: number): string | null {
+  const once = form.when.kind === "once";
+  if (once && before && JSON.stringify(form.when) === JSON.stringify(before.when)) return null;
+  return whenProblem(form.when, nowMs) ?? (once ? null : endProblem(form.expiresAt, nowMs));
 }
 
 export interface AgentPick {
@@ -423,6 +424,9 @@ function mergedAction(filled: Filled, keys: readonly ActionKey[], latest: StartA
   return merged as StartAction;
 }
 
+/** What the task is once `body` is saved, which another person's change may have settled. */
+const runsOnce = (body: ScheduleUpdate, latest: Schedule) => "at" in (body.trigger ?? latest.trigger);
+
 /** What was changed of the fields every task has, said against `latest`. `named` is the name the form stands for now. */
 export function commonUpdate(form: CommonForm, named: string, opened: Schedule, latest: Schedule): ScheduleUpdate {
   const untouched = commonOf(opened);
@@ -435,7 +439,7 @@ export function commonUpdate(form: CommonForm, named: string, opened: Schedule, 
   const missed = missedOf(form, opened);
   if (missed !== opened.missed) body.missed = missed;
   if (form.notifyOnFailure !== untouched.notifyOnFailure) body.notifyOnFailure = form.notifyOnFailure;
-  if (form.when.kind === "once") {
+  if (runsOnce(body, latest)) {
     // A one-time task takes none of these: what the recurring one had is cleared.
     if (latest.expiresAt) body.expiresAt = "";
     if (latest.maxRuns) body.maxRuns = 0;
@@ -458,8 +462,22 @@ export function updateBody(filled: Filled, opened: StartSessionSchedule, latest:
   const body = commonUpdate(form, nameOf(form), opened, latest);
   const keys = changedActionKeys(filled, opened, untouched);
   if (keys.length > 0) body.action = mergedAction(filled, keys, latest.action);
-  if (form.when.kind !== "once" && form.overlap !== untouched.overlap) body.overlap = form.overlap;
+  if (!runsOnce(body, latest) && form.overlap !== untouched.overlap) body.overlap = form.overlap;
   return Object.keys(body).length > 0 ? body : null;
+}
+
+/** Whether the form changed what only a recurring task has, and `latest` was made a one-time one meanwhile: that is not saved. */
+export function losesRecurring(
+  { form }: { form: CommonForm & Partial<Pick<EditorForm, "overlap">> },
+  opened: Schedule,
+  latest: Schedule,
+): boolean {
+  const untouched = commonOf(opened);
+  return (
+    "at" in latest.trigger &&
+    JSON.stringify(form.when) === JSON.stringify(untouched.when) &&
+    (form.expiresAt !== untouched.expiresAt || form.maxRuns !== untouched.maxRuns || (form.overlap ?? opened.overlap) !== opened.overlap)
+  );
 }
 
 /** One field somebody else changed while the form was open. */

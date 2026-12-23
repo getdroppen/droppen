@@ -4,7 +4,7 @@ import test from "node:test";
 import { createClock } from "../fixtures/datasets/common.js";
 import { createScheduleFixture, type Schedule } from "../fixtures/datasets/schedules.js";
 import type { SendMessageSchedule } from "../src/features/schedule/approval-model.js";
-import { momentOf, timesAreWrong } from "../src/features/schedule/editor/editor-model.js";
+import { losesRecurring, momentOf, timeProblem } from "../src/features/schedule/editor/editor-model.js";
 import {
   copyMessage,
   createMessageBody,
@@ -72,8 +72,18 @@ test("a copy of a single one whose time has passed is given one ahead", () => {
 
 test("a new one left open past its time is not saved for the past; one that has that time already is", () => {
   const form = newMessage("claude/a", now - 24 * 60 * MINUTE);
-  assert.equal(timesAreWrong(form, null, now), true);
-  assert.equal(timesAreWrong(form, form, now), false, "paused past its time, it can still be given another name");
+  assert.equal(timeProblem(form, null, now), "that time has already passed");
+  assert.equal(timeProblem(form, form, now), null, "paused past its time, it can still be given another name");
+});
+
+test("made a one-time task meanwhile: an end or a limit set here is known to be left out, and what it has now goes", () => {
+  const recurring = { ...standup, expiresAt: null, maxRuns: null } as SendMessageSchedule;
+  const once = { ...recurring, trigger: { at: new Date(now + 60 * MINUTE).toISOString() } } as SendMessageSchedule;
+  const form = { ...messageOf(recurring), message: "Something else.", maxRuns: "3" };
+  assert.equal(losesRecurring({ form }, recurring, once), true);
+  assert.deepEqual(Object.keys(updateMessageBody(form, recurring, once) ?? {}), ["action"]);
+  assert.equal(losesRecurring({ form: { ...form, maxRuns: "" } }, recurring, once), false);
+  assert.equal(losesRecurring({ form }, recurring, recurring), false);
 });
 
 test("the limit is in bytes, as the device counts them, without the space around", () => {

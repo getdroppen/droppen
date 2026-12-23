@@ -65,7 +65,7 @@ function valueText({ field }: FieldChange, value: unknown, t: TranslateFn, lang:
   return words ? t(words) : String(value);
 }
 
-function Panel({ tone, title, children, actions }: { tone: "warn" | "failed"; title: string; children?: ReactNode; actions?: ReactNode }) {
+export function Panel({ tone, title, children, actions }: { tone: "warn" | "failed"; title: string; children?: ReactNode; actions?: ReactNode }) {
   return (
     <div
       role="alert"
@@ -138,6 +138,18 @@ export function SaveNotices({
           }
         />
       );
+    case "kept":
+      return (
+        <Panel
+          tone="failed"
+          title={t("The new task is saved, but the old one was not deleted. {{reason}}", { reason: trouble.message })}
+          actions={
+            <Button variant="secondary" onClick={onLeave} className={TOUCH}>
+              {t("back to the list")}
+            </Button>
+          }
+        />
+      );
     default:
       return (
         <Panel
@@ -170,6 +182,11 @@ export function SaveNotices({
             ))}
           </ul>
           <p className="text-muted">{t("Saving yours changes only what you changed here; the rest stays as it is now.")}</p>
+          {trouble.loses && (
+            <p data-save-loses="" className="text-fg">
+              {t("It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.")}
+            </p>
+          )}
         </Panel>
       );
   }

@@ -1,41 +1,16 @@
 /*
  * What a schedule form stands in, whatever the task does: the sub-page of the
- * settings with the way back on top, the buttons that stay at the bottom, and
- * the question asked before what was filled in is lost.
+ * settings with the way back on top, and the buttons that stay at the bottom.
  */
 import { CaretLeftIcon } from "@phosphor-icons/react";
-import { useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { requestConfirm } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/cn";
-import { useUnsavedState } from "@/lib/unsaved-state";
 
 /** The settings page's column. */
 const COLUMN = "mx-auto w-full max-w-3xl";
-
-/** Away from a form: what was filled in is kept nowhere, so it is asked first. `dirty`: there is something to lose. */
-export function useLeaveForm(dirty: boolean): (go: () => void) => Promise<void> {
-  const { t } = useTranslation();
-  const asking = useRef(false);
-  useUnsavedState("settings-form", dirty);
-  return async (go) => {
-    if (!dirty) return go();
-    // The press that answers may reach what is under the question as well: that is no second one.
-    if (asking.current) return;
-    asking.current = true;
-    const sure = await requestConfirm(t("Leave without saving? What you changed here is lost."), {
-      danger: true,
-      confirmLabel: t("leave"),
-      cancelLabel: t("keep editing"),
-    });
-    setTimeout(() => {
-      asking.current = false;
-    });
-    if (sure) go();
-  };
-}
 
 export function EditorPage({
   title,

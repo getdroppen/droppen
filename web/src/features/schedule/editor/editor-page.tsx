@@ -113,7 +113,8 @@ export function ScheduleEditorPage({
 
   const { schedule } = copy;
   const known = result?.status === "ok" ? result.schedules : [];
-  const toList = () => void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true });
+  const toList = (saved = false) =>
+    void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true, ignoreBlocker: saved });
   const shared = {
     title: target.kind === "new" ? t("new task") : target.kind === "edit" ? t("edit task") : t("copy to a new task"),
     support: scheduleSupport(known, serverVersion),

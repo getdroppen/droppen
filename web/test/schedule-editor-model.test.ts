@@ -10,6 +10,7 @@ import {
   exprOf,
   formOf,
   localInputOf,
+  losesRecurring,
   missedOf,
   momentOf,
   nameOf,
@@ -17,12 +18,13 @@ import {
   optionsSet,
   switchWhen,
   updateBody,
+  timeProblem,
   whenOf,
   whenProblem,
   type EditorForm,
   type Filled,
 } from "../src/features/schedule/editor/editor-model.js";
-import { editorSearch, editorTarget } from "../src/features/schedule/editor/schedule-address.js";
+import { editorSearch, editorTarget, showsForm } from "../src/features/schedule/editor/schedule-address.js";
 import { scheduleSupport } from "../src/features/schedule/schedule-support.js";
 
 const DAY = 86_400_000;
@@ -151,6 +153,54 @@ test("mine over theirs: my fields, on the action as it is now", () => {
   // The same field on both sides is mine; one only they touched is not sent.
   assert.deepEqual(edit(opened, { name: "Mine" }, {}, latest), { name: "Mine" });
   assert.deepEqual(edit(opened, { title: "" }, {}, latest)?.action, (({ title: _t, ...rest }) => rest)(latest.action));
+});
+
+test("made recurring meanwhile, its end, limit and delay are theirs to keep, whatever the form still shows", () => {
+  const opened = schedule({ trigger: { at: iso(NOW + DAY) }, missed: "run_once" });
+  const latest = schedule({ missed: "run_once", expiresAt: iso(NOW + 30 * DAY), maxRuns: 5, jitterSeconds: 60 });
+  const body = edit(opened, { prompt: "Look twice." }, {}, latest);
+  assert.deepEqual(body, { action: { ...latest.action, prompt: "Look twice." } });
+  const moved = edit(opened, { when: { ...formOf(opened).when, at: localInputOf(NOW + 2 * DAY) } }, {}, latest)!;
+  assert.deepEqual([moved.expiresAt, moved.maxRuns, moved.jitterSeconds], ["", 0, 0], "given a time of its own here, it runs once again");
+});
+
+test("made a one-time task meanwhile, it is sent nothing it would be refused for, and what is left out is known", () => {
+  const opened = schedule();
+  const latest = schedule({ trigger: { at: iso(NOW + DAY) } });
+  const change = { prompt: "Look twice.", maxRuns: "3", overlap: "allow" as const, expiresAt: localInputOf(NOW + 9 * DAY) };
+  assert.deepEqual(edit(opened, change, {}, latest), { action: { ...latest.action, prompt: "Look twice." } });
+  assert.equal(losesRecurring(filled(opened, change), opened, latest), true);
+  assert.equal(losesRecurring(filled(opened, { prompt: "Look twice." }), opened, latest), false, "nothing of that was changed here");
+  assert.equal(losesRecurring(filled(opened, change), opened, opened), false, "it is recurring still");
+  const weekly = { ...change, when: switchWhen(formOf(opened).when, "weekly", NOW) };
+  assert.equal(losesRecurring(filled(opened, weekly), opened, latest), false, "mine makes it recurring again");
+  assert.equal(edit(opened, weekly, {}, latest)!.maxRuns, 3);
+});
+
+test("what keeps a time from being saved is said as it is", () => {
+  const form = formOf(schedule());
+  const problem = (over: Partial<EditorForm>, before: EditorForm | null = null) => timeProblem({ ...form, ...over }, before, NOW);
+  assert.equal(problem({}), null);
+  assert.equal(problem({ when: { ...form.when, kind: "weekly", days: [] } }), "pick at least one day");
+  assert.match(problem({ when: { ...form.when, kind: "cron", expr: "0 9 * *" } })!, /five fields/);
+  assert.equal(problem({ expiresAt: localInputOf(NOW - DAY) }), "that time has already passed");
+  // No clock shows it, as none shows an hour that a change to summer time skips.
+  assert.equal(problem({ expiresAt: `${new Date(NOW).getFullYear() + 1}-02-30T09:00` }), "a clock change skips that time; pick another");
+  assert.equal(problem({ expiresAt: localInputOf(NOW + DAY) }), null);
+  const past = { ...form, when: { ...form.when, kind: "once" as const, at: localInputOf(NOW - DAY) } };
+  assert.equal(timeProblem(past, null, NOW), "that time has already passed");
+  assert.equal(timeProblem({ ...past, name: "Other" }, past, NOW), null, "the moment it already has");
+  assert.equal(problem({ when: past.when, expiresAt: localInputOf(NOW - DAY) }, past), null, "a one-time task has no end");
+});
+
+test("only the address of a form is one, so only there may a phone's own bars go", () => {
+  const section = "scheduled tasks";
+  assert.equal(showsForm({ section, schedule: "new" }), true);
+  assert.equal(showsForm({ section, schedule: "copy:task" }), true);
+  assert.equal(showsForm({ schedule: "new" }), false, "that is the first page of the settings");
+  assert.equal(showsForm({ section: "general", schedule: "new" }), false);
+  assert.equal(showsForm({ section, schedule: "" }), false, "that is the list");
+  assert.equal(showsForm({ section }), false);
 });
 
 test("what somebody else changed, field by field", () => {
@@ -310,7 +360,7 @@ test("what is set out of sight is counted, and a form nobody touched there count
     notifyOnFailure: "claude/b",
     missed: "run_once" as const,
     overlap: "allow" as const,
-    expiresAt: "2030-01-01T09:00",
+    expiresAt: localInputOf(NOW + 30 * DAY),
     maxRuns: "3",
   };
   assert.equal(optionsSet(set, null, all), 9);

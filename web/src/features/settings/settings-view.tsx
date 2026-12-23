@@ -15,7 +15,7 @@ import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { AccessSection } from "@/features/settings/access-section";
 import { SettingsUpdatesRow } from "@/features/updates/updates-row";
-import { SCHEDULES_SECTION } from "@/features/schedule/editor/schedule-address";
+import { showsForm } from "@/features/schedule/editor/schedule-address";
 import { ScheduleSection } from "@/features/settings/schedule-section";
 import { SECTION_LABEL, sectionsFor, settingsSection, type SectionId } from "@/features/settings/sections";
 import {
@@ -759,7 +759,7 @@ export function SettingsView() {
   }, [section, search.provider, machine]);
   const View = SECTION_VIEW[section];
   // On a phone an open form has the screen to itself, with its own way back.
-  const formOpen = section === SCHEDULES_SECTION && search.schedule !== undefined;
+  const formOpen = showsForm(search);
   return (
     <>
       <Panel className="max-md:hidden">

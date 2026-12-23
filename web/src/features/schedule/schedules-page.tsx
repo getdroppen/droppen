@@ -5,7 +5,7 @@
  * are over, folded away.
  */
 import { CaretRightIcon, ClockIcon, PlusIcon } from "@phosphor-icons/react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSettings } from "@/app/global-feed";
 import { Button } from "@/components/ui/button";
@@ -14,12 +14,15 @@ import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint } from "@/featur
 import { SettingsPage } from "@/features/settings/settings-page";
 import { useMachineInfo } from "@/lib/machines/context";
 import { LOCAL } from "@/lib/machines/key";
-import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult } from "./approval-model";
+import { pendingApprovalSchedules, plainName, type Schedule, type SchedulesQueryResult } from "./approval-model";
 import { deviceClockDiff } from "./device-time";
+import { Panel } from "./editor/save-notices";
 import { useOpenEditor } from "./editor/use-open-editor";
 import { usePendingScheduleApproval } from "./pending-approvals";
 import { ScheduleRow, UnsupportedScheduleRow } from "./schedule-row";
 import { formatSpan } from "./schedule-words";
+import { useStillOn } from "./still-on";
+import { useToggleSchedule } from "./use-schedule-actions";
 
 type LoadedSchedules = Extract<SchedulesQueryResult, { status: "ok" }>;
 
@@ -102,6 +105,37 @@ function useLastList(result: SchedulesQueryResult | undefined): LoadedSchedules 
   const list = result?.status === "ok" ? result : result?.status === "forbidden" ? null : kept;
   if (list !== kept) setKept(list);
   return list;
+}
+
+/** A task that was to go off for the new one in its place, and did not: the form that said so may have been left. */
+function StillOnNotice({ schedules }: { schedules: readonly Schedule[] }) {
+  const { t } = useTranslation();
+  const still = useStillOn(schedules);
+  const toggle = useToggleSchedule(still?.old.id ?? "");
+  const notice = useRef<HTMLDivElement>(null);
+  const oldId = still?.old.id;
+  // The list opens where it was left, and this is at its top.
+  useEffect(() => {
+    const area = oldId === undefined ? null : notice.current?.closest("[data-settings-page]");
+    if (area) area.scrollTop = 0;
+  }, [oldId]);
+  if (!still) return null;
+  return (
+    <div ref={notice}>
+      <Panel
+        tone="failed"
+        title={t("“{{name}}” could not be switched off, so it is on beside the new task in its place. {{reason}}", {
+          name: plainName(still.old.name),
+          reason: toggle.error?.message ?? still.reason,
+        })}
+        actions={
+          <Button variant="secondary" disabled={toggle.isPending} onClick={() => toggle.mutate(false)} className="pointer-coarse:h-11">
+            {t("switch the old one off again")}
+          </Button>
+        }
+      />
+    </div>
+  );
 }
 
 /** Start the page's scroll area at `top`, and say how far down it is as the page goes. */
@@ -208,6 +242,7 @@ export function SchedulesPage({
           {list && <DeviceTimeHint schedules={schedules} />}
         </div>
 
+        <StillOnNotice schedules={schedules} />
         {approval.topSection}
 
         {list && failure && (

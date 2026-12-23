@@ -18,6 +18,67 @@ const ALL_SETTINGS_SECTIONS = [
   { id: "desktop app", label: "Desktop app" },
 ];
 
+/**
+ * Scheduled tasks on a device from before `/api/schedules`: its own list, with
+ * the form in it, whatever form the address asks for. On a phone the way to
+ * the other categories stays.
+ */
+async function checkOldDeviceForm({ base, context, theme, view, fail }) {
+  const page = await context.newPage();
+  try {
+    await page.goto(
+      `${base}ui-audit/index.html?fixture=settings-view&theme=${theme}&lang=en&schedules=absent&section=scheduled%20tasks&schedule=new`,
+    );
+    await page.waitForSelector("[data-scheduled-task]", { timeout: 10_000 });
+    await page.evaluate(() => document.fonts.ready);
+    const phone = view.name === "mobile";
+    const navigation = page.locator(`${phone ? "header" : "aside"} [data-settings-section="general"]`).first();
+    if (!(await navigation.isVisible())) {
+      fail("settings-view.old-schedules.navigation", false, "an older device's scheduled tasks leave the other categories in reach");
+    }
+
+    await page.locator('[data-scheduled-task] button[aria-label="edit task"]').first().click();
+    await page.waitForSelector('[data-task-form="edit"]', { timeout: 5_000 });
+    const edit = await page.evaluate(() => {
+      const form = document.querySelector('[data-task-form="edit"]');
+      const panel = form?.closest("[data-list-panel]") ?? null;
+      if (!form) return null;
+      const fs = getComputedStyle(form);
+      return {
+        inPanel: Boolean(panel),
+        panelBorderTop: panel ? getComputedStyle(panel).borderTopWidth : null,
+        formBorder: `${fs.borderTopWidth} ${fs.borderLeftWidth} ${fs.borderTopLeftRadius}`,
+        overflow: form.scrollWidth > form.clientWidth + 1,
+      };
+    });
+    if (!edit || !edit.inPanel || edit.panelBorderTop !== "1px" || edit.formBorder !== "0px 0px 0px" || edit.overflow) {
+      fail("settings-view.old-schedules.edit", edit, "the inline edit form stands in the row's border-t panel with no box of its own and no overflow");
+    }
+    await page.locator('[data-task-form="edit"] button', { hasText: /^cancel$/i }).click();
+
+    await page.locator("button", { hasText: /add scheduled task/i }).click();
+    await page.waitForSelector('[data-task-form="add"]', { timeout: 5_000 });
+    const add = await page.evaluate(() => {
+      const form = document.querySelector('[data-task-form="add"]');
+      const box = document.querySelector("[data-settings-group-box]");
+      if (!form || !box) return null;
+      const s = getComputedStyle(form);
+      return {
+        padding: `${s.paddingTop} ${s.paddingLeft}`,
+        sameBackground: s.backgroundColor === getComputedStyle(box).backgroundColor,
+        frame: `${s.borderTopWidth} ${s.borderTopLeftRadius}`,
+      };
+    });
+    const pad = phone ? "12px 12px" : "16px 16px";
+    if (!add || add.padding !== pad || !add.sameBackground || add.frame !== "1px 6px") {
+      fail("settings-view.old-schedules.add", add, `the add form is a framed group box (${pad} padding, 1px 6px border, the box's background)`);
+    }
+    return { edit, add };
+  } finally {
+    await page.close();
+  }
+}
+
 export function createSettingsViewCheck(ctx) {
   const { base, out, results, failures, snap } = ctx;
 
@@ -578,74 +639,61 @@ export function createSettingsViewCheck(ctx) {
           }
         }
         if (id === "scheduled tasks") {
+          // The form is a page of its own, for a new task and for a change alike.
+          const measureForm = () =>
+            page.evaluate(() => {
+              const form = document.querySelector("[data-schedule-editor]");
+              const area = form?.querySelector("[data-settings-page]") ?? null;
+              const column = form?.querySelector("[data-settings-column]") ?? null;
+              const composer = form?.querySelector("[data-schedule-composer]") ?? null;
+              const footer = form?.querySelector("[data-schedule-footer]") ?? null;
+              const save = form?.querySelector("[data-schedule-save]") ?? null;
+              const more = form?.querySelector("[data-schedule-more] [data-settings-group-box]") ?? null;
+              if (!area || !column || !composer || !footer || !save || !more) return null;
+              const box = (el) => el.getBoundingClientRect();
+              const frame = getComputedStyle(more);
+              return {
+                overflow: area.scrollWidth > area.clientWidth + 1,
+                columnWidth: +box(column).width.toFixed(1),
+                footerDelta: +Math.abs(box(footer.firstElementChild).left - box(column).left).toFixed(1),
+                saveInView: box(save).top >= 0 && box(save).bottom <= innerHeight,
+                saveHeight: +box(save).height.toFixed(1),
+                composerGap: +(box(footer).top - box(composer).bottom).toFixed(1),
+                moreFrame: `${frame.borderTopWidth} ${frame.borderTopLeftRadius}`,
+                nestedFrames: more.querySelectorAll("[data-settings-group-box]").length,
+              };
+            });
+          const checkForm = async (kind) => {
+            await page.waitForSelector(`[data-schedule-editor="${kind}"]`, { timeout: 5_000 });
+            await page.locator("[data-schedule-more] > button").click();
+            const form = await measureForm();
+            sample[`schedule-${kind}`] = form;
+            const phone = view.name === "mobile";
+            if (
+              !form ||
+              form.overflow ||
+              form.columnWidth > 768 ||
+              form.footerDelta > 1.5 ||
+              !form.saveInView ||
+              form.saveHeight !== (phone ? 44 : 32) ||
+              (phone && Math.abs(form.composerGap) > 1.5) ||
+              form.moreFrame !== "1px 6px" ||
+              form.nestedFrames > 0
+            ) {
+              fail(
+                `settings-view.schedule-form.${kind}`,
+                form,
+                "scheduled task form: a column of at most 48rem with no sideways scroll, save in view and in line with it, one framed group of options, and on a phone the composer right above the buttons",
+              );
+            }
+            await page.locator("[data-schedule-footer] button", { hasText: /^cancel$/i }).click();
+            await page.waitForSelector("[data-schedules-list]", { timeout: 5_000 });
+          };
           await page.locator('[data-testid="actions-schedule-sched-daily-digest"]').click();
           await page.locator('[data-testid="edit-schedule-sched-daily-digest"]').click();
-          await page.waitForSelector('[data-task-form="edit"]', { timeout: 5_000 });
-          const editCheck = await page.evaluate(() => {
-            const form = document.querySelector('[data-task-form="edit"]');
-            const panel = form?.closest("[data-list-panel]") ?? null;
-            if (!form) return null;
-            const fs = getComputedStyle(form);
-            const ps = panel ? getComputedStyle(panel) : null;
-            return {
-              inPanel: Boolean(panel),
-              panelBorderTop: ps?.borderTopWidth ?? null,
-              formBorderTop: fs.borderTopWidth,
-              formBorderLeft: fs.borderLeftWidth,
-              formRadius: fs.borderTopLeftRadius,
-              formOverflow: form.scrollWidth > form.clientWidth + 1,
-            };
-          });
-          sample.scheduleEdit = editCheck;
-          if (
-            !editCheck ||
-            !editCheck.inPanel ||
-            editCheck.panelBorderTop !== "1px" ||
-            editCheck.formBorderTop !== "0px" ||
-            editCheck.formBorderLeft !== "0px" ||
-            editCheck.formRadius !== "0px" ||
-            editCheck.formOverflow
-          ) {
-            fail(
-              "settings-view.no-nested-box.schedule-edit",
-              editCheck,
-              "inline scheduled task edit form renders inside ListRow border-t panel with zero nested box and zero overflow",
-            );
-          }
-          await page.locator('[data-task-form="edit"] button', { hasText: /^cancel$/i }).click();
+          await checkForm("edit");
           await page.locator("[data-schedule-new]").click();
-          await page.waitForSelector('[data-task-form="add"]', { timeout: 5_000 });
-          const addCheck = await page.evaluate(() => {
-            const form = document.querySelector('[data-task-form="add"]');
-            const listBox = document.querySelector("[data-settings-group-box]");
-            if (!form) return null;
-            const s = getComputedStyle(form);
-            return {
-              paddingTop: parseFloat(s.paddingTop),
-              paddingLeft: parseFloat(s.paddingLeft),
-              backgroundColor: s.backgroundColor,
-              cardBg: listBox ? getComputedStyle(listBox).backgroundColor : null,
-              borderTopWidth: s.borderTopWidth,
-              borderRadius: s.borderTopLeftRadius,
-            };
-          });
-          sample.scheduleAdd = addCheck;
-          const expectedPad = view.name === "mobile" ? 12 : 16;
-          if (
-            !addCheck ||
-            addCheck.paddingTop !== expectedPad ||
-            addCheck.paddingLeft !== expectedPad ||
-            addCheck.backgroundColor !== addCheck.cardBg ||
-            addCheck.borderTopWidth !== "1px" ||
-            addCheck.borderRadius !== "6px"
-          ) {
-            fail(
-              "settings-view.schedule-add-form-chrome",
-              addCheck,
-              `add scheduled task form matches framed group box (bg-card, ${expectedPad}px padding, 1px 6px outer border)`,
-            );
-          }
-          await page.locator('[data-task-form="add"] button', { hasText: /^cancel$/i }).click();
+          await checkForm("new");
         }
 
         // First heading/header/box inside each category aligns with the column's left edge (<= 2.5px).
@@ -693,6 +741,8 @@ export function createSettingsViewCheck(ctx) {
           }
         }
       }
+
+      const oldSchedules = await checkOldDeviceForm({ base, context, theme, view, fail });
 
       // DevicePicker checks: 24px borderless ghost, desktop on its own row under PanelHeader,
       // untruncated long hostname across all 4 locales (en, zh-CN, zh-TW, ja) at 1280 and 1440.
@@ -804,6 +854,7 @@ export function createSettingsViewCheck(ctx) {
         devicePickerMatrix,
         edgeSummary,
         sections,
+        oldSchedules,
       });
     } finally {
       await page.close();
