@@ -31,7 +31,10 @@ export function nextRunOf(expr: string, now: number, aheadMinutes = 0): string |
   return next ? new Date(next.getTime() - ahead).toISOString() : null;
 }
 
-function schedule(clock: Clock, fields: Pick<Schedule, "id" | "name" | "trigger" | "action"> & Partial<Schedule>): Schedule {
+/** The clock the preview is made at, and how far the device's own is ahead of it. */
+type DeviceClock = Clock & { deviceAheadMinutes?: number };
+
+function schedule(clock: DeviceClock, fields: Pick<Schedule, "id" | "name" | "trigger" | "action"> & Partial<Schedule>): Schedule {
   const base: Schedule = {
     ...fields,
     state: fields.state ?? "active",
@@ -53,7 +56,7 @@ function schedule(clock: Clock, fields: Pick<Schedule, "id" | "name" | "trigger"
     notifyOnFailure: fields.notifyOnFailure ?? null,
   };
   if (base.state === "active" && !base.problem && fields.nextRunAt === undefined) {
-    base.nextRunAt = "cron" in base.trigger ? nextRunOf(base.trigger.cron, clock.now) : base.trigger.at;
+    base.nextRunAt = "cron" in base.trigger ? nextRunOf(base.trigger.cron, clock.now, clock.deviceAheadMinutes) : base.trigger.at;
   }
   return base;
 }
@@ -156,16 +159,17 @@ export interface ScheduleFixture {
 }
 
 /** One task of every kind and state, each with runs that led there. */
-export function createScheduleFixture(clock: Clock = createClock()): ScheduleFixture {
+export function createScheduleFixture(clock: DeviceClock = createClock()): ScheduleFixture {
   const runs = new Map<string, ScheduleRun[]>();
   const withRuns = (made: Schedule, history: ScheduleRun[]): Schedule => {
     runs.set(made.id, history);
     return { ...made, lastRun: history[0] ?? null, runCount: made.runCount || history.length };
   };
-  // Yesterday's nine o'clock, whatever hour the preview opens at.
-  const nine = new Date(clock.now);
+  // The device's last nine o'clock, whatever hour the preview opens at.
+  const there = clock.now + (clock.deviceAheadMinutes ?? 0) * MINUTE;
+  const nine = new Date(there);
   nine.setHours(9, 0, 4, 0);
-  const sinceNine = clock.now - nine.getTime() + (nine.getTime() > clock.now ? DAY : 0);
+  const sinceNine = there - nine.getTime() + (nine.getTime() > there ? DAY : 0);
   const daily = (days: number) => sinceNine + days * DAY;
   const [checkout, tokens, eviction] = ["claude/sess-checkout-retry", "claude/sess-design-tokens", "claude/sess-cache-eviction"];
 

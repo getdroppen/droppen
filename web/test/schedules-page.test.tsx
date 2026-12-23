@@ -52,6 +52,9 @@ async function choose(id: string, item: string) {
 
 const expand = (id: string) => click($(`${row(id)} button[aria-expanded]`));
 
+/** The rows' own errors, as shown. */
+const rowErrors = (id: string) => [...document.querySelectorAll(`${row(id)} [role="alert"]`)].map((error) => error.textContent);
+
 interface Opened {
   state: MockServerState;
   /** Every request made, as "GET /api/schedules". */
@@ -60,7 +63,17 @@ interface Opened {
   answers: Map<string, () => Response | Promise<Response>>;
   feed: ReturnType<typeof createGlobalFeedStore>;
   refetch: () => Promise<void>;
+  /** Show the same page for another device, whose schedules answer as `list` does. */
+  goTo: (machine: string, list: () => Response) => Promise<void>;
   errors: unknown[];
+}
+
+/** The device the page is shown for, changed under it as the settings page's own menu does. */
+let showDevice: (machine: string) => void;
+function OnDevice({ children }: { children: React.ReactNode }) {
+  const [machine, setMachine] = React.useState<string>(LOCAL);
+  showDevice = setMachine;
+  return <harness.MachineProvider machine={machine}>{children}</harness.MachineProvider>;
 }
 
 async function open(
@@ -94,14 +107,18 @@ async function open(
   } as FeedContent);
   const page = await harness.mountTree(
     <GlobalFeedContext.Provider value={feed}>
-      <ScheduleSection />
+      <OnDevice>
+        <ScheduleSection />
+      </OnDevice>
       <ConfirmHost />
     </GlobalFeedContext.Provider>,
     { withRouter: true, initialEntries: ["/settings"], flushMs: 40 },
   );
+  const others: string[] = [];
   t.after(() => {
     page.unmount();
     server.dispose();
+    for (const machine of others) closeMachine(machine);
     closeMachine(LOCAL, { evenTheHome: true });
   });
   return {
@@ -110,6 +127,19 @@ async function open(
     answers,
     feed,
     errors: page.errors,
+    goTo: async (machine, list) => {
+      others.push(machine);
+      harness.registry.openMachine(machine, {
+        ...server.transport,
+        fetch: async (request: Request) =>
+          new URL(request.url, "http://device.test").pathname === "/api/schedules" ? list() : Response.json({ error: "not here" }, { status: 404 }),
+        openSocket: harness.noopSocket,
+      } as Transport);
+      await act(async () => {
+        showDevice(machine);
+        await sleep(20);
+      });
+    },
     refetch: () =>
       act(async () => {
         await page.queryClient.invalidateQueries();
@@ -181,7 +211,7 @@ test("every kind of task says when, what and how it last went", async (t) => {
   assert.match(text(`${row("sched-daily-digest")} [data-schedule-next]`), /^(today|tomorrow) 09:00$/);
 
   assert.match(text(`${row("sched-standup-note")} [data-schedule-target]`), /^message to .+webhook/i, "by the session's title, not its id");
-  assert.equal(news("sched-standup-note"), "delivered");
+  assert.equal(news("sched-standup-note"), "delivered when sent");
   assert.equal(news("sched-release-reminder"), "queued when sent");
   assert.equal(news("sched-hourly-audit"), "skipped: the run before was not over");
   assert.match(news("sched-nightly-bench"), /^failed: the working directory does not exist/);
@@ -379,6 +409,53 @@ test("a one-time task whose time has passed cannot be switched on", async (t) =>
   assert.equal(text(`${row("sched-once-cleanup")} [data-schedule-next]`), "paused; its time has passed");
   await click(toggle);
   assert.equal(asked.some((name) => name.startsWith("PATCH")), false);
+  assert.equal(toggle.getAttribute("aria-label"), "its time has passed, so there is nothing to switch on");
+});
+
+for (const [what, status, request, attempt] of [
+  ["switching", 404, "PATCH", () => click($(`${row("sched-daily-digest")} [role="switch"]`))],
+  ["switching", 409, "PATCH", () => click($(`${row("sched-daily-digest")} [role="switch"]`))],
+  ["running now", 404, "POST", () => choose("sched-daily-digest", "run")],
+  ["running now", 409, "POST", () => choose("sched-daily-digest", "run")],
+  [
+    "deleting",
+    404,
+    "DELETE",
+    async () => {
+      await choose("sched-daily-digest", "delete");
+      await until("the question", () => $('[role="dialog"]') !== null);
+      await click(button('[role="dialog"]', /^delete$/));
+    },
+  ],
+] as const) {
+  test(`${what} a task that changed elsewhere (${status}) says so and shows it as it is now`, async (t) => {
+    const { answers, asked, state } = await open(t, "settings-schedules");
+    await listed();
+    const path = `/api/schedules/sched-daily-digest${request === "POST" ? "/run" : ""}`;
+    answers.set(`${request} ${path}`, () => Response.json({ error: "it changed elsewhere" }, { status }));
+    const daily = state.schedules.schedules.find((s) => s.id === "sched-daily-digest")!;
+    daily.name = "Renamed elsewhere";
+    const reads = () => asked.filter((name) => name === "GET /api/schedules").length;
+    const before = reads();
+    await attempt();
+    await until("the reason", () => rowErrors("sched-daily-digest").length === 1);
+    await until("the list as it is now", () => text(row("sched-daily-digest")).includes("Renamed elsewhere"));
+    assert.equal(reads(), before + 1);
+  });
+}
+
+test("two things that fail for the same reason say it once", async (t) => {
+  const { answers } = await open(t, "settings-schedules");
+  await listed();
+  const offline = () => Response.json({ error: "machine_offline" }, { status: 503 });
+  answers.set("PATCH /api/schedules/sched-daily-digest", offline);
+  answers.set("POST /api/schedules/sched-daily-digest/run", offline);
+  await click($(`${row("sched-daily-digest")} [role="switch"]`));
+  await until("the first", () => rowErrors("sched-daily-digest").length === 1);
+  await choose("sched-daily-digest", "run");
+  await until("the second answer", () => $('[data-schedule-details="sched-daily-digest"]') !== null);
+  await act(() => sleep(50));
+  assert.equal(rowErrors("sched-daily-digest").length, 1);
 });
 
 test("run now opens the runs with the new one first, from the menu and from beside them", async (t) => {
@@ -469,6 +546,47 @@ test("a refresh that fails keeps the list and says so; a refusal shows nothing o
   assert.equal(button("[data-schedules-page]", /retry/), undefined, "asking again would not help");
 });
 
+for (const [name, answer] of [
+  ["an error", () => Response.json({ error: "the schedules could not be read" }, { status: 500 })],
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+] as const) {
+  test(`a list that was refused stays away when the next refresh brings ${name}`, async (t) => {
+    const { answers, refetch } = await open(t, "settings-schedules");
+    await listed();
+    await click($("[data-schedule-new]"));
+    await until("the form", () => $('[data-task-form="add"]') !== null);
+    answers.set("GET /api/schedules", () => Response.json({ error: "limited_device" }, { status: 403 }));
+    await refetch();
+    await until("the refusal", () => $('[data-schedules-page="forbidden"]') !== null);
+    assert.equal($("[data-task-form]"), null, "no form for what may not be seen");
+    answers.set("GET /api/schedules", answer);
+    await refetch();
+    await until("the failure", () => $('[data-schedules-page="forbidden"]') === null);
+    assert.equal($('[data-schedules-page="list"]'), null);
+    assert.equal(document.querySelectorAll("[data-schedule]").length, 0);
+    assert.equal($("[data-schedule-new]"), null);
+    answers.delete("GET /api/schedules");
+    await refetch();
+    await listed();
+  });
+}
+
+test("another device is another page: neither the form nor the list of the last one stays", async (t) => {
+  const { goTo } = await open(t, "settings-schedules");
+  await listed();
+  await click($("[data-schedule-new]"));
+  await until("the form", () => $('[data-task-form="add"]') !== null);
+  await goTo("d-kitchen", () => Response.json({ error: "the schedules could not be read" }, { status: 500 }));
+  await until("the other device's answer", () => $('[data-schedules-page="error"]') !== null);
+  assert.equal($("[data-task-form]"), null);
+  assert.equal(document.querySelectorAll("[data-schedule]").length, 0);
+
+  await goTo("d-attic", () => Response.json({ schedules: [], total: 0 }));
+  await listed();
+  assert.equal($("[data-task-form]"), null);
+  assert.ok($("[data-schedule-new]"), "a new one can be begun here");
+});
+
 test("a device that fails from the start says why, offers a retry, and does not fall back to the old list", async (t) => {
   const { state } = await open(t, "settings-schedules-error");
   await until("the reason", () => $('[data-schedules-page="error"]') !== null);
@@ -488,17 +606,26 @@ test("an empty list says so and offers the first task", async (t) => {
   assert.ok($("[data-schedule-new]"));
 });
 
-test("the page says whose clock it is, and how far off only when that is certain", async (t) => {
-  // Next to the date line one task alone leaves two zones a day apart, and the page says nothing.
+/**
+ * Next to the date line one task alone leaves two zones a day apart, and the
+ * page says nothing: these tests are in Berlin. After midday, a daily task's next
+ * run is less than a day off however they move it; no clock changes that week.
+ */
+function afternoonInBerlin(t: TestContext) {
   const zone = process.env.TZ;
   process.env.TZ = "Europe/Berlin";
   t.after(() => {
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;
   });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-20T11:30:00.000Z") });
+}
+
+test("the page says whose clock it is, and how far off only when that is certain", async (t) => {
+  afternoonInBerlin(t);
   const { state, refetch } = await open(t, "settings-schedules");
   await listed();
-  assert.equal(text("[data-schedule-clock]"), "Recurring times are this device's.");
+  assert.equal(text("[data-schedule-clock]"), "Recurring times are this device's.", "the same clock: nothing more to say");
   const daily = state.schedules.schedules.find((s) => s.id === "sched-daily-digest")!;
   const only = (hours: number) => {
     state.schedules = {
@@ -513,4 +640,34 @@ test("the page says whose clock it is, and how far off only when that is certain
   only(-2.5);
   await refetch();
   await until("behind", () => /Its clock is 2 h 30 min behind yours\./.test(text("[data-schedule-clock]")));
+  assert.match(text("[data-schedule-clock]"), /yours\. One-time tasks, next runs and run records are in your time\.$/);
+  // One run far off, at an hour no clock here will show: how far apart they are now is anyone's guess.
+  state.schedules = {
+    schedules: [{ ...daily, trigger: { cron: "0 9 1 7 *" }, nextRunAt: "2027-07-01T15:00:00.000Z" }],
+    total: 1,
+    unsupported: [],
+  };
+  await refetch();
+  await until("not known", () => $('[data-schedule-clock="unknown"]') !== null);
+  assert.equal(
+    text("[data-schedule-clock]"),
+    "Recurring times are this device's. One-time tasks, next runs and run records are in your time.",
+  );
+});
+
+test("a device three hours behind, with every kind of task: the difference, and whose clock the rest is on", async (t) => {
+  afternoonInBerlin(t);
+  await open(t, "settings-schedules-other-clock");
+  await listed();
+  assert.equal(
+    text("[data-schedule-clock]"),
+    "Recurring times are this device's. Its clock is 3 h behind yours. One-time tasks, next runs and run records are in your time.",
+  );
+  assert.equal(text(`${row("sched-daily-digest")} [data-schedule-next]`), "tomorrow 12:00", "nine o'clock there");
+
+  const { zhCN } = await import("../src/i18n/zh-CN.js");
+  harness.i18next.addResourceBundle("zh-CN", "translation", zhCN);
+  t.after(() => harness.i18next.changeLanguage("en"));
+  await act(() => harness.i18next.changeLanguage("zh-CN"));
+  assert.equal(text("[data-schedule-clock]"), "循环任务按这台设备的时间。它的时钟比你这里慢 3 小时。一次性任务、下次时间和运行记录按你这里的时间。");
 });

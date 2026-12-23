@@ -6,10 +6,13 @@
  */
 import { useSchedules } from "@/features/schedule/approval-model";
 import { SchedulesPage } from "@/features/schedule/schedules-page";
+import { useMachine } from "@/lib/machines/context";
 import { LegacyScheduleSection } from "./legacy-schedule-section";
 
 export function ScheduleSection() {
+  const machine = useMachine();
   const query = useSchedules();
-  if (query.data?.status === "unsupported") return <LegacyScheduleSection />;
-  return <SchedulesPage result={query.data} onRetry={() => void query.refetch()} retrying={query.isFetching} />;
+  // Another device is another page: a form filled in for this one is not saved to that one.
+  if (query.data?.status === "unsupported") return <LegacyScheduleSection key={machine} />;
+  return <SchedulesPage key={machine} result={query.data} onRetry={() => void query.refetch()} retrying={query.isFetching} />;
 }
