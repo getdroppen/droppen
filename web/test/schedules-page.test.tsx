@@ -503,7 +503,7 @@ test("delete asks first, names the task with its hidden characters, and leaves t
   await until("the focus", () => document.activeElement === $("[data-schedule-new]"));
 });
 
-test("what starts a session is changed or done again from its menu, and what is over only done again", async (t) => {
+test("a task is changed or done again from its menu, and one that is over only done again", async (t) => {
   await open(t, "settings-schedules");
   await listed();
   await click($("[data-finished-schedules] > button"));
@@ -519,7 +519,7 @@ test("what starts a session is changed or done again from its menu, and what is 
   assert.deepEqual(await offers("sched-daily-digest"), all);
   assert.deepEqual(await offers("sched-once-cleanup"), all, "a one-time task");
   assert.deepEqual(await offers("sched-build-runner"), all, "an ACP agent");
-  assert.deepEqual(await offers("sched-standup-note"), ["run now", "delete"], "a message");
+  assert.deepEqual(await offers("sched-standup-note"), all, "a message");
   const over = $("[data-finished-schedules] [data-schedule]")!.getAttribute("data-schedule")!;
   assert.deepEqual(await offers(over), ["run now", "duplicate", "delete"], "one that is over");
 

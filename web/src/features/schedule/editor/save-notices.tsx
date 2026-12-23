@@ -35,6 +35,9 @@ const FIELD: Record<FieldChange["field"], string> = {
   reportTo: "reports to",
   statusReceipts: "status receipts",
   afterRun: "when the first turn is over",
+  target: "to session",
+  message: "message",
+  ifBusy: "when the session is busy",
 };
 
 const VALUE: Record<string, string> = {
@@ -48,6 +51,8 @@ const VALUE: Record<string, string> = {
   "overlap:skip": "skip this one",
   "overlap:allow": "start another beside it",
   "afterRun:archive": "archive the session",
+  "ifBusy:queue": "wait in its queue",
+  "ifBusy:skip": "skip this one",
   "kind:send_message": "sends a message",
   "kind:start_session": "starts a session",
 };
@@ -80,6 +85,7 @@ const TOUCH = "pointer-coarse:h-11";
 export function SaveNotices({
   trouble,
   saving,
+  message = false,
   onReload,
   onMine,
   onSaveAsNew,
@@ -88,6 +94,8 @@ export function SaveNotices({
 }: {
   trouble: SaveTrouble | null;
   saving: boolean;
+  /** The task sends a message: whether two of its runs overlap is no question there. */
+  message?: boolean;
   /** Fill the form again from the task as it is now. */
   onReload: () => void;
   onMine: () => void;
@@ -155,7 +163,7 @@ export function SaveNotices({
               <Button variant="secondary" disabled={saving} onClick={onReload} className={TOUCH}>
                 {t("fill in again from the latest")}
               </Button>
-              {trouble.latest && (
+              {trouble.mergeable && (
                 <Button variant="ghost" disabled={saving} onClick={onMine} className={TOUCH}>
                   {t("save mine all the same")}
                 </Button>
@@ -179,7 +187,9 @@ export function SaveNotices({
           <p className="text-muted">{t("Saving yours changes only what you changed here; the rest stays as it is now.")}</p>
           {trouble.loses && (
             <p data-save-loses="" className="text-fg">
-              {t("It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.")}
+              {message
+                ? t("It runs once now, so what you set for a repeating task (end, limit) is left out.")
+                : t("It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.")}
             </p>
           )}
         </Panel>

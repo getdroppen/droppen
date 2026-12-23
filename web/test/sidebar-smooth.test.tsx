@@ -13,7 +13,7 @@ import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
-import { installLiveDom } from "./live-dom.js";
+import { installLiveDom, until } from "./live-dom.js";
 
 const container = installLiveDom({ act: true });
 (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
@@ -867,7 +867,8 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
     items.find((el) => el.textContent === "archive session")!.click();
     await new Promise((r) => setTimeout(r, 30));
   });
-  assert.ok(apiCalls.some((c) => c.path.includes("s-beta-1/archive")), "archive session calls /archive endpoint");
+  // First the device is asked which scheduled tasks still send to it.
+  await until("archive session calls /archive endpoint", () => apiCalls.some((c) => c.path.includes("s-beta-1/archive")));
 
   // If the targeted session is removed by a live delta while its menu is open, the menu closes cleanly.
   const extraRow = host.querySelector('[data-ctx-row="local|claude/s-extra-0"]');
@@ -894,6 +895,7 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
     items.find((el) => el.textContent === "archive all (1)")!.click();
     await new Promise((r) => setTimeout(r, 30));
   });
+  await until("the question", () => document.querySelector('[role="dialog"]') !== null);
   const ask = document.querySelector('[role="dialog"]');
   assert.ok(ask, "archive all asks in the app's own dialog, not by a browser confirm WKWebView answers no to unseen");
   assert.match(ask.textContent ?? "", /Archive all 1 sessions under "alpha"\?/);

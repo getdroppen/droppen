@@ -449,7 +449,7 @@ test("changed to run once meanwhile: what only a repeating task has is said to b
   elsewhere(state, "sched-daily-digest", (schedule) => ({ ...schedule, trigger: { at: new Date(Date.now() + 86_400_000).toISOString() }, expiresAt: null, maxRuns: null }));
   await click($(SAVE));
   await until("the warning", () => $("[data-save-trouble]") !== null);
-  assert.match(text("[data-save-loses]"), /It runs once now/);
+  assert.equal(text("[data-save-loses]"), "It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.");
   await click(named("[data-save-trouble]", /^save mine all the same$/));
   await onList();
   assert.deepEqual(Object.keys(writes()[0]!.body!), ["action"]);
@@ -1005,9 +1005,123 @@ test("an address of a task that is not there, or one this form cannot change, sa
   await until("the words", () => /no longer exists/.test(text("[data-schedule-editor=none]")));
 });
 
-test("a message to a session is not changed on this form", async (t) => {
-  await open(t, "sched-standup-note");
-  await until("the words", () => /cannot edit this task/.test(text("[data-schedule-editor=none]")));
+const MESSAGE = "[data-message-text]";
+const messageReady = () => until("the form of a message", () => $("[data-schedule-message]") !== null);
+
+test("a message to a session has a form of its own, and only what was changed is sent, its action whole", async (t) => {
+  const { writes, sent, task } = await open(t, "sched-standup-note");
+  await messageReady();
+  assert.equal($("[data-composer], [data-directory-list], [aria-label='reports to'], [aria-label='session title']"), null, "nothing of a new session");
+  assert.ok(!sent.some((s) => /models|accounts/.test(s.name)), "nor asked for");
+  const { action } = task("sched-standup-note");
+  assert.ok(action.kind === "send_message");
+  assert.equal($<HTMLTextAreaElement>(MESSAGE)?.value, action.message);
+  assert.match(text('[aria-label="to session"]'), /Add jittered retry backoff to checkout webhook/);
+
+  await type(MESSAGE, "Only what is still open.");
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes(), [
+    { name: "PATCH /api/schedules/sched-standup-note", body: { action: { ...action, ifBusy: undefined, message: "Only what is still open." } } },
+  ].map((w) => JSON.parse(JSON.stringify(w)) as Sent));
+});
+
+test("another session to send to, told what to do when it is busy", async (t) => {
+  const { writes, task, state } = await open(t, "sched-standup-note");
+  await messageReady();
+  const other = [...state.sessions.values()].map((record) => record.summary).find((s) => s.scope === "owned" && s.source === "codex")!;
+  await click($('button[aria-label="to session"]'));
+  await until("the sessions", () => options().length > 1);
+  assert.ok(!options().some((option) => option.textContent === "no one"), "it has to go to one");
+  await click(options().find((option) => (option.textContent ?? "").includes(other.title!)));
+  await pick("when the session is busy", /^skip this one$/);
+  await click($(SAVE));
+  await onList();
+  const { action } = task("sched-standup-note");
+  assert.ok(action.kind === "send_message");
+  assert.deepEqual(writes()[0]!.body, { action: { kind: "send_message", target: `codex/${other.id}`, message: action.message, ifBusy: "skip" } });
+});
+
+test("a message changed somewhere else: what changed is said in words, and mine keeps the rest of theirs", async (t) => {
+  const { state, writes, task } = await open(t, "sched-standup-note");
+  await messageReady();
+  await type(MESSAGE, "Mine.");
+  elsewhere(state, "sched-standup-note", (schedule) => ({
+    ...schedule,
+    action: { kind: "send_message", target: "codex/sess-ci-matrix", message: "Theirs.", ifBusy: "skip" },
+  }));
+  await click($(SAVE));
+  await until("the warning", () => $("[data-save-trouble]") !== null);
+  assert.deepEqual(writes(), []);
+  assert.deepEqual(
+    $$("[data-changed-field]").map((li) => (li.textContent ?? "").replace(/\s+/g, " ")),
+    [
+      "to session: claude/sess-checkout-retry → codex/sess-ci-matrix",
+      "message: Summarize what changed since yesterday and what is still open. → Theirs.",
+      "when the session is busy: wait in its queue → skip this one",
+    ],
+  );
+  await click(named("[data-save-trouble]", /^save mine all the same$/));
+  await onList();
+  assert.deepEqual(task("sched-standup-note").action, { kind: "send_message", target: "codex/sess-ci-matrix", message: "Mine.", ifBusy: "skip" });
+});
+
+test("a message made to go once meanwhile: the limit set here is said to be left out", async (t) => {
+  const { state, writes } = await open(t, "sched-standup-note", (state) => elsewhere(state, "sched-standup-note", (schedule) => ({ ...schedule, expiresAt: null, maxRuns: null })));
+  await messageReady();
+  await click(named("[data-schedule-more]", /more options/));
+  await type('[aria-label="at most this many runs"]', "3");
+  await type(MESSAGE, "Mine.");
+  elsewhere(state, "sched-standup-note", (schedule) => ({ ...schedule, trigger: { at: new Date(Date.now() + 86_400_000).toISOString() } }));
+  await click($(SAVE));
+  await until("the warning", () => $("[data-save-trouble]") !== null);
+  assert.equal(text("[data-save-loses]"), "It runs once now, so what you set for a repeating task (end, limit) is left out.", "a message has no overlap to lose");
+  await click(named("[data-save-trouble]", /^save mine all the same$/));
+  await onList();
+  assert.deepEqual(Object.keys(writes()[0]!.body!), ["action"]);
+});
+
+test("a second message beside the first, and one from a task that was deleted meanwhile", async (t) => {
+  await t.test("a copy", async (t) => {
+    const { writes, task } = await open(t, "copy:sched-standup-note");
+    await messageReady();
+    await click($(SAVE));
+    await onList();
+    const { action, trigger } = task("sched-standup-note");
+    assert.ok(action.kind === "send_message");
+    assert.deepEqual(writes(), [
+      { name: "POST /api/schedules", body: { name: "Stand-up reminder (copy)", trigger, missed: "skip", action: { kind: "send_message", target: action.target, message: action.message } } },
+    ]);
+  });
+  await t.test("deleted meanwhile", async (t) => {
+    const { state, writes } = await open(t, "sched-standup-note");
+    await messageReady();
+    await type(MESSAGE, "Still wanted.");
+    state.schedules = { ...state.schedules, schedules: state.schedules.schedules.filter((s) => s.id !== "sched-standup-note") };
+    await click($(SAVE));
+    await until("the words", () => /was deleted/.test(text("[data-save-trouble]")));
+    await click(named("[data-save-trouble]", /^save as a new task$/));
+    await onList();
+    assert.equal(writes().length, 1);
+    assert.equal(writes()[0]!.name, "POST /api/schedules");
+    assert.deepEqual((writes()[0]!.body!.action as { message: string }).message, "Still wanted.");
+  });
+});
+
+test("leaving a message with something filled in is asked about; an older task's stand-in is no message", async (t) => {
+  await t.test("leaving", async (t) => {
+    const { writes } = await open(t, "sched-standup-note");
+    await messageReady();
+    await type(MESSAGE, "Half");
+    await click($("[data-schedule-back]"));
+    await answer(/^leave$/);
+    await onList();
+    assert.deepEqual(writes(), []);
+  });
+  await t.test("in place of an older task", async (t) => {
+    await open(t, "replace:sched-standup-note");
+    await until("the words", () => /cannot edit this task/.test(text("[data-schedule-editor=none]")));
+  });
 });
 
 test("what is set under more options can be told while they are folded away", async (t) => {

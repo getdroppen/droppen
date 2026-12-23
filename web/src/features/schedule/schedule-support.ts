@@ -10,7 +10,15 @@
  * to do, and a build between two releases carries the older one's number: it
  * is taken for the older, until the first schedule says otherwise.
  */
-import type { Schedule } from "./approval-model";
+import { useQueryClient } from "@tanstack/react-query";
+import { useFeedSettings } from "@/app/global-feed";
+import { useMachine } from "@/lib/machines/context";
+import type { MachineKey } from "@/lib/machines/key";
+import { mq } from "@/lib/machines/query";
+// Types only: what reads a schedule is not to load with every session.
+import type { Schedule, SchedulesQueryResult } from "./approval-model";
+
+export const schedulesKey = (machine: MachineKey) => mq(machine, "schedules");
 
 export type ScheduleSupport = "basic" | "full";
 
@@ -32,4 +40,13 @@ export function scheduleSupport(schedules: readonly Schedule[], serverVersion: s
   if (schedules.some((schedule) => Object.hasOwn(schedule, "notifyOnFailure") || schedule.action.kind === "send_message")) return "full";
   if (schedules.length > 0) return "basic";
   return isNewer(serverVersion) ? "full" : "basic";
+}
+
+/** Whether this device can send a session a message at a set time, by what the page already knows of it: nothing is asked. */
+export function useSendsMessages(): boolean {
+  const machine = useMachine();
+  const version = useFeedSettings()?.serverVersion;
+  const seen = useQueryClient().getQueriesData<SchedulesQueryResult>({ queryKey: schedulesKey(machine) });
+  const schedules = seen.flatMap(([, result]) => (result?.status === "ok" ? result.schedules : []));
+  return scheduleSupport(schedules, version) === "full";
 }
