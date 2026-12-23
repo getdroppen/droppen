@@ -449,7 +449,7 @@ test("changed to run once meanwhile: what only a repeating task has is said to b
   elsewhere(state, "sched-daily-digest", (schedule) => ({ ...schedule, trigger: { at: new Date(Date.now() + 86_400_000).toISOString() }, expiresAt: null, maxRuns: null }));
   await click($(SAVE));
   await until("the warning", () => $("[data-save-trouble]") !== null);
-  assert.match(text("[data-save-loses]"), /It runs once now/);
+  assert.equal(text("[data-save-loses]"), "It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.");
   await click(named("[data-save-trouble]", /^save mine all the same$/));
   await onList();
   assert.deepEqual(Object.keys(writes()[0]!.body!), ["action"]);
@@ -1075,7 +1075,7 @@ test("a message made to go once meanwhile: the limit set here is said to be left
   elsewhere(state, "sched-standup-note", (schedule) => ({ ...schedule, trigger: { at: new Date(Date.now() + 86_400_000).toISOString() } }));
   await click($(SAVE));
   await until("the warning", () => $("[data-save-trouble]") !== null);
-  assert.match(text("[data-save-loses]"), /It runs once now/);
+  assert.equal(text("[data-save-loses]"), "It runs once now, so what you set for a repeating task (end, limit) is left out.", "a message has no overlap to lose");
   await click(named("[data-save-trouble]", /^save mine all the same$/));
   await onList();
   assert.deepEqual(Object.keys(writes()[0]!.body!), ["action"]);

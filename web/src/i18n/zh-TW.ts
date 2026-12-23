@@ -875,6 +875,7 @@ export const zhTW: Record<string, string> = {
   "keep it": "留著",
   "The new task is saved, but the old one was not deleted. {{reason}}": "新任務已儲存，但舊的沒刪掉：{{reason}}",
   "It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.": "它現在只跑一次，你給循環任務設的幾項（上次的還沒跑完時、到什麼時候為止、最多跑幾次）不會儲存。",
+  "It runs once now, so what you set for a repeating task (end, limit) is left out.": "它現在只跑一次，你給循環任務設的幾項（到什麼時候為止、最多跑幾次）不會儲存。",
   "“{{name}}” could not be switched off, so it is on beside the new task in its place. {{reason}}": "舊的「{{name}}」沒能關掉，和取代它的新任務都開著：{{reason}}",
   "{{n}} set": "已設 {{n}} 項",
   "back to scheduled tasks": "返回排程任務",

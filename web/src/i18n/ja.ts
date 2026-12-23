@@ -876,6 +876,7 @@ export const ja: Record<string, string> = {
   "keep it": "残す",
   "The new task is saved, but the old one was not deleted. {{reason}}": "新しいタスクは保存しましたが、古いほうを削除できませんでした。{{reason}}",
   "It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.": "いまは 1 回だけのタスクなので、繰り返し用に設定した項目（前回が実行中のとき・終了日時・回数の上限）は保存されません。",
+  "It runs once now, so what you set for a repeating task (end, limit) is left out.": "いまは 1 回だけのタスクなので、繰り返し用に設定した項目（終了日時・回数の上限）は保存されません。",
   "“{{name}}” could not be switched off, so it is on beside the new task in its place. {{reason}}": "古い「{{name}}」をオフにできず、置き換えた新しいタスクと両方がオンのままです。{{reason}}",
   "{{n}} set": "{{n}} 件設定済み",
   "back to scheduled tasks": "定期タスクに戻る",

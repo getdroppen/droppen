@@ -130,6 +130,7 @@ function useMessageForm({ initial, opened, here, support, clockDiff, onDone, onL
       <SaveNotices
         trouble={saving.trouble}
         saving={saving.saving}
+        message
         onReload={onReload}
         onMine={() => void saving.saveMine(form)}
         onSaveAsNew={() => void saving.saveAsNew(form)}
