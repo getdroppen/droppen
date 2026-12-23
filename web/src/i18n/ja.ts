@@ -801,7 +801,7 @@ export const ja: Record<string, string> = {
   "Its clock is {{span}} ahead of yours.": "こちらより {{span}}進んでいます。",
   "Its clock is {{span}} behind yours.": "こちらより {{span}}遅れています。",
   "{{h}} h {{m}} min": "{{h}} 時間 {{m}} 分",
-  "Update this device to see each task's runs and to choose its account.": "このデバイスを更新すると、実行履歴の確認とアカウントの選択ができます。",
+  "Update this device to see every task and its runs.": "このデバイスを更新すると、すべてのタスクと実行履歴を確認できます。",
   "Delete this task and its run records? The sessions it started are kept.": "このタスクと実行履歴を削除しますか？開始済みのセッションは残ります。",
   "The session it sends to is not in the session list; it may be archived. Every run fails until it is back.":
     "送信先のセッションが一覧にありません。アーカイブされている可能性があり、その間は毎回失敗します。",

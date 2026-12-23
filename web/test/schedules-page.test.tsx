@@ -142,7 +142,7 @@ for (const [name, status, body] of [
     await refetch();
     await until("the old list", () => $("[data-scheduled-tasks-list]") !== null);
     assert.equal($("[data-schedules-page]"), null);
-    assert.match(text("[data-legacy-schedules]"), /Update this device to see each task's runs/);
+    assert.match(text("[data-legacy-schedules]"), /^Update this device to see every task and its runs\./);
     assert.ok(button("body", /add scheduled task/));
     assert.equal(asked.some((name) => name.endsWith("/runs")), false);
   });

@@ -800,7 +800,7 @@ export const zhCN: Record<string, string> = {
   "Its clock is {{span}} ahead of yours.": "它的时钟比你这里快 {{span}}。",
   "Its clock is {{span}} behind yours.": "它的时钟比你这里慢 {{span}}。",
   "{{h}} h {{m}} min": "{{h}} 小时 {{m}} 分",
-  "Update this device to see each task's runs and to choose its account.": "更新这台设备后，能看运行记录、选账号。",
+  "Update this device to see every task and its runs.": "更新这台设备后，能看到全部任务和运行记录。",
   "Delete this task and its run records? The sessions it started are kept.": "删除这个任务和它的运行记录？开过的会话不受影响。",
   "The session it sends to is not in the session list; it may be archived. Every run fails until it is back.":
     "列表里找不到它要发给的会话，可能已归档；归档期间会一直失败。",

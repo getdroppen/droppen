@@ -800,7 +800,7 @@ export const zhTW: Record<string, string> = {
   "Its clock is {{span}} ahead of yours.": "它的時鐘比你這裡快 {{span}}。",
   "Its clock is {{span}} behind yours.": "它的時鐘比你這裡慢 {{span}}。",
   "{{h}} h {{m}} min": "{{h}} 小時 {{m}} 分",
-  "Update this device to see each task's runs and to choose its account.": "更新這台裝置後，能看執行記錄、選帳號。",
+  "Update this device to see every task and its runs.": "更新這台裝置後，能看到全部任務和執行記錄。",
   "Delete this task and its run records? The sessions it started are kept.": "刪除這個任務和它的執行記錄？開過的工作階段不受影響。",
   "The session it sends to is not in the session list; it may be archived. Every run fails until it is back.":
     "列表裡找不到它要傳給的工作階段，可能已封存；封存期間會一直失敗。",

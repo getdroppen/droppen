@@ -832,7 +832,7 @@ export function LegacyScheduleSection() {
     <SettingsPage>
       <SettingsColumn className="flex flex-col gap-1 px-0.5">
         <SettingsHint data-legacy-schedules="">
-          {t("Update this device to see each task's runs and to choose its account.")}
+          {t("Update this device to see every task and its runs.")}
         </SettingsHint>
         <SettingsHint>
           {t(
