@@ -1,0 +1,501 @@
+// The schedule form against the preview's device: what a new task and an edit
+// send, what a pick here must never write, and every way a save can end.
+//
+// `import * as React` because the test directory is outside the tsconfig's
+// `include`, so tsx compiles JSX here with the classic runtime.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import type { Schedule } from "../fixtures/datasets/schedules.js";
+import { createClock } from "../fixtures/datasets/common.js";
+import { createMockServer, type MockServerState } from "../fixtures/mock-transport.js";
+import { getScenario } from "../fixtures/scenarios/index.js";
+import { until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
+
+const harness = await bootLiveTest({ act: true, queryBody: true, localStorage: true, resizeObserver: true });
+const { act } = await import("react");
+const { ScheduleSection } = await import("../src/features/settings/schedule-section.js");
+const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
+const { createGlobalFeedStore, GlobalFeedContext } = await import("../src/app/global-feed.js");
+const { closeMachine } = await import("../src/lib/machines/registry.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+const { writeNewSessionDraft, EMPTY_NEW_SESSION_DRAFT } = await import("../src/features/sessions/new-session.js");
+
+type Transport = import("../src/lib/transport/index.js").Transport;
+type FeedContent = Parameters<typeof createGlobalFeedStore>[1];
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const $ = <E extends Element = HTMLElement>(selector: string) => document.querySelector<E>(selector);
+const $$ = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+const text = (selector: string) => ($(selector)?.textContent ?? "").replace(/\s+/g, " ").trim();
+const named = (within: string, name: RegExp) => $$(`${within} button`).find((b) => name.test((b.getAttribute("aria-label") ?? b.textContent ?? "").trim()));
+
+async function click(el: Element | null | undefined) {
+  assert.ok(el, "nothing to click");
+  await act(async () => {
+    el.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", button: 0 }));
+    el.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    el.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+    el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+    await sleep(20);
+  });
+}
+
+async function type(selector: string, value: string) {
+  const el = $<HTMLInputElement | HTMLTextAreaElement>(selector);
+  assert.ok(el, `no ${selector}`);
+  await act(async () => {
+    const proto = el instanceof window.HTMLTextAreaElement ? window.HTMLTextAreaElement : window.HTMLInputElement;
+    Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await sleep(5);
+  });
+}
+
+async function key(name: string) {
+  await act(async () => {
+    const at = document.activeElement ?? document.body;
+    at.dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    at.dispatchEvent(new window.KeyboardEvent("keyup", { key: name, bubbles: true, cancelable: true }));
+    await sleep(20);
+  });
+}
+
+/** Pick `option` in the select called `label`. */
+async function pick(label: string, option: RegExp) {
+  await click($(`[role="combobox"][aria-label="${label}"]`));
+  const options = () => $$('[role="option"]');
+  await until(`the options of ${label}`, () => options().length > 0);
+  const wanted = options().find((o) => option.test((o.textContent ?? "").trim()));
+  assert.ok(wanted, `no ${option} in ${label}: ${options().map((o) => o.textContent)}`);
+  await act(async () => {
+    wanted.dispatchEvent(new window.PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
+    wanted.dispatchEvent(new window.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+    wanted.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, movementX: 1, movementY: 1 }));
+    await sleep(20);
+  });
+  await key("Enter");
+  await until(`${label} closed`, () => options().length === 0);
+}
+
+interface Sent {
+  name: string;
+  body: Record<string, unknown> | null;
+}
+
+interface Opened {
+  state: MockServerState;
+  sent: Sent[];
+  /** What was asked to be changed, reads left out. */
+  writes: () => Sent[];
+  answers: Map<string, () => Response | Promise<Response>>;
+  task: (id: string) => Schedule;
+  errors: unknown[];
+}
+
+async function open(t: TestContext, schedule: string, prepare?: (state: MockServerState) => void): Promise<Opened> {
+  const state = getScenario("settings-schedules").createState(createClock());
+  prepare?.(state);
+  const server = createMockServer(state, { replyDelayMs: 0 });
+  const sent: Sent[] = [];
+  const answers: Opened["answers"] = new Map();
+  harness.openLocalMachine({
+    ...server.transport,
+    fetch: async (request: Request) => {
+      const name = `${request.method} ${new URL(request.url, "http://device.test").pathname}`;
+      const body = request.method === "GET" ? null : await request.clone().json().catch(() => null);
+      sent.push({ name, body });
+      return answers.get(name)?.() ?? server.transport.fetch(request);
+    },
+    openSocket: harness.noopSocket,
+  } as Transport);
+  const feed = createGlobalFeedStore(LOCAL, {
+    connected: true,
+    failed: false,
+    settings: state.serverInfo,
+    sessions: [...state.sessions.values()].map((record) => record.summary),
+  } as FeedContent);
+  const page = await harness.mountTree(
+    <GlobalFeedContext.Provider value={feed}>
+      <ScheduleSection />
+      <ConfirmHost />
+    </GlobalFeedContext.Provider>,
+    { withRouter: true, initialEntries: [`/settings?section=scheduled+tasks&schedule=${encodeURIComponent(schedule)}`], flushMs: 40 },
+  );
+  t.after(() => {
+    page.unmount();
+    server.dispose();
+    closeMachine(LOCAL, { evenTheHome: true });
+    localStorage.clear();
+  });
+  return {
+    state: server.state,
+    sent,
+    writes: () => sent.filter((s) => !s.name.startsWith("GET")),
+    answers,
+    task: (id) => {
+      const found = server.state.schedules.schedules.find((s) => s.id === id);
+      assert.ok(found, `no ${id}`);
+      return found;
+    },
+    errors: page.errors,
+  };
+}
+
+const FORM = "[data-schedule-editor=new], [data-schedule-editor=edit]";
+const PROMPT = "[data-composer] textarea";
+const SAVE = "[data-schedule-save]";
+const DIALOG = '[role="dialog"]';
+/** The form, with the models and the logins in. */
+const ready = () => until("the form", () => $(FORM) !== null && !/loading/.test(text(FORM)) && $('[role="combobox"][aria-label="model"]') !== null);
+const onList = () => until("the list", () => $("[data-schedules-page=list]") !== null);
+const answer = async (label: RegExp) => {
+  await until("the question", () => $(DIALOG) !== null);
+  await click(named(DIALOG, label));
+  await until("the question gone", () => $(DIALOG) === null);
+};
+/** Somebody else's change, on the device. */
+const elsewhere = (state: MockServerState, id: string, change: (schedule: Schedule) => Schedule) => {
+  state.schedules = {
+    ...state.schedules,
+    schedules: state.schedules.schedules.map((s) => (s.id === id ? { ...change(s), updatedAt: new Date(Date.now() + 1000).toISOString() } : s)),
+  };
+};
+
+test("a new task: the new session's choices, and one request with what is shown", async (t) => {
+  const { writes, state } = await open(t, "new");
+  await ready();
+  assert.equal($<HTMLButtonElement>(SAVE)?.disabled, true);
+  assert.match(text("[data-schedule-lacks]"), /say what to do first/);
+  assert.equal($("[data-schedule-editor] [data-attachments-strip], [data-schedule-editor] input[type=file]"), null, "text only");
+
+  await type(PROMPT, "Check the lockfile.\nThen report.");
+  await pick("how often", /^every week$/);
+  await click($('[data-weekday="3"]'));
+  await click($(`[data-directory$="/docs-site"]`));
+  await click($(SAVE));
+  await onList();
+  const [made, ...others] = writes();
+  assert.deepEqual(others, []);
+  assert.equal(made?.name, "POST /api/schedules");
+  const { action, ...rest } = made!.body as { action: Record<string, unknown> };
+  assert.deepEqual(rest, { name: "Check the lockfile.", trigger: { cron: "0 9 * * 1,2,4,5" } });
+  assert.deepEqual(
+    { ...action, model: typeof action.model, effort: typeof action.effort },
+    {
+      kind: "start_session",
+      source: "claude",
+      // What is shown is what is saved; the login is left to the device, as in a new session.
+      model: "string",
+      effort: "string",
+      permission: "auto",
+      cwd: "/Users/alex/code/docs-site",
+      prompt: "Check the lockfile.\nThen report.",
+    },
+  );
+  assert.ok(state.schedules.schedules.some((s) => s.name === "Check the lockfile."));
+});
+
+test("no pick in the form reaches the new session: not its draft, not what the next one opens with", async (t) => {
+  writeNewSessionDraft(localStorage, LOCAL, { ...EMPTY_NEW_SESSION_DRAFT, text: "Half a thought", cwd: "/Users/alex/code/shop-api" });
+  const stored = () => JSON.stringify(Object.entries({ ...localStorage, ...Object.fromEntries(Array.from({ length: localStorage.length }, (_, i) => [localStorage.key(i), localStorage.getItem(localStorage.key(i)!)])) }));
+  const before = stored();
+  assert.match(before, /Half a thought/);
+  const { writes, state } = await open(t, "new");
+  await ready();
+  const prefs = JSON.stringify(state.composerPrefs);
+  assert.equal($<HTMLTextAreaElement>(PROMPT)?.value, "", "the draft is not the task's");
+  await type(PROMPT, "Every pick there is.");
+  await pick("model", /Opus/);
+  await pick("effort", /^high$/);
+  await pick("permission", /^plan$/);
+  await click($(`[data-directory$="/docs-site"]`));
+  await pick("agent", /^Codex$/);
+  await until("Codex's models", () => $('[role="combobox"][aria-label="model"]') !== null);
+  await pick("permission", /^read-only$/);
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules"]);
+  assert.equal(JSON.stringify(state.composerPrefs), prefs);
+  assert.equal(stored(), before);
+});
+
+test("an edit sends what was changed and nothing else, after reading the task again", async (t) => {
+  const { sent, writes, task } = await open(t, "sched-once-cleanup");
+  await ready();
+  const was = task("sched-once-cleanup");
+  assert.equal($<HTMLTextAreaElement>(PROMPT)?.value, was.action.kind === "start_session" ? was.action.prompt : "");
+  assert.equal($("[data-when-field]")?.dataset.whenField, "once");
+  sent.length = 0;
+  await click(named("[data-schedule-more]", /more options/));
+  await type("[data-schedule-name]", "Another name");
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes(), [{ name: "PATCH /api/schedules/sched-once-cleanup", body: { name: "Another name" } }]);
+  const [read, write] = [sent.findIndex((s) => s.name === "GET /api/schedules"), sent.findIndex((s) => s.name.startsWith("PATCH"))];
+  assert.ok(read >= 0 && read < write);
+});
+
+test("nothing changed: nothing is sent, and the list is back", async (t) => {
+  const { writes } = await open(t, "sched-hourly-audit");
+  await ready();
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes(), []);
+});
+
+test("a task whose agent is gone from the device keeps it until another is picked", async (t) => {
+  const { writes, task } = await open(t, "sched-build-runner");
+  await until("the form", () => $(FORM) !== null);
+  await until("the notice", () => /docs-agent, which this device does not have any more/.test(text(FORM)));
+  assert.match($('[data-chip="agent"]')?.textContent ?? "", /docs-agent/);
+  await type(PROMPT, "Build it twice.");
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes()[0]?.body, { action: { ...task("sched-build-runner").action, prompt: "Build it twice." } });
+  const { action } = task("sched-build-runner");
+  assert.deepEqual([action.kind === "start_session" && action.source, action.kind === "start_session" && action.acpAgent], ["acp", "docs-agent"]);
+});
+
+test("a login that is gone is said, and kept until another is picked", async (t) => {
+  const { writes, task } = await open(t, "sched-once-cleanup", (state) => {
+    state.accounts = { ...state.accounts, accounts: state.accounts.accounts.filter((a) => a.id !== "acct-claude-work") };
+  });
+  await ready();
+  await until("the notice", () => /account this task names is not on this device/.test(text(FORM)));
+  await type(PROMPT, "Again.");
+  await click($(SAVE));
+  await onList();
+  assert.equal((writes()[0]?.body?.action as { account?: string }).account, "acct-claude-work");
+  assert.equal(task("sched-once-cleanup").action.kind, "start_session");
+});
+
+test("changed somewhere else: nothing is sent, what changed is listed, and mine can go on top", async (t) => {
+  const { state, writes, task } = await open(t, "sched-daily-digest");
+  await ready();
+  await type(PROMPT, "Mine.");
+  elsewhere(state, "sched-daily-digest", (s) => ({ ...s, name: "Theirs", overlap: "allow", action: { ...s.action, title: "Their title" } as Schedule["action"] }));
+  await click($(SAVE));
+  await until("what changed", () => $("[data-save-trouble]") !== null);
+  assert.deepEqual(writes(), []);
+  assert.deepEqual($$("[data-changed-field]").map((li) => li.textContent), [
+    "name: Daily dependency check → Theirs",
+    "the last one still running: skip this one → start another beside it",
+    "session title: none → Their title",
+  ]);
+  assert.equal($<HTMLTextAreaElement>(PROMPT)?.value, "Mine.", "what was typed is still there");
+
+  await click(named("[data-save-trouble]", /save mine all the same/));
+  await onList();
+  assert.equal(writes().length, 1);
+  assert.deepEqual(Object.keys(writes()[0]!.body!), ["action"]);
+  const now = task("sched-daily-digest");
+  assert.deepEqual([now.name, now.overlap], ["Theirs", "allow"]);
+  assert.deepEqual(now.action.kind === "start_session" && [now.action.prompt, now.action.title], ["Mine.", "Their title"]);
+});
+
+test("changed again after that: it is asked again, not written over", async (t) => {
+  const { state, writes } = await open(t, "sched-daily-digest");
+  await ready();
+  await type(PROMPT, "Mine.");
+  elsewhere(state, "sched-daily-digest", (s) => ({ ...s, name: "Theirs" }));
+  await click($(SAVE));
+  await until("what changed", () => $("[data-save-trouble]") !== null);
+  elsewhere(state, "sched-daily-digest", (s) => ({ ...s, name: "Theirs again", updatedAt: "2099-01-01T00:00:00Z" }));
+  state.schedules.schedules.find((s) => s.id === "sched-daily-digest")!.updatedAt = new Date(Date.now() + 9000).toISOString();
+  await click(named("[data-save-trouble]", /save mine all the same/));
+  await until("the second change", () => /Theirs again/.test(text("[data-save-trouble]")));
+  assert.deepEqual(writes(), []);
+});
+
+test("filled in again from the latest: theirs, with nothing of mine left", async (t) => {
+  const { state, writes } = await open(t, "sched-daily-digest");
+  await ready();
+  await type(PROMPT, "Mine.");
+  elsewhere(state, "sched-daily-digest", (s) => ({ ...s, action: { ...s.action, prompt: "Theirs." } as Schedule["action"] }));
+  await click($(SAVE));
+  await until("what changed", () => $("[data-save-trouble]") !== null);
+  await click(named("[data-save-trouble]", /fill in again/));
+  await until("theirs", () => $<HTMLTextAreaElement>(PROMPT)?.value === "Theirs.");
+  assert.equal($("[data-save-trouble]"), null);
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes(), []);
+});
+
+test("saved elsewhere without a change is no reason to stop", async (t) => {
+  const { state, writes } = await open(t, "sched-daily-digest");
+  await ready();
+  await type(PROMPT, "Mine.");
+  elsewhere(state, "sched-daily-digest", (s) => s);
+  await click($(SAVE));
+  await onList();
+  assert.equal(writes().length, 1);
+});
+
+test("deleted somewhere else: it can be saved as a new task", async (t) => {
+  const { state, writes } = await open(t, "sched-once-cleanup");
+  await ready();
+  await type(PROMPT, "Mine.");
+  state.schedules = { ...state.schedules, schedules: state.schedules.schedules.filter((s) => s.id !== "sched-once-cleanup") };
+  await click($(SAVE));
+  await until("that it is gone", () => /was deleted after you opened it/.test(text("[data-save-trouble]")));
+  assert.deepEqual(writes(), []);
+  await click(named("[data-save-trouble]", /save as a new task/));
+  await onList();
+  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules"]);
+  assert.equal(writes()[0]!.body!.name, "Clean up the preview branch");
+  assert.equal((writes()[0]!.body!.action as { prompt: string }).prompt, "Mine.");
+});
+
+test("the task as it is now cannot be read: nothing is sent, and why is said", async (t) => {
+  const { answers, writes } = await open(t, "sched-daily-digest");
+  await ready();
+  await type(PROMPT, "Mine.");
+  answers.set("GET /api/schedules", () => Response.json({ error: "the schedules could not be read" }, { status: 500 }));
+  await click($(SAVE));
+  await until("why", () => /could not be read/.test(text("[data-save-trouble]")));
+  assert.deepEqual(writes(), []);
+  assert.equal($<HTMLTextAreaElement>(PROMPT)?.value, "Mine.", "the list failing does not take the form away");
+});
+
+test("refused by the device: its own words, and the form as it was", async (t) => {
+  const { answers } = await open(t, "new");
+  await ready();
+  await type(PROMPT, "Mine.");
+  answers.set("POST /api/schedules", () => Response.json({ error: "no such model for this CLI" }, { status: 400 }));
+  await click($(SAVE));
+  await until("why", () => /It was not saved: no such model for this CLI/.test(text("[data-save-trouble]")));
+  assert.equal($<HTMLTextAreaElement>(PROMPT)?.value, "Mine.");
+  assert.equal($<HTMLButtonElement>(SAVE)?.disabled, false);
+});
+
+test("a mode that asks nobody is asked about once, and only when it is chosen here", async (t) => {
+  const { writes } = await open(t, "new");
+  await ready();
+  await type(PROMPT, "Mine.");
+  await pick("permission", /^bypassPermissions$/);
+  await click($(SAVE));
+  await until("the question", () => $(DIALOG) !== null);
+  assert.match(text(DIALOG), /Every run of this task uses bypassPermissions/);
+  await answer(/^go back$/);
+  assert.deepEqual(writes(), []);
+  await click($(SAVE));
+  await answer(/^save all the same$/);
+  await onList();
+  assert.equal((writes()[0]!.body!.action as { permission: string }).permission, "bypassPermissions");
+});
+
+test("a task that waits for approval: saving is not approving, and says so before", async (t) => {
+  const { writes, task } = await open(t, "sched-pending-release");
+  await ready();
+  assert.match(text("[data-schedule-lacks]"), /Saving is not approving/);
+  // Its mode was somebody else's choice and is not made again by another name.
+  await click(named("[data-schedule-more]", /more options/));
+  await type("[data-schedule-name]", "Another name");
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes(), [{ name: "PATCH /api/schedules/sched-pending-release", body: { name: "Another name" } }]);
+  assert.equal(task("sched-pending-release").state, "needs_approval");
+});
+
+test("a task from an older version offers no login, title, report or ACP agent, and can be copied to one that does", async (t) => {
+  const { writes, task, state } = await open(t, "sched-nightly-bench");
+  await ready();
+  assert.match(text("[data-schedule-legacy]"), /cannot name an account/);
+  assert.equal($("[data-tray-extra]"), null, "no account to pick");
+  await click(named("[data-schedule-more]", /more options/));
+  for (const label of ["session title", "reports to", "when the first turn is over"]) assert.equal($(`[aria-label="${label}"]`), null, label);
+  await click($('[data-chip="agent"]'));
+  await until("the agents", () => $$('[role="option"]').length > 0);
+  assert.deepEqual($$('[role="option"]').map((o) => o.textContent), ["Claude Code", "Codex", "Antigravity", "manage agents and accounts…"]);
+  await key("Escape");
+  await until("the agents gone", () => $$('[role="option"]').length === 0);
+
+  await click(named("[data-schedule-legacy]", /copy it to a new task/));
+  await until("the copy", () => $("[data-schedule-editor=new]") !== null);
+  await ready();
+  assert.match(text("[data-schedule-lacks]"), /the old one is switched off/);
+  assert.ok($("[data-tray-extra]"), "a login can be picked now");
+  await click($(SAVE));
+  await answer(/^keep it, switched off$/);
+  await onList();
+  assert.deepEqual(writes().map((w) => [w.name, w.name.startsWith("PATCH") ? w.body : null]), [
+    ["POST /api/schedules", null],
+    ["PATCH /api/schedules/sched-nightly-bench", { enabled: false }],
+  ]);
+  assert.equal(task("sched-nightly-bench").state, "paused");
+  assert.equal(state.schedules.schedules.at(-1)?.state, "active", "the new one is on");
+});
+
+test("the old one that cannot be switched off: both are on, said so, and nothing makes a third", async (t) => {
+  const { answers, writes, task } = await open(t, "replace:sched-nightly-bench");
+  await ready();
+  answers.set("PATCH /api/schedules/sched-nightly-bench", () => Response.json({ error: "the disk is full" }, { status: 500 }));
+  await click($(SAVE));
+  await until("that both are on", () => /both are on\. the disk is full/.test(text("[data-save-trouble]")));
+  assert.equal($<HTMLButtonElement>(SAVE)?.disabled, true);
+  answers.clear();
+  await click(named("[data-save-trouble]", /switch the old one off again/));
+  await answer(/^delete the old one$/);
+  await onList();
+  assert.deepEqual(writes().map((w) => w.name), [
+    "POST /api/schedules",
+    "PATCH /api/schedules/sched-nightly-bench",
+    "PATCH /api/schedules/sched-nightly-bench",
+    "DELETE /api/schedules/sched-nightly-bench",
+  ]);
+  assert.throws(() => task("sched-nightly-bench"));
+});
+
+test("a second task beside the first: a copy leaves the first as it is", async (t) => {
+  const { writes } = await open(t, "copy:sched-daily-digest");
+  await ready();
+  await click($(SAVE));
+  await onList();
+  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules"]);
+  assert.equal(writes()[0]!.body!.name, "Daily dependency check (copy)");
+});
+
+test("a device from before failure notices: the row says so and offers nothing, and nothing of it is sent", async (t) => {
+  const { writes } = await open(t, "new", (state) => {
+    state.schedules = {
+      ...state.schedules,
+      schedules: state.schedules.schedules
+        .filter((s) => s.action.kind === "start_session")
+        .map(({ notifyOnFailure: _none, ...s }) => s as Schedule),
+    };
+  });
+  await ready();
+  await click(named("[data-schedule-more]", /more options/));
+  assert.match(text("[data-schedule-more]"), /Update this device to be told of failures/);
+  assert.equal($('[aria-label="when it fails, tell"]'), null);
+  await type(PROMPT, "Mine.");
+  await click($(SAVE));
+  await onList();
+  assert.equal("notifyOnFailure" in writes()[0]!.body!, false);
+});
+
+test("leaving with something filled in is asked about; with nothing, it is not", async (t) => {
+  await open(t, "new");
+  await ready();
+  await type(PROMPT, "Mine.");
+  await click($("[data-schedule-back]"));
+  await answer(/^keep editing$/);
+  assert.equal($<HTMLTextAreaElement>(PROMPT)?.value, "Mine.");
+  await type(PROMPT, "");
+  await click($("[data-schedule-back]"));
+  assert.equal(text(DIALOG), "", "not asked");
+  await onList();
+});
+
+test("an address of a task that is not there, or one this form cannot change, says so", async (t) => {
+  await open(t, "no-such-task");
+  await until("the words", () => /no longer exists/.test(text("[data-schedule-editor=none]")));
+});
+
+test("a message to a session is not changed on this form", async (t) => {
+  await open(t, "sched-standup-note");
+  await until("the words", () => /cannot edit this task/.test(text("[data-schedule-editor=none]")));
+});

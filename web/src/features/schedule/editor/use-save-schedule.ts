@@ -36,14 +36,12 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 export function useSaveSchedule({
   opened,
-  openedAtMs,
   replaces,
   reread,
   onDone,
 }: {
   /** The task being edited, as it was when the form opened; null for a new one. */
   opened: StartSessionSchedule | null;
-  openedAtMs: number;
   /** An older task this new one stands in for. */
   replaces: Schedule | null;
   /** Ask the device for its schedules again. */
@@ -119,7 +117,7 @@ export function useSaveSchedule({
       setTrouble({ kind: "changed", latest, changes });
       return;
     }
-    const body = updateBody(filled, before, latest, openedAtMs);
+    const body = updateBody(filled, before, latest);
     if (body) show(await requests.update(before.id, body));
     onDone();
   };

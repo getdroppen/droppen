@@ -62,7 +62,6 @@ export interface ScheduleEditorProps {
   initial: { form: EditorForm; cwd: string | null };
   /** The task being changed, as it was when the form opened. */
   opened: StartSessionSchedule | null;
-  openedAtMs: number;
   /** The older task a new one stands in for. */
   replaces: StartSessionSchedule | null;
   support: ScheduleSupport;
@@ -79,7 +78,6 @@ export function ScheduleEditor({
   title,
   initial,
   opened,
-  openedAtMs,
   replaces,
   support,
   clockDiff,
@@ -128,7 +126,7 @@ export function ScheduleEditor({
   const attachments = useComposerAttachments(() => []);
 
   const filled: Filled = { form: { ...form, agent: { source, acpAgent } }, cwd: directory.cwd.trim(), model, effort, permission };
-  const saving = useSaveSchedule({ opened, openedAtMs, replaces, reread, onDone: onLeave });
+  const saving = useSaveSchedule({ opened, replaces, reread, onDone: onLeave });
   const dirty = JSON.stringify(form) !== JSON.stringify(initial.form) || directory.cwdPick !== initial.cwd;
   useUnsavedState("settings-form", dirty);
 
@@ -151,7 +149,7 @@ export function ScheduleEditor({
   const agreed = async () => {
     if (!dangerous) return true;
     // Another time or name for a task that already runs so is no new choice of it.
-    if (opened && updateBody(filled, opened, opened, openedAtMs)?.action === undefined) return true;
+    if (opened && updateBody(filled, opened, opened)?.action === undefined) return true;
     const mode = choice.permissionOptions.find((o) => o.value === permission)?.label ?? permission;
     return requestConfirm(t("Every run of this task uses {{permission}}: nothing it does is asked about first.", { permission: mode }), {
       danger: true,

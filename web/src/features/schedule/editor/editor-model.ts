@@ -34,7 +34,7 @@ export interface WhenState {
   days: readonly number[];
   /** The expression, for `cron`. */
   expr: string;
-  /** The moment of `once`, as a `datetime-local` field holds it: this browser's clock. */
+  /** The moment of `once`, as a `datetime-local` field holds it: this browser's clock. `""` until there is one. */
   at: string;
 }
 
@@ -71,9 +71,7 @@ function tomorrowAt(hour: number, minute: number, nowMs: number): string {
   return localInputOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, hour, minute).getTime());
 }
 
-export function defaultWhen(nowMs: number): WhenState {
-  return { kind: "daily", hour: 9, minute: 0, n: 6, days: [1, 2, 3, 4, 5], expr: dailyExpr(9, 0), at: tomorrowAt(9, 0, nowMs) };
-}
+const DEFAULT_WHEN: WhenState = { kind: "daily", hour: 9, minute: 0, n: 6, days: [1, 2, 3, 4, 5], expr: dailyExpr(9, 0), at: "" };
 
 function weeklyExpr(days: readonly number[], hour: number, minute: number): string {
   const sorted = [...days].sort((a, b) => a - b);
@@ -98,19 +96,18 @@ export function exprOf(when: WhenState): string | null {
 }
 
 /** A trigger as the controls show it. One they cannot express opens on the expression itself. */
-export function whenOf(trigger: ScheduleTrigger, nowMs: number): WhenState {
-  const base = defaultWhen(nowMs);
+export function whenOf(trigger: ScheduleTrigger): WhenState {
   if ("at" in trigger) {
     const at = new Date(trigger.at);
     const known = !Number.isNaN(at.getTime());
     return {
-      ...base,
+      ...DEFAULT_WHEN,
       kind: "once",
       at: localInputOf(trigger.at),
       ...(known ? { hour: at.getHours(), minute: at.getMinutes() } : {}),
     };
   }
-  const when: WhenState = { ...base, kind: "cron", expr: trigger.cron };
+  const when: WhenState = { ...DEFAULT_WHEN, kind: "cron", expr: trigger.cron };
   const said = describeCron(trigger.cron);
   switch (said?.kind) {
     case "hourly":
@@ -194,10 +191,10 @@ export interface EditorForm {
   maxRuns: string;
 }
 
-export function newForm(agent: AgentPick, nowMs: number): EditorForm {
+export function newForm(agent: AgentPick): EditorForm {
   return {
     name: "",
-    when: defaultWhen(nowMs),
+    when: DEFAULT_WHEN,
     agent,
     account: null,
     picks: {},
@@ -213,11 +210,11 @@ export function newForm(agent: AgentPick, nowMs: number): EditorForm {
   };
 }
 
-export function formOf(schedule: StartSessionSchedule, nowMs: number): EditorForm {
+export function formOf(schedule: StartSessionSchedule): EditorForm {
   const { action } = schedule;
   return {
     name: schedule.name,
-    when: whenOf(schedule.trigger, nowMs),
+    when: whenOf(schedule.trigger),
     agent: { source: action.source, acpAgent: action.acpAgent ?? null },
     account: action.account ?? null,
     picks: {},
@@ -240,7 +237,7 @@ export function formOf(schedule: StartSessionSchedule, nowMs: number): EditorFor
  */
 export function copyForm(schedule: StartSessionSchedule, name: string, nowMs: number): EditorForm {
   const { model, effort, permission } = schedule.action;
-  const form = formOf(schedule, nowMs);
+  const form = formOf(schedule);
   const past = (at: string) => !(Date.parse(at) > nowMs);
   return {
     ...form,
@@ -360,9 +357,9 @@ function mergedAction(filled: Filled, keys: readonly ActionKey[], latest: StartA
  * said against `latest` (the same one, unless somebody else saved meanwhile
  * and theirs is to stay where the form did not touch it). Null when nothing was.
  */
-export function updateBody(filled: Filled, opened: StartSessionSchedule, latest: StartSessionSchedule, nowMs: number): ScheduleUpdate | null {
+export function updateBody(filled: Filled, opened: StartSessionSchedule, latest: StartSessionSchedule): ScheduleUpdate | null {
   const { form } = filled;
-  const untouched = formOf(opened, nowMs);
+  const untouched = formOf(opened);
   const body: ScheduleUpdate = {};
   const name = nameOf(form);
   if (form.name !== untouched.name && name && name !== opened.name) body.name = name;

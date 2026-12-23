@@ -56,7 +56,7 @@ export function ScheduleEditorPage({
   const machine = useMachine();
   const navigate = useMachineNavigate();
   const serverVersion = useFeedSettings()?.serverVersion;
-  const [copy, setCopy] = useState<{ schedule: StartSessionSchedule | null; atMs: number; n: number } | null>(null);
+  const [copy, setCopy] = useState<{ schedule: StartSessionSchedule | null; n: number } | null>(null);
 
   if (!copy) {
     if (result?.status !== "ok") {
@@ -90,20 +90,20 @@ export function ScheduleEditorPage({
         </Standin>
       );
     }
-    setCopy({ schedule, atMs: Date.now(), n: 0 });
+    setCopy({ schedule, n: 0 });
     return null;
   }
 
-  const { schedule, atMs } = copy;
+  const { schedule } = copy;
   const known = result?.status === "ok" ? result.schedules : [];
   const opened = target.kind === "edit" ? schedule : null;
   const initial = () => {
     if (!schedule) {
       // The agent a new session would open on; its draft is only read.
       const { source, acpAgent } = readNewSessionDraft(safeLocalStorage(), machine);
-      return { form: newForm({ source, acpAgent: acpAgent ?? null }, atMs), cwd: null };
+      return { form: newForm({ source, acpAgent: acpAgent ?? null }), cwd: null };
     }
-    const form = opened ? formOf(schedule, atMs) : copyForm(schedule, target.kind === "copy" ? t("{{name}} (copy)", { name: schedule.name }) : schedule.name, atMs);
+    const form = opened ? formOf(schedule) : copyForm(schedule, target.kind === "copy" ? t("{{name}} (copy)", { name: schedule.name }) : schedule.name, Date.now());
     return { form, cwd: schedule.action.cwd };
   };
   const toList = () => void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true });
@@ -113,7 +113,6 @@ export function ScheduleEditorPage({
       initial={initial}
       title={target.kind === "new" ? t("new task") : target.kind === "edit" ? t("edit task") : t("copy to a new task")}
       opened={opened}
-      openedAtMs={atMs}
       replaces={target.kind === "replace" ? schedule : null}
       support={scheduleSupport(known, serverVersion)}
       clockDiff={deviceClockDiff(known)}
@@ -124,7 +123,7 @@ export function ScheduleEditorPage({
         const found = list?.status === "ok" && schedule ? list.schedules.find((s) => s.id === schedule.id) : undefined;
         const latest = found ? asStartSessionSchedule(found) : null;
         // One this page cannot edit any more, or that is gone: say so from the start.
-        setCopy(latest ? { schedule: latest, atMs: Date.now(), n: copy.n + 1 } : null);
+        setCopy(latest ? { schedule: latest, n: copy.n + 1 } : null);
       }}
       onReplace={() => schedule && void navigate({ to: "/settings", search: editorSearch({ kind: "replace", id: schedule.id }) })}
     />
