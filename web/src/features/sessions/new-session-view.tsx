@@ -22,38 +22,23 @@
  * — whose composer carries the message on as pending until the transcript has
  * it (`seedDeliveryPreview`).
  */
-import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { CaretLeftIcon } from "@phosphor-icons/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
-import { useFeedSessions, useFeedSettings } from "@/app/global-feed";
 import { MachineLink, useMachineNavigate } from "@/app/machine-route";
 import { Notice } from "@/components/notice";
 import { LiveDot } from "@/components/live-dot";
-import { AccountPicker, localLoginHint } from "@/features/accounts/account-picker";
-import {
-  accountsForProvider,
-  isLocalAccountSignedOut,
-  localLoginOf,
-  localLoginSignedOut,
-  useAccounts,
-  useLocalAccountSupport,
-  useQuota,
-  useStartRecheck,
-  withoutAccount,
-} from "@/features/accounts/use-accounts";
-import { PROVIDER_NAME } from "@/lib/provider-name";
+import { AccountPicker } from "@/features/accounts/account-picker";
+import { useStartRecheck, withoutAccount } from "@/features/accounts/use-accounts";
 import { canStartOn, DevicePicker, deviceNote, readOnlyHere } from "@/features/machines/device-picker";
 import { errorText } from "@/api/errors";
 import { cn } from "@/lib/cn";
 import { useUnsavedState } from "@/lib/unsaved-state";
 import { safeLocalStorage } from "@/lib/storage";
 import { basename } from "@/lib/format";
-import { isImeKeydown } from "@/lib/ime";
-import { useApi, useEnsureLive, useHomeMachine, useInfoOf, useMachine, useOpenMachines } from "@/lib/machines/context";
-import { mq } from "@/lib/machines/query";
+import { useEnsureLive, useHomeMachine, useInfoOf, useMachine, useOpenMachines } from "@/lib/machines/context";
 import { sessionKey, type MachineKey } from "@/lib/machines/key";
 import {
   ComposerBox,
@@ -75,32 +60,20 @@ import type { NewSessionSearch } from "./new-session-open";
 import {
   applyNewSessionPrefill,
   clearNewSessionDraft,
-  directoryRows,
-  inTempDir,
   prefillFromSearch,
   readNewSessionDraft,
-  recentDirectories,
   rememberDevice,
-  startingDirectory,
-  stepDirectory,
   writeNewSessionDraft,
   type NewSessionPrefill,
 } from "./new-session";
 import { agentKey, parseAgentKey, type CreationAttempt, type NewConversation, type SessionSource } from "./new-session-flow";
 import { useCreateConversation, type AcceptedConversation } from "./use-create-conversation";
-import { useAcpAgents } from "./acp-agent";
-import { acpAgentGlyph, useAcpAgentGlyphs } from "./acp-agent-icons";
-import { AgentSelect, type AgentChoice } from "./agent-select";
-import { cliGlyph } from "@/components/source-icon";
-import { agentsSearch, agoKey, checkFailed, TAB_NAME } from "@/features/settings/agents/agents-tabs";
-
-/** The CLIs that are always offered, by their marks and names; then one entry per configured ACP agent. */
-const CLI_CHOICES: AgentChoice[] = (["claude", "codex", "agy"] as const).map((source) => ({
-  key: source,
-  label: TAB_NAME[source],
-  glyph: cliGlyph(source),
-  group: "cli",
-}));
+import { AgentSelect } from "./agent-select";
+import { StartNotices } from "./start-notices";
+import { useAccountChoice } from "./use-account-choice";
+import { useAgentChoices } from "./use-agent-choices";
+import { useDirectoryChoice } from "./use-directory-choice";
+import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 
 /** A message on its way to becoming a session's first. */
 interface Starting {
@@ -142,7 +115,6 @@ export function NewSessionView({
 }) {
   const { t } = useTranslation();
   const machine = useMachine();
-  const api = useApi();
   const info = useInfoOf(machine);
   const openMachines = useOpenMachines();
   const several = openMachines.length > 1;
@@ -154,7 +126,6 @@ export function NewSessionView({
   const [text, setText] = useState(draft.text);
   const [pickedSource, setSourceState] = useState<SessionSource>(draft.source);
   const [pickedAcpAgent, setAcpAgent] = useState<string | null>(draft.source === "acp" ? (draft.acpAgent ?? null) : null);
-  const [cwdPick, setCwdPick] = useState<string | null>(draft.cwd);
   // null while untouched (automatic rotation); an account UUID when explicitly picked.
   const [accountChoice, setAccountChoice] = useState<string | null>(draft.account || null);
   const attachments = useComposerAttachments(() => restoredAttachments(draft.attachments));
@@ -163,111 +134,23 @@ export function NewSessionView({
   composerNow.current = { text, attachments: attachments.attachments };
   const attempt = useRef<CreationAttempt | null>(draft.attempt);
   const [starting, setStarting] = useState<Starting | null>(null);
-  const [browsing, setBrowsing] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const composerRegion = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLDivElement>(null);
-  // Each row on screen, by its directory: to focus or scroll to.
-  const rowNodes = useRef(new Map<string, HTMLButtonElement>());
+  const wide = useMediaQuery("(min-width: 768px)");
+  const directory = useDirectoryChoice({ initial: draft.cwd, composerRegion, wide });
+  const { cwd, cwdPick, setCwdPick } = directory;
 
-  const sessions = useFeedSessions();
-  // The directories no longer on the device: a worktree since removed, a
-  // temporary repository cleaned up. Their sessions stay in the list, but
-  // nothing can start there. Until the device answers, or when it cannot
-  // (an older server), every directory is offered.
-  const { data: goneList } = useQuery({
-    queryKey: mq(machine, "gone-cwds"),
-    queryFn: async () => (await api.GET("/api/sessions/gone-cwds")).data ?? { cwds: [] },
-    staleTime: 30_000,
-  });
-  const gone = useMemo(() => new Set(goneList?.cwds), [goneList]);
-  const settings = useFeedSettings();
-  const homeDir = settings?.homeDir ?? "";
-  // Nor scratch space under the device's temporary directories, gone or not.
-  const tempDirs = settings?.tempDirs;
-  const recent = useMemo(
-    () => recentDirectories(sessions, Infinity, (dir) => gone.has(dir) || inTempDir(dir, tempDirs ?? [])),
-    [sessions, gone, tempDirs],
-  );
-  const cwd = startingDirectory(cwdPick, recent);
-  const shown = directoryRows(recent, cwd, expanded);
-  const onScreen = [...shown.rows.map((dir) => dir.cwd), ...(shown.other ? [shown.other] : [])];
-  // The one row Tab lands on, as in any radio group: the pick, else the first.
-  const tabStop = onScreen.includes(cwd) ? cwd : (onScreen[0] ?? null);
-
-  const { data: accountList } = useAccounts();
-  const { data: quota } = useQuota();
-  // Every configured ACP agent is an agent of its own here, by its name and
-  // mark. A draft may name one since removed, or none (`?agent=acp`): once
-  // the list is in, a removed one falls back to Claude Code, and none is the
-  // first agent there is.
-  const { data: acpList } = useAcpAgents();
-  const acpAgents = acpList?.agents ?? [];
-  const acpAgent =
-    pickedSource !== "acp"
-      ? null
-      : acpList === undefined
-        ? pickedAcpAgent
-        : (acpAgents.find((agent) => agent.id === (pickedAcpAgent ?? acpAgents[0]?.id))?.id ?? null);
-  const source: SessionSource = pickedSource === "acp" && acpList !== undefined && acpAgent === null ? "claude" : pickedSource;
-  // Each CLI runs under its own accounts: a Claude login cannot start a Codex
-  // session. An ACP agent runs on its own configuration and has none.
-  const acp = source === "acp";
-  // An agent whose last check failed is offered in red and can still be
-  // picked; picked, the composer says why, with the way to its details.
-  const failingWord = (agent: (typeof acpAgents)[number]) =>
-    checkFailed(agent.lastCheck) ? t(agent.lastCheck?.state === "not_found" ? "command not found" : "does not start") : null;
-  const acpGlyphs = useAcpAgentGlyphs([...acpAgents.map((agent) => agent.id), acpAgent]);
-  const choices: AgentChoice[] = [
-    ...CLI_CHOICES,
-    // Antigravity is a first-class CLI above; hide the legacy ACP entry so it does not appear twice.
-    ...acpAgents
-      .filter((agent) => agent.id !== "agy")
-      .map((agent): AgentChoice => ({
-        key: agentKey({ source: "acp", acpAgent: agent.id }),
-        label: agent.name,
-        glyph: acpAgentGlyph(agent.id, acpGlyphs),
-        group: "acp",
-        failing: failingWord(agent),
-      })),
-    // The pick while the list is on its way, so the picker never shows a blank.
-    ...(acp && acpAgent && !acpAgents.some((agent) => agent.id === acpAgent)
-      ? [{ key: agentKey({ source, acpAgent }), label: acpAgent, glyph: acpAgentGlyph(acpAgent, acpGlyphs), group: "acp" as const }]
-      : []),
-  ];
-  const failing = acp ? acpAgents.find((agent) => agent.id === acpAgent && checkFailed(agent.lastCheck)) : undefined;
+  const { source, acpAgent, acp, choices, failing } = useAgentChoices(pickedSource, pickedAcpAgent);
   const manage = useMachineNavigate();
-  const accounts = acp ? [] : accountsForProvider(accountList?.accounts ?? [], source);
-  // Untouched, the picker shows automatic rotation (or configured default,
-  // using `GET /api/accounts/start`) and sends no `accountId` so the server's
-  // start rule decides. Picking any stored account (including a `local`
-  // account) sends its UUID explicitly. On legacy `<= v0.2.155` servers, local
-  // login stays a first-class picker option and 0 stored accounts is valid.
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
-  const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
-    provider: acp ? undefined : source,
-    start: acp ? null : startQuery.serverStart,
-    startNotFound: acp ? false : startQuery.notFound,
-    startReady: acp ? true : startQuery.ready,
+  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker } = useAccountChoice({
+    source,
+    value: accountChoice,
+    onChange: setAccountChoice,
+    startQuery,
   });
-  const legacyMode = localSupportReady && !localAccountsSupported;
-  const noAccounts = !acp && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;
   // A start left to the server is sent on an answer asked again at the press.
   const startCheck = useStartRecheck(startQuery);
-  const pickedLegacyLocal = legacyMode && accountChoice === "__legacy_local__";
-  const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
-  const resolvedAccount =
-    !acp && startAccount?.accountId ? (accounts.find((a) => a.id === startAccount.accountId) ?? null) : null;
-  const effectiveAccountId = pickedLegacyLocal ? null : (picked ?? startAccount?.accountId ?? null);
-  const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
-  const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
-  const legacyLocal = !acp && legacyMode ? localLoginOf(accountList, source) : null;
-  const localSignedOut = !acp && (
-    !legacyMode
-      ? isLocalAccountSignedOut(effectiveAccount, effectiveQuota)
-      : effectiveAccountId === null && localLoginSignedOut(legacyLocal)
-  );
   // The models on offer follow the account picked here: this is the one
   // surface where the credentials are chosen before the session exists.
   const choice = useComposerChoice(source, undefined, null, effectiveAccountId, picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null, acpAgent);
@@ -413,58 +296,6 @@ export function NewSessionView({
     onDevice?.(next);
   };
 
-  // Where the pick went: its row brought into view, and — when the pick was
-  // made in the list by keyboard — focused, as a radio group's next item is.
-  // The intent names its row: an effect still pending from the pick before
-  // (keys pressed faster than effects run) leaves it to the right one.
-  const reveal = useRef<{ path: string; focus: boolean } | null>(null);
-  // In the commit that draws the pick, so the focus moves with the mark.
-  useLayoutEffect(() => {
-    const intent = reveal.current;
-    if (!intent || intent.path !== cwd) return;
-    reveal.current = null;
-    const row = rowNodes.current.get(cwd);
-    row?.scrollIntoView?.({ block: "nearest" });
-    if (intent.focus) row?.focus({ preventScroll: true });
-  }, [cwd]);
-
-  const wide = useMediaQuery("(min-width: 768px)");
-
-  const composerField = () => composerRegion.current?.querySelector?.<HTMLTextAreaElement>("[data-composer] textarea") ?? null;
-
-  /** A row clicked or typed in: the pick, and on a desktop the message next. */
-  const pick = (path: string) => {
-    setCwdPick(path);
-    setBrowsing(false);
-    // Not on a phone: there it would raise the keyboard over the list.
-    if (wide) composerField()?.focus();
-  };
-
-  // ↑/↓ move the pick among the rows on screen: in the list as in any radio
-  // group, and from the composer with Alt (⌥) — or alone while nothing is
-  // typed, when the caret has nowhere to go. Enter stays send.
-  const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-    if (isImeKeydown(event) || event.metaKey || event.ctrlKey || event.shiftKey || busy) return;
-    const target = event.target as HTMLElement;
-    const inList = target.getAttribute("role") === "radio" && !!list.current?.contains(target);
-    const inComposer = target.tagName === "TEXTAREA" && !!composerRegion.current?.contains(target);
-    if (!inList && !(inComposer && (event.altKey || text === ""))) return;
-    event.preventDefault();
-    const next = stepDirectory(onScreen, cwd, event.key === "ArrowDown" ? 1 : -1);
-    if (!next) return;
-    reveal.current = { path: next, focus: inList };
-    setCwdPick(next);
-  };
-
-  /** The folder chip: the list is where the directory is chosen — bring it into view, on the pick. */
-  const showList = () => {
-    const row = tabStop === null ? undefined : rowNodes.current.get(tabStop);
-    if (!row) return;
-    row.scrollIntoView?.({ block: "nearest" });
-    row.focus({ preventScroll: true });
-  };
-
   const preview: DeliveryPreview[] = starting
     ? [{
         id: "new-session", text: starting.text, after: 0, sending: !starting.accepted,
@@ -483,7 +314,7 @@ export function NewSessionView({
   return (
     <div
       data-new-session={machine}
-      onKeyDown={onKeyDown}
+      onKeyDown={(event) => directory.onKeyDown(event, { busy, untyped: text === "" })}
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <SessionHeader
@@ -536,59 +367,12 @@ export function NewSessionView({
               {t("choosing account…")}
             </div>
           )}
-          {noAccounts && !starting && (
-            <Notice signal="warn" data-no-accounts={source}>
-              {t("No {{provider}} accounts added yet — add an account (including local login) to start sessions.", {
-                provider: PROVIDER_NAME[source],
-              })}
-              {" · "}
-              <MachineLink to="/settings" search={agentsSearch(source)} className="underline hover:text-fg">
-                {t("Settings")}
-              </MachineLink>
-            </Notice>
-          )}
-          {localSignedOut && !starting && (
-            <Notice signal="warn" local>
-              {localLoginHint(source, t)}
-              {accounts.length > 1 && (
-                <>
-                  {" — "}
-                  {t("or pick an account below")}
-                </>
-              )}
-            </Notice>
-          )}
-          {failing?.lastCheck && !starting && (
-            <Notice signal="failed">
-              <span data-acp-failing={failing.id}>
-                {t("{{name}} cannot start: {{why}} (checked {{ago}})", {
-                  name: failing.name,
-                  why: failingWord(failing),
-                  ago: t(agoKey(failing.lastCheck.checkedAt).key, { n: agoKey(failing.lastCheck.checkedAt).n }),
-                })}
-              </span>
-              {" · "}
-              <MachineLink to="/settings" search={agentsSearch("acp", failing.id)} className="underline hover:text-fg">
-                {t("agents & accounts")}
-              </MachineLink>
-            </Notice>
+          {!starting && (
+            <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={accounts.length > 1} failing={failing} />
           )}
           <ComposerBox
             tray={(() => {
-              const accountProps =
-                !acp && accounts.length > 0
-                  ? {
-                      accounts,
-                      value: !legacyMode ? picked : effectiveAccountId,
-                      autoAccount: !legacyMode ? resolvedAccount : null,
-                      autoReason: !legacyMode ? (startAccount?.reason ?? null) : null,
-                      legacyLocal: !legacyMode ? undefined : legacyLocal,
-                      onSelect: (id: string | null) => setAccountChoice(legacyMode && id === null ? "__legacy_local__" : id),
-                      allowAuto: !legacyMode,
-                      provider: source,
-                      disabled: busy,
-                    }
-                  : undefined;
+              const accountProps = picker ? { ...picker, disabled: busy } : undefined;
               return (
                 <ComposerTrayTop
                   deviceControl={
@@ -596,7 +380,7 @@ export function NewSessionView({
                       <DevicePicker tray forStarting writable value={machine} onSelect={switchDevice} disabled={busy} />
                     ) : undefined
                   }
-                  directoryControl={<DirectoryChip cwd={cwd} onShow={showList} disabled={busy} />}
+                  directoryControl={<DirectoryChip cwd={cwd} onShow={directory.showList} disabled={busy} />}
                   extra={accountProps ? <AccountPicker tray {...accountProps} /> : undefined}
                   summary={{ kind: "new", account: accountProps, quota }}
                 />
@@ -659,22 +443,7 @@ export function NewSessionView({
               )}
             </>
           ) : (
-            <DirectoryList
-              listRef={list}
-              rowNodes={rowNodes.current}
-              tabStop={tabStop}
-              recent={recent}
-              rows={shown.rows}
-              other={shown.other}
-              hidden={shown.hidden}
-              expanded={expanded}
-              cwd={cwd}
-              homeDir={homeDir}
-              browsing={browsing}
-              onExpand={() => setExpanded((open) => !open)}
-              onBrowse={() => setBrowsing((open) => !open)}
-              onPick={pick}
-            />
+            <DirectoryList {...directory.list} />
           )}
         </div>
       </div>
