@@ -6,23 +6,30 @@
  * the old page never flashes by.
  */
 import { useSearch } from "@tanstack/react-router";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
+import { useMachineNavigate } from "@/app/machine-route";
 import { useSchedules } from "@/features/schedule/approval-model";
 import { ScheduleEditorPage } from "@/features/schedule/editor/editor-page";
-import { editorTarget } from "@/features/schedule/editor/schedule-address";
+import { editorTarget, SCHEDULES_SECTION } from "@/features/schedule/editor/schedule-address";
 import { SchedulesPage, type ListPlace } from "@/features/schedule/schedules-page";
 import { useMachine } from "@/lib/machines/context";
 import { LegacyScheduleSection } from "./legacy-schedule-section";
 
 export function ScheduleSection() {
   const machine = useMachine();
+  const navigate = useMachineNavigate();
   const query = useSchedules();
   const { schedule } = useSearch({ strict: false }) as { schedule?: string };
   const target = editorTarget(schedule);
   // Where the list was left for the form, on this device; leaving the page forgets it.
   const place = useRef<{ machine: string; place: ListPlace } | null>(null);
+  const old = query.data?.status === "unsupported";
+  // The older page has its form in the list, and none of its own: the address says so too.
+  useEffect(() => {
+    if (old && schedule !== undefined) void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true });
+  }, [navigate, old, schedule]);
   // Another device is another page: a form filled in for this one is not saved to that one.
-  if (query.data?.status === "unsupported") return <LegacyScheduleSection key={machine} />;
+  if (old) return <LegacyScheduleSection key={machine} />;
   if (target) {
     return (
       <ScheduleEditorPage

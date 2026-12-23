@@ -8,19 +8,21 @@
  * to be.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { requestConfirm } from "@/components/confirm-dialog";
 import { useMachine } from "@/lib/machines/context";
 import {
   asStartSessionSchedule,
+  plainName,
   schedulesKey,
   type Schedule,
   type SchedulesQueryResult,
   type StartSessionSchedule,
 } from "../approval-model";
+import { noteStillOn } from "../still-on";
 import { useScheduleRequests } from "../use-schedule-actions";
-import { changesBetween, createBody, missedOf, updateBody, type FieldChange, type Filled } from "./editor-model";
+import { changesBetween, createBody, losesRecurring, missedOf, updateBody, type FieldChange, type Filled } from "./editor-model";
 
 export type SaveTrouble =
   /** Refused, or it never got there. Nothing was saved. */
@@ -28,9 +30,12 @@ export type SaveTrouble =
   /** The task as it is now could not be read, so nothing was sent. */
   | { kind: "unread"; message: string }
   | { kind: "gone" }
-  | { kind: "changed"; latest: StartSessionSchedule | null; changes: FieldChange[] }
+  /** `loses`: it is a one-time task now, so what the form set for a recurring one has nowhere to go. */
+  | { kind: "changed"; latest: StartSessionSchedule | null; changes: FieldChange[]; loses: boolean }
   /** The copy is saved and on, and the task it stands in for could not be switched off. */
-  | { kind: "both-on"; message: string };
+  | { kind: "both-on"; message: string }
+  /** The copy is saved, the other one is off, and it could not be deleted. */
+  | { kind: "kept"; message: string };
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -38,7 +43,7 @@ export function useSaveSchedule({
   opened,
   replaces,
   reread,
-  onDone,
+  onDone: done,
 }: {
   /** The task being edited, as it was when the form opened; null for a new one. */
   opened: StartSessionSchedule | null;
@@ -46,6 +51,7 @@ export function useSaveSchedule({
   replaces: Schedule | null;
   /** Ask the device for its schedules again. */
   reread: () => Promise<SchedulesQueryResult | undefined>;
+  /** All of it is saved. Not called once the form is gone. */
   onDone: () => void;
 }) {
   const { t } = useTranslation();
@@ -53,10 +59,26 @@ export function useSaveSchedule({
   const queryClient = useQueryClient();
   const requests = useScheduleRequests();
   const [saving, setSaving] = useState(false);
+  const [stored, setStored] = useState(false);
   const [trouble, setTrouble] = useState<SaveTrouble | null>(null);
   /** The copy the person has seen and said "mine all the same" about. */
   const seen = useRef<StartSessionSchedule | null>(null);
   const busy = useRef(false);
+  /** The new task of a form that stands in for another, once it is saved. */
+  const made = useRef<Schedule | undefined>(undefined);
+  // What was sent goes through whether the form is still there or not; what
+  // comes of it is said, asked and followed only while it is.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+
+  const onDone = () => {
+    if (here.current) done();
+  };
 
   const show = (saved: Schedule | undefined) => {
     if (saved) {
@@ -71,30 +93,51 @@ export function useSaveSchedule({
 
   /** The task this one stands in for goes off, and then away if the person says so. */
   const retire = async (old: Schedule) => {
-    if (old.state === "active") {
-      try {
-        show(await requests.update(old.id, { enabled: false }));
-      } catch (error) {
+    let off: Schedule | undefined;
+    try {
+      // Whatever it was as the form opened: somebody may have switched it on since. One that is off stays as it is.
+      off = await requests.update(old.id, { enabled: false });
+      show(off);
+    } catch (error) {
+      const list = here.current ? await reread() : undefined;
+      if (list?.status !== "ok" || list.schedules.some((s) => s.id === old.id)) {
+        if (made.current) noteStillOn(machine, { old: old.id, made: made.current.id, reason: messageOf(error) });
         setTrouble({ kind: "both-on", message: messageOf(error) });
         return;
       }
+      // Deleted meanwhile: there is none left to ask about.
+      onDone();
+      return;
     }
-    const remove = await requestConfirm(t("The new task is saved, and the old one is off. Delete the old one and its run records? The sessions it started are kept."), {
-      title: old.name,
-      danger: true,
-      confirmLabel: t("delete the old one"),
-      cancelLabel: t("keep it, switched off"),
-    });
+    if (!here.current) return;
+    const remove = await requestConfirm(
+      off?.state === "needs_approval"
+        ? t("The new task is saved. The old one still waits for your approval, and would run beside it. Delete the old one and its run records? The sessions it started are kept.")
+        : t("The new task is saved, and the old one is off. Delete the old one and its run records? The sessions it started are kept."),
+      {
+        title: plainName(old.name),
+        danger: true,
+        confirmLabel: t("delete the old one"),
+        cancelLabel: off?.state === "needs_approval" ? t("keep it") : t("keep it, switched off"),
+      },
+    );
     if (remove) {
-      // Off already: a delete that fails leaves nothing running twice, and the old task in the list.
-      await requests.remove(old.id).catch(() => undefined);
-      void requests.refresh();
+      try {
+        await requests.remove(old.id);
+      } catch (error) {
+        setTrouble({ kind: "kept", message: messageOf(error) });
+        return;
+      } finally {
+        void requests.refresh();
+      }
     }
     onDone();
   };
 
   const create = async (filled: Filled) => {
-    show(await requests.create(createBody(filled)));
+    made.current = await requests.create(createBody(filled));
+    setStored(true);
+    show(made.current);
     if (replaces) await retire(replaces);
     else onDone();
   };
@@ -114,11 +157,12 @@ export function useSaveSchedule({
     const known = seen.current ?? before;
     const changes = found.updatedAt === known.updatedAt ? [] : changesBetween(known, found);
     if (changes.length > 0 || !latest) {
-      setTrouble({ kind: "changed", latest, changes });
+      setTrouble({ kind: "changed", latest, changes, loses: losesRecurring(filled, before, found) });
       return;
     }
     const body = updateBody(filled, before, latest);
     if (body) show(await requests.update(before.id, body));
+    setStored(true);
     onDone();
   };
 
@@ -142,6 +186,8 @@ export function useSaveSchedule({
   return {
     save,
     saving,
+    /** Nothing of the form is left to lose, whatever is still to be said about another task. */
+    stored,
     trouble,
     /** Save over what somebody else changed: only what this form changed, on top of theirs. */
     saveMine: (filled: Filled, latest: StartSessionSchedule) => {

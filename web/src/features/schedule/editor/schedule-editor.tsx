@@ -35,12 +35,12 @@ import { useAgentChoices } from "@/features/sessions/use-agent-choices";
 import { useDirectoryChoice } from "@/features/sessions/use-directory-choice";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { SettingsHeading } from "@/features/settings/layout";
-import { useUnsavedState } from "@/lib/unsaved-state";
 import type { SchedulesQueryResult, StartSessionSchedule } from "../approval-model";
 import type { ScheduleSupport } from "../schedule-support";
-import { momentOf, updateBody, whenProblem, type AgentPick, type EditorForm, type Filled } from "./editor-model";
+import { endProblem, timeProblem, updateBody, type AgentPick, type EditorForm, type Filled } from "./editor-model";
 import { MoreOptions } from "./more-options";
 import { SaveNotices } from "./save-notices";
+import { useLeaveForm } from "./use-leave-form";
 import { useSaveSchedule } from "./use-save-schedule";
 import { useScheduleChoice, useScheduleStart } from "./use-schedule-choice";
 import { WhenField } from "./when-field";
@@ -67,7 +67,8 @@ export interface ScheduleEditorProps {
   support: ScheduleSupport;
   clockDiff: number | null;
   reread: () => Promise<SchedulesQueryResult | undefined>;
-  onLeave: () => void;
+  /** To the list; `saved`, with nothing to ask about first. */
+  onLeave: (saved?: boolean) => void;
   /** Open the form again, on the task as it is now. */
   onReload: () => void;
   /** Start a new task from an older one, which goes off once that is saved. */
@@ -92,7 +93,9 @@ export function ScheduleEditor({
   const composerRegion = useRef<HTMLDivElement>(null);
   const [form, setForm] = useState(initial.form);
   // An end that has passed already keeps the task from being saved: it is not left folded away.
-  const [more, setMore] = useState(() => initial.form.expiresAt !== "" && !(Date.parse(initial.form.expiresAt) > Date.now()));
+  const [more, setMore] = useState(() => endProblem(initial.form.expiresAt, Date.now()) !== null);
+  /** The mode that asks nobody, once it was agreed to here. */
+  const saidYes = useRef<string | null>(null);
   const change = (part: Partial<EditorForm>) => setForm((now) => ({ ...now, ...part }));
   const legacy = opened?.legacyStart === true;
 
@@ -127,51 +130,39 @@ export function ScheduleEditor({
   const attachments = useComposerAttachments(() => []);
 
   const filled: Filled = { form: { ...form, agent: { source, acpAgent } }, cwd: directory.cwd.trim(), model, effort, permission };
-  const saving = useSaveSchedule({ opened, replaces, reread, onDone: onLeave });
+  const saving = useSaveSchedule({ opened, replaces, reread, onDone: () => leaveSaved(() => onLeave(true)) });
   const dirty = JSON.stringify(form) !== JSON.stringify(initial.form) || directory.cwdPick !== initial.cwd;
-  useUnsavedState("settings-form", dirty);
+  const leaveSaved = useLeaveForm(saving.stored ? "nothing" : saving.saving ? "saving" : dirty ? "changes" : "nothing");
 
   const nowMs = Date.now();
-  const end = form.expiresAt ? momentOf(form.expiresAt) : null;
-  // A one-time task's own moment, unchanged, is not for this form to refuse: it may be paused past it.
-  const whenIsWrong = whenProblem(form.when, nowMs) !== null && (form.when.kind !== "once" || JSON.stringify(form.when) !== JSON.stringify(initial.form.when));
+  const wrongTime = timeProblem(form, opened && initial.form, nowMs);
   const lacks = !form.prompt.trim()
     ? t("say what to do first")
     : !filled.cwd
       ? t("pick a directory first")
-      : whenIsWrong || (form.when.kind !== "once" && form.expiresAt !== "" && (end === null || Date.parse(end) <= nowMs))
-        ? t("pick a time that is still ahead")
-        : null;
-  // Saved already, but for the old one still on: once more would make a third.
-  const saved = saving.trouble?.kind === "both-on";
-  const canSave = lacks === null && !saving.saving && !saved;
+      : wrongTime && t(wrongTime);
+  // Saved already, but for what is left of the old one: once more would make a third.
+  const canSave = lacks === null && !saving.saving && !saving.stored;
 
-  /** A mode that asks nobody is a person's to choose, and once is said out loud. */
-  const agreed = async () => {
-    if (!dangerous) return true;
+  /** A mode that asks nobody is a person's to choose, and once is said out loud. `fresh`: for a new task. */
+  const agreed = async (fresh: boolean) => {
+    if (!dangerous || saidYes.current === permission) return true;
     // Another time or name for a task that already runs so is no new choice of it.
-    if (opened && updateBody(filled, opened, opened)?.action === undefined) return true;
+    if (!fresh && opened && updateBody(filled, opened, opened)?.action === undefined) return true;
     const mode = choice.permissionOptions.find((o) => o.value === permission)?.label ?? permission;
-    return requestConfirm(t("Every run of this task uses {{permission}}: nothing it does is asked about first.", { permission: mode }), {
+    const yes = await requestConfirm(t("Every run of this task uses {{permission}}: nothing it does is asked about first.", { permission: mode }), {
       danger: true,
       confirmLabel: t("save all the same"),
       cancelLabel: t("go back"),
     });
+    if (yes) saidYes.current = permission;
+    return yes;
   };
   const submit = async () => {
-    if (canSave && (await agreed())) await saving.save(filled);
+    if (canSave && (await agreed(false))) await saving.save(filled);
   };
-  /** Away from the form: what was filled in is kept nowhere. */
-  const leave = async (go: () => void) => {
-    const sure =
-      !dirty ||
-      saved ||
-      (await requestConfirm(t("Leave without saving? What you changed here is lost."), {
-        danger: true,
-        confirmLabel: t("leave"),
-        cancelLabel: t("keep editing"),
-      }));
-    if (sure) go();
+  const saveAsNew = async () => {
+    if (canSave && (await agreed(true))) await saving.saveAsNew(filled);
   };
 
   const accountProps = picker && !legacy ? { ...picker, disabled: saving.saving } : undefined;
@@ -187,7 +178,7 @@ export function ScheduleEditor({
             type="button"
             data-schedule-back=""
             aria-label={t("back to scheduled tasks")}
-            onClick={() => void leave(onLeave)}
+            onClick={() => onLeave()}
             className="flex h-8 min-w-8 shrink-0 items-center gap-1 rounded-sm text-ui text-muted hover:bg-hover hover:text-fg max-md:size-11 max-md:justify-center md:-ml-1.5 md:px-1.5"
           >
             <CaretLeftIcon aria-hidden="true" className="size-4 shrink-0" />
@@ -221,7 +212,7 @@ export function ScheduleEditor({
             {legacy && (
               <p data-schedule-legacy="" className="mb-2 px-0.5 text-xs leading-[18px] text-muted">
                 {t("Tasks made in an older version cannot name an account.")}{" "}
-                <button type="button" onClick={() => void leave(onReplace)} className="relative text-fg underline underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-3">
+                <button type="button" onClick={onReplace} className="relative text-fg underline underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-3">
                   {t("copy it to a new task")}
                 </button>
               </p>
@@ -261,7 +252,7 @@ export function ScheduleEditor({
                       // The next agent has other models, other modes and other logins.
                       if (next) change({ agent: { source: next.source, acpAgent: next.acpAgent }, picks: {}, account: null });
                     }}
-                    onManage={() => void leave(() => void navigate({ to: "/settings", search: agentsSearch(source) }))}
+                    onManage={() => void navigate({ to: "/settings", search: agentsSearch(source) })}
                   />
                   <ComposerChoiceChips source={source} choice={choice} permission={false} hideModelIcon />
                 </>
@@ -299,20 +290,22 @@ export function ScheduleEditor({
               const { trouble } = saving;
               if (trouble?.kind === "changed" && trouble.latest) void saving.saveMine(filled, trouble.latest);
             }}
-            onSaveAsNew={() => void saving.saveAsNew(filled)}
+            onSaveAsNew={() => void saveAsNew()}
             onRetryRetire={() => void saving.retryRetire()}
-            onLeave={onLeave}
+            onLeave={() => onLeave(true)}
           />
           <div className="flex items-center gap-2">
             <p data-schedule-lacks="" className="min-w-0 flex-1 text-xs leading-[18px] text-muted">
-              {lacks ??
-                (opened?.state === "needs_approval"
-                  ? t("Saving is not approving: it still waits for you.")
-                  : replaces
-                    ? t("Once this is saved, the old one is switched off.")
-                    : null)}
+              {saving.stored
+                ? null
+                : (lacks ??
+                  (opened?.state === "needs_approval"
+                    ? t("Saving is not approving: it still waits for you.")
+                    : replaces
+                      ? t("Once this is saved, the old one is switched off.")
+                      : null))}
             </p>
-            <Button variant="secondary" onClick={() => void leave(onLeave)} className="h-8 px-4 max-md:h-11 max-md:px-5">
+            <Button variant="secondary" onClick={() => onLeave()} className="h-8 px-4 max-md:h-11 max-md:px-5">
               {t("cancel")}
             </Button>
             <Button variant="primary" data-schedule-save="" disabled={!canSave} onClick={() => void submit()} className="h-8 px-4 max-md:h-11 max-md:px-5">

@@ -156,6 +156,25 @@ export function whenProblem(when: WhenState, nowMs: number): string | null {
   }
 }
 
+/** What is wrong with the end of a task, as words to translate; null for nothing, or no end. */
+export function endProblem(expiresAt: string, nowMs: number): string | null {
+  if (expiresAt === "") return null;
+  const end = momentOf(expiresAt);
+  if (end === null) return "a clock change skips that time; pick another";
+  return Date.parse(end) <= nowMs ? "that time has already passed" : null;
+}
+
+/**
+ * What keeps the times of a form from being saved. The moment a one-time task
+ * already has (`before`, the form as it opened on it) is not for the form to
+ * refuse: the task may be paused past it.
+ */
+export function timeProblem(form: EditorForm, before: EditorForm | null, nowMs: number): string | null {
+  const once = form.when.kind === "once";
+  if (once && before && JSON.stringify(form.when) === JSON.stringify(before.when)) return null;
+  return whenProblem(form.when, nowMs) ?? (once ? null : endProblem(form.expiresAt, nowMs));
+}
+
 export interface AgentPick {
   source: SessionSource;
   acpAgent: string | null;
@@ -384,7 +403,6 @@ export function updateBody(filled: Filled, opened: StartSessionSchedule, latest:
   const name = nameOf(form);
   if (form.name !== untouched.name && name && name !== opened.name) body.name = name;
 
-  const once = form.when.kind === "once";
   if (JSON.stringify(form.when) !== JSON.stringify(untouched.when)) {
     const trigger = triggerOf(form.when);
     if (JSON.stringify(trigger) !== JSON.stringify(opened.trigger)) body.trigger = trigger;
@@ -395,7 +413,8 @@ export function updateBody(filled: Filled, opened: StartSessionSchedule, latest:
   const missed = missedOf(form, opened);
   if (missed !== opened.missed) body.missed = missed;
   if (form.notifyOnFailure !== untouched.notifyOnFailure) body.notifyOnFailure = form.notifyOnFailure;
-  if (once) {
+  // What the task is once this is saved, which another person's change may have settled.
+  if ("at" in (body.trigger ?? latest.trigger)) {
     // A one-time task takes none of these: what the recurring one had is cleared.
     if (latest.expiresAt) body.expiresAt = "";
     if (latest.maxRuns) body.maxRuns = 0;
@@ -406,6 +425,16 @@ export function updateBody(filled: Filled, opened: StartSessionSchedule, latest:
     if (form.maxRuns !== untouched.maxRuns) body.maxRuns = Number(form.maxRuns || 0);
   }
   return Object.keys(body).length > 0 ? body : null;
+}
+
+/** Whether the form changed what only a recurring task has, and `latest` was made a one-time one meanwhile: that is not saved. */
+export function losesRecurring({ form }: Filled, opened: StartSessionSchedule, latest: Schedule): boolean {
+  const untouched = formOf(opened);
+  return (
+    "at" in latest.trigger &&
+    JSON.stringify(form.when) === JSON.stringify(untouched.when) &&
+    (["overlap", "expiresAt", "maxRuns"] as const).some((field) => form[field] !== untouched[field])
+  );
 }
 
 /** One field somebody else changed while the form was open. */

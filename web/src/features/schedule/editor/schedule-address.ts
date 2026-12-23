@@ -24,6 +24,11 @@ export function editorTarget(schedule: unknown): EditorTarget | null {
   return from ? { kind: from[1] as "copy" | "replace", id: from[2]! } : { kind: "edit", id: schedule };
 }
 
+/** Whether an address of the settings is a form's: on a phone that fills the screen, with its own way back. */
+export function showsForm({ section, schedule }: { section?: unknown; schedule?: unknown }): boolean {
+  return section === SCHEDULES_SECTION && editorTarget(schedule) !== null;
+}
+
 export function editorSearch(target: EditorTarget): { section: string; schedule: string } {
   const schedule = target.kind === "new" ? "new" : target.kind === "edit" ? target.id : `${target.kind}:${target.id}`;
   return { section: SCHEDULES_SECTION, schedule };

@@ -77,6 +77,37 @@ async function pick(label: string, option: RegExp) {
   await until(`${label} closed`, () => options().length === 0);
 }
 
+const harnessRouter = harness.router;
+/** Where the page is, and how to leave it as the rest of the app does. */
+let app: ReturnType<typeof harnessRouter.useRouter>;
+/** The settings, and another page to be on. */
+function Pages() {
+  app = harnessRouter.useRouter();
+  const path = harnessRouter.useRouterState({ select: (s) => s.location.pathname });
+  return path === "/elsewhere" ? <p data-elsewhere="" /> : <ScheduleSection />;
+}
+const go = (to: string) =>
+  act(async () => {
+    app.history.push(to);
+    await sleep(20);
+  });
+const elsewhereNow = () => $("[data-elsewhere]") !== null;
+
+/** An answer that is not there yet; call it to let it come. */
+function held(answers: Opened["answers"], name: string, response: () => Response | Promise<Response>) {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  answers.set(name, async () => {
+    await gate;
+    return response();
+  });
+  return () =>
+    act(async () => {
+      release();
+      await sleep(40);
+    });
+}
+
 interface Sent {
   name: string;
   body: Record<string, unknown> | null;
@@ -116,7 +147,7 @@ async function open(t: TestContext, schedule: string, prepare?: (state: MockServ
   } as FeedContent);
   const page = await harness.mountTree(
     <GlobalFeedContext.Provider value={feed}>
-      <ScheduleSection />
+      <Pages />
       <ConfirmHost />
     </GlobalFeedContext.Provider>,
     { withRouter: true, initialEntries: [`/settings?section=scheduled+tasks&schedule=${encodeURIComponent(schedule)}`], flushMs: 40 },
@@ -369,6 +400,57 @@ test("refused by the device: its own words, and the form as it was", async (t) =
   assert.equal($<HTMLButtonElement>(SAVE)?.disabled, false);
 });
 
+test("a task that asks nobody, deleted meanwhile: a new one like it is asked about first", async (t) => {
+  const { state, writes } = await open(t, "sched-daily-digest", (state) => {
+    elsewhere(state, "sched-daily-digest", (schedule) => ({ ...schedule, action: { ...schedule.action, permission: "bypassPermissions" } as Schedule["action"] }));
+  });
+  await ready();
+  await type("[data-schedule-name]", "Renamed");
+  state.schedules = { ...state.schedules, schedules: state.schedules.schedules.filter((s) => s.id !== "sched-daily-digest") };
+  await click($(SAVE));
+  await until("that it is gone", () => /was deleted/.test(text("[data-save-trouble]")));
+  await click(named("[data-save-trouble]", /^save as a new task$/));
+  await until("the question", () => $(DIALOG) !== null);
+  assert.match(text(DIALOG), /nothing it does is asked about first/);
+  await answer(/^go back$/);
+  assert.deepEqual(writes(), []);
+  await click(named("[data-save-trouble]", /^save as a new task$/));
+  await answer(/^save all the same$/);
+  await onList();
+  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules"]);
+});
+
+test("what is wrong with the time is said by the buttons too, each as it is", async (t) => {
+  await open(t, "sched-daily-digest");
+  await ready();
+  await pick("how often", /^every week$/);
+  for (const day of $$('[data-weekday][aria-pressed="true"]')) await click(day);
+  assert.match(text("[data-schedule-lacks]"), /^pick at least one day$/);
+  await pick("how often", /^cron expression$/);
+  await type('[aria-label="cron expression"]', "0 9 * *");
+  assert.match(text("[data-schedule-lacks]"), /five fields/);
+  await type('[aria-label="cron expression"]', "0 9 * * *");
+  await click(named("[data-schedule-more]", /more options/));
+  await type('[aria-label="until"]', "2020-01-01T09:00");
+  assert.match(text("[data-schedule-lacks]"), /^that time has already passed$/);
+  assert.equal($<HTMLButtonElement>(SAVE)?.disabled, true);
+});
+
+test("changed to run once meanwhile: what only a repeating task has is said to be left out", async (t) => {
+  const { state, writes } = await open(t, "sched-daily-digest");
+  await ready();
+  await click(named("[data-schedule-more]", /more options/));
+  await type('[aria-label="at most this many runs"]', "3");
+  await type(PROMPT, "Mine.");
+  elsewhere(state, "sched-daily-digest", (schedule) => ({ ...schedule, trigger: { at: new Date(Date.now() + 86_400_000).toISOString() }, expiresAt: null, maxRuns: null }));
+  await click($(SAVE));
+  await until("the warning", () => $("[data-save-trouble]") !== null);
+  assert.match(text("[data-save-loses]"), /It runs once now/);
+  await click(named("[data-save-trouble]", /^save mine all the same$/));
+  await onList();
+  assert.deepEqual(Object.keys(writes()[0]!.body!), ["action"]);
+});
+
 test("a mode that asks nobody is asked about once, and only when it is chosen here", async (t) => {
   const { writes } = await open(t, "new");
   await ready();
@@ -434,6 +516,7 @@ test("the old one that cannot be switched off: both are on, said so, and nothing
   await click($(SAVE));
   await until("that both are on", () => /both are on\. the disk is full/.test(text("[data-save-trouble]")));
   assert.equal($<HTMLButtonElement>(SAVE)?.disabled, true);
+  assert.equal(text("[data-schedule-lacks]"), "", "no word any more of what saving will do");
   answers.clear();
   await click(named("[data-save-trouble]", /switch the old one off again/));
   await answer(/^delete the old one$/);
@@ -445,6 +528,161 @@ test("the old one that cannot be switched off: both are on, said so, and nothing
     "DELETE /api/schedules/sched-nightly-bench",
   ]);
   assert.throws(() => task("sched-nightly-bench"));
+});
+
+const OLD = "sched-nightly-bench";
+const STILL_ON = /“Nightly webhook benchmark .*” could not be switched off, so it is on beside the new task in its place\. the disk is full/;
+const full = () => Response.json({ error: "the disk is full" }, { status: 500 });
+
+test("an old one switched on somewhere else meanwhile goes off all the same", async (t) => {
+  const { state, writes, task } = await open(t, `replace:${OLD}`, (state) => {
+    elsewhere(state, OLD, (schedule) => ({ ...schedule, state: "paused", nextRunAt: null }));
+  });
+  await ready();
+  elsewhere(state, OLD, (schedule) => ({ ...schedule, state: "active" }));
+  await click($(SAVE));
+  await answer(/^keep it, switched off$/);
+  await onList();
+  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules", `PATCH /api/schedules/${OLD}`]);
+  assert.equal(task(OLD).state, "paused");
+});
+
+test("an old one that cannot be deleted: said, with the characters of its name nobody sees", async (t) => {
+  const { answers, task } = await open(t, `replace:${OLD}`, (state) => {
+    elsewhere(state, OLD, (schedule) => ({ ...schedule, name: "Nightly\u202Ehceb" }));
+  });
+  await ready();
+  answers.set(`DELETE /api/schedules/${OLD}`, full);
+  await click($(SAVE));
+  await until("the question", () => $(DIALOG) !== null);
+  assert.match(text(DIALOG), /Nightly\[U\+202E\]hceb/);
+  await answer(/^delete the old one$/);
+  await until("why it is still there", () => /was not deleted\. the disk is full/.test(text("[data-save-trouble]")));
+  assert.equal($<HTMLButtonElement>(SAVE)?.disabled, true, "the new one is saved");
+  assert.equal(task(OLD).state, "paused");
+  await click(named("[data-save-trouble]", /^back to the list$/));
+  await onList();
+  assert.equal($("[data-save-trouble]"), null, "it is off: nothing runs twice");
+});
+
+test("an old one deleted meanwhile leaves nothing to ask", async (t) => {
+  const { state, writes } = await open(t, `replace:${OLD}`);
+  await ready();
+  state.schedules = { ...state.schedules, schedules: state.schedules.schedules.filter((s) => s.id !== OLD) };
+  await click($(SAVE));
+  await onList();
+  assert.equal($(DIALOG), null);
+  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules", `PATCH /api/schedules/${OLD}`]);
+});
+
+test("an old one that waits for approval is not called off", async (t) => {
+  const { writes } = await open(t, `replace:${OLD}`, (state) => {
+    elsewhere(state, OLD, (schedule) => ({ ...schedule, state: "needs_approval", approval: { askedAt: schedule.createdAt, askedBy: "codex/x", changed: ["action"], then: "active" } }));
+  });
+  await ready();
+  await click($(SAVE));
+  await until("the question", () => $(DIALOG) !== null);
+  assert.match(text(DIALOG), /still waits for your approval/);
+  await answer(/^delete the old one$/);
+  await onList();
+  assert.equal(writes().at(-1)?.name, `DELETE /api/schedules/${OLD}`);
+});
+
+test("left while it was being saved: nothing calls the person back, and the list tells what is still on", async (t) => {
+  const { answers, writes, task } = await open(t, `replace:${OLD}`);
+  await ready();
+  const release = held(answers, `PATCH /api/schedules/${OLD}`, full);
+  await click($(SAVE));
+  await until("the old one asked off", () => writes().length === 2);
+  // The new one is saved by now, so nothing here is lost by leaving.
+  await go("/elsewhere");
+  assert.equal($(DIALOG), null);
+  assert.ok(elsewhereNow());
+  await release();
+  assert.ok(elsewhereNow(), "still where the person went");
+  assert.equal($(DIALOG), null, "and nothing asked there");
+
+  await go("/settings?section=scheduled+tasks");
+  await onList();
+  await until("that both are on", () => STILL_ON.test(text("[data-save-trouble]")));
+  answers.clear();
+  await click(named("[data-save-trouble]", /^switch the old one off again$/));
+  await until("the word gone", () => $("[data-save-trouble]") === null);
+  assert.equal(task(OLD).state, "paused");
+});
+
+test("left while the new one was on its way: the old one goes off, and no question follows", async (t) => {
+  const { answers, writes, task, state } = await open(t, `replace:${OLD}`);
+  await ready();
+  const release = held(answers, "POST /api/schedules", () => {
+    const made = { ...task(OLD), id: "made", legacyStart: false };
+    state.schedules = { ...state.schedules, schedules: [...state.schedules.schedules, made] };
+    return Response.json(made);
+  });
+  await click($(SAVE));
+  await go("/elsewhere");
+  await until("the question", () => $(DIALOG) !== null);
+  assert.match(text(DIALOG), /still being saved\. Leave now, and only the list tells/);
+  await answer(/^leave$/);
+  await until("elsewhere", elsewhereNow);
+  await release();
+  await until("the old one off", () => task(OLD).state === "paused");
+  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules", `PATCH /api/schedules/${OLD}`]);
+  assert.equal($(DIALOG), null);
+  assert.ok(elsewhereNow());
+});
+
+test("left while a change was on its way: it is made, and the person stays where they went", async (t) => {
+  const { answers, state, task } = await open(t, "sched-hourly-audit");
+  await ready();
+  await type("[data-schedule-name]", "Hourly check");
+  const release = held(answers, "PATCH /api/schedules/sched-hourly-audit", () => {
+    elsewhere(state, "sched-hourly-audit", (schedule) => ({ ...schedule, name: "Hourly check" }));
+    return Response.json(task("sched-hourly-audit"));
+  });
+  await click($(SAVE));
+  await go("/elsewhere");
+  await answer(/^leave$/);
+  await until("elsewhere", elsewhereNow);
+  await release();
+  await act(async () => void (await sleep(150)));
+  assert.ok(elsewhereNow());
+  await go("/settings?section=scheduled+tasks");
+  await onList();
+  await until("the new name", () => /Hourly check/.test(text('[data-schedule="sched-hourly-audit"]')));
+});
+
+test("saved while leaving was being asked about: the answer decides where to", async (t) => {
+  for (const [said, there] of [[/^leave$/, true], [/^wait here$/, false]] as const) {
+    await t.test(String(said), async (t) => {
+      const { answers, task, state } = await open(t, "sched-hourly-audit");
+      await ready();
+      await type("[data-schedule-name]", "Hourly check");
+      const release = held(answers, "PATCH /api/schedules/sched-hourly-audit", () => {
+        elsewhere(state, "sched-hourly-audit", (schedule) => ({ ...schedule, name: "Hourly check" }));
+        return Response.json(task("sched-hourly-audit"));
+      });
+      await click($(SAVE));
+      await go("/elsewhere");
+      await until("the question", () => $(DIALOG) !== null);
+      await release();
+      assert.ok($(FORM), "not gone from under the question");
+      await answer(said);
+      if (there) await until("elsewhere", elsewhereNow);
+      else await onList();
+      await act(async () => void (await sleep(150)));
+      assert.equal(elsewhereNow(), there);
+    });
+  }
+});
+
+test("an older device has no such page: the address goes back to its list", async (t) => {
+  await open(t, "new", (state) => {
+    state.schedulesRoute = "absent";
+  });
+  await until("the older page", () => $("[data-scheduled-tasks-list]") !== null || $("[data-schedule-new]") !== null);
+  await until("its own address", () => !("schedule" in (app.state.location.search as object)));
+  assert.equal((app.state.location.search as { section?: string }).section, "scheduled tasks");
 });
 
 test("a second task beside the first: a copy leaves the first as it is", async (t) => {
@@ -473,6 +711,22 @@ test("a device from before failure notices: the row says so and offers nothing, 
   await click($(SAVE));
   await onList();
   assert.equal("notifyOnFailure" in writes()[0]!.body!, false);
+});
+
+// The browser's own back is asked about in a browser: `e2e/preview-tests/schedule-editor.spec.ts`.
+test("every way out asks: another page, another device, another task", async (t) => {
+  await open(t, "new");
+  await ready();
+  await type(PROMPT, "Mine.");
+  for (const to of ["/elsewhere", "/m/other/settings", "/settings?section=scheduled+tasks&schedule=sched-daily-digest"]) {
+    await go(to);
+    await answer(/^keep editing$/);
+    assert.equal($<HTMLTextAreaElement>(PROMPT)?.value, "Mine.");
+    await act(async () => void (await sleep(20)));
+  }
+  await go("/elsewhere");
+  await answer(/^leave$/);
+  await until("elsewhere", elsewhereNow);
 });
 
 test("leaving with something filled in is asked about; with nothing, it is not", async (t) => {
@@ -536,22 +790,40 @@ test("a task whose end has passed opens with the end in sight", async (t) => {
   assert.match(text("[data-schedule-more]"), /that time has already passed/);
 });
 
+const editFromList = async (id: string) => {
+  await click($(`[data-testid="actions-schedule-${id}"]`));
+  await until("the menu", () => $(`[data-testid="edit-schedule-${id}"]`) !== null);
+  await click($(`[data-testid="edit-schedule-${id}"]`));
+  await ready();
+};
+
+test("back to the list with both on: it opens where that is said, not where it was left", async (t) => {
+  const { answers } = await open(t, "");
+  await onList();
+  $("[data-settings-page]")!.scrollTop = 320;
+  await editFromList(OLD);
+  await click(named("[data-schedule-editor]", /^copy it to a new task$/));
+  await until("the copy", () => $('[data-schedule-editor="new"]') !== null);
+  await ready();
+  answers.set(`PATCH /api/schedules/${OLD}`, full);
+  await click($(SAVE));
+  await until("that both are on", () => /both are on/.test(text("[data-save-trouble]")));
+  await click(named("[data-save-trouble]", /^back to the list$/));
+  await onList();
+  await until("that both are on", () => STILL_ON.test(text("[data-save-trouble]")));
+  assert.equal($("[data-settings-page]")!.scrollTop, 0);
+});
+
 test("back from the form, the list is where it was left; another visit starts at the top", async (t) => {
   await open(t, "");
   await onList();
   const row = (id: string) => `[data-schedule="${id}"]`;
   const area = () => $("[data-settings-page]")!;
   const isOpen = (id: string) => $(`${row(id)} button[aria-expanded]`)?.getAttribute("aria-expanded");
-  const edit = async (id: string) => {
-    await click($(`[data-testid="actions-schedule-${id}"]`));
-    await until("the menu", () => $(`[data-testid="edit-schedule-${id}"]`) !== null);
-    await click($(`[data-testid="edit-schedule-${id}"]`));
-    await ready();
-  };
   await click($(`${row("sched-hourly-audit")} button[aria-expanded]`));
   await click($("[data-finished-schedules] > button"));
   area().scrollTop = 320;
-  await edit("sched-daily-digest");
+  await editFromList("sched-daily-digest");
   assert.equal($("[data-schedules-page]"), null);
   await click($("[data-schedule-back]"));
   await onList();

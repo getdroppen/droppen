@@ -134,3 +134,64 @@ test("a reload keeps the form open, on the same task", async ({ page }) => {
   await openForm(page, "sched-daily-digest");
   await expect(prompt(page)).toHaveValue(/Check the lockfile for outdated packages/);
 });
+
+test("the browser's own back asks before changes are lost, and staying keeps the address and the form", async ({ page }) => {
+  await page.goto(at());
+  await page.locator("[data-schedule-new]").click();
+  await expect(form(page)).toBeVisible();
+  await prompt(page).fill("Half a thought");
+  const question = page.getByRole("dialog");
+
+  await page.goBack({ waitUntil: "commit" });
+  await expect(question).toContainText("Leave without saving?");
+  await question.getByRole("button", { name: "keep editing" }).click();
+  await expect(question).toBeHidden();
+  await expect(prompt(page)).toHaveValue("Half a thought");
+  await expect(page).toHaveURL(/schedule=new/);
+
+  await page.goBack({ waitUntil: "commit" });
+  await question.getByRole("button", { name: "leave" }).click();
+  await expect(page.locator("[data-schedules-page=list]")).toBeVisible();
+  await expect(page).not.toHaveURL(/schedule=/);
+});
+
+test("another category of the settings asks too, and so does a reload", async ({ page, isMobile }) => {
+  await openForm(page, "new");
+  await prompt(page).fill("Half a thought");
+  if (!isMobile) {
+    await page.locator('aside [data-settings-section="general"]').click();
+    await page.getByRole("dialog").getByRole("button", { name: "keep editing" }).click();
+    await expect(prompt(page)).toHaveValue("Half a thought");
+  }
+  // The browser asks this one in its own words.
+  const asked = page.waitForEvent("dialog");
+  void page.reload().catch(() => undefined);
+  const dialog = await asked;
+  expect(dialog.type()).toBe("beforeunload");
+  await dialog.dismiss();
+  await expect(prompt(page)).toHaveValue("Half a thought");
+});
+
+test("on a phone the app's own bars are gone only while a form is there", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "wider, they never go");
+  const categories = page.locator('header [data-settings-section="general"]');
+  const sections = page.locator("nav.pb-safe");
+  await openForm(page, "new");
+  await expect(categories).toBeHidden();
+  await expect(sections).toBeHidden();
+  await page.locator("[data-schedule-back]").click();
+  await expect(categories).toBeVisible();
+  await expect(sections).toBeVisible();
+
+  for (const [what, address] of [
+    ["a device from before the form", at("new", "settings-schedules-old-device")],
+    ["no category in the address", "/settings?schedule=new&scenario=settings-schedules&lang=en&chrome=0"],
+    ["an empty one", "/settings?section=scheduled%20tasks&schedule=&scenario=settings-schedules&lang=en&chrome=0"],
+  ] as const) {
+    await test.step(what, async () => {
+      await page.goto(address);
+      await expect(categories).toBeVisible();
+      await expect(sections).toBeVisible();
+    });
+  }
+});

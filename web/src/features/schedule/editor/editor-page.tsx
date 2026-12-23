@@ -106,7 +106,8 @@ export function ScheduleEditorPage({
     const form = opened ? formOf(schedule) : copyForm(schedule, target.kind === "copy" ? t("{{name}} (copy)", { name: schedule.name }) : schedule.name, Date.now());
     return { form, cwd: schedule.action.cwd };
   };
-  const toList = () => void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true });
+  const toList = (saved = false) =>
+    void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true, ignoreBlocker: saved });
   return (
     <OpenEditor
       key={copy.n}
