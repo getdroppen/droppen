@@ -12,7 +12,7 @@ import { SETTINGS_GROUP_BOX_CLASS, SettingRow } from "@/features/settings/layout
 import { cn } from "@/lib/cn";
 import type { Schedule } from "../approval-model";
 import type { ScheduleSupport } from "../schedule-support";
-import { missedOf, momentOf, nameOf, type EditorForm } from "./editor-model";
+import { missedOf, momentOf, nameOf, optionsSet, type EditorForm } from "./editor-model";
 import { SessionRefPicker } from "./session-ref-picker";
 
 const TOUCH = "max-md:h-11";
@@ -42,6 +42,7 @@ export function MoreOptions({
   const panel = useId();
   const recurring = form.when.kind !== "once";
   const end = form.expiresAt ? momentOf(form.expiresAt) : null;
+  const set = optionsSet(form, opened, { legacy, notices: support === "full" });
   const endPassed = form.expiresAt !== "" && (end === null || Date.parse(end) <= nowMs);
 
   const rows: ReactNode[] = [
@@ -169,6 +170,12 @@ export function MoreOptions({
       >
         <CaretRightIcon aria-hidden="true" className={cn("transition-transform duration-150 ease-out", open && "rotate-90")} />
         <span className="first-letter:uppercase">{t("more options")}</span>
+        {/* Folded away, what is set there still runs with the task. */}
+        {!open && set > 0 && (
+          <span data-options-set={set} className="font-normal text-muted">
+            · {t("{{n}} set", { n: set })}
+          </span>
+        )}
       </Button>
       <div id={panel} hidden={!open} data-settings-group-box="" className={cn(SETTINGS_GROUP_BOX_CLASS, "divide-y divide-border")}>
         {rows}

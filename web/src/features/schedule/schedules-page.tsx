@@ -5,7 +5,7 @@
  * are over, folded away.
  */
 import { CaretRightIcon, ClockIcon, PlusIcon } from "@phosphor-icons/react";
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSettings } from "@/app/global-feed";
 import { Button } from "@/components/ui/button";
@@ -52,9 +52,25 @@ function DeviceTimeHint({ schedules }: { schedules: readonly Schedule[] }) {
   );
 }
 
-function FinishedSchedules({ schedules, row }: { schedules: Schedule[]; row: (schedule: Schedule) => React.ReactNode }) {
+/** Where the list was when it was left for the form: how far down, and what was open. */
+export interface ListPlace {
+  top: number;
+  rows: ReadonlySet<string>;
+  finished: boolean;
+}
+
+function FinishedSchedules({
+  schedules,
+  row,
+  open,
+  setOpen,
+}: {
+  schedules: Schedule[];
+  row: (schedule: Schedule) => React.ReactNode;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   const listId = useId();
   return (
     <section data-finished-schedules="" className="flex flex-col gap-2">
@@ -88,20 +104,46 @@ function useLastList(result: SchedulesQueryResult | undefined): LoadedSchedules 
   return list;
 }
 
+/** Start the page's scroll area at `top`, and say how far down it is as the page goes. */
+function useListPlace(top: number, onLeft: (top: number) => void) {
+  const page = useRef<HTMLDivElement>(null);
+  const left = useRef(onLeft);
+  useLayoutEffect(() => {
+    left.current = onLeft;
+  });
+  const [start] = useState(top);
+  useLayoutEffect(() => {
+    const area = page.current?.closest("[data-settings-page]");
+    if (!area) return;
+    if (start > 0) area.scrollTop = start;
+    return () => left.current(area.scrollTop);
+  }, [start]);
+  return page;
+}
+
 export function SchedulesPage({
   result,
   retrying,
   onRetry,
+  initialPlace,
+  onLeft,
 }: {
   /** Undefined while the device has not answered. */
   result: SchedulesQueryResult | undefined;
   retrying: boolean;
   onRetry: () => void;
+  /** Where to take it up again; null to start at the top. */
+  initialPlace: ListPlace | null;
+  /** The page goes, with where it was. */
+  onLeft: (place: ListPlace) => void;
 }) {
   const { t } = useTranslation();
   const homeDir = useFeedSettings()?.homeDir ?? "";
   const openEditor = useOpenEditor();
   const list = useLastList(result);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => initialPlace?.rows ?? new Set());
+  const [finishedOpen, setFinishedOpen] = useState(initialPlace?.finished ?? false);
+  const page = useListPlace(initialPlace?.top ?? 0, (top) => onLeft({ top, rows: open, finished: finishedOpen }));
   const failure = result && result.status !== "ok" && result.status !== "unsupported" ? result : null;
 
   const schedules = list?.schedules ?? [];
@@ -112,7 +154,15 @@ export function SchedulesPage({
   const count = schedules.length + unsupported.length;
 
   const row = (schedule: Schedule) => (
-    <ScheduleRow key={schedule.id} schedule={schedule} homeDir={homeDir} />
+    <ScheduleRow
+      key={schedule.id}
+      schedule={schedule}
+      homeDir={homeDir}
+      expanded={open.has(schedule.id)}
+      onExpandedChange={(expanded) =>
+        setOpen((rows) => new Set(expanded ? [...rows, schedule.id] : [...rows].filter((id) => id !== schedule.id)))
+      }
+    />
   );
   const failed = failure && (
     <ListState
@@ -131,7 +181,7 @@ export function SchedulesPage({
 
   return (
     <SettingsPage>
-      <div data-schedules-page={list ? "list" : (failure?.status ?? "loading")} className="flex flex-col gap-6">
+      <div ref={page} data-schedules-page={list ? "list" : (failure?.status ?? "loading")} className="flex flex-col gap-6">
         <div className="flex flex-col gap-1.5">
           <SettingsHeader
             pinActionOnMobile
@@ -186,7 +236,7 @@ export function SchedulesPage({
             </List>
           </div>
         )}
-        {finished.length > 0 && <FinishedSchedules schedules={finished} row={row} />}
+        {finished.length > 0 && <FinishedSchedules schedules={finished} row={row} open={finishedOpen} setOpen={setFinishedOpen} />}
       </div>
       {approval.dialog}
     </SettingsPage>

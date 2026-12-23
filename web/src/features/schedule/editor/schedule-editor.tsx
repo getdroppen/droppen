@@ -91,7 +91,8 @@ export function ScheduleEditor({
   const wide = useMediaQuery("(min-width: 768px)");
   const composerRegion = useRef<HTMLDivElement>(null);
   const [form, setForm] = useState(initial.form);
-  const [more, setMore] = useState(false);
+  // An end that has passed already keeps the task from being saved: it is not left folded away.
+  const [more, setMore] = useState(() => initial.form.expiresAt !== "" && !(Date.parse(initial.form.expiresAt) > Date.now()));
   const change = (part: Partial<EditorForm>) => setForm((now) => ({ ...now, ...part }));
   const legacy = opened?.legacyStart === true;
 

@@ -14,6 +14,7 @@ import {
   momentOf,
   nameOf,
   newForm,
+  optionsSet,
   switchWhen,
   updateBody,
   whenOf,
@@ -291,4 +292,29 @@ test("what a device can do is read off its schedules, then off its version", () 
   ] as const) {
     assert.equal(scheduleSupport([], version), support, String(version));
   }
+});
+
+test("what is set out of sight is counted, and a form nobody touched there counts nothing", () => {
+  const all = { legacy: false, notices: true };
+  const form = { ...newForm({ source: "claude", acpAgent: null }), prompt: "Check the lockfile.\nThen report." };
+  assert.equal(optionsSet(form, null, all), 0);
+  const once = { ...form, when: switchWhen(form.when, "once", Date.now()) };
+  assert.equal(optionsSet(once, null, all), 0, "a one-time task makes up for a missed time by itself");
+  assert.equal(optionsSet({ ...form, name: "Check the lockfile." }, null, all), 0, "the name it would get anyway");
+  const set = {
+    ...form,
+    name: "Weekly check",
+    title: "Lockfile {date}",
+    afterRun: "archive" as const,
+    reportTo: "claude/a",
+    notifyOnFailure: "claude/b",
+    missed: "run_once" as const,
+    overlap: "allow" as const,
+    expiresAt: "2030-01-01T09:00",
+    maxRuns: "3",
+  };
+  assert.equal(optionsSet(set, null, all), 9);
+  assert.equal(optionsSet(set, null, { legacy: true, notices: true }), 6, "an older task has no title, report or archiving");
+  assert.equal(optionsSet(set, null, { legacy: false, notices: false }), 8, "nor an older device the notice");
+  assert.equal(optionsSet({ ...set, when: once.when }, null, all), 5, "a one-time task has no overlap, end or limit, and makes up for a missed time anyway");
 });

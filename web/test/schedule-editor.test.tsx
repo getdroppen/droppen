@@ -497,3 +497,50 @@ test("a message to a session is not changed on this form", async (t) => {
   await open(t, "sched-standup-note");
   await until("the words", () => /cannot edit this task/.test(text("[data-schedule-editor=none]")));
 });
+
+test("what is set under more options can be told while they are folded away", async (t) => {
+  await open(t, "new");
+  await ready();
+  const more = () => text("[data-schedule-more] > button");
+  assert.equal(more(), "more options");
+  await click($("[data-schedule-more] > button"));
+  await pick("a time missed", /^run once when back$/);
+  await type('[aria-label="at most this many runs"]', "3");
+  assert.equal(more(), "more options", "open, they speak for themselves");
+  await click($("[data-schedule-more] > button"));
+  assert.match(more(), /^more options ?· 2 set$/);
+});
+
+test("a task whose end has passed opens with the end in sight", async (t) => {
+  await open(t, "sched-daily-digest", (state) => {
+    elsewhere(state, "sched-daily-digest", (schedule) => ({ ...schedule, expiresAt: new Date(Date.now() - 86_400_000).toISOString() }));
+  });
+  await ready();
+  assert.ok($('[data-schedule-more="open"]'));
+  assert.match(text("[data-schedule-more]"), /that time has already passed/);
+});
+
+test("back from the form, the list is where it was left; another visit starts at the top", async (t) => {
+  await open(t, "");
+  await onList();
+  const row = (id: string) => `[data-schedule="${id}"]`;
+  const area = () => $("[data-settings-page]")!;
+  const isOpen = (id: string) => $(`${row(id)} button[aria-expanded]`)?.getAttribute("aria-expanded");
+  const edit = async (id: string) => {
+    await click($(`[data-testid="actions-schedule-${id}"]`));
+    await until("the menu", () => $(`[data-testid="edit-schedule-${id}"]`) !== null);
+    await click($(`[data-testid="edit-schedule-${id}"]`));
+    await ready();
+  };
+  await click($(`${row("sched-hourly-audit")} button[aria-expanded]`));
+  await click($("[data-finished-schedules] > button"));
+  area().scrollTop = 320;
+  await edit("sched-daily-digest");
+  assert.equal($("[data-schedules-page]"), null);
+  await click($("[data-schedule-back]"));
+  await onList();
+  assert.equal(area().scrollTop, 320);
+  assert.equal(isOpen("sched-hourly-audit"), "true");
+  assert.equal(isOpen("sched-daily-digest"), "false");
+  assert.equal($("[data-finished-schedules] > button")?.getAttribute("aria-expanded"), "true");
+});

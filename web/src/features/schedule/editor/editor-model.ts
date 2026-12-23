@@ -257,6 +257,26 @@ export function missedOf(form: Pick<EditorForm, "missed" | "when">, opened: Sche
   return once ? "run_once" : "skip";
 }
 
+/**
+ * How many of the options that are folded away hold something other than what
+ * an untouched form has. Only the ones on the page count.
+ */
+export function optionsSet(form: EditorForm, opened: Schedule | null, { legacy, notices }: { legacy: boolean; notices: boolean }): number {
+  const recurring = form.when.kind !== "once";
+  const name = form.name.trim();
+  return [
+    name !== "" && name !== nameOf({ name: "", prompt: form.prompt }),
+    !legacy && form.title.trim() !== "",
+    !legacy && form.afterRun !== "keep",
+    !legacy && form.reportTo !== "",
+    notices && form.notifyOnFailure !== "",
+    missedOf(form, opened) !== (recurring ? "skip" : "run_once"),
+    recurring && form.overlap !== "skip",
+    recurring && form.expiresAt !== "",
+    recurring && form.maxRuns !== "",
+  ].filter(Boolean).length;
+}
+
 const NAME_CHARS = 60;
 
 /** The name given, else the first line of what it is to do: "schedule 12" says nothing in a list. */

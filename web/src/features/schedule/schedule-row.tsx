@@ -4,7 +4,7 @@
  * the runs, "run now" beside them, a problem in full — is behind the caret.
  */
 import { EnvelopeSimpleIcon, WarningIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { requestConfirm } from "@/components/confirm-dialog";
 import { SourceIcon } from "@/components/source-icon";
@@ -140,15 +140,20 @@ function useRefreshOnceOver(id: string, running: boolean) {
   }, [id, running]);
 }
 
+interface RowProps {
+  homeDir: string;
+  /** Whether its runs are open: the list's to keep, so that they still are when it is come back to. */
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+}
+
 function KnownScheduleRow({
   schedule,
   homeDir,
-}: {
-  schedule: StartSessionSchedule | SendMessageSchedule;
-  homeDir: string;
-}) {
+  expanded,
+  onExpandedChange,
+}: RowProps & { schedule: StartSessionSchedule | SendMessageSchedule }) {
   const { t, i18n } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
   const openEditor = useOpenEditor();
   const toggle = useToggleSchedule(schedule.id);
   const run = useRunSchedule(schedule.id);
@@ -179,7 +184,7 @@ function KnownScheduleRow({
   ].filter((problem): problem is string => Boolean(problem));
 
   const startRun = () => {
-    setExpanded(true);
+    onExpandedChange(true);
     run.mutate();
   };
   const starts = action.kind === "start_session";
@@ -206,7 +211,7 @@ function KnownScheduleRow({
       data-schedule={schedule.id}
       data-schedule-state={schedule.state}
       expanded={expanded}
-      onExpandedChange={setExpanded}
+      onExpandedChange={onExpandedChange}
       detailsLabel={t("runs of {{name}}", { name: plainName(schedule.name) })}
       leading={
         action.kind === "send_message" ? (
@@ -343,7 +348,7 @@ export function UnsupportedScheduleRow({ schedule }: { schedule: UnsupportedSche
   );
 }
 
-export function ScheduleRow(props: { schedule: Schedule; homeDir: string }) {
+export function ScheduleRow(props: RowProps & { schedule: Schedule }) {
   const { t } = useTranslation();
   const known = readSchedule(props.schedule);
   if (!known) {
