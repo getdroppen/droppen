@@ -87,7 +87,8 @@ import {
   useSessionSearch,
 } from "@/features/sessions/session-search-view";
 import { SessionPinButton } from "@/features/sessions/session-pin";
-import { emitSessionNotice, formatArchiveCleanup } from "@/features/sessions/sessions-layout";
+import { emitSessionNotice } from "@/features/sessions/session-notice";
+import { formatArchiveCleanup } from "@/features/sessions/sessions-layout";
 import { useReportSeen } from "@/features/sessions/use-seen";
 import { useFirstUnread } from "@/features/sessions/first-unread-view";
 import { TranscriptOverlays } from "@/features/sessions/transcript-overlays";
@@ -1460,7 +1461,7 @@ export function SessionDetailInner({
               onRename={() => setRenameOpen(true)}
               session={summary.scope === "owned" ? { ref: `${summary.source}/${id}`, title: displayTitle } : undefined}
               archiving={archive.isPending || archiveChecking}
-              onArchive={onArchived ? async () => (await archiveAgreed([{ source: summary.source, id }])) && archive.mutate({ source: summary.source, id, meta: undefined }, {
+              onArchive={onArchived ? async () => (await archiveAgreed([{ source: summary.source, id, title: displayTitle }])) && archive.mutate({ source: summary.source, id, meta: undefined }, {
                 onSuccess: (result) => {
                   onArchived(formatArchiveCleanup(result, t));
                 },

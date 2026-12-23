@@ -867,6 +867,7 @@ export const zhTW: Record<string, string> = {
   "It is with the scheduled tasks in the settings.": "可以在「設定」的「排程任務」裡看到和修改。",
   "see scheduled tasks": "查看排程任務",
   "Scheduled tasks still send or report here ({{n}}): {{names}}. What they send does not arrive while it is archived.": "還有 {{n}} 個排程任務會傳到或回報到這裡：{{names}}。封存期間，它們傳來的訊息送不到。",
+  "Not archived: {{titles}}. Scheduled tasks still send or report there ({{n}}).": "沒有封存：{{titles}}。還有 {{n}} 個排程任務會傳到或回報到那裡。",
   "a session this task sends to is no longer there": "這個任務要傳給的工作階段已經不在了",
   "It is still being saved. Leave now, and only the list tells how it went.": "還在儲存。現在離開的話，結果要回清單裡看。",
   "wait here": "在這裡等",

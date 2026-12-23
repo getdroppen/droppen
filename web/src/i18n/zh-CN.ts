@@ -867,6 +867,7 @@ export const zhCN: Record<string, string> = {
   "It is with the scheduled tasks in the settings.": "可以在「设置」的「定时任务」里看到和修改。",
   "see scheduled tasks": "查看定时任务",
   "Scheduled tasks still send or report here ({{n}}): {{names}}. What they send does not arrive while it is archived.": "还有 {{n}} 个定时任务会发到或汇报到这里：{{names}}。归档期间，它们发来的消息送不到。",
+  "Not archived: {{titles}}. Scheduled tasks still send or report there ({{n}}).": "没有归档：{{titles}}。还有 {{n}} 个定时任务会发到或汇报到那里。",
   "a session this task sends to is no longer there": "这个任务要发给的会话已经不在了",
   "It is still being saved. Leave now, and only the list tells how it went.": "还在保存。现在离开的话，结果要回列表里看。",
   "wait here": "在这里等",

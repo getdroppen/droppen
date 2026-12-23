@@ -126,6 +126,10 @@ function held(answers: Opened["answers"], name: string, response: () => Response
 }
 /** What is sent there by the tasks of the preview that go on, in the order the device gives them. */
 const SENDING_HERE = ["Stand-up reminder", "Clean up the preview branch"];
+/** The strip over the list of sessions. */
+const STRIP = '[data-audit-row="notice-bar"]';
+const strips = () => $$(STRIP).map((strip) => strip.textContent);
+const titleOf = (state: MockServerState, ref: string) => state.sessions.get(ref)!.summary.title!;
 
 interface Opened {
   state: MockServerState;
@@ -580,7 +584,7 @@ const LISTS: Record<string, { prepare?: (state: MockServerState) => void; answer
 for (const [what, { prepare, answer, asks }] of Object.entries(LISTS)) {
   for (const gone of [false, true]) {
     test(`archiving, and the device has ${what} × ${gone ? "gone to another session meanwhile" : "still there"}`, async (t) => {
-      const { answers, requests, go, path } = await open(t, prepare);
+      const { state, answers, requests, go, path } = await open(t, prepare);
       const release = held(answers, "GET /api/schedules", answer);
       const from = Date.now();
       await archiveHere();
@@ -595,6 +599,11 @@ for (const [what, { prepare, answer, asks }] of Object.entries(LISTS)) {
       await act(async () => void (await sleep(200)));
       assert.equal(requests(ARCHIVE).length, asks ? 0 : 1);
       assert.equal($$(QUESTION).length, asks && !gone ? 1 : 0);
+      assert.deepEqual(
+        strips(),
+        asks && gone ? [`Not archived: ${titleOf(state, HERE)}. Scheduled tasks still send or report there (2).`] : [],
+        "said when it was not archived, and only then",
+      );
       assert.equal(path(), gone ? `/sessions/${THERE}` : asks ? `/sessions/${HERE}` : "/sessions");
     });
   }
@@ -640,22 +649,74 @@ test("while archiving is being asked about", async (t) => {
   });
 });
 
+/** Another task, that sends to the other session. */
+const oneForThere = (state: MockServerState, part: Partial<Schedule> = {}) => {
+  const [message] = state.schedules.schedules.filter((s) => s.action.kind === "send_message" && s.action.target === HERE);
+  state.schedules = { ...state.schedules, schedules: [...state.schedules.schedules, { ...message!, id: "there", name: "For the other", action: { ...message!.action, target: THERE } as Schedule["action"], ...part }] };
+};
+
+test("two archived from the list, and gone from it before either could be asked about: one notice for both, there when the list is", async (t) => {
+  // It tells the first one of its failures too: a task of both, counted once.
+  const { state, answers, requests, go, path } = await open(t, (state) => oneForThere(state, { notifyOnFailure: HERE }));
+  const release = held(answers, "GET /api/schedules");
+  for (const ref of [HERE, THERE]) {
+    await rowMenu(`local|${ref}`);
+    await choose("archive session");
+  }
+  await go("/settings");
+  await until("another page", () => $("[data-ctx-row]") === null);
+  await release();
+  assert.equal(path(), "/settings");
+  assert.equal($$(QUESTION).length, 0);
+  await go("/sessions");
+  await until("the notice", () => strips().length > 0);
+  assert.deepEqual(strips(), [`Not archived: ${titleOf(state, HERE)}, ${titleOf(state, THERE)}. Scheduled tasks still send or report there (3).`]);
+  assert.deepEqual([...requests(ARCHIVE), ...requests(`POST /api/sessions/${THERE}/archive`)], []);
+
+  // One of them archived again after all: the notice is about the other.
+  await rowMenu(`local|${HERE}`);
+  await choose("archive session");
+  await until("the question", () => $(QUESTION) !== null);
+  assert.deepEqual(strips(), [`Not archived: ${titleOf(state, THERE)}. Scheduled tasks still send or report there (1).`]);
+  await click($$(`${QUESTION} button`).find((b) => b.textContent === "archive"));
+  await until("archived", () => requests(ARCHIVE).length === 1);
+
+  // Read and dismissed, it is over.
+  await click($(`${STRIP} button`));
+  assert.deepEqual(strips(), []);
+  await go("/settings");
+  await until("another page", () => $("[data-ctx-row]") === null);
+  await go("/sessions");
+  await until("the list", () => $("[data-ctx-row]") !== null);
+  assert.deepEqual(strips(), []);
+});
+
+test("a notice that was dismissed is not said again with the next one", async (t) => {
+  const { state, answers, go } = await open(t, oneForThere);
+  for (const [ref, next] of [[HERE, THERE], [THERE, HERE]] as const) {
+    const release = held(answers, "GET /api/schedules");
+    await archiveHere();
+    await go(`/sessions/${next}`);
+    await release();
+    await until("the notice", () => strips().length > 0);
+    assert.deepEqual(strips(), [`Not archived: ${titleOf(state, ref)}. Scheduled tasks still send or report there (${ref === HERE ? 2 : 1}).`]);
+    await click($(`${STRIP} button`));
+    assert.deepEqual(strips(), []);
+  }
+});
+
 test("two sessions archived from the list one right after the other: each is asked about by its name", async (t) => {
-  const { requests, answers, state } = await open(t, (state) => {
-    const [message] = state.schedules.schedules.filter((s) => s.action.kind === "send_message" && s.action.target === HERE);
-    state.schedules = { ...state.schedules, schedules: [...state.schedules.schedules, { ...message!, id: "there", name: "For the other", action: { ...message!.action, target: THERE } as Schedule["action"] }] };
-  });
+  const { requests, answers, state } = await open(t, oneForThere);
   const release = held(answers, "GET /api/schedules");
   for (const ref of [HERE, THERE]) {
     await rowMenu(`local|${ref}`);
     await choose("archive session");
   }
   await release();
-  const title = (ref: string) => state.sessions.get(ref)!.summary.title!;
-  await until("the first question", () => text(QUESTION).includes(title(HERE)));
+  await until("the first question", () => text(QUESTION).includes(titleOf(state, HERE)));
   assert.deepEqual(named(), SENDING_HERE);
   await click(button(QUESTION, /^cancel$/));
-  await until("the second", () => text(QUESTION).includes(title(THERE)));
+  await until("the second", () => text(QUESTION).includes(titleOf(state, THERE)));
   assert.deepEqual(named(), ["For the other"]);
   await click($$(`${QUESTION} button`).find((b) => b.textContent === "archive"));
   await until("archived", () => requests(`POST /api/sessions/${THERE}/archive`).length === 1);
@@ -682,6 +743,33 @@ test("archiving from the list asks the same, once however often it is pressed", 
   await act(async () => void (await sleep(50)));
   assert.equal($(QUESTION), null, "one question");
   assert.equal(requests(ARCHIVE).length, 1);
+});
+
+test("a whole folder, and gone from the list before the question: it is asked nowhere, and nothing is archived", async (t) => {
+  for (const tasks of [true, false]) {
+    await t.test(tasks ? "tasks send to one of them" : "no task sends there", async (t) => {
+      const { state, asked, answers, go } = await open(t, (state) => {
+        state.sessions.get(HERE)!.summary.pinned = false;
+        if (!tasks) state.schedules = { ...state.schedules, schedules: [] };
+      });
+      const release = held(answers, "GET /api/schedules");
+      const folder = $$("[data-ctx-row]").map((el) => el.dataset.ctxRow!).find((row) => row.startsWith("h:") && row.endsWith("/shop-api"));
+      await rowMenu(folder!);
+      await choose("archive all (2)");
+      await go("/settings");
+      await until("another page", () => $("[data-ctx-row]") === null);
+      await release();
+      assert.equal($$(QUESTION).length, 0);
+      await go("/sessions");
+      await until("the list", () => $("[data-ctx-row]") !== null);
+      assert.ok(!asked.some((r) => r.name.endsWith("/archive")));
+      assert.equal(strips().length, tasks ? 1 : 0);
+      // Both of them stayed, whichever the tasks send to.
+      const named = [...state.sessions.keys()].filter((ref) => strips()[0]?.includes(titleOf(state, ref)));
+      assert.equal(named.length, tasks ? 2 : 0);
+      assert.equal(named.includes(HERE), tasks);
+    });
+  }
 });
 
 test("archiving a whole folder: the tasks are added to the question it always asked", async (t) => {
