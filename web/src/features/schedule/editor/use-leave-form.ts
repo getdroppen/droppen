@@ -8,7 +8,7 @@
  * to leave, nothing more is asked and nothing takes the person anywhere else.
  */
 import { useBlocker } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { requestConfirm, type ConfirmOptions } from "@/components/confirm-dialog";
 import { useUnsavedState } from "@/lib/unsaved-state";
@@ -41,21 +41,26 @@ export function useLeaveForm(unsaved: Unsaved): LeaveForm {
     };
   }, []);
 
-  const put = async (message: string, options: ConfirmOptions) => {
-    question.current = requestConfirm(message, options);
+  const put = useCallback(async (message: string, options: ConfirmOptions) => {
+    const asked = requestConfirm(message, options);
+    question.current = asked;
     setAsking(true);
-    const yes = await question.current;
-    question.current = null;
-    setAsking(false);
+    const yes = await asked;
+    // Unless another came to wait behind it.
+    if (question.current === asked) {
+      question.current = null;
+      setAsking(false);
+    }
     return yes;
-  };
-  const stays = async () => {
+  }, []);
+  const stays = useCallback(async () => {
     while (question.current) {
       await question.current;
       await new Promise((resolve) => setTimeout(resolve, BACK_MS));
     }
     return !left.current;
-  };
+  }, []);
+  const ask = useCallback(async (message: string, options: ConfirmOptions) => (await stays()) && (await put(message, options)), [put, stays]);
 
   const active = unsaved !== "nothing";
   useUnsavedState("settings-form", active);
@@ -75,7 +80,7 @@ export function useLeaveForm(unsaved: Unsaved): LeaveForm {
   const closing = useRef(false);
   return {
     stays,
-    ask: async (message, options) => (await stays()) && (await put(message, options)),
+    ask,
     close: async (go) => {
       // The press that answers may reach what is under the question as well: that is no second one.
       if (closing.current) return;

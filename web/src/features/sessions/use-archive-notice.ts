@@ -4,10 +4,14 @@
  * that, and nothing on the way would have said so. With no such task it is
  * archived as it always was, with no question; and tasks that cannot be read,
  * or not soon, keep nobody from archiving.
+ *
+ * It is asked where the archiving was asked for: by somebody who has gone to
+ * another page meanwhile it is not, and then the session stays as it is.
  */
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { requestConfirm, type ConfirmOptions } from "@/components/confirm-dialog";
+import type { ConfirmOptions } from "@/components/confirm-dialog";
+import { useLeaveForm } from "@/features/schedule/editor/use-leave-form";
 import { useApi } from "@/lib/machines/context";
 
 interface ArchivedSession {
@@ -25,15 +29,17 @@ export function useArchiveNotice() {
   const api = useApi();
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
-  const busy = useRef(false);
+  const { ask } = useLeaveForm("nothing");
+  const busy = useRef(new Set<string>());
   const [checking, setChecking] = useState(false);
 
   /** Whether to go on. `question` is asked in any case, with the tasks added to it. */
   const agreed = useCallback(
     async (sessions: readonly ArchivedSession[], question?: string, options?: ConfirmOptions): Promise<boolean> => {
-      // Pressed again before the first one was answered.
-      if (busy.current) return false;
-      busy.current = true;
+      const what = sessions.map(({ source, id }) => `${source}/${id}`).join(" ");
+      // Pressed again before the first one was answered; another session is another matter.
+      if (busy.current.has(what)) return false;
+      busy.current.add(what);
       setChecking(true);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -53,14 +59,14 @@ export function useArchiveNotice() {
             : null;
         const message = [question, left].filter(Boolean).join("\n\n");
         if (!message) return true;
-        return await requestConfirm(message, options ?? { title: t("archive session"), confirmLabel: t("archive"), danger: true });
+        return await ask(message, options ?? { title: t("archive session"), confirmLabel: t("archive"), danger: true });
       } finally {
         clearTimeout(timer);
         setChecking(false);
-        busy.current = false;
+        busy.current.delete(what);
       }
     },
-    [api, lang, t],
+    [api, ask, lang, t],
   );
   return { agreed, checking };
 }

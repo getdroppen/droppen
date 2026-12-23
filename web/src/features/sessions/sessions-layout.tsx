@@ -1011,7 +1011,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   });
   const { agreed } = useArchiveNotice();
   const archive = async (s: SessionSummary) => {
-    if (await agreed([s])) archiveSession.mutate({ source: s.source, id: s.id, meta: s });
+    if (await agreed([s], undefined, { title: s.title ?? t("archive session"), confirmLabel: t("archive"), danger: true })) archiveSession.mutate({ source: s.source, id: s.id, meta: s });
   };
 
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
