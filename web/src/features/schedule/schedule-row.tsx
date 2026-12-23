@@ -180,16 +180,13 @@ function KnownScheduleRow({
     onExpandedChange(true);
     run.mutate();
   };
-  const starts = action.kind === "start_session";
   const items: RowMenuItem[] = [
     { id: `run-schedule-${schedule.id}`, label: t("run now"), blocked: null, busy: run.isPending, onSelect: startRun },
     // One that is over is not changed any more: it is copied.
-    ...(starts && !over
-      ? [{ id: `edit-schedule-${schedule.id}`, label: t("edit"), blocked: null, onSelect: () => openEditor({ kind: "edit", id: schedule.id }) }]
-      : []),
-    ...(starts
-      ? [{ id: `copy-schedule-${schedule.id}`, label: t("duplicate"), blocked: null, onSelect: () => openEditor({ kind: "copy", id: schedule.id }) }]
-      : []),
+    ...(over
+      ? []
+      : [{ id: `edit-schedule-${schedule.id}`, label: t("edit"), blocked: null, onSelect: () => openEditor({ kind: "edit", id: schedule.id }) }]),
+    { id: `copy-schedule-${schedule.id}`, label: t("duplicate"), blocked: null, onSelect: () => openEditor({ kind: "copy", id: schedule.id }) },
     deletion.item,
   ];
   const failures = [toggle, run]

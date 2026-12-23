@@ -10,7 +10,6 @@ import { ApiError, errorText, hostRefusalText } from "@/api/errors";
 import { PERMISSION_OPTIONS } from "@/features/sessions/composer-controls";
 import { DANGER_PERMISSIONS, TURBO_PERMISSION } from "@/features/sessions/permission-status";
 import { useApi, useMachine, useMachineInfo } from "@/lib/machines/context";
-import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 import { formatCronSummary } from "./cron-format";
@@ -24,7 +23,7 @@ export type ScheduleTrigger = components["schemas"]["ScheduleTrigger"];
 export type Source = components["schemas"]["Source"];
 export type UnsupportedSchedule = components["schemas"]["UnsupportedSchedule"];
 
-export const schedulesKey = (machine: MachineKey) => mq(machine, "schedules");
+export { schedulesKey } from "./schedule-support";
 
 /**
  * Known schedulable permissions per provider — kept in sync with the server's
@@ -230,9 +229,11 @@ export function classifyScheduleFailure(
     };
   }
   if (status === 404) {
+    // The same answer for a session the task names, which it says by.
+    const session = /^target session not found/.test(new ApiError(body).code);
     return {
       kind: "not_found",
-      message: t("this schedule no longer exists"),
+      message: session ? t("a session this task sends to is no longer there") : t("this schedule no longer exists"),
     };
   }
   if (status === 503 || isOfflineErrorBody(body) || (status === null && isNetworkError(thrown))) {
@@ -263,14 +264,28 @@ export function classifyScheduleFailure(
  * still matches by prefix.
  */
 export function useSchedules() {
+  return useQuery<SchedulesQueryResult>({
+    ...useSchedulesQuery(),
+    staleTime: 15_000,
+    // Runs come and go with nobody pressing anything; a page in the background stops asking.
+    refetchInterval: 30_000,
+  });
+}
+
+/** The device's schedules for a view that needs them once: it does not follow them. */
+export function useSchedulesOnce() {
+  return useQuery<SchedulesQueryResult>({ ...useSchedulesQuery(), staleTime: 15_000 });
+}
+
+function useSchedulesQuery() {
   const api = useApi();
   const machine = useMachine();
   const machineInfo = useMachineInfo();
   const { t } = useTranslation();
 
-  return useQuery<SchedulesQueryResult>({
+  return {
     queryKey: mq(machine, "schedules", machineInfo.state),
-    queryFn: async () => {
+    queryFn: async (): Promise<SchedulesQueryResult> => {
       if (machineInfo.state === "offline") {
         return {
           status: "offline",
@@ -308,10 +323,7 @@ export function useSchedules() {
         return { status: "error", message: failure.message };
       }
     },
-    staleTime: 15_000,
-    // Runs come and go with nobody pressing anything; a page in the background stops asking.
-    refetchInterval: 30_000,
-  });
+  };
 }
 
 /** Return only schedules currently waiting for human approval. */

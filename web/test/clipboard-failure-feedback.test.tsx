@@ -141,7 +141,7 @@ test("SessionRowMenu reports copy failure via NoticeBar without throwing when cl
   assert.equal(document.querySelector('[data-audit-row="notice-bar"]')?.getAttribute("role"), "status");
 
   // Non-copy notices keep NoticeBar without a live-region role attribute
-  const { emitSessionNotice } = await import("../src/features/sessions/sessions-layout.js");
+  const { emitSessionNotice } = await import("../src/features/sessions/session-notice.js");
   await act(async () => {
     emitSessionNotice("archived (stopped child processes: worker-1)", "warn");
     await flush(20);

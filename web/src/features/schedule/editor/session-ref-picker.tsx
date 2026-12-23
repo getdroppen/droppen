@@ -31,18 +31,18 @@ export function SessionRefPicker({
   none,
   label,
 }: {
-  /** The session's ref, `""` for none. */
+  /** The session's ref, `""` for none, or for none yet. */
   value: string;
   onChange: (ref: string) => void;
-  /** What none is called here. */
-  none: string;
+  /** What none is called here; without it, one has to be picked. */
+  none?: string;
   label: string;
 }) {
   const { t } = useTranslation();
   const sessions = useFeedSessions();
   const options = useMemo<SessionOption[]>(
     () => [
-      { value: "", label: none },
+      ...(none === undefined ? [] : [{ value: "", label: none }]),
       // One made outside Droppen, only read here, takes no message.
       ...(sessions ?? []).filter((session) => session.scope !== "external").map((session) => ({
         value: `${session.source}/${session.id}`,
@@ -56,8 +56,8 @@ export function SessionRefPicker({
   );
   const known = options.find((option) => option.value === value);
   // Archived, or deleted: the list has neither, and cannot say which.
-  const missing = !known && sessions !== null;
-  const selected: SessionOption = known ?? { value, label: shortSessionRef(value) };
+  const missing = !known && value !== "" && sessions !== null;
+  const selected: SessionOption = known ?? { value, label: value ? shortSessionRef(value) : t("pick a session") };
   return (
     <div className="flex w-full min-w-0 flex-col gap-1">
       <Combobox.Root

@@ -12,14 +12,11 @@
  * folded away. On a phone it fills the screen as a new session does: the
  * composer stays at the bottom by the thumb, cancel and save under it.
  */
-import { CaretLeftIcon } from "@phosphor-icons/react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { useMachineNavigate } from "@/app/machine-route";
 import { Notice } from "@/components/notice";
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import { AccountPicker } from "@/features/accounts/account-picker";
 import { accountsForProvider, useAccounts, type Account } from "@/features/accounts/use-accounts";
 import { AgentSelect } from "@/features/sessions/agent-select";
@@ -37,14 +34,12 @@ import { SettingsHeading } from "@/features/settings/layout";
 import type { StartSessionSchedule } from "../approval-model";
 import type { ScheduleSupport } from "../schedule-support";
 import { endProblem, timeProblem, updateBody, type AgentPick, type EditorForm, type Filled } from "./editor-model";
+import { EditorButtons, EditorPage } from "./editor-shell";
 import { MoreOptions } from "./more-options";
 import { SaveNotices } from "./save-notices";
-import { useSaveSchedule } from "./use-save-schedule";
+import { SESSION_WIRE, useSaveSchedule } from "./use-save-schedule";
 import { useScheduleChoice, useScheduleStart } from "./use-schedule-choice";
 import { WhenField } from "./when-field";
-
-/** The settings page's column. */
-const COLUMN = "mx-auto w-full max-w-3xl";
 
 /** What a picker shows for a login a task names by id, by name or as the CLI's own; null for one that is not here. */
 function accountOf(accounts: readonly Account[], source: AgentPick["source"], named: string | null): string | null {
@@ -127,7 +122,7 @@ export function ScheduleEditor({
 
   const filled: Filled = { form: { ...form, agent: { source, acpAgent } }, cwd: directory.cwd.trim(), model, effort, permission };
   const dirty = JSON.stringify(form) !== JSON.stringify(initial.form) || directory.cwdPick !== initial.cwd;
-  const saving = useSaveSchedule({ opened, replaces, dirty, onDone: () => onLeave(true) });
+  const saving = useSaveSchedule({ wire: SESSION_WIRE, opened, replaces, dirty, onDone: () => onLeave(true) });
 
   const nowMs = Date.now();
   const wrongTime = timeProblem(form, opened && initial.form, nowMs);
@@ -162,154 +157,125 @@ export function ScheduleEditor({
 
   const accountProps = picker && !legacy ? { ...picker, disabled: saving.saving } : undefined;
   return (
-    <div
+    <EditorPage
+      title={title}
+      onBack={() => onLeave()}
       data-schedule-editor={opened ? "edit" : "new"}
       onKeyDown={(event) => directory.onKeyDown(event, { busy: saving.saving, untyped: form.prompt === "" })}
-      className="flex min-h-0 flex-1 flex-col"
-    >
-      <header className="shrink-0 border-b border-border px-3 max-md:px-1 md:px-6">
-        <div className={`${COLUMN} flex h-11 items-center gap-1`}>
-          <button
-            type="button"
-            data-schedule-back=""
-            aria-label={t("back to scheduled tasks")}
-            onClick={() => onLeave()}
-            className="flex h-8 min-w-8 shrink-0 items-center gap-1 rounded-sm text-ui text-muted hover:bg-hover hover:text-fg max-md:size-11 max-md:justify-center md:-ml-1.5 md:px-1.5"
-          >
-            <CaretLeftIcon aria-hidden="true" className="size-4 shrink-0" />
-            <span className="first-letter:uppercase max-md:hidden">{t("scheduled tasks")}</span>
-          </button>
-          <span aria-hidden="true" className="mr-1.5 text-faint max-md:hidden">
-            /
-          </span>
-          <h1 className="min-w-0 truncate text-sm font-semibold text-fg first-letter:uppercase max-md:text-[15px]">{title}</h1>
-        </div>
-      </header>
-
-      <div
-        data-settings-page=""
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-4 [scrollbar-gutter:stable_both-edges] max-md:scroll-pb-40 max-md:pb-0 md:px-6 md:py-6"
-      >
-        <div data-settings-column="" className={`${COLUMN} flex flex-col gap-6 max-md:min-h-full`}>
-          <section>
-            <SettingsHeading>{t("when")}</SettingsHeading>
-            <WhenField when={form.when} onChange={(when) => change({ when })} clockDiff={clockDiff} nowMs={nowMs} />
-          </section>
-
-          {/* The composer: in the flow on a desktop, held at the bottom of the
-              screen on a phone while the rest scrolls under it. */}
-          <section
-            ref={composerRegion}
-            data-schedule-composer=""
-            className="max-md:sticky max-md:bottom-0 max-md:z-10 max-md:order-last max-md:-mx-3 max-md:mt-auto max-md:border-t max-md:border-border max-md:bg-panel max-md:px-2 max-md:pt-2 max-md:pb-2"
-          >
-            <SettingsHeading className="max-md:hidden">{t("what to do")}</SettingsHeading>
-            {legacy && (
-              <p data-schedule-legacy="" className="mb-2 px-0.5 text-xs leading-[18px] text-muted">
-                {t("Tasks made in an older version cannot name an account.")}{" "}
-                <button type="button" onClick={onReplace} className="relative text-fg underline underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-3">
-                  {t("copy it to a new task")}
-                </button>
-              </p>
-            )}
-            {gone && (
-              <Notice signal="failed">
-                {t("This task runs on {{agent}}, which this device does not have any more, so its runs fail: pick another.", { agent: acpAgent })}
-              </Notice>
-            )}
-            {accountGone && (
-              <Notice signal="warn">{t("The account this task names is not on this device any more, so its runs fail: pick another.")}</Notice>
-            )}
-            <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={!legacy && accounts.length > 1} failing={failing} />
-            <ComposerBox
-              tray={
-                <ComposerTrayTop
-                  directoryControl={<DirectoryChip cwd={directory.cwd} onShow={directory.showList} disabled={saving.saving} />}
-                  extra={accountProps ? <AccountPicker tray {...accountProps} /> : undefined}
-                  summary={{ kind: "new", account: accountProps, quota }}
-                />
-              }
-              attachments={attachments}
-              allowAttach={false}
-              text={form.prompt}
-              onText={(prompt) => change({ prompt })}
-              disabled={saving.saving}
-              autoFocus={wide && opened === null}
-              onSubmit={() => void submit()}
-              placeholder={t("what should the agent do each time?")}
-              chips={
-                <>
-                  <AgentSelect
-                    value={agentKey({ source, acpAgent })}
-                    choices={legacy ? choices.filter((c) => c.group === "cli") : choices}
-                    onChange={(key) => {
-                      const next = parseAgentKey(key);
-                      // The next agent has other models, other modes and other logins.
-                      if (next) change({ agent: { source: next.source, acpAgent: next.acpAgent }, picks: {}, account: null });
-                    }}
-                    onManage={() => void navigate({ to: "/settings", search: agentsSearch(source) })}
-                  />
-                  <ComposerChoiceChips source={source} choice={choice} permission={false} hideModelIcon />
-                </>
-              }
-              rightChips={<ComposerPermissionChip source={source} choice={choice} />}
-              send={null}
-            />
-          </section>
-
-          <section>
-            <SettingsHeading className="md:hidden">{t("where")}</SettingsHeading>
-            <DirectoryList {...directory.list} />
-          </section>
-
-          <MoreOptions
-            form={form}
-            onChange={change}
-            opened={opened}
-            legacy={legacy}
-            support={support}
-            open={more}
-            onOpenChange={setMore}
-            nowMs={nowMs}
-          />
-        </div>
-      </div>
-
-      <footer data-schedule-footer="" className="pb-safe shrink-0 border-t border-border bg-panel px-3 md:px-6">
-        <div className={`${COLUMN} flex flex-col gap-2 py-2 md:py-3`}>
+      className="max-md:scroll-pb-40 max-md:pb-0"
+      columnClassName="max-md:min-h-full"
+      footer={
+        <>
           <SaveNotices
             trouble={saving.trouble}
             saving={saving.saving}
             onReload={onReload}
-            onMine={() => {
-              const { trouble } = saving;
-              if (trouble?.kind === "changed" && trouble.latest) void saving.saveMine(filled, trouble.latest);
-            }}
+            onMine={() => void saving.saveMine(filled)}
             onSaveAsNew={() => void saveAsNew()}
             onRetryRetire={() => void saving.retryRetire()}
             onLeave={() => onLeave(true)}
           />
-          <div className="flex items-center gap-2">
-            <p data-schedule-lacks="" className="min-w-0 flex-1 text-xs leading-[18px] text-muted">
-              {saving.stored
+          <EditorButtons
+            note={
+              saving.stored
                 ? null
                 : (lacks ??
                   (opened?.state === "needs_approval"
                     ? t("Saving is not approving: it still waits for you.")
                     : replaces
                       ? t("Once this is saved, the old one is switched off.")
-                      : null))}
-            </p>
-            <Button variant="secondary" onClick={() => onLeave()} className="h-8 px-4 max-md:h-11 max-md:px-5">
-              {t("cancel")}
-            </Button>
-            <Button variant="primary" data-schedule-save="" disabled={!canSave} onClick={() => void submit()} className="h-8 px-4 max-md:h-11 max-md:px-5">
-              {saving.saving && <Spinner />}
-              {t("save")}
-            </Button>
-          </div>
-        </div>
-      </footer>
-    </div>
+                      : null))
+            }
+            canSave={canSave}
+            saving={saving.saving}
+            onCancel={() => onLeave()}
+            onSave={() => void submit()}
+          />
+        </>
+      }
+    >
+      <section>
+        <SettingsHeading>{t("when")}</SettingsHeading>
+        <WhenField when={form.when} onChange={(when) => change({ when })} clockDiff={clockDiff} nowMs={nowMs} />
+      </section>
+
+      {/* The composer: in the flow on a desktop, held at the bottom of the
+          screen on a phone while the rest scrolls under it. */}
+      <section
+        ref={composerRegion}
+        data-schedule-composer=""
+        className="max-md:sticky max-md:bottom-0 max-md:z-10 max-md:order-last max-md:-mx-3 max-md:mt-auto max-md:border-t max-md:border-border max-md:bg-panel max-md:px-2 max-md:pt-2 max-md:pb-2"
+      >
+        <SettingsHeading className="max-md:hidden">{t("what to do")}</SettingsHeading>
+        {legacy && (
+          <p data-schedule-legacy="" className="mb-2 px-0.5 text-xs leading-[18px] text-muted">
+            {t("Tasks made in an older version cannot name an account.")}{" "}
+            <button type="button" onClick={onReplace} className="relative text-fg underline underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-3">
+              {t("copy it to a new task")}
+            </button>
+          </p>
+        )}
+        {gone && (
+          <Notice signal="failed">
+            {t("This task runs on {{agent}}, which this device does not have any more, so its runs fail: pick another.", { agent: acpAgent })}
+          </Notice>
+        )}
+        {accountGone && (
+          <Notice signal="warn">{t("The account this task names is not on this device any more, so its runs fail: pick another.")}</Notice>
+        )}
+        <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={!legacy && accounts.length > 1} failing={failing} />
+        <ComposerBox
+          tray={
+            <ComposerTrayTop
+              directoryControl={<DirectoryChip cwd={directory.cwd} onShow={directory.showList} disabled={saving.saving} />}
+              extra={accountProps ? <AccountPicker tray {...accountProps} /> : undefined}
+              summary={{ kind: "new", account: accountProps, quota }}
+            />
+          }
+          attachments={attachments}
+          allowAttach={false}
+          text={form.prompt}
+          onText={(prompt) => change({ prompt })}
+          disabled={saving.saving}
+          autoFocus={wide && opened === null}
+          onSubmit={() => void submit()}
+          placeholder={t("what should the agent do each time?")}
+          chips={
+            <>
+              <AgentSelect
+                value={agentKey({ source, acpAgent })}
+                choices={legacy ? choices.filter((c) => c.group === "cli") : choices}
+                onChange={(key) => {
+                  const next = parseAgentKey(key);
+                  // The next agent has other models, other modes and other logins.
+                  if (next) change({ agent: { source: next.source, acpAgent: next.acpAgent }, picks: {}, account: null });
+                }}
+                onManage={() => void navigate({ to: "/settings", search: agentsSearch(source) })}
+              />
+              <ComposerChoiceChips source={source} choice={choice} permission={false} hideModelIcon />
+            </>
+          }
+          rightChips={<ComposerPermissionChip source={source} choice={choice} />}
+          send={null}
+        />
+      </section>
+
+      <section>
+        <SettingsHeading className="md:hidden">{t("where")}</SettingsHeading>
+        <DirectoryList {...directory.list} />
+      </section>
+
+      <MoreOptions
+        form={form}
+        onChange={change}
+        text={form.prompt}
+        session={{ form, onChange: change, legacy }}
+        opened={opened}
+        support={support}
+        open={more}
+        onOpenChange={setMore}
+        nowMs={nowMs}
+      />
+    </EditorPage>
   );
 }

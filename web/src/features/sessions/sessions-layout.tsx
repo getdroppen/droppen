@@ -9,7 +9,8 @@ import { errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import type { components } from "@/api/schema";
 import { CapsLabel } from "@/components/ui/caps-label";
-import { requestConfirm } from "@/components/confirm-dialog";
+import { emitSessionNotice, useSessionNotice } from "@/features/sessions/session-notice";
+import { useArchiveNotice } from "@/features/sessions/use-archive-notice";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -19,7 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { LiveDot } from "@/components/live-dot";
-import { NoticeBar, type NoticeSignal } from "@/components/notice";
+import { NoticeBar } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { useFeedFailed, useFeedSessions, useFeedSettings, useMachineFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { LinkFirstRun } from "@/features/link/first-run";
@@ -945,12 +946,6 @@ export function mergeArchiveCleanups(results: Array<ArchiveCleanupFields | undef
   };
 }
 
-/** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */
-export function emitSessionNotice(message: string, signal: NoticeSignal = "warn", copyValue?: string) {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent("droppen:session-notice", { detail: { message, signal, copyValue } }));
-}
-
 export function SessionsLayout() {
   const machine = useMachine();
   const home = useHomeMachine();
@@ -985,18 +980,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   // Failures used to go to `window.alert`, a modal the user has to dismiss
   // before they can look at anything — including the row that failed. A strip
   // under the header says the same thing without taking the app away.
-  const [notice, setNoticeState] = useState<{ message: string; signal: NoticeSignal; copyValue?: string } | null>(null);
-  const setNotice = useCallback((message: string | null, signal: NoticeSignal = "failed", copyValue?: string) => {
-    setNoticeState(message ? { message, signal, copyValue } : null);
-  }, []);
-  useEffect(() => {
-    const onNotice = (e: Event) => {
-      const detail = (e as CustomEvent<{ message?: string; signal?: NoticeSignal; copyValue?: string }>).detail;
-      if (detail?.message) setNotice(detail.message, detail.signal ?? "warn", detail.copyValue);
-    };
-    window.addEventListener("droppen:session-notice", onNotice);
-    return () => window.removeEventListener("droppen:session-notice", onNotice);
-  }, [setNotice]);
+  const [notice, setNotice] = useSessionNotice();
   const pin = useSessionPin((err) => setNotice(t("pin failed: {{msg}}", { msg: errorText(err) })));
 
   const queryClient = useQueryClient();
@@ -1009,9 +993,9 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     },
     onError: (err) => setNotice(t("archive failed: {{msg}}", { msg: errorText(err) })),
   });
-  const archive = {
-    isPending: archiveSession.isPending,
-    mutate: (s: SessionSummary) => archiveSession.mutate({ source: s.source, id: s.id, meta: s }),
+  const { agreed } = useArchiveNotice();
+  const archive = async (s: SessionSummary) => {
+    if (await agreed([s], undefined, { title: s.title ?? t("archive session"), confirmLabel: t("archive"), danger: true })) archiveSession.mutate({ source: s.source, id: s.id, meta: s });
   };
 
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
@@ -1023,7 +1007,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   );
 
   const archiveFolder = useCallback(async (dir: string, list: SessionSummary[]) => {
-    if (!(await requestConfirm(t('Archive all {{n}} sessions under "{{dir}}"?', { n: list.length, dir: basename(dir) }), { title: t("archive all ({{n}})", { n: list.length }), confirmLabel: t("archive"), danger: true }))) return;
+    if (!(await agreed(list, t('Archive all {{n}} sessions under "{{dir}}"?', { n: list.length, dir: basename(dir) }), { title: t("archive all ({{n}})", { n: list.length }), confirmLabel: t("archive"), danger: true }))) return;
     const results = await Promise.allSettled(
       list.map((s) =>
         api
@@ -1056,7 +1040,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     } else if (cleanup) {
       setNotice(cleanup, "warn");
     }
-  }, [api, t]);
+  }, [agreed, api, t]);
 
   const handleArchiveFolder = useCallback(
     (dir: string, list: SessionSummary[]) => {
@@ -1248,7 +1232,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           pinPending={pin.isPending}
           onPin={pin.mutate}
           onRename={openRename}
-          onArchive={archive.mutate}
+          onArchive={(session) => void archive(session)}
           onNewSessionHere={openNewSession}
           onArchiveFolder={handleArchiveFolder}
         />

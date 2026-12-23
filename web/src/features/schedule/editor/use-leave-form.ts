@@ -8,7 +8,7 @@
  * to leave, nothing more is asked and nothing takes the person anywhere else.
  */
 import { useBlocker } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { requestConfirm, type ConfirmOptions } from "@/components/confirm-dialog";
 import { useUnsavedState } from "@/lib/unsaved-state";
@@ -24,6 +24,8 @@ export interface LeaveForm {
   stays: () => Promise<boolean>;
   /** Ask something of the form's own. Once it was left, it is not asked, and the answer is no. */
   ask: (message: string, options: ConfirmOptions) => Promise<boolean>;
+  /** A way out that is no navigation, such as closing a dialog: `go`, once it is agreed to. */
+  close: (go: () => void) => Promise<void>;
 }
 
 export function useLeaveForm(unsaved: Unsaved): LeaveForm {
@@ -39,39 +41,55 @@ export function useLeaveForm(unsaved: Unsaved): LeaveForm {
     };
   }, []);
 
-  const put = async (message: string, options: ConfirmOptions) => {
-    question.current = requestConfirm(message, options);
+  const put = useCallback(async (message: string, options: ConfirmOptions) => {
+    const asked = requestConfirm(message, options);
+    question.current = asked;
     setAsking(true);
-    const yes = await question.current;
-    question.current = null;
-    setAsking(false);
+    const yes = await asked;
+    // Unless another came to wait behind it.
+    if (question.current === asked) {
+      question.current = null;
+      setAsking(false);
+    }
     return yes;
-  };
-  const stays = async () => {
+  }, []);
+  const stays = useCallback(async () => {
     while (question.current) {
       await question.current;
       await new Promise((resolve) => setTimeout(resolve, BACK_MS));
     }
     return !left.current;
-  };
+  }, []);
+  const ask = useCallback(async (message: string, options: ConfirmOptions) => (await stays()) && (await put(message, options)), [put, stays]);
 
   const active = unsaved !== "nothing";
   useUnsavedState("settings-form", active);
-  useBlocker({
-    shouldBlockFn: async () => {
-      if (question.current) return true;
-      if (!active) return false;
-      const leave = await put(
-        unsaved === "saving"
-          ? t("It is still being saved. Leave now, and only the list tells how it went.")
-          : t("Leave without saving? What you changed here is lost."),
-        { danger: true, confirmLabel: t("leave"), cancelLabel: unsaved === "saving" ? t("wait here") : t("keep editing") },
-      );
-      if (leave) left.current = true;
-      return !leave;
+  const mayLeave = async () => {
+    if (question.current) return false;
+    if (!active) return true;
+    const leave = await put(
+      unsaved === "saving"
+        ? t("It is still being saved. Leave now, and only the list tells how it went.")
+        : t("Leave without saving? What you changed here is lost."),
+      { danger: true, confirmLabel: t("leave"), cancelLabel: unsaved === "saving" ? t("wait here") : t("keep editing") },
+    );
+    if (leave) left.current = true;
+    return leave;
+  };
+  useBlocker({ shouldBlockFn: async () => !(await mayLeave()), enableBeforeUnload: active, disabled: !active && !asking });
+  const closing = useRef(false);
+  return {
+    stays,
+    ask,
+    close: async (go) => {
+      // The press that answers may reach what is under the question as well: that is no second one.
+      if (closing.current) return;
+      closing.current = true;
+      const leave = await mayLeave();
+      setTimeout(() => {
+        closing.current = false;
+      });
+      if (leave) go();
     },
-    enableBeforeUnload: active,
-    disabled: !active && !asking,
-  });
-  return { stays, ask: async (message, options) => (await stays()) && (await put(message, options)) };
+  };
 }
