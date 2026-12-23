@@ -51,7 +51,7 @@ test("a run without an outcome is not going by itself: older versions left those
 
 test("a run that ended, or started no session, is not going whatever the session does", () => {
   const busy = feed("working", after(0));
-  assert.equal(going(run({ outcome: "ok" as ScheduleRun["outcome"] }), busy), false);
+  assert.equal(going(run({ outcome: "completed" }), busy), false);
   assert.equal(going(run({ finishedAt: after(60_000) }), busy), false);
   assert.equal(going(run({ status: "delivered" }), busy), false);
   assert.equal(going(null, busy), false);

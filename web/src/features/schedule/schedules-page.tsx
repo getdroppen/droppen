@@ -14,7 +14,7 @@ import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint } from "@/featur
 import { TaskForm } from "@/features/settings/legacy-schedule-section";
 import { SettingsPage } from "@/features/settings/settings-page";
 import { useMachine, useMachineInfo } from "@/lib/machines/context";
-import type { MachineKey } from "@/lib/machines/key";
+import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult } from "./approval-model";
 import { deviceClockDiff } from "./device-time";
 import { usePendingScheduleApproval } from "./pending-approvals";
@@ -32,11 +32,11 @@ function isOver(schedule: Schedule): boolean {
 /** Whose clock the recurring times are read by, and how far it is from this browser's when that is known. */
 function DeviceTimeHint({ schedules }: { schedules: readonly Schedule[] }) {
   const { t } = useTranslation();
-  const { name } = useMachineInfo();
+  const { key, name } = useMachineInfo();
   const diff = deviceClockDiff(schedules);
   return (
     <SettingsHint data-schedule-clock={diff === null ? "unknown" : String(diff)}>
-      {t("Recurring times are {{device}}'s.", { device: name })}
+      {key === LOCAL ? t("Recurring times are this device's.") : t("Recurring times are {{device}}'s.", { device: name })}
       {diff !== null && diff !== 0 && (
         <>
           {" "}

@@ -797,6 +797,7 @@ export const ja: Record<string, string> = {
   "message to": "送信先:",
   "unnamed task": "名前のないタスク",
   "Recurring times are {{device}}'s.": "繰り返しの時刻は {{device}} の時計に従います。",
+  "Recurring times are this device's.": "繰り返しの時刻はこのデバイスの時計に従います。",
   "Its clock is {{span}} ahead of yours.": "こちらより {{span}}進んでいます。",
   "Its clock is {{span}} behind yours.": "こちらより {{span}}遅れています。",
   "{{h}} h {{m}} min": "{{h}} 時間 {{m}} 分",

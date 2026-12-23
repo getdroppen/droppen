@@ -103,6 +103,11 @@ test("a task is switched, run and deleted by keyboard alone", async ({ page, isM
   await expect(page.locator("[data-schedule-new]")).toBeFocused();
 });
 
+test("another device's times are said to be its own, by its name", async ({ page }) => {
+  await page.goto(at("settings-multi-device"));
+  await expect(page.locator("[data-schedule-clock]")).toContainText(/^Recurring times are (?!this device).+'s\./);
+});
+
 test("a device from before run records keeps the page it had", async ({ page }) => {
   await page.goto(at("settings-schedules-old-device"));
   await expect(page.locator("[data-scheduled-tasks-list]")).toBeVisible();

@@ -484,14 +484,21 @@ test("an empty list says so and offers the first task", async (t) => {
   await listed();
   assert.match(text('[data-list-state="empty"]'), /no scheduled tasks yet/);
   assert.equal($("[data-schedule-count]"), null);
-  assert.equal(text("[data-schedule-clock]"), "Recurring times are studio's.");
+  assert.equal(text("[data-schedule-clock]"), "Recurring times are this device's.");
   assert.ok($("[data-schedule-new]"));
 });
 
 test("the page says whose clock it is, and how far off only when that is certain", async (t) => {
+  // Next to the date line one task alone leaves two zones a day apart, and the page says nothing.
+  const zone = process.env.TZ;
+  process.env.TZ = "Europe/Berlin";
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
   const { state, refetch } = await open(t, "settings-schedules");
   await listed();
-  assert.equal(text("[data-schedule-clock]"), "Recurring times are studio's.");
+  assert.equal(text("[data-schedule-clock]"), "Recurring times are this device's.");
   const daily = state.schedules.schedules.find((s) => s.id === "sched-daily-digest")!;
   const only = (hours: number) => {
     state.schedules = {
@@ -500,11 +507,10 @@ test("the page says whose clock it is, and how far off only when that is certain
       unsupported: [],
     };
   };
-  // Small enough a step that no zone on the other side of the date line fits as well.
-  only(1);
+  only(3);
   await refetch();
-  await until("ahead", () => /Its clock is 1 h ahead of yours\./.test(text("[data-schedule-clock]")));
-  only(-1.5);
+  await until("ahead", () => /Its clock is 3 h ahead of yours\./.test(text("[data-schedule-clock]")));
+  only(-2.5);
   await refetch();
-  await until("behind", () => /Its clock is 1 h 30 min behind yours\./.test(text("[data-schedule-clock]")));
+  await until("behind", () => /Its clock is 2 h 30 min behind yours\./.test(text("[data-schedule-clock]")));
 });
