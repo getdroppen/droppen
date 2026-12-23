@@ -13,6 +13,8 @@ import { getScenario } from "../fixtures/scenarios/index.js";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
 
+// Under Node the router runs as on a server, where it follows no navigation; under this name, as in a browser.
+process.env.NODE_ENV = "test";
 const harness = await bootLiveTest({ act: true, queryBody: true, localStorage: true, resizeObserver: true });
 const { act } = await import("react");
 const { ScheduleSection } = await import("../src/features/settings/schedule-section.js");
@@ -62,20 +64,16 @@ async function key(name: string) {
   });
 }
 
+/** The options of the list that is open; one that closed stays in the page here, where no animation ends. */
+const options = () => $$('[data-open] [role="option"]');
+
 /** Pick `option` in the select called `label`. */
 async function pick(label: string, option: RegExp) {
   await click($(`[role="combobox"][aria-label="${label}"]`));
-  const options = () => $$('[role="option"]');
   await until(`the options of ${label}`, () => options().length > 0);
   const wanted = options().find((o) => option.test((o.textContent ?? "").trim()));
   assert.ok(wanted, `no ${option} in ${label}: ${options().map((o) => o.textContent)}`);
-  await act(async () => {
-    wanted.dispatchEvent(new window.PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
-    wanted.dispatchEvent(new window.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
-    wanted.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, movementX: 1, movementY: 1 }));
-    await sleep(20);
-  });
-  await key("Enter");
+  await click(wanted);
   await until(`${label} closed`, () => options().length === 0);
 }
 
@@ -408,10 +406,10 @@ test("a task from an older version offers no login, title, report or ACP agent, 
   await click(named("[data-schedule-more]", /more options/));
   for (const label of ["session title", "reports to", "when the first turn is over"]) assert.equal($(`[aria-label="${label}"]`), null, label);
   await click($('[data-chip="agent"]'));
-  await until("the agents", () => $$('[role="option"]').length > 0);
-  assert.deepEqual($$('[role="option"]').map((o) => o.textContent), ["Claude Code", "Codex", "Antigravity", "manage agents and accounts…"]);
+  await until("the agents", () => options().length > 0);
+  assert.deepEqual(options().map((o) => o.textContent), ["Claude Code", "Codex", "Antigravity", "manage agents and accounts…"]);
   await key("Escape");
-  await until("the agents gone", () => $$('[role="option"]').length === 0);
+  await until("the agents gone", () => options().length === 0);
 
   await click(named("[data-schedule-legacy]", /copy it to a new task/));
   await until("the copy", () => $("[data-schedule-editor=new]") !== null);
