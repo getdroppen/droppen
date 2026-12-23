@@ -372,6 +372,9 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     return state;
   },
 
+  "settings-schedules-other-clock": (clock) =>
+    setSchedules(schedulesSettings(clock), createScheduleFixture({ ...clock, deviceAheadMinutes: -3 * 60 })),
+
   "settings-schedules-empty": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
     state.schedules = { schedules: [], total: 0, unsupported: [] };

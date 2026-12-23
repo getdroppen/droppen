@@ -177,7 +177,7 @@ export function runWords(run: ScheduleRun, t: TranslateFn, { running, short = fa
       }
     }
     case "delivered":
-      return { text: short ? t("delivered") : t("delivered to the session when it was sent"), tone: "neutral" };
+      return { text: short ? t("delivered when sent") : t("delivered to the session when it was sent"), tone: "neutral" };
     case "queued":
       return {
         text: short ? t("queued when sent") : t("queued when it was sent; open the session for what came next"),

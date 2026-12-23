@@ -57,6 +57,7 @@ export type PreviewScenarioId =
   | "settings-schedules-old-device"
   | "settings-schedules-error"
   | "settings-schedules-many"
+  | "settings-schedules-other-clock"
   | "desktop-updates"
   | "alerts-local"
   | "empty-fresh"
@@ -522,6 +523,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     label: "Settings · Scheduled tasks (long list)",
     group: "settings",
     description: "More than fifty scheduled tasks on one device",
+    defaultRoute: "/settings?section=scheduled%20tasks",
+  },
+  {
+    id: "settings-schedules-other-clock",
+    label: "Settings · Scheduled tasks (device in another time zone)",
+    group: "settings",
+    description: "A device three hours behind this browser: whose clock each time is on",
     defaultRoute: "/settings?section=scheduled%20tasks",
   },
   {

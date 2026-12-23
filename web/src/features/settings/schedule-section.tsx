@@ -10,17 +10,20 @@ import { useSchedules } from "@/features/schedule/approval-model";
 import { ScheduleEditorPage } from "@/features/schedule/editor/editor-page";
 import { editorTarget } from "@/features/schedule/editor/schedule-address";
 import { SchedulesPage } from "@/features/schedule/schedules-page";
+import { useMachine } from "@/lib/machines/context";
 import { LegacyScheduleSection } from "./legacy-schedule-section";
 
 export function ScheduleSection() {
+  const machine = useMachine();
   const query = useSchedules();
   const { schedule } = useSearch({ strict: false }) as { schedule?: string };
   const target = editorTarget(schedule);
-  if (query.data?.status === "unsupported") return <LegacyScheduleSection />;
+  // Another device is another page: a form filled in for this one is not saved to that one.
+  if (query.data?.status === "unsupported") return <LegacyScheduleSection key={machine} />;
   if (target) {
     return (
       <ScheduleEditorPage
-        key={schedule}
+        key={`${machine} ${schedule}`}
         target={target}
         result={query.data}
         retrying={query.isFetching}
@@ -28,5 +31,5 @@ export function ScheduleSection() {
       />
     );
   }
-  return <SchedulesPage result={query.data} onRetry={() => void query.refetch()} retrying={query.isFetching} />;
+  return <SchedulesPage key={machine} result={query.data} onRetry={() => void query.refetch()} retrying={query.isFetching} />;
 }

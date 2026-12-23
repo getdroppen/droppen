@@ -12,8 +12,8 @@ import { Button } from "@/components/ui/button";
 import { List, ListState } from "@/components/ui/list";
 import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint } from "@/features/settings/layout";
 import { SettingsPage } from "@/features/settings/settings-page";
-import { useMachine, useMachineInfo } from "@/lib/machines/context";
-import { LOCAL, type MachineKey } from "@/lib/machines/key";
+import { useMachineInfo } from "@/lib/machines/context";
+import { LOCAL } from "@/lib/machines/key";
 import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult } from "./approval-model";
 import { deviceClockDiff } from "./device-time";
 import { useOpenEditor } from "./editor/use-open-editor";
@@ -27,22 +27,27 @@ function isOver(schedule: Schedule): boolean {
   return schedule.state === "completed" || schedule.state === "expired";
 }
 
-/** Whose clock the recurring times are read by, and how far it is from this browser's when that is known. */
+/**
+ * Whose clock the recurring times are read by, and how far it is from this
+ * browser's when that is known. Every other time on the page is this
+ * browser's, which is only worth saying where the two may differ.
+ */
 function DeviceTimeHint({ schedules }: { schedules: readonly Schedule[] }) {
   const { t } = useTranslation();
   const { key, name } = useMachineInfo();
   const diff = deviceClockDiff(schedules);
+  const sentences = [
+    key === LOCAL ? t("Recurring times are this device's.") : t("Recurring times are {{device}}'s.", { device: name }),
+  ];
+  if (diff) {
+    const span = formatSpan(Math.abs(diff) * 60_000, t);
+    sentences.push(diff > 0 ? t("Its clock is {{span}} ahead of yours.", { span }) : t("Its clock is {{span}} behind yours.", { span }));
+  }
+  if (schedules.length > 0 && diff !== 0) sentences.push(t("One-time tasks, next runs and run records are in your time."));
   return (
     <SettingsHint data-schedule-clock={diff === null ? "unknown" : String(diff)}>
-      {key === LOCAL ? t("Recurring times are this device's.") : t("Recurring times are {{device}}'s.", { device: name })}
-      {diff !== null && diff !== 0 && (
-        <>
-          {" "}
-          {diff > 0
-            ? t("Its clock is {{span}} ahead of yours.", { span: formatSpan(diff * 60_000, t) })
-            : t("Its clock is {{span}} behind yours.", { span: formatSpan(-diff * 60_000, t) })}
-        </>
-      )}
+      {/* A Chinese or Japanese full stop has its own space. */}
+      {sentences.join(" ").replaceAll("。 ", "。")}
     </SettingsHint>
   );
 }
@@ -75,14 +80,12 @@ function FinishedSchedules({ schedules, row }: { schedules: Schedule[]; row: (sc
 
 /** The last list the device gave, kept on the page while a refresh of it fails. */
 function useLastList(result: SchedulesQueryResult | undefined): LoadedSchedules | null {
-  const machine = useMachine();
-  const [kept, setKept] = useState<{ machine: MachineKey; list: LoadedSchedules } | null>(null);
-  if (result?.status === "ok") {
-    if (kept?.list !== result) setKept({ machine, list: result });
-    return result;
-  }
-  // Refused is not a refresh that failed: nothing of it is this reader's to see.
-  return result?.status !== "forbidden" && kept?.machine === machine ? kept.list : null;
+  const [kept, setKept] = useState<LoadedSchedules | null>(null);
+  // Refused is not a refresh that failed: nothing of it is this reader's to
+  // see any more, nor once a later refresh fails for another reason.
+  const list = result?.status === "ok" ? result : result?.status === "forbidden" ? null : kept;
+  if (list !== kept) setKept(list);
+  return list;
 }
 
 export function SchedulesPage({

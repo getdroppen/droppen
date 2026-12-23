@@ -194,10 +194,12 @@ function KnownScheduleRow({
       : []),
     deletion.item,
   ];
-  const errors = [toggle, run]
+  const failures = [toggle, run]
     .map((request) => (request.isError ? request.error.message : null))
     .concat(deletion.error)
     .filter((message): message is string => message !== null);
+  // Two things that failed for one reason: said once.
+  const errors = [...new Set(failures)];
 
   return (
     <ListRow
@@ -255,7 +257,13 @@ function KnownScheduleRow({
           <Switch
             on={on}
             blocked={toggle.isPending || tooLate}
-            label={on ? t("enabled — click to pause") : t("paused — click to enable")}
+            label={
+              tooLate
+                ? t("its time has passed, so there is nothing to switch on")
+                : on
+                  ? t("enabled — click to pause")
+                  : t("paused — click to enable")
+            }
             title={tooLate ? t("its time has passed, so there is nothing to switch on") : undefined}
             labelHidden
             onChange={(enabled) => toggle.mutate(enabled)}
