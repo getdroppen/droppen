@@ -46,6 +46,7 @@ function UnsupportedPendingScheduleRow({ schedule }: { schedule: Schedule }) {
           </SettingsNote>
         </div>
       }
+      pinActions
       actions={<RowMenu id={`pending-${schedule.id}`} items={[deletion.item]} />}
       panel={deletion.error ? <SettingsNote tone="danger">{deletion.error}</SettingsNote> : undefined}
     />
@@ -97,9 +98,9 @@ function KnownPendingScheduleRow({
               </span>
             )}
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs text-muted">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted">
             <span className="shrink-0">{triggerText}</span>
-            <span className="min-w-0 max-w-full truncate text-faint" title={schedule.action.cwd}>
+            <span className="min-w-0 max-w-full truncate font-mono text-faint" title={schedule.action.cwd}>
               <UntrustedText text={shortCwd} preserveSingleLine />
             </span>
           </div>

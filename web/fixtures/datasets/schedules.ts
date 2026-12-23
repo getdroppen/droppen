@@ -21,6 +21,9 @@ const DAY = 24 * 60 * MINUTE;
 /** A target no session list has: what an archived session looks like from the page. */
 const GONE_SESSION = "claude/sess-archived-notes";
 
+/** The session of the one run whose first turn is still going. */
+export const RUNNING_SESSION = "acp/sess-release-notes";
+
 /** The next time `expr` names, on a clock `aheadMinutes` ahead of this browser's. */
 export function nextRunOf(expr: string, now: number, aheadMinutes = 0): string | null {
   const ahead = aheadMinutes * MINUTE;
@@ -165,7 +168,6 @@ export function createScheduleFixture(clock: Clock = createClock()): ScheduleFix
   const sinceNine = clock.now - nine.getTime() + (nine.getTime() > clock.now ? DAY : 0);
   const daily = (days: number) => sinceNine + days * DAY;
   const [checkout, tokens, eviction] = ["claude/sess-checkout-retry", "claude/sess-design-tokens", "claude/sess-cache-eviction"];
-  const notes = "acp/sess-release-notes";
 
   const nightly = "sched-daily-digest";
   const standup = "sched-standup-note";
@@ -319,11 +321,11 @@ export function createScheduleFixture(clock: Clock = createClock()): ScheduleFix
         trigger: { cron: "0 17 * * 5" },
         action: {
           kind: "send_message",
-          target: notes,
+          target: "acp/sess-release-notes",
           message: "Draft this week's release notes from the merged changes.",
         },
       }),
-      [run(clock, queued, 1, 3 * DAY, { status: "queued", sessionRef: notes })],
+      [run(clock, queued, 1, 3 * DAY, { status: "queued", sessionRef: "acp/sess-release-notes" })],
     ),
     withRuns(
       schedule(clock, {
@@ -367,14 +369,14 @@ export function createScheduleFixture(clock: Clock = createClock()): ScheduleFix
         }),
         expiresAt: clock.hoursFromNow(24 * 40),
       }),
-      [run(clock, build, 1, 6 * MINUTE, { sessionRef: notes, outcome: null })],
+      [run(clock, build, 1, 6 * MINUTE, { sessionRef: RUNNING_SESSION, outcome: null })],
     ),
     schedule(clock, {
       id: "sched-bad-expression",
       name: "Leap day inventory",
       trigger: { cron: "0 0 30 2 *" },
       legacyStart: true,
-      problem: "this expression never comes round",
+      problem: "the schedule never comes round",
       action: start({ source: "claude", cwd: SYNTHETIC_PROJECTS.shopApi, prompt: "Count the inventory." }),
     }),
     schedule(clock, {

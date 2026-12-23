@@ -5,7 +5,9 @@
  */
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { CircleNotchIcon, PlayIcon } from "@phosphor-icons/react";
-import { useTranslation } from "react-i18next";
+import { useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
+import { useMediaQuery } from "usehooks-ts";
 import { MachineLink } from "@/app/machine-route";
 import { Button } from "@/components/ui/button";
 import { ListState } from "@/components/ui/list";
@@ -20,6 +22,7 @@ import {
   type StartSessionSchedule,
 } from "./approval-model";
 import { AskedByRef, UntrustedText } from "./approval-parts";
+import { useFirstTurnGoing } from "./first-turn";
 import {
   formatDayTime,
   runNotes,
@@ -32,8 +35,9 @@ import {
 } from "./schedule-words";
 import { scheduleRunsKey } from "./use-schedule-actions";
 
-/** Runs asked for at a time. */
+/** Runs asked for at a time; fewer on a phone, where ten of them are two screens. */
 const PAGE = 10;
+const PHONE_PAGE = 5;
 
 /** The dot before a result: its tone, for the eye that skims. The words beside it say the same. */
 export function ToneDot({ tone }: { tone: Words["tone"] }) {
@@ -50,18 +54,18 @@ export function ToneDot({ tone }: { tone: Words["tone"] }) {
   );
 }
 
-function useScheduleRuns(id: string) {
+function useScheduleRuns(id: string, page: number) {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
   return useInfiniteQuery({
-    queryKey: scheduleRunsKey(machine, id),
+    queryKey: [...scheduleRunsKey(machine, id), page],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }): Promise<ScheduleRun[]> => {
       let res;
       try {
         res = await api.GET("/api/schedules/{id}/runs", {
-          params: { path: { id }, query: { limit: PAGE, ...(pageParam ? { before: pageParam } : {}) } },
+          params: { path: { id }, query: { limit: page, ...(pageParam ? { before: pageParam } : {}) } },
         });
       } catch (thrown) {
         throw new Error(classifyScheduleFailure(null, null, t, thrown, "list").message);
@@ -70,30 +74,31 @@ function useScheduleRuns(id: string) {
       return res.data.runs.filter((run) => run !== null);
     },
     // A short page is the last one; a full one may have more before it.
-    getNextPageParam: (last) => (last.length < PAGE ? undefined : last[last.length - 1]?.firedAt),
+    getNextPageParam: (last) => (last.length < page ? undefined : last[last.length - 1]?.firedAt),
     refetchInterval: 30_000,
   });
 }
 
 function RunRow({ run, sends }: { run: ScheduleRun; sends: boolean }) {
   const { t, i18n } = useTranslation();
-  const words = runWords(run, t);
+  const running = useFirstTurnGoing(run);
+  const words = runWords(run, t, { running });
   const notes = runNotes(run, t);
   const session = parseScheduleSessionRef(run.sessionRef);
   return (
     <li
       data-schedule-run={run.runId}
       data-run-status={run.status}
-      className="grid grid-cols-1 gap-x-3 gap-y-0.5 border-border py-2 not-first:border-t @min-[36rem]/runs:grid-cols-[7.5rem_minmax(0,1fr)_auto] @min-[36rem]/runs:items-baseline"
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 border-border py-2 not-first:border-t @min-[36rem]/runs:grid-cols-[7.5rem_minmax(0,1fr)_auto] @min-[36rem]/runs:items-baseline"
     >
       <time
         dateTime={run.firedAt}
         title={formatExactTime(run.firedAt)}
-        className="font-mono text-2xs tabular-nums text-muted"
+        className="text-2xs tabular-nums text-muted"
       >
         {formatDayTime(run.firedAt, i18n.language)}
       </time>
-      <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="col-span-2 row-start-2 flex min-w-0 flex-col gap-0.5 @min-[36rem]/runs:col-span-1 @min-[36rem]/runs:col-start-2 @min-[36rem]/runs:row-start-1">
         <div className="flex min-w-0 items-baseline gap-1.5">
           <span className="flex h-3 shrink-0 items-center">
             <ToneDot tone={words.tone} />
@@ -117,9 +122,10 @@ function RunRow({ run, sends }: { run: ScheduleRun; sends: boolean }) {
         <MachineLink
           to="/sessions/$source/$id"
           params={{ source: session.source, id: session.id }}
-          className="inline-flex items-center justify-self-start text-xs text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg pointer-coarse:min-h-11 @min-[36rem]/runs:justify-self-end"
+          // 44px to the finger, one line to the eye.
+          className="col-start-2 row-start-1 inline-flex items-center text-xs text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg pointer-coarse:-my-3.5 pointer-coarse:min-h-11 @min-[36rem]/runs:col-start-3"
         >
-          {sends ? t("open the session it went to") : t("open the session it started")}
+          {sends ? t("open target session") : t("open session")}
         </MachineLink>
       )}
     </li>
@@ -128,7 +134,10 @@ function RunRow({ run, sends }: { run: ScheduleRun; sends: boolean }) {
 
 function RunList({ schedule }: { schedule: StartSessionSchedule | SendMessageSchedule }) {
   const { t } = useTranslation();
-  const query = useScheduleRuns(schedule.id);
+  // Settled when the row opens: turning the phone must not start the list over.
+  const phone = useMediaQuery("(max-width: 767px)");
+  const [page] = useState(phone ? PHONE_PAGE : PAGE);
+  const query = useScheduleRuns(schedule.id, page);
   const sends = schedule.action.kind === "send_message";
 
   if (query.isPending) return <ListState kind="loading">{t("loading…")}</ListState>;
@@ -204,7 +213,7 @@ export function ScheduleDetails({
           {ends && <span>{formatEndCondition(schedule, t, i18n.language)}</span>}
           {createdBy && (
             <span>
-              {t("set up by")} <AskedByRef askedBy={createdBy} wrap />
+              <Trans i18nKey="created by <by/>" components={{ by: <AskedByRef askedBy={createdBy} wrap /> }} />
             </span>
           )}
         </p>

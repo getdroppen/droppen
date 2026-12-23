@@ -16,10 +16,11 @@ import { SettingsPage } from "@/features/settings/settings-page";
 import { cn } from "@/lib/cn";
 import { useMachine, useMachineInfo } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
-import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult, type TranslateFn } from "./approval-model";
+import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult } from "./approval-model";
 import { deviceClockDiff } from "./device-time";
 import { usePendingScheduleApproval } from "./pending-approvals";
 import { ScheduleRow, UnsupportedScheduleRow } from "./schedule-row";
+import { formatSpan } from "./schedule-words";
 
 type LoadedSchedules = Extract<SchedulesQueryResult, { status: "ok" }>;
 
@@ -27,15 +28,6 @@ const NEW = "new";
 
 function isOver(schedule: Schedule): boolean {
   return schedule.state === "completed" || schedule.state === "expired";
-}
-
-/** "9h", "30m", "5h 30m": how far apart two clocks are. */
-function spanOf(minutes: number, t: TranslateFn): string {
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours === 0) return t("{{n}} minutes", { n: rest });
-  if (rest === 0) return hours === 1 ? t("1 hour") : t("{{n}} hours", { n: hours });
-  return t("{{h}} h {{m}} min", { h: hours, m: rest });
 }
 
 /** Whose clock the recurring times are read by, and how far it is from this browser's when that is known. */
@@ -50,8 +42,8 @@ function DeviceTimeHint({ schedules }: { schedules: readonly Schedule[] }) {
         <>
           {" "}
           {diff > 0
-            ? t("Its clock is {{span}} ahead of yours.", { span: spanOf(diff, t) })
-            : t("Its clock is {{span}} behind yours.", { span: spanOf(-diff, t) })}
+            ? t("Its clock is {{span}} ahead of yours.", { span: formatSpan(diff * 60_000, t) })
+            : t("Its clock is {{span}} behind yours.", { span: formatSpan(-diff * 60_000, t) })}
         </>
       )}
     </SettingsHint>

@@ -65,6 +65,8 @@ type ListRowProps = {
   meta?: ReactNode;
   toggle?: ReactNode;
   actions?: ReactNode;
+  /** Below 44rem, keeps `actions` on the first line: for a row with neither a toggle nor a status, whose second line would hold them alone. */
+  pinActions?: boolean;
   error?: ReactNode;
   details?: ReactNode;
   detailsLabel?: string;
@@ -80,7 +82,7 @@ function present(node: ReactNode): boolean {
 
 export function ListRow({
   className, layout = "default", prepend, main, panel, panelAlign = "full", overlay, hideStatusOnMobile = false,
-  title, leading, badges, secondary, status, meta, toggle, actions, error, details,
+  title, leading, badges, secondary, status, meta, toggle, actions, pinActions = false, error, details,
   detailsLabel, defaultExpanded = false, expanded, onExpandedChange, ...attributes
 }: ListRowProps) {
   const id = useId();
@@ -193,6 +195,15 @@ export function ListRow({
               </div>
             )}
           </>
+        ) : pinActions && !hasStatus && !present(toggle) ? (
+          present(actions) && (
+            <div
+              data-list-actions=""
+              className="col-start-4 row-start-1 ml-2 flex items-center justify-end gap-1.5 self-start @min-[44rem]/list:col-start-6 @min-[44rem]/list:self-center"
+            >
+              {actions}
+            </div>
+          )
         ) : (hasStatus || present(actions)) && (
           <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-2 @min-[21rem]/list:col-start-3 @min-[44rem]/list:contents pointer-coarse:min-h-11">
             {hasStatus && (

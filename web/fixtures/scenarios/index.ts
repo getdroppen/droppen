@@ -14,7 +14,7 @@ import {
   applyModelABranding,
   createRunningStepsSessions,
 } from "../datasets/running-steps";
-import { type SessionRecord } from "../datasets/sessions";
+import { createResident, type SessionRecord } from "../datasets/sessions";
 import {
   createApprovalSessions,
   createBackgroundSessions,
@@ -43,7 +43,7 @@ import {
   createRichSyntheticFs,
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
-import { createScheduleFixture, type ScheduleFixture } from "../datasets/schedules";
+import { createScheduleFixture, RUNNING_SESSION, type ScheduleFixture } from "../datasets/schedules";
 import { createMultiDeviceSettingsState } from "../datasets/settings-multi-device";
 import { createMcpData, type McpMode } from "../mcp";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
@@ -135,7 +135,16 @@ function mcpSettings(clock: Clock, mode: McpMode) {
 
 /** The settings with the workspace's sessions behind them, so the tasks that name a session find it. */
 function schedulesSettings(clock: Clock): MockServerState {
-  return replaceSessions(populateRichSettings(createDefaultMockState(clock), clock), createWorkspaceSessions(clock));
+  const state = replaceSessions(populateRichSettings(createDefaultMockState(clock), clock), createWorkspaceSessions(clock));
+  // One run's session is still in the turn the run started.
+  const working = state.sessions.get(RUNNING_SESSION)!;
+  working.summary = {
+    ...working.summary,
+    asking: false,
+    activity: "working",
+    resident: createResident({ phase: "working", turnStartedAt: clock.minutesAgo(6) }),
+  };
+  return state;
 }
 
 const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {

@@ -5,10 +5,10 @@
  *
  * Green is kept for the one thing that is certain, a first turn that ended
  * well. A message that was delivered says only that it arrived: what the
- * session made of it is in the session, not in the run.
+ * session made of it is in the session, not in the run. "Running" is said only
+ * of a first turn the session itself is still in (`first-turn.ts`).
  */
 import type { components } from "@/api/schema";
-import { formatDuration } from "@/lib/format";
 import type { Schedule, ScheduleTrigger, TranslateFn } from "./approval-model";
 import { describeCron } from "./cron-model";
 import { formatCronSummary } from "./cron-format";
@@ -79,12 +79,44 @@ export function formatDayTime(iso: string | null | undefined, lang?: string, now
   return `${date} ${time}`;
 }
 
-/** When a schedule fires, in words. An expression with no short phrasing is shown as it was written. */
-export function whenText(trigger: ScheduleTrigger, t: TranslateFn, lang?: string, nowMs?: number): string {
-  if ("at" in trigger) return t("once · {{when}}", { when: formatDayTime(trigger.at, lang, nowMs) });
+/** A length of time in words: "48 s", "3 min 12 s", "2 h 5 min". */
+export function formatSpan(ms: number, t: TranslateFn): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return t("{{n}} s", { n: seconds });
+  if (seconds < 3600) {
+    const [m, s] = [Math.floor(seconds / 60), seconds % 60];
+    return s === 0 ? t("{{n}} min", { n: m }) : t("{{m}} min {{s}} s", { m, s });
+  }
+  const minutes = Math.round(seconds / 60);
+  const [h, m] = [Math.floor(minutes / 60), minutes % 60];
+  return m === 0 ? t("{{n}} h", { n: h }) : t("{{h}} h {{m}} min", { h, m });
+}
+
+/**
+ * When a schedule fires, in words; `raw` for an expression with no short
+ * phrasing, shown as it was written.
+ */
+export function whenText(trigger: ScheduleTrigger, t: TranslateFn, lang?: string, nowMs?: number): { text: string; raw: boolean } {
+  if ("at" in trigger) return { text: t("once · {{when}}", { when: formatDayTime(trigger.at, lang, nowMs) }), raw: false };
   const described = describeCron(trigger.cron);
-  if (!described || described.kind === "custom") return trigger.cron;
-  return formatCronSummary(trigger.cron, t, trigger.cron);
+  if (!described || described.kind === "custom") return { text: trigger.cron, raw: true };
+  return { text: formatCronSummary(trigger.cron, t, trigger.cron), raw: false };
+}
+
+/**
+ * The server's own reasons a schedule cannot be placed (`reschedule` in
+ * `schedule/mod.rs`, `note_problem` in `schedule/legacy.rs`). Anything else is
+ * the cron parser's sentence about the expression, and is shown as it is.
+ */
+const KNOWN_PROBLEMS = new Set([
+  "the schedule never comes round",
+  "the schedule does not parse",
+  "the schedule is empty",
+  "the time is not an RFC 3339 time with an offset",
+]);
+
+export function problemText(problem: string, t: TranslateFn): string {
+  return KNOWN_PROBLEMS.has(problem) ? t(problem) : problem;
 }
 
 /** A one-shot whose moment has gone by: switched on again, it would have nothing to wait for. */
@@ -114,11 +146,14 @@ export function nextWords(schedule: Schedule, t: TranslateFn, lang?: string, now
   }
 }
 
-/** How a run went. `short` leaves out what a one-line row already says around it. */
-export function runWords(run: ScheduleRun, t: TranslateFn, short = false): Words {
+/**
+ * How a run went. `running`: the session is still in the first turn the run
+ * started. `short` leaves out what a one-line row already says around it.
+ */
+export function runWords(run: ScheduleRun, t: TranslateFn, { running, short = false }: { running: boolean; short?: boolean }): Words {
   switch (run.status) {
     case "started": {
-      const took = run.durationMs != null ? formatDuration(run.durationMs) : null;
+      const took = run.durationMs != null ? formatSpan(run.durationMs, t) : null;
       switch (run.outcome) {
         case "completed":
           if (took === null) {
@@ -136,7 +171,9 @@ export function runWords(run: ScheduleRun, t: TranslateFn, short = false): Words
             tone: "danger",
           };
         default:
-          return { text: short ? t("no result yet") : t("started a session; no result yet"), tone: "neutral" };
+          // Over or not, nobody noted how it ended (a run carried over from an
+          // older version, say): the session is all there is to tell of.
+          return { text: running ? t("running; no result yet") : t("started a session"), tone: "neutral" };
       }
     }
     case "delivered":
@@ -157,14 +194,15 @@ export function runWords(run: ScheduleRun, t: TranslateFn, short = false): Words
   }
 }
 
-/** "by hand", "caught up", "12m late", and where archiving the session got to. */
+/** "by hand", "caught up", "12 min late", and where archiving the session got to. */
 export function runNotes(run: ScheduleRun, t: TranslateFn): string[] {
   const notes: string[] = [];
   if (run.trigger === "manual") notes.push(t("by hand"));
   if (run.trigger === "catch_up") notes.push(t("made up for a missed time"));
   // A run by hand has no time to be late for, and a skipped one did not run late.
   if (run.trigger !== "manual" && run.status !== "skipped_missed" && run.lateByMs > LATE_MS) {
-    notes.push(t("{{span}} late", { span: formatDuration(run.lateByMs) }));
+    const late = Math.round(run.lateByMs / 60_000) * 60_000;
+    notes.push(t("{{span}} late", { span: formatSpan(late, t) }));
   }
   if (run.archive === "archived") notes.push(t("session archived"));
   if (run.archive === "pending") notes.push(t("session waits to be archived"));

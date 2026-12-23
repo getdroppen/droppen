@@ -24,10 +24,12 @@ import {
   type UnsupportedSchedule,
 } from "./approval-model";
 import { UntrustedText } from "./approval-parts";
+import { useFirstTurnGoing } from "./first-turn";
 import { ScheduleDetails, ToneDot } from "./schedule-runs";
 import {
   isPastOneShot,
   nextWords,
+  problemText,
   runWords,
   TONE_CLASS,
   TONE_SIGNAL,
@@ -102,11 +104,12 @@ function draftOf(schedule: Schedule): TaskDraft | null {
 function newsOf(
   schedule: StartSessionSchedule | SendMessageSchedule,
   missing: { target: boolean; reportTo: boolean },
+  running: boolean,
   t: TranslateFn,
 ): Words {
-  if (schedule.problem) return { text: schedule.problem, tone: "warn" };
+  if (schedule.problem) return { text: problemText(schedule.problem, t), tone: "warn" };
   if (missing.target) return { text: t("session not found; it may be archived"), tone: "warn" };
-  const last = schedule.lastRun ? runWords(schedule.lastRun, t, true) : null;
+  const last = schedule.lastRun ? runWords(schedule.lastRun, t, { running, short: true }) : null;
   if (missing.reportTo && last?.tone !== "danger") return { text: t("the session it reports to was not found"), tone: "warn" };
   return last ?? { text: t("has not run yet"), tone: "neutral" };
 }
@@ -153,9 +156,11 @@ function KnownScheduleRow({
   const on = toggle.isPending ? toggle.variables : schedule.state === "active";
   const tooLate = !on && isPastOneShot(schedule);
   const next = nextWords(schedule, t, i18n.language);
-  const news = newsOf(schedule, missing, t);
+  const when = whenText(schedule.trigger, t, i18n.language);
+  const running = useFirstTurnGoing(schedule.lastRun);
+  const news = newsOf(schedule, missing, running, t);
   const problems = [
-    schedule.problem,
+    schedule.problem && problemText(schedule.problem, t),
     missing.target
       ? t("The session it sends to is not in the session list; it may be archived. Every run fails until it is back.")
       : null,
@@ -197,8 +202,9 @@ function KnownScheduleRow({
       }
       title={<UntrustedText text={schedule.name} preserveSingleLine />}
       secondary={
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="max-w-[60%] shrink-0 truncate">{whenText(schedule.trigger, t, i18n.language)}</span>
+        // Only what is typed somewhere else, a path or an expression, is in the mono the list gives this line.
+        <span className="flex min-w-0 items-center gap-1.5 font-sans tabular-nums">
+          <span className={cn("max-w-[60%] shrink-0 truncate", when.raw && "font-mono")}>{when.text}</span>
           <span aria-hidden="true">·</span>
           {action.kind === "send_message" ? (
             <span data-schedule-target="" className="min-w-0 truncate" title={target ?? action.target}>
@@ -206,7 +212,7 @@ function KnownScheduleRow({
             </span>
           ) : (
             <span className="min-w-0 truncate" title={action.cwd}>
-              {t("new session")} <UntrustedText text={shortenHome(action.cwd, homeDir)} preserveSingleLine />
+              {t("new session")} <UntrustedText text={shortenHome(action.cwd, homeDir)} preserveSingleLine className="font-mono" />
             </span>
           )}
           <span aria-hidden="true" className="hidden @min-[44rem]/list:inline">
@@ -227,7 +233,7 @@ function KnownScheduleRow({
             {next.text}
           </span>
           {/* On a narrow list the second line has no room left for it. */}
-          <News words={news} className="font-mono text-2xs @min-[44rem]/list:hidden" />
+          <News words={news} className="text-2xs @min-[44rem]/list:hidden" />
         </span>
       }
       toggle={
@@ -291,6 +297,7 @@ function UnreadableScheduleRow({
           </p>
         </div>
       }
+      pinActions
       actions={<RowMenu id={`schedule-${id}`} items={[deletion.item]} />}
       panel={deletion.error ? <RowError message={deletion.error} /> : undefined}
     />
