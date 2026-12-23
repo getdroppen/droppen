@@ -1,0 +1,201 @@
+/*
+ * The model, effort and permission a scheduled task starts its sessions with,
+ * in the shape the composer's own chips take (`useComposerChoice`).
+ *
+ * A pick stays in the form. The composer's hook writes every pick back as what
+ * the next new session opens with, and a nightly task on another model is no
+ * wish about that; this one only reads what it left there.
+ */
+import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import type { components } from "@/api/schema";
+import { isDynamicCatalogSource } from "@/features/accounts/providers";
+import { useStartAccount } from "@/features/accounts/use-accounts";
+import {
+  commitCustomModel,
+  DANGER_PERMISSIONS,
+  defaultEffortOf,
+  effortsOf,
+  MODEL_FALLBACK,
+  PERMISSION_OPTIONS,
+  resolveModel,
+  startingModel,
+  useComposerDefaultModel,
+  type useComposerChoice,
+} from "@/features/sessions/composer-controls";
+import type { SessionSource } from "@/features/sessions/new-session-flow";
+import { useApi, useMachine } from "@/lib/machines/context";
+import { mq } from "@/lib/machines/query";
+import { classifyPermission } from "../approval-model";
+import type { ChoicePicks } from "./editor-model";
+
+type ModelInfo = components["schemas"]["ModelInfo"];
+type ComposerChoice = ReturnType<typeof useComposerChoice>;
+
+/** What the task being edited has, while the form still names the agent it was opened with. */
+export interface KeptChoice {
+  model: string | null;
+  effort: string | null;
+  permission: string | null;
+  /** Made through the older routes, where nothing set means the CLI's own default. */
+  legacy: boolean;
+}
+
+/** The mode every agent has for running without a person beside it, and the one a started session gets when none is named. */
+const SAFE_MODE = "auto";
+
+/**
+ * Where a run that names no account lands today, asked for the model the task
+ * would name; a new task with none to go by lets the device choose both, as a
+ * new session does.
+ */
+export function useScheduleStart(source: SessionSource, picks: ChoicePicks, kept: KeptChoice | null) {
+  const cli = source === "acp" ? "claude" : source;
+  const last = useComposerDefaultModel(cli);
+  const model = commitCustomModel(picks.model ?? (kept ? kept.model : last) ?? "");
+  return useStartAccount(cli, model, model === null && kept === null, source !== "acp");
+}
+
+export function useScheduleChoice({
+  source,
+  acpAgent,
+  accountId,
+  startModel,
+  picks,
+  onPick,
+  kept,
+}: {
+  source: SessionSource;
+  acpAgent: string | null;
+  /** Whose models are offered. */
+  accountId: string | null;
+  /** The model the device pairs with the login a new task starts on. */
+  startModel: string | null;
+  picks: ChoicePicks;
+  onPick: (picks: ChoicePicks) => void;
+  kept: KeptChoice | null;
+}): { choice: ComposerChoice; model: string | null; effort: string | null; permission: string | null; dangerous: boolean } {
+  const { t } = useTranslation();
+  const api = useApi();
+  const machine = useMachine();
+  const acp = source === "acp";
+  const dynamic = isDynamicCatalogSource(source);
+  const cli = isDynamicCatalogSource(source) ? "codex" : source;
+
+  // The composer's own caches: the same questions, asked the same way.
+  const { data: prefs } = useQuery({
+    queryKey: mq(machine, "composer-prefs"),
+    queryFn: async () => (await api.GET("/api/composer-prefs")).data,
+    staleTime: 5 * 60_000,
+  });
+  const modelAccount = source === "claude" || source === "agy" ? accountId : null;
+  const { data: modelData, isError: modelsFailed } = useQuery({
+    queryKey: mq(machine, "models", source, acp ? acpAgent : modelAccount),
+    queryFn: async () =>
+      (
+        await api.GET("/api/models", {
+          params: {
+            query: {
+              source,
+              ...(modelAccount ? { accountId: modelAccount } : {}),
+              ...(acp && acpAgent ? { acpAgent } : {}),
+            },
+          },
+        })
+      ).data,
+    staleTime: 5 * 60_000,
+    enabled: !acp || acpAgent !== null,
+  });
+  const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
+  const last = prefs?.defaults[source];
+
+  // 「Follow the default」 is offered only where a task already does.
+  const unset: ModelInfo = { id: "", label: acp ? t("agent default") : t("CLI default"), efforts: null, defaultEffort: null };
+  const followsModel = kept !== null && kept.model === null;
+  const wantedModel = picks.model ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
+  const atDefault = followsModel && !wantedModel;
+  const found = catalog.length > 0 ? resolveModel(catalog, wantedModel, cli) : null;
+  // An agent that takes only what it lists starts on its first model when the
+  // one last used is gone; what a task was saved with is shown as it is.
+  const gone = dynamic && found?.custom === true && !kept?.model;
+  const active: ModelInfo = atDefault ? unset : gone ? catalog[0]! : (found?.active ?? { ...unset, id: wantedModel ?? "", label: null });
+  const custom = !atDefault && !gone && found?.custom === true;
+  const offered = found && !gone ? found.options : catalog;
+  const models = followsModel ? [unset, ...offered] : offered;
+
+  const ownEffort = t("default");
+  const followsEffort = kept !== null && kept.effort === null;
+  const rungs = effortsOf(active.id ? active : undefined, source);
+  const wantedEffort = picks.effort ?? (kept ? (kept.effort ?? "") : last?.effort);
+  const effort =
+    followsEffort && !wantedEffort ? null : wantedEffort && rungs.includes(wantedEffort) ? wantedEffort : defaultEffortOf(active, rungs);
+
+  const listed = dynamic
+    ? (modelData?.permissions ?? []).map((mode) => ({
+        value: mode.id,
+        label: mode.label || mode.id,
+        ...(mode.description ? { hint: mode.description, about: mode.description } : {}),
+        ...(mode.dangerous ? { danger: true } : {}),
+      }))
+    : // A run has nobody to ask: Claude's asking mode is refused for one.
+      PERMISSION_OPTIONS[cli]
+        .filter((mode) => classifyPermission(source, mode, false) !== "unknown")
+        .map((mode) => ({ value: mode, label: mode }));
+  // An ACP agent's modes are its own: left unset, it runs in the one it
+  // starts in, and needs nobody's word on what a named one allows.
+  const startsIn = acp ? "" : (listed.find((o) => o.value === SAFE_MODE)?.value ?? modelData?.defaultPermission ?? listed[0]?.value ?? "");
+  const permission = picks.permission ?? (kept ? (kept.permission ?? "") : startsIn);
+  const offersUnset = acp || (kept !== null && kept.permission === null);
+  const unsetWords = acp ? t("agent default") : kept?.legacy ? t("CLI default") : t("safe default");
+  const permissionOptions = [
+    ...(offersUnset ? [{ value: "", label: unsetWords }] : []),
+    ...listed,
+    // A mode the list does not have (it is still on its way, or has moved on) is what the task runs with all the same.
+    ...(permission && !listed.some((o) => o.value === permission) ? [{ value: permission, label: permission }] : []),
+  ];
+  const dangerous =
+    DANGER_PERMISSIONS.has(permission) ||
+    classifyPermission(source, permission, false) === "dangerous" ||
+    listed.some((o) => o.value === permission && "danger" in o && o.danger === true);
+
+  const effortOptions = rungs.length > 0 && followsEffort ? [ownEffort, ...rungs] : rungs;
+  const pickModel = (id: string) => {
+    const next = models.find((m) => m.id === id);
+    const nextRungs = effortsOf(id ? next : undefined, source);
+    const keeps = effort === null ? followsEffort : nextRungs.includes(effort);
+    const converged = keeps ? null : defaultEffortOf(next, nextRungs);
+    onPick({ ...picks, model: id, ...(converged ? { effort: converged } : {}) });
+  };
+
+  return {
+    choice: {
+      models,
+      activeModel: active,
+      customModel: custom ? active.id : null,
+      effortOptions,
+      activeEffort: effort ?? (effortOptions.includes(ownEffort) ? ownEffort : null),
+      modelsAreFallback: dynamic ? false : modelData ? modelData.source === "fallback" : modelsFailed,
+      modelsHidden: dynamic ? (modelData?.hidden ?? 0) : 0,
+      pickModel,
+      setEffort: (next) => onPick({ ...picks, effort: next === ownEffort ? "" : next }),
+      permissionOptions,
+      activePermission: permission,
+      setPermission: (next) => onPick({ ...picks, permission: next }),
+      // Nothing is saved until the form is, and no process runs that a pick could restart.
+      permissionSaving: false,
+      permissionSaveError: null,
+      permissionSaveRevertedTo: null,
+      clearPermissionSaveError: () => {},
+      turboStillOn: false,
+      turboPending: false,
+      turboUnavailable: false,
+      turboRestarting: false,
+    },
+    // What was not touched is saved as it was, even where the chips had to
+    // show a nearby name for it.
+    model: picks.model !== undefined ? picks.model || null : kept ? kept.model : active.id || null,
+    effort: picks.model === undefined && picks.effort === undefined && kept ? kept.effort : effort,
+    permission: permission || null,
+    dangerous,
+  };
+}

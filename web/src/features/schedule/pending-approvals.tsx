@@ -8,7 +8,7 @@ import { useFeedSettings } from "@/app/global-feed";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
 import { List, ListRow } from "@/components/ui/list";
-import { RowMenu } from "@/components/ui/row-menu";
+import { RowMenu, type RowMenuItem } from "@/components/ui/row-menu";
 import {
   SETTINGS_GROUP_BOX_CLASS,
   SettingsColumn,
@@ -27,6 +27,7 @@ import {
 } from "./approval-model";
 import { ScheduleApprovalDialog } from "./approval-dialog";
 import { AskedByRef, PermissionDisplay, UntrustedText } from "./approval-parts";
+import { useOpenEditor } from "./editor/use-open-editor";
 import { useDeleteSchedule } from "./schedule-row";
 
 function UnsupportedPendingScheduleRow({ schedule }: { schedule: Schedule }) {
@@ -63,7 +64,15 @@ function KnownPendingScheduleRow({
   onReview: (schedule: StartSessionSchedule) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const openEditor = useOpenEditor();
   const deletion = useDeleteSchedule(schedule.id, schedule.name);
+  // Changed here, it still waits: saving is not approving.
+  const edit: RowMenuItem = {
+    id: `edit-schedule-${schedule.id}`,
+    label: t("edit"),
+    blocked: null,
+    onSelect: () => openEditor({ kind: "edit", id: schedule.id }),
+  };
   const askedBy = schedule.approval?.askedBy ?? schedule.createdBy;
   const triggerText = formatTriggerSummary(schedule.trigger, t, i18n.language);
   const shortCwd = shortenHome(schedule.action.cwd, homeDir);
@@ -115,7 +124,7 @@ function KnownPendingScheduleRow({
           >
             {t("review")}
           </Button>
-          <RowMenu id={`pending-${schedule.id}`} items={[deletion.item]} />
+          <RowMenu id={`pending-${schedule.id}`} items={[edit, deletion.item]} />
         </>
       }
       panel={deletion.error ? <SettingsNote tone="danger">{deletion.error}</SettingsNote> : undefined}

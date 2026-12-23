@@ -475,7 +475,9 @@ function RootLayoutInner() {
   // On phones, a transcript view (session or instant chat) has its own back
   // button and needs the height, so the bottom nav collapses there.
   // A session about to be started (`/sessions/new`) is one of them.
-  const deepView = /^\/(?:sessions\/[^/]+\/[^/]+|sessions\/new\/?$|chat\/(?:claude|codex|api)\/)/.test(pathname);
+  // So is a scheduled task's form, which is a settings page of its own.
+  const formOpen = useRouterState({ select: (s) => (s.location.search as { schedule?: unknown }).schedule !== undefined });
+  const deepView = (formOpen && pathname === "/settings") || /^\/(?:sessions\/[^/]+\/[^/]+|sessions\/new\/?$|chat\/(?:claude|codex|api)\/)/.test(pathname);
   const CloudBar = cloudParts()?.CloudBar;
   return (
     <div className="flex h-full flex-col">

@@ -15,6 +15,7 @@ import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { AccessSection } from "@/features/settings/access-section";
 import { SettingsUpdatesRow } from "@/features/updates/updates-row";
+import { SCHEDULES_SECTION } from "@/features/schedule/editor/schedule-address";
 import { ScheduleSection } from "@/features/settings/schedule-section";
 import { SECTION_LABEL, sectionsFor, settingsSection, type SectionId } from "@/features/settings/sections";
 import {
@@ -712,7 +713,7 @@ const SECTION_VIEW: Record<SectionId, () => ReactNode> = {
 export function SettingsView() {
   const { t } = useTranslation();
   // `?section=plugins` opens one directly (a disabled plugin's page links here).
-  const search = useSearch({ strict: false }) as { section?: string; provider?: string };
+  const search = useSearch({ strict: false }) as { section?: string; provider?: string; schedule?: string };
   const navigate = useMachineNavigate();
   // A page a hub serves offers no Plugins tab, and an old link to one opens
   // the general tab instead (docs/plugins/runtime.md §5). Desktop app belongs
@@ -757,6 +758,8 @@ export function SettingsView() {
     }
   }, [section, search.provider, machine]);
   const View = SECTION_VIEW[section];
+  // On a phone an open form has the screen to itself, with its own way back.
+  const formOpen = section === SCHEDULES_SECTION && search.schedule !== undefined;
   return (
     <>
       <Panel className="max-md:hidden">
@@ -787,7 +790,7 @@ export function SettingsView() {
       </Panel>
       <Content className="@container/settings">
         {/* Desktop shows the active category title; mobile shows the scrolling category strip and device picker. */}
-        <header className="flex min-h-8 shrink-0 flex-col justify-center gap-1 border-b border-border bg-bg px-3 py-1 md:h-8 md:flex-row md:items-center md:justify-between md:py-0">
+        <header className={cn("flex min-h-8 shrink-0 flex-col justify-center gap-1 border-b border-border bg-bg px-3 py-1 md:h-8 md:flex-row md:items-center md:justify-between md:py-0", formOpen && "max-md:hidden")}>
           <span className="text-ui font-semibold max-md:hidden">{t(SECTION_LABEL[section])}</span>
           <div
             ref={strip}

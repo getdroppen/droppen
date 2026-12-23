@@ -19,8 +19,12 @@ const CLI_CHOICES: AgentChoice[] = (["claude", "codex", "agy"] as const).map((so
   group: "cli",
 }));
 
-/** What can be picked, and what the pick stands for now that the device has answered. */
-export function useAgentChoices(pickedSource: SessionSource, pickedAcpAgent: string | null) {
+/**
+ * What can be picked, and what the pick stands for now that the device has
+ * answered. `keep`: the pick is what a saved task runs on, and stays that even
+ * when the device no longer has the agent, rather than become another one.
+ */
+export function useAgentChoices(pickedSource: SessionSource, pickedAcpAgent: string | null, keep = false) {
   const { t } = useTranslation();
   // Every configured ACP agent is an agent of its own here, by its name and
   // mark. A draft may name one since removed, or none (`?agent=acp`): once
@@ -31,7 +35,7 @@ export function useAgentChoices(pickedSource: SessionSource, pickedAcpAgent: str
   const acpAgent =
     pickedSource !== "acp"
       ? null
-      : acpList === undefined
+      : acpList === undefined || (keep && pickedAcpAgent !== null)
         ? pickedAcpAgent
         : (acpAgents.find((agent) => agent.id === (pickedAcpAgent ?? acpAgents[0]?.id))?.id ?? null);
   const source: SessionSource = pickedSource === "acp" && acpList !== undefined && acpAgent === null ? "claude" : pickedSource;
@@ -56,14 +60,16 @@ export function useAgentChoices(pickedSource: SessionSource, pickedAcpAgent: str
         failing: failingWord(agent),
       })),
     // The pick while the list is on its way, so the picker never shows a blank.
-    ...(acp && acpAgent && !acpAgents.some((agent) => agent.id === acpAgent)
+    ...(acp && acpAgent && (!acpAgents.some((agent) => agent.id === acpAgent) || (keep && acpAgent === "agy"))
       ? [{ key: agentKey({ source, acpAgent }), label: acpAgent, glyph: acpAgentGlyph(acpAgent, acpGlyphs), group: "acp" as const }]
       : []),
   ];
   const found = acp ? acpAgents.find((agent) => agent.id === acpAgent && checkFailed(agent.lastCheck)) : undefined;
   /** The picked agent, when its last check failed: what the composer says of it. */
   const failing = found?.lastCheck ? { id: found.id, name: found.name, why: failingWord(found), checkedAt: found.lastCheck.checkedAt } : null;
-  return { source, acpAgent, acp, choices, failing };
+  /** The pick is an agent the device does not have. Only ever so with `keep`. */
+  const gone = acp && acpAgent !== null && acpList !== undefined && !acpAgents.some((agent) => agent.id === acpAgent);
+  return { source, acpAgent, acp, choices, failing, gone };
 }
 
 export type FailingAgent = NonNullable<ReturnType<typeof useAgentChoices>["failing"]>;

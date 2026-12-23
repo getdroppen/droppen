@@ -5,6 +5,7 @@
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import type { components } from "@/api/schema";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
@@ -16,6 +17,9 @@ import {
   type SchedulesQueryResult,
 } from "./approval-model";
 import type { ScheduleRun } from "./schedule-words";
+
+type ScheduleCreate = components["schemas"]["ScheduleCreate"];
+type ScheduleUpdate = components["schemas"]["ScheduleUpdate"];
 
 /** A schedule's runs, by how many are asked for at a time; without `page`, all of them, to invalidate. */
 export const scheduleRunsKey = (machine: MachineKey, id: string, page?: number) =>
@@ -105,4 +109,18 @@ export function useRemoveSchedule(id: string) {
       await refresh();
     },
   });
+}
+
+/** The form's requests, one after another as its save needs them; each throws in the page's words. */
+export function useScheduleRequests() {
+  const api = useApi();
+  const ask = useAsk();
+  const refresh = useRefreshSchedules();
+  return {
+    refresh,
+    create: (body: ScheduleCreate) => ask<Schedule>("change", () => api.POST("/api/schedules", { body })),
+    update: (id: string, body: ScheduleUpdate) =>
+      ask<Schedule>("change", () => api.PATCH("/api/schedules/{id}", { params: { path: { id } }, body })),
+    remove: (id: string) => ask("delete", () => api.DELETE("/api/schedules/{id}", { params: { path: { id } } })),
+  };
 }

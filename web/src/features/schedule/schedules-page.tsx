@@ -11,19 +11,17 @@ import { useFeedSettings } from "@/app/global-feed";
 import { Button } from "@/components/ui/button";
 import { List, ListState } from "@/components/ui/list";
 import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint } from "@/features/settings/layout";
-import { TaskForm } from "@/features/settings/legacy-schedule-section";
 import { SettingsPage } from "@/features/settings/settings-page";
 import { useMachine, useMachineInfo } from "@/lib/machines/context";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult } from "./approval-model";
 import { deviceClockDiff } from "./device-time";
+import { useOpenEditor } from "./editor/use-open-editor";
 import { usePendingScheduleApproval } from "./pending-approvals";
 import { ScheduleRow, UnsupportedScheduleRow } from "./schedule-row";
 import { formatSpan } from "./schedule-words";
 
 type LoadedSchedules = Extract<SchedulesQueryResult, { status: "ok" }>;
-
-const NEW = "new";
 
 function isOver(schedule: Schedule): boolean {
   return schedule.state === "completed" || schedule.state === "expired";
@@ -99,8 +97,7 @@ export function SchedulesPage({
 }) {
   const { t } = useTranslation();
   const homeDir = useFeedSettings()?.homeDir ?? "";
-  // One form at a time: the new task's (`new`), or the task's being edited.
-  const [form, setForm] = useState<string | null>(null);
+  const openEditor = useOpenEditor();
   const list = useLastList(result);
   const failure = result && result.status !== "ok" && result.status !== "unsupported" ? result : null;
 
@@ -112,13 +109,7 @@ export function SchedulesPage({
   const count = schedules.length + unsupported.length;
 
   const row = (schedule: Schedule) => (
-    <ScheduleRow
-      key={schedule.id}
-      schedule={schedule}
-      homeDir={homeDir}
-      editing={form === schedule.id}
-      onEdit={setForm}
-    />
+    <ScheduleRow key={schedule.id} schedule={schedule} homeDir={homeDir} />
   );
   const failed = failure && (
     <ListState
@@ -153,15 +144,8 @@ export function SchedulesPage({
               </>
             }
             actions={
-              list &&
-              form !== NEW && (
-                <Button
-                  // The open form's own button is the page's one primary action.
-                  variant={form === null ? "primary" : "secondary"}
-                  data-schedule-new=""
-                  onClick={() => setForm(NEW)}
-                  className="pointer-coarse:h-11"
-                >
+              list && (
+                <Button variant="primary" data-schedule-new="" onClick={() => openEditor({ kind: "new" })} className="pointer-coarse:h-11">
                   <PlusIcon aria-hidden="true" />
                   {t("new task")}
                 </Button>
@@ -171,7 +155,6 @@ export function SchedulesPage({
           {list && <DeviceTimeHint schedules={schedules} />}
         </div>
 
-        {form === NEW && <TaskForm onDone={() => setForm(null)} />}
         {approval.topSection}
 
         {list && failure && (

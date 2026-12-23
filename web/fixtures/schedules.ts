@@ -62,14 +62,60 @@ export function registerScheduleRoutes(router: TypedRouter<paths>, state: Schedu
     }
   });
 
+  router.on("post", "/api/schedules", ({ body, reply }) => {
+    const { trigger } = body;
+    if ("at" in trigger && Date.parse(trigger.at) <= Date.now()) return reply(400, { error: "that time has already passed" });
+    const now = new Date().toISOString();
+    const made: Schedule = {
+      id: newId("sched-preview"),
+      name: body.name?.trim() || `schedule ${state.schedules.schedules.length + 1}`,
+      state: "active",
+      trigger,
+      action: body.action,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: null,
+      expiresAt: body.expiresAt ?? null,
+      finishedAt: null,
+      jitterSeconds: body.jitterSeconds ?? 0,
+      lastRun: null,
+      legacyStart: false,
+      maxRuns: body.maxRuns ?? null,
+      missed: body.missed ?? ("at" in trigger ? "run_once" : "skip"),
+      nextRunAt: null,
+      notifyOnFailure: body.notifyOnFailure ?? null,
+      overlap: body.overlap ?? "skip",
+      problem: null,
+      runCount: 0,
+      approval: null,
+    };
+    const placed = switched(made, body.enabled ?? true);
+    put([...state.schedules.schedules, placed]);
+    return placed;
+  });
+
   router.on("patch", "/api/schedules/{id}", ({ params, body, reply }) => {
     const existing = find(params.id);
     if (!existing) return reply(404, NOT_FOUND);
-    if (body.enabled === undefined) return existing;
     if (body.enabled && existing.state === "needs_approval") {
       return reply(409, { error: "this schedule waits for approval" });
     }
-    return replace(switched(existing, body.enabled));
+    // As the device reads them: `""` and `0` clear, and what is absent stays.
+    const changed: Schedule = {
+      ...existing,
+      name: body.name?.trim() || existing.name,
+      trigger: body.trigger ?? existing.trigger,
+      action: body.action ?? existing.action,
+      missed: body.missed ?? existing.missed,
+      overlap: body.overlap ?? existing.overlap,
+      jitterSeconds: body.jitterSeconds ?? existing.jitterSeconds,
+      expiresAt: body.expiresAt === undefined ? existing.expiresAt : body.expiresAt || null,
+      maxRuns: body.maxRuns === undefined ? existing.maxRuns : body.maxRuns || null,
+      ...(body.notifyOnFailure === undefined ? {} : { notifyOnFailure: body.notifyOnFailure || null }),
+      updatedAt: new Date().toISOString(),
+    };
+    if (body.enabled === undefined && existing.state !== "active") return replace(changed);
+    return replace(switched(changed, body.enabled ?? true));
   });
 
   router.on("delete", "/api/schedules/{id}", ({ params, reply }) =>
