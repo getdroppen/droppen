@@ -109,9 +109,15 @@ for (const [where, scenario, selector] of [
   });
 }
 
-test("a chat's field is as high as its words need at any width", async ({ page }) => {
+// Where the browser sizes such a field by itself (`field-sizing`), there is nothing to go stale.
+test("a chat's field is as high as its words need at any width, in a browser that does not see to it", async ({ page }) => {
+  await page.addInitScript(() => {
+    const supports = CSS.supports.bind(CSS) as (...asked: string[]) => boolean;
+    CSS.supports = ((...asked: string[]) => !asked.join(":").includes("field-sizing") && supports(...asked)) as typeof CSS.supports;
+  });
   await page.setViewportSize(UP);
   await page.goto("/chat/new?scenario=voice-idle&theme=light&lang=en&chrome=0");
+  await page.addStyleTag({ content: "textarea { field-sizing: fixed !important }" });
   const start = page.locator("[data-chat-new-composer]");
   await start.getByRole("tab").last().click();
   await start.locator("textarea").fill("hello");

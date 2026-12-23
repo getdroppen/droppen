@@ -69,6 +69,8 @@ const { PaneUnreadPill, usePaneSeat } = await import("../src/app/pane-seat.js");
 const { PaneTreeView, usePaneTreeMixed } = await import("../src/app/pane-tree-view.js");
 const { resetUnsavedStateForTests } = await import("../src/lib/unsaved-state.js");
 const { mq } = await import("../src/lib/machines/query.js");
+const { machineFeedFor } = await import("../src/app/global-feed.js");
+const { closeMachine, openMachine } = await import("../src/lib/machines/registry.js");
 type PaneSeat = import("../src/app/pane-seat.js").PaneSeat;
 type LeafNode = import("../src/app/pane-tree.js").LeafNode;
 type PaneNode = import("../src/app/pane-tree.js").PaneNode;
@@ -212,12 +214,14 @@ test("with panes beside it: they go on a phone and are back as they were left, a
   assert.equal(host.querySelector("[data-pane-focus], [data-pane-state]"), null, "nothing is drawn around it");
   assert.equal(host.querySelector(".cursor-col-resize, .cursor-row-resize"), null, "nor a line to pull");
   assert.equal(seat, null, "alone, it is being looked at");
-  // Both splits it is in give it all of their room.
-  const wraps: [string, number][] = [];
-  for (let el = input.parentElement; el && el !== host; el = el.parentElement) if (el.style.flex) wraps.push([el.style.flex, el.parentElement!.children.length]);
-  assert.deepEqual(wraps, [["1 1 100%", 1], ["1 1 100%", 1]], "each by itself in its split");
-  // Touched there, it is still the other pane that has the focus afterwards.
+  const around = [...host.querySelectorAll<HTMLElement>('[style*="flex:"]')].filter((el) => el.contains(input)).map((el) => el.parentElement!.children.length);
+  assert.deepEqual(around, [1, 1], "by itself in both splits");
+  // Touched and typed in there, it is still the other pane that has the focus afterwards.
   await press(input);
+  await React.act(async () => {
+    input.blur();
+    input.focus();
+  });
 
   await cross(true);
   assert.equal(field(host) === input, true);
@@ -256,12 +260,18 @@ test("one pane of a tree drawn alone: wherever it is, in its own place, with no 
       </>
     );
   }
-  const leaf = (id: string): LeafNode => ({ type: "leaf", id, content: { kind: "picker" } });
+  // Each a session with something unread, one of them on another device.
+  const leaf = (id: string, machine?: string): LeafNode => ({ type: "leaf", id, content: { kind: "session", source: "claude", id, machine } });
   const tree = (...children: [PaneNode, PaneNode]): PaneNode => ({ type: "split", id: `split-${JSON.stringify(children).length}`, direction: "row", ratio: 0.3, children });
   const nothing = () => undefined;
-  const api = (root: PaneNode) => ({ root, hasSplit: true, focusedId: "a", setFocused: nothing, setPaneContent: nothing, closePane: nothing, resizeSplit: nothing, splitFocused: nothing }) as unknown as PaneTreeApi;
-  const root = api(tree(leaf("a"), tree(leaf("b"), leaf("c"))));
+  const api = (root: PaneNode) => ({ root, hasSplit: true, focusedId: "a", setFocused: (id: string) => focused.push(id), setPaneContent: nothing, closePane: nothing, resizeSplit: nothing, splitFocused: nothing }) as unknown as PaneTreeApi;
+  const focused: string[] = [];
+  const root = api(tree(leaf("a"), tree(leaf("b"), leaf("c", "m-other"))));
   openLocalMachine(transport as never);
+  openMachine("m-other", transport as never);
+  for (const [machine, ids] of [[LOCAL, ["a", "b"]], ["m-other", ["c"]]] as const) {
+    machineFeedFor(machine).store.publish({ sessions: ids.map((id) => ({ source: "claude", id, unread: 3, state: "idle" })) as never });
+  }
   const host = container.appendChild(document.createElement("div"));
   const app = createRoot(host);
   const client = new QueryClient();
@@ -276,17 +286,28 @@ test("one pane of a tree drawn alone: wherever it is, in its own place, with no 
   t.after(async () => {
     await React.act(async () => app.unmount());
     host.remove();
+    closeMachine("m-other");
   });
+  /** What tells a pane from the others: its frame, its unread count, its corners cut. */
+  const marks = () => host.querySelectorAll("[data-pane-id], [data-pane-focus], [data-pane-state], [data-unread], .overflow-hidden.relative").length;
   const leaves = () => [...host.querySelectorAll<HTMLElement>("[data-leaf]")].map((el) => el.dataset.leaf);
   for (const alone of ["a", "b", "c"]) {
     await draw();
     assert.deepEqual(leaves(), ["a", "b", "c"]);
+    assert.deepEqual([...host.querySelectorAll<HTMLElement>("[data-pane-id]")].map((el) => [el.dataset.paneId, el.querySelector("[data-pane-state]")?.getAttribute("data-pane-state")]), [["a", undefined], ["b", "unread"], ["c", "unread"]]);
+    assert.equal(seen[alone]!.mixed, true, "two devices");
     const own = host.querySelector(`[data-leaf="${alone}"]`);
     mounts = [];
     await draw(alone);
     assert.deepEqual(leaves(), [alone]);
     assert.equal(host.querySelector(`[data-leaf="${alone}"]`) === own, true, `${alone} is the one it was`);
     assert.deepEqual(seen[alone], { seat: null, mixed: false });
+    assert.equal(marks(), 0, "nothing around it");
+    focused.length = 0;
+    await press(own!);
+    await React.act(async () => (own as HTMLElement).focus());
+    await React.act(async () => (own as HTMLElement).blur());
+    assert.deepEqual(focused, [], "and touching it is no choice among panes");
     await draw();
     assert.equal(host.querySelector(`[data-leaf="${alone}"]`) === own, true);
     assert.deepEqual(mounts.includes(alone), false);

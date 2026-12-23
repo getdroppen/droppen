@@ -345,9 +345,9 @@ const PaneTreeNode = memo(function PaneTreeNode({
       />
     );
   }
-  // What stands alone has its split's whole room, and keeps its place among the children.
+  const pct = node.ratio * 100;
+  // What stands alone keeps its place among the children, and grows into the room of the one gone.
   const [first, second] = node.children.map((child) => alone === undefined || hasLeaf(child, alone));
-  const pct = first && second ? node.ratio * 100 : 100;
   return (
     <div className={`relative flex min-h-0 min-w-0 flex-1 ${node.direction === "column" ? "flex-col" : ""}`}>
       {first && (
@@ -368,7 +368,7 @@ const PaneTreeNode = memo(function PaneTreeNode({
       )}
       {first && second && <SplitDivider split={node} onResize={onResize} />}
       {second && (
-        <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${first ? 100 - pct : 100}%` }}>
+        <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${100 - pct}%` }}>
           <PaneTreeNode
             node={node.children[1]}
             focusedId={focusedId}
