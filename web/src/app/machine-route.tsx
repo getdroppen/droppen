@@ -209,6 +209,8 @@ export interface MachineNavigation {
   params?: Record<string, string>;
   search?: Record<string, unknown>;
   replace?: boolean;
+  /** Past a page that asks before it is left: what it had to keep is kept. */
+  ignoreBlocker?: boolean;
 }
 
 /** Navigate on the view's machine (or `machine`): `to` is written as the home's route. */

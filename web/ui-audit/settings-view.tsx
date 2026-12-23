@@ -4,7 +4,8 @@
  * machines (so the header `DevicePicker` renders) and a mock desktop bridge
  * (so all 8 categories, including Desktop app, are present).
  *
- * Accepts `&section=<id>`, `&lang=<lang>`, `&theme=light|dark`.
+ * Accepts `&section=<id>`, `&schedule=<id>`, `&lang=<lang>`, `&theme=light|dark`,
+ * and `&schedules=absent` for a device from before `/api/schedules`.
  */
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import { SettingsView } from "@/features/settings/settings-view";
@@ -49,8 +50,10 @@ export async function mountSettingsView(query: URLSearchParams): Promise<void> {
   });
 
   const clock = createClock(FIXED_NOW_MS);
+  const primaryState = createMultiDeviceSettingsState(clock, MULTI_DEVICE_TARGETS.primary.name);
+  if (query.get("schedules") === "absent") primaryState.schedulesRoute = "absent";
   const primaryServer = createMockServer(
-    createMultiDeviceSettingsState(clock, MULTI_DEVICE_TARGETS.primary.name),
+    primaryState,
     { machineKey: MULTI_DEVICE_TARGETS.primary.key, machineName: MULTI_DEVICE_TARGETS.primary.name, replyDelayMs: 0, reconnectHoldMs: Infinity },
   );
   const secondaryServer = createMockServer(
@@ -89,8 +92,9 @@ export async function mountSettingsView(query: URLSearchParams): Promise<void> {
   });
 
   const requestedSection = query.get("section");
+  const requestedSchedule = query.get("schedule");
   const initialEntry = requestedSection
-    ? `/settings?section=${encodeURIComponent(requestedSection)}`
+    ? `/settings?section=${encodeURIComponent(requestedSection)}${requestedSchedule ? `&schedule=${encodeURIComponent(requestedSchedule)}` : ""}`
     : "/settings";
 
   const routes = createRouter({

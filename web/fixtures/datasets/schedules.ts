@@ -312,11 +312,19 @@ export function createScheduleFixture(clock: DeviceClock = createClock()): Sched
       name: "Clean up the preview branch",
       trigger: { at: clock.hoursFromNow(28) },
       action: start({
-        source: "agy",
+        source: "claude",
         cwd: SYNTHETIC_PROJECTS.docsSite,
         prompt: "Delete stale preview snapshots and report what was removed.",
+        account: "acct-claude-work",
+        model: "claude-opus-4-6",
+        effort: "high",
+        permission: "acceptEdits",
+        title: "Preview cleanup {date}",
+        reportTo: checkout,
+        afterRun: "archive",
       }),
       missed: "run_once",
+      notifyOnFailure: tokens,
     }),
     withRuns(
       schedule(clock, {

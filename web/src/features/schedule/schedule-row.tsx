@@ -4,19 +4,18 @@
  * the runs, "run now" beside them, a problem in full — is behind the caret.
  */
 import { EnvelopeSimpleIcon, WarningIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { requestConfirm } from "@/components/confirm-dialog";
 import { SourceIcon } from "@/components/source-icon";
 import { ListRow } from "@/components/ui/list";
 import { RowMenu, type RowMenuItem } from "@/components/ui/row-menu";
 import { Switch } from "@/components/ui/switch";
-import { TaskForm, type TaskDraft } from "@/features/settings/legacy-schedule-section";
 import { cn } from "@/lib/cn";
 import { shortenHome } from "@/lib/format";
 import {
+  plainName,
   readSchedule,
-  tokenizeUntrustedText,
   type Schedule,
   type SendMessageSchedule,
   type StartSessionSchedule,
@@ -24,6 +23,7 @@ import {
   type UnsupportedSchedule,
 } from "./approval-model";
 import { UntrustedText } from "./approval-parts";
+import { useOpenEditor } from "./editor/use-open-editor";
 import { useFirstTurnGoing } from "./first-turn";
 import { ScheduleDetails, ToneDot } from "./schedule-runs";
 import {
@@ -38,13 +38,6 @@ import {
 } from "./schedule-words";
 import { useSessionTitle } from "./session-link";
 import { useRefreshSchedules, useRemoveSchedule, useRunSchedule, useToggleSchedule } from "./use-schedule-actions";
-
-/** A name for a plain-text question: the characters nobody can see are spelled out in it too. */
-function plainName(name: string): string {
-  return tokenizeUntrustedText(name)
-    .map((segment) => (segment.kind === "text" ? segment.value : `[${segment.code}]`))
-    .join("");
-}
 
 /** Ask, then delete: the one action here that cannot be taken back. */
 export function useDeleteSchedule(id: string, name: string) {
@@ -94,28 +87,6 @@ function RowError({ message }: { message: string }) {
   );
 }
 
-/**
- * The form of older servers can carry this one: a recurring schedule that
- * starts a session on one of the three CLIs. It saves only what it shows, so
- * an account, a title or a report target set elsewhere stays.
- */
-function draftOf(schedule: Schedule): TaskDraft | null {
-  const { trigger, action } = schedule;
-  if (!("cron" in trigger) || action.kind !== "start_session" || action.source === "acp") return null;
-  return {
-    id: schedule.id,
-    name: schedule.name,
-    source: action.source,
-    cwd: action.cwd,
-    expr: trigger.cron,
-    prompt: action.prompt,
-    model: action.model ?? null,
-    effort: action.effort ?? null,
-    permission: action.permission ?? null,
-    skipIfBusy: schedule.overlap === "skip",
-  };
-}
-
 /** The last part of the second line: the most pressing thing to know, else how the last run went. */
 function newsOf(
   schedule: StartSessionSchedule | SendMessageSchedule,
@@ -162,19 +133,21 @@ function useRefreshOnceOver(id: string, running: boolean) {
   }, [id, running]);
 }
 
+interface RowProps {
+  homeDir: string;
+  /** Whether its runs are open: the list's to keep, so that they still are when it is come back to. */
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+}
+
 function KnownScheduleRow({
   schedule,
   homeDir,
-  editing,
-  onEdit,
-}: {
-  schedule: StartSessionSchedule | SendMessageSchedule;
-  homeDir: string;
-  editing: boolean;
-  onEdit: (id: string | null) => void;
-}) {
+  expanded,
+  onExpandedChange,
+}: RowProps & { schedule: StartSessionSchedule | SendMessageSchedule }) {
   const { t, i18n } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const openEditor = useOpenEditor();
   const toggle = useToggleSchedule(schedule.id);
   const run = useRunSchedule(schedule.id);
   const deletion = useDeleteSchedule(schedule.id, schedule.name);
@@ -204,14 +177,18 @@ function KnownScheduleRow({
   ].filter((problem): problem is string => Boolean(problem));
 
   const startRun = () => {
-    setExpanded(true);
+    onExpandedChange(true);
     run.mutate();
   };
-  const draft = over ? null : draftOf(schedule);
+  const starts = action.kind === "start_session";
   const items: RowMenuItem[] = [
     { id: `run-schedule-${schedule.id}`, label: t("run now"), blocked: null, busy: run.isPending, onSelect: startRun },
-    ...(draft
-      ? [{ id: `edit-schedule-${schedule.id}`, label: t("edit"), blocked: null, onSelect: () => onEdit(schedule.id) }]
+    // One that is over is not changed any more: it is copied.
+    ...(starts && !over
+      ? [{ id: `edit-schedule-${schedule.id}`, label: t("edit"), blocked: null, onSelect: () => openEditor({ kind: "edit", id: schedule.id }) }]
+      : []),
+    ...(starts
+      ? [{ id: `copy-schedule-${schedule.id}`, label: t("duplicate"), blocked: null, onSelect: () => openEditor({ kind: "copy", id: schedule.id }) }]
       : []),
     deletion.item,
   ];
@@ -227,7 +204,7 @@ function KnownScheduleRow({
       data-schedule={schedule.id}
       data-schedule-state={schedule.state}
       expanded={expanded}
-      onExpandedChange={setExpanded}
+      onExpandedChange={onExpandedChange}
       detailsLabel={t("runs of {{name}}", { name: plainName(schedule.name) })}
       leading={
         action.kind === "send_message" ? (
@@ -293,12 +270,11 @@ function KnownScheduleRow({
       }
       actions={<RowMenu id={`schedule-${schedule.id}`} items={items} />}
       panel={
-        errors.length > 0 || (editing && draft) ? (
+        errors.length > 0 ? (
           <div className="flex flex-col gap-2">
             {errors.map((message) => (
               <RowError key={message} message={message} />
             ))}
-            {editing && draft && <TaskForm initial={draft} framed={false} onDone={() => onEdit(null)} />}
           </div>
         ) : undefined
       }
@@ -365,12 +341,7 @@ export function UnsupportedScheduleRow({ schedule }: { schedule: UnsupportedSche
   );
 }
 
-export function ScheduleRow(props: {
-  schedule: Schedule;
-  homeDir: string;
-  editing: boolean;
-  onEdit: (id: string | null) => void;
-}) {
+export function ScheduleRow(props: RowProps & { schedule: Schedule }) {
   const { t } = useTranslation();
   const known = readSchedule(props.schedule);
   if (!known) {

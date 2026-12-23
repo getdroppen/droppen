@@ -42,6 +42,7 @@ import { useDeviceSessions } from "@/features/machines/device-sessions";
 import { type DeviceSessions, unreadAcross } from "@/features/machines/needs-you";
 import { UnreadSignals } from "@/features/machines/unread-signals";
 import { GatewayBoot } from "@/features/gateway/gateway-boot";
+import { showsForm } from "@/features/schedule/editor/schedule-address";
 import { isCloud } from "@/lib/hub/config";
 import { cloudParts } from "./cloud-parts";
 import { GlobalFeedProvider, useGlobalFeedSelector, useMachineFeedSelector, type GlobalFeedState } from "./global-feed";
@@ -475,7 +476,9 @@ function RootLayoutInner() {
   // On phones, a transcript view (session or instant chat) has its own back
   // button and needs the height, so the bottom nav collapses there.
   // A session about to be started (`/sessions/new`) is one of them.
-  const deepView = /^\/(?:sessions\/[^/]+\/[^/]+|sessions\/new\/?$|chat\/(?:claude|codex|api)\/)/.test(pathname);
+  // So is a scheduled task's form, which is a settings page of its own.
+  const formOpen = useRouterState({ select: (s) => showsForm(s.location.search as { section?: unknown; schedule?: unknown }) });
+  const deepView = (formOpen && pathname === "/settings") || /^\/(?:sessions\/[^/]+\/[^/]+|sessions\/new\/?$|chat\/(?:claude|codex|api)\/)/.test(pathname);
   const CloudBar = cloudParts()?.CloudBar;
   return (
     <div className="flex h-full flex-col">

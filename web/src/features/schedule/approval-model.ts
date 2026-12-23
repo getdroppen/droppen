@@ -429,6 +429,13 @@ export function tokenizeUntrustedText(
   return segments;
 }
 
+/** A name for a plain-text question: the characters nobody can see are spelled out in it too. */
+export function plainName(name: string): string {
+  return tokenizeUntrustedText(name)
+    .map((segment) => (segment.kind === "text" ? segment.value : `[${segment.code}]`))
+    .join("");
+}
+
 /** Count lines and Unicode code points in a prompt without truncating it. */
 export function countPromptStats(prompt: string): { lines: number; chars: number } {
   const normalized = prompt.replace(/\r\n/g, "\n");

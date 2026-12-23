@@ -241,6 +241,8 @@ export interface SettingsSearch {
   tab?: string;
   /** Agents & accounts: the ACP agent whose details are open. */
   agent?: string;
+  /** Scheduled tasks: the form that is open, on a new task (`new`) or on one there is (`editor/schedule-address.ts`). */
+  schedule?: string;
 }
 
 const settingsRoute = createRoute({
@@ -251,6 +253,7 @@ const settingsRoute = createRoute({
     provider: typeof search.provider === "string" ? search.provider : undefined,
     tab: typeof search.tab === "string" ? search.tab : undefined,
     agent: typeof search.agent === "string" ? search.agent : undefined,
+    schedule: typeof search.schedule === "string" ? search.schedule : undefined,
   }),
   // Lazy like the views below: settings and stats are a sixth of the app's own
   // code, rarely opened, and on a weak link every byte of the app chunk is

@@ -13,6 +13,8 @@ import { getScenario } from "../fixtures/scenarios/index.js";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
 
+// Under Node the router runs as on a server, where it follows no navigation; under this name, as in a browser.
+process.env.NODE_ENV = "test";
 const harness = await bootLiveTest({ act: true, queryBody: true, localStorage: true, resizeObserver: true });
 const { act } = await import("react");
 const { ScheduleSection } = await import("../src/features/settings/schedule-section.js");
@@ -501,9 +503,10 @@ test("delete asks first, names the task with its hidden characters, and leaves t
   await until("the focus", () => document.activeElement === $("[data-schedule-new]"));
 });
 
-test("only a task the form can carry offers to be edited, and one form is open at a time", async (t) => {
+test("what starts a session is changed or done again from its menu, and what is over only done again", async (t) => {
   await open(t, "settings-schedules");
   await listed();
+  await click($("[data-finished-schedules] > button"));
   const offers = async (id: string) => {
     await click($(`[data-testid="actions-schedule-${id}"]`));
     await until("its menu", () => $('[role="menu"]') !== null);
@@ -512,18 +515,17 @@ test("only a task the form can carry offers to be edited, and one form is open a
     await until("its menu gone", () => $('[role="menu"]') === null);
     return items;
   };
-  assert.deepEqual(await offers("sched-daily-digest"), ["run now", "edit", "delete"]);
+  const all = ["run now", "edit", "duplicate", "delete"];
+  assert.deepEqual(await offers("sched-daily-digest"), all);
+  assert.deepEqual(await offers("sched-once-cleanup"), all, "a one-time task");
+  assert.deepEqual(await offers("sched-build-runner"), all, "an ACP agent");
   assert.deepEqual(await offers("sched-standup-note"), ["run now", "delete"], "a message");
-  assert.deepEqual(await offers("sched-once-cleanup"), ["run now", "delete"], "a one-time task");
-  assert.deepEqual(await offers("sched-build-runner"), ["run now", "delete"], "an ACP agent");
+  const over = $("[data-finished-schedules] [data-schedule]")!.getAttribute("data-schedule")!;
+  assert.deepEqual(await offers(over), ["run now", "duplicate", "delete"], "one that is over");
 
   await choose("sched-daily-digest", "edit");
-  await until("the form", () => $(`${row("sched-daily-digest")} [data-task-form="edit"]`) !== null);
-  assert.equal(document.querySelectorAll("[data-variant=primary]").length, 1, "the form's own button is the one primary action");
-  await click($("[data-schedule-new]"));
-  await until("the new task's form", () => $('[data-task-form="add"]') !== null);
-  assert.equal($('[data-task-form="edit"]'), null);
-  assert.equal(document.querySelectorAll("[data-variant=primary]").length, 1);
+  await until("the form", () => $("[data-schedule-editor=edit]") !== null);
+  assert.equal($("[data-schedules-page]"), null, "on a page of its own");
 });
 
 test("a refresh that fails keeps the list and says so; a refusal shows nothing of it", async (t) => {
@@ -553,12 +555,10 @@ for (const [name, answer] of [
   test(`a list that was refused stays away when the next refresh brings ${name}`, async (t) => {
     const { answers, refetch } = await open(t, "settings-schedules");
     await listed();
-    await click($("[data-schedule-new]"));
-    await until("the form", () => $('[data-task-form="add"]') !== null);
     answers.set("GET /api/schedules", () => Response.json({ error: "limited_device" }, { status: 403 }));
     await refetch();
     await until("the refusal", () => $('[data-schedules-page="forbidden"]') !== null);
-    assert.equal($("[data-task-form]"), null, "no form for what may not be seen");
+    assert.equal($("[data-schedule-new]"), null, "no way into the form for what may not be seen");
     answers.set("GET /api/schedules", answer);
     await refetch();
     await until("the failure", () => $('[data-schedules-page="forbidden"]') === null);
@@ -571,20 +571,26 @@ for (const [name, answer] of [
   });
 }
 
-test("another device is another page: neither the form nor the list of the last one stays", async (t) => {
+test("another device is another page: nothing of the last one's list stays, nor of a form begun there", async (t) => {
   const { goTo } = await open(t, "settings-schedules");
   await listed();
-  await click($("[data-schedule-new]"));
-  await until("the form", () => $('[data-task-form="add"]') !== null);
   await goTo("d-kitchen", () => Response.json({ error: "the schedules could not be read" }, { status: 500 }));
   await until("the other device's answer", () => $('[data-schedules-page="error"]') !== null);
-  assert.equal($("[data-task-form]"), null);
   assert.equal(document.querySelectorAll("[data-schedule]").length, 0);
 
+  const prompt = () => $<HTMLTextAreaElement>("[data-schedule-editor=new] [data-composer] textarea");
   await goTo("d-attic", () => Response.json({ schedules: [], total: 0 }));
   await listed();
-  assert.equal($("[data-task-form]"), null);
-  assert.ok($("[data-schedule-new]"), "a new one can be begun here");
+  await click($("[data-schedule-new]"));
+  await until("the form", () => prompt() !== null);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(prompt(), "For the attic only.");
+    prompt()!.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await sleep(20);
+  });
+  assert.equal(prompt()?.value, "For the attic only.");
+  await goTo("d-porch", () => Response.json({ schedules: [], total: 0 }));
+  await until("the form, for this one", () => prompt()?.value === "");
 });
 
 test("a device that fails from the start says why, offers a retry, and does not fall back to the old list", async (t) => {

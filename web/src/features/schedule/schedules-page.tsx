@@ -5,25 +5,26 @@
  * are over, folded away.
  */
 import { CaretRightIcon, ClockIcon, PlusIcon } from "@phosphor-icons/react";
-import { useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSettings } from "@/app/global-feed";
 import { Button } from "@/components/ui/button";
 import { List, ListState } from "@/components/ui/list";
 import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint } from "@/features/settings/layout";
-import { TaskForm } from "@/features/settings/legacy-schedule-section";
 import { SettingsPage } from "@/features/settings/settings-page";
 import { useMachineInfo } from "@/lib/machines/context";
 import { LOCAL } from "@/lib/machines/key";
-import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult } from "./approval-model";
+import { pendingApprovalSchedules, plainName, type Schedule, type SchedulesQueryResult } from "./approval-model";
 import { deviceClockDiff } from "./device-time";
+import { Panel } from "./editor/save-notices";
+import { useOpenEditor } from "./editor/use-open-editor";
 import { usePendingScheduleApproval } from "./pending-approvals";
 import { ScheduleRow, UnsupportedScheduleRow } from "./schedule-row";
 import { formatSpan } from "./schedule-words";
+import { useStillOn, type StillOnTask } from "./still-on";
+import { useToggleSchedule } from "./use-schedule-actions";
 
 type LoadedSchedules = Extract<SchedulesQueryResult, { status: "ok" }>;
-
-const NEW = "new";
 
 function isOver(schedule: Schedule): boolean {
   return schedule.state === "completed" || schedule.state === "expired";
@@ -54,9 +55,25 @@ function DeviceTimeHint({ schedules }: { schedules: readonly Schedule[] }) {
   );
 }
 
-function FinishedSchedules({ schedules, row }: { schedules: Schedule[]; row: (schedule: Schedule) => React.ReactNode }) {
+/** Where the list was when it was left for the form: how far down, and what was open. */
+export interface ListPlace {
+  top: number;
+  rows: ReadonlySet<string>;
+  finished: boolean;
+}
+
+function FinishedSchedules({
+  schedules,
+  row,
+  open,
+  setOpen,
+}: {
+  schedules: Schedule[];
+  row: (schedule: Schedule) => React.ReactNode;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   const listId = useId();
   return (
     <section data-finished-schedules="" className="flex flex-col gap-2">
@@ -90,24 +107,78 @@ function useLastList(result: SchedulesQueryResult | undefined): LoadedSchedules 
   return list;
 }
 
+/** A task that was to go off for the new one in its place, and did not: the form that said so may have been left. */
+function StillOnNotice({ old, reason }: StillOnTask) {
+  const { t } = useTranslation();
+  const toggle = useToggleSchedule(old.id);
+  const notice = useRef<HTMLDivElement>(null);
+  // The list opens where it was left, and this is at its top.
+  useEffect(() => {
+    const area = notice.current?.closest("[data-settings-page]");
+    if (area) area.scrollTop = 0;
+  }, []);
+  return (
+    <div ref={notice}>
+      <Panel
+        tone="failed"
+        title={t("“{{name}}” could not be switched off, so it is on beside the new task in its place. {{reason}}", {
+          name: plainName(old.name),
+          reason: toggle.error?.message ?? reason,
+        })}
+        actions={
+          <Button variant="secondary" disabled={toggle.isPending} onClick={() => toggle.mutate(false)} className="pointer-coarse:h-11">
+            {t("switch the old one off again")}
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
+/** Start the page's scroll area at `top`, and say how far down it is as the page goes. */
+function useListPlace(top: number, onLeft: (top: number) => void) {
+  const page = useRef<HTMLDivElement>(null);
+  const left = useRef(onLeft);
+  useLayoutEffect(() => {
+    left.current = onLeft;
+  });
+  const [start] = useState(top);
+  useLayoutEffect(() => {
+    const area = page.current?.closest("[data-settings-page]");
+    if (!area) return;
+    if (start > 0) area.scrollTop = start;
+    return () => left.current(area.scrollTop);
+  }, [start]);
+  return page;
+}
+
 export function SchedulesPage({
   result,
   retrying,
   onRetry,
+  initialPlace,
+  onLeft,
 }: {
   /** Undefined while the device has not answered. */
   result: SchedulesQueryResult | undefined;
   retrying: boolean;
   onRetry: () => void;
+  /** Where to take it up again; null to start at the top. */
+  initialPlace: ListPlace | null;
+  /** The page goes, with where it was. */
+  onLeft: (place: ListPlace) => void;
 }) {
   const { t } = useTranslation();
   const homeDir = useFeedSettings()?.homeDir ?? "";
-  // One form at a time: the new task's (`new`), or the task's being edited.
-  const [form, setForm] = useState<string | null>(null);
+  const openEditor = useOpenEditor();
   const list = useLastList(result);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => initialPlace?.rows ?? new Set());
+  const [finishedOpen, setFinishedOpen] = useState(initialPlace?.finished ?? false);
+  const page = useListPlace(initialPlace?.top ?? 0, (top) => onLeft({ top, rows: open, finished: finishedOpen }));
   const failure = result && result.status !== "ok" && result.status !== "unsupported" ? result : null;
 
   const schedules = list?.schedules ?? [];
+  const stillOn = useStillOn(list?.schedules ?? null);
   const approval = usePendingScheduleApproval(pendingApprovalSchedules(schedules));
   const current = schedules.filter((schedule) => schedule.state !== "needs_approval" && !isOver(schedule));
   const finished = schedules.filter(isOver);
@@ -119,8 +190,10 @@ export function SchedulesPage({
       key={schedule.id}
       schedule={schedule}
       homeDir={homeDir}
-      editing={form === schedule.id}
-      onEdit={setForm}
+      expanded={open.has(schedule.id)}
+      onExpandedChange={(expanded) =>
+        setOpen((rows) => new Set(expanded ? [...rows, schedule.id] : [...rows].filter((id) => id !== schedule.id)))
+      }
     />
   );
   const failed = failure && (
@@ -140,7 +213,7 @@ export function SchedulesPage({
 
   return (
     <SettingsPage>
-      <div data-schedules-page={list ? "list" : (failure?.status ?? "loading")} className="flex flex-col gap-6">
+      <div ref={page} data-schedules-page={list ? "list" : (failure?.status ?? "loading")} className="flex flex-col gap-6">
         <div className="flex flex-col gap-1.5">
           <SettingsHeader
             pinActionOnMobile
@@ -156,15 +229,8 @@ export function SchedulesPage({
               </>
             }
             actions={
-              list &&
-              form !== NEW && (
-                <Button
-                  // The open form's own button is the page's one primary action.
-                  variant={form === null ? "primary" : "secondary"}
-                  data-schedule-new=""
-                  onClick={() => setForm(NEW)}
-                  className="pointer-coarse:h-11"
-                >
+              list && (
+                <Button variant="primary" data-schedule-new="" onClick={() => openEditor({ kind: "new" })} className="pointer-coarse:h-11">
                   <PlusIcon aria-hidden="true" />
                   {t("new task")}
                 </Button>
@@ -174,7 +240,9 @@ export function SchedulesPage({
           {list && <DeviceTimeHint schedules={schedules} />}
         </div>
 
-        {list && form === NEW && <TaskForm onDone={() => setForm(null)} />}
+        {stillOn.map((task) => (
+          <StillOnNotice key={task.made} {...task} />
+        ))}
         {approval.topSection}
 
         {list && failure && (
@@ -203,7 +271,7 @@ export function SchedulesPage({
             </List>
           </div>
         )}
-        {finished.length > 0 && <FinishedSchedules schedules={finished} row={row} />}
+        {finished.length > 0 && <FinishedSchedules schedules={finished} row={row} open={finishedOpen} setOpen={setFinishedOpen} />}
       </div>
       {approval.dialog}
     </SettingsPage>
