@@ -119,7 +119,6 @@ export function ScheduleEditorPage({
     title: target.kind === "new" ? t("new task") : target.kind === "edit" ? t("edit task") : t("copy to a new task"),
     support: scheduleSupport(known, serverVersion),
     clockDiff: deviceClockDiff(known),
-    reread: refetch,
     onLeave: toList,
     onReload: async () => {
       const list = await refetch();

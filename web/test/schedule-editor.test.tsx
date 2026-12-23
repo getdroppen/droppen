@@ -83,7 +83,7 @@ let app: ReturnType<typeof harnessRouter.useRouter>;
 /** The settings, and another page to be on. */
 function Pages() {
   app = harnessRouter.useRouter();
-  const path = harnessRouter.useRouterState({ select: (s) => s.location.pathname });
+  const path = harnessRouter.useRouterState({ select: (s) => (s.resolvedLocation ?? s.location).pathname });
   return path === "/elsewhere" ? <p data-elsewhere="" /> : <ScheduleSection />;
 }
 const go = (to: string) =>
@@ -93,8 +93,8 @@ const go = (to: string) =>
   });
 const elsewhereNow = () => $("[data-elsewhere]") !== null;
 
-/** An answer that is not there yet; call it to let it come. */
-function held(answers: Opened["answers"], name: string, response: () => Response | Promise<Response>) {
+/** An answer that is not there yet; call it to let it come: the device's own, unless `response` is another. */
+function held(answers: Opened["answers"], name: string, response: () => Response | undefined = () => undefined) {
   let release = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
   answers.set(name, async () => {
@@ -118,9 +118,12 @@ interface Opened {
   sent: Sent[];
   /** What was asked to be changed, reads left out. */
   writes: () => Sent[];
-  answers: Map<string, () => Response | Promise<Response>>;
+  /** What to answer instead of the device; undefined leaves it to the device. */
+  answers: Map<string, () => Response | undefined | Promise<Response | undefined>>;
   task: (id: string) => Schedule;
   errors: unknown[];
+  /** The page's next regular look at the device. */
+  refresh: () => Promise<void>;
 }
 
 async function open(t: TestContext, schedule: string, prepare?: (state: MockServerState) => void): Promise<Opened> {
@@ -135,7 +138,7 @@ async function open(t: TestContext, schedule: string, prepare?: (state: MockServ
       const name = `${request.method} ${new URL(request.url, "http://device.test").pathname}`;
       const body = request.method === "GET" ? null : await request.clone().json().catch(() => null);
       sent.push({ name, body });
-      return answers.get(name)?.() ?? server.transport.fetch(request);
+      return (await answers.get(name)?.()) ?? server.transport.fetch(request);
     },
     openSocket: harness.noopSocket,
   } as Transport);
@@ -169,6 +172,7 @@ async function open(t: TestContext, schedule: string, prepare?: (state: MockServ
       return found;
     },
     errors: page.errors,
+    refresh: () => act(async () => void (await page.queryClient.refetchQueries())),
   };
 }
 
@@ -611,69 +615,323 @@ test("left while it was being saved: nothing calls the person back, and the list
   assert.equal(task(OLD).state, "paused");
 });
 
-test("left while the new one was on its way: the old one goes off, and no question follows", async (t) => {
-  const { answers, writes, task, state } = await open(t, `replace:${OLD}`);
-  await ready();
-  const release = held(answers, "POST /api/schedules", () => {
-    const made = { ...task(OLD), id: "made", legacyStart: false };
-    state.schedules = { ...state.schedules, schedules: [...state.schedules.schedules, made] };
-    return Response.json(made);
+/* ── Where a save has got to, and where the person is ────────────────── */
+
+const PLACES = ["on the form", "asked whether to leave", "stays", "leaves", "gone before"] as const;
+type Place = (typeof PLACES)[number];
+
+/** What is on the screen: the page, the question over it, and what the form says went wrong. */
+interface Screen {
+  page: "form" | "list" | "elsewhere";
+  asked?: RegExp;
+  trouble?: RegExp;
+}
+
+const TO_LEAVE = /It is still being saved\. Leave now, and only the list tells how it went\./;
+const TO_DELETE = /The new task is saved, and the old one is off\. Delete the old one/;
+const BOTH_ON = /The new task is saved, but the old one could not be switched off: both are on\. the disk is full/;
+const NOT_SAVED = /It was not saved: the disk is full/;
+const FORM_ALONE: Screen = { page: "form" };
+const POST = "POST /api/schedules";
+const OFF = `PATCH /api/schedules/${OLD}`;
+const CHANGE = "PATCH /api/schedules/sched-hourly-audit";
+
+/** How far a save has got. */
+interface Stage {
+  opens: string;
+  /** What has been answered, in this order, and how. */
+  answered: [string, (() => Response)?][];
+  /** What the device has been asked by then, wherever the person is. */
+  sent: string[];
+  /** What somebody on the form is shown of it. */
+  here: Screen;
+  /** What the list says of it afterwards. */
+  list: (task: Opened["task"]) => void;
+}
+
+const STAGES: Record<string, Stage> = {
+  "not saved yet": {
+    opens: `replace:${OLD}`,
+    answered: [],
+    sent: [POST],
+    here: FORM_ALONE,
+    list: (task) => assert.equal(task(OLD).state, "active"),
+  },
+  "saved, and the old one not off yet": {
+    opens: `replace:${OLD}`,
+    answered: [[POST]],
+    sent: [POST, OFF],
+    here: FORM_ALONE,
+    list: (task) => assert.equal(task(OLD).state, "active"),
+  },
+  "saved, and the old one off": {
+    opens: `replace:${OLD}`,
+    answered: [[POST], [OFF]],
+    sent: [POST, OFF],
+    here: { page: "form", asked: TO_DELETE },
+    list: (task) => assert.equal(task(OLD).state, "paused"),
+  },
+  "saved, and the old one could not be switched off": {
+    opens: `replace:${OLD}`,
+    answered: [[POST], [OFF, full]],
+    sent: [POST, OFF],
+    here: { page: "form", trouble: BOTH_ON },
+    list: (task) => {
+      assert.equal(task(OLD).state, "active");
+      assert.match(text("[data-save-trouble]"), STILL_ON);
+    },
+  },
+  "refused": {
+    opens: `replace:${OLD}`,
+    answered: [[POST, full]],
+    sent: [POST],
+    here: { page: "form", trouble: NOT_SAVED },
+    list: (task) => assert.equal(task(OLD).state, "active"),
+  },
+  "a change, saved": {
+    opens: "sched-hourly-audit",
+    answered: [[CHANGE]],
+    sent: [CHANGE],
+    here: { page: "list" },
+    list: () => assert.match(text('[data-schedule="sched-hourly-audit"]'), /Hourly check/),
+  },
+};
+
+/** What each place makes of it. Under the question the form says what went wrong, but asks nothing and goes nowhere. */
+const expected = (place: Place, { here }: Stage): Screen => {
+  if (place === "asked whether to leave") return { page: "form", asked: TO_LEAVE, trouble: here.trouble };
+  return place === "on the form" || place === "stays" ? here : { page: "elsewhere" };
+};
+
+for (const [stage, how] of Object.entries(STAGES)) {
+  for (const place of PLACES) {
+    test(`a save that is ${stage} × ${place}`, async (t) => {
+      const { answers, writes, task } = await open(t, how.opens);
+      await ready();
+      if (how.opens === "sched-hourly-audit") await type("[data-schedule-name]", "Hourly check");
+      const all = [POST, OFF, CHANGE].map((name) => [name, held(answers, name, () => how.answered.find(([n]) => n === name)?.[1]?.())] as const);
+      await click($(SAVE));
+      await until("the first request", () => writes().length === 1);
+      if (place !== "on the form") {
+        await go("/elsewhere");
+        await until("the question", () => TO_LEAVE.test(text(DIALOG)));
+      }
+      if (place === "gone before") {
+        await answer(/^leave$/);
+        await until("elsewhere", elsewhereNow);
+      }
+      for (const [name] of how.answered) await all.find(([n]) => n === name)![1]();
+      if (place === "stays") await answer(/^wait here$/);
+      if (place === "leaves") await answer(/^leave$/);
+      // Longer than anything here waits before it asks or goes somewhere.
+      await act(async () => void (await sleep(200)));
+
+      const { page, asked, trouble } = expected(place, how);
+      assert.equal($(FORM) ? "form" : elsewhereNow() ? "elsewhere" : "list", page);
+      assert.match(text(DIALOG), asked ?? /^$/);
+      if (page === "form") assert.match(text("[data-save-trouble]"), trouble ?? /^$/);
+      assert.deepEqual(writes().map((w) => w.name), how.sent, "what goes to the device is the same from anywhere");
+
+      if (page !== "elsewhere") return;
+      await go("/settings?section=scheduled+tasks");
+      await onList();
+      await act(async () => void (await sleep(30)));
+      assert.equal(text(DIALOG), "", "nor is anything asked there");
+      if (stage !== "saved, and the old one could not be switched off") assert.equal($("[data-save-trouble]"), null);
+      how.list(task);
+    });
+  }
+}
+
+test("nobody leaves from under a question of the form: it is answered first", async (t) => {
+  await t.test("whether to delete the old one", async (t) => {
+    const { writes } = await open(t, `replace:${OLD}`);
+    await ready();
+    await click($(SAVE));
+    await until("the question", () => TO_DELETE.test(text(DIALOG)));
+    await go("/elsewhere");
+    assert.ok($(FORM));
+    assert.match(text(DIALOG), TO_DELETE);
+    await answer(/^delete the old one$/);
+    await onList();
+    assert.equal(writes().at(-1)?.name, `DELETE /api/schedules/${OLD}`);
   });
+  await t.test("whether to save with a mode that asks nobody", async (t) => {
+    const { writes } = await open(t, "new");
+    await ready();
+    await type(PROMPT, "Mine.");
+    await pick("permission", /^bypassPermissions$/);
+    await click($(SAVE));
+    await until("the question", () => $(DIALOG) !== null);
+    await go("/elsewhere");
+    assert.match(text(DIALOG), /Every run of this task uses bypassPermissions/);
+    await answer(/^go back$/);
+    assert.equal($(DIALOG), null, "one question, not two");
+    assert.ok($(FORM));
+    assert.deepEqual(writes(), []);
+  });
+});
+
+test("gone right after staying, and the save done meanwhile: nothing brings the person back", async (t) => {
+  const { answers } = await open(t, "sched-hourly-audit");
+  await ready();
+  await type("[data-schedule-name]", "Hourly check");
+  const release = held(answers, CHANGE);
   await click($(SAVE));
   await go("/elsewhere");
   await until("the question", () => $(DIALOG) !== null);
-  assert.match(text(DIALOG), /still being saved\. Leave now, and only the list tells/);
-  await answer(/^leave$/);
-  await until("elsewhere", elsewhereNow);
   await release();
-  await until("the old one off", () => task(OLD).state === "paused");
-  assert.deepEqual(writes().map((w) => w.name), ["POST /api/schedules", `PATCH /api/schedules/${OLD}`]);
-  assert.equal($(DIALOG), null);
+  await answer(/^wait here$/);
+  await go("/elsewhere");
+  assert.ok(elsewhereNow(), "it is saved: nothing to ask about");
+  await act(async () => void (await sleep(200)));
   assert.ok(elsewhereNow());
 });
 
-test("left while a change was on its way: it is made, and the person stays where they went", async (t) => {
-  const { answers, state, task } = await open(t, "sched-hourly-audit");
+test("left, and the next page still loading: the form is on the screen, and asks nothing more", async (t) => {
+  const { answers, task } = await open(t, `replace:${OLD}`);
+  await ready();
+  const release = held(answers, POST);
+  await click($(SAVE));
+  let loaded = () => {};
+  const loading = new Promise<void>((resolve) => (loaded = resolve));
+  (app.routeTree.options as { beforeLoad?: () => Promise<void> }).beforeLoad = () => loading;
+  await go("/elsewhere");
+  await answer(/^leave$/);
+  await release();
+  await act(async () => void (await sleep(200)));
+  assert.ok($(FORM), "the next page is not there yet");
+  assert.equal(task(OLD).state, "paused");
+  assert.equal($(DIALOG), null);
+  await act(async () => {
+    loaded();
+    await sleep(50);
+  });
+  await until("elsewhere", elsewhereNow);
+  assert.equal($(DIALOG), null);
+});
+
+test("left before the task was read again: the change still goes out", async (t) => {
+  const { answers, writes } = await open(t, "sched-hourly-audit");
   await ready();
   await type("[data-schedule-name]", "Hourly check");
-  const release = held(answers, "PATCH /api/schedules/sched-hourly-audit", () => {
-    elsewhere(state, "sched-hourly-audit", (schedule) => ({ ...schedule, name: "Hourly check" }));
-    return Response.json(task("sched-hourly-audit"));
-  });
+  const release = held(answers, "GET /api/schedules");
   await click($(SAVE));
   await go("/elsewhere");
   await answer(/^leave$/);
   await until("elsewhere", elsewhereNow);
+  assert.deepEqual(writes(), []);
   await release();
-  await act(async () => void (await sleep(150)));
-  assert.ok(elsewhereNow());
-  await go("/settings?section=scheduled+tasks");
-  await onList();
-  await until("the new name", () => /Hourly check/.test(text('[data-schedule="sched-hourly-audit"]')));
+  await until("the change", () => writes().length === 1);
+  assert.deepEqual(writes()[0], { name: CHANGE, body: { name: "Hourly check" } });
 });
 
-test("saved while leaving was being asked about: the answer decides where to", async (t) => {
-  for (const [said, there] of [[/^leave$/, true], [/^wait here$/, false]] as const) {
-    await t.test(String(said), async (t) => {
-      const { answers, task, state } = await open(t, "sched-hourly-audit");
-      await ready();
-      await type("[data-schedule-name]", "Hourly check");
-      const release = held(answers, "PATCH /api/schedules/sched-hourly-audit", () => {
-        elsewhere(state, "sched-hourly-audit", (schedule) => ({ ...schedule, name: "Hourly check" }));
-        return Response.json(task("sched-hourly-audit"));
-      });
-      await click($(SAVE));
-      await go("/elsewhere");
-      await until("the question", () => $(DIALOG) !== null);
-      await release();
-      assert.ok($(FORM), "not gone from under the question");
-      await answer(said);
-      if (there) await until("elsewhere", elsewhereNow);
-      else await onList();
-      await act(async () => void (await sleep(150)));
-      assert.equal(elsewhereNow(), there);
+test("not switched off, but off or gone all the same: nothing is said to be on", async (t) => {
+  await t.test("off", async (t) => {
+    const { answers, state } = await open(t, `replace:${OLD}`);
+    await ready();
+    answers.set(OFF, () => {
+      elsewhere(state, OLD, (schedule) => ({ ...schedule, state: "paused" }));
+      return full();
+    });
+    await click($(SAVE));
+    await until("the question", () => TO_DELETE.test(text(DIALOG)));
+    assert.equal($("[data-save-trouble]"), null);
+    await answer(/^keep it, switched off$/);
+    await onList();
+  });
+  await t.test("nobody can say", async (t) => {
+    const { answers } = await open(t, `replace:${OLD}`);
+    await ready();
+    answers.set(OFF, () => {
+      answers.set("GET /api/schedules", full);
+      return full();
+    });
+    await click($(SAVE));
+    await until("both on, for all that is known", () => BOTH_ON.test(text("[data-save-trouble]")));
+  });
+});
+
+const flip = async (id: string, state: string, task: Opened["task"]) => {
+  await click($(`[data-schedule="${id}"] [role="switch"]`));
+  await until(`${id} ${state}`, () => task(id).state === state);
+  await act(async () => void (await sleep(40)));
+};
+/** Save the form with the old task refusing to go off, and go back to the list. */
+const leaveBothOn = async ({ answers }: Opened, old: string, why = full) => {
+  await ready();
+  answers.set(`PATCH /api/schedules/${old}`, why);
+  await click($(SAVE));
+  await until("that both are on", () => /both are on\./.test(text("[data-save-trouble]")));
+  await click(named("[data-save-trouble]", /^back to the list$/));
+  await onList();
+};
+
+test("off once, the word on it is over: on again is somebody's own doing", async (t) => {
+  for (const [how, off] of [
+    ["by its row", async (task: Opened["task"]) => flip(OLD, "paused", task)],
+    ["by the notice", async (task: Opened["task"]) => {
+      await click(named("[data-save-trouble]", /^switch the old one off again$/));
+      await until("off", () => task(OLD).state === "paused");
+    }],
+  ] as const) {
+    await t.test(how, async (t) => {
+      const opened = await open(t, `replace:${OLD}`);
+      await leaveBothOn(opened, OLD);
+      assert.match(text("[data-save-trouble]"), STILL_ON);
+      opened.answers.clear();
+      await off(opened.task);
+      await until("the word gone", () => $("[data-save-trouble]") === null);
+      $("[data-settings-page]")!.scrollTop = 320;
+      await flip(OLD, "active", opened.task);
+      assert.equal($("[data-save-trouble]"), null);
+      assert.equal($("[data-settings-page]")!.scrollTop, 320);
     });
   }
+  await t.test("from the form", async (t) => {
+    const { answers, state, task, refresh } = await open(t, `replace:${OLD}`);
+    await ready();
+    answers.set(OFF, full);
+    await click($(SAVE));
+    await until("that both are on", () => BOTH_ON.test(text("[data-save-trouble]")));
+    answers.clear();
+    await click(named("[data-save-trouble]", /^switch the old one off again$/));
+    await until("the question", () => $(DIALOG) !== null);
+    // On again before the list has seen it off.
+    elsewhere(state, OLD, (schedule) => ({ ...schedule, state: "active" }));
+    await refresh();
+    await answer(/^keep it, switched off$/);
+    await onList();
+    await act(async () => void (await sleep(50)));
+    assert.equal(task(OLD).state, "active");
+    assert.equal($("[data-save-trouble]"), null);
+  });
+});
+
+test("two old ones that stayed on: each with its own reason, and one's does not become the other's", async (t) => {
+  const OTHER = "sched-daily-digest";
+  const opened = await open(t, `replace:${OLD}`);
+  await leaveBothOn(opened, OLD);
+  await go(`/settings?section=scheduled+tasks&schedule=replace:${OTHER}`);
+  await ready();
+  const release = held(opened.answers, `PATCH /api/schedules/${OTHER}`, () => Response.json({ error: "no space for it" }, { status: 500 }));
+  await click($(SAVE));
+  await until("the other one asked off", () => opened.writes().at(-1)?.name === `PATCH /api/schedules/${OTHER}`);
+  await go("/settings?section=scheduled+tasks");
+  await onList();
+  opened.answers.set(OFF, () => Response.json({ error: "it took too long" }, { status: 500 }));
+  await click(named("[data-save-trouble]", /^switch the old one off again$/));
+  await until("the later reason", () => /it took too long/.test(text("[data-save-trouble]")));
+  await release();
+  const said = () => $$("[data-save-trouble]").map((n) => (n.textContent ?? "").replace(/switch the old one off again$/, "").replace(/\s+/g, " ").trim());
+  await until("both of them", () => said().length === 2);
+  assert.match(said()[0]!, /^“Nightly webhook benchmark .* it took too long$/);
+  assert.match(said()[1]!, /^“Daily dependency check” .* no space for it$/);
+
+  opened.answers.delete(OFF);
+  await flip(OLD, "paused", opened.task);
+  await until("one of them", () => said().length === 1);
+  assert.match(said()[0]!, /^“Daily dependency check” .* no space for it$/);
 });
 
 test("an older device has no such page: the address goes back to its list", async (t) => {

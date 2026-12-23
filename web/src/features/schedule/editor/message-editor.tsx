@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { SettingsHeading } from "@/features/settings/layout";
-import { useSchedulesOnce, type Schedule, type SchedulesQueryResult, type SendMessageSchedule } from "../approval-model";
+import { useSchedulesOnce, type Schedule, type SendMessageSchedule } from "../approval-model";
 import { deviceClockDiff } from "../device-time";
 import { formatDayTime } from "../schedule-words";
 import type { ScheduleSupport } from "../schedule-support";
@@ -26,7 +26,7 @@ import { MoreOptions } from "./more-options";
 import { SaveNotices } from "./save-notices";
 import { SCHEDULES_SECTION } from "./schedule-address";
 import { SessionRefPicker } from "./session-ref-picker";
-import { useLeaveForm, type LeaveForm } from "./use-leave-form";
+import type { LeaveForm } from "./use-leave-form";
 import { MESSAGE_WIRE, useSaveSchedule } from "./use-save-schedule";
 import { WhenField } from "./when-field";
 
@@ -38,7 +38,6 @@ interface MessageFormProps {
   here: boolean;
   support: ScheduleSupport;
   clockDiff: number | null;
-  reread: () => Promise<SchedulesQueryResult | undefined>;
   onDone: (made?: Schedule) => void;
   /** Away from it; `saved`, with nothing to ask about first. */
   onLeave: (saved?: boolean) => void;
@@ -46,16 +45,15 @@ interface MessageFormProps {
 }
 
 /** The form: what stands in the middle, what stands at the bottom, and the way out. */
-function useMessageForm({ initial, opened, here, support, clockDiff, reread, onDone, onLeave, onReload }: MessageFormProps) {
+function useMessageForm({ initial, opened, here, support, clockDiff, onDone, onLeave, onReload }: MessageFormProps) {
   const { t } = useTranslation();
   const wide = useMediaQuery("(min-width: 768px)");
   const [form, setForm] = useState(initial);
   const [more, setMore] = useState(() => endProblem(initial.expiresAt, Date.now()) !== null);
   const change = (part: Partial<MessageForm>) => setForm((now) => ({ ...now, ...part }));
-  const saving = useSaveSchedule({ wire: MESSAGE_WIRE, opened, replaces: null, reread, onDone: (made) => leave.saved(() => onDone(made)) });
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
-  const leave = useLeaveForm(saving.stored ? "nothing" : saving.saving ? "saving" : dirty ? "changes" : "nothing");
-  const goAway = () => void leave.close(() => onLeave(true));
+  const saving = useSaveSchedule({ wire: MESSAGE_WIRE, opened, replaces: null, dirty, onDone });
+  const goAway = () => void saving.close(() => onLeave(true));
 
   const nowMs = Date.now();
   const wrongTime = timeProblem(form, opened && initial, nowMs);
@@ -147,7 +145,7 @@ function useMessageForm({ initial, opened, here, support, clockDiff, reread, onD
       />
     </>
   );
-  return { fields, footer, leave, goAway };
+  return { fields, footer, goAway, close: saving.close };
 }
 
 /** On the page of its own, from the list of tasks. */
@@ -182,20 +180,18 @@ export function MessageDialogForm({
   const [initial] = useState(() => newMessage(target, Date.now()));
   const [made, setMade] = useState<Schedule | null>(null);
   const known = data?.status === "ok" ? data.schedules : [];
-  const { fields, footer, leave } = useMessageForm({
+  const { fields, footer, close } = useMessageForm({
     initial,
     opened: null,
     here: true,
     support: "full",
     clockDiff: deviceClockDiff(known),
-    // A new one is compared with nothing.
-    reread: async () => undefined,
     onDone: (schedule) => (schedule ? setMade(schedule) : onClose()),
     onLeave: () => onClose(),
     onReload: () => {},
   });
   useEffect(() => {
-    leaveRef.current = made ? null : leave.close;
+    leaveRef.current = made ? null : close;
   });
   if (made) return <MessageScheduled schedule={made} onClose={onClose} />;
   return (

@@ -155,6 +155,25 @@ test("the browser's own back asks before changes are lost, and staying keeps the
   await expect(page).not.toHaveURL(/schedule=/);
 });
 
+test("the browser's back does not leave from under a question about the old task", async ({ page }) => {
+  await page.goto(at());
+  await row(page, "sched-nightly-bench").locator('button[aria-haspopup="menu"]').click();
+  await page.getByRole("menuitem", { name: "edit" }).click();
+  await page.getByRole("button", { name: "copy it to a new task" }).click();
+  await expect(page.locator("[data-schedule-editor=new]")).toBeVisible();
+  await save(page).click();
+  const question = page.getByRole("dialog");
+  await expect(question).toContainText("Delete the old one and its run records?");
+
+  await page.goBack({ waitUntil: "commit" });
+  await expect(page).toHaveURL(/schedule=replace/);
+  await expect(question).toContainText("Delete the old one and its run records?");
+  await question.getByRole("button", { name: "keep it, switched off" }).click();
+  await expect(question).toBeHidden();
+  await expect(page.locator("[data-schedules-page=list]")).toBeVisible();
+  await expect(page).not.toHaveURL(/schedule=/);
+});
+
 test("another category of the settings asks too, and so does a reload", async ({ page, isMobile }) => {
   await openForm(page, "new");
   await prompt(page).fill("Half a thought");

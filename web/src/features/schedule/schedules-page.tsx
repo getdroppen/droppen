@@ -21,7 +21,7 @@ import { useOpenEditor } from "./editor/use-open-editor";
 import { usePendingScheduleApproval } from "./pending-approvals";
 import { ScheduleRow, UnsupportedScheduleRow } from "./schedule-row";
 import { formatSpan } from "./schedule-words";
-import { useStillOn } from "./still-on";
+import { useStillOn, type StillOnTask } from "./still-on";
 import { useToggleSchedule } from "./use-schedule-actions";
 
 type LoadedSchedules = Extract<SchedulesQueryResult, { status: "ok" }>;
@@ -108,25 +108,22 @@ function useLastList(result: SchedulesQueryResult | undefined): LoadedSchedules 
 }
 
 /** A task that was to go off for the new one in its place, and did not: the form that said so may have been left. */
-function StillOnNotice({ schedules }: { schedules: readonly Schedule[] }) {
+function StillOnNotice({ old, reason }: StillOnTask) {
   const { t } = useTranslation();
-  const still = useStillOn(schedules);
-  const toggle = useToggleSchedule(still?.old.id ?? "");
+  const toggle = useToggleSchedule(old.id);
   const notice = useRef<HTMLDivElement>(null);
-  const oldId = still?.old.id;
   // The list opens where it was left, and this is at its top.
   useEffect(() => {
-    const area = oldId === undefined ? null : notice.current?.closest("[data-settings-page]");
+    const area = notice.current?.closest("[data-settings-page]");
     if (area) area.scrollTop = 0;
-  }, [oldId]);
-  if (!still) return null;
+  }, []);
   return (
     <div ref={notice}>
       <Panel
         tone="failed"
         title={t("“{{name}}” could not be switched off, so it is on beside the new task in its place. {{reason}}", {
-          name: plainName(still.old.name),
-          reason: toggle.error?.message ?? still.reason,
+          name: plainName(old.name),
+          reason: toggle.error?.message ?? reason,
         })}
         actions={
           <Button variant="secondary" disabled={toggle.isPending} onClick={() => toggle.mutate(false)} className="pointer-coarse:h-11">
@@ -181,6 +178,7 @@ export function SchedulesPage({
   const failure = result && result.status !== "ok" && result.status !== "unsupported" ? result : null;
 
   const schedules = list?.schedules ?? [];
+  const stillOn = useStillOn(list?.schedules ?? null);
   const approval = usePendingScheduleApproval(pendingApprovalSchedules(schedules));
   const current = schedules.filter((schedule) => schedule.state !== "needs_approval" && !isOver(schedule));
   const finished = schedules.filter(isOver);
@@ -242,7 +240,9 @@ export function SchedulesPage({
           {list && <DeviceTimeHint schedules={schedules} />}
         </div>
 
-        <StillOnNotice schedules={schedules} />
+        {stillOn.map((task) => (
+          <StillOnNotice key={task.made} {...task} />
+        ))}
         {approval.topSection}
 
         {list && failure && (
