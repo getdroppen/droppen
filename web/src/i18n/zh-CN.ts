@@ -867,6 +867,7 @@ export const zhCN: Record<string, string> = {
   "It is with the scheduled tasks in the settings.": "可以在「设置」的「定时任务」里看到和修改。",
   "see scheduled tasks": "查看定时任务",
   "Scheduled tasks still send or report here ({{n}}): {{names}}. What they send does not arrive while it is archived.": "还有 {{n}} 个定时任务会发到或汇报到这里：{{names}}。归档期间，它们发来的消息送不到。",
+  "a session this task sends to is no longer there": "这个任务要发给的会话已经不在了",
   "{{n}} set": "已设 {{n}} 项",
   "back to scheduled tasks": "返回定时任务",
   duplicate: "复制",

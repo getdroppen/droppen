@@ -868,6 +868,7 @@ export const ja: Record<string, string> = {
   "It is with the scheduled tasks in the settings.": "「設定」の「定期タスク」で確認、変更できます。",
   "see scheduled tasks": "定期タスクを見る",
   "Scheduled tasks still send or report here ({{n}}): {{names}}. What they send does not arrive while it is archived.": "ここに送信または報告する定期タスクが {{n}} 件あります：{{names}}。アーカイブ中は届きません。",
+  "a session this task sends to is no longer there": "このタスクの送信先のセッションはもうありません",
   "{{n}} set": "{{n}} 件設定済み",
   "back to scheduled tasks": "定期タスクに戻る",
   duplicate: "複製",

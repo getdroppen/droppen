@@ -229,9 +229,11 @@ export function classifyScheduleFailure(
     };
   }
   if (status === 404) {
+    // The same answer for a session the task names, which it says by.
+    const session = /^target session not found/.test(new ApiError(body).code);
     return {
       kind: "not_found",
-      message: t("this schedule no longer exists"),
+      message: session ? t("a session this task sends to is no longer there") : t("this schedule no longer exists"),
     };
   }
   if (status === 503 || isOfflineErrorBody(body) || (status === null && isNetworkError(thrown))) {
