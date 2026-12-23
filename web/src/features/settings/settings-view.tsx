@@ -53,6 +53,7 @@ import { DevicePicker } from "@/features/machines/device-picker";
 import { useApi, useHomeMachine, useMachine, useOpenMachines } from "@/lib/machines/context";
 import { usePrefs as usePrefsQuery } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
+import { useWidthChange } from "@/lib/use-width-change";
 
 type Prefs = components["schemas"]["Prefs"];
 
@@ -749,9 +750,14 @@ export function SettingsView() {
     if (search.section) void navigate({ to: "/settings", search: {}, replace: true });
   };
   const strip = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
+  /** Moves the strip only as far as it takes, and not at all when the category is in sight. */
+  const showCategory = () => {
     const tab = strip.current?.querySelector<HTMLElement>(`[data-settings-section="${section}"]`);
     if (tab?.offsetWidth) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  useWidthChange(strip, showCategory);
+  useLayoutEffect(() => {
+    showCategory();
     // Old provider links focused their in-page heading. Normal category navigation keeps focus on the tab.
     if (section === "mcp" && search.provider === "mcp") {
       document.getElementById("provider-heading-mcp")?.focus({ preventScroll: true });

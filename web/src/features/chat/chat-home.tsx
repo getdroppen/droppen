@@ -52,8 +52,8 @@ export function ChatHome() {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
-  // The draft this device's form was left with: the form is built anew when
-  // the window crosses the phone breakpoint, and on a reload.
+  // The draft this device's form was left with: the form is built anew on
+  // coming back to it, and on a reload.
   const [draft] = useState(() => readChatHomeDraft(safeLocalStorage(), machine));
   const [backend, setBackendState] = useState<Backend>(draft.backend);
   const [text, setText] = useState(draft.text);

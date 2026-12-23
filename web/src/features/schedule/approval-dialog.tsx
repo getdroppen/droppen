@@ -21,6 +21,7 @@ import { SettingsNote } from "@/features/settings/layout";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine, useMachineInfo } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
+import { useWidthChange } from "@/lib/use-width-change";
 import {
   asStartSessionSchedule,
   browserTimeZone,
@@ -147,11 +148,13 @@ function ApprovalDialogBody({
   const promptText = known ? known.action.prompt : "";
   const promptStats = countPromptStats(promptText);
 
-  useEffect(() => {
+  const measurePrompt = () => {
     const el = promptRef.current;
-    if (!el) return;
-    setPromptScrollable(el.scrollHeight > el.clientHeight + 2);
-  }, [promptText]);
+    if (el) setPromptScrollable(el.scrollHeight > el.clientHeight + 2);
+  };
+  useEffect(measurePrompt, [promptText]);
+  // A narrower one shows less of it: that there is more is still said.
+  useWidthChange(promptRef, measurePrompt, known !== null);
 
   // After a 409 reload renders new content, reset BOTH scroll containers to the
   // top and move focus to the conflict banner so the reviewer cannot miss what changed.

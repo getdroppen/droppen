@@ -41,7 +41,7 @@ import { type Transcribe, type VoiceFailure, VoiceRecorder, VoiceRefusal, type V
 import type { VoiceUnavailable } from "./voice-text";
 
 const TRANSCRIBE = "/api/voice/transcribe";
-/** The phone breakpoint, across which the app's layout is built anew. */
+/** The phone breakpoint, across which the app's layout changes. */
 const WIDE = "(min-width: 768px)";
 
 /** A refusal's body as the device writes it: its code, sentence and the provider's words. */
@@ -281,12 +281,12 @@ export function useVoiceInput(
     return () => window.removeEventListener("keydown", onKey);
   }, [active, recorder]);
 
-  // The window crossing the phone breakpoint builds the layout anew (the
-  // panes beside the routed view go, the routed view's composer is another
-  // one): a recording or transcription under way is thrown away as by Esc,
-  // the draft left as it was, and a line says why (`cancel-notice.tsx`): kept
-  // outside the composer, which may be going, and shown by one on screen.
-  // When this one goes with the layout, its going says it.
+  // The window crossing the phone breakpoint changes the layout (the panes
+  // beside the routed view go, or come back): a recording or transcription
+  // under way is thrown away as by Esc, the draft left as it was, and a line
+  // says why (`cancel-notice.tsx`): kept outside the composer, which may be
+  // going with its pane, and shown by one on screen. When this one goes with
+  // the layout, its going says it.
   useEffect(() => {
     if (!active) return;
     const query = window.matchMedia(WIDE);

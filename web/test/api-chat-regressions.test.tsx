@@ -266,7 +266,7 @@ test("in-flight API chat stream is not aborted on unmount and reattaches on remo
   });
   assert.match(host.textContent ?? "", /Part one/);
 
-  // Unmount mid-stream (crossing 768px or splitting panes).
+  // Unmount mid-stream (a pane split, or gone on a phone's width).
   await act(async () => {
     root.unmount();
   });
