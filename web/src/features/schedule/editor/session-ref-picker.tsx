@@ -43,7 +43,8 @@ export function SessionRefPicker({
   const options = useMemo<SessionOption[]>(
     () => [
       { value: "", label: none },
-      ...(sessions ?? []).map((session) => ({
+      // One made outside Droppen, only read here, takes no message.
+      ...(sessions ?? []).filter((session) => session.scope !== "external").map((session) => ({
         value: `${session.source}/${session.id}`,
         label: session.title?.trim() || shortSessionRef(`${session.source}/${session.id}`),
         source: session.source,

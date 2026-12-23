@@ -511,6 +511,22 @@ test("what is set under more options can be told while they are folded away", as
   assert.equal(more(), "more options·2 set");
 });
 
+test("a task reports only to a session that takes messages: one made outside Droppen is not offered", async (t) => {
+  const titles: string[] = [];
+  await open(t, "sched-daily-digest", (state) => {
+    const [first, second] = [...state.sessions.values()].map((record) => record.summary);
+    second!.scope = "external";
+    titles.push(first!.title!, second!.title!);
+  });
+  await ready();
+  await click(named(FORM, /^more options/));
+  await click($('[data-schedule-editor] button[aria-label="reports to"]'));
+  await until("the sessions", () => options().length > 1);
+  const offered = options().map((option) => option.textContent ?? "");
+  assert.ok(offered.some((option) => option.includes(titles[0]!)), offered.join(" | "));
+  assert.ok(!offered.some((option) => option.includes(titles[1]!)), offered.join(" | "));
+});
+
 test("a task whose end has passed opens with the end in sight", async (t) => {
   await open(t, "sched-daily-digest", (state) => {
     elsewhere(state, "sched-daily-digest", (schedule) => ({ ...schedule, expiresAt: new Date(Date.now() - 86_400_000).toISOString() }));
