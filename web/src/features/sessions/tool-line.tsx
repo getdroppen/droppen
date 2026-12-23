@@ -503,7 +503,7 @@ export const ToolLine = memo(function ToolLine({
           data-signal={isFailed ? "failed" : undefined}
           title={item.toolName ?? undefined}
           className={cn(
-            "max-w-[9.5rem] shrink-0 truncate sm:max-w-[13rem]",
+            "min-w-0 max-w-[9.5rem] shrink truncate sm:max-w-[13rem]",
             isFailed ? "text-danger" : "text-fg",
           )}
         >
@@ -544,9 +544,7 @@ export const ToolLine = memo(function ToolLine({
             <span className="min-w-0 flex-1 truncate text-faint">{summary.hint}</span>
           )}
         </span>
-      ) : (
-        <span className="min-w-0 flex-1" />
-      )}
+      ) : null}
       <span className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap tabular-nums">
         {stats && (stats.adds > 0 || stats.dels > 0) && (
           <span data-diff="" className="inline-flex shrink-0 items-center gap-1 tabular-nums">
@@ -585,7 +583,7 @@ export const ToolLine = memo(function ToolLine({
             <span>
               {status.exitCode !== undefined ? (
                 <>
-                  <span className="hidden sm:inline">{t("failed")} · </span>
+                  <span className="hidden sm:inline @max-[28rem]/session-pane:hidden">{t("failed")} · </span>
                   <span>exit {status.exitCode}</span>
                 </>
               ) : (

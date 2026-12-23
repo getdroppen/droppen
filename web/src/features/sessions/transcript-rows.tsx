@@ -197,7 +197,7 @@ export const StepGroup = memo(function StepGroup({
     </>
   );
   return (
-    <div className={cn(allowWrap && "@container/step", inBubble ? "my-1.5" : "px-4 py-1.5")}>
+    <div className={cn(allowWrap && !inBubble && "@container/step", inBubble ? "my-1.5" : "px-4 py-1.5")}>
       <details
         ref={detailsRef}
         data-step-group=""
@@ -237,7 +237,13 @@ export const StepGroup = memo(function StepGroup({
               allowWrap
                 ? cn(
                     "flex min-h-7.5 flex-wrap items-center gap-x-1.5 gap-y-0.5 py-1 font-mono text-2xs",
-                    hasAllThreeBadges ? "@min-[24rem]/step:flex-nowrap" : "@min-[22rem]/step:flex-nowrap",
+                    inBubble
+                      ? hasAllThreeBadges
+                        ? "@min-[30.5rem]/step:flex-nowrap"
+                        : "@min-[28rem]/step:flex-nowrap"
+                      : hasAllThreeBadges
+                        ? "@min-[24rem]/step:flex-nowrap"
+                        : "@min-[22rem]/step:flex-nowrap",
                   )
                 : "flex min-h-7.5 items-center gap-1.5 py-1 font-mono text-2xs"
             }

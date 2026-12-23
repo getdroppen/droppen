@@ -3,6 +3,8 @@
  * capsules, and unfinished calls followed by assistant prose.
  * 100% synthetic data; every model/brand name is strictly "Model A".
  */
+import type { components } from "@/api/schema";
+import type { PaneNode } from "@/app/pane-tree";
 import type { MockServerState } from "../mock-transport";
 import { type Clock, createClock, SYNTHETIC_PROJECTS } from "./common";
 import {
@@ -594,6 +596,357 @@ export function applyModelABranding(state: MockServerState): MockServerState {
     presets: [],
   };
   return state;
+}
+
+const SYNTHETIC_JSON_INPUT = JSON.stringify(
+  {
+    queue: "orders-default",
+    timeoutSeconds: 60,
+    retryPolicy: {
+      strategy: "exponential-backoff",
+      maxAttempts: 4,
+      initialDelayMs: 500,
+      reason: "Confirm staging worker queue drain and retry backoff bounds before shipping the rollout",
+    },
+  },
+  null,
+  2,
+);
+
+const LONG_PROSE_REFERENCE =
+  "The staging worker pool currently runs four consumers on the orders-default queue with a sixty-second visibility timeout and exponential retry backoff capped at fifteen seconds. Each consumer flushes batch metrics every ten seconds and routes unrecoverable payloads to the dead-letter topic after four attempts.";
+
+/**
+ * Working ACP session in bubble layout with a long-prose reference turn
+ * followed by a running steps-only turn (no prose, one active shell step in
+ * the folded group, and a JSON input block on the fifth step).
+ */
+export function createStepsOnlyRunningSession(clock: Clock = createClock()): SessionRecord {
+  const summary = createSessionSummary(
+    {
+      id: "sess-steps-only-running",
+      source: "acp",
+      acpAgent: "model-a",
+      title: "Inspect staging queue worker diagnostics",
+      cwd: SYNTHETIC_PROJECTS.shopApi,
+      gitBranch: "feat/retry-bounds",
+      activity: "working",
+      status: "running",
+      pinned: true,
+      resident: createResident({
+        phase: "working",
+        turnStartedAt: clock.isoOffset(-92_000),
+      }),
+      updatedAt: clock.isoOffset(-1_000),
+      createdAt: clock.minutesAgo(6),
+    },
+    clock,
+  );
+  const items: TranscriptItem[] = [
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Summarize the current staging worker queue configuration before running live diagnostics.",
+      timestamp: clock.isoOffset(-140_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "text",
+      model: MODEL_A,
+      text: LONG_PROSE_REFERENCE,
+      timestamp: clock.isoOffset(-125_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Run the staging worker diagnostics and inspect the dispatch payload.",
+      timestamp: clock.isoOffset(-96_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "thinking",
+      text: "Check the queue worker retry policy and verify the active staging consumer before collecting diagnostics.",
+      timestamp: clock.isoOffset(-90_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-run-1",
+      text: "",
+      detail: "worker-ctl status --queue orders-default --format json",
+      timestamp: clock.isoOffset(-86_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-run-1",
+      text: "queue orders-default: 4 consumers active",
+      timestamp: clock.isoOffset(-85_732),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-run-2",
+      text: "",
+      detail: "worker-ctl watch --queue orders-default --interval 5s",
+      timestamp: clock.isoOffset(-80_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "thinking",
+      text: "Inspect the worker dispatch request payload to confirm the retry timeout and dead-letter route.",
+      timestamp: clock.isoOffset(-64_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-run-3",
+      text: "",
+      detail: SYNTHETIC_JSON_INPUT,
+      timestamp: clock.isoOffset(-60_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-run-3",
+      text: "validated 12 worker routes",
+      timestamp: clock.isoOffset(-59_580),
+    }),
+    // Short trailing shell call kept outside the fold by liveTailCut so the
+    // 5-step group above stays intact with runningCount = 1 and no wide prose.
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-run-tail",
+      text: "",
+      detail: "worker-ctl ping",
+      timestamp: clock.isoOffset(-14_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-run-tail",
+      text: "pong",
+      timestamp: clock.isoOffset(-13_820),
+    }),
+  ];
+  return modelARecord(summary, items);
+}
+
+/**
+ * Completed ACP counterpart in bubble layout: a long-prose reference bubble,
+ * a pure completed steps-only bubble (including a long MCP tool name and a
+ * failed exit-code step with JSON input), and a steps + short-prose bubble.
+ */
+export function createStepsOnlyCompletedSession(clock: Clock = createClock()): SessionRecord {
+  const summary = createSessionSummary(
+    {
+      id: "sess-steps-only-completed",
+      source: "acp",
+      acpAgent: "model-a",
+      title: "Verify staging queue worker diagnostics",
+      cwd: SYNTHETIC_PROJECTS.shopApi,
+      gitBranch: "feat/retry-bounds",
+      activity: "idle",
+      status: "idle",
+      pinned: true,
+      resident: createResident({ phase: "idle" }),
+      updatedAt: clock.minutesAgo(2),
+      createdAt: clock.minutesAgo(11),
+    },
+    clock,
+  );
+  const items: TranscriptItem[] = [
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Summarize the current staging worker queue configuration before running verification.",
+      timestamp: clock.isoOffset(-220_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "text",
+      model: MODEL_A,
+      text: LONG_PROSE_REFERENCE,
+      timestamp: clock.isoOffset(-205_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Check all staging queue worker steps and report any timeout failures.",
+      timestamp: clock.isoOffset(-190_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "thinking",
+      text: "Check the queue worker retry policy and verify the staging consumer routes.",
+      timestamp: clock.isoOffset(-185_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-done-1",
+      text: "",
+      detail: "worker-ctl status --queue orders-default",
+      timestamp: clock.isoOffset(-180_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-done-1",
+      text: "queue orders-default: 4 consumers active",
+      timestamp: clock.isoOffset(-179_732),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-done-2",
+      text: "",
+      detail: "worker-ctl verify --queue orders-default",
+      timestamp: clock.isoOffset(-170_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-done-2",
+      text: "all 4 consumers healthy",
+      timestamp: clock.isoOffset(-90_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "workspace-tools:inspect_pipeline_config",
+      toolUseId: "tu-so-done-3",
+      text: "services/worker/config/pipeline-limits.yaml",
+      detail: JSON.stringify({ service: "shop-api", section: "retry" }, null, 2),
+      timestamp: clock.isoOffset(-84_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "workspace-tools:inspect_pipeline_config",
+      resultOf: "tu-so-done-3",
+      text: "loaded retry section",
+      timestamp: clock.isoOffset(-83_150),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-done-4",
+      text: "",
+      detail: SYNTHETIC_JSON_INPUT,
+      timestamp: clock.isoOffset(-76_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-done-4",
+      isError: true,
+      meta: "exit 1",
+      text: "AssertionError: visibility timeout exceeded 45000ms threshold",
+      timestamp: clock.isoOffset(-73_200),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Confirm the dead-letter queue is empty.",
+      timestamp: clock.isoOffset(-50_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "thinking",
+      text: "Check the dead-letter queue count and recent retry metrics.",
+      timestamp: clock.isoOffset(-46_000),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-short-1",
+      text: "",
+      detail: "worker-ctl dlq count --queue orders-default",
+      timestamp: clock.isoOffset(-44_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-short-1",
+      text: "0 messages",
+      timestamp: clock.isoOffset(-43_740),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "shell",
+      toolUseId: "tu-so-short-2",
+      text: "",
+      detail: "worker-ctl metrics --queue orders-default",
+      timestamp: clock.isoOffset(-41_000),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "shell",
+      resultOf: "tu-so-short-2",
+      text: "0 retries in last 5m",
+      timestamp: clock.isoOffset(-40_550),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "text",
+      text: "Done.",
+      timestamp: clock.isoOffset(-39_000),
+    }),
+  ];
+  return modelARecord(summary, items);
+}
+
+export function createStepsOnlyBubbleSessions(clock: Clock = createClock()): SessionRecord[] {
+  return [
+    createStepsOnlyRunningSession(clock),
+    createStepsOnlyCompletedSession(clock),
+  ];
+}
+
+export function createStepsOnlySplitScreens(clock: Clock = createClock()): components["schemas"]["ScreenList"] {
+  const layout: PaneNode = {
+    type: "split",
+    id: "split-steps-narrow",
+    direction: "row",
+    ratio: 0.32,
+    children: [
+      { type: "leaf", id: "pane-steps-completed", content: { kind: "session", source: "acp", id: "sess-steps-only-completed" } },
+      { type: "leaf", id: "pane-steps-running", content: { kind: "session", source: "acp", id: "sess-steps-only-running" } },
+    ],
+  };
+  return {
+    listRevision: 1,
+    screens: [
+      {
+        id: "scr-steps-split",
+        title: "Steps narrow split",
+        emoji: "🔧",
+        layout,
+        revision: 1,
+        createdAt: clock.hoursAgo(1),
+        updatedAt: clock.minutesAgo(2),
+      },
+    ],
+  };
 }
 
 export function createRunningStepsSessions(clock: Clock = createClock()): SessionRecord[] {
