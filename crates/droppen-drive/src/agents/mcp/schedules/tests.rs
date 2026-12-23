@@ -42,14 +42,14 @@ fn the_switch_decides_which_tools_are_listed() {
 }
 
 /// Every session that lists its tools reads this list, whole and each time:
-/// more of it is a choice. The bounds are what it measured, and a tenth.
+/// more of it is a choice. The bounds are what it measured, and a tenth at most.
 #[test]
 fn the_list_of_tools_stays_small() {
     let size = |tools: Vec<ToolDef>| serde_json::to_vec(&json!({ "tools": tools })).expect("json").len();
     let (before, after) = (size(tool_definitions()), size(listed_tools(AgentSchedules::Manage)));
-    // 22,449 bytes, 3,968 of them for schedules.
+    // 23,018 bytes, 4,537 of them for schedules.
     assert!(after <= 24_700, "tools/list is {after} bytes");
-    assert!(after - before <= 4_400, "the schedule tools are {} bytes", after - before);
+    assert!(after - before <= 5_000, "the schedule tools are {} bytes", after - before);
 }
 
 /// Each tool is one request, with the session's token, the schedule in the

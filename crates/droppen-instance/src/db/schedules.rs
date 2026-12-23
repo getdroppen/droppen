@@ -54,7 +54,7 @@ pub struct RunRow {
     pub fired_ms: i64,
     /// What it did.
     pub status: String,
-    /// The session it started.
+    /// The session it started, or sent its message to.
     pub session_ref: Option<String>,
     /// When that session's first turn ended.
     pub finished_ms: Option<i64>,
@@ -235,6 +235,22 @@ impl Schedules<'_> {
                      ORDER BY fired_ms DESC, rowid DESC LIMIT 1"
                 ),
                 rusqlite::params![schedule_id, status],
+                run_of,
+            )
+            .optional()
+    }
+
+    /// A schedule's newest run whose message was handed to `session_ref`
+    /// (`delivered`, or `queued` there).
+    pub fn newest_message_run(&self, schedule_id: &str, session_ref: &str) -> StoreResult<Option<RunRow>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLUMNS} FROM schedule_runs
+                     WHERE schedule_id = ?1 AND session_ref = ?2 AND status IN ('delivered', 'queued')
+                     ORDER BY fired_ms DESC, rowid DESC LIMIT 1"
+                ),
+                [schedule_id, session_ref],
                 run_of,
             )
             .optional()

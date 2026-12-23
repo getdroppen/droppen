@@ -185,7 +185,9 @@ fn why_it_waits_is_said() {
         (None, "it names no permission mode"),
     ] {
         let action = start(permission, |_| {});
-        let ScheduleAction::StartSession(start) = &action;
+        let ScheduleAction::StartSession(start) = &action else {
+            panic!("a start")
+        };
         let told = notice(start, permission.is_none());
         assert!(told.contains(why), "{permission:?}: {told}");
         assert_eq!(told.contains("`permission` away (null)"), permission.is_some(), "{permission:?}: {told}");

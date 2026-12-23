@@ -1,12 +1,13 @@
 //! Schedules: at a time, or every time an expression comes round, do something.
 //!
-//! The something is an [`model::ScheduleAction`]. Today there is one, starting a new
-//! session in a directory with a prompt; the action is an enum, and the store
-//! keeps its kind and its target as columns, so another can be added without
-//! moving any data. A schedule is either recurring (a cron expression) or a
-//! one-shot (a moment), and every time it is acted on leaves a run
-//! ([`model::ScheduleRun`]): what was due, what happened, the session it
-//! started and how that session's first turn ended.
+//! The something is a [`model::ScheduleAction`]: starting a new session in a
+//! directory with a prompt, or sending a message to a session that is there.
+//! The action is an enum, and the store keeps its kind and its target as
+//! columns, so another can be added without moving any data. A schedule is
+//! either recurring (a cron expression) or a one-shot (a moment), and every
+//! time it is acted on leaves a run ([`model::ScheduleRun`]): what was due,
+//! what happened, the session it started and how that session's first turn
+//! ended, or the session it sent its message to.
 //!
 //! # Which CLI
 //!
@@ -38,6 +39,8 @@
 //!   binary before this one, and taken in when this one starts;
 //! * [`timing`] — next times, jitter, and what a tick does about a time;
 //! * [`cron`] — the expression;
+//! * [`launch`] — how a run starts its session;
+//! * [`message`] — how a run sends its message;
 //! * [`runner`] — the five-second loop, and everything it does when a
 //!   schedule is due;
 //! * [`alerts`] — how a started session's first turn is told to its run;
@@ -67,6 +70,7 @@ pub(crate) mod compat;
 pub mod cron;
 pub(crate) mod launch;
 pub(crate) mod legacy;
+pub(crate) mod message;
 pub mod model;
 pub mod runner;
 pub(crate) mod store;

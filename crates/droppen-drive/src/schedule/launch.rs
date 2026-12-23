@@ -5,7 +5,8 @@
 //! the default rule's, and its prompt goes as written. Any other schedule
 //! starts as `start_session` does ([`start()`]): the same checks, the same
 //! defaults and the same launch, with `schedule/<id>` as the session's creator
-//! and the schedule's envelope around its prompt.
+//! and the schedule's envelope around its prompt. A schedule that sends a
+//! message starts none; see [`super::message`].
 
 use std::time::{Duration, SystemTime};
 
@@ -124,14 +125,7 @@ pub(super) async fn start(state: &ScheduleState, claim: &Claim, action: &StartSe
     // `reportTo` since archived does not stop the run; the run says so, and
     // so does the phone.
     let warning = archived_report_to(state, checked.report_to.as_deref()).await;
-    let origin = start::Origin::Schedule(start::ScheduleRunRef {
-        schedule_id: claim.schedule_id.clone(),
-        name: claim.name.clone(),
-        run_id: claim.run_id.clone(),
-        trigger: trigger_word(claim.trigger),
-        scheduled_for: store::iso_ms(claim.scheduled_ms),
-        late_by: Duration::from_millis(u64::try_from(claim.fired_ms.saturating_sub(claim.scheduled_ms)).unwrap_or(0)),
-    });
+    let origin = start::Origin::Schedule(run_ref(claim));
     let receipts = action.status_receipts.0.unwrap_or(true);
     let started = match start::launch(drive.clone(), state.global.clone(), checked, receipts, origin).await {
         Ok(started) => started,
@@ -151,6 +145,18 @@ pub(super) async fn start(state: &ScheduleState, claim: &Claim, action: &StartSe
         super::runner::alert(&state.paths, "a scheduled session started with a problem", &claim.name, &warning).await;
     }
     recorded
+}
+
+/// The run `claim` made, as an envelope names it.
+pub(super) fn run_ref(claim: &Claim) -> start::ScheduleRunRef {
+    start::ScheduleRunRef {
+        schedule_id: claim.schedule_id.clone(),
+        name: claim.name.clone(),
+        run_id: claim.run_id.clone(),
+        trigger: trigger_word(claim.trigger),
+        scheduled_for: store::iso_ms(claim.scheduled_ms),
+        late_by: Duration::from_millis(u64::try_from(claim.fired_ms.saturating_sub(claim.scheduled_ms)).unwrap_or(0)),
+    }
 }
 
 /// The word a run's trigger has in its envelope.

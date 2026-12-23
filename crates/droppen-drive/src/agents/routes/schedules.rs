@@ -6,13 +6,14 @@
 //! * a session's schedule that is not known to be safe waits for a person
 //!   ([`crate::schedule::approval`]), and there is no route here to approve one;
 //! * a recurring one leaves five minutes between its runs;
-//! * a run by hand counts against the hour's scheduled starts;
+//! * a run by hand counts against the hour's scheduled starts, or, where it sends
+//!   a message, against the hour's messages to that session;
 //! * `[agents] schedules` can take away the changes, or all of it. Every
 //!   request is checked against it, so it holds for sessions that were open
 //!   before it changed.
 //!
-//! What a session sees is cut to what it needs: prompts are clipped, except
-//! where it asks for one schedule by its id.
+//! What a session sees is cut to what it needs: prompts and messages are
+//! clipped, except where it asks for one schedule by its id.
 
 use gotcha::axum::http::StatusCode;
 use gotcha::{Json, State};
@@ -26,15 +27,16 @@ use droppen_http::SendResult;
 
 use crate::schedule::approval::{self, Writer};
 use crate::schedule::model::{
-    Schedule, ScheduleAction, ScheduleRun, ScheduleRunList, ScheduleRunsQuery, ScheduleStatus, StartSessionAction, UnsupportedSchedule,
+    Schedule, ScheduleAction, ScheduleRun, ScheduleRunList, ScheduleRunsQuery, ScheduleStatus, SendMessageAction, StartSessionAction,
+    UnsupportedSchedule,
 };
 use crate::schedule::{api, store, write_failed, ScheduleState};
 
 use super::super::token::AgentsCaller;
 use super::resolve::{validate_caller, validate_idempotency_key};
 
-/// How much of a prompt a list shows, in characters.
-const PROMPT_SHOWN: usize = 200;
+/// How much of a prompt or a message a list shows, in characters.
+const TEXT_SHOWN: usize = 200;
 /// How many schedules a page of the list holds when the query does not say,
 /// and at most.
 const PAGE: (usize, usize) = (50, 200);
@@ -61,9 +63,11 @@ pub struct ListAgentSchedulesQuery {
     pub state: Option<ScheduleStatus>,
     /// Only those whose sessions report to this one.
     pub report_to: Option<String>,
+    /// Only those that send a message to this session.
+    pub target: Option<String>,
     /// Only those this session created.
     pub created_by: Option<String>,
-    /// Only those whose directory is this one or below it.
+    /// Only those that start their sessions in this directory or below it.
     pub cwd: Option<String>,
     /// How many to leave out from the start.
     pub offset: Option<usize>,
@@ -75,12 +79,16 @@ pub struct ListAgentSchedulesQuery {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSchedule {
-    /// The schedule, its prompt clipped where `prompt_truncated` says so.
+    /// The schedule, its prompt or its message clipped where
+    /// `prompt_truncated` or `message_truncated` says so.
     #[serde(flatten)]
     schedule: Schedule,
     /// Whether the prompt goes on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     prompt_truncated: bool,
+    /// Whether the message goes on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    message_truncated: bool,
     /// Whether an earlier request under the same key made it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     duplicate: bool,
@@ -102,22 +110,34 @@ pub struct ListAgentSchedulesResponse {
 }
 
 impl AgentSchedule {
-    /// `schedule`, whole or with its prompt clipped.
+    /// `schedule`, whole or with what it says clipped.
     fn new(mut schedule: Schedule, whole: bool) -> Self {
-        let ScheduleAction::StartSession(start) = &mut schedule.action;
-        let notice = (schedule.state == ScheduleStatus::NeedsApproval).then(|| approval::notice(start, schedule.legacy_start));
-        let end = start.prompt.char_indices().nth(PROMPT_SHOWN).map(|(at, _)| at);
-        let clipped = end.filter(|_| !whole);
-        if let Some(end) = clipped {
-            start.prompt.truncate(end);
-        }
+        let waits = schedule.state == ScheduleStatus::NeedsApproval;
+        let (notice, prompt_truncated, message_truncated) = match &mut schedule.action {
+            ScheduleAction::StartSession(start) => {
+                let notice = waits.then(|| approval::notice(start, schedule.legacy_start));
+                (notice, !whole && clip(&mut start.prompt), false)
+            }
+            // It never waits: any session may send a message.
+            ScheduleAction::SendMessage(send) => (None, false, !whole && clip(&mut send.message)),
+        };
         Self {
             notice,
             schedule,
-            prompt_truncated: clipped.is_some(),
+            prompt_truncated,
+            message_truncated,
             duplicate: false,
         }
     }
+}
+
+/// Cut `text` to what a list shows of it. Says whether there was more.
+fn clip(text: &mut String) -> bool {
+    let end = text.char_indices().nth(TEXT_SHOWN).map(|(at, _)| at);
+    if let Some(end) = end {
+        text.truncate(end);
+    }
+    end.is_some()
 }
 
 /// The caller, if it may be on the bus and may do this with schedules:
@@ -135,19 +155,29 @@ async fn allowed(state: &ScheduleState, caller: &AgentsCaller, changes: bool) ->
     Ok(Writer::Agent(caller.key()))
 }
 
-/// The action fields of a request, `self` as its `reportTo` made the caller's
-/// ref. Whether another one is a ref is for the schedule routes to say
-/// (`api::check_report_to`).
+/// The action fields of a request, `self` as its `reportTo` or its `target`
+/// made the caller's ref. Whether another one is a session is for the schedule
+/// routes to say.
 fn action_fields(value: Value, caller: &AgentsCaller) -> Result<Map<String, Value>, ApiError> {
     let Value::Object(mut action) = value else {
         return Err(ApiError::bad_request("`action` must be an object"));
     };
-    if let Some(Value::String(to)) = action.get_mut("reportTo") {
-        if to.trim() == "self" {
-            *to = caller.key();
+    for field in ["reportTo", "target"] {
+        if let Some(Value::String(session)) = action.get_mut(field) {
+            if session.trim() == "self" {
+                *session = caller.key();
+            }
         }
     }
     Ok(action)
+}
+
+/// The `kind` an action of a request has: `start_session` where it says none.
+fn kind_of(action: &Map<String, Value>) -> Option<&str> {
+    match action.get("kind") {
+        None => Some("start_session"),
+        Some(kind) => kind.as_str(),
+    }
 }
 
 /// `body` as the request type of the schedule routes, which refuses a field it
@@ -156,9 +186,10 @@ fn action_fields(value: Value, caller: &AgentsCaller) -> Result<Map<String, Valu
 fn read_body<T: serde::de::DeserializeOwned>(body: Map<String, Value>) -> Result<T, ApiError> {
     deserialize_json(Value::Object(body).to_string().as_bytes()).map_err(|error| {
         ApiError::bad_request(format!(
-            "{error}. A schedule takes {}; its trigger `cron` or `at`; its action {}",
+            "{error}. A schedule takes {}; its trigger `cron` or `at`; its action kind `start_session` with {}, or kind `send_message` with {}",
             FIELDS.join(", "),
-            StartSessionAction::KEYS.join(", ")
+            StartSessionAction::KEYS.join(", "),
+            SendMessageAction::KEYS.join(", ")
         ))
     })
 }
@@ -175,7 +206,7 @@ pub async fn list_agent_schedules(
         Some(raw) if !raw.is_empty() => Some(raw.to_string()),
         _ => None,
     };
-    let (report_to, created_by) = (named(&query.report_to), named(&query.created_by));
+    let (report_to, target, created_by) = (named(&query.report_to), named(&query.target), named(&query.created_by));
     let cwd = query
         .cwd
         .as_deref()
@@ -183,12 +214,20 @@ pub async fn list_agent_schedules(
         .filter(|cwd| !cwd.as_os_str().is_empty());
     let all = store::list(&store::db(&state.paths)).map_err(write_failed)?;
     let asked = |schedule: &Schedule| {
-        let ScheduleAction::StartSession(start) = &schedule.action;
-        query.id.as_ref().is_none_or(|id| *id == schedule.id)
+        let about_it = match &schedule.action {
+            ScheduleAction::StartSession(start) => {
+                target.is_none()
+                    && report_to.as_ref().is_none_or(|session| start.report_to.0.as_ref() == Some(session))
+                    && cwd.as_ref().is_none_or(|cwd| std::path::Path::new(&start.cwd).starts_with(cwd))
+            }
+            ScheduleAction::SendMessage(send) => {
+                target.as_ref().is_none_or(|session| *session == send.target) && report_to.is_none() && cwd.is_none()
+            }
+        };
+        about_it
+            && query.id.as_ref().is_none_or(|id| *id == schedule.id)
             && query.state.is_none_or(|state| state == schedule.state)
-            && report_to.as_ref().is_none_or(|session| start.report_to.0.as_ref() == Some(session))
             && created_by.as_ref().is_none_or(|session| schedule.created_by.0.as_ref() == Some(session))
-            && cwd.as_ref().is_none_or(|cwd| std::path::Path::new(&start.cwd).starts_with(cwd))
     };
     let schedules: Vec<Schedule> = all.schedules.into_iter().filter(asked).collect();
     // No filter leaves one of these out: what it would go by may be what is
@@ -215,7 +254,7 @@ pub async fn list_agent_schedules(
 
 /// `POST /api/agents/schedules` — create a schedule: the body of
 /// `POST /api/schedules`, with an `idempotencyKey`, and an action whose `kind`
-/// and `source` may be left out.
+/// may be left out, for a start, and the `source` of one.
 pub async fn create_agent_schedule(
     State(state): State<ScheduleState>,
     caller: AgentsCaller,
@@ -230,8 +269,10 @@ pub async fn create_agent_schedule(
     };
     if let Some(action) = body.remove("action") {
         let mut action = action_fields(action, &caller)?;
-        action.entry("kind").or_insert_with(|| "start_session".into());
-        action.entry("source").or_insert_with(|| "claude".into());
+        if kind_of(&action) == Some("start_session") {
+            action.entry("kind").or_insert_with(|| "start_session".into());
+            action.entry("source").or_insert_with(|| "claude".into());
+        }
         body.insert("action".to_string(), Value::Object(action));
     }
     let (schedule, duplicate) = api::create(&state, &writer, read_body(body)?, key.as_deref()).await?;
@@ -243,7 +284,8 @@ pub async fn create_agent_schedule(
 
 /// `PATCH /api/agents/schedules/{id}` — change a schedule: the body of
 /// `PATCH /api/schedules/{id}`, except that `action` changes the fields it
-/// names and leaves the rest, `null` taking one away.
+/// names and leaves the rest, `null` taking one away. One of another `kind` is
+/// a new action, whole: the old one's fields say nothing about it.
 pub async fn update_agent_schedule(
     State(state): State<ScheduleState>,
     caller: AgentsCaller,
@@ -264,12 +306,20 @@ pub async fn update_agent_schedule(
         let (Some(current), Some(Ok(Value::Object(mut action)))) = (&current, current.as_ref().map(serde_json::to_value)) else {
             return Err(ApiError::internal("the schedule's action cannot be read"));
         };
-        for (field, value) in action_fields(changes, &caller)? {
-            // One it does not have stays in, to be refused.
-            match value.is_null() && current.has_key(&field) {
-                true => action.remove(&field),
-                false => action.insert(field, value),
-            };
+        let changes = action_fields(changes, &caller)?;
+        if changes.get("kind").is_some_and(|kind| Some(kind) != action.get("kind")) {
+            action = changes;
+            if kind_of(&action) == Some("start_session") {
+                action.entry("source").or_insert_with(|| "claude".into());
+            }
+        } else {
+            for (field, value) in changes {
+                // One it does not have stays in, to be refused.
+                match value.is_null() && current.has_key(&field) {
+                    true => action.remove(&field),
+                    false => action.insert(field, value),
+                };
+            }
         }
         body.insert("action".to_string(), Value::Object(action));
         read = stored.body.map(|body| body.action);

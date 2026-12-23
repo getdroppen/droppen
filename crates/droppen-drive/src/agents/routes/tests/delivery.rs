@@ -588,3 +588,173 @@ async fn an_expired_questions_answer_whose_client_goes_away_is_delivered_once_or
     );
     server.abort();
 }
+
+/// Every answer, refusal, envelope and audit entry of `send_message`, whole:
+/// what a session reads of its own send does not change with who else sends
+/// the same way.
+#[tokio::test]
+async fn what_a_send_answers_wraps_and_records_word_for_word() {
+    let (dir, state, cfg) = sender_and_target();
+    let chats = chats_cwd(&state.paths).to_string_lossy().into_owned();
+    add_session(dir.path(), &cfg, "chat", SessionScope::Owned, &chats);
+    add_session(dir.path(), &cfg, "archived", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "external", SessionScope::External, "/repo");
+    add_session(dir.path(), &cfg, "stubborn", SessionScope::Owned, "/repo");
+    {
+        let mut cfg = cfg.lock().unwrap();
+        cfg.archived.insert((Source::Claude, "archived".to_string()));
+        for busy in ["target", "stubborn"] {
+            cfg.busy_sessions.insert((Source::Claude, busy.to_string()));
+            cfg.residents.insert((Source::Claude, busy.to_string()));
+        }
+        cfg.refuse_steer_for
+            .insert((Source::Claude, "stubborn".to_string()), "no steering here".to_string());
+    }
+    let answer = |to: &'static str, message: &'static str, delivery: SendDeliveryMode, reason: Option<&'static str>| {
+        let body = SendAgentMessageBody {
+            target: to.to_string(),
+            message: message.to_string(),
+            delivery,
+            queue_position: None,
+            reason: reason.map(str::to_string),
+            idempotency_key: None,
+        };
+        let state = state.clone();
+        async move {
+            match send_agent_message(State(state), caller_of("sender"), ApiJson(body)).await {
+                Ok(sent) => {
+                    let mut said = serde_json::to_value(sent.0).expect("json");
+                    assert!(said["qid"].take().is_string());
+                    format!("200 {said}")
+                }
+                Err(refused) => format!("{} {}", refused.status().as_u16(), refused.body()),
+            }
+        }
+    };
+    use SendDeliveryMode::{Interrupt, Queue, Steer};
+    let expected = [
+        (
+            "claude/target",
+            " one ",
+            Queue,
+            None,
+            r#"200 {"accepted":true,"queued":true,"deliveryStatus":"queued","qid":null,"queuePosition":1,"queueEnd":"tail","target":"claude/target","hop":1}"#,
+        ),
+        (
+            "claude/target",
+            "two",
+            Steer,
+            Some(" why "),
+            r#"200 {"accepted":true,"queued":false,"deliveryStatus":"steered","qid":null,"target":"claude/target","hop":1}"#,
+        ),
+        (
+            "claude/target",
+            "three",
+            Interrupt,
+            None,
+            r#"200 {"accepted":true,"queued":true,"deliveryStatus":"queued","qid":null,"queuePosition":2,"queueEnd":"head","interrupted":true,"target":"claude/target","hop":1}"#,
+        ),
+        (
+            "claude/stubborn",
+            "four",
+            Steer,
+            None,
+            r#"200 {"accepted":true,"queued":true,"deliveryStatus":"queued","qid":null,"queuePosition":1,"queueEnd":"head","steerNote":"no steering here; message remains queued (use delivery='interrupt' to cancel the active turn first)","target":"claude/stubborn","hop":1}"#,
+        ),
+        (
+            "claude/sender",
+            "five",
+            Queue,
+            None,
+            r#"400 {"error":"cannot send a message to yourself"}"#,
+        ),
+        ("claude/target", "  ", Queue, None, r#"400 {"error":"message is empty"}"#),
+        (
+            "claude/nobody",
+            "six",
+            Queue,
+            None,
+            r#"404 {"error":"target session not found: claude/nobody"}"#,
+        ),
+        (
+            "claude/archived",
+            "six",
+            Queue,
+            None,
+            r#"404 {"error":"target session not found: claude/archived"}"#,
+        ),
+        (
+            "claude/chat",
+            "six",
+            Queue,
+            None,
+            r#"404 {"error":"target session not found: claude/chat"}"#,
+        ),
+        (
+            "claude/external",
+            "six",
+            Queue,
+            None,
+            r#"404 {"error":"target session not found: claude/external"}"#,
+        ),
+        ("@nobody", "six", Queue, None, r#"404 {"error":"target agent not found: @nobody"}"#),
+    ];
+    for (to, message, delivery, reason, words) in expected {
+        assert_eq!(answer(to, message, delivery, reason).await, words, "{to} {message}");
+    }
+    cfg.lock().unwrap().fail_send = true;
+    assert_eq!(
+        answer("claude/target", "seven", Queue, None).await,
+        r#"409 {"error":"simulated send failure"}"#,
+        "refused by the target"
+    );
+    cfg.lock().unwrap().fail_send = false;
+    for _ in 0..3 {
+        assert!(answer("claude/target", "again", Queue, None).await.starts_with("200 "));
+    }
+    assert_eq!(
+        answer("claude/target", "eight", Queue, None).await,
+        r#"429 {"error":"cross-session rate limit reached for this target; wait before sending again"}"#,
+        "three before, three again, and none for the refused one"
+    );
+
+    let sent = cfg.lock().unwrap().delivered_texts.clone();
+    assert_eq!(
+        sent[0],
+        (
+            "target".to_string(),
+            "<cross-session-message from=\"claude/sender\" from-name=\"claude: session sender\" hop=\"1\">\n\none\n</cross-session-message>"
+                .to_string()
+        )
+    );
+    let mut rows = store::list_audit(&state.paths, None, 100);
+    rows.sort_by_key(|row| row.id);
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            assert!(row.request_id.is_some(), "the queue id");
+            format!(
+                "{} {} {} {} | {}",
+                row.caller_ref,
+                row.action,
+                row.target_ref.as_deref().unwrap_or("-"),
+                row.summary,
+                row.reason.as_deref().unwrap_or("-")
+            )
+        })
+        .collect();
+    let queued = "claude/sender send_message claude/target sent cross-session message (delivery=queue, queue=tail, status=queued, hop=1, interrupted=false) | -";
+    assert_eq!(
+        rows,
+        [
+            queued,
+            "claude/sender send_message claude/target sent cross-session message (delivery=steer, queue=head, status=steered, hop=1, interrupted=false) | why",
+            "claude/sender send_message claude/target sent cross-session message (delivery=interrupt, queue=head, status=queued, hop=1, interrupted=true) | -",
+            "claude/sender send_message claude/stubborn sent cross-session message (delivery=steer, queue=head, status=queued, hop=1, interrupted=false) | -",
+            queued,
+            queued,
+            queued,
+        ],
+        "and none for what was refused"
+    );
+}

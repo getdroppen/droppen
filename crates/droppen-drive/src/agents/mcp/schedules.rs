@@ -37,13 +37,14 @@ fn reading() -> [ToolDef; 2] {
     [
         ToolDef {
             name: "list_schedules",
-            description: "List this device's schedules with their state, next time and newest run. Prompts are clipped; pass id for one schedule in full. 'unsupported' are schedules a newer version made: they do not run here and can only be deleted.",
+            description: "List this device's schedules with their state, next time and newest run. Prompts and messages are clipped; pass id for one schedule in full. 'unsupported' are schedules a newer version made: they do not run here and can only be deleted.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" },
                     "state": { "type": "string", "enum": ["active", "paused", "completed", "expired", "needs_approval"] },
                     "reportTo": { "type": "string", "description": "Session ref, or 'self'." },
+                    "target": { "type": "string", "description": "Session ref, or 'self'." },
                     "createdBy": { "type": "string", "description": "Session ref, or 'self'." },
                     "cwd": { "type": "string", "description": "This directory and below." },
                     "offset": { "type": "integer", "minimum": 0 },
@@ -54,7 +55,7 @@ fn reading() -> [ToolDef; 2] {
         },
         ToolDef {
             name: "list_schedule_runs",
-            description: "A schedule's runs, newest first: when, what became of it, the session it started and how that session's first turn ended.",
+            description: "A schedule's runs, newest first: when, what became of it, the session it started or messaged (with the qid) and how that session's first turn ended.",
             input_schema: json!({
                 "type": "object",
                 "required": ["id"],
@@ -74,17 +75,17 @@ fn changing() -> [ToolDef; 4] {
     [
         ToolDef {
             name: "create_schedule",
-            description: "Create a schedule that starts a new session at a time or on a cron, and goes on doing so when this session is gone. One whose permission mode is dangerous or not known (any an ACP agent has) is stored as needs_approval and does not run until a person approves it in the Droppen web app: tell them so.",
+            description: "Create a schedule that starts a new session, or sends a message to an existing one, at a time or on a cron, and goes on doing so when this session is gone. A start whose permission mode is dangerous or not known (any an ACP agent has) is stored as needs_approval and does not run until a person approves it in the Droppen web app: tell them so.",
             input_schema: json!({
                 "type": "object",
                 "required": ["trigger", "action"],
                 "properties": {
                     "name": { "type": "string" },
                     "trigger": { "type": "object", "description": "{\"cron\": \"0 9 * * 1-5\"} (five fields, the server's local time, runs at least 5 minutes apart) or {\"at\": \"2027-03-12T09:00:00+09:00\"} (once)." },
-                    "action": { "type": "object", "required": ["cwd", "prompt"], "description": "What start_session takes: source (default claude), cwd, prompt, and optionally acpAgent, account, model, effort, permission, title ({date} and {time} are filled in), reportTo (session ref or 'self'; none by default) and statusReceipts. Also afterRun: 'keep' (default) or 'archive' the session once its turn is over." },
+                    "action": { "type": "object", "description": "To start a session, what start_session takes: source (default claude), cwd, prompt, and optionally acpAgent, account, model, effort, permission, title ({date} and {time} are filled in), reportTo (session ref or 'self'; none by default) and statusReceipts. Also afterRun: 'keep' (default) or 'archive' the session once its turn is over. To send a message: {\"kind\": \"send_message\", \"target\": session ref or 'self', \"message\", \"ifBusy\": \"queue\" (default) or \"skip\" while the target is busy}; it never interrupts, and sends no second one while its last one still waits there." },
                     "enabled": { "type": "boolean" },
                     "jitterSeconds": { "type": "integer", "minimum": 0, "maximum": 900 },
-                    "overlap": { "type": "string", "enum": ["skip", "allow"], "description": "While the previous run's session still works (default skip)." },
+                    "overlap": { "type": "string", "enum": ["skip", "allow"], "description": "While the previous run's session still works (default skip); a message has ifBusy instead." },
                     "missed": { "type": "string", "enum": ["skip", "run_once"], "description": "A time that went by while the server was down (default skip for cron, run_once for at)." },
                     "expiresAt": { "type": "string", "description": "RFC 3339, when a cron schedule ends." },
                     "maxRuns": { "type": "integer", "minimum": 1 },
@@ -95,7 +96,7 @@ fn changing() -> [ToolDef; 4] {
         },
         ToolDef {
             name: "update_schedule",
-            description: "Change a schedule; what you leave out stays. enabled pauses or resumes it. action changes the fields it names, null taking one away, e.g. {\"action\": {\"reportTo\": \"self\"}}. When its permission is dangerous or not known, changing what it runs, its name or how long it goes on, or starting it over once it is finished, makes it wait for approval again.",
+            description: "Change a schedule; what you leave out stays. enabled pauses or resumes it. action changes the fields it names, null taking one away; another kind needs the whole action. E.g. {\"action\": {\"reportTo\": \"self\"}}. When its permission is dangerous or not known, changing what it runs, its name or how long it goes on, or starting it over once it is finished, makes it wait for approval again.",
             input_schema: json!({
                 "type": "object",
                 "required": ["id"],

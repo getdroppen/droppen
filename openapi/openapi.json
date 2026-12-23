@@ -5538,11 +5538,11 @@
             "description": "The newest run."
           },
           "legacyStart": {
-            "description": "A task made by the scheduled-task routes, or brought over from them.\nIt starts exactly as those tasks always have: an unset model, effort or\npermission is left to the CLI's own default, and the prompt is sent as\nwritten. Otherwise an unset permission is the provider's safe mode, an\nunset model and effort New Session's defaults, and the prompt arrives in\nan envelope that says which schedule and run sent it.",
+            "description": "A task made by the scheduled-task routes, or brought over from them.\nIt starts exactly as those tasks always have: an unset model, effort or\npermission is left to the CLI's own default, and the prompt is sent as\nwritten. Otherwise an unset permission is the provider's safe mode, an\nunset model and effort New Session's defaults, and the prompt arrives in\nan envelope that says which schedule and run sent it. Never one that\nsends a message.",
             "type": "boolean"
           },
           "maxRuns": {
-            "description": "How many sessions a recurring schedule starts before it is done.",
+            "description": "How many sessions a recurring schedule starts, or messages it sends,\nbefore it is done.",
             "nullable": true,
             "type": "integer"
           },
@@ -5569,7 +5569,7 @@
             "type": "string"
           },
           "runCount": {
-            "description": "How many sessions its time has started so far (manual runs are not\ncounted).",
+            "description": "How many its time has started or sent so far (manual runs are not\ncounted).",
             "type": "integer"
           },
           "state": {
@@ -5684,6 +5684,36 @@
             ],
             "title": "start_session",
             "type": "object"
+          },
+          {
+            "description": "Send a message to a session that is there.",
+            "properties": {
+              "ifBusy": {
+                "$ref": "#/components/schemas/ScheduleIfBusy",
+                "description": "What to do while the session is busy; `queue` when absent."
+              },
+              "kind": {
+                "enum": [
+                  "send_message"
+                ],
+                "type": "string"
+              },
+              "message": {
+                "description": "The message, at most 16 KiB.",
+                "type": "string"
+              },
+              "target": {
+                "description": "The session, `<source>/<id>`. An agent's name is taken as well, and the\nref it stands for then is what is stored.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "target",
+              "message"
+            ],
+            "title": "send_message",
+            "type": "object"
           }
         ]
       },
@@ -5790,7 +5820,7 @@
             "type": "integer"
           },
           "maxRuns": {
-            "description": "How many sessions a recurring schedule starts before it is done.",
+            "description": "How many sessions a recurring schedule starts, or messages it sends,\nbefore it is done.",
             "type": "integer"
           },
           "missed": {
@@ -5803,7 +5833,7 @@
           },
           "overlap": {
             "$ref": "#/components/schemas/ScheduleOverlap",
-            "description": "Defaults to `skip`."
+            "description": "Defaults to `skip`; the only one there is for a message."
           },
           "trigger": {
             "$ref": "#/components/schemas/ScheduleTrigger",
@@ -5815,6 +5845,14 @@
           "action"
         ],
         "type": "object"
+      },
+      "ScheduleIfBusy": {
+        "description": "What a schedule does with its message while the session it goes to is busy:\na turn going on, messages waiting, or a permission or a question open.\n\nWith either, a run whose schedule's last message still waits in that\nsession's queue sends none: there is never more than one of them there.",
+        "enum": [
+          "queue",
+          "skip"
+        ],
+        "type": "string"
       },
       "ScheduleList": {
         "description": "`GET /api/schedules`.",
@@ -5854,7 +5892,7 @@
         "type": "string"
       },
       "ScheduleOverlap": {
-        "description": "What a recurring schedule does when the previous run's session is still\nworking.",
+        "description": "What a recurring schedule does when the session its previous run started is\nstill working. One that sends a message has `ifBusy` for that, and is always\n`skip` here.",
         "enum": [
           "skip",
           "allow"
@@ -5899,7 +5937,12 @@
           },
           "outcome": {
             "$ref": "#/components/schemas/ScheduleRunOutcome",
-            "description": "How that session's first turn ended, once it has."
+            "description": "How the first turn of a session it started ended, once it has."
+          },
+          "qid": {
+            "description": "The id of its message in that session's queue.",
+            "nullable": true,
+            "type": "string"
           },
           "runId": {
             "description": "Stable id, a uuid v4; also the `run` the session's first message names.",
@@ -5914,7 +5957,7 @@
             "type": "string"
           },
           "sessionRef": {
-            "description": "The session it started, `<source>/<id>`.",
+            "description": "The session it started, or sent its message to, `<source>/<id>`.",
             "nullable": true,
             "type": "string"
           },
@@ -5927,7 +5970,7 @@
             "description": "How it came about."
           },
           "warning": {
-            "description": "Something worth knowing that did not stop the run, such as a\n`reportTo` that was archived when it started.",
+            "description": "Something worth knowing that is no failure, such as a `reportTo` that\nwas archived when it started, or why a message was not sent.",
             "nullable": true,
             "type": "string"
           }
@@ -5941,6 +5984,7 @@
           "status",
           "lateByMs",
           "sessionRef",
+          "qid",
           "outcome",
           "finishedAt",
           "durationMs",
@@ -5991,6 +6035,8 @@
         "description": "What a run did.",
         "enum": [
           "started",
+          "delivered",
+          "queued",
           "skipped_busy",
           "skipped_missed",
           "failed"
@@ -14080,7 +14126,17 @@
                 }
               }
             },
-            "description": "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take"
+            "description": "Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The session a message is to go to was not found"
           },
           "409": {
             "content": {
@@ -14090,7 +14146,7 @@
                 }
               }
             },
-            "description": "This instance already holds the maximum number of schedules that are not completed or expired"
+            "description": "This instance already holds the maximum number of schedules that are not completed or expired, or the session a message is to go to is archived or cannot be sent one"
           }
         },
         "summary": "Create a schedule",
@@ -14185,7 +14241,7 @@
                 }
               }
             },
-            "description": "Unusable trigger, rule, working directory, prompt, or a flag value this CLI does not take"
+            "description": "Unusable trigger, rule, working directory, prompt or message, or a flag value this CLI does not take"
           },
           "404": {
             "content": {
@@ -14195,7 +14251,7 @@
                 }
               }
             },
-            "description": "Schedule not found"
+            "description": "Schedule not found, or the session a message is to go to"
           },
           "409": {
             "content": {
@@ -14205,7 +14261,7 @@
                 }
               }
             },
-            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, or it uses something this version does not know"
+            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message is to go to is archived or cannot be sent one"
           }
         },
         "summary": "Update a schedule",

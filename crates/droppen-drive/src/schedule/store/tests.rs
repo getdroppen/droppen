@@ -48,7 +48,7 @@ fn a_schedule_this_binary_does_not_know_all_of_is_left_alone() {
             with(r#""prompt":"go""#, r#""prompt":"go","sandbox":"strict""#),
             "action.sandbox",
         ),
-        ("active", with(r#""start_session""#, r#""send_message""#), "action.kind \"send_message\""),
+        ("active", with(r#""start_session""#, r#""wave_at""#), "action.kind \"wave_at\""),
         (
             "active",
             with(r#""cwd":"/w""#, r#""cwd":"/w","afterRun":"delete""#),

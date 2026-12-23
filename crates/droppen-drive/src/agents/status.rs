@@ -679,6 +679,25 @@ impl StatusReceipts {
             .unwrap_or_default()
     }
 
+    /// Of the same inputs, how deep in a chain each is and whether it is a
+    /// person's, for a test.
+    #[cfg(test)]
+    pub(crate) fn chains_waiting(&self, session: &str) -> Vec<(u32, bool)> {
+        let tracker = self.tracker();
+        let inputs = tracker.sessions.get(session).map(|track| track.inputs.iter());
+        inputs
+            .into_iter()
+            .flatten()
+            .map(|input| (input.depth, input.kind == InputKind::User))
+            .collect()
+    }
+
+    /// Have the turn `session` ended just now be `depth` deep, for a test.
+    #[cfg(test)]
+    pub(crate) fn turn_was(&self, session: &str, depth: u32) {
+        self.tracker().sessions.entry(session.to_string()).or_default().last_depth = Some((depth, Instant::now()));
+    }
+
     /// The longest a `turn_end` is held for the sessions its subject started:
     /// `[agents] status_turn_end_hold_minutes` (falling back to legacy
     /// `status_waiting_minutes`, default 5).

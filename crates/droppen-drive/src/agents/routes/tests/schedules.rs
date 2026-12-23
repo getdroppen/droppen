@@ -12,7 +12,7 @@ use crate::schedule::model::{ScheduleAction, ScheduleApprovedRun, ScheduleRunsQu
 use crate::schedule::{approval, runner, store as schedules, testing, ScheduleState};
 
 /// The harness with the session `boss` on it, and a directory to work in.
-fn with_boss() -> (tempfile::TempDir, ScheduleState, Arc<Mutex<HarnessConfig>>, String) {
+pub(super) fn with_boss() -> (tempfile::TempDir, ScheduleState, Arc<Mutex<HarnessConfig>>, String) {
     let (dir, state, cfg) = build_harness();
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
@@ -27,45 +27,45 @@ fn with_boss() -> (tempfile::TempDir, ScheduleState, Arc<Mutex<HarnessConfig>>, 
     (dir, state, cfg, cwd)
 }
 
-fn object(value: Value) -> ApiJson<Map<String, Value>> {
+pub(super) fn object(value: Value) -> ApiJson<Map<String, Value>> {
     let Value::Object(fields) = value else { panic!("an object") };
     ApiJson(fields)
 }
 
 /// What `boss` gets for creating `body`, as it is sent.
-async fn create(state: &ScheduleState, body: Value) -> Result<Value, ApiError> {
+pub(super) async fn create(state: &ScheduleState, body: Value) -> Result<Value, ApiError> {
     let made = create_agent_schedule(State(state.clone()), caller_of("boss"), object(body)).await?;
     Ok(serde_json::to_value(made.0).expect("json"))
 }
 
 /// What `boss` gets for changing the schedule `id`.
-async fn update(state: &ScheduleState, id: &str, body: Value) -> Result<Value, ApiError> {
+pub(super) async fn update(state: &ScheduleState, id: &str, body: Value) -> Result<Value, ApiError> {
     let changed = update_agent_schedule(State(state.clone()), caller_of("boss"), ApiPath(id.to_string()), object(body)).await?;
     Ok(serde_json::to_value(changed.0).expect("json"))
 }
 
-async fn run(state: &ScheduleState, id: &str) -> Result<Value, ApiError> {
+pub(super) async fn run(state: &ScheduleState, id: &str) -> Result<Value, ApiError> {
     let run = run_agent_schedule(State(state.clone()), caller_of("boss"), ApiPath(id.to_string())).await?;
     Ok(serde_json::to_value(run.0).expect("json"))
 }
 
-async fn list(state: &ScheduleState, query: Value) -> Result<Value, ApiError> {
+pub(super) async fn list(state: &ScheduleState, query: Value) -> Result<Value, ApiError> {
     let query = serde_json::from_value(query).expect("a query");
     let listed = list_agent_schedules(State(state.clone()), caller_of("boss"), ApiQuery(query)).await?;
     Ok(serde_json::to_value(listed.0).expect("json"))
 }
 
-fn id_of(schedule: &Value) -> String {
+pub(super) fn id_of(schedule: &Value) -> String {
     schedule["id"].as_str().expect("an id").to_string()
 }
 
-fn refused(error: &ApiError, status: u16, words: &str) {
+pub(super) fn refused(error: &ApiError, status: u16, words: &str) {
     let said = error.body()["error"].as_str().unwrap_or_default().to_string();
     assert!(error.status().as_u16() == status && said.contains(words), "{} {said}", error.status());
 }
 
 /// The audit rows of a schedule, oldest first: who, what, summary.
-fn audited(state: &ScheduleState, id: &str) -> Vec<(String, String, String)> {
+pub(super) fn audited(state: &ScheduleState, id: &str) -> Vec<(String, String, String)> {
     let mut rows: Vec<_> = store::list_audit(&state.paths, Some(&format!("schedule/{id}")), 100)
         .into_iter()
         .map(|row| (row.id, (row.caller_ref, row.action, row.summary)))
@@ -289,7 +289,11 @@ async fn what_a_session_may_not_ask_for_is_refused_and_nothing_is_stored() {
     }
     // It is told what there is, and nothing of what it sent.
     let error = update(&state, &id, json!({"action": {"tme-zone": "UTC"}})).await.expect_err("refused");
-    refused(&error, 400, "its trigger `cron` or `at`; its action source, cwd, prompt,");
+    refused(
+        &error,
+        400,
+        "its trigger `cron` or `at`; its action kind `start_session` with source, cwd, prompt,",
+    );
     assert!(!error.body().to_string().contains("tme-zone"), "{}", error.body());
     for field in FIELDS {
         let patch = json!({ field: null }).to_string();
@@ -316,7 +320,9 @@ async fn a_dangerous_one_that_is_done_is_not_started_over() {
     let db = schedules::db(&state.paths);
     let person = approval::Writer::Person("user:ada".into());
     let done = |id: &str, permission: &str| {
-        let ScheduleAction::StartSession(mut start) = testing::start(&cwd, "go");
+        let ScheduleAction::StartSession(mut start) = testing::start(&cwd, "go") else {
+            panic!("a start")
+        };
         start.permission = Nullable(Some(permission.into()));
         let once = ScheduleTrigger::At("2026-01-01T00:00:00.000Z".into());
         let mut stored = testing::schedule(id, once, ScheduleAction::StartSession(start), ScheduleStatus::Active);
@@ -495,6 +501,7 @@ async fn a_sessions_runs_by_hand_are_counted() {
     let limits = state.drive.agents.limits();
     state.drive.agents.set_limits(crate::agents::AgentsLimits {
         max_scheduled_starts_per_hour: Some(2),
+        max_scheduled_messages_per_hour: None,
         ..limits
     });
     let db = schedules::db(&state.paths);

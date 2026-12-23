@@ -6,6 +6,7 @@
 //! rejected without an `AgentsGrant`), not a browser-facing REST API, so they
 //! deliberately stay out of the public `openapi.json` contract.
 
+pub(crate) mod deliver;
 mod keyed;
 mod lifecycle;
 mod messaging;
@@ -20,7 +21,7 @@ use super::status;
 
 pub(crate) use keyed::KeyedSends;
 pub use lifecycle::{archive_agent_session, unarchive_agent_session};
-pub(crate) use lifecycle::{archive_for_schedule, NotYet};
+pub(crate) use lifecycle::{archive_for_schedule, busy_reason, NotYet};
 pub use messaging::{cancel_agent_queued_message, list_agents, read_agent_transcript, read_agent_transcript_by_target, send_agent_message};
 pub use pending_answers::{answer_agent_permission, answer_agent_question, list_pending};
 pub use schedules::{

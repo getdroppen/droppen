@@ -318,7 +318,7 @@ fn chosen_display_name(
 }
 
 /// Target resolved across listed sessions or freshly spawned live residents.
-pub(in crate::agents) enum ResolvedTarget {
+pub(crate) enum ResolvedTarget {
     Summary(Box<SessionSummary>),
     FreshResident {
         source: Source,
@@ -328,21 +328,21 @@ pub(in crate::agents) enum ResolvedTarget {
 }
 
 impl ResolvedTarget {
-    pub(super) fn source(&self) -> Source {
+    pub(crate) fn source(&self) -> Source {
         match self {
             ResolvedTarget::Summary(s) => s.source,
             ResolvedTarget::FreshResident { source, .. } => *source,
         }
     }
 
-    pub(super) fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         match self {
             ResolvedTarget::Summary(s) => &s.id,
             ResolvedTarget::FreshResident { id, .. } => id,
         }
     }
 
-    pub(in crate::agents) fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         key_of(self.source(), self.id())
     }
 
@@ -392,14 +392,20 @@ pub(in crate::agents) struct AgentRequestCtx {
     pub(in crate::agents) caller_summary: Option<SessionSummary>,
 }
 
+/// The sessions of `scope`, as the list has them, and the login each runs under.
+pub(super) async fn listed(drive: &crate::Drive, scope: ScopeFilter) -> (BTreeMap<String, String>, Vec<SessionSummary>) {
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, scope)
+        .await;
+    (bindings, sessions)
+}
+
 impl AgentRequestCtx {
     pub(in crate::agents) async fn load(drive: &crate::Drive, caller: &AgentsCaller, scope: ScopeFilter) -> Result<Self, ApiError> {
-        let bindings = drive.accounts.session_account_map().await;
-        let drivers = drive.providers.driver_states();
-        let sessions = drive
-            .transcripts
-            .list_and_filter(&drive.paths, &bindings, &drivers, None, None, scope)
-            .await;
+        let (bindings, sessions) = listed(drive, scope).await;
         let caller_summary = validate_caller(drive, caller, Some(&sessions)).await?;
         Ok(Self {
             bindings,

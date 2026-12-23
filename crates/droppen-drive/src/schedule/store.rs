@@ -195,7 +195,7 @@ impl Stored {
             max_runs: Nullable(body.max_runs),
             run_count: body.run_count,
             legacy_start: body.legacy_start,
-            created_by: Nullable(body.origin.created_by.clone()),
+            created_by: Nullable(body.parties.created_by.clone()),
             approval: Nullable(body.approval.clone()),
             created_at: body.created_at.clone(),
             updated_at: body.updated_at.clone(),
@@ -222,7 +222,7 @@ pub(crate) struct NewRun<'a> {
     pub(crate) trigger: ScheduleRunTrigger,
     /// What it did.
     pub(crate) status: ScheduleRunStatus,
-    /// The session it started, if any.
+    /// The session it started or sent its message to, if any.
     pub(crate) session_ref: Option<String>,
     /// Why it failed, if it did.
     pub(crate) error: Option<String>,
@@ -291,6 +291,12 @@ impl Run {
         &self.body
     }
 
+    /// Set its message's id in the session's queue.
+    pub(crate) fn set_qid(&mut self, qid: String) {
+        self.unread.remove("qid");
+        self.body.qid = Some(qid);
+    }
+
     /// Set why it failed, or how its first turn did.
     pub(crate) fn set_error(&mut self, error: Option<String>) {
         self.unread.remove("error");
@@ -349,6 +355,7 @@ impl Run {
             status: self.status()?,
             late_by_ms: self.body.late_by_ms,
             session_ref: Nullable(row.session_ref.clone()),
+            qid: Nullable(self.body.qid.clone()),
             outcome: Nullable(row.outcome.as_deref().and_then(ScheduleRunOutcome::parse)),
             finished_at: Nullable(row.finished_ms.map(iso_ms)),
             duration_ms: Nullable(
@@ -383,6 +390,11 @@ pub(crate) fn newest_run(s: &Schedules<'_>, schedule_id: &str) -> StoreResult<Op
 /// The newest run of a schedule that started a session.
 pub(crate) fn newest_started(s: &Schedules<'_>, schedule_id: &str) -> StoreResult<Option<Run>> {
     Ok(s.newest_run(schedule_id, Some(ScheduleRunStatus::Started.as_str()))?.map(Run::from_row))
+}
+
+/// The newest run of a schedule whose message went to `session_ref`.
+pub(crate) fn newest_message(s: &Schedules<'_>, schedule_id: &str, session_ref: &str) -> StoreResult<Option<Run>> {
+    Ok(s.newest_message_run(schedule_id, session_ref)?.map(Run::from_row))
 }
 
 /// One schedule, decoded.
@@ -436,7 +448,7 @@ fn created_in(s: &Schedules<'_>, who: &str, key: &str) -> StoreResult<Option<Sto
         stored
             .body
             .as_ref()
-            .is_some_and(|body| body.origin.created_by.as_deref() == Some(who) && body.origin.create_key.as_deref() == Some(key))
+            .is_some_and(|body| body.parties.created_by.as_deref() == Some(who) && body.parties.create_key.as_deref() == Some(key))
     }))
 }
 
@@ -446,8 +458,8 @@ fn created_in(s: &Schedules<'_>, who: &str, key: &str) -> StoreResult<Option<Sto
 /// is handed back in its place.
 pub(crate) fn insert(db: &Db, mut stored: Stored, name: impl FnOnce(usize) -> String) -> StoreResult<Result<Stored, Refused>> {
     db.schedules(|s| {
-        let origin = stored.body_mut().origin.clone();
-        if let (Some(who), Some(key)) = (origin.created_by, origin.create_key) {
+        let from = stored.body_mut().parties.clone();
+        if let (Some(who), Some(key)) = (from.created_by, from.create_key) {
             if let Some(made) = created_in(s, &who, &key)? {
                 return Ok(Ok(made));
             }

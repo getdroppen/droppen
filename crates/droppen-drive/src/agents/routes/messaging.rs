@@ -2,9 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::Instant;
 
-use gotcha::axum::http::StatusCode;
 use gotcha::{Json, State};
 
 use droppen_http::error::ApiError;
@@ -18,18 +16,17 @@ use droppen_sessions::{file_signature, ScopeFilter, SessionActivity, SessionScop
 use crate::feed;
 use crate::routes::DriveState;
 
-use super::super::bus::{wrap_cross_session_message, ThrottleError};
 use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
+use super::deliver::{self, Delivery, Sender};
 use super::keyed::fingerprint;
 use super::resolve::{
-    bus_send_options, can_receive, fallback_self_peer, is_chat, observe_owned_names, parse_rfc3339_filter, preferred_agent_name, resolve_target,
-    sender_display_name, to_archived_peer, to_peer, truncate_chars, validate_idempotency_key, AgentRequestCtx, PendingIndex, ResolvedTarget,
+    fallback_self_peer, is_chat, observe_owned_names, parse_rfc3339_filter, preferred_agent_name, resolve_target, to_archived_peer, to_peer,
+    truncate_chars, validate_idempotency_key, AgentRequestCtx, PendingIndex, ResolvedTarget,
 };
 use super::types::{
     AgentPeer, AgentQueuedMessage, AgentTranscriptItem, CancelQueuedMessageBody, CancelQueuedMessageResponse, ListAgentsQuery, ListAgentsResponse,
     ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery, ReadAgentTranscriptResponse, SendAgentMessageBody, SendAgentMessageResponse,
-    SendDeliveryMode, SendDeliveryStatus,
 };
 use super::{MAX_MESSAGE_BYTES, MAX_REASON_CHARS};
 
@@ -243,36 +240,13 @@ pub async fn send_agent_message(
     let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
     let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
-    let target_source = resolved.source();
-    let target_id = resolved.id().to_string();
-    let target_ref = resolved.key();
 
-    if target_source == caller.source() && target_id == caller.id() {
+    if resolved.source() == caller.source() && resolved.id() == caller.id() {
         return Err(ApiError::bad_request("cannot send a message to yourself"));
     }
 
-    if let ResolvedTarget::Summary(ref target) = resolved {
-        if !can_receive(drive, target) {
-            return Err(ApiError::conflict(
-                drive
-                    .providers
-                    .send_block(target)
-                    .unwrap_or_else(|| "target session cannot receive cross-session messages".to_string()),
-            ));
-        }
-        let (can_send, reason) = drive.transcripts.sendability(
-            target.source,
-            target.scope,
-            target.status,
-            drive.providers.is_running(target.source, &target.id),
-            drive.providers.has_resident(target.source, &target.id),
-        );
-        if !can_send {
-            return Err(ApiError::conflict(
-                reason.unwrap_or_else(|| "target session cannot accept input right now".to_string()),
-            ));
-        }
-    }
+    deliver::check_receives(drive, &resolved)?;
+    deliver::check_sendable(drive, &resolved)?;
 
     // Detached, as an archive is: a target whose agent has to start first
     // can take minutes to take the message, and a message handed over is
@@ -280,147 +254,21 @@ pub async fn send_agent_message(
     // hop, input record and audit entry are settled as the delivery ends,
     // not dropped with the request. A send made again under its key waits
     // for this one, and is answered as it is ([`super::keyed`]).
-    let keys = state.drive.clone();
-    let delivery = async move {
-        let drive = &state.drive;
-        let message = body.message.trim();
-        let reservation = drive.agents.reserve(&caller_ref, &target_ref, Instant::now()).map_err(|err| match err {
-            ThrottleError::RateLimited => ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "cross-session rate limit reached for this target; wait before sending again",
-            ),
-            // Other calls' quotas: `reserve` refuses only on the pair's rate.
-            // Named rather than `_`, so a new refusal has to be placed here.
-            ThrottleError::StartRateLimited
-            | ThrottleError::ActiveSpawnLimitExceeded
-            | ThrottleError::AnswerRateLimited
-            | ThrottleError::ScheduledStartRateLimited => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached"),
-        })?;
-        let hop = reservation.hop();
-
-        let from_name = sender_display_name(&drive.paths, &caller, caller_summary.as_ref(), all_meta.get(&caller_ref));
-        let wrapped = wrap_cross_session_message(&caller_ref, &from_name, hop, message);
-        let qid = uuid::Uuid::new_v4().to_string();
-        let queue_end = body.queue_position.unwrap_or_else(|| body.delivery.default_queue_position());
-        let interrupt = body.delivery == SendDeliveryMode::Interrupt;
-        // The target's driver stops its turn in flight as it queues the message
-        // (`SendOptions::interrupt`). A session no driver here holds has no queue
-        // to jump; a run it inherited from an earlier server is stopped first.
-        let mut interrupted =
-            interrupt && !drive.providers.has_resident(target_source, &target_id) && drive.providers.interrupt(target_source, &target_id);
-
-        // The target's own account, model and permission mode, untouched; see
-        // `bus_send_options`.
-        let mut options = bus_send_options(drive, target_source, &target_id, resolved.file_path()).await;
-        options.message_id = Some(qid.clone());
-        options.queue_at = queue_end.into();
-        options.interrupt = interrupt;
-        // On record before it is handed over, so a turn that takes it at once
-        // finds it: the message carries the depth of the caller's turn into the
-        // target's.
-        let input = super::status::note_bus_input(drive, target_source, &target_id, Some(&qid), &caller_ref);
-        let sent = match drive
-            .providers
-            .send_to_session(target_source, &target_id, resolved.cwd(), &wrapped, &options)
-            .await
-        {
-            Ok(sent) => {
-                reservation.commit();
-                interrupted |= sent.interrupted;
-                sent
-            }
-            Err(error) => {
-                reservation.rollback();
-                drive.agent_status.forget_token(target_source, &target_id, input);
-                return Err(ApiError::conflict(error.client_message("failed to deliver cross-session message")));
-            }
-        };
-
-        let (delivery_status, steer_note) = if !sent.queued {
-            (SendDeliveryStatus::Delivered, None)
-        } else if body.delivery == SendDeliveryMode::Steer {
-            match drive.providers.steer_queued_message(target_source, &target_id, &qid).await {
-                QueueOutcome::Done | QueueOutcome::AlreadySteered => (SendDeliveryStatus::Steered, None),
-                QueueOutcome::Unknown => (SendDeliveryStatus::Delivered, None),
-                QueueOutcome::Refused { reason } => (
-                    SendDeliveryStatus::Queued,
-                    Some(format!(
-                        "{reason}; message remains queued (use delivery='interrupt' to cancel the active turn first)"
-                    )),
-                ),
-                QueueOutcome::NeedsRestart { .. } => (
-                    SendDeliveryStatus::Queued,
-                    Some("session requires a restart before steering; message remains queued".to_string()),
-                ),
-                QueueOutcome::NoResident | QueueOutcome::Unreachable => (
-                    SendDeliveryStatus::Queued,
-                    Some("target session resident is unavailable for steering; message remains queued".to_string()),
-                ),
-            }
-        } else {
-            (SendDeliveryStatus::Queued, None)
-        };
-        let queued = delivery_status == SendDeliveryStatus::Queued;
-        // Where the driver put it, as it put it there; the queue as it stands now
-        // for a provider that does not say.
-        let queue_position = if queued {
-            sent.position.or_else(|| {
-                drive
-                    .providers
-                    .resident_info(target_source, &target_id)
-                    .and_then(|info| info.queued_messages.iter().position(|msg| msg.id == qid).map(|idx| idx + 1))
-            })
-        } else {
-            None
-        };
-
-        store::record_audit(
-            &drive.paths,
-            &AuditAction {
-                caller_ref: &caller_ref,
-                action: "send_message",
-                target_ref: Some(&target_ref),
-                request_id: Some(&qid),
-                summary: &format!(
-                    "sent cross-session message (delivery={}, queue={}, status={}, hop={hop}, interrupted={interrupted})",
-                    body.delivery.as_str(),
-                    queue_end.as_str(),
-                    delivery_status.as_str(),
-                ),
-                reason: reason.as_deref(),
-                content: message,
-            },
-        );
-        state.global.request_refresh(Some((target_source, &target_id)));
-        tracing::info!(
-            from = %caller_ref,
-            to = %target_ref,
-            hop,
-            delivery = body.delivery.as_str(),
-            queue = queue_end.as_str(),
-            delivery_status = delivery_status.as_str(),
-            queue_position,
-            interrupted,
-            qid = %qid,
-            "agents: delivered cross-session message"
-        );
-
-        Ok(SendAgentMessageResponse {
-            accepted: true,
-            queued,
-            delivery_status,
-            qid,
-            queue_position,
-            queue_end: queued.then_some(queue_end),
-            interrupted,
-            steer_note,
-            target: target_ref,
-            hop,
-            duplicate: None,
-        })
+    let delivery = Delivery {
+        from: Sender::Session {
+            caller,
+            summary: caller_summary,
+            meta: all_meta.get(&caller_ref).cloned(),
+        },
+        target: resolved,
+        message: message.to_string(),
+        mode: body.delivery,
+        queue_position: body.queue_position,
+        reason,
     };
+    let delivery = deliver::deliver(state.drive.clone(), state.global.clone(), delivery);
     let answer = match keyed {
-        Some((key, what)) => keys.agents.keyed.send(key, what, delivery).await,
+        Some((key, what)) => drive.agents.keyed.send(key, what, delivery).await,
         None => tokio::spawn(delivery)
             .await
             .unwrap_or_else(|_| Err(ApiError::internal("failed to deliver cross-session message"))),
