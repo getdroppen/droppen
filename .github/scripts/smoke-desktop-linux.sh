@@ -56,6 +56,8 @@ catches_sigterm() { # pid
 APP_SESSION=""
 start_app() { # command...
   local log=${LOG:?} pid port app status i t
+  # Empty the log before spawning so the poll cannot read an old port before the redirect runs.
+  : >"$log"
   setsid xvfb-run -a dbus-run-session -- "$@" >"$log" 2>&1 &
   pid=$!
   APP_SESSION=$pid
