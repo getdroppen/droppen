@@ -103,5 +103,30 @@ expect fail "exits before it catches SIGTERM" "the app exited before it caught S
 expect fail "exits 3 on SIGTERM" "the app exited with 3 on SIGTERM" STUB_SIGTERM=now STUB_GRACEFUL=1 STUB_EXIT=3
 expect fail "quits without stopping its server gracefully" "the app did not stop its server gracefully" STUB_SIGTERM=now STUB_GRACEFUL=0 STUB_EXIT=0
 
+# Pre-populate the log with a dead port's login line and verify via a DEBUG trap
+# that start_app clears $LOG before spawning the background app (a fake setsid
+# cannot widen the race because bash opens >"$log" before execing setsid).
+printf 'INFO  logged in as droppen-app on port 1; token expires never\n' >"$TMP/app.log"
+cat >"$TMP/assert-empty-before-spawn.sh" <<'SH'
+set -T
+trap 'case $BASH_COMMAND in
+  setsid\ *)
+    if [ -s "$LOG" ]; then
+      echo "smoke-desktop-linux.test: $LOG still has stale content before setsid" >&2
+      exit 1
+    fi
+    : >"$STALE_CHECK_RAN"
+    ;;
+esac' DEBUG
+SH
+before_failed=$FAILED
+expect pass "ignores a stale login line in the log" "ok: down on SIGTERM" \
+  BASH_ENV="$TMP/assert-empty-before-spawn.sh" STALE_CHECK_RAN="$TMP/stale-check-ran" \
+  STUB_SIGTERM=now STUB_GRACEFUL=1 STUB_EXIT=0
+if [ "$FAILED" = "$before_failed" ] && [ ! -e "$TMP/stale-check-ran" ]; then
+  PASSED=$((PASSED - 1))
+  fail "ignores a stale login line in the log: pre-spawn check did not run"
+fi
+
 echo "smoke-desktop-linux: $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]
