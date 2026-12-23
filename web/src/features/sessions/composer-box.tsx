@@ -462,6 +462,11 @@ export function ComposerBox({
   collapseResetKey?: string;
   /** Icon-only danger-permission safety label kept visible while collapsed (e.g. Turbo). */
   collapsedDangerLabel?: string | null;
+  /**
+   * The send button; null where the text is a field of a form with a button of
+   * its own. Enter is then a newline whatever the preference says, and only
+   * ⌘/Ctrl+Enter submits.
+   */
   send: {
     disabled: boolean;
     /** The button's name: send, add to queue, send as your answer, start session. */
@@ -470,7 +475,7 @@ export function ComposerBox({
     busy: boolean;
     /** The message will wait in a queue: the queue glyph instead of the arrow. */
     queues?: boolean;
-  };
+  } | null;
   autoFocus?: boolean;
   /**
    * Enter sends whatever the reader's send-key preference says, and with
@@ -663,7 +668,7 @@ export function ComposerBox({
             }
           }}
           onKeyDown={(e) => {
-            const modifier = enterSends ? false : enterSendsModifier;
+            const modifier = !send || (enterSends ? false : enterSendsModifier);
             // Held down, the chord repeats: one press is one message, and the
             // repeats are not newlines in the field the press emptied either.
             if (e.repeat && isSendChord(e, modifier)) {
@@ -673,7 +678,7 @@ export function ComposerBox({
             if (!isSendKeydown(e, modifier)) return;
             // Nothing to send: the instant-chat form leaves the key to the field
             // (a newline); a session's composer swallows it, as it always has.
-            if (enterSends && send.disabled) return;
+            if (enterSends && send?.disabled) return;
             e.preventDefault();
             onSubmit();
           }}
@@ -772,23 +777,25 @@ export function ComposerBox({
         <span className="ml-auto flex max-w-full shrink-0 items-center gap-1 max-md:gap-0.5">
           {rightChips}
           {!collapsed && showVoice && <VoiceControls voice={voice} disabled={disabled} />}
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={send.disabled}
-            title={send.label}
-            aria-label={send.label}
-            data-variant="primary"
-            className="ml-0.5 flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-send bg-fg text-bg transition-colors hover:bg-fg/85 disabled:cursor-default disabled:bg-selected disabled:text-dim"
-          >
-            {send.busy ? (
-              <CircleNotchIcon className="size-4 animate-spin" />
-            ) : send.queues ? (
-              <ListPlusIcon className="size-4" />
-            ) : (
-              <ArrowUpIcon className="size-4" />
-            )}
-          </button>
+          {send && (
+            <button
+              type="button"
+              onClick={onSubmit}
+              disabled={send.disabled}
+              title={send.label}
+              aria-label={send.label}
+              data-variant="primary"
+              className="ml-0.5 flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-send bg-fg text-bg transition-colors hover:bg-fg/85 disabled:cursor-default disabled:bg-selected disabled:text-dim"
+            >
+              {send.busy ? (
+                <CircleNotchIcon className="size-4 animate-spin" />
+              ) : send.queues ? (
+                <ListPlusIcon className="size-4" />
+              ) : (
+                <ArrowUpIcon className="size-4" />
+              )}
+            </button>
+          )}
         </span>
       </div>
     </div>
