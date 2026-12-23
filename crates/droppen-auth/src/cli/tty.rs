@@ -1,3 +1,6 @@
+//! Terminal detection ([`stdin_is_a_terminal`]), stdin line reading
+//! ([`read_line`]), and secret prompting ([`read_secret`]).
+
 /// Whether standard input is a terminal, which a prompt for a secret needs.
 #[cfg(unix)]
 pub fn stdin_is_a_terminal() -> bool {
@@ -11,7 +14,7 @@ pub fn stdin_is_a_terminal() -> bool {
     false
 }
 
-fn read_line() -> std::io::Result<String> {
+pub(super) fn read_line() -> std::io::Result<String> {
     use std::io::BufRead;
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;

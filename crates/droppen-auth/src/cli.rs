@@ -43,6 +43,11 @@ use droppen_instance::paths::Paths;
 use super::sessions::SessionsStore;
 use super::users::{UserError, UsersStore};
 
+mod tty;
+
+use tty::read_line;
+pub use tty::{read_secret, stdin_is_a_terminal};
+
 /// `println!`, in the name this binary was run as: the commands a message
 /// suggests read `droppen …` when it was run as `droppen`
 /// ([`droppen_base::program::Name::rewrite`]).
