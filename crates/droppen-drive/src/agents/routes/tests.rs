@@ -31,6 +31,9 @@ use crate::Drive;
 
 /// A send's delivery, settled whatever becomes of its caller.
 mod delivery;
+/// Who hears that a schedule's runs fail, and what archiving a session leaves
+/// of the schedules that go to it, on this harness.
+mod schedule_failures;
 /// Schedules that send a message to a session, on this harness.
 mod scheduled_messages;
 /// A session's schedules, on this harness.

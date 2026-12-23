@@ -771,6 +771,35 @@ fn question_body(question: &str) -> String {
     format!("Asking you: {question}")
 }
 
+/// Tell the phone that the schedule `id` waits for a person's approval.
+///
+/// It does not run until then, and nothing else would say so. The same two
+/// channels as [`notify_question`], but no reason to break through a Focus
+/// mode. `name` stands on a lock screen and may be a session's word: whoever
+/// calls this has made it plain, and nothing else of the schedule is said.
+pub fn notify_schedule_approval(paths: Arc<Paths>, id: String, name: String) {
+    spawn_bounded_push("schedule-approval", async move {
+        deliver_dual(&paths, schedule_approval(&id, &name)).await;
+    });
+}
+
+/// What [`notify_schedule_approval`] says.
+fn schedule_approval(id: &str, name: &str) -> DualAlert {
+    DualAlert {
+        web_title: "A schedule needs your approval".into(),
+        web_body: format!("A session set up or changed \"{name}\". It does not run until you approve it."),
+        web_tag: format!("schedule/{id}"),
+        web_url: "/settings".into(),
+        bark_title: "定时任务等你批准".into(),
+        bark_body: format!("会话新建或修改了「{name}」，批准后才会运行"),
+        bark_subtitle: None,
+        bark_group: Some("Droppen · schedule".into()),
+        bark_path: Some("/settings".into()),
+        bark_level: crate::notify::Level::Active,
+        log_kind: "schedule-approval",
+    }
+}
+
 /// A run has reached its final state; notify if that is worth doing.
 ///
 /// Fire-and-forget by design. This is called from the one place in

@@ -559,12 +559,36 @@ fn the_alert_budget_is_spent_and_then_refilled() {
     // enough back that anything an earlier test left has aged out.
     let base = Instant::now();
     {
-        let mut recent = RECENT_ALERTS.lock().expect("limiter");
+        let mut recent = RECENT_ALERTS.0.lock().expect("limiter");
         recent.clear();
     }
     for _ in 0..ALERT_BURST {
-        assert!(take_alert_slot(base));
+        assert!(RECENT_ALERTS.take(base));
     }
-    assert!(!take_alert_slot(base), "a schedule failing every minute is not a notification a minute");
-    assert!(take_alert_slot(base + ALERT_WINDOW + Duration::from_secs(1)), "the window rolls forward");
+    assert!(
+        !RECENT_ALERTS.take(base),
+        "a schedule failing every minute is not a notification a minute"
+    );
+    assert!(
+        RECENT_ALERTS.take(base + ALERT_WINDOW + Duration::from_secs(1)),
+        "the window rolls forward"
+    );
+}
+
+/// Whoever changes a schedule takes from a budget. A thread that panicked with
+/// it in hand does not make each of them panic after it.
+#[test]
+fn a_budget_outlives_whoever_panics_with_it() {
+    let (budget, now) = (Budget::new(), Instant::now());
+    assert!(budget.take(now));
+    let ended = std::thread::scope(|scope| {
+        let holds = scope.spawn(|| {
+            let _recent = budget.0.lock().expect("nobody has panicked yet");
+            panic!("with the budget in hand");
+        });
+        holds.join()
+    });
+    assert!(ended.is_err() && budget.0.is_poisoned());
+    assert!(budget.take(now), "one more");
+    assert_eq!(budget.spent(), 2, "and what was spent still counts");
 }

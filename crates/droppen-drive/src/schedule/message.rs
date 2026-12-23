@@ -54,13 +54,19 @@ const UNKNOWN: &str = "unknown";
 /// session's ref for whatever name it was given.
 pub(super) async fn checked(state: &ScheduleState, action: SendMessageAction) -> Result<SendMessageAction, ApiError> {
     let message = start::checked_prompt("message", &action.message)?.to_string();
-    let target = deliver::find(&state.drive, &action.target).await?;
-    deliver::check_receives(&state.drive, &target)?;
     Ok(SendMessageAction {
-        target: target.key(),
+        target: receiver(state, &action.target).await?,
         message,
         if_busy: action.if_busy,
     })
+}
+
+/// The ref of `session`, which is to be told when a schedule's runs fail,
+/// checked as one a message goes to.
+pub(super) async fn receiver(state: &ScheduleState, session: &str) -> Result<String, ApiError> {
+    let session = deliver::find(&state.drive, session).await?;
+    deliver::check_receives(&state.drive, &session)?;
+    Ok(session.key())
 }
 
 /// Hold `body`, whose action was just changed or its `overlap` asked to be
@@ -173,7 +179,7 @@ async fn hand_over(state: &ScheduleState, claim: &Claim, run: ScheduleRunRef, ac
 }
 
 /// The session `target` is, if it can take a message now.
-async fn find(state: &ScheduleState, target: &str) -> Result<ResolvedTarget, ApiError> {
+pub(super) async fn find(state: &ScheduleState, target: &str) -> Result<ResolvedTarget, ApiError> {
     let target = deliver::find(&state.drive, target).await?;
     deliver::check_receives(&state.drive, &target)?;
     deliver::check_sendable(&state.drive, &target)?;

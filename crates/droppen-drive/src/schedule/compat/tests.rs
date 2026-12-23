@@ -97,6 +97,8 @@ fn every_key() -> Body {
             created_by: Some("claude/boss".into()),
             create_key: Some("k".into()),
             written_by: Some("claude/boss".into()),
+            notify_on_failure: Some("claude/boss".into()),
+            told_failure: Some("why".into()),
         },
         ignorable: vec!["note".into()],
         extra: Map::new(),
@@ -132,7 +134,7 @@ fn the_stored_text_stays_as_it_is() {
     // As written by a release without approvals, then what this one adds.
     let start = r#"{"name":"nightly","trigger":{"cron":"0 9 * * *"},"jitterSeconds":30,"action":{"kind":"start_session","source":"claude","cwd":"/w","prompt":"go","model":"opus","effort":"high","permission":"auto","acpAgent":"agent","account":"local","title":"nightly {date}","reportTo":"claude/boss","statusReceipts":false,"afterRun":"archive"},"overlap":"allow","missed":"run_once","expiresAt":"2027-03-12T00:00:00.000Z","maxRuns":3,"runCount":1,"legacyStart":true,"mirrored":true,"createdAt":"2027-01-01T00:00:00.000Z","updatedAt":"2027-01-01T00:00:00.000Z","finishedAt":"2027-03-12T00:00:00.000Z","problem":"why","problemAt":"2027-01-01T00:00:00.000Z","#;
     let end = r#""ignorable":["note"]}"#;
-    let ours = r#""approval":{"askedBy":"claude/boss","askedAt":"2027-01-01T00:00:00.000Z","changed":["prompt"],"then":"active"},"createdBy":"claude/boss","createKey":"k","writtenBy":"claude/boss","#;
+    let ours = r#""approval":{"askedBy":"claude/boss","askedAt":"2027-01-01T00:00:00.000Z","changed":["prompt"],"then":"active"},"createdBy":"claude/boss","createKey":"k","writtenBy":"claude/boss","notifyOnFailure":"claude/boss","toldFailure":"why","#;
     let unset = r#""approval":null,"createdBy":null,"createKey":null,"#;
 
     let whole = every_key();
@@ -540,19 +542,37 @@ fn a_new_key_is_a_decision_about_every_older_release() {
             "mirrored",
             "missed",
             "name",
+            "notifyOnFailure",
             "overlap",
             "problem",
             "problemAt",
             "runCount",
+            "toldFailure",
             "trigger",
             "updatedAt",
             "writtenBy"
         ]
     );
-    // Who created it and who wrote its message change no run, and say so.
+    // Who created it, who wrote its message and whom its failures are told to
+    // change no run, and say so.
     let mut created = Body::default();
     created.set_created_by("claude/boss", Some("k"));
     created.set_written_by(Some("claude/boss"));
+    created.set_notify_on_failure(Some("claude/boss"));
+    created.set_told_failure(Some("why".into()));
+    assert_eq!(
+        created.ignorable,
+        ["createdBy", "createKey", "writtenBy", "notifyOnFailure", "toldFailure"]
+    );
+    // The same session has been told; another one has not, nor has none.
+    created.set_notify_on_failure(Some("claude/boss"));
+    assert_eq!(created.parties.told_failure.as_deref(), Some("why"));
+    created.set_notify_on_failure(Some("claude/other"));
+    assert_eq!(created.parties.told_failure, None);
+    assert_eq!(created.ignorable, ["createdBy", "createKey", "writtenBy", "notifyOnFailure"]);
+    created.set_told_failure(Some("why".into()));
+    created.set_notify_on_failure(None);
+    assert_eq!((&created.parties.notify_on_failure, &created.parties.told_failure), (&None, &None));
     assert_eq!(created.ignorable, ["createdBy", "createKey", "writtenBy"]);
     let mut action = StartSessionAction::KEYS.to_vec();
     action.push("kind");

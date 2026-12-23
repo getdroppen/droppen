@@ -197,6 +197,7 @@ impl Stored {
             legacy_start: body.legacy_start,
             created_by: Nullable(body.parties.created_by.clone()),
             approval: Nullable(body.approval.clone()),
+            notify_on_failure: Nullable(body.parties.notify_on_failure.clone()),
             created_at: body.created_at.clone(),
             updated_at: body.updated_at.clone(),
             next_run_at: Nullable(self.row.next_run_ms.map(iso_ms)),
@@ -421,6 +422,23 @@ pub(crate) fn list(db: &Db) -> StoreResult<ScheduleList> {
             schedules,
             unsupported,
         })
+    })
+}
+
+/// The schedules whose runs go to `session` ([`Body::addresses`]) as long as
+/// nobody changes them: those that are active, or will be once approved.
+pub(crate) fn addressing(db: &Db, session: &str) -> StoreResult<Vec<Stored>> {
+    db.schedules_read(|s| {
+        let runs_on = |stored: &Stored| {
+            let then = stored.body.as_ref().and_then(|body| body.approval.as_ref()).map(|approval| approval.then);
+            then.or(stored.status()) == Some(ScheduleStatus::Active)
+        };
+        let goes_to = |stored: &Stored| stored.body.as_ref().is_some_and(|body| body.addresses(session));
+        Ok(s.all()?
+            .into_iter()
+            .map(Stored::from_row)
+            .filter(|stored| stored.is_known() && runs_on(stored) && goes_to(stored))
+            .collect())
     })
 }
 

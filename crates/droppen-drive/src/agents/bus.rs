@@ -26,7 +26,7 @@ use super::store::{AgentAccount, LOCAL_LOGIN_MARKER};
 mod schedule_envelope;
 mod scheduled_messages;
 
-pub use schedule_envelope::{wrap_schedule_prompt, wrap_scheduled_message, ScheduleEnvelope, ScheduledRun};
+pub use schedule_envelope::{wrap_schedule_failure, wrap_schedule_prompt, wrap_scheduled_message, ScheduleEnvelope, ScheduledRun};
 pub(super) use scheduled_messages::ScheduledMessageReservation;
 
 /// Maximum messages one caller may send to the same target inside [`RATE_WINDOW`].
@@ -871,7 +871,7 @@ pub(super) fn read_text_as(text: &str) -> String {
 }
 
 /// The combining marks drawn over or under a letter.
-fn combining_mark(c: char) -> bool {
+pub(crate) fn combining_mark(c: char) -> bool {
     matches!(
         c,
         '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}'
@@ -881,7 +881,7 @@ fn combining_mark(c: char) -> bool {
 /// Whitespace, and the Unicode format characters a reader does not see:
 /// zero-width spaces and joiners, bidirectional marks and embeddings, the soft
 /// hyphen, variation selectors and tag characters.
-pub(super) fn ignorable(c: char) -> bool {
+pub(crate) fn ignorable(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,

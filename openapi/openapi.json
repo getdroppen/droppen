@@ -5559,6 +5559,11 @@
             "nullable": true,
             "type": "string"
           },
+          "notifyOnFailure": {
+            "description": "The session told when its runs start to fail, `<source>/<id>`.",
+            "nullable": true,
+            "type": "string"
+          },
           "overlap": {
             "$ref": "#/components/schemas/ScheduleOverlap",
             "description": "What happens while the previous run's session is still working."
@@ -5600,6 +5605,7 @@
           "legacyStart",
           "createdBy",
           "approval",
+          "notifyOnFailure",
           "createdAt",
           "updatedAt",
           "nextRunAt",
@@ -5831,6 +5837,10 @@
             "description": "Display name; blank or missing becomes `schedule N`.",
             "type": "string"
           },
+          "notifyOnFailure": {
+            "description": "The session to tell, with a message, when its runs start to fail: one\ncould not start its session or send its message, or started one whose\n`reportTo` is archived. It is told once, and again when the reason is\nanother or after a run that worked. A run by hand tells nobody.",
+            "type": "string"
+          },
           "overlap": {
             "$ref": "#/components/schemas/ScheduleOverlap",
             "description": "Defaults to `skip`; the only one there is for a message."
@@ -5970,7 +5980,7 @@
             "description": "How it came about."
           },
           "warning": {
-            "description": "Something worth knowing that is no failure, such as a `reportTo` that\nwas archived when it started, or why a message was not sent.",
+            "description": "Something worth knowing beside that, such as a `reportTo` that was\narchived when it started, why a message was not sent, or that the\nsession to be told of a failure was not.",
             "nullable": true,
             "type": "string"
           }
@@ -6124,6 +6134,10 @@
           },
           "name": {
             "description": "New display name; a blank one is ignored.",
+            "type": "string"
+          },
+          "notifyOnFailure": {
+            "description": "Another session to tell of failures; `\"\"` clears it.",
             "type": "string"
           },
           "overlap": {
@@ -14136,7 +14150,7 @@
                 }
               }
             },
-            "description": "The session a message is to go to was not found"
+            "description": "The session a message or a failure notice is to go to was not found"
           },
           "409": {
             "content": {
@@ -14146,7 +14160,7 @@
                 }
               }
             },
-            "description": "This instance already holds the maximum number of schedules that are not completed or expired, or the session a message is to go to is archived or cannot be sent one"
+            "description": "This instance already holds the maximum number of schedules that are not completed or expired, or the session a message or a failure notice is to go to is archived or cannot be sent one"
           }
         },
         "summary": "Create a schedule",
@@ -14251,7 +14265,7 @@
                 }
               }
             },
-            "description": "Schedule not found, or the session a message is to go to"
+            "description": "Schedule not found, or the session a message or a failure notice is to go to"
           },
           "409": {
             "content": {
@@ -14261,7 +14275,7 @@
                 }
               }
             },
-            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message is to go to is archived or cannot be sent one"
+            "description": "Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message or a failure notice is to go to is archived or cannot be sent one"
           }
         },
         "summary": "Update a schedule",

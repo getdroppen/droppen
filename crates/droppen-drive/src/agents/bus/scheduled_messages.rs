@@ -9,7 +9,8 @@
 //!   ([`super::AgentsLimits::max_scheduled_messages_per_hour`]). A session may
 //!   make itself a schedule that wakes it at once, and do it again when it
 //!   wakes; no depth of receipts sees that. Counted by the session they go to,
-//!   it slows that one down and takes nothing from the others;
+//!   it slows that one down and takes nothing from the others. A notice that
+//!   a schedule's run failed is one of these messages;
 //! * one message of a schedule on its way at a time ([`AgentsBus::sending`]):
 //!   its time and a person's "run now" can come together, and each would see
 //!   that no message of it waits yet.

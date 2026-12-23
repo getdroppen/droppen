@@ -6132,6 +6132,8 @@ export interface components {
             name: string;
             /** @description When it next fires, ISO-8601, or `null` when it will not. */
             nextRunAt: string | null;
+            /** @description The session told when its runs start to fail, `<source>/<id>`. */
+            notifyOnFailure: string | null;
             /** @description What happens while the previous run's session is still working. */
             overlap: components["schemas"]["ScheduleOverlap"];
             /**
@@ -6281,6 +6283,13 @@ export interface components {
             missed?: components["schemas"]["ScheduleMissed"];
             /** @description Display name; blank or missing becomes `schedule N`. */
             name?: string;
+            /**
+             * @description The session to tell, with a message, when its runs start to fail: one
+             *     could not start its session or send its message, or started one whose
+             *     `reportTo` is archived. It is told once, and again when the reason is
+             *     another or after a run that worked. A run by hand tells nobody.
+             */
+            notifyOnFailure?: string;
             /** @description Defaults to `skip`; the only one there is for a message. */
             overlap?: components["schemas"]["ScheduleOverlap"];
             /** @description When it fires. */
@@ -6358,8 +6367,9 @@ export interface components {
             /** @description How it came about. */
             trigger: components["schemas"]["ScheduleRunTrigger"];
             /**
-             * @description Something worth knowing that is no failure, such as a `reportTo` that
-             *     was archived when it started, or why a message was not sent.
+             * @description Something worth knowing beside that, such as a `reportTo` that was
+             *     archived when it started, why a message was not sent, or that the
+             *     session to be told of a failure was not.
              */
             warning: string | null;
         } | null;
@@ -6421,6 +6431,8 @@ export interface components {
             missed?: components["schemas"]["ScheduleMissed"];
             /** @description New display name; a blank one is ignored. */
             name?: string;
+            /** @description Another session to tell of failures; `""` clears it. */
+            notifyOnFailure?: string;
             /** @description New overlap rule. */
             overlap?: components["schemas"]["ScheduleOverlap"];
             /** @description New trigger. */
@@ -11914,7 +11926,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The session a message is to go to was not found */
+            /** @description The session a message or a failure notice is to go to was not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -11923,7 +11935,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description This instance already holds the maximum number of schedules that are not completed or expired, or the session a message is to go to is archived or cannot be sent one */
+            /** @description This instance already holds the maximum number of schedules that are not completed or expired, or the session a message or a failure notice is to go to is archived or cannot be sent one */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12005,7 +12017,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Schedule not found, or the session a message is to go to */
+            /** @description Schedule not found, or the session a message or a failure notice is to go to */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -12014,7 +12026,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message is to go to is archived or cannot be sent one */
+            /** @description Switching a completed or expired schedule back on would go over the limit of unfinished schedules, the schedule waits for approval and this would switch it on, it uses something this version does not know, or the session a message or a failure notice is to go to is archived or cannot be sent one */
             409: {
                 headers: {
                     [name: string]: unknown;

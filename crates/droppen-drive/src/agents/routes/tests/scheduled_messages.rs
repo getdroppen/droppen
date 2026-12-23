@@ -12,37 +12,37 @@ use crate::schedule::approval::Writer;
 use crate::schedule::model::{ScheduleAction, ScheduleRun, ScheduleRunStatus, ScheduleStatus, ScheduleTrigger, SendMessageAction};
 use crate::schedule::{api, runner, store as schedules, testing, ScheduleState};
 
-type Config = Arc<Mutex<HarnessConfig>>;
+pub(super) type Config = Arc<Mutex<HarnessConfig>>;
 
 /// A daily schedule's body with `action`.
-fn daily(action: Value) -> Value {
+pub(super) fn daily(action: Value) -> Value {
     json!({"name": "check", "trigger": {"cron": "0 9 * * *"}, "action": action})
 }
 
 /// Send `message` to `target`, as a request asks for it.
-fn send(target: &str, message: &str) -> Value {
+pub(super) fn send(target: &str, message: &str) -> Value {
     json!({"kind": "send_message", "target": target, "message": message})
 }
 
 /// [`with_boss`], and the session `target`.
-fn with_target() -> (tempfile::TempDir, ScheduleState, Config, String) {
+pub(super) fn with_target() -> (tempfile::TempDir, ScheduleState, Config, String) {
     let (dir, state, cfg, cwd) = with_boss();
     add_session(dir.path(), &cfg, "target", SessionScope::Owned, &cwd);
     (dir, state, cfg, cwd)
 }
 
 /// What a person gets for creating or changing a schedule.
-fn person() -> Writer {
+pub(super) fn person() -> Writer {
     Writer::Person("user:ada".into())
 }
 
-async fn by_a_person(state: &ScheduleState, body: Value) -> crate::schedule::model::Schedule {
+pub(super) async fn by_a_person(state: &ScheduleState, body: Value) -> crate::schedule::model::Schedule {
     let body = serde_json::from_value(body).expect("a body");
     api::create(state, &person(), body, None).await.expect("created").0
 }
 
 /// What session `id` was sent, in order.
-fn got(cfg: &Config, id: &str) -> Vec<String> {
+pub(super) fn got(cfg: &Config, id: &str) -> Vec<String> {
     let cfg = cfg.lock().unwrap();
     cfg.delivered_texts
         .iter()
@@ -51,7 +51,7 @@ fn got(cfg: &Config, id: &str) -> Vec<String> {
         .collect()
 }
 
-fn busy(cfg: &Config, id: &str, is: bool) {
+pub(super) fn busy(cfg: &Config, id: &str, is: bool) {
     let key = (Source::Claude, id.to_string());
     let mut cfg = cfg.lock().unwrap();
     match is {
@@ -61,12 +61,12 @@ fn busy(cfg: &Config, id: &str, is: bool) {
 }
 
 /// The queue of session `id` is worked off.
-fn worked_off(cfg: &Config, id: &str) {
+pub(super) fn worked_off(cfg: &Config, id: &str) {
     busy(cfg, id, false);
     cfg.lock().unwrap().queues.remove(&(Source::Claude, id.to_string()));
 }
 
-fn archived(cfg: &Config, id: &str, is: bool) {
+pub(super) fn archived(cfg: &Config, id: &str, is: bool) {
     let key = (Source::Claude, id.to_string());
     let mut cfg = cfg.lock().unwrap();
     match is {
@@ -86,7 +86,7 @@ fn blocked(cfg: &Config, id: &str, why: Option<&str>) {
 }
 
 /// The time of schedule `id` comes, `ago` before now.
-async fn due(state: &ScheduleState, id: &str, ago: Duration) -> ScheduleRun {
+pub(super) async fn due(state: &ScheduleState, id: &str, ago: Duration) -> ScheduleRun {
     let db = schedules::db(&state.paths);
     let mut stored = testing::get(&db, id);
     let now = std::time::SystemTime::now();
@@ -456,7 +456,7 @@ async fn a_session_that_keeps_being_woken_is_slowed_down_and_a_person_told() {
         max_scheduled_messages_per_hour: Some(2),
         ..limits
     });
-    let phone = phone(&state).await;
+    let phone = testing::phone(&state).await;
     let mut ids = Vec::new();
     for n in 0..3 {
         let once = json!({"name": format!("wake {n}"), "trigger": {"at": "2099-01-01T00:00:00Z"}, "action": send("claude/target", "again")});
@@ -488,7 +488,7 @@ async fn a_session_that_keeps_being_woken_is_slowed_down_and_a_person_told() {
 async fn a_failed_run_makes_way_before_the_phone_hears_of_it() {
     let (_dir, state, cfg, _) = with_target();
     let rung = Arc::new(tokio::sync::Semaphore::new(0));
-    let phone = phone_that(&state, {
+    let phone = testing::phone_that(&state, {
         let rung = rung.clone();
         move || {
             rung.add_permits(1);
@@ -512,40 +512,6 @@ async fn a_failed_run_makes_way_before_the_phone_hears_of_it() {
     assert_eq!((&again["status"], &again["warning"]), (&json!("delivered"), &json!(null)));
     assert_eq!(got(&cfg, "target").len(), 1);
     failing.abort();
-}
-
-/// A phone of the user's: what it was sent.
-async fn phone(state: &ScheduleState) -> Arc<Mutex<Vec<Value>>> {
-    phone_that(state, || std::future::ready(())).await
-}
-
-/// [`phone`], which answers once what `rings` gives is done.
-async fn phone_that<F>(state: &ScheduleState, rings: impl Fn() -> F + Clone + Send + Sync + 'static) -> Arc<Mutex<Vec<Value>>>
-where
-    F: std::future::Future<Output = ()> + Send,
-{
-    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let app = gotcha::axum::Router::new().fallback({
-        let seen = seen.clone();
-        move |gotcha::axum::Json(nudge): gotcha::axum::Json<Value>| async move {
-            seen.lock().unwrap().push(nudge);
-            rings().await;
-            gotcha::axum::Json(json!({"code": 200}))
-        }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let endpoint = format!("http://{}/a-device-key", listener.local_addr().expect("addr"));
-    tokio::spawn(async move {
-        let _ = gotcha::axum::serve(listener, app).await;
-    });
-    std::env::set_var(droppen_notify::notify::bark::ALLOW_INSECURE_ENDPOINT_ENV, "1");
-    droppen_notify::notify::store::update(&state.paths, |stored| {
-        stored.enabled = true;
-        stored.endpoint = endpoint;
-    })
-    .await
-    .expect("configured");
-    seen
 }
 
 /// The envelope says who last wrote the message or whom it goes to, and what

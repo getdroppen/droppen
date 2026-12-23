@@ -8,16 +8,18 @@ use gotcha::{Json, State};
 
 use droppen_http::error::ApiError;
 use droppen_http::extract::ApiJson;
+use droppen_instance::paths::Paths;
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::{ScopeFilter, SessionActivity, SessionStatus, SessionSummary, Source};
 
 use crate::feed::global::GlobalFeed;
 use crate::routes::DriveState;
+use crate::schedule::store as schedules;
 
 use super::super::store::{self, AgentSessionMeta, AuditAction};
 use super::super::token::AgentsCaller;
 use super::resolve::{is_chat, is_live_name_claimed_by_other, resolve_target, stable_name_of, validate_reason, AgentRequestCtx, ResolvedTarget};
-use super::types::{ArchiveAgentSessionBody, ArchiveAgentSessionResponse, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse};
+use super::types::{ArchiveAgentSessionBody, ArchiveAgentSessionResponse, NamedSchedule, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse};
 use super::MAX_REASON_CHARS;
 
 #[cfg(not(test))]
@@ -102,7 +104,27 @@ pub async fn archive_agent_session(
         reason,
         force: body.force,
     };
-    archive_resolved(state.drive.clone(), state.global.clone(), ask).await.map(Json)
+    let archived = archive_resolved(state.drive.clone(), state.global.clone(), ask).await?;
+    Ok(Json(ArchiveAgentSessionResponse {
+        schedules_targeting_session: schedules_left(&drive.paths, &archived.target),
+        ..archived
+    }))
+}
+
+/// The schedules that go on addressing `session`, for whoever just archived it.
+/// The archive is done by then, so one that cannot be read is no reason to call
+/// it failed.
+fn schedules_left(paths: &Paths, session: &str) -> Vec<NamedSchedule> {
+    let left = schedules::addressing(&schedules::db(paths), session).unwrap_or_else(|error| {
+        tracing::warn!(session, %error, "cannot read which schedules an archived session leaves behind");
+        Vec::new()
+    });
+    left.into_iter()
+        .map(|stored| NamedSchedule {
+            id: stored.id().to_string(),
+            name: stored.body.map(|body| body.name).unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// Whether the session list says `target` is busy.
@@ -315,6 +337,7 @@ pub(crate) async fn archive_resolved(
             terminated_children: cleanup.terminated_children,
             surviving_children: cleanup.surviving_children,
             force_killed: cleanup.force_killed,
+            schedules_targeting_session: Vec::new(),
         })
     });
 
