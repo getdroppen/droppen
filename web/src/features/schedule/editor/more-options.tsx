@@ -172,9 +172,14 @@ export function MoreOptions({
         <span className="first-letter:uppercase">{t("more options")}</span>
         {/* Folded away, what is set there still runs with the task. */}
         {!open && set > 0 && (
-          <span data-options-set={set} className="font-normal text-muted">
-            · {t("{{n}} set", { n: set })}
-          </span>
+          <>
+            <span aria-hidden="true" className="text-muted">
+              ·
+            </span>
+            <span data-options-set={set} className="font-normal text-muted">
+              {t("{{n}} set", { n: set })}
+            </span>
+          </>
         )}
       </Button>
       <div id={panel} hidden={!open} data-settings-group-box="" className={cn(SETTINGS_GROUP_BOX_CLASS, "divide-y divide-border")}>

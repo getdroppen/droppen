@@ -508,7 +508,7 @@ test("what is set under more options can be told while they are folded away", as
   await type('[aria-label="at most this many runs"]', "3");
   assert.equal(more(), "more options", "open, they speak for themselves");
   await click($("[data-schedule-more] > button"));
-  assert.match(more(), /^more options ?· 2 set$/);
+  assert.equal(more(), "more options·2 set");
 });
 
 test("a task whose end has passed opens with the end in sight", async (t) => {
