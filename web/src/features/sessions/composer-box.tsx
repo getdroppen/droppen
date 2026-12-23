@@ -21,10 +21,11 @@ import { formatBytes } from "@/lib/format";
 import { isSendChord, isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
+import { useWidthChange } from "@/lib/use-width-change";
 import { editableHere, insertAt } from "@/features/voice-input/insert";
 import { useVoiceInput } from "@/features/voice-input/use-voice-input";
 import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button";
-import { VoiceCancelled } from "@/features/voice-input/cancel-notice";
+import { resizeCancelNow, VoiceCancelled } from "@/features/voice-input/cancel-notice";
 import { VoiceModal } from "@/features/voice-input/voice-modal";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
 import { CollapsedDangerBadge, useComposerCollapse } from "./composer-collapse";
@@ -539,12 +540,13 @@ export function ComposerBox({
   // what went in (or the selection as it was, when nothing did), so that the
   // next recording goes in there as well. As a transcript goes in: only from
   // the modal itself (or nowhere), never from where the reader has put the
-  // focus meanwhile, nor from a pane no longer the current one.
+  // focus meanwhile, nor from a pane no longer the current one. Closed by the
+  // window crossing the breakpoint, it takes no focus: that was no press.
   const voiceFinalFocus = (): HTMLElement | false => {
     const field = textareaRef.current;
     const caret = voiceCaretRef.current;
     voiceCaretRef.current = null;
-    if (!field || !voice.here || !editableHere(field, voiceModalRef.current)) return false;
+    if (!field || !voice.here || resizeCancelNow()?.reason === "resized" || !editableHere(field, voiceModalRef.current)) return false;
     if (caret !== null && caret <= field.value.length) field.setSelectionRange(caret, caret);
     return field;
   };
@@ -576,6 +578,10 @@ export function ComposerBox({
     }
     autoGrowTextarea(el);
   }, [text, collapsed]);
+  // The same words take another number of lines.
+  useWidthChange(textareaRef, () => {
+    if (!collapsed) autoGrowTextarea(textareaRef.current);
+  });
   useEffect(() => () => cancelAutoGrowTextarea(textareaRef.current), []);
   const showVoice = allowVoice && voice.visible;
   const collapsedRightPad =

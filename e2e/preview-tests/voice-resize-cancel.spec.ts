@@ -1,9 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // Voice input across the phone breakpoint (768px), over the preview's
-// synthetic microphone and its mock transcription route. The layout on the
-// other side of the breakpoint is built anew, composers and all, so the
-// window crossing it while recording or transcribing cancels voice input:
+// synthetic microphone and its mock transcription route. The layout is
+// another one on the other side, and the panes a phone does not show go with
+// their composers, so the window crossing it while recording or transcribing
+// cancels voice input:
 // the microphone let go and nothing sent; a transcription's request aborted
 // and its answer never typed in; a line says why; the draft as it was — kept
 // per device for a session and for a new chat alike. Both ways, while

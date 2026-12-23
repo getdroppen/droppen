@@ -1,12 +1,12 @@
 // The window crossing the phone breakpoint (768px) while voice input is under
-// way: the layout is built anew there, so the recording or the transcription
-// is thrown away — the microphone stopped once and nothing sent, or the
+// way: the layout changes there, so the recording or the transcription is
+// thrown away — the microphone stopped once and nothing sent, or the
 // request aborted and its answer never typed in — the draft left as it was,
 // and one line says why, kept outside the composer and shown at the top of
-// the box of the composer the reader is in. Whether the composer stays (here,
-// with no layout around it), goes with the layout in the same change
-// (`Layout`, which hears the change first, as the app's does) or is built
-// anew. Across the real layout, in the preview:
+// the box of the composer the reader is in. Whether the composer stays, as
+// the routed view's does, goes with its pane in the same change (`Layout`,
+// which hears the change first, as the app's does) or is built anew. Across
+// the real layout, in the preview:
 // `e2e/preview-tests/voice-resize-cancel.spec.ts` and `voice-resize-notice.spec.ts`.
 // It is read out from one region in the page, outside every composer, made
 // empty before any crossing: a crossing only changes its words.
@@ -117,7 +117,7 @@ for (const from of [true, false]) {
   });
 }
 
-/** A layout that, as the app's, hears the window first and builds the composer's place anew at once. */
+/** A layout that, as the app's, hears the window first and takes the composer's pane away at once. */
 function Layout() {
   const [on, setOn] = React.useState(true);
   React.useEffect(() => {
@@ -205,7 +205,7 @@ test("the line goes on its ×, and as a new recording starts", async (t) => {
   await until("the transcript", () => voice.field()?.value === "draft the login");
 });
 
-/** A layout that, as the window crosses, builds the composer anew in the same change. */
+/** A layout that builds the composer anew as the window crosses, in the same change. */
 function Rebuilt() {
   const [round, setRound] = React.useState(0);
   React.useEffect(() => {

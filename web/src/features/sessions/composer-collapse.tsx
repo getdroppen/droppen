@@ -145,9 +145,21 @@ export function useComposerCollapse({
 
   const activeFeature = collapsible && mobileViewport;
 
+  // Whether it is in use is followed on a phone only. As the window becomes as
+  // narrow, it is if the focus is in it, or a menu it opened is there still.
+  // Settled in the very render that asks, so that it is never drawn collapsed
+  // under the caret, not for a frame.
+  const [followed, setFollowed] = useState(activeFeature);
+  if (followed !== activeFeature) {
+    setFollowed(activeFeature);
+    const card = activeFeature ? cardRef.current : null;
+    const overlay = hasComposerOverlay(card);
+    setPopupOpen(overlay);
+    setEngaged(overlay || (card?.contains(document.activeElement) ?? false));
+  }
+
   useEffect(() => {
     if (!activeFeature) {
-      setPopupOpen(false);
       pointerInsideRef.current = false;
       pendingOutsideRef.current = false;
       return;

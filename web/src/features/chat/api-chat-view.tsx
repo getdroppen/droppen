@@ -17,6 +17,7 @@ import type { MachineKey } from "@/lib/machines/key";
 import { usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { usePaneVisible } from "@/lib/pane-visibility";
+import { useWidthChange } from "@/lib/use-width-change";
 import { MachineLink } from "@/app/machine-route";
 
 interface StoredApiChatMessage {
@@ -139,6 +140,7 @@ const ApiChatInput = memo(function ApiChatInput({
   const enterSendsModifier = useEnterSendsModifier();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => autoGrowTextarea(textareaRef.current), [text]);
+  useWidthChange(textareaRef, () => autoGrowTextarea(textareaRef.current));
   useEffect(() => () => cancelAutoGrowTextarea(textareaRef.current), []);
 
   const submit = () => {

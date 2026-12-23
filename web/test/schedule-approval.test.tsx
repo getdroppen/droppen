@@ -471,6 +471,52 @@ test("renders modal section order, full prompt with scroll chaining, untrusted t
   assert.match(noticeText, /turns a one-shot into a recurring schedule, or restarts a finished task/i);
 });
 
+test("a prompt that fitted says that there is more of it once the window is narrower, and no longer once it is wide again", async (t) => {
+  // As the browser lays it out: at 300px the prompt needs more lines than its box shows.
+  let width = 600;
+  const isPrompt = (el: Element) => el.hasAttribute("data-approval-prompt");
+  const proto = window.HTMLElement.prototype;
+  const own = new Map(["offsetWidth", "clientHeight", "scrollHeight"].map((name) => [name, Object.getOwnPropertyDescriptor(proto, name)] as const));
+  const lay = (name: string, get: (el: HTMLElement) => number) =>
+    Object.defineProperty(proto, name, { configurable: true, get(this: HTMLElement) { return isPrompt(this) ? get(this) : 0; } });
+  lay("offsetWidth", () => width);
+  lay("clientHeight", () => 200);
+  lay("scrollHeight", () => (width < 400 ? 320 : 200));
+  const before = globalThis.ResizeObserver;
+  const watched = new Map<Element, () => void>();
+  globalThis.ResizeObserver = class {
+    constructor(private readonly told: ResizeObserverCallback) {}
+    observe(el: Element) {
+      if (isPrompt(el)) watched.set(el, () => this.told([], this as unknown as ResizeObserver));
+    }
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  t.after(() => {
+    globalThis.ResizeObserver = before;
+    for (const [name, was] of own) {
+      if (was) Object.defineProperty(proto, name, was);
+      else delete (proto as unknown as Record<string, unknown>)[name];
+    }
+  });
+
+  const schedule = makeSchedule({ id: "sched-narrow", name: "Weekly report" });
+  harness.openLocalMachine(makeTransport({ schedules: () => Response.json({ schedules: [schedule], total: 1, unsupported: [] }) }));
+  const page = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
+  t.after(() => page.unmount());
+  await until("pending row rendered", () => document.querySelector('[data-pending-schedule="sched-narrow"]') !== null);
+  await click([...document.querySelectorAll('[data-pending-schedule="sched-narrow"] button')].find((b) => /review/i.test(b.textContent ?? ""))!);
+  await until("approval dialog open", () => document.querySelector('[data-approval-dialog="sched-narrow"]') !== null);
+
+  const more = () => document.querySelector("[data-prompt-scroll-hint]") !== null;
+  assert.equal(more(), false, "all of it is seen");
+  for (const [now, hint] of [[300, true], [600, false]] as const) {
+    width = now;
+    await act(async () => watched.get(document.querySelector("[data-approval-prompt]")!)!());
+    assert.equal(more(), hint, `${now}px wide`);
+  }
+});
+
 test("paused approval.then, expired schedule, non-default missed rule, safe permission warning tone, and singular prompt count", async (t) => {
   const pausedSched = makeSchedule({
     id: "sched-paused-then",

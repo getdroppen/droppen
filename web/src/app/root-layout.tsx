@@ -47,7 +47,7 @@ import { isCloud } from "@/lib/hub/config";
 import { cloudParts } from "./cloud-parts";
 import { GlobalFeedProvider, useGlobalFeedSelector, useMachineFeedSelector, type GlobalFeedState } from "./global-feed";
 import { MachineLink, useRouteMachine, useRouterCaughtUp, useSectionPath } from "./machine-route";
-import { PanesProvider, usePanes, type LeafNode } from "./panes";
+import { MAIN_PANE_ID, PanesProvider, usePanes, type LeafNode } from "./panes";
 import { PaneTreeView, RoutedViewBoundary } from "./pane-tree-view";
 import { PaneVisibilityProvider } from "@/lib/pane-visibility";
 import { ScreensProvider, useScreenActions } from "./screens";
@@ -398,14 +398,9 @@ function PaneArea() {
     [routeMachine],
   );
   // Splitting is a desktop feature: phones always render the routed view alone.
-  if (!desktop) {
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1">
-        <MainOutlet />
-      </div>
-    );
-  }
-  return <PaneTreeView api={panes} mainMachine={routeMachine} renderLeaf={renderLeaf} />;
+  // Out of the same tree, so that a phone being turned, or a window made
+  // narrow, keeps the view as it is, with everything typed into it.
+  return <PaneTreeView api={panes} alone={desktop ? undefined : MAIN_PANE_ID} mainMachine={routeMachine} renderLeaf={renderLeaf} />;
 }
 
 export function RootLayout() {
