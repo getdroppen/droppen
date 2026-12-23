@@ -1,13 +1,14 @@
 /*
  * Top "Needs your approval" section for Settings › Scheduled Tasks, plus the
- * hook wiring `ScheduleSection` to the pending list and confirmation dialog.
+ * hook wiring the page to the pending list and confirmation dialog.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSettings } from "@/app/global-feed";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
-import { List, ListRow, ListState } from "@/components/ui/list";
+import { List, ListRow } from "@/components/ui/list";
+import { RowMenu } from "@/components/ui/row-menu";
 import {
   SETTINGS_GROUP_BOX_CLASS,
   SettingsColumn,
@@ -20,18 +21,17 @@ import {
   asStartSessionSchedule,
   formatApprovalOutcome,
   formatTriggerSummary,
-  pendingApprovalSchedules,
-  useSchedules,
   type Schedule,
   type ScheduleApproved,
-  type SchedulesQueryResult,
   type StartSessionSchedule,
 } from "./approval-model";
 import { ScheduleApprovalDialog } from "./approval-dialog";
 import { AskedByRef, PermissionDisplay, UntrustedText } from "./approval-parts";
+import { useDeleteSchedule } from "./schedule-row";
 
 function UnsupportedPendingScheduleRow({ schedule }: { schedule: Schedule }) {
   const { t } = useTranslation();
+  const deletion = useDeleteSchedule(schedule.id, schedule.name);
   return (
     <ListRow
       data-pending-schedule={schedule.id}
@@ -46,6 +46,9 @@ function UnsupportedPendingScheduleRow({ schedule }: { schedule: Schedule }) {
           </SettingsNote>
         </div>
       }
+      pinActions
+      actions={<RowMenu id={`pending-${schedule.id}`} items={[deletion.item]} />}
+      panel={deletion.error ? <SettingsNote tone="danger">{deletion.error}</SettingsNote> : undefined}
     />
   );
 }
@@ -60,6 +63,7 @@ function KnownPendingScheduleRow({
   onReview: (schedule: StartSessionSchedule) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const deletion = useDeleteSchedule(schedule.id, schedule.name);
   const askedBy = schedule.approval?.askedBy ?? schedule.createdBy;
   const triggerText = formatTriggerSummary(schedule.trigger, t, i18n.language);
   const shortCwd = shortenHome(schedule.action.cwd, homeDir);
@@ -94,23 +98,27 @@ function KnownPendingScheduleRow({
               </span>
             )}
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs text-muted">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted">
             <span className="shrink-0">{triggerText}</span>
-            <span className="min-w-0 max-w-full truncate text-faint" title={schedule.action.cwd}>
+            <span className="min-w-0 max-w-full truncate font-mono text-faint" title={schedule.action.cwd}>
               <UntrustedText text={shortCwd} preserveSingleLine />
             </span>
           </div>
         </div>
       }
       actions={
-        <Button
-          variant="secondary"
-          onClick={() => onReview(schedule)}
-          className="pointer-coarse:h-11"
-        >
-          {t("review")}
-        </Button>
+        <>
+          <Button
+            variant="secondary"
+            onClick={() => onReview(schedule)}
+            className="pointer-coarse:h-11"
+          >
+            {t("review")}
+          </Button>
+          <RowMenu id={`pending-${schedule.id}`} items={[deletion.item]} />
+        </>
       }
+      panel={deletion.error ? <SettingsNote tone="danger">{deletion.error}</SettingsNote> : undefined}
     />
   );
 }
@@ -135,20 +143,15 @@ function PendingScheduleRow({
  * Top section of the Scheduled Tasks settings page showing schedules that a
  * session created or modified with dangerous or unrecognized permissions.
  *
- * Hidden completely when there are no pending schedules or when talking to an
- * older server without `/api/schedules` (404).
+ * Hidden completely when there are none.
  */
-export function PendingScheduleApprovals({
-  result,
-  isPending,
-  onRetry,
+function PendingScheduleApprovals({
+  pending,
   onReview,
   lastOutcome,
   onDismissOutcome,
 }: {
-  result: SchedulesQueryResult | undefined;
-  isPending: boolean;
-  onRetry: () => void;
+  pending: readonly Schedule[];
   onReview: (schedule: Schedule) => void;
   lastOutcome: ScheduleApproved | null;
   onDismissOutcome: () => void;
@@ -157,99 +160,59 @@ export function PendingScheduleApprovals({
   const settings = useFeedSettings();
   const homeDir = settings?.homeDir ?? "";
 
-  const outcomeBanner = lastOutcome ? (
-    <SettingsColumn>
-      <div
-        role="status"
-        data-approval-outcome={lastOutcome.run}
-        className="flex flex-col items-start gap-1 rounded-md border border-border bg-card px-3 py-2"
-      >
-        <div className="flex w-full min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs leading-5">
-          <span
-            data-approval-outcome-name=""
-            title={lastOutcome.schedule.name}
-            className="min-w-0 max-w-full truncate font-medium text-fg"
-          >
-            <UntrustedText text={lastOutcome.schedule.name} preserveSingleLine />
-          </span>
-          <SettingsNote as="span" mono={false} tone="ok" className="text-xs leading-5">
-            {formatApprovalOutcome(lastOutcome, t, i18n.language)}
-          </SettingsNote>
-        </div>
-        <Button variant="ghost" size="sm" onClick={onDismissOutcome} className="h-auto px-0 py-0.5 text-xs">
-          {t("dismiss")}
-        </Button>
-      </div>
-    </SettingsColumn>
-  ) : null;
-
-  if (isPending || !result || result.status === "unsupported") {
-    return outcomeBanner;
-  }
-
-  if (result.status === "forbidden" || result.status === "offline" || result.status === "error") {
-    return (
-      <>
-        {outcomeBanner}
-        <section data-pending-schedule-approvals={result.status} className="flex flex-col">
-          <SettingsHeading>{t("needs your approval")}</SettingsHeading>
-          <div data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
-            <ListState
-              kind="error"
-              action={
-                result.status !== "forbidden" ? (
-                  <Button variant="secondary" size="sm" onClick={onRetry}>
-                    {t("retry")}
-                  </Button>
-                ) : undefined
-              }
-            >
-              {result.message}
-            </ListState>
-          </div>
-        </section>
-      </>
-    );
-  }
-
-  const pending = pendingApprovalSchedules(result.schedules);
-  if (pending.length === 0) {
-    return outcomeBanner;
-  }
-
   return (
     <>
-      {outcomeBanner}
-      <section data-pending-schedule-approvals="list" className="flex flex-col">
-        <SettingsHeading className="flex items-center gap-2">
-          <span className="first-letter:uppercase">{t("needs your approval")}</span>
-          <span className="font-mono text-2xs font-normal tabular-nums text-faint">
-            {pending.length}
-          </span>
-        </SettingsHeading>
-        <div data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
-          <List
-            data-pending-schedules-list=""
-            label={t("needs your approval")}
-            density="compact"
+      {lastOutcome && (
+        <SettingsColumn>
+          <div
+            role="status"
+            data-approval-outcome={lastOutcome.run}
+            className="flex flex-col items-start gap-1 rounded-md border border-border bg-card px-3 py-2"
           >
-            {pending.map((schedule) => (
-              <PendingScheduleRow
-                key={schedule.id}
-                schedule={schedule}
-                homeDir={homeDir}
-                onReview={onReview}
-              />
-            ))}
-          </List>
-        </div>
-      </section>
+            <div className="flex w-full min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs leading-5">
+              <span
+                data-approval-outcome-name=""
+                title={lastOutcome.schedule.name}
+                className="min-w-0 max-w-full truncate font-medium text-fg"
+              >
+                <UntrustedText text={lastOutcome.schedule.name} preserveSingleLine />
+              </span>
+              <SettingsNote as="span" mono={false} tone="ok" className="text-xs leading-5">
+                {formatApprovalOutcome(lastOutcome, t, i18n.language)}
+              </SettingsNote>
+            </div>
+            <Button variant="ghost" size="sm" onClick={onDismissOutcome} className="h-auto px-0 py-0.5 text-xs">
+              {t("dismiss")}
+            </Button>
+          </div>
+        </SettingsColumn>
+      )}
+      {pending.length > 0 && (
+        <section data-pending-schedule-approvals="list" className="flex flex-col">
+          <SettingsHeading className="flex items-center gap-2">
+            <span className="first-letter:uppercase">{t("needs your approval")}</span>
+            <span className="font-mono text-2xs font-normal tabular-nums text-faint">{pending.length}</span>
+          </SettingsHeading>
+          <div data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
+            <List data-pending-schedules-list="" label={t("needs your approval")} density="compact">
+              {pending.map((schedule) => (
+                <PendingScheduleRow
+                  key={schedule.id}
+                  schedule={schedule}
+                  homeDir={homeDir}
+                  onReview={onReview}
+                />
+              ))}
+            </List>
+          </div>
+        </section>
+      )}
     </>
   );
 }
 
-/** Shared state wiring `ScheduleSection` to the pending approval list and dialog. */
-export function usePendingScheduleApproval() {
+/** Shared state wiring the page to its pending approval list and dialog. */
+export function usePendingScheduleApproval(pending: readonly Schedule[]) {
   const machine = useMachine();
   const [reviewing, setReviewing] = useState<Schedule | null>(null);
   const [lastOutcome, setLastOutcome] = useState<ScheduleApproved | null>(null);
@@ -258,17 +221,6 @@ export function usePendingScheduleApproval() {
     setReviewing(null);
     setLastOutcome(null);
   }, [machine]);
-
-  const query = useSchedules();
-  const pendingById = useMemo(() => {
-    const map = new Map<string, Schedule>();
-    if (query.data?.status === "ok") {
-      for (const item of pendingApprovalSchedules(query.data.schedules)) {
-        map.set(item.id, item);
-      }
-    }
-    return map;
-  }, [query.data]);
 
   const openReview = (schedule: Schedule) => {
     setLastOutcome(null);
@@ -280,14 +232,9 @@ export function usePendingScheduleApproval() {
   };
 
   return {
-    pendingById,
-    schedulesPending: query.isPending,
-    openReview,
     topSection: (
       <PendingScheduleApprovals
-        result={query.data}
-        isPending={query.isPending}
-        onRetry={() => void query.refetch()}
+        pending={pending}
         onReview={openReview}
         lastOutcome={lastOutcome}
         onDismissOutcome={() => setLastOutcome(null)}

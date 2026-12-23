@@ -295,7 +295,7 @@ function worker(
     /** A request as a page makes it, its headers and all. */
     request: (request: Request) => dispatch("fetch", { request }),
     navigate: (path: string) => dispatch("fetch", { request: { url: `${ORIGIN}${path}`, method: "GET", mode: "navigate" } }),
-    tap: (url: unknown) => dispatch("notificationclick", { notification: { close() {}, data: { url } } }),
+    tap: (url: unknown, tag?: string) => dispatch("notificationclick", { notification: { close() {}, tag, data: { url } } }),
   };
 }
 
@@ -1664,6 +1664,26 @@ test("a tapped notification leads only to a path of this origin, focused or open
     await open.tap(url);
     assert.deepEqual(open.posted, [{ type: "nav", url: to }], `postMessage for ${String(url)}`);
     assert.deepEqual(open.opened, []);
+  }
+});
+
+test("a notice about a scheduled task opens the scheduled tasks, not the first settings section", async () => {
+  const TASKS = "/settings?section=scheduled%20tasks";
+  const cases: [string, string | undefined, string][] = [
+    ["/settings", "schedule/sched-1", TASKS],
+    ["/settings?section=about", "schedule/sched-1", "/settings?section=about"],
+    ["/sessions/claude/abc", "schedule/sched-1", "/sessions/claude/abc"],
+    ["/settings", "quota", "/settings"],
+    ["/settings", undefined, "/settings"],
+  ];
+  for (const [url, tag, to] of cases) {
+    const sw = worker();
+    await sw.tap(url, tag);
+    assert.deepEqual(sw.opened, [to], `openWindow for ${url} tagged ${tag}`);
+    const open = worker();
+    open.windows.push({ focus: async () => undefined, postMessage: (m) => void open.posted.push(m) });
+    await open.tap(url, tag);
+    assert.deepEqual(open.posted, [{ type: "nav", url: to }], `postMessage for ${url} tagged ${tag}`);
   }
 });
 

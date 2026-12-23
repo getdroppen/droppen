@@ -109,7 +109,7 @@ export function createSettingsViewCheck(ctx) {
               case "plugins":
                 return hasButtonText(/install from file/i);
               case "scheduled tasks":
-                return hasButtonText(/add scheduled task/i);
+                return Boolean(bodyHost.querySelector("[data-schedule-new]"));
               case "desktop app":
                 return Boolean(bodyHost.querySelector('[data-testid="desktop-app-section"]'));
               default:
@@ -205,7 +205,7 @@ export function createSettingsViewCheck(ctx) {
             accounts: "[data-account-list]",
             mcp: "[data-mcp-list]",
             access: "[data-sessions-list]",
-            "scheduled tasks": "[data-scheduled-tasks-list]",
+            "scheduled tasks": "[data-schedules-list]",
           };
           const listSel = listSelectorBySection[sectionId] ?? null;
           const listEl = listSel ? bodyHost?.querySelector(listSel) ?? null : null;
@@ -257,18 +257,17 @@ export function createSettingsViewCheck(ctx) {
                         };
                       })
                     : null;
-                const taskErrors =
+                const scheduleRows =
                   sectionId === "scheduled tasks"
-                    ? [...listEl.querySelectorAll("[data-task-error]")].map((el) => {
-                        const rect = el.getBoundingClientRect();
-                        const panel = el.closest("[data-list-panel]");
-                        const inStatus = Boolean(el.closest("[data-list-status]"));
-                        const panelRect = panel?.getBoundingClientRect() ?? null;
+                    ? rows.map((row) => {
+                        const rect = row.getBoundingClientRect();
+                        const menu = row.querySelector('[data-testid^="actions-schedule-"]')?.getBoundingClientRect() ?? null;
                         return {
-                          inPanel: Boolean(panel),
-                          inStatus,
-                          width: round(rect.width),
-                          panelWidth: panelRect ? round(panelRect.width) : null,
+                          id: row.getAttribute("data-schedule"),
+                          height: round(rect.height),
+                          menuRight: menu ? round(rect.right - menu.right) : null,
+                          menuInside: Boolean(menu && menu.top >= rect.top && menu.bottom <= rect.bottom),
+                          menuHeight: menu ? round(menu.height) : null,
                         };
                       })
                     : null;
@@ -286,7 +285,7 @@ export function createSettingsViewCheck(ctx) {
                   sessionTables,
                   sessionSeenFonts,
                   accountColumns,
-                  taskErrors,
+                  scheduleRows,
                 };
               })()
             : null;
@@ -481,16 +480,20 @@ export function createSettingsViewCheck(ctx) {
                 );
               }
             }
-            if (la.taskErrors) {
-              const badErrors = la.taskErrors.filter(
-                (e) => !e.inPanel || e.inStatus || (view.name === "desktop" && e.width < 300),
-              );
-              if (la.taskErrors.length === 0 || badErrors.length > 0) {
+            if (la.scheduleRows) {
+              // One line of text and one of news on a desktop; on a phone those two and the line under them.
+              const maxHeight = view.name === "mobile" ? 104 : 72;
+              const badRows = la.scheduleRows.filter((r) => r.height > maxHeight || !r.menuInside);
+              const menuRights = la.scheduleRows.map((r) => r.menuRight ?? 0);
+              if (badRows.length > 0) {
                 fail(
-                  "settings-view.schedule-error-panel",
-                  la.taskErrors,
-                  "scheduled task error renders full-width inside ListRow panel, not inside narrow status column",
+                  "settings-view.schedule-row-height",
+                  badRows,
+                  `a closed scheduled task row stays within ${maxHeight}px, its menu inside it, however long its last result`,
                 );
+              }
+              if (Math.max(...menuRights) - Math.min(...menuRights) > 1) {
+                fail("settings-view.schedule-menu-column", la.scheduleRows, "scheduled task menus line up at the row's right edge");
               }
             }
             if (la.boxOverflow || la.listOverflow || la.rowEdgeDeltas.some((d) => d.overflow)) {
@@ -575,81 +578,74 @@ export function createSettingsViewCheck(ctx) {
           }
         }
         if (id === "scheduled tasks") {
-          const editBtn = page.locator('[data-scheduled-tasks-list] button[aria-label="edit task"]').first();
-          if (await editBtn.count()) {
-            await editBtn.click();
-            await page.waitForSelector('[data-task-form="edit"]', { timeout: 5_000 });
-            const editCheck = await page.evaluate(() => {
-              const form = document.querySelector('[data-task-form="edit"]');
-              const panel = form?.closest("[data-list-panel]") ?? null;
-              if (!form) return null;
-              const fs = getComputedStyle(form);
-              const ps = panel ? getComputedStyle(panel) : null;
-              return {
-                inPanel: Boolean(panel),
-                panelBorderTop: ps?.borderTopWidth ?? null,
-                formBorderTop: fs.borderTopWidth,
-                formBorderLeft: fs.borderLeftWidth,
-                formRadius: fs.borderTopLeftRadius,
-                formOverflow: form.scrollWidth > form.clientWidth + 1,
-              };
-            });
-            sample.scheduleEdit = editCheck;
-            if (
-              !editCheck ||
-              !editCheck.inPanel ||
-              editCheck.panelBorderTop !== "1px" ||
-              editCheck.formBorderTop !== "0px" ||
-              editCheck.formBorderLeft !== "0px" ||
-              editCheck.formRadius !== "0px" ||
-              editCheck.formOverflow
-            ) {
-              fail(
-                "settings-view.no-nested-box.schedule-edit",
-                editCheck,
-                "inline scheduled task edit form renders inside ListRow border-t panel with zero nested box and zero overflow",
-              );
-            }
-            const cancelBtn = page.locator('[data-task-form="edit"] button', { hasText: /^cancel$/i }).first();
-            if (await cancelBtn.count()) await cancelBtn.click();
+          await page.locator('[data-testid="actions-schedule-sched-daily-digest"]').click();
+          await page.locator('[data-testid="edit-schedule-sched-daily-digest"]').click();
+          await page.waitForSelector('[data-task-form="edit"]', { timeout: 5_000 });
+          const editCheck = await page.evaluate(() => {
+            const form = document.querySelector('[data-task-form="edit"]');
+            const panel = form?.closest("[data-list-panel]") ?? null;
+            if (!form) return null;
+            const fs = getComputedStyle(form);
+            const ps = panel ? getComputedStyle(panel) : null;
+            return {
+              inPanel: Boolean(panel),
+              panelBorderTop: ps?.borderTopWidth ?? null,
+              formBorderTop: fs.borderTopWidth,
+              formBorderLeft: fs.borderLeftWidth,
+              formRadius: fs.borderTopLeftRadius,
+              formOverflow: form.scrollWidth > form.clientWidth + 1,
+            };
+          });
+          sample.scheduleEdit = editCheck;
+          if (
+            !editCheck ||
+            !editCheck.inPanel ||
+            editCheck.panelBorderTop !== "1px" ||
+            editCheck.formBorderTop !== "0px" ||
+            editCheck.formBorderLeft !== "0px" ||
+            editCheck.formRadius !== "0px" ||
+            editCheck.formOverflow
+          ) {
+            fail(
+              "settings-view.no-nested-box.schedule-edit",
+              editCheck,
+              "inline scheduled task edit form renders inside ListRow border-t panel with zero nested box and zero overflow",
+            );
           }
-          const addBtn = page.locator("button", { hasText: /add scheduled task/i }).first();
-          if (await addBtn.count()) {
-            await addBtn.click();
-            await page.waitForSelector('[data-task-form="add"]', { timeout: 5_000 });
-            const addCheck = await page.evaluate(() => {
-              const form = document.querySelector('[data-task-form="add"]');
-              const listBox = document.querySelector("[data-settings-group-box]");
-              if (!form) return null;
-              const s = getComputedStyle(form);
-              return {
-                paddingTop: parseFloat(s.paddingTop),
-                paddingLeft: parseFloat(s.paddingLeft),
-                backgroundColor: s.backgroundColor,
-                cardBg: listBox ? getComputedStyle(listBox).backgroundColor : null,
-                borderTopWidth: s.borderTopWidth,
-                borderRadius: s.borderTopLeftRadius,
-              };
-            });
-            sample.scheduleAdd = addCheck;
-            const expectedPad = view.name === "mobile" ? 12 : 16;
-            if (
-              !addCheck ||
-              addCheck.paddingTop !== expectedPad ||
-              addCheck.paddingLeft !== expectedPad ||
-              addCheck.backgroundColor !== addCheck.cardBg ||
-              addCheck.borderTopWidth !== "1px" ||
-              addCheck.borderRadius !== "6px"
-            ) {
-              fail(
-                "settings-view.schedule-add-form-chrome",
-                addCheck,
-                `add scheduled task form matches framed group box (bg-card, ${expectedPad}px padding, 1px 6px outer border)`,
-              );
-            }
-            const cancelBtn = page.locator('[data-task-form="add"] button', { hasText: /^cancel$/i }).first();
-            if (await cancelBtn.count()) await cancelBtn.click();
+          await page.locator('[data-task-form="edit"] button', { hasText: /^cancel$/i }).click();
+          await page.locator("[data-schedule-new]").click();
+          await page.waitForSelector('[data-task-form="add"]', { timeout: 5_000 });
+          const addCheck = await page.evaluate(() => {
+            const form = document.querySelector('[data-task-form="add"]');
+            const listBox = document.querySelector("[data-settings-group-box]");
+            if (!form) return null;
+            const s = getComputedStyle(form);
+            return {
+              paddingTop: parseFloat(s.paddingTop),
+              paddingLeft: parseFloat(s.paddingLeft),
+              backgroundColor: s.backgroundColor,
+              cardBg: listBox ? getComputedStyle(listBox).backgroundColor : null,
+              borderTopWidth: s.borderTopWidth,
+              borderRadius: s.borderTopLeftRadius,
+            };
+          });
+          sample.scheduleAdd = addCheck;
+          const expectedPad = view.name === "mobile" ? 12 : 16;
+          if (
+            !addCheck ||
+            addCheck.paddingTop !== expectedPad ||
+            addCheck.paddingLeft !== expectedPad ||
+            addCheck.backgroundColor !== addCheck.cardBg ||
+            addCheck.borderTopWidth !== "1px" ||
+            addCheck.borderRadius !== "6px"
+          ) {
+            fail(
+              "settings-view.schedule-add-form-chrome",
+              addCheck,
+              `add scheduled task form matches framed group box (bg-card, ${expectedPad}px padding, 1px 6px outer border)`,
+            );
           }
+          await page.locator('[data-task-form="add"] button', { hasText: /^cancel$/i }).click();
         }
 
         // First heading/header/box inside each category aligns with the column's left edge (<= 2.5px).

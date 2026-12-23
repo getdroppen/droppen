@@ -423,9 +423,11 @@ function ApprovalDialogBody({
     if (willNotRunAfterApproval) return second;
     const first = startsPaused
       ? t("Once approved, it starts paused and runs automatically without asking again after you turn it on.")
-      : isOneShot
-        ? t("Once approved, it runs once automatically when due without asking again.")
-        : t("Once approved, it runs automatically on schedule without asking again.");
+      : pastEffect === "runs_now"
+        ? t("Once approved, it runs once right away without asking again.")
+        : isOneShot
+          ? t("Once approved, it runs once automatically when due without asking again.")
+          : t("Once approved, it runs automatically on schedule without asking again.");
     return t("{{first}} {{second}}", { first, second });
   })();
 

@@ -98,7 +98,8 @@ test("all eight settings categories and the Updates page render through Settings
     "features/settings/security-section.tsx",
     "features/link/link-settings.tsx",
     "plugins/plugins-section.tsx",
-    "features/settings/schedule-section.tsx",
+    "features/settings/legacy-schedule-section.tsx",
+    "features/schedule/schedules-page.tsx",
     "features/settings/desktop-app-section.tsx",
     "features/updates/updates-view.tsx",
   ];

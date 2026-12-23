@@ -30,11 +30,25 @@ function sameOriginPath(path: string): boolean {
 }
 
 /**
- * The window event `sw-register.ts` raises with the path a tapped notification
- * navigated to. Routing to the page already on screen changes nothing, so a
- * session view listens for this to know the reader came back to it.
+ * The window event {@link followNotification} raises with the address a
+ * tapped notification led to. Routing to the page already on screen changes
+ * nothing, so a session view listens for this to know the reader came back.
  */
 export const ARRIVE_EVENT = "rh:arrive";
+
+/**
+ * Go where the service worker's message says a tapped notification points,
+ * inside the running app; any other message does nothing. It goes to the
+ * router as an `href`: a whole address, with its query and fragment.
+ */
+export function followNotification(router: { navigate: (options: { href: string }) => unknown }, data: unknown): void {
+  const href = internalNavPath(data);
+  if (href === null) return;
+  void router.navigate({ href });
+  // The reader is arriving at that page — which may be the one already on
+  // screen, where navigating changes nothing (see `useReportSeen`).
+  window.dispatchEvent(new CustomEvent(ARRIVE_EVENT, { detail: href }));
+}
 
 /** Whether an arrival event's path is this session's own page. */
 export function arrivesAt(path: unknown, source: string, id: string): boolean {

@@ -248,12 +248,26 @@ export function parseCron(expr: string): CronFields | null {
  * one that catches people out, that `*\/1` is not a `*` and so switches a day
  * pair into the OR branch.
  */
-function dayMatches(fields: CronFields, date: Date): boolean {
-  const domMatch = fields.dayOfMonth.values.includes(date.getDate());
-  const dowMatch = fields.dayOfWeek.values.includes(date.getDay());
+function dayMatches(fields: CronFields, dayOfMonth: number, weekday: number): boolean {
+  const domMatch = fields.dayOfMonth.values.includes(dayOfMonth);
+  const dowMatch = fields.dayOfWeek.values.includes(weekday);
   if ((domMatch && fields.dayOfWeek.isStar) || (dowMatch && fields.dayOfMonth.isStar)) return true;
   if (!fields.dayOfMonth.isStar && !fields.dayOfWeek.isStar) return domMatch || dowMatch;
   return false;
+}
+
+/**
+ * Whether a clock that shows `wall` is at a minute this expression names.
+ * `wall` is read through its UTC getters, so a caller can hand in any zone's
+ * wall clock (`new Date(instant + offset)`) and the browser's never gets in.
+ */
+export function cronMatchesWall(fields: CronFields, wall: Date): boolean {
+  return (
+    fields.month.values.includes(wall.getUTCMonth() + 1) &&
+    dayMatches(fields, wall.getUTCDate(), wall.getUTCDay()) &&
+    fields.hour.values.includes(wall.getUTCHours()) &&
+    fields.minute.values.includes(wall.getUTCMinutes())
+  );
 }
 
 /** The first `hh:mm` at or after `from`'s time of day that this expression names. */
@@ -316,7 +330,7 @@ export function nextOccurrences(expr: string, from: Date, count: number): Date[]
       cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1, 0, 0, 0, 0);
       continue;
     }
-    const found = dayMatches(fields, cursor)
+    const found = dayMatches(fields, cursor.getDate(), cursor.getDay())
       ? timeOnOrAfter(fields, cursor.getHours(), cursor.getMinutes())
       : null;
     if (!found) {
@@ -353,8 +367,14 @@ export type CronDescription =
   | { kind: "hourly"; minute: number }
   | { kind: "everyNHours"; n: number; minute: number }
   | { kind: "daily"; hour: number; minute: number }
+  | { kind: "dailyTimes"; hours: readonly number[]; minute: number }
   | { kind: "weekly"; weekday: number; hour: number; minute: number }
+  | { kind: "weekdays"; weekdays: readonly number[]; hour: number; minute: number }
+  | { kind: "monthly"; day: number; hour: number; minute: number }
   | { kind: "custom" };
+
+/** More times a day than this read worse as a sentence than as the expression. */
+const MAX_NAMED_TIMES = 4;
 
 /** The single value a field names, or null when it names none or several. */
 function only(field: CronField): number | null {
@@ -364,11 +384,14 @@ function only(field: CronField): number | null {
 export function describeCron(expr: string): CronDescription | null {
   const fields = parseCron(expr);
   if (!fields) return null;
-  // Everything below describes a schedule that repeats on the plain calendar;
-  // a restricted day-of-month or month is by definition not one of those.
-  if (!fields.dayOfMonth.isStar || !fields.month.isStar) return { kind: "custom" };
+  if (!fields.month.isStar) return { kind: "custom" };
   const minute = only(fields.minute);
   const hour = only(fields.hour);
+  if (!fields.dayOfMonth.isStar) {
+    const day = only(fields.dayOfMonth);
+    if (day === null || minute === null || hour === null || !fields.dayOfWeek.isStar) return { kind: "custom" };
+    return { kind: "monthly", day, hour, minute };
+  }
   const weekday = only(fields.dayOfWeek);
 
   if (fields.dayOfWeek.isStar) {
@@ -381,11 +404,17 @@ export function describeCron(expr: string): CronDescription | null {
     if (fields.hour.wholeStep !== null) {
       return { kind: "everyNHours", n: fields.hour.wholeStep, minute };
     }
-    if (hour === null) return { kind: "custom" };
+    if (hour === null) {
+      return fields.hour.values.length <= MAX_NAMED_TIMES
+        ? { kind: "dailyTimes", hours: fields.hour.values, minute }
+        : { kind: "custom" };
+    }
     return { kind: "daily", hour, minute };
   }
-  if (minute !== null && hour !== null && weekday !== null) {
-    return { kind: "weekly", weekday, hour, minute };
+  if (minute !== null && hour !== null) {
+    return weekday !== null
+      ? { kind: "weekly", weekday, hour, minute }
+      : { kind: "weekdays", weekdays: fields.dayOfWeek.values, hour, minute };
   }
   return { kind: "custom" };
 }

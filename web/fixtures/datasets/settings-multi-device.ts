@@ -11,10 +11,10 @@ import {
   createFullAuthSessions,
   createFullNotifyConfig,
   createFullPlugins,
-  createFullScheduledTasks,
   createLinkedCloudStatus,
   createRichSyntheticFs,
 } from "./settings-rich";
+import { createScheduleFixture } from "./schedules";
 import { createDefaultMockState, type MockServerState } from "../mock-transport";
 import { createVoiceProviders } from "../voice";
 
@@ -380,7 +380,9 @@ export function createMultiDeviceSettingsState(
   state.mcpServers = mcp.mcpServers;
   state.mcpCheckDetails = mcp.mcpCheckDetails;
   state.plugins = plugins;
-  state.scheduledTasks = createFullScheduledTasks(clock);
+  const schedules = createScheduleFixture(clock);
+  state.schedules = schedules.list;
+  state.scheduleRuns = schedules.runs;
   state.notifyConfig = createFullNotifyConfig();
   state.authStatus = {
     ...state.authStatus,

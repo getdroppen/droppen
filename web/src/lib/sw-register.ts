@@ -1,6 +1,6 @@
 import { router } from "@/app/router";
 import { markFrontendVersionDrifted } from "@/lib/stale-chunk";
-import { ARRIVE_EVENT, internalNavPath } from "@/lib/sw-nav";
+import { followNotification } from "@/lib/sw-nav";
 
 /**
  * Service-worker registration (public/sw.js).
@@ -55,13 +55,6 @@ export function registerSw(): void {
 
   // A tapped notification routes inside the running SPA (sw.js posts this
   // rather than navigating), so the transcript and websockets are not torn down.
-  // Only a same-origin internal path is honoured — see `internalNavPath`.
-  navigator.serviceWorker.addEventListener("message", (e) => {
-    const to = internalNavPath(e.data);
-    if (to === null) return;
-    void router.navigate({ to });
-    // The reader is arriving at that page — which may be the one already on
-    // screen, where navigating changes nothing (see `useReportSeen`).
-    window.dispatchEvent(new CustomEvent(ARRIVE_EVENT, { detail: to }));
-  });
+  // Only a same-origin internal path is honoured — see `followNotification`.
+  navigator.serviceWorker.addEventListener("message", (e) => followNotification(router, e.data));
 }

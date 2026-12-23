@@ -1,7 +1,7 @@
 /*
  * Data fetching, narrowing, classification, diffing and untrusted-text
- * sanitization for schedules waiting for human approval (`GET /api/schedules`,
- * `POST /api/schedules/{id}/approve`).
+ * sanitization for schedules (`GET /api/schedules`) and for the ones waiting
+ * for human approval (`POST /api/schedules/{id}/approve`).
  */
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -22,6 +22,7 @@ export type ScheduleApproved = components["schemas"]["ScheduleApproved"];
 export type ScheduleApprovedRun = components["schemas"]["ScheduleApprovedRun"];
 export type ScheduleTrigger = components["schemas"]["ScheduleTrigger"];
 export type Source = components["schemas"]["Source"];
+export type UnsupportedSchedule = components["schemas"]["UnsupportedSchedule"];
 
 export const schedulesKey = (machine: MachineKey) => mq(machine, "schedules");
 
@@ -34,6 +35,7 @@ const CLAUDE_KNOWN_PERMISSIONS: readonly string[] = PERMISSION_OPTIONS.claude.fi
 const AGY_KNOWN_PERMISSIONS: readonly string[] = ["accept-edits", "auto", "plan", "default", TURBO_PERMISSION];
 const DANGER_PERMISSIONS_LOWER = new Set([...DANGER_PERMISSIONS].map((p) => p.toLowerCase()));
 
+const KNOWN_STATES = new Set<string>(["active", "paused", "completed", "expired", "needs_approval"]);
 const KNOWN_SOURCES = new Set<string>(["claude", "codex", "agy", "acp"]);
 const KNOWN_MISSED = new Set<string>(["skip", "run_once"]);
 const KNOWN_OVERLAP = new Set<string>(["skip", "allow"]);
@@ -53,6 +55,9 @@ const KNOWN_START_SESSION_ACTION_KEYS = new Set<string>([
   "statusReceipts",
   "afterRun",
 ]);
+
+const KNOWN_IF_BUSY = new Set<string>(["queue", "skip"]);
+const KNOWN_SEND_MESSAGE_ACTION_KEYS = new Set<string>(["kind", "target", "message", "ifBusy"]);
 
 /** Matches server `schedule/timing.rs`: 5 min grace, 24h catch-up window. */
 const LATE_GRACE_MS = 5 * 60_000;
@@ -105,6 +110,31 @@ export function asStartSessionSchedule(schedule: Schedule): StartSessionSchedule
   return schedule as StartSessionSchedule;
 }
 
+/** A schedule that sends a message to a session, all of whose fields this web version understands. */
+export type SendMessageSchedule = Schedule & {
+  action: ScheduleAction & { kind: "send_message" };
+};
+
+/** As {@link asStartSessionSchedule}, for the ones that send a message. */
+export function asSendMessageSchedule(schedule: Schedule): SendMessageSchedule | null {
+  if (!isKnownTrigger(schedule.trigger)) return null;
+  if (typeof schedule.missed !== "string" || !KNOWN_MISSED.has(schedule.missed)) return null;
+  const action = schedule.action as Record<string, unknown> | null | undefined;
+  if (!action || typeof action !== "object" || action.kind !== "send_message") return null;
+  if (typeof action.target !== "string" || typeof action.message !== "string") return null;
+  if (action.ifBusy != null && (typeof action.ifBusy !== "string" || !KNOWN_IF_BUSY.has(action.ifBusy))) return null;
+  for (const [key, value] of Object.entries(action)) {
+    if (value !== undefined && value !== null && !KNOWN_SEND_MESSAGE_ACTION_KEYS.has(key)) return null;
+  }
+  return schedule as SendMessageSchedule;
+}
+
+/** The schedule, once its state and everything it does are known here; null for one a newer server wrote. */
+export function readSchedule(schedule: Schedule): StartSessionSchedule | SendMessageSchedule | null {
+  if (!KNOWN_STATES.has(schedule.state)) return null;
+  return asStartSessionSchedule(schedule) ?? asSendMessageSchedule(schedule);
+}
+
 /** Whether a schedule's `expiresAt` end time has already passed (server will mark it expired on approve). */
 export function isScheduleExpired(schedule: Schedule, nowMs: number = Date.now()): boolean {
   if (!schedule.expiresAt) return false;
@@ -114,7 +144,13 @@ export function isScheduleExpired(schedule: Schedule, nowMs: number = Date.now()
 }
 
 export type SchedulesQueryResult =
-  | { status: "ok"; schedules: Schedule[] }
+  | {
+      status: "ok";
+      schedules: Schedule[];
+      /** What the device itself cannot read (a newer version wrote it): listed, and only ever deleted. */
+      unsupported: UnsupportedSchedule[];
+    }
+  /** The device has no `/api/schedules`: it predates it. */
   | { status: "unsupported" }
   | { status: "forbidden"; message: string }
   | { status: "offline"; message: string }
@@ -127,7 +163,25 @@ export interface ClassifiedFailure {
   message: string;
 }
 
-type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
+export type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
+
+/** What was being done when it failed: a refusal says which right is missing. */
+export type ScheduleRequest = "approve" | "delete" | "list" | "change" | "run";
+
+function forbiddenText(action: ScheduleRequest, t: TranslateFn): string {
+  switch (action) {
+    case "delete":
+      return t("you do not have permission to delete schedules on this device");
+    case "list":
+      return t("you do not have permission to see schedules on this device");
+    case "change":
+      return t("you do not have permission to change schedules on this device");
+    case "run":
+      return t("you do not have permission to run schedules on this device");
+    default:
+      return t("you do not have permission to approve schedules on this device");
+  }
+}
 
 function isOfflineErrorBody(body: unknown): boolean {
   if (!body || typeof body !== "object") return false;
@@ -143,13 +197,19 @@ function isNetworkError(err: unknown): boolean {
   return false;
 }
 
+function offlineText(action: ScheduleRequest, t: TranslateFn): string {
+  return action === "approve"
+    ? t("this device is offline; reconnect to review and approve schedules")
+    : t("this device is offline; try again once it is back");
+}
+
 /** Classify a response error or thrown exception into actionable UI categories. */
 export function classifyScheduleFailure(
   status: number | null,
   body: unknown,
   t: TranslateFn,
   thrown?: unknown,
-  action: "approve" | "delete" = "approve",
+  action: ScheduleRequest = "approve",
 ): ClassifiedFailure {
   if (status === 409) {
     return {
@@ -163,19 +223,10 @@ export function classifyScheduleFailure(
     const apiErr = new ApiError(body);
     const hostMsg = hostRefusalText(apiErr.code, apiErr.body);
     const detail = hostMsg ?? apiErr.hint ?? (apiErr.code !== "request failed" ? apiErr.code : null);
-    if (action === "delete") {
-      return {
-        kind: "forbidden",
-        message: detail
-          ? t("you do not have permission to delete schedules on this device: {{reason}}", { reason: detail })
-          : t("you do not have permission to delete schedules on this device"),
-      };
-    }
+    const said = forbiddenText(action, t);
     return {
       kind: "forbidden",
-      message: detail
-        ? t("you do not have permission to approve schedules on this device: {{reason}}", { reason: detail })
-        : t("you do not have permission to approve schedules on this device"),
+      message: detail ? t("{{said}}: {{reason}}", { said, reason: detail }) : said,
     };
   }
   if (status === 404) {
@@ -191,7 +242,7 @@ export function classifyScheduleFailure(
       message:
         detail && detail !== "machine_offline" && detail !== "request failed"
           ? detail
-          : t("this device is offline; reconnect to review and approve schedules"),
+          : offlineText(action, t),
     };
   }
   if (body) {
@@ -223,32 +274,34 @@ export function useSchedules() {
       if (machineInfo.state === "offline") {
         return {
           status: "offline",
-          message: t("this device is offline; reconnect to review and approve schedules"),
+          message: offlineText("list", t),
         };
       }
       try {
         const res = await api.GET("/api/schedules");
-        if (res.response.status === 404) {
+        // Reached through the account, a device from before the route answers
+        // 403 `not_offered` rather than 404: its agent lets no unknown path by.
+        if (res.response.status === 404 || new ApiError(res.error).code === "not_offered") {
           return { status: "unsupported" };
         }
         if (res.response.status === 403) {
-          const failure = classifyScheduleFailure(403, res.error, t);
+          const failure = classifyScheduleFailure(403, res.error, t, undefined, "list");
           return { status: "forbidden", message: failure.message };
         }
         if (res.response.status === 503 || isOfflineErrorBody(res.error)) {
-          const failure = classifyScheduleFailure(res.response.status, res.error, t);
+          const failure = classifyScheduleFailure(res.response.status, res.error, t, undefined, "list");
           return { status: "offline", message: failure.message };
         }
         if (!res.data) {
-          const failure = classifyScheduleFailure(res.response.status, res.error, t);
+          const failure = classifyScheduleFailure(res.response.status, res.error, t, undefined, "list");
           return { status: "error", message: failure.message };
         }
         if (!Array.isArray(res.data.schedules)) {
           return { status: "unsupported" };
         }
-        return { status: "ok", schedules: res.data.schedules };
+        return { status: "ok", schedules: res.data.schedules, unsupported: res.data.unsupported ?? [] };
       } catch (err) {
-        const failure = classifyScheduleFailure(null, null, t, err);
+        const failure = classifyScheduleFailure(null, null, t, err, "list");
         if (failure.kind === "offline") {
           return { status: "offline", message: failure.message };
         }
@@ -256,6 +309,8 @@ export function useSchedules() {
       }
     },
     staleTime: 15_000,
+    // Runs come and go with nobody pressing anything; a page in the background stops asking.
+    refetchInterval: 30_000,
   });
 }
 

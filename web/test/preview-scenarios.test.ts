@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 63);
+  assert.equal(PREVIEW_SCENARIOS.length, 67);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -108,7 +108,7 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.equal(voiceEmpty.voiceProviders.providers.length, 0);
 
   const schedulesEmpty = getScenario("settings-schedules-empty").createState(clock);
-  assert.equal(schedulesEmpty.scheduledTasks.tasks.length, 0);
+  assert.equal(schedulesEmpty.schedules.schedules.length, 0);
 
   const multiDeviceScenario = getScenario("settings-multi-device");
   assert.equal(multiDeviceScenario.multiDevice, true);
@@ -464,7 +464,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 55);
+  assert.equal(localScenarios.length, 59);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 
