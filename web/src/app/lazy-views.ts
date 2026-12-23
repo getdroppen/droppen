@@ -41,3 +41,5 @@ export const ScreenView = lazyView(() => import("@/features/screens/screen-view"
 export const AppView = lazyView(() => import("@/features/apps/app-view"), "AppView");
 export const LoginView = lazyView(() => import("@/features/auth/login-view"), "LoginView");
 export const SetupView = lazyView(() => import("@/features/auth/setup-view"), "SetupView");
+/** In a dialog of a session, which says what went wrong by itself: never a reload of the page under it. */
+export const MessageDialogForm = lazyView(() => import("@/features/schedule/editor/message-editor"), "MessageDialogForm", { autoReload: false });

@@ -14,8 +14,8 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/cn";
 import { shortenHome } from "@/lib/format";
 import {
+  plainName,
   readSchedule,
-  tokenizeUntrustedText,
   type Schedule,
   type SendMessageSchedule,
   type StartSessionSchedule,
@@ -38,13 +38,6 @@ import {
 } from "./schedule-words";
 import { useSessionTitle } from "./session-link";
 import { useRefreshSchedules, useRemoveSchedule, useRunSchedule, useToggleSchedule } from "./use-schedule-actions";
-
-/** A name for a plain-text question: the characters nobody can see are spelled out in it too. */
-function plainName(name: string): string {
-  return tokenizeUntrustedText(name)
-    .map((segment) => (segment.kind === "text" ? segment.value : `[${segment.code}]`))
-    .join("");
-}
 
 /** Ask, then delete: the one action here that cannot be taken back. */
 export function useDeleteSchedule(id: string, name: string) {
@@ -187,16 +180,13 @@ function KnownScheduleRow({
     onExpandedChange(true);
     run.mutate();
   };
-  const starts = action.kind === "start_session";
   const items: RowMenuItem[] = [
     { id: `run-schedule-${schedule.id}`, label: t("run now"), blocked: null, busy: run.isPending, onSelect: startRun },
     // One that is over is not changed any more: it is copied.
-    ...(starts && !over
-      ? [{ id: `edit-schedule-${schedule.id}`, label: t("edit"), blocked: null, onSelect: () => openEditor({ kind: "edit", id: schedule.id }) }]
-      : []),
-    ...(starts
-      ? [{ id: `copy-schedule-${schedule.id}`, label: t("duplicate"), blocked: null, onSelect: () => openEditor({ kind: "copy", id: schedule.id }) }]
-      : []),
+    ...(over
+      ? []
+      : [{ id: `edit-schedule-${schedule.id}`, label: t("edit"), blocked: null, onSelect: () => openEditor({ kind: "edit", id: schedule.id }) }]),
+    { id: `copy-schedule-${schedule.id}`, label: t("duplicate"), blocked: null, onSelect: () => openEditor({ kind: "copy", id: schedule.id }) },
     deletion.item,
   ];
   const failures = [toggle, run]

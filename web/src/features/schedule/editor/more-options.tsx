@@ -12,7 +12,7 @@ import { SETTINGS_GROUP_BOX_CLASS, SettingRow } from "@/features/settings/layout
 import { cn } from "@/lib/cn";
 import type { Schedule } from "../approval-model";
 import type { ScheduleSupport } from "../schedule-support";
-import { missedOf, momentOf, nameOf, optionsSet, type EditorForm } from "./editor-model";
+import { commonSet, endIsPast, missedOf, nameOf, optionsSet, type CommonForm, type EditorForm } from "./editor-model";
 import { SessionRefPicker } from "./session-ref-picker";
 
 const TOUCH = "max-md:h-11";
@@ -20,19 +20,22 @@ const TOUCH = "max-md:h-11";
 export function MoreOptions({
   form,
   onChange,
+  text,
+  session,
   opened,
-  legacy,
   support,
   open,
   onOpenChange,
   nowMs,
 }: {
-  form: EditorForm;
-  onChange: (change: Partial<EditorForm>) => void;
+  form: CommonForm;
+  onChange: (change: Partial<CommonForm>) => void;
+  /** What it is told to do: its first line is the name of one given none. */
+  text: string;
+  /** For a task that starts a session. `legacy`, one made through the older routes, takes no title, no report target and no archiving. */
+  session?: { form: EditorForm; onChange: (change: Partial<EditorForm>) => void; legacy: boolean };
   /** The task being edited. */
   opened: Schedule | null;
-  /** One made through the older routes: it takes no title, no report target and no archiving. */
-  legacy: boolean;
   support: ScheduleSupport;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -41,9 +44,9 @@ export function MoreOptions({
   const { t } = useTranslation();
   const panel = useId();
   const recurring = form.when.kind !== "once";
-  const end = form.expiresAt ? momentOf(form.expiresAt) : null;
-  const set = optionsSet(form, opened, { legacy, notices: support === "full" });
-  const endPassed = form.expiresAt !== "" && (end === null || Date.parse(end) <= nowMs);
+  const notices = support === "full";
+  const set = session ? optionsSet(session.form, opened, { legacy: session.legacy, notices }) : commonSet(form, opened, { text, notices });
+  const starts = session && !session.legacy ? session : null;
 
   const rows: ReactNode[] = [
     <SettingRow key="name" label={t("name")} hint={t("Left empty, it is the first line of what to do.")}>
@@ -52,27 +55,27 @@ export function MoreOptions({
         data-schedule-name=""
         value={form.name}
         onChange={(e) => onChange({ name: e.target.value })}
-        placeholder={nameOf({ name: "", prompt: form.prompt }) || t("nightly review")}
+        placeholder={nameOf({ name: "", prompt: text }) || t("nightly review")}
         className={TOUCH}
       />
     </SettingRow>,
-    !legacy && (
+    starts && (
       <SettingRow key="title" label={t("session title")} hint={t("{date} and {time} become the day and time of the run.")}>
         <Input
           aria-label={t("session title")}
-          value={form.title}
-          onChange={(e) => onChange({ title: e.target.value })}
+          value={starts.form.title}
+          onChange={(e) => starts.onChange({ title: e.target.value })}
           placeholder={`${t("nightly review")} {date}`}
           className={TOUCH}
         />
       </SettingRow>
     ),
-    !legacy && (
+    starts && (
       <SettingRow key="afterRun" label={t("when the first turn is over")}>
         <SelectField
           aria-label={t("when the first turn is over")}
-          value={form.afterRun}
-          onValueChange={(afterRun) => onChange({ afterRun })}
+          value={starts.form.afterRun}
+          onValueChange={(afterRun) => starts.onChange({ afterRun })}
           options={[
             { value: "keep" as const, label: t("keep the session") },
             { value: "archive" as const, label: t("archive the session") },
@@ -81,9 +84,9 @@ export function MoreOptions({
         />
       </SettingRow>
     ),
-    !legacy && (
+    starts && (
       <SettingRow key="reportTo" label={t("reports to")} hint={t("Every run's session tells this one what came of it.")}>
-        <SessionRefPicker label={t("reports to")} none={t("no one")} value={form.reportTo} onChange={(reportTo) => onChange({ reportTo })} />
+        <SessionRefPicker label={t("reports to")} none={t("no one")} value={starts.form.reportTo} onChange={(reportTo) => starts.onChange({ reportTo })} />
       </SettingRow>
     ),
     support === "full" ? (
@@ -110,12 +113,12 @@ export function MoreOptions({
         className={TOUCH}
       />
     </SettingRow>,
-    recurring && (
+    recurring && session && (
       <SettingRow key="overlap" label={t("the last one still running")}>
         <SelectField
           aria-label={t("the last one still running")}
-          value={form.overlap}
-          onValueChange={(overlap) => onChange({ overlap })}
+          value={session.form.overlap}
+          onValueChange={(overlap) => session.onChange({ overlap })}
           options={[
             { value: "skip" as const, label: t("skip this one") },
             { value: "allow" as const, label: t("start another beside it") },
@@ -130,7 +133,7 @@ export function MoreOptions({
         label={t("until")}
         hint={t("Left empty, it goes on.")}
         labelExtra={
-          endPassed && (
+          endIsPast(form.expiresAt, nowMs) && (
             <p role="alert" data-signal="failed" className="mt-0.5 text-xs leading-[18px] text-danger">
               {t("that time has already passed")}
             </p>

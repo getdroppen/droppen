@@ -9,7 +9,7 @@ import { errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import type { components } from "@/api/schema";
 import { CapsLabel } from "@/components/ui/caps-label";
-import { requestConfirm } from "@/components/confirm-dialog";
+import { useArchiveNotice } from "@/features/sessions/use-archive-notice";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -1009,9 +1009,9 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     },
     onError: (err) => setNotice(t("archive failed: {{msg}}", { msg: errorText(err) })),
   });
-  const archive = {
-    isPending: archiveSession.isPending,
-    mutate: (s: SessionSummary) => archiveSession.mutate({ source: s.source, id: s.id, meta: s }),
+  const { agreed } = useArchiveNotice();
+  const archive = async (s: SessionSummary) => {
+    if (await agreed([s])) archiveSession.mutate({ source: s.source, id: s.id, meta: s });
   };
 
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
@@ -1023,7 +1023,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   );
 
   const archiveFolder = useCallback(async (dir: string, list: SessionSummary[]) => {
-    if (!(await requestConfirm(t('Archive all {{n}} sessions under "{{dir}}"?', { n: list.length, dir: basename(dir) }), { title: t("archive all ({{n}})", { n: list.length }), confirmLabel: t("archive"), danger: true }))) return;
+    if (!(await agreed(list, t('Archive all {{n}} sessions under "{{dir}}"?', { n: list.length, dir: basename(dir) }), { title: t("archive all ({{n}})", { n: list.length }), confirmLabel: t("archive"), danger: true }))) return;
     const results = await Promise.allSettled(
       list.map((s) =>
         api
@@ -1056,7 +1056,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     } else if (cleanup) {
       setNotice(cleanup, "warn");
     }
-  }, [api, t]);
+  }, [agreed, api, t]);
 
   const handleArchiveFolder = useCallback(
     (dir: string, list: SessionSummary[]) => {
@@ -1248,7 +1248,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           pinPending={pin.isPending}
           onPin={pin.mutate}
           onRename={openRename}
-          onArchive={archive.mutate}
+          onArchive={(session) => void archive(session)}
           onNewSessionHere={openNewSession}
           onArchiveFolder={handleArchiveFolder}
         />

@@ -217,6 +217,8 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     return replaceSessions(state, createErrorSessions(clock));
   },
 
+  "session-schedules": schedulesSettings,
+
   "session-new": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
   "voice-idle": (clock) => voiceWorkspace(clock),

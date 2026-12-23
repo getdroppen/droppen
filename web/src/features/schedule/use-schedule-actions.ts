@@ -18,8 +18,8 @@ import {
 } from "./approval-model";
 import type { ScheduleRun } from "./schedule-words";
 
-type ScheduleCreate = components["schemas"]["ScheduleCreate"];
-type ScheduleUpdate = components["schemas"]["ScheduleUpdate"];
+export type ScheduleCreate = components["schemas"]["ScheduleCreate"];
+export type ScheduleUpdate = components["schemas"]["ScheduleUpdate"];
 
 /** A schedule's runs, by how many are asked for at a time; without `page`, all of them, to invalidate. */
 export const scheduleRunsKey = (machine: MachineKey, id: string, page?: number) =>

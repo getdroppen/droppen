@@ -17,6 +17,7 @@ export type PreviewScenarioId =
   | "session-long-history"
   | "session-many-inputs"
   | "session-errors"
+  | "session-schedules"
   | "session-new"
   | "voice-idle"
   | "voice-recording"
@@ -221,6 +222,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "CLI failure banner, opening progress bar, offline read-only copy, and missing-copy states",
     defaultRoute: "/sessions/claude/sess-cli-error",
+  },
+  {
+    id: "session-schedules",
+    label: "Session · Scheduled messages",
+    group: "sessions",
+    description: "A session scheduled tasks send and report to: a message made for later from its menu, and what archiving it asks first",
+    defaultRoute: "/sessions/claude/sess-checkout-retry",
   },
   {
     id: "session-new",

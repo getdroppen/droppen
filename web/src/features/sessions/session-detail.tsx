@@ -28,6 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { SessionHeader } from "@/features/sessions/session-header";
 import { cloudParts } from "@/app/cloud-parts";
 import { SessionActionsMenu } from "@/features/sessions/session-actions-menu";
+import { useArchiveNotice } from "@/features/sessions/use-archive-notice";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ModelDriftBadge } from "@/features/sessions/composer-controls";
 import {
@@ -572,6 +573,7 @@ export function SessionDetailInner({
   });
 
   const archive = useArchiveSession();
+  const { agreed: archiveAgreed, checking: archiveChecking } = useArchiveNotice();
   const [renameOpen, setRenameOpen] = useState(false);
   const { data: prefs } = usePrefs();
   const transcriptStyle: TranscriptStyle = prefs?.transcriptStyle ?? "flat";
@@ -1456,8 +1458,9 @@ export function SessionDetailInner({
           {!chat && !readOnly && (
             <SessionActionsMenu
               onRename={() => setRenameOpen(true)}
-              archiving={archive.isPending}
-              onArchive={onArchived ? () => archive.mutate({ source: summary.source, id, meta: undefined }, {
+              session={summary.scope === "owned" ? { ref: `${summary.source}/${id}`, title: displayTitle } : undefined}
+              archiving={archive.isPending || archiveChecking}
+              onArchive={onArchived ? async () => (await archiveAgreed([{ source: summary.source, id }])) && archive.mutate({ source: summary.source, id, meta: undefined }, {
                 onSuccess: (result) => {
                   onArchived(formatArchiveCleanup(result, t));
                 },

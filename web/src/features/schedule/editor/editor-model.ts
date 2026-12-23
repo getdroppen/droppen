@@ -1,5 +1,5 @@
 /*
- * The schedule form without its controls: what it holds, how a schedule is
+ * The schedule forms without their controls: what it holds, how a schedule is
  * read into it, and what is sent when it is saved.
  *
  * An edit sends only the fields that were changed here. What counts as a
@@ -8,7 +8,7 @@
  */
 import type { components } from "@/api/schema";
 import type { SessionSource } from "@/features/sessions/new-session-flow";
-import type { Schedule, ScheduleAction, ScheduleTrigger, StartSessionSchedule } from "../approval-model";
+import type { Schedule, ScheduleAction, ScheduleTrigger, SendMessageSchedule, StartSessionSchedule } from "../approval-model";
 import { checkCron, dailyExpr, describeCron, everyNHoursExpr } from "../cron-model";
 
 type ScheduleCreate = components["schemas"]["ScheduleCreate"];
@@ -156,6 +156,24 @@ export function whenProblem(when: WhenState, nowMs: number): string | null {
   }
 }
 
+/** Whether an end is set and is over. */
+export function endIsPast(expiresAt: string, nowMs: number): boolean {
+  if (expiresAt === "") return false;
+  const end = momentOf(expiresAt);
+  return end === null || Date.parse(end) <= nowMs;
+}
+
+/**
+ * Whether the times of `form` keep it from being saved. The moment a one-time
+ * task already has (`before`, as the form opened on it) is not for the form to
+ * refuse: the task may be paused past it.
+ */
+export function timesAreWrong(form: CommonForm, before: CommonForm | null, nowMs: number): boolean {
+  const its = before !== null && form.when.kind === "once" && JSON.stringify(form.when) === JSON.stringify(before.when);
+  if (whenProblem(form.when, nowMs) !== null && !its) return true;
+  return form.when.kind !== "once" && endIsPast(form.expiresAt, nowMs);
+}
+
 export interface AgentPick {
   source: SessionSource;
   acpAgent: string | null;
@@ -168,10 +186,22 @@ export interface ChoicePicks {
   permission?: string;
 }
 
-/** What the form holds. The directory is `useDirectoryChoice`'s, beside it. */
-export interface EditorForm {
+/** What every task's form holds, whatever the task does. */
+export interface CommonForm {
   name: string;
   when: WhenState;
+  /** A session's ref, `""` for none. */
+  notifyOnFailure: string;
+  /** Null until picked: it follows the kind of 「when」. */
+  missed: Missed | null;
+  /** A `datetime-local` value, `""` for no end. */
+  expiresAt: string;
+  /** Digits, `""` for no limit. */
+  maxRuns: string;
+}
+
+/** The form of a task that starts a session. The directory is `useDirectoryChoice`'s, beside it. */
+export interface EditorForm extends CommonForm {
   agent: AgentPick;
   /** As the account picker has it: an account's id, or null for the one a new session starts on. */
   account: string | null;
@@ -181,20 +211,16 @@ export interface EditorForm {
   /** A session's ref, `""` for none. */
   reportTo: string;
   afterRun: AfterRun;
-  notifyOnFailure: string;
-  /** Null until picked: it follows the kind of 「when」. */
-  missed: Missed | null;
   overlap: Overlap;
-  /** A `datetime-local` value, `""` for no end. */
-  expiresAt: string;
-  /** Digits, `""` for no limit. */
-  maxRuns: string;
 }
+
+export const newCommon = (): CommonForm => ({
+  name: "", when: DEFAULT_WHEN, notifyOnFailure: "", missed: null, expiresAt: "", maxRuns: "",
+});
 
 export function newForm(agent: AgentPick): EditorForm {
   return {
-    name: "",
-    when: DEFAULT_WHEN,
+    ...newCommon(),
     agent,
     account: null,
     picks: {},
@@ -202,19 +228,25 @@ export function newForm(agent: AgentPick): EditorForm {
     title: "",
     reportTo: "",
     afterRun: "keep",
-    notifyOnFailure: "",
-    missed: null,
     overlap: "skip",
-    expiresAt: "",
-    maxRuns: "",
+  };
+}
+
+export function commonOf(schedule: Schedule): CommonForm {
+  return {
+    name: schedule.name,
+    when: whenOf(schedule.trigger),
+    notifyOnFailure: schedule.notifyOnFailure ?? "",
+    missed: null,
+    expiresAt: localInputOf(schedule.expiresAt),
+    maxRuns: schedule.maxRuns ? String(schedule.maxRuns) : "",
   };
 }
 
 export function formOf(schedule: StartSessionSchedule): EditorForm {
   const { action } = schedule;
   return {
-    name: schedule.name,
-    when: whenOf(schedule.trigger),
+    ...commonOf(schedule),
     agent: { source: action.source, acpAgent: action.acpAgent ?? null },
     account: action.account ?? null,
     picks: {},
@@ -222,35 +254,38 @@ export function formOf(schedule: StartSessionSchedule): EditorForm {
     title: action.title ?? "",
     reportTo: action.reportTo ?? "",
     afterRun: action.afterRun ?? "keep",
-    notifyOnFailure: schedule.notifyOnFailure ?? "",
-    missed: null,
     overlap: schedule.overlap,
-    expiresAt: localInputOf(schedule.expiresAt),
-    maxRuns: schedule.maxRuns ? String(schedule.maxRuns) : "",
   };
 }
 
-/**
- * A new task's form filled in from another's: everything it was set to do. A
- * time already past is not worth copying, and what it left to a default is
- * picked for the new one as for any other.
- */
-export function copyForm(schedule: StartSessionSchedule, name: string, nowMs: number): EditorForm {
-  const { model, effort, permission } = schedule.action;
-  const form = formOf(schedule);
+/** What a copy takes over of another task's form: a time already past is not worth copying. */
+export function copyCommon(schedule: Schedule, name: string, nowMs: number): CommonForm {
+  const form = commonOf(schedule);
   const past = (at: string) => !(Date.parse(at) > nowMs);
   return {
     ...form,
     name,
     when: form.when.kind === "once" && past(form.when.at) ? { ...form.when, at: tomorrowAt(form.when.hour, form.when.minute, nowMs) } : form.when,
-    picks: { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) },
     missed: schedule.missed,
     expiresAt: form.expiresAt && past(form.expiresAt) ? "" : form.expiresAt,
   };
 }
 
+/**
+ * A new task's form filled in from another's: everything it was set to do.
+ * What that one left to a default is picked for the new one as for any other.
+ */
+export function copyForm(schedule: StartSessionSchedule, name: string, nowMs: number): EditorForm {
+  const { model, effort, permission } = schedule.action;
+  return {
+    ...formOf(schedule),
+    ...copyCommon(schedule, name, nowMs),
+    picks: { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) },
+  };
+}
+
 /** What a missed time does here: the pick, else what the task had while it was of this kind, else the server's default for it. */
-export function missedOf(form: Pick<EditorForm, "missed" | "when">, opened: Schedule | null): Missed {
+export function missedOf(form: Pick<CommonForm, "missed" | "when">, opened: Schedule | null): Missed {
   if (form.missed) return form.missed;
   const once = form.when.kind === "once";
   if (opened && "at" in opened.trigger === once) return opened.missed;
@@ -261,26 +296,35 @@ export function missedOf(form: Pick<EditorForm, "missed" | "when">, opened: Sche
  * How many of the options that are folded away hold something other than what
  * an untouched form has. Only the ones on the page count.
  */
-export function optionsSet(form: EditorForm, opened: Schedule | null, { legacy, notices }: { legacy: boolean; notices: boolean }): number {
+export function commonSet(form: CommonForm, opened: Schedule | null, { text, notices }: { text: string; notices: boolean }): number {
   const recurring = form.when.kind !== "once";
   const name = form.name.trim();
   return [
-    name !== "" && name !== nameOf({ name: "", prompt: form.prompt }),
-    !legacy && form.title.trim() !== "",
-    !legacy && form.afterRun !== "keep",
-    !legacy && form.reportTo !== "",
+    name !== "" && name !== nameOf({ name: "", prompt: text }),
     notices && form.notifyOnFailure !== "",
     missedOf(form, opened) !== (recurring ? "skip" : "run_once"),
-    recurring && form.overlap !== "skip",
     recurring && form.expiresAt !== "",
     recurring && form.maxRuns !== "",
   ].filter(Boolean).length;
 }
 
+/** The same for a task that starts a session, with the options only it has. */
+export function optionsSet(form: EditorForm, opened: Schedule | null, { legacy, notices }: { legacy: boolean; notices: boolean }): number {
+  return (
+    commonSet(form, opened, { text: form.prompt, notices }) +
+    [
+      !legacy && form.title.trim() !== "",
+      !legacy && form.afterRun !== "keep",
+      !legacy && form.reportTo !== "",
+      form.when.kind !== "once" && form.overlap !== "skip",
+    ].filter(Boolean).length
+  );
+}
+
 const NAME_CHARS = 60;
 
 /** The name given, else the first line of what it is to do: "schedule 12" says nothing in a list. */
-export function nameOf(form: Pick<EditorForm, "name" | "prompt">): string {
+export function nameOf(form: { name: string; prompt: string }): string {
   const given = form.name.trim();
   if (given) return given;
   const line = form.prompt.trim().split(/\r?\n/, 1)[0]!.trim();
@@ -320,20 +364,27 @@ function actionOf({ form, cwd, model, effort, permission }: Filled): StartAction
   };
 }
 
+/** Everything of a new task but its name and what it does. */
+export function commonCreate(form: CommonForm): Omit<ScheduleCreate, "action" | "name"> {
+  const recurring = form.when.kind !== "once";
+  return {
+    trigger: triggerOf(form.when),
+    ...(form.missed ? { missed: form.missed } : {}),
+    ...(form.notifyOnFailure ? { notifyOnFailure: form.notifyOnFailure } : {}),
+    ...(recurring && form.expiresAt ? { expiresAt: momentOf(form.expiresAt) ?? form.expiresAt } : {}),
+    ...(recurring && form.maxRuns ? { maxRuns: Number(form.maxRuns) } : {}),
+  };
+}
+
 /** `POST /api/schedules` */
 export function createBody(filled: Filled): ScheduleCreate {
   const { form } = filled;
-  const recurring = form.when.kind !== "once";
   const name = nameOf(form);
   return {
     ...(name ? { name } : {}),
-    trigger: triggerOf(form.when),
+    ...commonCreate(form),
     action: actionOf(filled),
-    ...(form.missed ? { missed: form.missed } : {}),
-    ...(form.notifyOnFailure ? { notifyOnFailure: form.notifyOnFailure } : {}),
-    ...(recurring && form.overlap !== "skip" ? { overlap: form.overlap } : {}),
-    ...(recurring && form.expiresAt ? { expiresAt: momentOf(form.expiresAt) ?? form.expiresAt } : {}),
-    ...(recurring && form.maxRuns ? { maxRuns: Number(form.maxRuns) } : {}),
+    ...(form.when.kind !== "once" && form.overlap !== "skip" ? { overlap: form.overlap } : {}),
   };
 }
 
@@ -372,6 +423,30 @@ function mergedAction(filled: Filled, keys: readonly ActionKey[], latest: StartA
   return merged as StartAction;
 }
 
+/** What was changed of the fields every task has, said against `latest`. `named` is the name the form stands for now. */
+export function commonUpdate(form: CommonForm, named: string, opened: Schedule, latest: Schedule): ScheduleUpdate {
+  const untouched = commonOf(opened);
+  const body: ScheduleUpdate = {};
+  if (form.name !== untouched.name && named && named !== opened.name) body.name = named;
+  if (JSON.stringify(form.when) !== JSON.stringify(untouched.when)) {
+    const trigger = triggerOf(form.when);
+    if (JSON.stringify(trigger) !== JSON.stringify(opened.trigger)) body.trigger = trigger;
+  }
+  const missed = missedOf(form, opened);
+  if (missed !== opened.missed) body.missed = missed;
+  if (form.notifyOnFailure !== untouched.notifyOnFailure) body.notifyOnFailure = form.notifyOnFailure;
+  if (form.when.kind === "once") {
+    // A one-time task takes none of these: what the recurring one had is cleared.
+    if (latest.expiresAt) body.expiresAt = "";
+    if (latest.maxRuns) body.maxRuns = 0;
+    if (latest.jitterSeconds) body.jitterSeconds = 0;
+  } else {
+    if (form.expiresAt !== untouched.expiresAt) body.expiresAt = form.expiresAt ? (momentOf(form.expiresAt) ?? form.expiresAt) : "";
+    if (form.maxRuns !== untouched.maxRuns) body.maxRuns = Number(form.maxRuns || 0);
+  }
+  return body;
+}
+
 /**
  * `PATCH /api/schedules/{id}`: what was changed on the form since `opened`,
  * said against `latest` (the same one, unless somebody else saved meanwhile
@@ -380,45 +455,26 @@ function mergedAction(filled: Filled, keys: readonly ActionKey[], latest: StartA
 export function updateBody(filled: Filled, opened: StartSessionSchedule, latest: StartSessionSchedule): ScheduleUpdate | null {
   const { form } = filled;
   const untouched = formOf(opened);
-  const body: ScheduleUpdate = {};
-  const name = nameOf(form);
-  if (form.name !== untouched.name && name && name !== opened.name) body.name = name;
-
-  const once = form.when.kind === "once";
-  if (JSON.stringify(form.when) !== JSON.stringify(untouched.when)) {
-    const trigger = triggerOf(form.when);
-    if (JSON.stringify(trigger) !== JSON.stringify(opened.trigger)) body.trigger = trigger;
-  }
+  const body = commonUpdate(form, nameOf(form), opened, latest);
   const keys = changedActionKeys(filled, opened, untouched);
   if (keys.length > 0) body.action = mergedAction(filled, keys, latest.action);
-
-  const missed = missedOf(form, opened);
-  if (missed !== opened.missed) body.missed = missed;
-  if (form.notifyOnFailure !== untouched.notifyOnFailure) body.notifyOnFailure = form.notifyOnFailure;
-  if (once) {
-    // A one-time task takes none of these: what the recurring one had is cleared.
-    if (latest.expiresAt) body.expiresAt = "";
-    if (latest.maxRuns) body.maxRuns = 0;
-    if (latest.jitterSeconds) body.jitterSeconds = 0;
-  } else {
-    if (form.overlap !== untouched.overlap) body.overlap = form.overlap;
-    if (form.expiresAt !== untouched.expiresAt) body.expiresAt = form.expiresAt ? (momentOf(form.expiresAt) ?? form.expiresAt) : "";
-    if (form.maxRuns !== untouched.maxRuns) body.maxRuns = Number(form.maxRuns || 0);
-  }
+  if (form.when.kind !== "once" && form.overlap !== untouched.overlap) body.overlap = form.overlap;
   return Object.keys(body).length > 0 ? body : null;
 }
 
 /** One field somebody else changed while the form was open. */
 export interface FieldChange {
-  field: "name" | "state" | "trigger" | "missed" | "overlap" | "notifyOnFailure" | "expiresAt" | "maxRuns" | "jitterSeconds" | ActionKey | "kind";
+  field: "name" | "state" | "trigger" | (typeof SCHEDULE_KEYS)[number] | ActionKey | (typeof MESSAGE_KEYS)[number] | "kind";
   was: unknown;
   now: unknown;
 }
 
 const SCHEDULE_KEYS = ["name", "state", "missed", "overlap", "notifyOnFailure", "expiresAt", "maxRuns", "jitterSeconds"] as const;
 
+const MESSAGE_KEYS = ["target", "message", "ifBusy"] as const;
+
 /** What is different between the copy the form was opened on and the one the device has now. */
-export function changesBetween(opened: StartSessionSchedule, latest: Schedule): FieldChange[] {
+export function changesBetween(opened: StartSessionSchedule | SendMessageSchedule, latest: Schedule): FieldChange[] {
   const changes: FieldChange[] = [];
   if (JSON.stringify(opened.trigger) !== JSON.stringify(latest.trigger)) {
     changes.push({ field: "trigger", was: opened.trigger, now: latest.trigger });
@@ -427,13 +483,19 @@ export function changesBetween(opened: StartSessionSchedule, latest: Schedule): 
     const [was, now] = [opened[field] ?? null, latest[field] ?? null];
     if (was !== now) changes.push({ field, was, now });
   }
-  if (latest.action.kind !== "start_session") {
-    changes.push({ field: "kind", was: opened.action.kind, now: latest.action.kind });
-    return changes;
-  }
-  for (const field of ACTION_KEYS) {
-    const [was, now] = [actionValue(opened.action, field), actionValue(latest.action, field)];
-    if (was !== now) changes.push({ field, was, now });
+  const [before, after] = [opened.action, latest.action];
+  if (before.kind === "start_session" && after.kind === "start_session") {
+    for (const field of ACTION_KEYS) {
+      const [was, now] = [actionValue(before, field), actionValue(after, field)];
+      if (was !== now) changes.push({ field, was, now });
+    }
+  } else if (before.kind === "send_message" && after.kind === "send_message") {
+    for (const field of MESSAGE_KEYS) {
+      const [was, now] = [before[field] ?? "queue", after[field] ?? "queue"];
+      if (was !== now) changes.push({ field, was, now });
+    }
+  } else {
+    changes.push({ field: "kind", was: before.kind, now: after.kind });
   }
   return changes;
 }

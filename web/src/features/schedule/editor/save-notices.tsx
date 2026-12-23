@@ -35,6 +35,9 @@ const FIELD: Record<FieldChange["field"], string> = {
   reportTo: "reports to",
   statusReceipts: "status receipts",
   afterRun: "when the first turn is over",
+  target: "to session",
+  message: "message",
+  ifBusy: "when the session is busy",
 };
 
 const VALUE: Record<string, string> = {
@@ -48,6 +51,8 @@ const VALUE: Record<string, string> = {
   "overlap:skip": "skip this one",
   "overlap:allow": "start another beside it",
   "afterRun:archive": "archive the session",
+  "ifBusy:queue": "wait in its queue",
+  "ifBusy:skip": "skip this one",
   "kind:send_message": "sends a message",
   "kind:start_session": "starts a session",
 };
@@ -143,7 +148,7 @@ export function SaveNotices({
               <Button variant="secondary" disabled={saving} onClick={onReload} className={TOUCH}>
                 {t("fill in again from the latest")}
               </Button>
-              {trouble.latest && (
+              {trouble.mergeable && (
                 <Button variant="ghost" disabled={saving} onClick={onMine} className={TOUCH}>
                   {t("save mine all the same")}
                 </Button>

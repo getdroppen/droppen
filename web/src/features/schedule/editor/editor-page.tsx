@@ -14,12 +14,29 @@ import { readNewSessionDraft } from "@/features/sessions/new-session";
 import { SettingsPage } from "@/features/settings/settings-page";
 import { useMachine } from "@/lib/machines/context";
 import { safeLocalStorage } from "@/lib/storage";
-import { asStartSessionSchedule, type SchedulesQueryResult, type StartSessionSchedule } from "../approval-model";
+import {
+  asSendMessageSchedule,
+  asStartSessionSchedule,
+  type Schedule,
+  type SchedulesQueryResult,
+  type SendMessageSchedule,
+  type StartSessionSchedule,
+} from "../approval-model";
 import { deviceClockDiff } from "../device-time";
 import { scheduleSupport } from "../schedule-support";
 import { copyForm, formOf, newForm } from "./editor-model";
+import { MessageEditor } from "./message-editor";
+import { copyMessage, messageOf } from "./message-model";
 import { editorSearch, SCHEDULES_SECTION, type EditorTarget } from "./schedule-address";
 import { ScheduleEditor } from "./schedule-editor";
+
+type Editable = StartSessionSchedule | SendMessageSchedule;
+
+/** A task one of the forms here can hold. An older task's stand-in starts sessions, as that one does. */
+function editable(schedule: Schedule | undefined, kind: EditorTarget["kind"]): Editable | null {
+  if (!schedule) return null;
+  return asStartSessionSchedule(schedule) ?? (kind === "replace" ? null : asSendMessageSchedule(schedule));
+}
 
 /** Nothing to fill in, and why, with the way back. */
 function Standin({ children }: { children: ReactNode }) {
@@ -56,7 +73,7 @@ export function ScheduleEditorPage({
   const machine = useMachine();
   const navigate = useMachineNavigate();
   const serverVersion = useFeedSettings()?.serverVersion;
-  const [copy, setCopy] = useState<{ schedule: StartSessionSchedule | null; n: number } | null>(null);
+  const [copy, setCopy] = useState<{ schedule: Editable | null; n: number } | null>(null);
 
   if (!copy) {
     if (result?.status !== "ok") {
@@ -81,8 +98,8 @@ export function ScheduleEditorPage({
         </Standin>
       );
     }
-    const found = target.kind === "new" ? null : result.schedules.find((schedule) => schedule.id === target.id);
-    const schedule = found ? asStartSessionSchedule(found) : null;
+    const found = target.kind === "new" ? undefined : result.schedules.find((schedule) => schedule.id === target.id);
+    const schedule = editable(found, target.kind);
     if (target.kind !== "new" && !schedule) {
       return (
         <Standin>
@@ -96,45 +113,60 @@ export function ScheduleEditorPage({
 
   const { schedule } = copy;
   const known = result?.status === "ok" ? result.schedules : [];
-  const opened = target.kind === "edit" ? schedule : null;
-  const initial = () => {
-    if (!schedule) {
+  const toList = () => void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true });
+  const shared = {
+    title: target.kind === "new" ? t("new task") : target.kind === "edit" ? t("edit task") : t("copy to a new task"),
+    support: scheduleSupport(known, serverVersion),
+    clockDiff: deviceClockDiff(known),
+    reread: refetch,
+    onLeave: toList,
+    onReload: async () => {
+      const list = await refetch();
+      const latest = list?.status === "ok" ? editable(list.schedules.find((s) => s.id === schedule?.id), target.kind) : null;
+      // One this page cannot edit any more, or that is gone: say so from the start.
+      setCopy(latest ? { schedule: latest, n: copy.n + 1 } : null);
+    },
+  };
+  const copyName = (name: string) => (target.kind === "copy" ? t("{{name}} (copy)", { name }) : name);
+
+  const message = schedule && asSendMessageSchedule(schedule);
+  if (message) {
+    return (
+      <OpenOnce
+        key={copy.n}
+        start={() => (target.kind === "edit" ? messageOf(message) : copyMessage(message, copyName(message.name), Date.now()))}
+      >
+        {(initial) => <MessageEditor {...shared} initial={initial} opened={target.kind === "edit" ? message : null} />}
+      </OpenOnce>
+    );
+  }
+  const session = schedule && asStartSessionSchedule(schedule);
+  const start = () => {
+    if (!session) {
       // The agent a new session would open on; its draft is only read.
       const { source, acpAgent } = readNewSessionDraft(safeLocalStorage(), machine);
       return { form: newForm({ source, acpAgent: acpAgent ?? null }), cwd: null };
     }
-    const form = opened ? formOf(schedule) : copyForm(schedule, target.kind === "copy" ? t("{{name}} (copy)", { name: schedule.name }) : schedule.name, Date.now());
-    return { form, cwd: schedule.action.cwd };
+    const form = target.kind === "edit" ? formOf(session) : copyForm(session, copyName(session.name), Date.now());
+    return { form, cwd: session.action.cwd };
   };
-  const toList = () => void navigate({ to: "/settings", search: { section: SCHEDULES_SECTION }, replace: true });
   return (
-    <OpenEditor
-      key={copy.n}
-      initial={initial}
-      title={target.kind === "new" ? t("new task") : target.kind === "edit" ? t("edit task") : t("copy to a new task")}
-      opened={opened}
-      replaces={target.kind === "replace" ? schedule : null}
-      support={scheduleSupport(known, serverVersion)}
-      clockDiff={deviceClockDiff(known)}
-      reread={refetch}
-      onLeave={toList}
-      onReload={async () => {
-        const list = await refetch();
-        const found = list?.status === "ok" && schedule ? list.schedules.find((s) => s.id === schedule.id) : undefined;
-        const latest = found ? asStartSessionSchedule(found) : null;
-        // One this page cannot edit any more, or that is gone: say so from the start.
-        setCopy(latest ? { schedule: latest, n: copy.n + 1 } : null);
-      }}
-      onReplace={() => schedule && void navigate({ to: "/settings", search: editorSearch({ kind: "replace", id: schedule.id }) })}
-    />
+    <OpenOnce key={copy.n} start={start}>
+      {(initial) => (
+        <ScheduleEditor
+          {...shared}
+          initial={initial}
+          opened={target.kind === "edit" ? session : null}
+          replaces={target.kind === "replace" ? session : null}
+          onReplace={() => session && void navigate({ to: "/settings", search: editorSearch({ kind: "replace", id: session.id }) })}
+        />
+      )}
+    </OpenOnce>
   );
 }
 
-/** What the form starts with is worked out once, as it opens. */
-function OpenEditor({
-  initial,
-  ...props
-}: Omit<React.ComponentProps<typeof ScheduleEditor>, "initial"> & { initial: () => React.ComponentProps<typeof ScheduleEditor>["initial"] }) {
-  const [start] = useState(initial);
-  return <ScheduleEditor {...props} initial={start} />;
+/** What a form starts with is worked out once, as it opens. */
+function OpenOnce<T>({ start, children }: { start: () => T; children: (initial: T) => ReactNode }) {
+  const [initial] = useState(start);
+  return children(initial);
 }
