@@ -15,7 +15,6 @@ type AccountLimitEventList = components["schemas"]["AccountLimitEventList"];
 type AcpAgentList = components["schemas"]["AcpAgentList"];
 type CloudStatus = components["schemas"]["CloudStatus"];
 type PluginList = components["schemas"]["PluginList"];
-type ScheduledTaskList = components["schemas"]["ScheduledTaskList"];
 type NotifyConfigInfo = components["schemas"]["NotifyConfigInfo"];
 type UsageStats = components["schemas"]["UsageStats"];
 type FsList = components["schemas"]["FsList"];
@@ -397,10 +396,6 @@ export function createCloudStatus(): CloudStatus {
 
 export function createPlugins(): PluginList {
   return { plugins: [] };
-}
-
-export function createScheduledTasks(): ScheduledTaskList {
-  return { tasks: [] };
 }
 
 export function createNotifyConfig(): NotifyConfigInfo {

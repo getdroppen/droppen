@@ -173,11 +173,17 @@ test("a description is a shape, not a sentence", () => {
   assert.deepEqual(describeCron("30 */6 * * *"), { kind: "everyNHours", n: 6, minute: 30 });
   assert.deepEqual(describeCron("0 9 * * *"), { kind: "daily", hour: 9, minute: 0 });
   assert.deepEqual(describeCron("15 8 * * TUE"), { kind: "weekly", weekday: 2, hour: 8, minute: 15 });
-  // Anything with a day-of-month or a month in it, or several hours listed out,
-  // has no short phrasing worth inventing four translations of.
-  assert.deepEqual(describeCron("0 9 1 * *"), { kind: "custom" });
-  assert.deepEqual(describeCron("0 9,17 * * *"), { kind: "custom" });
-  assert.deepEqual(describeCron("0 9 * * MON-FRI"), { kind: "custom" });
+  assert.deepEqual(describeCron("0 9,17 * * *"), { kind: "dailyTimes", hours: [9, 17], minute: 0 });
+  assert.deepEqual(describeCron("0 9 * * MON-FRI"), { kind: "weekdays", weekdays: [1, 2, 3, 4, 5], hour: 9, minute: 0 });
+  assert.deepEqual(describeCron("0 9 * * SUN,6"), { kind: "weekdays", weekdays: [0, 6], hour: 9, minute: 0 });
+  assert.deepEqual(describeCron("0 9 1 * *"), { kind: "monthly", day: 1, hour: 9, minute: 0 });
+  // The day rule is an OR, a month is a season, and more times than a sentence
+  // holds: none of these has a short phrasing that would be true.
+  assert.deepEqual(describeCron("0 9 1 * MON"), { kind: "custom" });
+  assert.deepEqual(describeCron("0 9 1,15 * *"), { kind: "custom" });
+  assert.deepEqual(describeCron("0 9 * 6 *"), { kind: "custom" });
+  assert.deepEqual(describeCron("0 9-17 * * *"), { kind: "custom" });
+  assert.deepEqual(describeCron("*/15 9 * * MON-FRI"), { kind: "custom" });
 });
 
 test("a preset survives the round trip through the expression it is stored as", () => {

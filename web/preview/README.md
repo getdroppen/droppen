@@ -96,7 +96,11 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `settings-voice-edit` | Settings & Accounts | `/settings?section=voice` | The same providers with the edit form open on the custom provider (base URL, write-only key shown as saved, model, language hint), opened on load by the scenario's `openOnLoad` click |
 | `settings-voice-full` | Settings & Accounts | `/settings?section=voice` | Sixteen synthetic providers, the most an instance keeps (the four above and twelve `stt-N.example.com` addresses): the add button is off and says the limit is reached |
 | `settings-access` | Settings & Accounts | `/settings?section=access` | Password auth, active sessions revocation, linked cloud status, remote access toggles, and aggregator controls |
-| `settings-schedules` | Settings & Accounts | `/settings?section=scheduled%20tasks` | Cron scheduled tasks across `ok`, `skippedBusy`, `failed`, and paused states with full create/edit/delete |
+| `settings-schedules` | Settings & Accounts | `/settings?section=scheduled%20tasks` | A task in every state and a run of every kind: sessions started, messages sent, a target that is gone, one this page cannot read and one the device cannot, two waiting for approval, the finished ones folded away |
+| `settings-schedules-empty` | Settings & Accounts | `/settings?section=scheduled%20tasks` | No scheduled tasks yet |
+| `settings-schedules-old-device` | Settings & Accounts | `/settings?section=scheduled%20tasks` | A device from before run records: the list and form it always had |
+| `settings-schedules-error` | Settings & Accounts | `/settings?section=scheduled%20tasks` | The device fails to give its scheduled tasks: the reason and a retry |
+| `settings-schedules-many` | Settings & Accounts | `/settings?section=scheduled%20tasks` | More than fifty tasks on one device |
 | `desktop-updates` | Settings & Accounts | `/updates` | Synthetic `window.__droppenDesktop` bridge on `/updates` (ready/downloading/place/problem) and `/settings?section=desktop%20app` |
 | `alerts-local` | Alerts & States | `/sessions` | `VersionBanner` version drift, archive retention (`7d`), and missing/outdated CLI tool alerts (`SetupBars` + `/welcome`) |
 | `empty-fresh` | Alerts & States | `/sessions` | First-run workspace with zero sessions, folders, chats, terminals, plugins, or scheduled tasks |

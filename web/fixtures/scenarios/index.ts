@@ -36,8 +36,6 @@ import {
   createFullNotifyConfig,
   createFullPlugins,
   createFullQuota,
-  createFullSchedules,
-  createFullScheduledTasks,
   createInstantChatData,
   createLinkedCloudStatus,
   createOutdatedToolsReport,
@@ -45,6 +43,7 @@ import {
   createRichSyntheticFs,
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
+import { createScheduleFixture, type ScheduleFixture } from "../datasets/schedules";
 import { createMultiDeviceSettingsState } from "../datasets/settings-multi-device";
 import { createMcpData, type McpMode } from "../mcp";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
@@ -95,6 +94,12 @@ function replaceSessions(state: MockServerState, records: readonly SessionRecord
   return state;
 }
 
+function setSchedules(state: MockServerState, fixture: ScheduleFixture): MockServerState {
+  state.schedules = fixture.list;
+  state.scheduleRuns = fixture.runs;
+  return state;
+}
+
 function populateRichSettings(state: MockServerState, clock: Clock): MockServerState {
   const acp = createFullAcpAgents(clock);
   const plugins = createFullPlugins();
@@ -107,8 +112,7 @@ function populateRichSettings(state: MockServerState, clock: Clock): MockServerS
   state.plugins = plugins;
   state.settings = { ...state.settings, plugins: plugins.plugins };
   state.serverInfo = { ...state.serverInfo, plugins: plugins.plugins };
-  state.schedules = createFullSchedules(clock);
-  state.scheduledTasks = createFullScheduledTasks(clock);
+  setSchedules(state, createScheduleFixture(clock));
   state.notifyConfig = createFullNotifyConfig();
   state.chatProvider = chat.provider;
   state.chats = chat.chats;
@@ -127,6 +131,11 @@ function voiceWorkspace(clock: Clock, transcribe: Partial<VoiceTranscribeMock> =
 
 function mcpSettings(clock: Clock, mode: McpMode) {
   return Object.assign(populateRichSettings(createDefaultMockState(clock), clock), createMcpData(clock, mode));
+}
+
+/** The settings with the workspace's sessions behind them, so the tasks that name a session find it. */
+function schedulesSettings(clock: Clock): MockServerState {
+  return replaceSessions(populateRichSettings(createDefaultMockState(clock), clock), createWorkspaceSessions(clock));
 }
 
 const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
@@ -328,12 +337,35 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     return state;
   },
 
-  "settings-schedules": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+  "settings-schedules": schedulesSettings,
+
+  "settings-schedules-old-device": (clock) => {
+    const state = schedulesSettings(clock);
+    state.schedulesRoute = "absent";
+    return state;
+  },
+
+  "settings-schedules-error": (clock) => {
+    const state = schedulesSettings(clock);
+    state.schedulesRoute = "error";
+    return state;
+  },
+
+  "settings-schedules-many": (clock) => {
+    const state = schedulesSettings(clock);
+    const { schedules } = state.schedules;
+    // Fifty and more: every task again, under new names, until the list is long.
+    const more = Array.from({ length: 50 }, (_, i) => {
+      const from = schedules[i % schedules.length]!;
+      return { ...from, id: `${from.id}-${i}`, name: `${from.name} ${i + 2}` };
+    });
+    state.schedules = { ...state.schedules, schedules: [...schedules, ...more], total: schedules.length + more.length };
+    return state;
+  },
 
   "settings-schedules-empty": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
     state.schedules = { schedules: [], total: 0, unsupported: [] };
-    state.scheduledTasks = { tasks: [] };
     return state;
   },
 
@@ -369,7 +401,6 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.apiChats.clear();
     state.plugins = { plugins: [] };
     state.schedules = { schedules: [], total: 0, unsupported: [] };
-    state.scheduledTasks = { tasks: [] };
     state.screens = { listRevision: 1, screens: [] };
     state.settings = { ...state.settings, claudeSessionCount: 0, codexSessionCount: 0, plugins: [] };
     state.serverInfo = { ...state.serverInfo, plugins: [] };

@@ -922,7 +922,12 @@ function internalPath(url) {
  * Either way only to a path of this origin ({@link internalPath}). */
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const url = internalPath(e.notification.data?.url) ?? "/sessions";
+  const sent = internalPath(e.notification.data?.url) ?? "/sessions";
+  // A notice about a scheduled task (tag `schedule/<id>`) is sent with the
+  // settings page's bare address, which opens its first section: go to the
+  // tasks. An address that says more than that is taken as it is.
+  const url =
+    sent === "/settings" && e.notification.tag?.startsWith("schedule/") ? "/settings?section=scheduled%20tasks" : sent;
   e.waitUntil(
     (async () => {
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

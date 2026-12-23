@@ -54,6 +54,9 @@ export type PreviewScenarioId =
   | "settings-access-single"
   | "settings-schedules"
   | "settings-schedules-empty"
+  | "settings-schedules-old-device"
+  | "settings-schedules-error"
+  | "settings-schedules-many"
   | "desktop-updates"
   | "alerts-local"
   | "empty-fresh"
@@ -490,7 +493,7 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     id: "settings-schedules",
     label: "Settings · Scheduled tasks",
     group: "settings",
-    description: "Cron tasks across ok, skippedBusy, failed, and paused states with interactive CRUD",
+    description: "Every state of a task and of a run, two tasks waiting for approval, and the finished ones folded away",
     defaultRoute: "/settings?section=scheduled%20tasks",
   },
   {
@@ -498,6 +501,27 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     label: "Settings · Scheduled tasks (empty)",
     group: "settings",
     description: "Zero scheduled tasks showing the empty state and creation trigger",
+    defaultRoute: "/settings?section=scheduled%20tasks",
+  },
+  {
+    id: "settings-schedules-old-device",
+    label: "Settings · Scheduled tasks (device to update)",
+    group: "settings",
+    description: "A device from before run records: the list and form it always had, and a line that says what updating brings",
+    defaultRoute: "/settings?section=scheduled%20tasks",
+  },
+  {
+    id: "settings-schedules-error",
+    label: "Settings · Scheduled tasks (error)",
+    group: "settings",
+    description: "The device fails to give its scheduled tasks: the reason, and a retry",
+    defaultRoute: "/settings?section=scheduled%20tasks",
+  },
+  {
+    id: "settings-schedules-many",
+    label: "Settings · Scheduled tasks (long list)",
+    group: "settings",
+    description: "More than fifty scheduled tasks on one device",
     defaultRoute: "/settings?section=scheduled%20tasks",
   },
   {

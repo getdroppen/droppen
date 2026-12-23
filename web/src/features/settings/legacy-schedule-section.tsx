@@ -27,8 +27,7 @@ import {
 } from "@/features/accounts/use-accounts";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
-import { schedulesKey, type Schedule } from "@/features/schedule/approval-model";
-import { usePendingScheduleApproval } from "@/features/schedule/pending-approvals";
+import { schedulesKey } from "@/features/schedule/approval-model";
 import { formatCronSummary, hhmm, WEEKDAY_KEYS } from "@/features/schedule/cron-format";
 import {
   checkCron,
@@ -67,6 +66,12 @@ type ScheduledTask = components["schemas"]["ScheduledTask"];
 type TaskStatus = components["schemas"]["TaskStatus"];
 // The agents a schedule can run: the ACP agent is not one of them (yet).
 type Source = CliSource;
+
+/** What the form reads of the task it edits. */
+export type TaskDraft = Pick<
+  ScheduledTask,
+  "id" | "name" | "source" | "cwd" | "expr" | "prompt" | "model" | "effort" | "permission" | "skipIfBusy"
+>;
 
 const scheduledTasksKey = (machine: MachineKey) => mq(machine, "scheduled-tasks");
 
@@ -200,7 +205,7 @@ function ScheduleSummary({ expr }: { expr: string }) {
  * is what stops the edit form from quietly falling behind when a field is added
  * — which is the failure mode of every duplicated settings form.
  */
-function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask; framed?: boolean; onDone: () => void }) {
+export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDraft; framed?: boolean; onDone: () => void }) {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
@@ -650,17 +655,7 @@ function TaskForm({ initial, framed = true, onDone }: { initial?: ScheduledTask;
   );
 }
 
-function TaskRow({
-  task,
-  pendingApproval,
-  schedulesPending,
-  onReviewApproval,
-}: {
-  task: ScheduledTask;
-  pendingApproval?: Schedule;
-  schedulesPending?: boolean;
-  onReviewApproval?: (schedule: Schedule) => void;
-}) {
+function TaskRow({ task }: { task: ScheduledTask }) {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
@@ -676,12 +671,7 @@ function TaskRow({
         params: { path: { id: task.id } },
         body: { enabled: !task.enabled },
       });
-      if (res.error) {
-        if (res.response.status === 409) {
-          void queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
-        }
-        throw new Error(res.error.error);
-      }
+      if (res.error) throw new Error(res.error.error);
       return res.data;
     },
     onSuccess: () => {
@@ -703,12 +693,7 @@ function TaskRow({
     },
   });
 
-  const waitingApproval = Boolean(pendingApproval) && !task.enabled;
-  const toggleLabel = waitingApproval
-    ? t("waiting for approval — click to review")
-    : task.enabled
-      ? t("enabled — click to pause")
-      : t("paused — click to enable");
+  const toggleLabel = task.enabled ? t("enabled — click to pause") : t("paused — click to enable");
 
   const rowErrors = [
     isLoud(task.lastStatus) && task.lastError ? task.lastError : null,
@@ -723,29 +708,15 @@ function TaskRow({
         <div className="flex items-center gap-1.5">
           <Button
             variant="ghost"
-            disabled={toggle.isPending || (!task.enabled && Boolean(schedulesPending))}
-            onClick={() => {
-              if (waitingApproval && pendingApproval && onReviewApproval) {
-                onReviewApproval(pendingApproval);
-                return;
-              }
-              toggle.mutate();
-            }}
+            disabled={toggle.isPending}
+            onClick={() => toggle.mutate()}
             title={toggleLabel}
             aria-label={toggleLabel}
             className="size-5 p-0 pointer-coarse:size-9"
           >
             <span
               data-shape=""
-              data-signal={waitingApproval ? "warn" : undefined}
-              className={cn(
-                "size-2 rounded-full bg-current",
-                waitingApproval
-                  ? "text-warn-fg"
-                  : task.enabled
-                    ? "text-accent"
-                    : "text-faint opacity-50",
-              )}
+              className={cn("size-2 rounded-full bg-current", task.enabled ? "text-accent" : "text-faint opacity-50")}
             />
           </Button>
           <SourceIcon source={task.source} className="size-3.5 shrink-0 text-muted" />
@@ -762,11 +733,7 @@ function TaskRow({
           <span>
             {task.expr}
             {" · "}
-            {waitingApproval ? (
-              <span data-signal="warn" className="text-warn-fg">
-                {t("waiting for approval")}
-              </span>
-            ) : !task.enabled ? (
+            {!task.enabled ? (
               t("paused")
             ) : task.nextRunAt ? (
               t("next in {{when}}", { when: formatUntil(task.nextRunAt) })
@@ -843,15 +810,16 @@ function TaskRow({
 }
 
 /**
- * Cron for this instance: expressions that start a brand new session, on the
- * server's own clock, with no catch-up for the ones that were missed.
+ * Scheduled tasks on a device from before `/api/schedules`: expressions that
+ * start a brand new session, on the server's own clock, with no catch-up for
+ * the ones that were missed. Kept as it was; the page for every newer device
+ * is `features/schedule/schedules-page.tsx`.
  */
 export function LegacyScheduleSection() {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
   const [adding, setAdding] = useState(false);
-  const approval = usePendingScheduleApproval();
   const { data, isPending } = useQuery({
     queryKey: scheduledTasksKey(machine),
     // The route declares no failure: a task file that cannot be read is an
@@ -862,9 +830,10 @@ export function LegacyScheduleSection() {
 
   return (
     <SettingsPage>
-      {approval.topSection}
-
-      <SettingsColumn className="px-0.5">
+      <SettingsColumn className="flex flex-col gap-1 px-0.5">
+        <SettingsHint data-legacy-schedules="">
+          {t("Update this device to see each task's runs and to choose its account.")}
+        </SettingsHint>
         <SettingsHint>
           {t(
             "Each task starts a new session on its own schedule — there is no injecting a message into a session you already have open. The expression is read in the server's time zone, not this browser's, and a run whose time passed while the server was down is not made up afterwards: it simply waits for the next one.",
@@ -886,13 +855,7 @@ export function LegacyScheduleSection() {
           }
         >
           {tasks.map((task) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              pendingApproval={approval.pendingById.get(task.id)}
-              schedulesPending={approval.schedulesPending}
-              onReviewApproval={approval.openReview}
-            />
+            <TaskRow key={task.id} task={task} />
           ))}
         </List>
       </div>
@@ -907,8 +870,6 @@ export function LegacyScheduleSection() {
           </Button>
         )}
       </SettingsColumn>
-
-      {approval.dialog}
     </SettingsPage>
   );
 }

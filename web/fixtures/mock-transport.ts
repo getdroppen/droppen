@@ -68,7 +68,6 @@ import {
   createPrefs,
   createQuota,
   createRecentFolders,
-  createScheduledTasks,
   createScreens,
   createServerInfo,
   createSettings,
@@ -85,6 +84,7 @@ import {
   createFullAuthSessions,
   createUsageStatsForDays,
 } from "./datasets/settings-rich";
+import { registerScheduleRoutes, type ScheduleState } from "./schedules";
 import { createTypedRouter, type RequestInterceptor, type TypedRouter } from "./typed-router";
 import {
   createEmptyVoiceProviders,
@@ -145,7 +145,7 @@ export interface MockBlobEntry {
   readonly body: string | ArrayBuffer;
 }
 
-export interface MockServerState {
+export interface MockServerState extends ScheduleState {
   authStatus: components["schemas"]["AuthStatus"];
   authSessions: components["schemas"]["AuthSessionList"];
   settings: components["schemas"]["Settings"];
@@ -170,8 +170,6 @@ export interface MockServerState {
   voiceTranscribe: VoiceTranscribeMock;
   cloudStatus: components["schemas"]["CloudStatus"];
   plugins: components["schemas"]["PluginList"];
-  schedules: components["schemas"]["ScheduleList"];
-  scheduledTasks: components["schemas"]["ScheduledTaskList"];
   notifyConfig: components["schemas"]["NotifyConfigInfo"];
   usageStats: components["schemas"]["UsageStats"];
   usageStatsByDays: Record<number, components["schemas"]["UsageStats"]>;
@@ -251,7 +249,7 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
     cloudStatus: createCloudStatus(),
     plugins: createPlugins(),
     schedules: { schedules: [], total: 0, unsupported: [] },
-    scheduledTasks: createScheduledTasks(),
+    scheduleRuns: new Map(),
     notifyConfig: createNotifyConfig(),
     usageStats: createUsageStats(clock),
     usageStatsByDays: {
@@ -2340,105 +2338,7 @@ export function createMockServer(
 
   router.on("get", "/api/chat-provider/models", () => state.chatModels);
 
-  router.on("get", "/api/schedules", () => state.schedules);
-
-  router.on("post", "/api/schedules/{id}/approve", ({ params, body, reply }) => {
-    const existing = state.schedules.schedules.find((s) => s.id === params.id);
-    if (!existing) return reply(404, { error: "schedule not found" });
-    if (existing.updatedAt !== body.updatedAt) {
-      return reply(409, { error: "this schedule changed since you read it; look at it again before you approve it" });
-    }
-    const nextRunAt = "at" in existing.trigger ? existing.trigger.at : createClock().hoursFromNow(1);
-    const approved: components["schemas"]["Schedule"] = {
-      ...existing,
-      state: "active",
-      approval: null,
-      nextRunAt,
-      updatedAt: new Date().toISOString(),
-    };
-    state.schedules = {
-      ...state.schedules,
-      schedules: state.schedules.schedules.map((s) => (s.id === params.id ? approved : s)),
-    };
-    state.scheduledTasks = {
-      tasks: state.scheduledTasks.tasks.map((t) => (t.id === params.id ? { ...t, enabled: true, nextRunAt } : t)),
-    };
-    return { run: "scheduled" as const, schedule: approved };
-  });
-
-  router.on("delete", "/api/schedules/{id}", ({ params, reply }) => {
-    if (!state.schedules.schedules.some((s) => s.id === params.id)) {
-      return reply(404, { error: "schedule not found" });
-    }
-    const next = state.schedules.schedules.filter((s) => s.id !== params.id);
-    state.schedules = { ...state.schedules, schedules: next, total: next.length };
-    state.scheduledTasks = {
-      tasks: state.scheduledTasks.tasks.filter((t) => t.id !== params.id),
-    };
-    return { accepted: true };
-  });
-
-  router.on("get", "/api/scheduled-tasks", () => state.scheduledTasks);
-
-  router.on("post", "/api/scheduled-tasks", ({ body }) => {
-    const nowIso = new Date().toISOString();
-    const task: components["schemas"]["ScheduledTask"] = {
-      id: `sched-preview-${seq++}`,
-      name: body.name ?? body.prompt.slice(0, 48),
-      source: body.source,
-      cwd: body.cwd,
-      expr: body.expr,
-      prompt: body.prompt,
-      model: body.model ?? null,
-      effort: body.effort ?? null,
-      permission: body.permission ?? null,
-      enabled: body.enabled ?? true,
-      skipIfBusy: body.skipIfBusy ?? true,
-      lastRunAt: null,
-      lastStatus: null,
-      lastError: null,
-      lastSessionId: null,
-      nextRunAt: body.enabled === false ? null : createClock().hoursFromNow(1),
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    state.scheduledTasks = { tasks: [...state.scheduledTasks.tasks, task] };
-    return task;
-  });
-
-  router.on("patch", "/api/scheduled-tasks/{id}", ({ params, body, reply }) => {
-    const existing = state.scheduledTasks.tasks.find((t) => t.id === params.id);
-    if (!existing) return reply(404, { error: "scheduled_task_not_found" });
-    const nextEnabled = body.enabled !== undefined ? body.enabled : existing.enabled;
-    const updated: components["schemas"]["ScheduledTask"] = {
-      ...existing,
-      ...(body.name !== undefined ? { name: body.name } : {}),
-      ...(body.cwd !== undefined ? { cwd: body.cwd } : {}),
-      ...(body.expr !== undefined ? { expr: body.expr } : {}),
-      ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),
-      ...(body.model !== undefined ? { model: body.model || null } : {}),
-      ...(body.effort !== undefined ? { effort: body.effort || null } : {}),
-      ...(body.permission !== undefined ? { permission: body.permission || null } : {}),
-      ...(body.skipIfBusy !== undefined ? { skipIfBusy: body.skipIfBusy } : {}),
-      enabled: nextEnabled,
-      nextRunAt: nextEnabled ? (existing.nextRunAt ?? createClock().hoursFromNow(1)) : null,
-      updatedAt: new Date().toISOString(),
-    };
-    state.scheduledTasks = {
-      tasks: state.scheduledTasks.tasks.map((t) => (t.id === params.id ? updated : t)),
-    };
-    return updated;
-  });
-
-  router.on("delete", "/api/scheduled-tasks/{id}", ({ params, reply }) => {
-    if (!state.scheduledTasks.tasks.some((t) => t.id === params.id)) {
-      return reply(404, { error: "scheduled_task_not_found" });
-    }
-    state.scheduledTasks = {
-      tasks: state.scheduledTasks.tasks.filter((t) => t.id !== params.id),
-    };
-    return { accepted: true };
-  });
+  registerScheduleRoutes(router, state, (prefix) => `${prefix}-${seq++}`);
 
   router.on("get", "/api/notify/config", () => state.notifyConfig);
 
