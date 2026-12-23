@@ -161,6 +161,75 @@ test("the settings' strip brings the category back into sight, and is left alone
   expect((await place()).scrolled).toBe(scrolled);
 });
 
+/** Watched from here on: was the composer ever drawn collapsed, or the focus let go? */
+const watch = (page: Page) =>
+  page.locator("[data-composer]").first().evaluate((card) => {
+    const seen = ((window as unknown as { seen: string[] }).seen = [] as string[]);
+    new MutationObserver(() => card.hasAttribute("data-composer-collapsed") && seen.push("collapsed")).observe(card, { attributes: true });
+    card.addEventListener("focusout", () => seen.push("left"));
+  });
+const watched = (page: Page) => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+
+test("an empty message field clicked into stays open under the caret as the phone is turned upright", async ({ page }) => {
+  await page.setViewportSize(LYING);
+  await open(page, "workspace-default");
+  const card = page.locator("[data-composer]").first();
+  const field = card.locator("textarea");
+  await field.click();
+  await watch(page);
+  for (const size of [UP, LYING, UP]) {
+    await page.setViewportSize(size);
+    await page.waitForTimeout(300);
+    await expect(field).toBeFocused();
+    await expect(card).not.toHaveAttribute("data-composer-collapsed", "");
+  }
+  expect(await watched(page)).toEqual([]);
+  expect(await card.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(80);
+});
+
+test("an empty message field left while the phone lay on its side is folded once it is upright", async ({ page }) => {
+  await page.setViewportSize(UP);
+  await open(page, "workspace-default");
+  const card = page.locator("[data-composer]").first();
+  const field = card.locator("textarea");
+  await field.click();
+  await expect(card).not.toHaveAttribute("data-composer-collapsed", "");
+  await page.setViewportSize(LYING);
+  await page.locator(".transcript-scroll").first().click({ position: { x: 5, y: 60 } });
+  await expect(field).not.toBeFocused();
+  for (const size of [UP, LYING, UP]) {
+    await page.setViewportSize(size);
+    if (size === UP) await expect(card).toHaveAttribute("data-composer-collapsed", "");
+    else await expect(card).not.toHaveAttribute("data-composer-collapsed", "");
+  }
+  // And opens as ever.
+  await field.click();
+  await expect(card).not.toHaveAttribute("data-composer-collapsed", "");
+});
+
+test("what was opened from a place the other side does not have is closed there", async ({ page, isMobile }) => {
+  // The settings' device picker: over the page on a phone, in the panel beside it on a desktop.
+  await page.setViewportSize(UP);
+  await open(page, "settings-multi-device");
+  const picker = page.getByTestId("device-picker").filter({ visible: true });
+  const popup = page.getByRole("dialog");
+  for (const size of [LYING, UP]) {
+    await picker.click();
+    await expect(popup).toBeVisible();
+    await page.setViewportSize(size);
+    await expect(popup).toHaveCount(0);
+  }
+  await expect(picker).toBeVisible();
+  if (isMobile) return;
+  // A session's menu, right-clicked in the list beside the session.
+  await page.setViewportSize(WINDOW);
+  await open(page, "workspace-default");
+  await page.locator("[data-ctx-row]").nth(1).click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.setViewportSize({ width: 700, height: 800 });
+  await expect(page.getByRole("menu")).toHaveCount(0);
+});
+
 test("a terminal stays the one it was", async ({ page }) => {
   await page.setViewportSize(UP);
   await open(page, "workspace-split");

@@ -4,6 +4,7 @@ import { MachineLink, useMachineNavigate } from "@/app/machine-route";
 import { CaretRightIcon } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useMediaQuery } from "usehooks-ts";
 import type { components } from "@/api/schema";
 import { useFeedSessions, useFeedSettings } from "@/app/global-feed";
 import { Input } from "@/components/ui/input";
@@ -727,8 +728,11 @@ export function SettingsView() {
   // else the home). With more than one device, the header can go to another's.
   const machine = useMachine();
   const several = useOpenMachines().length > 1;
+  const wide = useMediaQuery("(min-width: 768px)");
   const devices = several && (
     <DevicePicker
+      // A phone's is at another place: open at the one, it is closed at the other.
+      key={wide ? "panel" : "header"}
       writable
       ghost
       unbounded
