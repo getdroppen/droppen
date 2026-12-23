@@ -13,6 +13,8 @@ import { createClock, type Clock } from "../datasets/common";
 import {
   applyModelABranding,
   createRunningStepsSessions,
+  createStepsOnlyBubbleSessions,
+  createStepsOnlySplitScreens,
 } from "../datasets/running-steps";
 import { createResident, type SessionRecord } from "../datasets/sessions";
 import {
@@ -188,6 +190,15 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
 
   "session-capsule-mixed": (clock) =>
     applyModelABranding(replaceSessions(createDefaultMockState(clock), createRunningStepsSessions(clock))),
+
+  "session-steps-only-bubble": (clock) => {
+    const state = applyModelABranding(
+      replaceSessions(createDefaultMockState(clock), createStepsOnlyBubbleSessions(clock)),
+    );
+    state.prefs = { ...state.prefs, transcriptStyle: "bubble" };
+    state.screens = createStepsOnlySplitScreens(clock);
+    return state;
+  },
 
   "session-background": (clock) => replaceSessions(createDefaultMockState(clock), createBackgroundSessions(clock)),
 

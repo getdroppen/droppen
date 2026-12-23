@@ -754,7 +754,7 @@ test("MCP tool names split server and tool cleanly and stay bounded by truncatio
   );
   const summary = summaryOf(html);
   assert.match(summary, /text-faint">droppen-agents:<\/span><span>send_message<\/span>/);
-  assert.match(summary, /max-w-\[9\.5rem\] shrink-0 truncate sm:max-w-\[13rem\]/, "long tool names truncate safely");
+  assert.match(summary, /min-w-0 max-w-\[9\.5rem\] shrink truncate sm:max-w-\[13rem\]/, "long tool names shrink and truncate safely");
   assert.match(visibleText(summary), /droppen-agents:send_messageVerify release checklist→ claude\/a1b2c3d4/);
 });
 
@@ -1325,6 +1325,25 @@ test("StepGroup renders all three running-hint states without adding a left stat
   assert.doesNotMatch(done, /data-step-running/, "completed group omits running count");
   assert.doesNotMatch(done, /sr-only/, "completed group omits sr-only status");
   assert.doesNotMatch(done, /flex-wrap|@container\/step/, "completed capsule keeps single-line truncation");
+  // Case 4: inside a bubble, StepGroup leaves @container/step to BubbleRun's
+  // full-width outer row so inline-size containment never collapses the bubble.
+  const inBubbleWithCount = draw(
+    <BubbleRun role="assistant" model={null} timestamp="2026-12-01T10:00:00Z">
+      <StepGroup items={steps} base={0} live runningCount={2} />
+    </BubbleRun>,
+  );
+  assert.match(inBubbleWithCount, /has-\[details\[data-step-group\]\[open\]\]:w-full/, "assistant bubble expands when its step group opens");
+  assert.match(inBubbleWithCount, /@container\/step justify-start/, "assistant bubble outer row provides the step container query");
+  const detailsIdx = inBubbleWithCount.indexOf("<details");
+  const beforeDetails = inBubbleWithCount.slice(inBubbleWithCount.indexOf("my-1.5"), detailsIdx);
+  assert.doesNotMatch(beforeDetails, /@container\/step/, "in-bubble step wrapper omits inline-size containment");
+
+  const userBubble = draw(
+    <BubbleRun role="user" model={null} timestamp="2026-12-01T10:00:00Z">
+      <ItemBlock item={item({ role: "user", kind: "text", text: "Hello" })} />
+    </BubbleRun>,
+  );
+  assert.doesNotMatch(userBubble, /has-\[details\[data-step-group\]\[open\]\]:w-full/, "user bubbles stay untouched");
 });
 
 test("running ToolLine includes sr-only status beside its LiveDot without a live region", () => {

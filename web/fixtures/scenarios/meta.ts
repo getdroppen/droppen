@@ -11,6 +11,7 @@ export type PreviewScenarioId =
   | "session-thinking-tail"
   | "session-prose-after-running"
   | "session-capsule-mixed"
+  | "session-steps-only-bubble"
   | "session-background"
   | "session-approvals"
   | "session-cross-agent"
@@ -180,6 +181,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "In-progress StepGroup with failed, rejected, and running counts alongside a live tool row",
     defaultRoute: "/sessions/acp/sess-capsule-mixed",
+  },
+  {
+    id: "session-steps-only-bubble",
+    label: "Session · Steps-only bubbles",
+    group: "sessions",
+    description: "Bubble layout with running and completed steps-only agent turns beside a long-prose reference turn",
+    defaultRoute: "/sessions/acp/sess-steps-only-running",
   },
   {
     id: "session-background",

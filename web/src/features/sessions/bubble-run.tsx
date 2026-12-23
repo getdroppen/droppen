@@ -79,10 +79,11 @@ export function BubbleRun({
   const isUser = role === "user";
   const style = ROLE_STYLE[role]!;
   return (
-    <div className={cn("flex px-4 py-1.5", isUser ? "justify-end" : "justify-start")}>
+    <div className={cn("flex px-4 py-1.5", isUser ? "justify-end" : "@container/step justify-start")}>
       <div
         className={cn(
           "min-w-0 max-w-[85%] rounded-md border px-3.5 py-2.5",
+          !isUser && "has-[details[data-step-group][open]]:w-full",
           isUser ? "border-border bg-raised" : "border-border bg-bg",
         )}
       >
