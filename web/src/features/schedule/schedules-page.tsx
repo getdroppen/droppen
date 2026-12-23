@@ -5,7 +5,7 @@
  * are over, folded away.
  */
 import { CaretRightIcon, ClockIcon, PlusIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSettings } from "@/app/global-feed";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,6 @@ import { List, ListState } from "@/components/ui/list";
 import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint } from "@/features/settings/layout";
 import { TaskForm } from "@/features/settings/legacy-schedule-section";
 import { SettingsPage } from "@/features/settings/settings-page";
-import { cn } from "@/lib/cn";
 import { useMachine, useMachineInfo } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { pendingApprovalSchedules, type Schedule, type SchedulesQueryResult } from "./approval-model";
@@ -53,12 +52,13 @@ function DeviceTimeHint({ schedules }: { schedules: readonly Schedule[] }) {
 function FinishedSchedules({ schedules, row }: { schedules: Schedule[]; row: (schedule: Schedule) => React.ReactNode }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const listId = useId();
   return (
     <section data-finished-schedules="" className="flex flex-col gap-2">
       <Button
         variant="ghost"
         aria-expanded={open}
-        aria-controls="finished-schedules"
+        aria-controls={listId}
         onClick={() => setOpen(!open)}
         className="justify-start self-start px-1.5 pointer-coarse:h-11"
       >
@@ -66,12 +66,7 @@ function FinishedSchedules({ schedules, row }: { schedules: Schedule[]; row: (sc
         <span className="first-letter:uppercase">{t("finished tasks")}</span>
         <span className="font-mono text-2xs font-normal tabular-nums text-faint">{schedules.length}</span>
       </Button>
-      <div
-        id="finished-schedules"
-        hidden={!open}
-        data-settings-group-box=""
-        className={cn(SETTINGS_GROUP_BOX_CLASS)}
-      >
+      <div id={listId} hidden={!open} data-settings-group-box="" className={SETTINGS_GROUP_BOX_CLASS}>
         <List label={t("finished tasks")} density="compact">
           {schedules.map(row)}
         </List>
@@ -163,6 +158,7 @@ export function SchedulesPage({
                 <Button
                   // The open form's own button is the page's one primary action.
                   variant={form === null ? "primary" : "secondary"}
+                  data-schedule-new=""
                   onClick={() => setForm(NEW)}
                   className="pointer-coarse:h-11"
                 >

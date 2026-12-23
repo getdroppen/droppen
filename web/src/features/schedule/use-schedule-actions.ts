@@ -17,7 +17,21 @@ import {
 } from "./approval-model";
 import type { ScheduleRun } from "./schedule-words";
 
-export const scheduleRunsKey = (machine: MachineKey, id: string) => mq(machine, "schedule-runs", id);
+/** A schedule's runs, by how many are asked for at a time; without `page`, all of them, to invalidate. */
+export const scheduleRunsKey = (machine: MachineKey, id: string, page?: number) =>
+  page === undefined ? mq(machine, "schedule-runs", id) : mq(machine, "schedule-runs", id, page);
+
+/** Ask again for the list, and for `id`'s runs when some are on the page. */
+export function useRefreshSchedules(): (id?: string) => Promise<void> {
+  const machine = useMachine();
+  const queryClient = useQueryClient();
+  return async (id) => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: schedulesKey(machine) }),
+      id !== undefined ? queryClient.invalidateQueries({ queryKey: scheduleRunsKey(machine, id) }) : undefined,
+    ]);
+  };
+}
 
 interface Answer<T> {
   data?: T;
@@ -25,16 +39,11 @@ interface Answer<T> {
   response: Response;
 }
 
-export function useScheduleActions(id: string) {
-  const api = useApi();
-  const machine = useMachine();
+/** Make a request about a schedule: its answer's body, or an error in the page's words. */
+function useAsk() {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-
-  const refresh = () => queryClient.invalidateQueries({ queryKey: schedulesKey(machine) });
-
-  /** The answer's body, or an error in the page's words. */
-  const ask = async <T,>(what: ScheduleRequest, request: () => Promise<Answer<T>>): Promise<T | undefined> => {
+  const refresh = useRefreshSchedules();
+  return async <T,>(what: ScheduleRequest, request: () => Promise<Answer<T>>): Promise<T | undefined> => {
     let answer: Answer<T>;
     try {
       answer = await request();
@@ -48,8 +57,15 @@ export function useScheduleActions(id: string) {
     }
     return answer.data;
   };
+}
 
-  const toggle = useMutation({
+export function useToggleSchedule(id: string) {
+  const api = useApi();
+  const machine = useMachine();
+  const queryClient = useQueryClient();
+  const ask = useAsk();
+  const refresh = useRefreshSchedules();
+  return useMutation({
     mutationFn: (enabled: boolean) =>
       ask<Schedule>("change", () =>
         api.PATCH("/api/schedules/{id}", { params: { path: { id } }, body: { enabled } }),
@@ -65,21 +81,28 @@ export function useScheduleActions(id: string) {
       void refresh();
     },
   });
+}
 
-  const run = useMutation({
+export function useRunSchedule(id: string) {
+  const api = useApi();
+  const ask = useAsk();
+  const refresh = useRefreshSchedules();
+  return useMutation({
     mutationFn: () =>
       ask<ScheduleRun | null>("run", () => api.POST("/api/schedules/{id}/run", { params: { path: { id } } })),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: scheduleRunsKey(machine, id) });
-      void refresh();
+    onSuccess: () => void refresh(id),
+  });
+}
+
+export function useRemoveSchedule(id: string) {
+  const api = useApi();
+  const ask = useAsk();
+  const refresh = useRefreshSchedules();
+  return useMutation({
+    mutationFn: async () => {
+      await ask("delete", () => api.DELETE("/api/schedules/{id}", { params: { path: { id } } }));
+      // The row leaves once the list no longer has it, not a moment before.
+      await refresh();
     },
   });
-
-  const remove = useMutation({
-    mutationFn: () => ask("delete", () => api.DELETE("/api/schedules/{id}", { params: { path: { id } } })),
-    // The row leaves once the list no longer has it, not a moment before.
-    onSuccess: () => refresh(),
-  });
-
-  return { toggle, run, remove };
 }

@@ -4,7 +4,7 @@
  * the runs, "run now" beside them, a problem in full — is behind the caret.
  */
 import { EnvelopeSimpleIcon, WarningIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { requestConfirm } from "@/components/confirm-dialog";
 import { SourceIcon } from "@/components/source-icon";
@@ -37,7 +37,7 @@ import {
   type Words,
 } from "./schedule-words";
 import { useSessionTitle } from "./session-link";
-import { useScheduleActions } from "./use-schedule-actions";
+import { useRefreshSchedules, useRemoveSchedule, useRunSchedule, useToggleSchedule } from "./use-schedule-actions";
 
 /** A name for a plain-text question: the characters nobody can see are spelled out in it too. */
 function plainName(name: string): string {
@@ -49,14 +49,30 @@ function plainName(name: string): string {
 /** Ask, then delete: the one action here that cannot be taken back. */
 export function useDeleteSchedule(id: string, name: string) {
   const { t } = useTranslation();
-  const { remove } = useScheduleActions(id);
+  const remove = useRemoveSchedule(id);
+  const leaving = useRef(false);
+  // The menu it was asked from goes with the row: leave the keyboard somewhere on the page.
+  useEffect(
+    () => () => {
+      if (leaving.current && (document.activeElement === null || document.activeElement === document.body)) {
+        document.querySelector<HTMLElement>("[data-schedule-new]")?.focus();
+      }
+    },
+    [],
+  );
   const ask = async () => {
     const yes = await requestConfirm(t("Delete this task and its run records? The sessions it started are kept."), {
       title: plainName(name),
       danger: true,
       confirmLabel: t("delete"),
     });
-    if (yes) remove.mutate();
+    if (!yes) return;
+    leaving.current = true;
+    try {
+      await remove.mutateAsync();
+    } catch {
+      leaving.current = false; // Said on the row, which stays.
+    }
   };
   const item: RowMenuItem = {
     id: `delete-schedule-${id}`,
@@ -130,6 +146,22 @@ function News({ words, className }: { words: Words; className?: string }) {
   );
 }
 
+/** The session shows its first turn over before the run does: ask for the run again then, not at the next refresh. */
+function useRefreshOnceOver(id: string, running: boolean) {
+  const refresh = useRefreshSchedules();
+  const latest = useRef(refresh);
+  latest.current = refresh;
+  const was = useRef(running);
+  useEffect(() => {
+    const over = was.current && !running;
+    was.current = running;
+    if (!over) return;
+    // The device writes the end down just after it tells of it.
+    const timer = setTimeout(() => void latest.current(id), 1_000);
+    return () => clearTimeout(timer);
+  }, [id, running]);
+}
+
 function KnownScheduleRow({
   schedule,
   homeDir,
@@ -143,7 +175,8 @@ function KnownScheduleRow({
 }) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const { toggle, run } = useScheduleActions(schedule.id);
+  const toggle = useToggleSchedule(schedule.id);
+  const run = useRunSchedule(schedule.id);
   const deletion = useDeleteSchedule(schedule.id, schedule.name);
 
   const over = schedule.state === "completed" || schedule.state === "expired";
@@ -158,6 +191,7 @@ function KnownScheduleRow({
   const next = nextWords(schedule, t, i18n.language);
   const when = whenText(schedule.trigger, t, i18n.language);
   const running = useFirstTurnGoing(schedule.lastRun);
+  useRefreshOnceOver(schedule.id, running);
   const news = newsOf(schedule, missing, running, t);
   const problems = [
     schedule.problem && problemText(schedule.problem, t),
@@ -200,7 +234,8 @@ function KnownScheduleRow({
           <SourceIcon source={action.source} acpAgent={action.acpAgent} className="size-3.5 shrink-0 text-muted" />
         )
       }
-      title={<UntrustedText text={schedule.name} preserveSingleLine />}
+      // Cut short on one line until the row is open.
+      title={<UntrustedText text={schedule.name} preserveSingleLine={!expanded} />}
       secondary={
         // Only what is typed somewhere else, a path or an expression, is in the mono the list gives this line.
         <span className="flex min-w-0 items-center gap-1.5 font-sans tabular-nums">
@@ -261,7 +296,7 @@ function KnownScheduleRow({
       }
       details={
         // A closed row asks for no runs.
-        <>{expanded && <ScheduleDetails schedule={schedule} problems={problems} running={run.isPending} onRun={startRun} />}</>
+        <>{expanded && <ScheduleDetails schedule={schedule} problems={problems} homeDir={homeDir} starting={run.isPending} onRun={startRun} />}</>
       }
     />
   );
@@ -307,13 +342,16 @@ function UnreadableScheduleRow({
 /** What the device says of a schedule only a newer version of it can read. */
 export function UnsupportedScheduleRow({ schedule }: { schedule: UnsupportedSchedule }) {
   const { t } = useTranslation();
+  const unknown = (schedule.unknown ?? []).join(", ");
   return (
     <UnreadableScheduleRow
       id={schedule.id}
       name={schedule.name}
-      reason={t("This device's version does not know what it uses ({{unknown}}), so it does not run. Update the device, or delete it.", {
-        unknown: schedule.unknown.join(", "),
-      })}
+      reason={
+        unknown
+          ? t("This device's version does not know what it uses ({{unknown}}), so it does not run. Update the device, or delete it.", { unknown })
+          : schedule.reason
+      }
       said={schedule.reason}
     />
   );

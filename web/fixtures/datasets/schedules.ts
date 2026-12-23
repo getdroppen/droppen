@@ -398,8 +398,8 @@ export function createScheduleFixture(clock: Clock = createClock()): ScheduleFix
         trigger: { cron: "0 4 * * 0" },
         action: start({ source: "claude", cwd: SYNTHETIC_PROJECTS.shopApi, prompt: "" }),
       }),
-      // A kind of action this page has never heard of, as a newer device would send it.
-      action: { kind: "run_command", command: "rotate-keys" } as unknown as Schedule["action"],
+      // A kind of action this page has never heard of: only the wire can say it, the types cannot.
+      action: JSON.parse('{ "kind": "run_command", "command": "rotate-keys" }'),
     },
     ...pendingSchedules(clock),
     withRuns(

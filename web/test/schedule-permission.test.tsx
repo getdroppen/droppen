@@ -13,7 +13,7 @@ import { bootLiveTest } from "./live-harness.js";
 const harness = await bootLiveTest({ act: true, queryBody: true, localStorage: true });
 const { act } = await import("react");
 const { PERMISSION_OPTIONS } = await import("../src/features/sessions/composer-controls.js");
-const { ScheduleSection, schedulePermissionOptions } = await import("../src/features/settings/schedule-section.js");
+const { LegacyScheduleSection, schedulePermissionOptions } = await import("../src/features/settings/legacy-schedule-section.js");
 
 type Transport = import("../src/lib/transport/index.js").Transport;
 
@@ -45,7 +45,7 @@ test("schedulePermissionOptions omits Claude default while preserving the five s
   assert.deepEqual(schedulePermissionOptions("codex"), PERMISSION_OPTIONS.codex);
 });
 
-test("ScheduleSection Claude permission dropdown keeps CLI default and omits default", async (t) => {
+test("the schedule form's Claude permission dropdown keeps CLI default and omits default", async (t) => {
   const transport: Transport = {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
@@ -79,7 +79,7 @@ test("ScheduleSection Claude permission dropdown keeps CLI default and omits def
   };
   harness.openLocalMachine(transport);
 
-  const page = await harness.mountTree(<ScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
+  const page = await harness.mountTree(<LegacyScheduleSection />, { withRouter: true, initialEntries: ["/settings"], flushMs: 40 });
   t.after(() => page.unmount());
 
   await until("add scheduled task button", () =>

@@ -12,7 +12,7 @@ import { MachineLink } from "@/app/machine-route";
 import { Button } from "@/components/ui/button";
 import { ListState } from "@/components/ui/list";
 import { cn } from "@/lib/cn";
-import { formatExactTime } from "@/lib/format";
+import { formatExactTime, shortenHome } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import {
   classifyScheduleFailure,
@@ -59,7 +59,7 @@ function useScheduleRuns(id: string, page: number) {
   const machine = useMachine();
   const { t } = useTranslation();
   return useInfiniteQuery({
-    queryKey: [...scheduleRunsKey(machine, id), page],
+    queryKey: scheduleRunsKey(machine, id, page),
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }): Promise<ScheduleRun[]> => {
       let res;
@@ -189,13 +189,16 @@ function RunList({ schedule }: { schedule: StartSessionSchedule | SendMessageSch
 export function ScheduleDetails({
   schedule,
   problems,
-  running,
+  homeDir,
+  starting,
   onRun,
 }: {
   schedule: StartSessionSchedule | SendMessageSchedule;
   /** What is wrong with the task itself, in full; the row has room for a word of it. */
   problems: string[];
-  running: boolean;
+  homeDir: string;
+  /** A run by hand is being asked for. */
+  starting: boolean;
   onRun: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -208,21 +211,29 @@ export function ScheduleDetails({
           <UntrustedText text={problem} />
         </p>
       ))}
-      {(ends || createdBy) && (
-        <p className="flex flex-wrap gap-x-3 text-muted">
-          {ends && <span>{formatEndCondition(schedule, t, i18n.language)}</span>}
-          {createdBy && (
-            <span>
-              <Trans i18nKey="created by <by/>" components={{ by: <AskedByRef askedBy={createdBy} wrap /> }} />
-            </span>
-          )}
-        </p>
-      )}
+      <p className="flex flex-wrap gap-x-3 text-muted">
+        {/* In full here: the row cuts it to what fits. */}
+        {schedule.action.kind === "start_session" ? (
+          <span>
+            {t("new session")} <UntrustedText text={shortenHome(schedule.action.cwd, homeDir)} className="font-mono" />
+          </span>
+        ) : (
+          <span>
+            {t("message to")} <AskedByRef askedBy={schedule.action.target} wrap />
+          </span>
+        )}
+        {ends && <span>{formatEndCondition(schedule, t, i18n.language)}</span>}
+        {createdBy && (
+          <span>
+            <Trans i18nKey="created by <by/>" components={{ by: <AskedByRef askedBy={createdBy} wrap /> }} />
+          </span>
+        )}
+      </p>
       <div className="flex min-h-7 items-center justify-between gap-3">
         <span className="font-medium text-fg first-letter:uppercase">{t("recent runs")}</span>
-        <Button variant="secondary" disabled={running} onClick={onRun} data-schedule-run-now="" className="pointer-coarse:h-11">
-          {running ? <CircleNotchIcon className="animate-spin" /> : <PlayIcon aria-hidden="true" />}
-          {running ? t("starting…") : t("run now")}
+        <Button variant="secondary" disabled={starting} onClick={onRun} data-schedule-run-now="" className="pointer-coarse:h-11">
+          {starting ? <CircleNotchIcon className="animate-spin" /> : <PlayIcon aria-hidden="true" />}
+          {starting ? t("starting…") : t("run now")}
         </Button>
       </div>
       <RunList schedule={schedule} />
