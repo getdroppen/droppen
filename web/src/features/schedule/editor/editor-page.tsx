@@ -117,7 +117,6 @@ export function ScheduleEditorPage({
       replaces={target.kind === "replace" ? schedule : null}
       support={scheduleSupport(known, serverVersion)}
       clockDiff={deviceClockDiff(known)}
-      reread={refetch}
       onLeave={toList}
       onReload={async () => {
         const list = await refetch();

@@ -17,7 +17,6 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { useMachineNavigate } from "@/app/machine-route";
-import { requestConfirm } from "@/components/confirm-dialog";
 import { Notice } from "@/components/notice";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -35,12 +34,11 @@ import { useAgentChoices } from "@/features/sessions/use-agent-choices";
 import { useDirectoryChoice } from "@/features/sessions/use-directory-choice";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { SettingsHeading } from "@/features/settings/layout";
-import type { SchedulesQueryResult, StartSessionSchedule } from "../approval-model";
+import type { StartSessionSchedule } from "../approval-model";
 import type { ScheduleSupport } from "../schedule-support";
 import { endProblem, timeProblem, updateBody, type AgentPick, type EditorForm, type Filled } from "./editor-model";
 import { MoreOptions } from "./more-options";
 import { SaveNotices } from "./save-notices";
-import { useLeaveForm } from "./use-leave-form";
 import { useSaveSchedule } from "./use-save-schedule";
 import { useScheduleChoice, useScheduleStart } from "./use-schedule-choice";
 import { WhenField } from "./when-field";
@@ -66,7 +64,6 @@ export interface ScheduleEditorProps {
   replaces: StartSessionSchedule | null;
   support: ScheduleSupport;
   clockDiff: number | null;
-  reread: () => Promise<SchedulesQueryResult | undefined>;
   /** To the list; `saved`, with nothing to ask about first. */
   onLeave: (saved?: boolean) => void;
   /** Open the form again, on the task as it is now. */
@@ -82,7 +79,6 @@ export function ScheduleEditor({
   replaces,
   support,
   clockDiff,
-  reread,
   onLeave,
   onReload,
   onReplace,
@@ -130,9 +126,8 @@ export function ScheduleEditor({
   const attachments = useComposerAttachments(() => []);
 
   const filled: Filled = { form: { ...form, agent: { source, acpAgent } }, cwd: directory.cwd.trim(), model, effort, permission };
-  const saving = useSaveSchedule({ opened, replaces, reread, onDone: () => leaveSaved(() => onLeave(true)) });
   const dirty = JSON.stringify(form) !== JSON.stringify(initial.form) || directory.cwdPick !== initial.cwd;
-  const leaveSaved = useLeaveForm(saving.stored ? "nothing" : saving.saving ? "saving" : dirty ? "changes" : "nothing");
+  const saving = useSaveSchedule({ opened, replaces, dirty, onDone: () => onLeave(true) });
 
   const nowMs = Date.now();
   const wrongTime = timeProblem(form, opened && initial.form, nowMs);
@@ -150,7 +145,7 @@ export function ScheduleEditor({
     // Another time or name for a task that already runs so is no new choice of it.
     if (!fresh && opened && updateBody(filled, opened, opened)?.action === undefined) return true;
     const mode = choice.permissionOptions.find((o) => o.value === permission)?.label ?? permission;
-    const yes = await requestConfirm(t("Every run of this task uses {{permission}}: nothing it does is asked about first.", { permission: mode }), {
+    const yes = await saving.ask(t("Every run of this task uses {{permission}}: nothing it does is asked about first.", { permission: mode }), {
       danger: true,
       confirmLabel: t("save all the same"),
       cancelLabel: t("go back"),
