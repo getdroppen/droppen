@@ -802,7 +802,7 @@ async fn real_server_fast_post_turn_exit_emits_only_turn_end_and_no_exit_receipt
     assert_eq!(resumed.flag("--effort"), Some("high"));
     assert_eq!(resumed.flag("--permission-mode"), Some("auto"));
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 6. M1 upgrade backfill:
@@ -1235,7 +1235,7 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     assert_eq!(sched_second.flag("--effort"), Some("high"));
     assert_eq!(sched_second.flag("--permission-mode"), Some("auto"));
 
-    server.kill();
+    server.kill().await;
 }
 
 async fn http_plain_post(addr: std::net::SocketAddr, path: &str, body: &str) -> (u16, String) {

@@ -271,11 +271,7 @@ fn make_dir(home: &Path, name: &str) -> PathBuf {
 }
 
 async fn kill_server_and_wait(server: &common::Spawned) {
-    server.kill();
-    common::wait_for("server process to exit and release instance lock", Duration::from_secs(10), || {
-        !droppen_base::procs::alive(server.pid)
-    })
-    .await;
+    server.kill().await;
 }
 
 async fn http_get_json(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> (u16, Value) {
@@ -572,7 +568,7 @@ async fn real_server_idle_exit_warm_reuse_cold_resume_status_and_ui() {
         r4[3]
     );
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 2. Archiving a Claude session immediately retires its live idle resident
@@ -707,7 +703,7 @@ async fn real_server_archive_retires_immediately_rejects_busy_and_unarchive_resu
     assert_eq!(resumed.flag("--effort"), Some("high"));
     assert_eq!(resumed.flag("--permission-mode"), Some("acceptEdits"));
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 3. Exceptions block idle retirement on real `droppen-server` + `session-shim`
@@ -897,7 +893,7 @@ async fn real_server_exceptions_block_idle_exit_until_cleared() {
     })
     .await;
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 4. Boot adoption across a real server restart:
@@ -1063,7 +1059,7 @@ async fn real_server_boot_adopt_archived_idle_cron_and_stale_question() {
         "stale archived retirement must cancel pending questions: {qs_after}"
     );
 
-    server2.kill();
+    server2.kill().await;
 }
 
 /// 5. A message arriving while the resident is mid-retirement (`retiring == true`,
@@ -1159,7 +1155,7 @@ async fn real_server_send_racing_idle_retire_cold_resumes_cleanly() {
     assert_eq!(resumed.flag("--effort"), Some("high"));
     assert_eq!(resumed.flag("--permission-mode"), Some("auto"));
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 6. H2 E2E: `ScheduleWakeup` and `/loop` survive both a background-task
@@ -1274,7 +1270,7 @@ async fn real_server_schedule_wakeup_and_loop_survive_spontaneous_turn_and_resta
         "H2 E2E: ScheduleWakeup / /loop must survive server restart replay + subsequent user turn"
     );
 
-    server2.kill();
+    server2.kill().await;
 }
 
 /// 7. M1 E2E: A message racing an in-flight `archive` request on real
@@ -1367,7 +1363,7 @@ async fn real_server_archive_race_rejects_send_and_leaves_no_resident() {
         "M1 E2E: racing send must NOT cold-start a fresh resident onto archived session"
     );
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 8. M3 + L7 E2E: Boot adoption of >8 archived residents (including 2 wedged
@@ -1499,7 +1495,7 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
         .expect("M3 E2E: send to wedged resident must return in bounded time, not hang");
     assert_ne!(ws_status, 200, "send to wedged resident must fail with error: {ws_body}");
 
-    server2.kill();
+    server2.kill().await;
 }
 
 /// 9. N3 E2E: Archiving a live Claude session with an active session-only
@@ -1637,5 +1633,5 @@ async fn real_server_archive_cancels_scheduled_tasks_and_reports_them() {
     assert!(!combined.contains("ghp_e2e_secret_token"), "N4: Bearer leaked in audit_log: {combined}");
     assert!(!combined.contains("hunter2"), "N4: URL password leaked in audit_log: {combined}");
 
-    server.kill();
+    server.kill().await;
 }
