@@ -297,8 +297,10 @@ test("closing it asks once there is something to lose, and only then", async (t)
 
   await openForm();
   await type(MESSAGE, "Half a thought");
-  await escape({ isComposing: true });
-  assert.equal($$(QUESTION).length, 1, "the input method's own Esc closes its candidates");
+  for (const its of [{ isComposing: true }, { keyCode: 229 }]) {
+    await escape(its);
+    assert.equal($$(QUESTION).length, 1, "the input method's own Esc closes its candidates");
+  }
   await escape();
   await until("the question", () => $$(QUESTION).length === 2);
   assert.match($$(QUESTION)[1]!.textContent ?? "", /Leave without saving\?/);
@@ -469,6 +471,13 @@ test("with no task sending to it, or none that can be read, it is archived with 
       assert.equal($(QUESTION), null);
     });
   }
+  await t.test("a request that never got there", async (t) => {
+    const { answers, requests } = await open(t);
+    answers.set("GET /api/schedules", () => Promise.reject(new TypeError("Failed to fetch")));
+    await archiveHere();
+    await until("archived", () => requests(ARCHIVE).length === 1);
+    assert.equal($(QUESTION), null);
+  });
   await t.test("a device that does not answer: not waited for long", async (t) => {
     const { answers, requests } = await open(t);
     answers.set("GET /api/schedules", () => new Promise(() => {}));

@@ -1066,6 +1066,21 @@ test("a message changed somewhere else: what changed is said in words, and mine 
   assert.deepEqual(task("sched-standup-note").action, { kind: "send_message", target: "codex/sess-ci-matrix", message: "Mine.", ifBusy: "skip" });
 });
 
+test("a message made to go once meanwhile: the limit set here is said to be left out", async (t) => {
+  const { state, writes } = await open(t, "sched-standup-note", (state) => elsewhere(state, "sched-standup-note", (schedule) => ({ ...schedule, expiresAt: null, maxRuns: null })));
+  await messageReady();
+  await click(named("[data-schedule-more]", /more options/));
+  await type('[aria-label="at most this many runs"]', "3");
+  await type(MESSAGE, "Mine.");
+  elsewhere(state, "sched-standup-note", (schedule) => ({ ...schedule, trigger: { at: new Date(Date.now() + 86_400_000).toISOString() } }));
+  await click($(SAVE));
+  await until("the warning", () => $("[data-save-trouble]") !== null);
+  assert.match(text("[data-save-loses]"), /It runs once now/);
+  await click(named("[data-save-trouble]", /^save mine all the same$/));
+  await onList();
+  assert.deepEqual(Object.keys(writes()[0]!.body!), ["action"]);
+});
+
 test("a second message beside the first, and one from a task that was deleted meanwhile", async (t) => {
   await t.test("a copy", async (t) => {
     const { writes, task } = await open(t, "copy:sched-standup-note");
