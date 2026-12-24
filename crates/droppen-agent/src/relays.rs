@@ -29,11 +29,16 @@
 //!   successful sample dropped (DNS, TLS), the median of the rest (mean of the
 //!   middle two when even); a relay still being timed is not timed again
 //!   meanwhile, and a result for a superseded origin is discarded and the new
-//!   origin re-measured. Relays missed in a round keep their previous RTT and
-//!   are retried once after 60 s (cancelled on a new round or removal) before
-//!   being dropped. The agent tells the hub (`relay_state {rtts, attached}`)
-//!   when what it is signed in on changed or a round trip moved by more than
-//!   20%. Devices add it to their own to choose a relay.
+//!   origin re-measured. While connected to the hub, a missed relay keeps its
+//!   previous RTT and records its first-miss time so a follow-up probe runs
+//!   after 60 s (bounded to 60 s plus one batch even across directory changes);
+//!   only a miss at ≥60 s drops the RTT. Misses while disconnected from the hub
+//!   are ignored; reconnecting (`HubUp`) reports the current RTTs and triggers
+//!   a fresh round whenever any listed relay has no RTT, has an unresolved
+//!   miss, or the last completed round is at least 15 minutes old by wall
+//!   clock. The agent tells the hub (`relay_state {rtts, attached}`) when what
+//!   it is signed in on changed or a round trip moved by more than 20%. Devices
+//!   add it to their own to choose a relay.
 //! - **Independent of the hub.** Relay connections live on while the hub is
 //!   down or deploying: tickets last 15 minutes and a relay that lost its own
 //!   link to the hub keeps established connections for two hours.
@@ -70,11 +75,12 @@ use droppen_base::text::{hex, unhex32};
 use droppen_base::time::now_ms_u64;
 
 mod measure;
-use measure::{Measuring, PendingRetry};
+pub use measure::{MeasureKind, Probe};
+use measure::{Measuring, PING_TIMEOUT};
 #[cfg(any(test, doc))]
 use measure::ping;
 #[cfg(test)]
-use measure::{median_after_first, web_of, PING_TIMEOUT, RETRY_AFTER};
+use measure::{median_after_first, web_of, RETRY_AFTER};
 
 /// What this agent names in `agent_info` when it attaches to relays.
 pub const FEATURE: &str = "relays/1";
@@ -111,12 +117,10 @@ pub enum Event {
     Attached(String, u64, bool),
     /// Round trips measured for one batch of relays.
     Measured {
-        /// Each relay tried in the batch: `(id, origin, rtt_ms)`.
-        results: Vec<(String, String, Option<u32>)>,
-        /// Whether this batch was the one-shot retry for missed relays.
-        is_retry: bool,
-        /// Measurement round generation when this batch started.
-        round: u64,
+        /// Probe outcomes for each relay tried in the batch.
+        results: Vec<Probe>,
+        /// Whether this batch was a regular round or a 60 s retry.
+        kind: MeasureKind,
         /// Elapsed wall duration of the batch.
         elapsed: Duration,
     },
@@ -204,8 +208,11 @@ struct Manager {
     /// Pings, by the same rules as connections (`None` if it cannot be built).
     http: Option<reqwest::Client>,
     measuring: Measuring,
-    measure_round: u64,
-    pending_retry: Option<PendingRetry>,
+    /// Monotonic instant each relay was first missed while connected to the hub.
+    missed_since: BTreeMap<String, tokio::time::Instant>,
+    /// Wall-clock milliseconds when the last regular measurement round finished
+    /// while connected to the hub.
+    last_measured_wall_ms: Option<u64>,
 }
 
 async fn manage(shared: Arc<Shared>, rx: mpsc::UnboundedReceiver<Event>, events: mpsc::UnboundedSender<Event>) {
@@ -229,8 +236,8 @@ async fn manage_with(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>
         insecure,
         http: None,
         measuring: Measuring::default(),
-        measure_round: 0,
-        pending_retry: None,
+        missed_since: BTreeMap::new(),
+        last_measured_wall_ms: None,
     };
     m.http = http_client(m.insecure);
     if m.http.is_none() {
@@ -414,7 +421,7 @@ impl reqwest::dns::Resolve for Resolver {
 fn http_client(insecure: bool) -> Option<reqwest::Client> {
     droppen_base::outbound::ensure_tls_provider();
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(PING_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .dns_resolver(Arc::new(Resolver { allow_loopback: insecure }))
@@ -472,12 +479,13 @@ impl Manager {
                 }
                 self.wanted = wanted;
                 let prev_directory = std::mem::replace(&mut self.directory, directory);
-                self.rtts.retain(|id, _| {
+                let same_origin = |id: &String| {
                     self.directory
                         .get(id)
                         .is_some_and(|origin| prev_directory.get(id) == Some(origin))
-                });
-                self.prune_pending_retry();
+                };
+                self.rtts.retain(|id, _| same_origin(id));
+                self.missed_since.retain(|id, _| same_origin(id));
                 self.ask_tickets(true);
                 self.reconcile();
                 if new_dir {
@@ -506,6 +514,9 @@ impl Manager {
                 self.asked_ms = 0;
                 self.ask_tickets(true);
                 self.report();
+                if self.should_measure_on_hub_up() {
+                    self.measure();
+                }
             }
             Event::HubDown => self.hub = None,
             Event::Attached(id, generation, up) => {
@@ -535,13 +546,8 @@ impl Manager {
                 }
                 self.ask_tickets(false);
             }
-            Event::Measured {
-                results,
-                is_retry,
-                round,
-                elapsed,
-            } => {
-                self.on_measured(results, is_retry, round, elapsed);
+            Event::Measured { results, kind, elapsed } => {
+                self.on_measured(results, kind, elapsed);
             }
         }
     }

@@ -1,28 +1,50 @@
-//! Relay latency measurement: concurrent probing (`MAX_CONCURRENT_PINGS` at a
-//! time), single-failure tolerance matching the web client, one-shot 60 s retry
-//! of missed relays before dropping their previous RTT, and stale-origin checks.
+//! Relay latency measurement: concurrent probing ([`MAX_CONCURRENT_PINGS`] at a
+//! time), single-failure tolerance matching the web client, a per-relay 60 s
+//! miss window before dropping a previous RTT, stale-origin checks, and
+//! reconnect re-measurement after network outages or sleep.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 
-use super::{origin_ok, Event, Manager};
+use super::{origin_ok, Event, Manager, MEASURE_EVERY};
 
-/// Maximum relays probed concurrently in one measurement round.
+/// Maximum relays probed concurrently in one measurement batch.
 const MAX_CONCURRENT_PINGS: usize = 8;
-/// Per-request timeout for `GET /v1/ping` probes (does not alter the shared
-/// HTTP client's default timeout for any other use).
+/// Per-request timeout for `GET /v1/ping` probes (set on [`super::http_client`]).
 pub(super) const PING_TIMEOUT: Duration = Duration::from_millis(2500);
-/// Delay before retrying relays that missed a primary measurement round.
+/// Continuous miss window before a relay's previous RTT is dropped.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// Missed relays scheduled for one follow-up probe after [`RETRY_AFTER`].
-pub(super) struct PendingRetry {
-    round: u64,
-    at: tokio::time::Instant,
-    targets: BTreeMap<String, String>,
+/// Why a measurement batch was started (for debug logging and wall-clock tracking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasureKind {
+    /// A regular measurement round (periodic, directory change, reconnect, or origin re-measure).
+    Round,
+    /// A follow-up retry of relays whose miss window reached [`RETRY_AFTER`].
+    Retry,
+}
+
+impl MeasureKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Round => "round",
+            Self::Retry => "retry",
+        }
+    }
+}
+
+/// One relay's probe outcome within a measurement batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// Relay id from `directory`.
+    pub id: String,
+    /// Relay origin that was probed (checked against current `directory`).
+    pub origin: String,
+    /// Measured round-trip time in milliseconds, or `None` if probing failed.
+    pub rtt_ms: Option<u32>,
 }
 
 /// The relays being measured, so a relay is measured once at a time.
@@ -62,49 +84,59 @@ impl Drop for InFlight {
 
 impl Manager {
     /// Time every listed relay (in the background, up to [`MAX_CONCURRENT_PINGS`]
-    /// at once), skipping any still being timed. Any pending retry from an
-    /// earlier round is cancelled.
-    pub(super) fn measure(&mut self) {
-        self.pending_retry = None;
-        self.measure_round = self.measure_round.wrapping_add(1);
+    /// at once), skipping any still being timed.
+    pub(super) fn measure(&self) {
         let targets: Vec<(String, String)> = self.directory.iter().map(|(i, o)| (i.clone(), o.clone())).collect();
-        self.measure_targets(targets, false);
+        self.measure_targets(targets, MeasureKind::Round);
     }
 
-    /// When the pending retry is due, if one is scheduled.
+    /// Whether reconnecting to the hub (`HubUp`) should immediately trigger a
+    /// fresh measurement round: any listed relay lacks an RTT, has an
+    /// unresolved miss, or the last completed round is at least
+    /// [`MEASURE_EVERY`] old by wall clock (or the wall clock moved backwards).
+    pub(super) fn should_measure_on_hub_up(&self) -> bool {
+        if self.directory.is_empty() {
+            return false;
+        }
+        if !self.missed_since.is_empty() || self.directory.keys().any(|id| !self.rtts.contains_key(id)) {
+            return true;
+        }
+        let now_wall = self.shared.dual_clock.wall_ms();
+        let every_ms = MEASURE_EVERY.as_millis() as u64;
+        self.last_measured_wall_ms
+            .is_none_or(|last| now_wall.checked_sub(last).is_none_or(|elapsed| elapsed >= every_ms))
+    }
+
+    /// Earliest deadline (`first_missed + RETRY_AFTER`) among missed relays not
+    /// currently in flight, when connected to the hub and able to probe.
     pub(super) fn retry_at(&self) -> Option<tokio::time::Instant> {
-        self.pending_retry.as_ref().map(|pending| pending.at)
-    }
-
-    /// Drop any pending retry entries whose relay left the directory or changed
-    /// origin.
-    pub(super) fn prune_pending_retry(&mut self) {
-        if let Some(pending) = &mut self.pending_retry {
-            pending.targets.retain(|id, origin| self.directory.get(id) == Some(origin));
-            if pending.targets.is_empty() {
-                self.pending_retry = None;
-            }
+        if self.hub.is_none() || self.http.is_none() || self.missed_since.is_empty() {
+            return None;
         }
+        let in_flight = self.measuring.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.missed_since
+            .iter()
+            .filter(|(id, _)| !in_flight.contains(*id))
+            .map(|(_, since)| *since + RETRY_AFTER)
+            .min()
     }
 
-    /// Run the scheduled one-shot retry for relays that missed the primary round.
-    pub(super) fn measure_retry(&mut self) {
-        let Some(pending) = self.pending_retry.take() else { return };
-        if pending.round != self.measure_round {
+    /// Probe relays whose continuous miss window has reached [`RETRY_AFTER`].
+    pub(super) fn measure_retry(&self) {
+        if self.hub.is_none() {
             return;
         }
-        let targets: Vec<(String, String)> = pending
-            .targets
-            .into_iter()
-            .filter(|(id, origin)| self.directory.get(id) == Some(origin))
+        let now = tokio::time::Instant::now();
+        let targets: Vec<(String, String)> = self
+            .missed_since
+            .iter()
+            .filter(|(_, since)| now.saturating_duration_since(**since) >= RETRY_AFTER)
+            .filter_map(|(id, _)| self.directory.get(id).map(|origin| (id.clone(), origin.clone())))
             .collect();
-        if targets.is_empty() {
-            return;
-        }
-        self.measure_targets(targets, true);
+        self.measure_targets(targets, MeasureKind::Retry);
     }
 
-    fn measure_targets(&self, targets: Vec<(String, String)>, is_retry: bool) {
+    fn measure_targets(&self, targets: Vec<(String, String)>, kind: MeasureKind) {
         let Some(http) = self.http.clone() else { return };
         let (targets, in_flight) = self.measuring.begin(targets);
         if targets.is_empty() {
@@ -112,15 +144,14 @@ impl Manager {
         }
         let events = self.events.clone();
         let insecure = self.insecure;
-        let round = self.measure_round;
         tokio::spawn(async move {
             let started = Instant::now();
-            let results: Vec<(String, String, Option<u32>)> = futures_util::stream::iter(targets)
+            let results: Vec<Probe> = futures_util::stream::iter(targets)
                 .map(|(id, origin)| {
                     let http = http.clone();
                     async move {
-                        let ms = ping(&http, &origin, insecure).await;
-                        (id, origin, ms)
+                        let rtt_ms = ping(&http, &origin, insecure).await;
+                        Probe { id, origin, rtt_ms }
                     }
                 })
                 .buffer_unordered(MAX_CONCURRENT_PINGS)
@@ -128,53 +159,23 @@ impl Manager {
                 .await;
             let elapsed = started.elapsed();
             drop(in_flight);
-            let _ = events.send(Event::Measured {
-                results,
-                is_retry,
-                round,
-                elapsed,
-            });
+            let _ = events.send(Event::Measured { results, kind, elapsed });
         });
     }
 
-    fn schedule_retry(&mut self, targets: BTreeMap<String, String>) {
-        match &mut self.pending_retry {
-            Some(pending) => {
-                pending.round = self.measure_round;
-                pending.targets.extend(targets);
-            }
-            None => {
-                self.pending_retry = Some(PendingRetry {
-                    round: self.measure_round,
-                    at: tokio::time::Instant::now() + RETRY_AFTER,
-                    targets,
-                });
-            }
-        }
-    }
-
-    /// Apply a completed measurement round: discard results whose relay left
-    /// the directory or changed origin (re-measuring the new origin), keep
-    /// previous RTTs across a first miss until a single 60 s retry also fails,
-    /// log a summary at `DEBUG` when any relay missed, and report changes.
-    pub(super) fn on_measured(&mut self, results: Vec<(String, String, Option<u32>)>, is_retry: bool, round: u64, elapsed: Duration) {
-        if is_retry && round != self.measure_round {
-            let remeasure: Vec<(String, String)> = results
-                .into_iter()
-                .filter_map(|(id, _, _)| self.directory.get(&id).map(|origin| (id, origin.clone())))
-                .collect();
-            if !remeasure.is_empty() {
-                self.measure_targets(remeasure, false);
-            }
-            return;
-        }
-
+    /// Apply a completed measurement batch: discard results whose relay left
+    /// the directory or changed origin (re-measuring the new origin), ignore
+    /// misses while disconnected from the hub, drop a relay's RTT once it has
+    /// been missed for at least [`RETRY_AFTER`], log a `DEBUG` summary when
+    /// any relay missed, and report changes.
+    pub(super) fn on_measured(&mut self, results: Vec<Probe>, kind: MeasureKind, elapsed: Duration) {
+        let now = tokio::time::Instant::now();
+        let connected = self.hub.is_some();
         let tried = results.len();
         let mut missed = 0usize;
-        let mut retry_targets = BTreeMap::new();
         let mut remeasure = Vec::new();
 
-        for (id, origin, rtt) in results {
+        for Probe { id, origin, rtt_ms } in results {
             let Some(current_origin) = self.directory.get(&id) else {
                 continue;
             };
@@ -182,58 +183,50 @@ impl Manager {
                 remeasure.push((id, current_origin.clone()));
                 continue;
             }
-            match rtt {
+            match rtt_ms {
                 Some(ms) => {
                     self.rtts.insert(id.clone(), ms);
-                    if let Some(pending) = &mut self.pending_retry {
-                        pending.targets.remove(&id);
-                        if pending.targets.is_empty() {
-                            self.pending_retry = None;
-                        }
-                    }
+                    self.missed_since.remove(&id);
                 }
                 None => {
                     missed += 1;
-                    if is_retry {
-                        self.rtts.remove(&id);
-                    } else {
-                        retry_targets.insert(id, origin);
+                    if connected {
+                        let first = *self.missed_since.entry(id.clone()).or_insert(now);
+                        if now.saturating_duration_since(first) >= RETRY_AFTER {
+                            self.rtts.remove(&id);
+                            self.missed_since.remove(&id);
+                        }
                     }
                 }
             }
         }
 
-        self.rtts.retain(|id, _| self.directory.contains_key(id));
-
-        let retry_scheduled = if !is_retry && !retry_targets.is_empty() {
-            self.schedule_retry(retry_targets);
-            true
-        } else {
-            false
-        };
+        if connected && kind == MeasureKind::Round {
+            self.last_measured_wall_ms = Some(self.shared.dual_clock.wall_ms());
+        }
 
         if missed > 0 {
             tracing::debug!(
+                kind = kind.as_str(),
                 tried,
                 missed,
                 elapsed_ms = elapsed.as_millis() as u64,
-                retry = retry_scheduled,
-                "some relays did not answer the ping round"
+                "some relays did not answer the ping batch"
             );
         }
 
         self.report();
 
         if !remeasure.is_empty() {
-            self.measure_targets(remeasure, false);
+            self.measure_targets(remeasure, MeasureKind::Round);
         }
     }
 }
 
 /// The round trip to a relay: four `GET /v1/ping` requests (each capped at
-/// [`PING_TIMEOUT`], tolerating at most one failure), dropping the first
-/// successful sample (DNS, TLS) and taking [`median_after_first`] of the rest.
-/// `http` is [`super::http_client`]'s.
+/// [`PING_TIMEOUT`] via [`super::http_client`], tolerating at most one
+/// failure), dropping the first successful sample (DNS, TLS) and taking
+/// [`median_after_first`] of the rest.
 pub(super) async fn ping(http: &reqwest::Client, origin: &str, insecure: bool) -> Option<u32> {
     // Address literals never reach the client's resolver: checked here.
     if !origin_ok(origin, insecure) {
@@ -244,7 +237,7 @@ pub(super) async fn ping(http: &reqwest::Client, origin: &str, insecure: bool) -
     let mut failures = 0u8;
     for _ in 0..4 {
         let t0 = Instant::now();
-        let ok = http.get(&url).timeout(PING_TIMEOUT).send().await.is_ok_and(|r| r.status().is_success());
+        let ok = http.get(&url).send().await.is_ok_and(|r| r.status().is_success());
         if ok {
             samples.push(t0.elapsed().as_secs_f64() * 1000.0);
         } else {
