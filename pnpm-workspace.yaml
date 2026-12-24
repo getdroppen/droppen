@@ -7,4 +7,3 @@ overrides:
   seroval: ">=1.7.1"
   micromark-extension-math>katex: ">=0.18.2"
   semver@6: "^6.3.2"
-  hast-util-from-html>parse5: ">=8.1.1"
