@@ -3,8 +3,32 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::routing::get;
 use serde_json::json;
 
+mod measure;
+
 fn pair(id: &str, origin: &str) -> (String, String) {
     (id.to_string(), origin.to_string())
+}
+
+fn new_test_manager(shared: Arc<Shared>, events: mpsc::UnboundedSender<Event>, hub: Option<mpsc::UnboundedSender<String>>) -> Manager {
+    Manager {
+        shared,
+        events,
+        next_gen: 1,
+        wanted: BTreeMap::new(),
+        directory: BTreeMap::new(),
+        tickets: HashMap::new(),
+        conns: HashMap::new(),
+        hub,
+        attached: BTreeSet::new(),
+        rtts: BTreeMap::new(),
+        reported: None,
+        asked_ms: 0,
+        insecure: false,
+        http: None,
+        measuring: Measuring::default(),
+        missed_since: BTreeMap::new(),
+        last_measured_wall_ms: None,
+    }
 }
 
 #[test]
@@ -457,23 +481,9 @@ async fn the_relay_state_has_the_documented_shape() {
         super::super::rotation::no_restart(),
     );
     let (hub, mut told) = mpsc::unbounded_channel::<String>();
-    let mut m = Manager {
-        shared,
-        events: mpsc::unbounded_channel().0,
-        next_gen: 1,
-        wanted: BTreeMap::new(),
-        directory: BTreeMap::new(),
-        tickets: HashMap::new(),
-        conns: HashMap::new(),
-        hub: Some(hub),
-        attached: BTreeSet::from(["r-1".to_string()]),
-        rtts: BTreeMap::from([("r-2".to_string(), 40), ("r-1".to_string(), 12)]),
-        reported: None,
-        asked_ms: 0,
-        insecure: false,
-        http: None,
-        measuring: Measuring::default(),
-    };
+    let mut m = new_test_manager(shared, mpsc::unbounded_channel().0, Some(hub));
+    m.attached = BTreeSet::from(["r-1".to_string()]);
+    m.rtts = BTreeMap::from([("r-2".to_string(), 40), ("r-1".to_string(), 12)]);
     m.report();
     let state: Value = serde_json::from_str(&told.try_recv().expect("told")).unwrap();
     assert_eq!(state, json!({"t": "relay_state", "rtts": {"r-1": 12, "r-2": 40}, "attached": ["r-1"]}));
@@ -494,28 +504,14 @@ async fn the_manager_asks_for_a_fresh_ticket_once_one_is_revoked() {
         super::super::rotation::no_restart(),
     );
     let (hub, mut asked) = mpsc::unbounded_channel::<String>();
-    let mut m = Manager {
-        shared,
-        events: mpsc::unbounded_channel().0,
-        next_gen: 1,
-        wanted: BTreeMap::from([(
-            "r-1".to_string(),
-            Wanted {
-                origin: "wss://r-1.relay.example".into(),
-            },
-        )]),
-        directory: BTreeMap::new(),
-        tickets: HashMap::from([("r-1".to_string(), ("old".to_string(), now_ms_u64() + 14 * 60 * 1000))]),
-        conns: HashMap::new(),
-        hub: Some(hub),
-        attached: BTreeSet::new(),
-        rtts: BTreeMap::new(),
-        reported: None,
-        asked_ms: 0,
-        insecure: false,
-        http: None,
-        measuring: Measuring::default(),
-    };
+    let mut m = new_test_manager(shared, mpsc::unbounded_channel().0, Some(hub));
+    m.wanted = BTreeMap::from([(
+        "r-1".to_string(),
+        Wanted {
+            origin: "wss://r-1.relay.example".into(),
+        },
+    )]);
+    m.tickets = HashMap::from([("r-1".to_string(), ("old".to_string(), now_ms_u64() + 14 * 60 * 1000))]);
     m.ask_tickets(false);
     assert!(asked.try_recv().is_err(), "a ticket with 14 minutes left is not asked for again");
     m.on_event(Event::Revoked("r-1".into(), 1));
@@ -540,38 +536,25 @@ async fn leaving_a_relay_clears_attached_and_ignores_stale_generation_events() {
     );
     let (hub, mut told) = mpsc::unbounded_channel::<String>();
     let cancel_old = CancellationToken::new();
-    let mut m = Manager {
-        shared,
-        events: mpsc::unbounded_channel().0,
-        next_gen: 3,
-        wanted: BTreeMap::from([(
-            "r-1".to_string(),
-            Wanted {
-                origin: "wss://r-1.relay.example".into(),
-            },
-        )]),
-        directory: BTreeMap::new(),
-        tickets: HashMap::new(),
-        conns: HashMap::from([(
-            "r-1".to_string(),
-            Conn {
-                generation: 2,
-                origin: "wss://r-1.relay.example".into(),
-                ticket: watch::channel(None).0,
-                cancel: cancel_old.clone(),
-                channels: Arc::new(AtomicUsize::new(0)),
-                done: tokio::spawn(std::future::pending()),
-            },
-        )]),
-        hub: Some(hub),
-        attached: BTreeSet::new(),
-        rtts: BTreeMap::new(),
-        reported: None,
-        asked_ms: 0,
-        insecure: false,
-        http: None,
-        measuring: Measuring::default(),
-    };
+    let mut m = new_test_manager(shared, mpsc::unbounded_channel().0, Some(hub));
+    m.next_gen = 3;
+    m.wanted = BTreeMap::from([(
+        "r-1".to_string(),
+        Wanted {
+            origin: "wss://r-1.relay.example".into(),
+        },
+    )]);
+    m.conns = HashMap::from([(
+        "r-1".to_string(),
+        Conn {
+            generation: 2,
+            origin: "wss://r-1.relay.example".into(),
+            ticket: watch::channel(None).0,
+            cancel: cancel_old.clone(),
+            channels: Arc::new(AtomicUsize::new(0)),
+            done: tokio::spawn(std::future::pending()),
+        },
+    )]);
     m.on_event(Event::Attached("r-1".into(), 2, true));
     assert!(m.attached.contains("r-1"));
     let state: Value = serde_json::from_str(&told.try_recv().expect("attached reported")).unwrap();

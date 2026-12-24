@@ -24,12 +24,22 @@
 //!   follow no redirects and use no proxy. `DROPPEN_AGENT_RELAY_INSECURE=1` (local
 //!   testing only) allows loopback besides, and plain `ws://` to loopback only.
 //! - **Measuring.** Every 15 minutes (and when the list changes) the agent
-//!   times `GET /v1/ping` on every listed relay — four requests, the first
-//!   dropped (DNS, TLS), the median of the rest; a relay still being timed
-//!   is not timed again meanwhile — and tells the hub
-//!   (`relay_state {rtts, attached}`) when what it is signed in on changed or
-//!   a round trip moved by more than 20%. Devices add it to their own to
-//!   choose a relay.
+//!   times `GET /v1/ping` on every listed relay, up to 8 concurrently — four
+//!   requests (2.5 s timeout each, at most one failure tolerated), the first
+//!   successful sample dropped (DNS, TLS), the median of the rest (mean of the
+//!   middle two when even); a relay still being timed is not timed again
+//!   meanwhile, and a result for a superseded origin is discarded and the new
+//!   origin re-measured. While connected to the hub, a missed relay keeps its
+//!   previous RTT and records its first-miss time so a follow-up probe runs
+//!   after 60 s (bounded to 60 s plus one batch even across directory changes);
+//!   only a miss at ≥60 s drops the RTT. Misses while disconnected from the hub
+//!   are ignored; reconnecting (`HubUp`) reports the current RTTs and triggers
+//!   a fresh round whenever any listed relay has no RTT, has an unresolved
+//!   miss, or the last completed round is at least 15 minutes old by wall
+//!   clock, clearing prior miss timestamps so post-reconnect misses get a full
+//!   60 s grace window. The agent tells the hub (`relay_state {rtts, attached}`) when what
+//!   it is signed in on changed or a round trip moved by more than 20%. Devices
+//!   add it to their own to choose a relay.
 //! - **Independent of the hub.** Relay connections live on while the hub is
 //!   down or deploying: tickets last 15 minutes and a relay that lost its own
 //!   link to the hub keeps established connections for two hours.
@@ -43,7 +53,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -62,6 +74,14 @@ use super::hub::{self, Backoff, Peer, WireText, HEARTBEAT, SILENCE};
 use super::link::{drop_ended, drop_removed, expire_pending, Pending, Routes, Shared};
 use droppen_base::text::{hex, unhex32};
 use droppen_base::time::now_ms_u64;
+
+mod measure;
+pub use measure::{MeasureKind, Probe};
+use measure::{Measuring, PING_TIMEOUT};
+#[cfg(any(test, doc))]
+use measure::ping;
+#[cfg(test)]
+use measure::{median_after_first, web_of, RETRY_AFTER};
 
 /// What this agent names in `agent_info` when it attaches to relays.
 pub const FEATURE: &str = "relays/1";
@@ -96,8 +116,15 @@ pub enum Event {
     HubDown,
     /// A relay connection signed in (`true`) or ended, tagged with its connection generation.
     Attached(String, u64, bool),
-    /// Round trips measured: the relays tried, and those that answered.
-    Measured(Vec<String>, BTreeMap<String, u32>),
+    /// Round trips measured for one batch of relays.
+    Measured {
+        /// Probe outcomes for each relay tried in the batch.
+        results: Vec<Probe>,
+        /// Whether this batch was a regular round or a 60 s retry.
+        kind: MeasureKind,
+        /// Elapsed wall duration of the batch.
+        elapsed: Duration,
+    },
     /// A relay refused this agent's ticket as revoked (or closed its
     /// connection 4403): the hub revoked the tickets issued to this machine so
     /// far, so that one is dropped and a fresh one asked for.
@@ -182,9 +209,18 @@ struct Manager {
     /// Pings, by the same rules as connections (`None` if it cannot be built).
     http: Option<reqwest::Client>,
     measuring: Measuring,
+    /// Monotonic instant each relay was first missed while connected to the hub.
+    missed_since: BTreeMap<String, tokio::time::Instant>,
+    /// Wall-clock milliseconds when the last regular measurement round finished
+    /// while connected to the hub.
+    last_measured_wall_ms: Option<u64>,
 }
 
-async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, events: mpsc::UnboundedSender<Event>) {
+async fn manage(shared: Arc<Shared>, rx: mpsc::UnboundedReceiver<Event>, events: mpsc::UnboundedSender<Event>) {
+    manage_with(shared, rx, events, insecure()).await;
+}
+
+async fn manage_with(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, events: mpsc::UnboundedSender<Event>, insecure: bool) {
     let mut m = Manager {
         shared: shared.clone(),
         events,
@@ -198,9 +234,11 @@ async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, eve
         rtts: BTreeMap::new(),
         reported: None,
         asked_ms: 0,
-        insecure: insecure(),
+        insecure,
         http: None,
         measuring: Measuring::default(),
+        missed_since: BTreeMap::new(),
+        last_measured_wall_ms: None,
     };
     m.http = http_client(m.insecure);
     if m.http.is_none() {
@@ -210,6 +248,12 @@ async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, eve
     let mut measure = tokio::time::interval(MEASURE_EVERY);
     measure.tick().await;
     loop {
+        let retry_sleep = async {
+            match m.retry_at() {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             event = rx.recv() => match event {
                 Some(event) => m.on_event(event),
@@ -220,6 +264,7 @@ async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, eve
                 m.reconcile();
             }
             _ = measure.tick() => m.measure(),
+            () = retry_sleep => m.measure_retry(),
             () = shared.cancel.cancelled() => break,
         }
     }
@@ -377,7 +422,7 @@ impl reqwest::dns::Resolve for Resolver {
 fn http_client(insecure: bool) -> Option<reqwest::Client> {
     droppen_base::outbound::ensure_tls_provider();
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(PING_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .dns_resolver(Arc::new(Resolver { allow_loopback: insecure }))
@@ -420,41 +465,6 @@ async fn connect(origin: &str, insecure: bool) -> Result<hub::Socket, String> {
     Ok(socket)
 }
 
-/// The relays being measured, so a relay is measured once at a time.
-#[derive(Clone, Default)]
-struct Measuring(Arc<Mutex<BTreeSet<String>>>);
-
-/// Relays being measured, until this is dropped.
-struct InFlight {
-    ids: Vec<String>,
-    measuring: Measuring,
-}
-
-impl Measuring {
-    /// Of `targets`, those not being measured already, now marked as being.
-    fn begin(&self, targets: Vec<(String, String)>) -> (Vec<(String, String)>, InFlight) {
-        let mut set = self.0.lock().expect("measuring");
-        let targets: Vec<(String, String)> = targets.into_iter().filter(|(id, _)| set.insert(id.clone())).collect();
-        let ids = targets.iter().map(|(id, _)| id.clone()).collect();
-        (
-            targets,
-            InFlight {
-                ids,
-                measuring: self.clone(),
-            },
-        )
-    }
-}
-
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        let mut set = self.measuring.0.lock().unwrap_or_else(|e| e.into_inner());
-        for id in &self.ids {
-            set.remove(id);
-        }
-    }
-}
-
 impl Manager {
     fn on_event(&mut self, event: Event) {
         match event {
@@ -469,8 +479,14 @@ impl Manager {
                     tracing::info!(relays = ?wanted.keys().collect::<Vec<_>>(), "the account's relays");
                 }
                 self.wanted = wanted;
-                self.directory = directory;
-                self.rtts.retain(|id, _| self.directory.contains_key(id));
+                let prev_directory = std::mem::replace(&mut self.directory, directory);
+                let same_origin = |id: &String| {
+                    self.directory
+                        .get(id)
+                        .is_some_and(|origin| prev_directory.get(id) == Some(origin))
+                };
+                self.rtts.retain(|id, _| same_origin(id));
+                self.missed_since.retain(|id, _| same_origin(id));
                 self.ask_tickets(true);
                 self.reconcile();
                 if new_dir {
@@ -499,6 +515,14 @@ impl Manager {
                 self.asked_ms = 0;
                 self.ask_tickets(true);
                 self.report();
+                let remeasure = self.should_measure_on_hub_up();
+                // Clear pre-disconnect miss timestamps so post-reconnect misses
+                // always get a fresh 60 s grace window (if the hub link never
+                // stays up for 60 s, stale RTTs are intentionally kept).
+                self.missed_since.clear();
+                if remeasure {
+                    self.measure();
+                }
             }
             Event::HubDown => self.hub = None,
             Event::Attached(id, generation, up) => {
@@ -528,15 +552,8 @@ impl Manager {
                 }
                 self.ask_tickets(false);
             }
-            Event::Measured(tried, rtts) => {
-                for id in tried {
-                    match rtts.get(&id) {
-                        Some(ms) => self.rtts.insert(id, *ms),
-                        None => self.rtts.remove(&id),
-                    };
-                }
-                self.rtts.retain(|id, _| self.directory.contains_key(id));
-                self.report();
+            Event::Measured { results, kind, elapsed } => {
+                self.on_measured(results, kind, elapsed);
             }
         }
     }
@@ -639,31 +656,6 @@ impl Manager {
         }
     }
 
-    /// Time every listed relay (in the background), but none that is
-    /// still being timed.
-    fn measure(&self) {
-        let Some(http) = self.http.clone() else { return };
-        let targets: Vec<(String, String)> = self.directory.iter().map(|(i, o)| (i.clone(), o.clone())).collect();
-        let (targets, in_flight) = self.measuring.begin(targets);
-        if targets.is_empty() {
-            return;
-        }
-        let events = self.events.clone();
-        let insecure = self.insecure;
-        tokio::spawn(async move {
-            let mut rtts = BTreeMap::new();
-            let mut tried = Vec::new();
-            for (id, origin) in targets {
-                if let Some(ms) = ping(&http, &origin, insecure).await {
-                    rtts.insert(id.clone(), ms);
-                }
-                tried.push(id);
-            }
-            drop(in_flight);
-            let _ = events.send(Event::Measured(tried, rtts));
-        });
-    }
-
     /// `relay_state` to the hub, when what it knows moved.
     fn report(&mut self) {
         let Some(hub) = &self.hub else { return };
@@ -687,38 +679,6 @@ impl Manager {
         };
         let _ = hub.send(state.text());
         self.reported = Some((self.rtts.clone(), self.attached.clone()));
-    }
-}
-
-/// The round trip to a relay: four `GET /v1/ping`, the first dropped, the
-/// median of the rest (ms). `http` is [`http_client`]'s.
-async fn ping(http: &reqwest::Client, origin: &str, insecure: bool) -> Option<u32> {
-    // Address literals never reach the client's resolver: checked here.
-    if !origin_ok(origin, insecure) {
-        return None;
-    }
-    let url = format!("{}/v1/ping", web_of(origin));
-    let mut samples = Vec::new();
-    for i in 0..4 {
-        let t0 = Instant::now();
-        let ok = http.get(&url).send().await.is_ok_and(|r| r.status().is_success());
-        if !ok {
-            return None;
-        }
-        if i > 0 {
-            samples.push(t0.elapsed().as_secs_f64() * 1000.0);
-        }
-    }
-    samples.sort_by(|a, b| a.total_cmp(b));
-    Some(samples[samples.len() / 2].round().max(1.0) as u32)
-}
-
-/// `wss://x` → `https://x`, `ws://` → `http://`.
-fn web_of(origin: &str) -> String {
-    match origin.split_once("://") {
-        Some(("ws", rest)) => format!("http://{rest}"),
-        Some((_, rest)) => format!("https://{rest}"),
-        None => origin.to_string(),
     }
 }
 
