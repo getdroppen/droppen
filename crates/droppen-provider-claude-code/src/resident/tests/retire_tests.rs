@@ -1171,7 +1171,6 @@ async fn l3_full_grace_period_restarts_after_non_mcp_child_clears() {
     let grace = Duration::from_millis(350);
     let target_pid = Arc::new(AtomicU32::new(0));
     let saw_child = Arc::new(AtomicBool::new(false));
-    let (saw_child_tx, mut saw_child_rx) = tokio::sync::watch::channel(false);
     let cleared_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
 
     let body = r#"
@@ -1198,24 +1197,20 @@ done
                 move || {
                     let target_pid = Arc::clone(&target_pid);
                     let saw_child = Arc::clone(&saw_child);
-                    let saw_child_tx = saw_child_tx.clone();
                     let cleared_at = Arc::clone(&cleared_at);
                     Box::pin(async move {
                         let procs = droppen_base::procs::list_processes().await;
                         let pid = target_pid.load(Ordering::SeqCst);
-                        if pid != 0 {
-                            if let Some(list) = procs.as_deref() {
-                                if list.iter().any(|p| p.pid == pid) {
-                                    if !saw_child.swap(true, Ordering::SeqCst) {
-                                        let _ = saw_child_tx.send(true);
-                                    }
-                                } else if saw_child.load(Ordering::SeqCst) {
-                                    let mut guard = cleared_at.lock().expect("cleared_at poisoned");
-                                    if guard.is_none() {
-                                        *guard = Some(Instant::now());
-                                    }
-                                }
-                            }
+                        if pid == 0 {
+                            return procs;
+                        }
+                        let Some(list) = procs.as_deref() else {
+                            return procs;
+                        };
+                        if list.iter().any(|p| p.pid == pid) {
+                            saw_child.store(true, Ordering::SeqCst);
+                        } else if saw_child.load(Ordering::SeqCst) {
+                            cleared_at.lock().expect("cleared_at poisoned").get_or_insert_with(Instant::now);
                         }
                         procs
                     })
@@ -1234,10 +1229,7 @@ done
 
     // Wait for an idle probe to observe the non-MCP child (setting
     // `was_blocked_by_async_guard`) instead of sleeping a fixed duration.
-    tokio::time::timeout(Duration::from_secs(10), saw_child_rx.wait_for(|&seen| seen))
-        .await
-        .expect("timed out waiting for idle probe to observe non-MCP child")
-        .expect("lister channel closed");
+    until("an idle check to see the child", || saw_child.load(Ordering::SeqCst)).await;
     assert!(harness.registry.residents.lock().unwrap().contains_key(SESSION));
 
     // Terminate the child once the idle guard has observed it.
