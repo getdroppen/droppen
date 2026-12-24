@@ -270,10 +270,6 @@ fn make_dir(home: &Path, name: &str) -> PathBuf {
     dir
 }
 
-async fn kill_server_and_wait(server: &common::Spawned) {
-    server.kill().await;
-}
-
 async fn http_get_json(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> (u16, Value) {
     common::http_json(addr, "GET", path, token, None).await
 }
@@ -1015,7 +1011,7 @@ async fn real_server_boot_adopt_archived_idle_cron_and_stale_question() {
 
     // Kill server 1 and wait for its PID to exit (releasing the instance lock)
     // while leaving shims and fake claude processes alive.
-    kill_server_and_wait(&server1).await;
+    server1.kill().await;
     assert!(droppen_base::procs::alive(pid_a), "shim A must outlive server 1");
     assert!(droppen_base::procs::alive(pid_b), "shim B must outlive server 1");
     assert!(droppen_base::procs::alive(pid_c), "shim C must outlive server 1");
@@ -1254,7 +1250,7 @@ async fn real_server_schedule_wakeup_and_loop_survive_spontaneous_turn_and_resta
     tokio::time::sleep(Duration::from_millis(150)).await;
 
     // Restart server (wait for server1 to exit & release instance lock before booting server2).
-    kill_server_and_wait(&server1).await;
+    server1.kill().await;
     assert!(droppen_base::procs::alive(pid_b), "shim B must survive server restart");
     let server2 = common::spawn_server(
         home.path(),
@@ -1447,7 +1443,7 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
             .expect("archive");
     }
 
-    kill_server_and_wait(&server1).await;
+    server1.kill().await;
 
     // Server 2 adopts all 6 archived shims with `DROPPEN_BOOT_RETIRE_CONCURRENCY=2`
     // and short close/term grace so the 2 wedged residents saturate all 2 slots, time

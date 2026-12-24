@@ -561,11 +561,15 @@ impl Spawned {
     }
 }
 
-/// Whether `instance`'s `flock` under `home` is currently unheld.
+/// Whether nobody holds the lock file at `lock_path` (a missing file is free),
+/// checked by taking a non-blocking exclusive `flock` and releasing it at once.
 fn instance_lock_is_free(lock_path: &Path) -> bool {
     match std::fs::File::options().read(true).write(true).open(lock_path) {
         Ok(file) => match file.try_lock() {
-            Ok(()) => true,
+            Ok(()) => {
+                let _ = file.unlock();
+                true
+            }
             Err(std::fs::TryLockError::WouldBlock) => false,
             Err(std::fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Interrupted => false,
             Err(std::fs::TryLockError::Error(error)) => {
@@ -582,12 +586,6 @@ async fn wait_for_instance_lock_free(home: &Path, instance: &str, budget: Durati
     let lock_path = InstanceDirs::new(&Paths::new(home.to_path_buf()).data_dir(), instance)
         .expect("instance name")
         .lock_file();
-    if instance_lock_is_free(&lock_path) {
-        return;
-    }
-    // Let a recently cancelled local task (such as archived retention) drop
-    // its `Arc<InstanceLock>` on the current tick before polling.
-    tokio::task::yield_now().await;
     wait_for("the instance lock to be released", budget, || instance_lock_is_free(&lock_path)).await;
 }
 
@@ -782,12 +780,30 @@ pub async fn spawn_server(home: &Path, instance: &str, extra_env: &[(&str, &str)
     spawned
 }
 
-fn read_captured_stderr(mut file: std::fs::File) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-    let _ = file.seek(SeekFrom::Start(0));
-    let mut out = String::new();
-    let _ = file.read_to_string(&mut out);
-    out
+fn read_captured_stderr(file: std::fs::File) -> String {
+    use std::os::unix::fs::FileExt;
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut offset = 0u64;
+    loop {
+        match file.read_at(&mut buf, offset) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&buf[..n]);
+                offset += n as u64;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                let mut out = String::from_utf8_lossy(&bytes).into_owned();
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&format!("<failed reading captured stderr at offset {offset}: {error}>"));
+                return out;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 async fn wait_for_spawned_listener(
