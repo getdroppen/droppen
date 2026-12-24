@@ -4,11 +4,11 @@
 
 use super::approval::{
     approval_policy_for_permission, elicitation_result_for_reply, parse_mcp_approval_request,
-    resolve_turn_approval_policy, ActiveMcpToolCall, PendingApproval, CODEX_ALLOW, CODEX_ALLOW_SESSION,
-    CODEX_DENY, GRANULAR_DOWNGRADE_NOTICE,
+    resolve_turn_approval_policy, ActiveMcpToolCall, CommandApprovalResult, PendingApproval, CODEX_ALLOW,
+    CODEX_ALLOW_SESSION, CODEX_DENY, GRANULAR_DOWNGRADE_NOTICE,
 };
 use super::fake_codex::{codex, fake_codex_registry};
-use super::protocol::{is_granular_approval_error, ApprovalPolicy, RpcFailure};
+use super::protocol::{is_granular_approval_error, ApprovalPolicy, Response, RpcFailure};
 use super::*;
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState};
 use serde_json::json;
@@ -273,21 +273,22 @@ fn parse_mcp_approval_filters_strictly_matches_active_item_and_never_offers_alwa
 
     // Every reply variant emits ONLY accept, accept+persist="session", or decline — never persist="always".
     let (_, _, allow_res) = elicitation_result_for_reply(&parsed, PermissionReply::Select(CODEX_ALLOW.into())).unwrap();
-    assert_eq!(allow_res, json!({"action": "accept", "content": {}}));
+    assert_eq!(serde_json::to_value(allow_res).unwrap(), json!({"action": "accept", "content": {}}));
 
     let (_, _, sess_res) =
         elicitation_result_for_reply(&parsed, PermissionReply::Select(CODEX_ALLOW_SESSION.into())).unwrap();
+    let sess_value = serde_json::to_value(sess_res).unwrap();
     assert_eq!(
-        sess_res,
+        sess_value,
         json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
     );
-    assert_ne!(sess_res.pointer("/_meta/persist").and_then(Value::as_str), Some("always"));
+    assert_ne!(sess_value.pointer("/_meta/persist").and_then(Value::as_str), Some("always"));
 
     let (_, _, deny_res) = elicitation_result_for_reply(&parsed, PermissionReply::Select(CODEX_DENY.into())).unwrap();
-    assert_eq!(deny_res, json!({"action": "decline"}));
+    assert_eq!(serde_json::to_value(deny_res).unwrap(), json!({"action": "decline"}));
 
     let (_, _, cancel_res) = elicitation_result_for_reply(&parsed, PermissionReply::Cancel).unwrap();
-    assert_eq!(cancel_res, json!({"action": "decline"}));
+    assert_eq!(serde_json::to_value(cancel_res).unwrap(), json!({"action": "decline"}));
 
     // No active turn, missing/wrong turnId, or active item recorded under an older turn are rejected.
     assert!(parse_mcp_approval_request("run-1", "test-thread", None, &active, &[], &req, |s| s.to_owned()).is_none());
@@ -1272,4 +1273,239 @@ async fn spoofed_mcp_elicitations_wrong_params_server_tool_or_repeat_are_rejecte
     let pending2 = h.driver.runs.host.permissions().pending_for("test-thread");
     assert_eq!(pending2.len(), 1);
     assert_eq!(pending2[0].tool_call_id.as_deref(), Some("call_mcp_2"));
+}
+
+#[test]
+fn approval_reply_results_match_exact_wire_bytes() {
+    let active = vec![sample_active_call(
+        "call-wire",
+        "turn-1",
+        "droppen_agents",
+        "send_message",
+        sample_mcp_args(),
+    )];
+    let req = sample_mcp_elicitation(json!(7), Some(json!(["session", "always"])));
+    let parsed =
+        parse_mcp_approval_request("run-1", "test-thread", Some("turn-1"), &active, &[], &req, |s| s.to_owned()).expect("mcp_tool_call matched");
+
+    let (_, _, allow) = elicitation_result_for_reply(&parsed, PermissionReply::Select(CODEX_ALLOW.into())).unwrap();
+    assert_eq!(serde_json::to_string(&allow).unwrap(), r#"{"action":"accept","content":{}}"#);
+
+    let (_, _, allow_session) = elicitation_result_for_reply(&parsed, PermissionReply::Select(CODEX_ALLOW_SESSION.into())).unwrap();
+    assert_eq!(
+        serde_json::to_string(&allow_session).unwrap(),
+        r#"{"action":"accept","content":{},"_meta":{"persist":"session"}}"#
+    );
+
+    let (_, _, deny) = elicitation_result_for_reply(&parsed, PermissionReply::Select(CODEX_DENY.into())).unwrap();
+    assert_eq!(serde_json::to_string(&deny).unwrap(), r#"{"action":"decline"}"#);
+
+    let (_, _, cancel) = elicitation_result_for_reply(&parsed, PermissionReply::Cancel).unwrap();
+    assert_eq!(serde_json::to_string(&cancel).unwrap(), r#"{"action":"decline"}"#);
+
+    let (_, _, deny_with_opt) = elicitation_result_for_reply(
+        &parsed,
+        PermissionReply::DenyWithReason {
+            option_id: Some(CODEX_DENY.into()),
+            reason: "nope".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_string(&deny_with_opt).unwrap(), r#"{"action":"decline"}"#);
+
+    let (_, _, deny_without_opt) = elicitation_result_for_reply(
+        &parsed,
+        PermissionReply::DenyWithReason {
+            option_id: None,
+            reason: "nope".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_string(&deny_without_opt).unwrap(), r#"{"action":"decline"}"#);
+
+    assert_eq!(
+        serde_json::to_string(&CommandApprovalResult::Decline).unwrap(),
+        r#"{"decision":"decline"}"#
+    );
+
+    for (rpc_id, expected) in [
+        (
+            json!(7),
+            r#"{"id":7,"result":{"action":"accept","content":{},"_meta":{"persist":"session"}}}"#,
+        ),
+        (
+            json!("req-7"),
+            r#"{"id":"req-7","result":{"action":"accept","content":{},"_meta":{"persist":"session"}}}"#,
+        ),
+        (
+            Value::Null,
+            r#"{"id":null,"result":{"action":"accept","content":{},"_meta":{"persist":"session"}}}"#,
+        ),
+    ] {
+        let envelope = Response {
+            id: &rpc_id,
+            result: allow_session,
+        };
+        assert_eq!(serde_json::to_string(&envelope).unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn approval_wire_frames_and_stored_delivery_match_exact_bytes() {
+    let mut h = Harness::new().await;
+    h.driver.state.active = Some("turn-1".into());
+
+    // 1. Command approval decline across numeric, string, and null JSON-RPC ids.
+    for (rpc_id, expected_line) in [
+        (json!(11), "{\"id\":11,\"result\":{\"decision\":\"decline\"}}\n"),
+        (json!("cmd-req-1"), "{\"id\":\"cmd-req-1\",\"result\":{\"decision\":\"decline\"}}\n"),
+        (Value::Null, "{\"id\":null,\"result\":{\"decision\":\"decline\"}}\n"),
+    ] {
+        h.event(json!({
+            "id": rpc_id,
+            "method": "item/commandExecution/requestApproval",
+            "params": {"threadId": "test-thread", "turnId": "turn-1", "command": "rm -rf /tmp/x"}
+        }))
+        .await;
+        assert_eq!(h.raw().await, expected_line);
+    }
+
+    // 2. All four elicitation replies via real `respond_permission`, verifying exact
+    // wire bytes and byte-identical persisted `delivery` in SQLite.
+    for (idx, rpc_id, reply, expected_json) in [
+        (
+            1,
+            json!(401),
+            PermissionReply::Select(CODEX_ALLOW.into()),
+            r#"{"id":401,"result":{"action":"accept","content":{}}}"#,
+        ),
+        (
+            2,
+            json!("req-sess"),
+            PermissionReply::Select(CODEX_ALLOW_SESSION.into()),
+            r#"{"id":"req-sess","result":{"action":"accept","content":{},"_meta":{"persist":"session"}}}"#,
+        ),
+        (
+            3,
+            json!(403),
+            PermissionReply::Select(CODEX_DENY.into()),
+            r#"{"id":403,"result":{"action":"decline"}}"#,
+        ),
+        (
+            4,
+            json!("req-cancel"),
+            PermissionReply::Cancel,
+            r#"{"id":"req-cancel","result":{"action":"decline"}}"#,
+        ),
+    ] {
+        let item_id = format!("item-wire-{idx}");
+        h.event(sample_item_started(
+            &item_id,
+            "turn-1",
+            "droppen_agents",
+            "send_message",
+            sample_mcp_args(),
+        ))
+        .await;
+        h.event(sample_mcp_elicitation(rpc_id, Some(json!(["session", "always"])))).await;
+        let pending = h.driver.runs.host.permissions().pending_for("test-thread");
+        assert_eq!(pending.len(), 1);
+        let req_id = pending[0].request_id.clone();
+
+        let (tx, rx) = oneshot::channel();
+        h.driver
+            .command(Cmd::RespondPermission {
+                request_id: req_id.clone(),
+                reply,
+                by: Some("alice".into()),
+                respond: tx,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(rx.await.unwrap(), PermissionOutcome::Delivered(_)));
+
+        let wire_line = h.raw().await;
+        assert_eq!(wire_line, format!("{expected_json}\n"));
+
+        let stored = h.driver.runs.host.permissions().get(&req_id).expect("stored permission row");
+        let delivery = stored.delivery.expect("delivery persisted in SQLite");
+        assert_eq!(delivery.to_string(), expected_json);
+    }
+
+    // 3. Elicitation decline envelope with `id: null` (e.g. respawn decline).
+    h.driver.state.pending_permissions.push(PendingApproval {
+        request_id: format!("codex:{}:null", h.driver.record.run_id),
+        rpc_id: Value::Null,
+        tool_call_id: None,
+        turn_id: Some("turn-1".into()),
+        tool_name: None,
+        title: "null-id".into(),
+        reason: None,
+        input: None,
+        options: vec![],
+    });
+    h.driver.decline_and_clear_pending_permissions().await;
+    assert_eq!(h.raw().await, "{\"id\":null,\"result\":{\"action\":\"decline\"}}\n");
+
+    // 4. Restart replay preserves exact bytes of legacy stored `delivery` rows and
+    // falls back to exact-byte decline when `delivery` is absent.
+    h.event(sample_item_started(
+        "item-replay-1",
+        "turn-1",
+        "droppen_agents",
+        "send_message",
+        sample_mcp_args(),
+    ))
+    .await;
+    h.event(sample_mcp_elicitation(json!(501), Some(json!("session")))).await;
+    let replay_req_1 = h.driver.runs.host.permissions().pending_for("test-thread")[0].request_id.clone();
+    let legacy_json = r#"{"id":501,"result":{"action":"accept","content":{},"_meta":{"persist":"session"}}}"#;
+    let legacy_wire: Value = serde_json::from_str(legacy_json).unwrap();
+    h.driver
+        .runs
+        .host
+        .permissions()
+        .resolve(
+            &replay_req_1,
+            PermissionState::Resolved,
+            Some(CODEX_ALLOW_SESSION),
+            droppen_provider::permissions::Resolution {
+                delivery: Some(&legacy_wire),
+                by: Some("alice"),
+                now: droppen_provider::permissions::now_ms(),
+            },
+        )
+        .unwrap();
+    h.driver.approvals = super::approval::DriverApprovals::new(true);
+    h.driver.maybe_reconcile_permissions().await;
+    assert_eq!(h.raw().await, format!("{legacy_json}\n"));
+
+    h.event(sample_item_started(
+        "item-replay-2",
+        "turn-1",
+        "droppen_agents",
+        "send_message",
+        sample_mcp_args(),
+    ))
+    .await;
+    h.event(sample_mcp_elicitation(json!(502), None)).await;
+    let replay_req_2 = h.driver.runs.host.permissions().pending_for("test-thread")[0].request_id.clone();
+    h.driver
+        .runs
+        .host
+        .permissions()
+        .resolve(
+            &replay_req_2,
+            PermissionState::Cancelled,
+            None,
+            droppen_provider::permissions::Resolution {
+                delivery: None,
+                by: None,
+                now: droppen_provider::permissions::now_ms(),
+            },
+        )
+        .unwrap();
+    h.driver.approvals = super::approval::DriverApprovals::new(true);
+    h.driver.maybe_reconcile_permissions().await;
+    assert_eq!(h.raw().await, "{\"id\":502,\"result\":{\"action\":\"decline\"}}\n");
 }

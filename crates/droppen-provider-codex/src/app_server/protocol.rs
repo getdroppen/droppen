@@ -22,6 +22,15 @@ pub(super) struct Notification<'a, P> {
 #[derive(Serialize)]
 pub(super) struct NoParams {}
 
+/// A successful answer to a request codex makes of us, with the request's id
+/// echoed in the type it came in.
+#[derive(Serialize)]
+pub(super) struct Response<'a, R> {
+    // JSON-RPC `id` is an open string | number | null echoed verbatim from the server request.
+    pub(super) id: &'a Value,
+    pub(super) result: R,
+}
+
 /// The answer to a request codex makes of us, with the request's id echoed in
 /// the type it came in.
 #[derive(Serialize)]
