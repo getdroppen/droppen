@@ -1,3 +1,16 @@
+//! Wire types, probe and reading models, and CLI output status helpers for
+//! subscription quota.
+
+use std::path::{Path, PathBuf};
+
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use super::{readings, QuotaReadingSource};
+use crate::store::{AccountKind, AccountProvider};
+use droppen_http::openapi_ext::{Nullable, Optional};
+use droppen_instance::paths::Paths;
+
 /// One rolling window of a subscription.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
@@ -340,7 +353,7 @@ pub struct UsageReading {
 }
 
 impl UsageReading {
-    fn from_shared(shared: &readings::SharedReading, now_ms: i64) -> Self {
+    pub(super) fn from_shared(shared: &readings::SharedReading, now_ms: i64) -> Self {
         let active = shared.active_windows(now_ms);
         // Prefer the newest active window's instant/source; when all stored
         // windows have passed their reset instant, keep the last reading's

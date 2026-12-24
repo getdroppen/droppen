@@ -44,17 +44,16 @@
 //! current one.
 
 mod codex;
+mod model;
 pub mod readings;
 pub mod routes;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
-use gotcha::Schematic;
-use serde::{Deserialize, Serialize};
 
 use crate::login::{LocalPlan, Logins};
 use crate::store::{Account, AccountKind, AccountProvider};
@@ -63,6 +62,10 @@ use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
 
 pub use codex::CodexQuotaCache;
+pub use model::{
+    AccountQuota, AgyQuota, ClaudeQuota, CliTextExt, CodexQuota, CodexQuotaSource, ProbeRoots, Quota, QuotaProbeError, QuotaWindow, UsageProbe,
+    UsageReading,
+};
 pub use readings::{QuotaReadingSource, UsageLogin};
 pub use routes::QuotaState;
 
