@@ -36,7 +36,8 @@
 //!   are ignored; reconnecting (`HubUp`) reports the current RTTs and triggers
 //!   a fresh round whenever any listed relay has no RTT, has an unresolved
 //!   miss, or the last completed round is at least 15 minutes old by wall
-//!   clock. The agent tells the hub (`relay_state {rtts, attached}`) when what
+//!   clock, clearing prior miss timestamps so post-reconnect misses get a full
+//!   60 s grace window. The agent tells the hub (`relay_state {rtts, attached}`) when what
 //!   it is signed in on changed or a round trip moved by more than 20%. Devices
 //!   add it to their own to choose a relay.
 //! - **Independent of the hub.** Relay connections live on while the hub is
@@ -514,7 +515,12 @@ impl Manager {
                 self.asked_ms = 0;
                 self.ask_tickets(true);
                 self.report();
-                if self.should_measure_on_hub_up() {
+                let remeasure = self.should_measure_on_hub_up();
+                // Clear pre-disconnect miss timestamps so post-reconnect misses
+                // always get a fresh 60 s grace window (if the hub link never
+                // stays up for 60 s, stale RTTs are intentionally kept).
+                self.missed_since.clear();
+                if remeasure {
                     self.measure();
                 }
             }

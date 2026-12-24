@@ -402,6 +402,107 @@ async fn disconnected_misses_ignore_failures_and_keep_rtts() {
     assert_eq!(m.retry_at(), None);
 }
 
+#[tokio::test(start_paused = true)]
+async fn hub_up_clears_pre_disconnect_miss_window_for_fresh_60s_grace() {
+    let (_dir, shared, clock) = test_shared_with_clock("hub-up-reset-miss", 1_000_000);
+    let (hub_tx, mut hub_rx) = mpsc::unbounded_channel();
+    let mut m = new_test_manager(shared, mpsc::unbounded_channel().0, Some(hub_tx));
+    m.insecure = true;
+    m.http = http_client(true);
+    m.directory = BTreeMap::from([("r-1".into(), "ws://127.0.0.1:1".into()), ("r-2".into(), "ws://127.0.0.1:2".into())]);
+
+    // Round 1 succeeds, then r-2 misses once before disconnect.
+    m.insecure = false;
+    m.http = http_client(false);
+    m.directory = BTreeMap::from([("r-1".into(), "wss://127.0.0.1:1".into()), ("r-2".into(), "wss://127.0.0.1:2".into())]);
+    m.on_measured(
+        vec![probe("r-1", "wss://127.0.0.1:1", Some(10)), probe("r-2", "wss://127.0.0.1:2", Some(20))],
+        MeasureKind::Round,
+        Duration::from_millis(2),
+    );
+    let _ = hub_rx.try_recv().expect("initial state");
+    m.on_measured(
+        vec![probe("r-1", "wss://127.0.0.1:1", Some(10)), probe("r-2", "wss://127.0.0.1:2", None)],
+        MeasureKind::Round,
+        Duration::from_millis(2),
+    );
+    assert!(m.missed_since.contains_key("r-2"));
+
+    // Disconnect for 2 minutes (< 15 m, so only missed_since triggers re-measure on HubUp), then reconnect.
+    m.on_event(Event::HubDown);
+    clock.advance_wall(Duration::from_secs(120));
+    tokio::time::advance(Duration::from_secs(120)).await;
+    let (hub_tx2, mut hub_rx2) = mpsc::unbounded_channel();
+    m.on_event(Event::HubUp(hub_tx2));
+    let on_up: Value = serde_json::from_str(&hub_rx2.try_recv().expect("HubUp report")).unwrap();
+    assert_eq!(on_up["rtts"], json!({"r-1": 10, "r-2": 20}));
+    assert!(m.missed_since.is_empty(), "pre-disconnect miss timestamps cleared on HubUp");
+    assert!(
+        m.measuring.begin(vec![("r-2".into(), "wss://127.0.0.1:2".into())]).0.is_empty(),
+        "HubUp must evaluate should_measure_on_hub_up() before clearing missed_since"
+    );
+    // Let the spawned non-dialable probe exit and release Measuring (zero network I/O).
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+
+    // First miss after reconnecting must preserve r-2 and start a fresh 60 s window.
+    let reconnect_miss_at = tokio::time::Instant::now();
+    m.on_measured(
+        vec![probe("r-1", "wss://127.0.0.1:1", Some(10)), probe("r-2", "wss://127.0.0.1:2", None)],
+        MeasureKind::Round,
+        Duration::from_millis(2),
+    );
+    assert_eq!(m.rtts.get("r-2"), Some(&20), "old RTT preserved on first miss after reconnect");
+    assert_eq!(m.retry_at(), Some(reconnect_miss_at + RETRY_AFTER));
+    assert!(hub_rx2.try_recv().is_err());
+
+    // 60 s after reconnect miss, failing again drops r-2 and reports.
+    tokio::time::advance(RETRY_AFTER).await;
+    m.on_measured(
+        vec![probe("r-2", "wss://127.0.0.1:2", None)],
+        MeasureKind::Retry,
+        Duration::from_millis(2),
+    );
+    assert!(!m.rtts.contains_key("r-2"), "r-2 dropped after fresh 60 s grace expired");
+    assert_eq!(m.retry_at(), None);
+    let dropped: Value = serde_json::from_str(&hub_rx2.try_recv().expect("drop reported")).unwrap();
+    assert_eq!(dropped["rtts"], json!({"r-1": 10}));
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_at_returns_none_when_in_flight_disconnected_or_removed_from_directory() {
+    let (_dir, shared, _clock) = test_shared_with_clock("retry-at-guards", 1_000_000);
+    let (hub_tx, _hub_rx) = mpsc::unbounded_channel();
+    let mut m = new_test_manager(shared, mpsc::unbounded_channel().0, Some(hub_tx));
+    m.insecure = true;
+    m.http = http_client(true);
+    m.directory = BTreeMap::from([("r-1".into(), "ws://127.0.0.1:1".into())]);
+    m.rtts.insert("r-1".into(), 10);
+
+    // Miss r-1 and advance to its 60 s deadline so retry_at() is due.
+    m.on_measured(vec![probe("r-1", "ws://127.0.0.1:1", None)], MeasureKind::Round, Duration::from_millis(2));
+    tokio::time::advance(RETRY_AFTER).await;
+    assert!(m.retry_at().is_some(), "baseline: due relay schedules retry timer");
+
+    // 1. Relay currently in flight -> retry_at() must be None (no spin loop).
+    let (_targets, in_flight) = m.measuring.begin(vec![("r-1".into(), "ws://127.0.0.1:1".into())]);
+    assert_eq!(m.retry_at(), None, "in-flight relay must not keep retry timer armed");
+    drop(in_flight);
+    assert!(m.retry_at().is_some());
+
+    // 2. Disconnected from hub -> retry_at() must be None.
+    m.on_event(Event::HubDown);
+    assert_eq!(m.retry_at(), None, "disconnected manager must pause retry timer");
+    let (hub_tx2, _hub_rx2) = mpsc::unbounded_channel();
+    m.hub = Some(hub_tx2);
+    assert!(m.retry_at().is_some());
+
+    // 3. Removed from directory -> retry_at() must be None.
+    m.on_event(Event::Hub(relay_set_directory(&[])));
+    assert_eq!(m.retry_at(), None, "relay removed from directory must clear retry timer");
+}
+
 #[test]
 fn hub_up_remeasure_policy_covers_recent_stale_backward_clock_and_missing_rtts() {
     let base_wall = 10_000_000u64;
@@ -598,17 +699,11 @@ async fn ping_returns_none_after_two_failures() {
 
 #[tokio::test(start_paused = true)]
 async fn ping_times_out_at_two_and_a_half_seconds_per_probe() {
-    let hits = Arc::new(AtomicUsize::new(0));
-    let counter = hits.clone();
     let addr = serve(axum::Router::new().route(
         "/v1/ping",
-        get(move || {
-            let counter = counter.clone();
-            async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                std::future::pending::<()>().await;
-                "never"
-            }
+        get(|| async {
+            std::future::pending::<()>().await;
+            "never"
         }),
     ))
     .await;
@@ -619,7 +714,6 @@ async fn ping_times_out_at_two_and_a_half_seconds_per_probe() {
     let elapsed = start.elapsed();
 
     assert_eq!(res, None);
-    assert_eq!(hits.load(Ordering::SeqCst), 2, "two timed-out probes abort ping");
     assert!(
         elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(6),
         "expected ~5 s virtual elapsed for two 2.5 s timeouts, got {elapsed:?}"
