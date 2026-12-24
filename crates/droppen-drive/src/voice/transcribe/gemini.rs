@@ -9,24 +9,70 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use reqwest::header::HeaderValue;
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 
 use super::{key_of, Refused, TranscribeCode};
 use crate::voice::store::VoiceProvider;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerateContentRequest<'a> {
+    contents: [Content<'a>; 1],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GenerationConfig<'a>>,
+}
+
+#[derive(Serialize)]
+struct Content<'a> {
+    role: &'static str,
+    parts: [InlineDataPart<'a>; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InlineDataPart<'a> {
+    inline_data: InlineData<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InlineData<'a> {
+    mime_type: &'static str,
+    data: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationConfig<'a> {
+    audio_transcription_config: AudioTranscriptionConfig<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioTranscriptionConfig<'a> {
+    language_codes: [&'a str; 1],
+}
 
 /// The request for `wav`: where it goes, how it is signed, what it carries.
 pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: &[u8]) -> reqwest::RequestBuilder {
     let model = provider.model.strip_prefix("models/").unwrap_or(&provider.model);
     let url = format!("{}/models/{model}:generateContent", provider.base_url);
-    let mut body = json!({
-        "contents": [{
-            "role": "user",
-            "parts": [{ "inlineData": { "mimeType": "audio/wav", "data": STANDARD.encode(wav) } }],
+    let data = STANDARD.encode(wav);
+    let body = GenerateContentRequest {
+        contents: [Content {
+            role: "user",
+            parts: [InlineDataPart {
+                inline_data: InlineData {
+                    mime_type: "audio/wav",
+                    data: &data,
+                },
+            }],
         }],
-    });
-    if let Some(tag) = provider.language.as_deref() {
-        body["generationConfig"] = json!({ "audioTranscriptionConfig": { "languageCodes": [tag] } });
-    }
+        generation_config: provider.language.as_deref().map(|tag| GenerationConfig {
+            audio_transcription_config: AudioTranscriptionConfig { language_codes: [tag] },
+        }),
+    };
     let request = client.post(url).json(&body);
     match key_of(provider).map(HeaderValue::from_str) {
         Some(Ok(mut key)) => {
@@ -41,6 +87,7 @@ pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: &
 /// The text of a successful answer: every part's `text` of the first
 /// candidate (each part also carries it as `audioTranscription.text`). An
 /// answer blocked or without a candidate holds none.
+// Upstream response shapes are outside our control; extract text leniently and ignore the rest.
 pub(super) fn text(body: &Value) -> Result<String, &'static str> {
     if body["promptFeedback"]["blockReason"].is_string() {
         return Err("the provider blocked the recording");

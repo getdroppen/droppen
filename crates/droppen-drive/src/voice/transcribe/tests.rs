@@ -855,5 +855,6 @@ async fn a_stored_address_on_this_computer_is_refused_without_the_test_switch() 
 mod codes;
 mod fake_ip;
 mod fish_text;
+mod gemini_request;
 mod hosts;
 mod leaks;
