@@ -833,3 +833,246 @@ test("evaluateAutoFailback: enforces >=30% & >=30ms threshold, 90s cooldown with
     "active direct path skips relay failback",
   );
 });
+
+test("missing agent RTT on an active relay: keep near current without weakening far failback or cold-start", async (t) => {
+  const twoRelays = synthDir().relays.slice(0, 2);
+  const nearDir = synthDir({ relays: twoRelays, agents: { "m-1": { "b-1": 80 } } });
+  const nearRtts = rtts({ "a-1": 10, "b-1": 70 });
+  const farDir = synthDir({ relays: twoRelays, agents: { "m-1": { "b-1": 10 } } });
+  const farRtts = rtts({ "a-1": 180, "b-1": 10 });
+  const openNearBase = {
+    status: "open",
+    live: true,
+    moving: false,
+    connecting: false,
+    route: { kind: "relay" as const, relay: nearDir.relays[0]!, mode: "auto" as const },
+    manual: null,
+    paths: { direct: false, relayRttMs: 10, directRttMs: null, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 },
+    directory: nearDir,
+    machine: "m-1",
+    now: NOW,
+    lastFailbackAt: null,
+    openedUnmeasured: false,
+    on: new Set(["a-1", "b-1"]),
+    deviceRtt: nearRtts,
+    measuredRtt: nearRtts,
+    usable: () => true,
+  };
+
+  await t.test("T1: open channel on near relay stays put when agent misses one probe", () => {
+    assert.equal(
+      evaluateAutoFailback({
+        ...openNearBase,
+        choose: () => ({ relay: nearDir.relays[1]!, mode: "auto", emergency: false, score: 150 }),
+      }).target,
+      null,
+      "evaluateAutoFailback does not move open near channel to far relay",
+    );
+    assert.equal(
+      evaluateAutoFailback({
+        ...openNearBase,
+        choose: () =>
+          chooseAuto({
+            directory: nearDir,
+            machine: "m-1",
+            deviceRtt: nearRtts,
+            usable: () => true,
+            current: "a-1",
+            now: NOW,
+            on: new Set(["a-1", "b-1"]),
+          }),
+      }).target,
+      null,
+      "open channel with live chooseAuto stays on near relay",
+    );
+  });
+
+  await t.test("T2: reconnect keeps attached near current relay when agent misses one probe", () => {
+    assert.equal(
+      chooseAuto({
+        directory: nearDir,
+        machine: "m-1",
+        deviceRtt: nearRtts,
+        usable: () => true,
+        current: "a-1",
+        now: NOW,
+        on: new Set(["a-1", "b-1"]),
+      })?.relay.id,
+      "a-1",
+      "keeps attached near current relay when both relays are in on",
+    );
+    assert.equal(
+      chooseAuto({
+        directory: nearDir,
+        machine: "m-1",
+        deviceRtt: nearRtts,
+        usable: () => true,
+        current: "a-1",
+        now: NOW,
+        on: new Set(["a-1"]),
+      })?.relay.id,
+      "a-1",
+      "keeps attached near current relay when only current is in on",
+    );
+  });
+
+  await t.test("T3: far current relay missing agent RTT still moves to clearly faster dual-measured relay", () => {
+    assert.equal(
+      evaluateAutoFailback({
+        ...openNearBase,
+        route: { kind: "relay", relay: farDir.relays[0]!, mode: "auto" },
+        paths: { direct: false, relayRttMs: 180, directRttMs: null, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 },
+        directory: farDir,
+        deviceRtt: farRtts,
+        measuredRtt: farRtts,
+        choose: () =>
+          chooseAuto({
+            directory: farDir,
+            machine: "m-1",
+            deviceRtt: farRtts,
+            usable: () => true,
+            current: "a-1",
+            now: NOW,
+            on: new Set(["a-1", "b-1"]),
+          }),
+      }).target,
+      "b-1",
+      "open channel on far relay moves to clearly faster dual-measured relay",
+    );
+    assert.equal(
+      chooseAuto({
+        directory: farDir,
+        machine: "m-1",
+        deviceRtt: farRtts,
+        usable: () => true,
+        current: "a-1",
+        now: NOW,
+        on: new Set(["a-1", "b-1"]),
+      })?.relay.id,
+      "b-1",
+      "reconnect on far current relay moves to clearly faster dual-measured relay",
+    );
+    // Load factor (> 0.8 -> x1.5) still applies to best-possible score: loaded a-1 (100 * 1.5 = 150) moves to b-1 (50 + 50 = 100).
+    const loadedFarDir = synthDir({
+      relays: twoRelays.map((r) => (r.id === "a-1" ? { ...r, load: 0.9 } : r)),
+      agents: { "m-1": { "b-1": 50 } },
+    });
+    const loadedRtts = rtts({ "a-1": 100, "b-1": 50 });
+    assert.equal(
+      evaluateAutoFailback({
+        ...openNearBase,
+        route: { kind: "relay", relay: loadedFarDir.relays[0]!, mode: "auto" },
+        directory: loadedFarDir,
+        deviceRtt: loadedRtts,
+        measuredRtt: loadedRtts,
+        choose: () => ({ relay: loadedFarDir.relays[1]!, mode: "auto", emergency: false, score: 100 }),
+      }).target,
+      "b-1",
+      "load factor applies to current relay best-possible score in failback",
+    );
+    assert.equal(
+      chooseAuto({
+        directory: loadedFarDir,
+        machine: "m-1",
+        deviceRtt: loadedRtts,
+        usable: () => true,
+        current: "a-1",
+        now: NOW,
+        on: new Set(["a-1", "b-1"]),
+      })?.relay.id,
+      "b-1",
+      "load factor applies to current relay best-possible score in chooseAuto",
+    );
+  });
+
+  await t.test("T4: unattached current relay missing agent RTT moves away as before", () => {
+    assert.equal(
+      chooseAuto({
+        directory: nearDir,
+        machine: "m-1",
+        deviceRtt: nearRtts,
+        usable: () => true,
+        current: "a-1",
+        now: NOW,
+        on: new Set(["b-1"]),
+      })?.relay.id,
+      "b-1",
+      "moves to dual-measured b-1 when machine is only on b-1",
+    );
+    assert.equal(
+      chooseAuto({
+        directory: nearDir,
+        machine: "m-1",
+        deviceRtt: nearRtts,
+        usable: () => true,
+        current: "a-1",
+        now: NOW,
+        on: new Set(),
+      })?.relay.id,
+      "b-1",
+      "moves to dual-measured b-1 when on set is empty",
+    );
+  });
+
+  await t.test("T5: never-used relay missing agent RTT still ranks behind dual-measured relays", () => {
+    assert.equal(
+      chooseAuto({
+        directory: nearDir,
+        machine: "m-1",
+        deviceRtt: nearRtts,
+        usable: () => true,
+        current: null,
+        now: NOW,
+        on: new Set(["a-1", "b-1"]),
+      })?.relay.id,
+      "b-1",
+      "never-used a-1 stays behind dual-measured b-1",
+    );
+    const threeDir = synthDir({ agents: { "m-1": { "b-1": 80, "c-1": 200 } } });
+    assert.equal(
+      chooseAuto({
+        directory: threeDir,
+        machine: "m-1",
+        deviceRtt: rtts({ "a-1": 10, "b-1": 70, "c-1": 200 }),
+        usable: () => true,
+        current: "c-1",
+        now: NOW,
+        on: new Set(["a-1", "b-1", "c-1"]),
+      })?.relay.id,
+      "b-1",
+      "switching away from slow current picks dual-measured b-1 over unverified a-1",
+    );
+  });
+
+  await t.test("T6: cold-start openedUnmeasured one-time failback is unchanged", () => {
+    const withinCooldown = NOW - AUTO_FAILBACK_COOLDOWN_MS + 1000;
+    assert.deepEqual(
+      evaluateAutoFailback({
+        ...openNearBase,
+        route: { kind: "relay", relay: farDir.relays[0]!, mode: "auto" },
+        directory: farDir,
+        lastFailbackAt: withinCooldown,
+        openedUnmeasured: true,
+        deviceRtt: farRtts,
+        measuredRtt: farRtts,
+        choose: () => ({ relay: farDir.relays[1]!, mode: "auto", emergency: false, score: 20 }),
+      }),
+      { target: "b-1", clearUnmeasured: true },
+      "openedUnmeasured cold-start channel moves once inside cooldown",
+    );
+    assert.deepEqual(
+      evaluateAutoFailback({
+        ...openNearBase,
+        route: { kind: "relay", relay: farDir.relays[0]!, mode: "auto" },
+        directory: farDir,
+        lastFailbackAt: withinCooldown,
+        openedUnmeasured: false,
+        deviceRtt: farRtts,
+        measuredRtt: farRtts,
+        choose: () => ({ relay: farDir.relays[1]!, mode: "auto", emergency: false, score: 20 }),
+      }),
+      { target: null, clearUnmeasured: false },
+      "once openedUnmeasured is cleared, 90s cooldown blocks another move",
+    );
+  });
+});

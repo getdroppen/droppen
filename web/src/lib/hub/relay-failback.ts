@@ -110,6 +110,27 @@ export interface ScoredRelay {
   complete: boolean;
 }
 
+function relayLoadFactor(r: RelayEntry): number {
+  return (r.load ?? 0) > 0.8 ? 1.5 : 1;
+}
+
+/**
+ * Best-possible score for an active relay: uses both legs when the agent
+ * reported this relay, or treats a missing agent leg as 0 ms (device RTT only)
+ * so one missed agent probe is never treated as proof that a working relay got
+ * slower. Load factor (> 0.8 -> 1.5x) still applies.
+ */
+export function bestPossibleRelayScore(
+  r: RelayEntry,
+  mine: number | null,
+  agent: Record<string, number> | undefined,
+): number | null {
+  const validMine = validRtt(mine);
+  if (validMine === null) return null;
+  const theirs = validRtt(agent?.[r.id]) ?? 0;
+  return (validMine + theirs) * relayLoadFactor(r);
+}
+
 /** Score a relay candidate given device RTT, agent RTT map, and whether the agent reported any candidate RTTs. */
 export function scoreRelayCandidate(
   r: RelayEntry,
@@ -118,7 +139,7 @@ export function scoreRelayCandidate(
   knownAgentRtts: readonly number[],
   agentOnly: boolean,
 ): ScoredRelay {
-  const loadFactor = (r.load ?? 0) > 0.8 ? 1.5 : 1;
+  const loadFactor = relayLoadFactor(r);
   const theirs = validRtt(agent?.[r.id]);
   if (agentOnly) {
     if (theirs === null) return { r, s: null, complete: false };
@@ -208,8 +229,8 @@ export function evaluateAutoFailback(input: AutoFailbackInput): AutoFailbackDeci
 
   const currentMine = currentMeasured ?? validRtt(input.deviceRtt(currentId));
   if (currentEntry && currentMine !== null) {
-    const currentScored = scoreRelayCandidate(currentEntry, currentMine, agent, knownAgentRtts, false);
-    if (currentScored.s !== null && isFailbackBetter(targetScored.s, currentScored.s)) {
+    const currentScore = bestPossibleRelayScore(currentEntry, currentMine, agent);
+    if (currentScore !== null && isFailbackBetter(targetScored.s, currentScore)) {
       return { target: targetEntry.id, clearUnmeasured: true };
     }
     return { target: null, clearUnmeasured: openedUnmeasured };
@@ -219,7 +240,7 @@ export function evaluateAutoFailback(input: AutoFailbackInput): AutoFailbackDeci
   if (knownAgentRtts.length > 0 && currentEntry) {
     const currentAgent = validRtt(agent?.[currentId]);
     if (currentAgent === null) return { target: targetEntry.id, clearUnmeasured: true };
-    const currentAgentScore = currentAgent * ((currentEntry.load ?? 0) > 0.8 ? 1.5 : 1);
+    const currentAgentScore = currentAgent * relayLoadFactor(currentEntry);
     if (isFailbackBetter(targetScored.s, currentAgentScore)) return { target: targetEntry.id, clearUnmeasured: true };
   }
   return { target: null, clearUnmeasured: false };

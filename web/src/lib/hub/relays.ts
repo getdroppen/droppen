@@ -10,7 +10,11 @@
  * trip yet, it orders candidates by the machine's reported RTTs rather than
  * directory order; when the machine reported some relays but missed another,
  * dual-measured relays rank ahead of the missing one instead of treating the
- * missing leg as 0 ms. While the relay it used last still works, a new
+ * missing leg as 0 ms — except when deciding whether to leave the relay
+ * currently in use (an open channel, or `current` while the machine is still
+ * signed in on it), which compares against that relay's best-possible score
+ * (device RTT only, with load factor) so one missed agent probe never moves a
+ * healthy near relay away. While the relay it used last still works, a new
  * channel moves only for one at least 20% and 15 ms better; an open `auto`
  * relay channel moves make-before-break after `measure()` only when another
  * relay is at least 30% and 30 ms better (with a 90 s cooldown and skipped
@@ -57,6 +61,7 @@ import { safeLocalStorage as defaultStorage } from "@/lib/storage";
 import { AccountStopped, eitherSignal } from "./account/gate";
 import type { HubApi } from "./api";
 import {
+  bestPossibleRelayScore,
   type CachedRtt,
   collectKnownAgentRtts,
   compareScoredRelays,
@@ -223,7 +228,16 @@ export function chooseAuto(input: {
   if (!best) return null;
   const held = scored.find((x) => x.r.id === current);
   if (held && best.r.id !== held.r.id && held.s !== null && best.s !== null) {
-    const keepHeld = held.complete === best.complete ? !clearlyBetter(best.s, held.s) : held.complete && !best.complete;
+    const heldBest =
+      !held.complete && on?.has(held.r.id)
+        ? bestPossibleRelayScore(held.r, deviceRtts.get(held.r.id) ?? null, agent)
+        : null;
+    const keepHeld =
+      heldBest !== null
+        ? !best.complete || !clearlyBetter(best.s, heldBest)
+        : held.complete === best.complete
+          ? !clearlyBetter(best.s, held.s)
+          : held.complete && !best.complete;
     if (keepHeld) best = held;
   }
   // A relay the machine is signed in on wins unless another is clearly better
