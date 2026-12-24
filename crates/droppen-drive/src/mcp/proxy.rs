@@ -54,29 +54,36 @@
 //!   hosted `stdio` server the id is this server's own, bound to the session,
 //!   its process, the server and its generation ([`super::host`]).
 
+mod forward;
+
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use futures_util::stream;
 use gotcha::axum::body::{Body, Bytes};
-use gotcha::axum::http::header::{self, HeaderName, HeaderValue};
+#[cfg(test)]
+use gotcha::axum::http::header::HeaderName;
+use gotcha::axum::http::header::{self, HeaderValue};
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 use gotcha::axum::response::{IntoResponse, Response};
 use gotcha::State;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
-use droppen_base::text::clip;
 use droppen_http::error::ApiError;
 use droppen_http::extract::ApiPath;
 
-use crate::mcp_io::is_event_stream;
-
 use super::host::{Answers, HostError, Hosted, Reply, STDIO_START_TIMEOUT};
-use super::redact::{redact_bounded, Redactor};
+use super::redact::Redactor;
 use super::routes::McpState;
-use super::store::{validate_server_id, McpServer, McpTransport, MAX_HEADER_VALUE};
+use super::store::{validate_server_id, McpServer, McpTransport};
 use super::token::{mint_token_with_secret_at, McpProxyCaller, TokenScope, DEFAULT_TOKEN_TTL};
+
+use forward::{build_response, delete_timeout, forward_request, redact_off_thread, safe_client_header, send_by, upstream};
+#[cfg(test)]
+use forward::{Upstream, REDACT_OFF_THREAD_BYTES};
 
 /// Maximum `POST /api/mcp-proxy/{id}` request body size (16 MiB).
 pub const MAX_PROXY_REQUEST_BYTES: usize = 16 * 1024 * 1024;

@@ -1,3 +1,26 @@
+//! Upstream HTTP forwarding, header filtering, bounded response reading, and
+//! redacted SSE streaming for the loopback MCP proxy.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::stream;
+use gotcha::axum::body::{Body, Bytes};
+use gotcha::axum::http::header::{self, HeaderName, HeaderValue};
+use gotcha::axum::http::{HeaderMap, Method, StatusCode};
+use gotcha::axum::response::Response;
+use tokio::sync::{mpsc, OwnedSemaphorePermit};
+
+use droppen_base::text::clip;
+use droppen_http::error::ApiError;
+
+use crate::mcp_io::is_event_stream;
+
+use super::super::redact::{redact_bounded, Redactor};
+use super::super::routes::McpState;
+use super::super::store::{McpServer, MAX_HEADER_VALUE};
+use super::{ProxyLimits, HEADER_MCP_SESSION_ID, MAX_PROXY_ERROR_BYTES, PROXY_DELETE_TIMEOUT_SECS, UPSTREAM_STATUS_HEADER};
+
 /// How far an error snippet is read past [`MAX_PROXY_ERROR_BYTES`], so a
 /// stored value that starts inside the shown part is redacted whole.
 const ERROR_SNIPPET_READ_BYTES: usize = MAX_PROXY_ERROR_BYTES + MAX_HEADER_VALUE;
@@ -9,21 +32,21 @@ const HEADER_LAST_EVENT_ID: &str = "last-event-id";
 
 /// What one proxied request goes upstream with: the server, the snapshot of
 /// secrets its responses are redacted against, and its concurrency slot.
-struct Upstream<'a> {
-    http: &'a reqwest::Client,
-    server: &'a McpServer,
-    redactor: Arc<Redactor>,
+pub(super) struct Upstream<'a> {
+    pub(super) http: &'a reqwest::Client,
+    pub(super) server: &'a McpServer,
+    pub(super) redactor: Arc<Redactor>,
     /// Held until the response is done, the SSE stream included.
-    permit: Option<OwnedSemaphorePermit>,
+    pub(super) permit: Option<OwnedSemaphorePermit>,
 }
 
 /// How long a session teardown waits: the server's timeout, at most
 /// [`PROXY_DELETE_TIMEOUT_SECS`].
-fn delete_timeout(server: &McpServer) -> Duration {
+pub(super) fn delete_timeout(server: &McpServer) -> Duration {
     Duration::from_secs(u64::from(server.effective_timeout_secs().min(PROXY_DELETE_TIMEOUT_SECS)))
 }
 
-fn upstream<'a>(state: &'a McpState, server: &'a McpServer, permit: OwnedSemaphorePermit) -> Upstream<'a> {
+pub(super) fn upstream<'a>(state: &'a McpState, server: &'a McpServer, permit: OwnedSemaphorePermit) -> Upstream<'a> {
     Upstream {
         http: state.drive.mcp.proxy_http_for(&server.url),
         server,
@@ -34,7 +57,7 @@ fn upstream<'a>(state: &'a McpState, server: &'a McpServer, permit: OwnedSemapho
 
 /// Forward one HTTP request upstream, injecting stored headers and redacting
 /// all returned UTF-8 content and error diagnostics.
-async fn forward_request(
+pub(super) async fn forward_request(
     upstream: Upstream<'_>,
     method: Method,
     client_headers: &HeaderMap,
@@ -219,7 +242,7 @@ fn apply_request_headers(
 
 /// Read an allowlisted ASCII header value from client headers, rejecting CR/LF
 /// or overly long values.
-fn safe_client_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(super) fn safe_client_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let val = headers.get(name)?.to_str().ok()?.trim();
     if val.is_empty() || val.len() > 2048 || val.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
         return None;
@@ -256,7 +279,7 @@ fn is_json(content_type: &str) -> bool {
     })
 }
 
-fn build_response(status: StatusCode, headers: HeaderMap, body: Body) -> Result<Response, ApiError> {
+pub(super) fn build_response(status: StatusCode, headers: HeaderMap, body: Body) -> Result<Response, ApiError> {
     let mut builder = Response::builder().status(status);
     for (name, value) in &headers {
         builder = builder.header(name, value);
@@ -401,10 +424,10 @@ fn stream_redacted_sse(
 
 /// Text at least this long is redacted on a blocking thread rather than on a
 /// runtime worker, which 32 large answers at once could otherwise hold.
-const REDACT_OFF_THREAD_BYTES: usize = 256 * 1024;
+pub(super) const REDACT_OFF_THREAD_BYTES: usize = 256 * 1024;
 
 /// `redact` applied to `text`, on a blocking thread when `text` is long.
-async fn redact_off_thread(redactor: &Arc<Redactor>, text: String, redact: fn(&Redactor, &str) -> String) -> String {
+pub(super) async fn redact_off_thread(redactor: &Arc<Redactor>, text: String, redact: fn(&Redactor, &str) -> String) -> String {
     if text.len() < REDACT_OFF_THREAD_BYTES {
         return redact(redactor, &text);
     }
@@ -417,7 +440,7 @@ async fn redact_off_thread(redactor: &Arc<Redactor>, text: String, redact: fn(&R
 /// later than `deadline`. Whether the stream goes on: `false` once the client
 /// went away or stopped reading. (The ends of a stream are `try_send`: a
 /// client that is not reading has no use for why it ended.)
-async fn send_by(
+pub(super) async fn send_by(
     tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
     item: Result<Bytes, std::io::Error>,
     deadline: tokio::time::Instant,
