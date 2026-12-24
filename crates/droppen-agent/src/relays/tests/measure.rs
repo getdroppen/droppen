@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::sync::atomic::AtomicU64;
 
 use super::*;
