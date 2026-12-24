@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 
 use droppen_provider::permissions::{self, PermissionSpec};
@@ -14,7 +14,7 @@ use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, Permiss
 use droppen_sessions::Source;
 
 use super::driver::Driver;
-use super::protocol::{is_granular_approval_error, reject_request, write, ApprovalPolicy};
+use super::protocol::{is_granular_approval_error, reject_request, write, ApprovalPolicy, Response};
 use super::{Cmd, CodexRuns};
 
 /// Option id for approving a single Codex MCP tool call (`action: "accept"`).
@@ -341,6 +341,72 @@ pub(super) fn parse_mcp_approval_request(
     })
 }
 
+/// Empty JSON object (`{}`) sent as `content` on an accepted empty-schema
+/// `mcpServer/elicitation/request` approval.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub(super) struct EmptyContent {}
+
+/// Persistence scope emitted in `_meta.persist` on an accepted MCP approval.
+///
+/// Only `Session` exists so `"always"` (which would mutate
+/// `~/.codex/config.toml`) is unrepresentable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ElicitationPersist {
+    Session,
+}
+
+/// `_meta` object attached when accepting an MCP approval for the current
+/// session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct ElicitationMeta {
+    pub(super) persist: ElicitationPersist,
+}
+
+/// Wire `result` object for a Codex `McpServerElicitationRequestResponse`.
+///
+/// Illegal combinations (`decline` carrying `content`, or
+/// `_meta.persist = "always"`) are unrepresentable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub(super) enum ElicitationResult {
+    Accept {
+        content: EmptyContent,
+        #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+        meta: Option<ElicitationMeta>,
+    },
+    Decline,
+}
+
+impl ElicitationResult {
+    pub(super) const fn accept() -> Self {
+        Self::Accept {
+            content: EmptyContent {},
+            meta: None,
+        }
+    }
+
+    pub(super) const fn accept_session() -> Self {
+        Self::Accept {
+            content: EmptyContent {},
+            meta: Some(ElicitationMeta {
+                persist: ElicitationPersist::Session,
+            }),
+        }
+    }
+}
+
+/// Wire `result` object declining a Codex
+/// `item/commandExecution/requestApproval` server request.
+///
+/// Only `Decline` exists because Droppen never approves command execution
+/// requests through this path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "decision", rename_all = "lowercase")]
+pub(super) enum CommandApprovalResult {
+    Decline,
+}
+
 /// Build the Codex `McpServerElicitationRequestResponse` `result` object for a
 /// user or parent-agent decision.
 ///
@@ -349,20 +415,16 @@ pub(super) fn parse_mcp_approval_request(
 pub(super) fn elicitation_result_for_reply(
     perm: &PendingApproval,
     reply: PermissionReply,
-) -> Result<(PermissionState, Option<String>, Value), String> {
+) -> Result<(PermissionState, Option<String>, ElicitationResult), String> {
     match reply {
         PermissionReply::Select(option_id) => {
             if !perm.options.iter().any(|opt| opt.id == option_id) {
                 return Err(format!("unknown permission option: {option_id}"));
             }
             let result = match option_id.as_str() {
-                CODEX_ALLOW => json!({ "action": "accept", "content": {} }),
-                CODEX_ALLOW_SESSION => json!({
-                    "action": "accept",
-                    "content": {},
-                    "_meta": { "persist": "session" }
-                }),
-                CODEX_DENY => decline_result(),
+                CODEX_ALLOW => ElicitationResult::accept(),
+                CODEX_ALLOW_SESSION => ElicitationResult::accept_session(),
+                CODEX_DENY => ElicitationResult::Decline,
                 other => return Err(format!("unknown permission option: {other}")),
             };
             Ok((PermissionState::Resolved, Some(option_id), result))
@@ -377,20 +439,12 @@ pub(super) fn elicitation_result_for_reply(
                 {
                     return Err(format!("cannot deny with allow option: {option_id}"));
                 }
-                Ok((PermissionState::Resolved, Some(option_id), decline_result()))
+                Ok((PermissionState::Resolved, Some(option_id), ElicitationResult::Decline))
             }
-            None => Ok((PermissionState::Cancelled, None, decline_result())),
+            None => Ok((PermissionState::Cancelled, None, ElicitationResult::Decline)),
         },
-        PermissionReply::Cancel => Ok((PermissionState::Cancelled, None, decline_result())),
+        PermissionReply::Cancel => Ok((PermissionState::Cancelled, None, ElicitationResult::Decline)),
     }
-}
-
-fn decline_result() -> Value {
-    json!({ "action": "decline" })
-}
-
-fn jsonrpc_response(rpc_id: &Value, result: Value) -> Value {
-    json!({ "id": rpc_id, "result": result })
 }
 
 impl CodexRuns {
@@ -533,7 +587,10 @@ impl Driver {
     pub(super) async fn decline_and_clear_pending_permissions(&mut self) {
         let rpc_ids: Vec<Value> = self.state.pending_permissions.iter().map(|p| p.rpc_id.clone()).collect();
         for rpc_id in rpc_ids {
-            let wire = jsonrpc_response(&rpc_id, decline_result());
+            let wire = Response {
+                id: &rpc_id,
+                result: ElicitationResult::Decline,
+            };
             let _ = write(&mut self.link, &wire).await;
         }
         self.cancel_pending_permissions(None);
@@ -594,7 +651,11 @@ impl Driver {
     pub(super) async fn handle_server_request(&mut self, value: &Value) -> Result<(), InjectError> {
         if value.get("method").and_then(Value::as_str) == Some("item/commandExecution/requestApproval") {
             if let Some(rpc_id) = value.get("id") {
-                return write(&mut self.link, &jsonrpc_response(rpc_id, json!({ "decision": "decline" }))).await;
+                let wire = Response {
+                    id: rpc_id,
+                    result: CommandApprovalResult::Decline,
+                };
+                return write(&mut self.link, &wire).await;
             }
             return Ok(());
         }
@@ -740,11 +801,17 @@ impl Driver {
                     still_pending.push(perm);
                 }
                 Some(stored) => {
-                    let wire = stored
-                        .delivery
-                        .filter(|v| v.get("id").is_some() && v.get("result").is_some())
-                        .unwrap_or_else(|| jsonrpc_response(&perm.rpc_id, decline_result()));
-                    if let Err(error) = write(&mut self.link, &wire).await {
+                    let write_result = match stored.delivery.filter(|v| v.get("id").is_some() && v.get("result").is_some()) {
+                        Some(wire) => write(&mut self.link, &wire).await,
+                        None => {
+                            let fallback = Response {
+                                id: &perm.rpc_id,
+                                result: ElicitationResult::Decline,
+                            };
+                            write(&mut self.link, &fallback).await
+                        }
+                    };
+                    if let Err(error) = write_result {
                         tracing::warn!(
                             session = %self.record.session_id,
                             request = %perm.request_id,
@@ -794,15 +861,17 @@ impl Driver {
             return PermissionOutcome::Unknown;
         };
         let perm = self.state.pending_permissions[at].clone();
-        let (to, selected, result_value) = match elicitation_result_for_reply(&perm, reply) {
+        let (to, selected, result) = match elicitation_result_for_reply(&perm, reply) {
             Ok(parts) => parts,
             Err(why) => return PermissionOutcome::Invalid(why),
         };
-        let wire_response = jsonrpc_response(&perm.rpc_id, result_value);
+        let wire_response = Response { id: &perm.rpc_id, result };
+        // `permissions::Resolution::delivery` stores heterogeneous provider responses as `Value`.
+        let delivery = serde_json::to_value(&wire_response).expect("typed Codex approval response serializes to JSON");
         let store = self.runs.host.permissions().clone();
         let now = permissions::now_ms();
         let resolution = permissions::Resolution {
-            delivery: Some(&wire_response),
+            delivery: Some(&delivery),
             by: by.as_deref(),
             now,
         };
