@@ -216,7 +216,7 @@
 **MVP 的 agent 侧桥接**
 
 - 通道里的 `rpc/mux/term` 先转发到 agent 自己的回环监听：`/api/*`、`/api/events?v=2`、`/api/terminals/{id}/ws`。
-- 回环请求带一个每次启动生成的内部凭据，`auth::guard`（`droppen-auth/src/lib.rs:282`）只接受来自回环的这种凭据。
+- 回环请求带一个每次启动生成的内部凭据，`auth::guard`（`droppen-auth/src/middleware.rs`）只接受来自回环的这种凭据。
 - 这样现有 handler 一行不改。前端用 openapi-fetch 的 `fetch` 选项，以及 `feed-hub.ts` 已有的通道抽象，替换掉传输层。
 
 ## 6. 多租户认证、机器注册、防滥用
