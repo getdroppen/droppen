@@ -274,7 +274,7 @@ async fn codex_extra_mcp_lease_rehydrates_across_real_server_restart() {
     let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).expect("cfg")).expect("json");
     let token = cfg["servers"]["codex-restart"]["token"].as_str().expect("rhm1 token").to_string();
 
-    first.kill();
+    first.kill().await;
     let second = common::spawn_server(home.path(), DEFAULT_INSTANCE, &[]).await;
 
     // Verify the NEW server's loopback proxy accepts the pre-restart Codex token via rehydrated lease!
@@ -291,7 +291,7 @@ async fn codex_extra_mcp_lease_rehydrates_across_real_server_restart() {
         "rehydrated codex lease must serve tools/call: {call}"
     );
 
-    second.kill();
+    second.kill().await;
     drop(_cli_guard);
 }
 

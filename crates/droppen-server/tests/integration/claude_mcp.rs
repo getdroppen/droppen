@@ -236,7 +236,7 @@ async fn claude_extra_mcp_lease_rehydrates_across_real_server_restart() {
         .to_string();
 
     // Kill the first server process violently and boot a brand-new server process.
-    first.kill();
+    first.kill().await;
     let second = common::spawn_server(home.path(), DEFAULT_INSTANCE, &[]).await;
 
     // Call the NEW server's loopback proxy with the EXISTING bridge token from before restart!
@@ -254,7 +254,7 @@ async fn claude_extra_mcp_lease_rehydrates_across_real_server_restart() {
     );
 
     support::release_turn(&workspace);
-    second.kill();
+    second.kill().await;
     drop(_cli_guard);
 }
 

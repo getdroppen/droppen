@@ -528,3 +528,42 @@ async fn boot_drops_this_instances_stale_claims_and_never_a_siblings() {
     );
     a.stop().await;
 }
+
+/// When a spawned server exits early because another process holds the
+/// instance lock, `common::spawn_server` fails immediately with its exit status
+/// and stderr instead of waiting out the full listener timeout.
+#[tokio::test]
+async fn spawn_server_reports_early_exit_status_and_stderr_immediately() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = droppen_instance::paths::Paths::new(home.path().to_path_buf());
+    let dirs = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), droppen_instance::instance::DEFAULT_INSTANCE).expect("instance dirs");
+    let _held = droppen_instance::instance::InstanceLock::acquire(&dirs).expect("hold instance lock");
+
+    let home_path = home.path().to_path_buf();
+    let started = std::time::Instant::now();
+    let err = tokio::spawn(async move {
+        let _ = common::spawn_server(&home_path, droppen_instance::instance::DEFAULT_INSTANCE, &[]).await;
+    })
+    .await
+    .expect_err("spawn_server must panic when the instance lock is held");
+
+    let elapsed = started.elapsed();
+    let panic_payload = err.into_panic();
+    let message = panic_payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic_payload.downcast_ref::<&str>().copied())
+        .unwrap_or("<non-string panic>");
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "early exit must fail promptly rather than wait 30s (took {elapsed:?}): {message}"
+    );
+    assert!(
+        message.contains("exit status: 75"),
+        "panic must report INSTANCE_HELD_EXIT (75): {message}"
+    );
+    assert!(
+        message.contains("already owns instance"),
+        "panic must include the server's stderr: {message}"
+    );
+}
