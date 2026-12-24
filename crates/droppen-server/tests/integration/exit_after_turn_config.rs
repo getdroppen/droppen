@@ -473,7 +473,7 @@ async fn real_server_prefs_idle_exit_zero_custom_and_pinned_exemption() {
     })
     .await;
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 2. Codex unified exit-after-turn: warm reuse within grace (same PID),
@@ -719,7 +719,7 @@ async fn real_server_codex_idle_exit_cold_resume_zero_exit_receipts_and_ui_idle(
         "N6: valid composer-prefs save must clear session notices immediately: {detail_after_save}"
     );
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 3. ACP unified exit-after-turn + cold-resume permission parity + offline
@@ -933,7 +933,7 @@ async fn real_server_acp_idle_exit_cold_resume_ui_parity_archive_and_n7_notice()
         detail_final["items"]
     );
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 4. Guardrail ① across Claude, Codex, and ACP: a dangerous mode entered by
@@ -1223,7 +1223,7 @@ async fn real_server_agent_self_switched_dangerous_mode_never_restored_on_cold_r
         );
     }
 
-    server.kill();
+    server.kill().await;
 }
 
 /// 5. Guardrails ②, ③, ④ across Claude (`bypassPermissions`), Codex
@@ -1914,5 +1914,5 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
     })
     .await;
 
-    server.kill();
+    server.kill().await;
 }

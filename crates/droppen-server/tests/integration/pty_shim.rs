@@ -708,7 +708,7 @@ async fn a_shim_survives_its_server_being_sigkilled_and_is_adopted_by_the_next_o
     let shell_pid = peek_shell_pid(&shims, &id).await;
 
     // The whole process group, so nothing survives by being merely a child.
-    first.kill();
+    first.kill().await;
     common::wait_for("the server to die", Duration::from_secs(10), || !alive(first.pid)).await;
     assert!(
         alive(shell_pid),
@@ -733,7 +733,7 @@ async fn a_shim_survives_its_server_being_sigkilled_and_is_adopted_by_the_next_o
     // Found before anything is killed: a shim whose shell is gone announces the
     // exit and leaves on its own, so a lookup after the shell's death can miss it.
     let shim = shim_for(home.path(), &shims, &id);
-    second.kill();
+    second.kill().await;
     droppen_pty::child::kill_shell(shell_pid, libc::SIGKILL);
     shim.kill();
     common::wait_for("the shell to be cleaned up", Duration::from_secs(10), || !alive(shell_pid)).await;

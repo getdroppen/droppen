@@ -853,7 +853,7 @@ async fn an_app_survives_its_server_being_sigkilled_and_the_next_one_adopts_it()
     assert!(alive(app), "the app the server started is running");
 
     // The whole process group, so nothing survives by being merely a child.
-    first.kill();
+    first.kill().await;
     common::wait_for("the server to die", Duration::from_secs(10), || !alive(first.pid)).await;
     assert!(alive(app), "the app must survive a SIGKILL aimed at the server's whole process group");
 
@@ -876,7 +876,7 @@ async fn an_app_survives_its_server_being_sigkilled_and_the_next_one_adopts_it()
     assert_eq!(closed.status, 200, "{}", closed.body);
     common::wait_for("the adopted app to be killed with its group", Duration::from_secs(15), || !alive(app)).await;
 
-    second.kill();
+    second.kill().await;
     common::wait_for("the second server to die", Duration::from_secs(10), || !alive(second.pid)).await;
     common::kill_group_of(app, records[0].pid_token.as_deref());
 }

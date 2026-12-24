@@ -263,12 +263,13 @@ impl TestServer {
         format!("ws://{}{path}", self.addr)
     }
 
-    /// Stop the server and wait for the listener to go away.
+    /// Stop the server and wait for the listener and instance lock to go away.
     pub async fn stop(mut self) {
         self.cancel.cancel();
         if let Some(server) = self.server.take() {
             let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
         }
+        wait_for_instance_lock_free(&self.home, self.paths.instance(), Duration::from_secs(5)).await;
     }
 }
 
@@ -529,6 +530,8 @@ pub struct Spawned {
     /// When `pid` started, so a pid the system has handed to another process
     /// since is never signalled.
     token: Option<String>,
+    /// Receives the child's exit status once the reaper task has waited on it.
+    exited: tokio::sync::watch::Receiver<Option<Result<std::process::ExitStatus, String>>>,
     /// The home directory it runs on.
     home: PathBuf,
     /// The instance it runs.
@@ -537,11 +540,53 @@ pub struct Spawned {
 }
 
 impl Spawned {
-    /// Kill its process group now, if its leader is still the server that
-    /// was started ([`kill_group_of`]).
-    pub fn kill(&self) {
+    /// Kill its process group now, if its leader is still the server that was
+    /// started ([`kill_group_of`]), and wait until the process has been reaped
+    /// and its instance lock has been released.
+    ///
+    /// Sending `SIGKILL` alone returns before the kernel finishes tearing down
+    /// the killed server's threads and closing its `flock` descriptor, so an
+    /// immediate restart on the same instance could otherwise race teardown and
+    /// exit with `INSTANCE_HELD_EXIT` (75).
+    pub async fn kill(&self) {
         kill_group_of(self.pid, self.token.as_deref());
+        let mut exited = self.exited.clone();
+        let reaped = tokio::time::timeout(Duration::from_secs(10), exited.wait_for(Option::is_some)).await;
+        assert!(
+            reaped.is_ok(),
+            "timed out waiting for killed server (pid {}) to exit and be reaped",
+            self.pid
+        );
+        wait_for_instance_lock_free(&self.home, &self.instance, Duration::from_secs(10)).await;
     }
+}
+
+/// Whether nobody holds the lock file at `lock_path` (a missing file is free),
+/// checked by taking a non-blocking exclusive `flock` and releasing it at once.
+fn instance_lock_is_free(lock_path: &Path) -> bool {
+    match std::fs::File::options().read(true).write(true).open(lock_path) {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                true
+            }
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Interrupted => false,
+            Err(std::fs::TryLockError::Error(error)) => {
+                panic!("probe instance lock {}: {error}", lock_path.display())
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => panic!("open instance lock {}: {error}", lock_path.display()),
+    }
+}
+
+/// Wait until the `flock` on `<home>/.../instances/<instance>/lock` is free.
+async fn wait_for_instance_lock_free(home: &Path, instance: &str, budget: Duration) {
+    let lock_path = InstanceDirs::new(&Paths::new(home.to_path_buf()).data_dir(), instance)
+        .expect("instance name")
+        .lock_file();
+    wait_for("the instance lock to be released", budget, || instance_lock_is_free(&lock_path)).await;
 }
 
 impl Drop for Spawned {
@@ -687,6 +732,8 @@ pub async fn spawn_server(home: &Path, instance: &str, extra_env: &[(&str, &str)
     // So a stale port from a previous server is never mistaken for this one's.
     let _ = std::fs::remove_file(&port_file);
 
+    let stderr_file = tempfile::tempfile().expect("stderr tempfile");
+    let stderr_reader = stderr_file.try_clone().expect("clone stderr tempfile");
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_droppen-server"));
     command
         .arg("serve")
@@ -706,15 +753,17 @@ pub async fn spawn_server(home: &Path, instance: &str, extra_env: &[(&str, &str)
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr_file))
         .kill_on_drop(false);
     for (key, value) in extra_env {
         command.env(key, value);
     }
     let mut child = command.spawn().expect("spawn the server binary");
     let pid = child.id().expect("the server has a pid");
+    let (exit_tx, mut exit_rx) = tokio::sync::watch::channel(None);
     tokio::spawn(async move {
-        let _ = child.wait().await;
+        let outcome = child.wait().await.map_err(|error| error.to_string());
+        let _ = exit_tx.send(Some(outcome));
     });
     // Armed before the wait below, so a server that never comes up is still
     // ended with the test.
@@ -722,12 +771,78 @@ pub async fn spawn_server(home: &Path, instance: &str, extra_env: &[(&str, &str)
         pid,
         addr: ([127, 0, 0, 1], 0).into(),
         token: droppen_base::procs::start_token(pid),
+        exited: exit_rx.clone(),
         _reaper: Reaper::watch(Some(pid), home, instance),
         home: home.to_path_buf(),
         instance: instance.to_string(),
     };
-    spawned.addr = wait_for_listener(home, instance, Duration::from_secs(30)).await;
+    spawned.addr = wait_for_spawned_listener(home, instance, Duration::from_secs(30), pid, &mut exit_rx, stderr_reader).await;
     spawned
+}
+
+fn read_captured_stderr(file: std::fs::File) -> String {
+    use std::os::unix::fs::FileExt;
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut offset = 0u64;
+    loop {
+        match file.read_at(&mut buf, offset) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&buf[..n]);
+                offset += n as u64;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                let mut out = String::from_utf8_lossy(&bytes).into_owned();
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&format!("<failed reading captured stderr at offset {offset}: {error}>"));
+                return out;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+async fn wait_for_spawned_listener(
+    home: &Path,
+    instance: &str,
+    budget: Duration,
+    pid: u32,
+    exit_rx: &mut tokio::sync::watch::Receiver<Option<Result<std::process::ExitStatus, String>>>,
+    stderr_reader: std::fs::File,
+) -> SocketAddr {
+    let port_file = InstanceDirs::new(&Paths::new(home.to_path_buf()).data_dir(), instance)
+        .expect("instance name")
+        .port_file();
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        if let Some(port) = std::fs::read_to_string(&port_file).ok().and_then(|text| text.trim().parse::<u16>().ok()) {
+            let candidate: SocketAddr = ([127, 0, 0, 1], port).into();
+            if tokio::net::TcpStream::connect(candidate).await.is_ok() {
+                return candidate;
+            }
+        }
+        if let Some(outcome) = exit_rx.borrow().as_ref() {
+            let stderr = read_captured_stderr(stderr_reader);
+            match outcome {
+                Ok(status) => panic!("spawned server (pid {pid}) exited before listening ({status}); stderr:\n{stderr}"),
+                Err(error) => panic!("failed waiting on spawned server (pid {pid}): {error}; stderr:\n{stderr}"),
+            }
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            let stderr = read_captured_stderr(stderr_reader);
+            panic!("the server never recorded a port it was listening on (pid {pid}); stderr:\n{stderr}");
+        }
+        let wait = Duration::from_millis(20).min(deadline - now);
+        tokio::select! {
+            _ = exit_rx.changed() => {}
+            () = tokio::time::sleep(wait) => {}
+        }
+    }
 }
 
 /// Wait until the server rooted at `home` has written its port and answers on
