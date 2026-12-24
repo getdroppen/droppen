@@ -148,26 +148,36 @@ pub mod setup;
 pub mod tickets;
 pub mod users;
 
+mod middleware;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gotcha::axum::extract::{FromRequestParts, Request, State};
-use gotcha::axum::http::request::Parts;
-use gotcha::axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
-use gotcha::axum::middleware::{FromFnLayer, Next};
-use gotcha::axum::response::{IntoResponse, Response};
+use gotcha::axum::http::{HeaderMap, Method};
 
 use droppen_http::config::AuthSettings;
-use droppen_http::error::ApiError;
 use droppen_http::identity::{AgentsGrant, AuthIdentity, McpProxyGrant, McpProxyRefusal, NotifyGrant};
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
 use lockout::{LockoutPolicy, Lockouts};
-use tickets::{TicketScope, Tickets};
+use middleware::RequestCredentialsExt;
+use tickets::Tickets;
 use users::UsersStore;
 
+pub use middleware::{guard, is_scoped_capability_token, layer, signed_out_frame, Identity, MaybeIdentity, RETURN_ROUTE};
 pub use routes::AuthState;
+
+#[cfg(test)]
+use gotcha::axum::extract::Request;
+#[cfg(test)]
+use gotcha::axum::http::{header, HeaderValue, StatusCode, Uri};
+#[cfg(any(test, doc))]
+use middleware::exempt;
+#[cfg(test)]
+use middleware::{is_embed, is_websocket_path, ticket_offered, TicketQueryExt};
+#[cfg(test)]
+use tickets::TicketScope;
 
 /// How often the server that owns its instance brings the setup code in line
 /// with the account store ([`Auth::in_setup`]): an account made with

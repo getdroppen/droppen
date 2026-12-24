@@ -1,3 +1,25 @@
+//! HTTP authentication middleware and request identity extractors.
+//!
+//! [`layer`] and [`guard`] enforce per-request authentication, exemptions,
+//! scoped ticket and loopback capability checks, and response security headers;
+//! [`Identity`] and [`MaybeIdentity`] extract the resolved identity for route
+//! handlers, and [`signed_out_frame`] builds the 4401 close frame for ended
+//! logins.
+
+use std::sync::Arc;
+
+use gotcha::axum::extract::{FromRequestParts, Request, State};
+use gotcha::axum::http::request::Parts;
+use gotcha::axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use gotcha::axum::middleware::{FromFnLayer, Next};
+use gotcha::axum::response::{IntoResponse, Response};
+
+use droppen_http::error::ApiError;
+use droppen_http::identity::AuthIdentity;
+
+use super::tickets::TicketScope;
+use super::{routes, setup, Auth};
+
 /// The paths the server's documentation is on: gotcha's `/openapi.json` and
 /// `/scalar`, and `/redoc`, which `app.rs` answers with a redirect to
 /// `/scalar`. They sit outside `/api/`, which is what would otherwise sweep
@@ -14,7 +36,7 @@ pub fn signed_out_frame() -> gotcha::axum::extract::ws::CloseFrame {
 }
 
 /// The credentials this guard reads out of a request's headers.
-trait RequestCredentialsExt {
+pub(super) trait RequestCredentialsExt {
     /// The identity a request bridged by the cloud agent speaks for: only with
     /// `expected` (this boot's credential) and only from a loopback peer.
     fn bridged_identity(&self, expected: &str, peer: Option<std::net::SocketAddr>) -> Option<AuthIdentity>;
@@ -276,7 +298,7 @@ impl ResponseExt for Response {
 pub const RETURN_ROUTE: &str = "/api/cloud/link/return";
 
 /// Paths that answer without a token.
-fn exempt(method: &Method, path: &str) -> bool {
+pub(super) fn exempt(method: &Method, path: &str) -> bool {
     if method == Method::POST && [routes::LOGIN_PATH, setup::SETUP_PATH, routes::LOCAL_OPEN_PATH].contains(&path) {
         return true;
     }
@@ -310,7 +332,7 @@ pub fn is_scoped_capability_token(token: &str) -> bool {
 /// The `/embed/{id}` prefix, matched exactly as
 /// `apps::embed` matches it, so the exemption and the proxy cannot
 /// disagree about what an embed path is.
-fn is_embed(path: &str) -> bool {
+pub(super) fn is_embed(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/embed/") else { return false };
     let id = rest.split('/').next().unwrap_or_default();
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -318,7 +340,7 @@ fn is_embed(path: &str) -> bool {
 
 /// The ticket in this request's query string, and the scope it would have to be
 /// in — or `None` when this is not a path that takes tickets.
-fn ticket_offered(method: &Method, path: &str, uri: &Uri, headers: &HeaderMap) -> Option<(String, TicketScope)> {
+pub(super) fn ticket_offered(method: &Method, path: &str, uri: &Uri, headers: &HeaderMap) -> Option<(String, TicketScope)> {
     let scope = if method == Method::GET && path == "/api/fs/download" {
         TicketScope::Download
     } else if method == Method::GET && is_websocket_path(path) && headers.is_websocket_upgrade() {
@@ -334,7 +356,7 @@ fn ticket_offered(method: &Method, path: &str, uri: &Uri, headers: &HeaderMap) -
 ///
 /// Written out rather than derived, because "ends in `/ws`" is a rule a future
 /// route could satisfy by accident, and this list is a security boundary.
-fn is_websocket_path(path: &str) -> bool {
+pub(super) fn is_websocket_path(path: &str) -> bool {
     path == "/api/events"
         || path == "/api/agg/ws"
         || (path.starts_with("/api/sessions/") && path.ends_with("/ws"))
@@ -342,7 +364,7 @@ fn is_websocket_path(path: &str) -> bool {
 }
 
 /// The ticket query, read from the URI that carries it.
-trait TicketQueryExt {
+pub(super) trait TicketQueryExt {
     /// One query parameter, undecoded.
     ///
     /// Both tickets are base64url, whose alphabet needs no percent-encoding, so
