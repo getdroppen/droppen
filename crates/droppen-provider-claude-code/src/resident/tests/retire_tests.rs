@@ -1166,6 +1166,14 @@ async fn m6_and_l1_stale_archived_respects_queue_and_non_destructive_unarchive_b
 
 #[tokio::test]
 async fn l3_full_grace_period_restarts_after_non_mcp_child_clears() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    let grace = Duration::from_millis(350);
+    let target_pid = Arc::new(AtomicU32::new(0));
+    let saw_child = Arc::new(AtomicBool::new(false));
+    let (saw_child_tx, mut saw_child_rx) = tokio::sync::watch::channel(false);
+    let cleared_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+
     let body = r#"
 while IFS= read -r line; do
     printf '%s\n' "$line" >> "$LOG"
@@ -1182,7 +1190,37 @@ done
         Duration::from_millis(120),
         NEVER_SETTLES,
         Adoption {
-            resident_idle: Some(Duration::from_millis(350)),
+            resident_idle: Some(grace),
+            process_cache: Some(children::ProcessTableCache::with_lister(Arc::new({
+                let target_pid = Arc::clone(&target_pid);
+                let saw_child = Arc::clone(&saw_child);
+                let cleared_at = Arc::clone(&cleared_at);
+                move || {
+                    let target_pid = Arc::clone(&target_pid);
+                    let saw_child = Arc::clone(&saw_child);
+                    let saw_child_tx = saw_child_tx.clone();
+                    let cleared_at = Arc::clone(&cleared_at);
+                    Box::pin(async move {
+                        let procs = droppen_base::procs::list_processes().await;
+                        let pid = target_pid.load(Ordering::SeqCst);
+                        if pid != 0 {
+                            if let Some(list) = procs.as_deref() {
+                                if list.iter().any(|p| p.pid == pid) {
+                                    if !saw_child.swap(true, Ordering::SeqCst) {
+                                        let _ = saw_child_tx.send(true);
+                                    }
+                                } else if saw_child.load(Ordering::SeqCst) {
+                                    let mut guard = cleared_at.lock().expect("cleared_at poisoned");
+                                    if guard.is_none() {
+                                        *guard = Some(Instant::now());
+                                    }
+                                }
+                            }
+                        }
+                        procs
+                    })
+                }
+            }))),
             ..Adoption::default()
         },
     )
@@ -1192,24 +1230,34 @@ done
     let pid_file = harness.go.with_extension("child_pid");
     until("child pid written", || pid_file.exists() && harness.state().phase == Phase::Idle).await;
     let child_pid: u32 = std::fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("u32");
+    target_pid.store(child_pid, Ordering::SeqCst);
 
-    // Wait past the first 350 ms IdleCheck (which sees the child and sets `was_blocked_by_async_guard`).
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Wait for an idle probe to observe the non-MCP child (setting
+    // `was_blocked_by_async_guard`) instead of sleeping a fixed duration.
+    tokio::time::timeout(Duration::from_secs(10), saw_child_rx.wait_for(|&seen| seen))
+        .await
+        .expect("timed out waiting for idle probe to observe non-MCP child")
+        .expect("lister channel closed");
     assert!(harness.registry.residents.lock().unwrap().contains_key(SESSION));
 
-    // Kill child right before the second 350 ms check (~700 ms).
-    let killed_at = Instant::now();
+    // Terminate the child once the idle guard has observed it.
     unsafe { libc::kill(child_pid as libc::pid_t, libc::SIGKILL) };
 
-    // Wait for retirement and verify at least a full 350 ms grace elapsed AFTER killing the child!
+    // Wait for retirement and measure from the first post-block probe that
+    // observed the child gone: the driver resets `idle_since` only after that
+    // probe returns, so a full `grace` period must elapse before exit.
     until("resident retires after full post-clear grace", || {
         !harness.registry.residents.lock().unwrap().contains_key(SESSION)
     })
     .await;
+    let cleared_at = cleared_at
+        .lock()
+        .expect("cleared_at poisoned")
+        .expect("idle probe must observe child clear before retirement");
+    let elapsed_after_clear = cleared_at.elapsed();
     assert!(
-        killed_at.elapsed() >= Duration::from_millis(300),
-        "L3: full grace period must restart after non-MCP child clears (elapsed {:?})",
-        killed_at.elapsed()
+        elapsed_after_clear >= grace,
+        "L3: full grace period must restart after non-MCP child clears (elapsed {elapsed_after_clear:?} after clear probe)"
     );
 }
 
