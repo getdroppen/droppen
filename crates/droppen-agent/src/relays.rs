@@ -24,12 +24,16 @@
 //!   follow no redirects and use no proxy. `DROPPEN_AGENT_RELAY_INSECURE=1` (local
 //!   testing only) allows loopback besides, and plain `ws://` to loopback only.
 //! - **Measuring.** Every 15 minutes (and when the list changes) the agent
-//!   times `GET /v1/ping` on every listed relay — four requests, the first
-//!   dropped (DNS, TLS), the median of the rest; a relay still being timed
-//!   is not timed again meanwhile — and tells the hub
-//!   (`relay_state {rtts, attached}`) when what it is signed in on changed or
-//!   a round trip moved by more than 20%. Devices add it to their own to
-//!   choose a relay.
+//!   times `GET /v1/ping` on every listed relay, up to 8 concurrently — four
+//!   requests (2.5 s timeout each, at most one failure tolerated), the first
+//!   successful sample dropped (DNS, TLS), the median of the rest (mean of the
+//!   middle two when even); a relay still being timed is not timed again
+//!   meanwhile, and a result for a superseded origin is discarded and the new
+//!   origin re-measured. Relays missed in a round keep their previous RTT and
+//!   are retried once after 60 s (cancelled on a new round or removal) before
+//!   being dropped. The agent tells the hub (`relay_state {rtts, attached}`)
+//!   when what it is signed in on changed or a round trip moved by more than
+//!   20%. Devices add it to their own to choose a relay.
 //! - **Independent of the hub.** Relay connections live on while the hub is
 //!   down or deploying: tickets last 15 minutes and a relay that lost its own
 //!   link to the hub keeps established connections for two hours.
@@ -66,11 +70,11 @@ use droppen_base::text::{hex, unhex32};
 use droppen_base::time::now_ms_u64;
 
 mod measure;
-use measure::Measuring;
+use measure::{Measuring, PendingRetry};
 #[cfg(any(test, doc))]
 use measure::ping;
 #[cfg(test)]
-use measure::web_of;
+use measure::{median_after_first, web_of, PING_TIMEOUT, RETRY_AFTER};
 
 /// What this agent names in `agent_info` when it attaches to relays.
 pub const FEATURE: &str = "relays/1";
@@ -105,8 +109,17 @@ pub enum Event {
     HubDown,
     /// A relay connection signed in (`true`) or ended, tagged with its connection generation.
     Attached(String, u64, bool),
-    /// Round trips measured: the relays tried, and those that answered.
-    Measured(Vec<String>, BTreeMap<String, u32>),
+    /// Round trips measured for one batch of relays.
+    Measured {
+        /// Each relay tried in the batch: `(id, origin, rtt_ms)`.
+        results: Vec<(String, String, Option<u32>)>,
+        /// Whether this batch was the one-shot retry for missed relays.
+        is_retry: bool,
+        /// Measurement round generation when this batch started.
+        round: u64,
+        /// Elapsed wall duration of the batch.
+        elapsed: Duration,
+    },
     /// A relay refused this agent's ticket as revoked (or closed its
     /// connection 4403): the hub revoked the tickets issued to this machine so
     /// far, so that one is dropped and a fresh one asked for.
@@ -191,9 +204,15 @@ struct Manager {
     /// Pings, by the same rules as connections (`None` if it cannot be built).
     http: Option<reqwest::Client>,
     measuring: Measuring,
+    measure_round: u64,
+    pending_retry: Option<PendingRetry>,
 }
 
-async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, events: mpsc::UnboundedSender<Event>) {
+async fn manage(shared: Arc<Shared>, rx: mpsc::UnboundedReceiver<Event>, events: mpsc::UnboundedSender<Event>) {
+    manage_with(shared, rx, events, insecure()).await;
+}
+
+async fn manage_with(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, events: mpsc::UnboundedSender<Event>, insecure: bool) {
     let mut m = Manager {
         shared: shared.clone(),
         events,
@@ -207,9 +226,11 @@ async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, eve
         rtts: BTreeMap::new(),
         reported: None,
         asked_ms: 0,
-        insecure: insecure(),
+        insecure,
         http: None,
         measuring: Measuring::default(),
+        measure_round: 0,
+        pending_retry: None,
     };
     m.http = http_client(m.insecure);
     if m.http.is_none() {
@@ -219,6 +240,12 @@ async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, eve
     let mut measure = tokio::time::interval(MEASURE_EVERY);
     measure.tick().await;
     loop {
+        let retry_sleep = async {
+            match m.retry_at() {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             event = rx.recv() => match event {
                 Some(event) => m.on_event(event),
@@ -229,6 +256,7 @@ async fn manage(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Event>, eve
                 m.reconcile();
             }
             _ = measure.tick() => m.measure(),
+            () = retry_sleep => m.measure_retry(),
             () = shared.cancel.cancelled() => break,
         }
     }
@@ -443,8 +471,13 @@ impl Manager {
                     tracing::info!(relays = ?wanted.keys().collect::<Vec<_>>(), "the account's relays");
                 }
                 self.wanted = wanted;
-                self.directory = directory;
-                self.rtts.retain(|id, _| self.directory.contains_key(id));
+                let prev_directory = std::mem::replace(&mut self.directory, directory);
+                self.rtts.retain(|id, _| {
+                    self.directory
+                        .get(id)
+                        .is_some_and(|origin| prev_directory.get(id) == Some(origin))
+                });
+                self.prune_pending_retry();
                 self.ask_tickets(true);
                 self.reconcile();
                 if new_dir {
@@ -502,15 +535,13 @@ impl Manager {
                 }
                 self.ask_tickets(false);
             }
-            Event::Measured(tried, rtts) => {
-                for id in tried {
-                    match rtts.get(&id) {
-                        Some(ms) => self.rtts.insert(id, *ms),
-                        None => self.rtts.remove(&id),
-                    };
-                }
-                self.rtts.retain(|id, _| self.directory.contains_key(id));
-                self.report();
+            Event::Measured {
+                results,
+                is_retry,
+                round,
+                elapsed,
+            } => {
+                self.on_measured(results, is_retry, round, elapsed);
             }
         }
     }
