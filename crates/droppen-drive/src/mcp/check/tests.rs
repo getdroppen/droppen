@@ -4,6 +4,7 @@ use gotcha::axum::http::{HeaderMap, StatusCode};
 use gotcha::axum::response::IntoResponse;
 use gotcha::axum::routing::post;
 use gotcha::axum::{Json, Router};
+use serde_json::json;
 
 use super::*;
 use crate::mcp::store::HttpHeader;
@@ -753,3 +754,5 @@ async fn a_check_of_a_server_on_this_computer_takes_no_proxy() {
     let _ = check_server(mcp.http_for(&away.url), &away, &std::env::temp_dir(), |t| t.to_string()).await;
     behind_a_proxy::done();
 }
+
+mod requests;

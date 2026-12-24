@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gotcha::axum::http::header::{HeaderName, HeaderValue};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
@@ -74,39 +75,87 @@ pub async fn check_server(
     }
 }
 
-/// Build the MCP `initialize` JSON-RPC 2.0 request.
-fn initialize_request() -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": "droppen",
-                "version": droppen_http::SERVER_VERSION,
-            }
+/// An outbound MCP JSON-RPC 2.0 message: a request when `id` is set, a
+/// notification when not.
+#[derive(Serialize)]
+struct JsonRpc {
+    jsonrpc: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
+    method: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<JsonRpcParams>,
+}
+
+impl JsonRpc {
+    fn request(id: u64, method: &'static str, params: JsonRpcParams) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id: Some(id),
+            method,
+            params: Some(params),
         }
-    })
+    }
+
+    fn notification(method: &'static str) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id: None,
+            method,
+            params: None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum JsonRpcParams {
+    Initialize(InitializeParams),
+    Empty(EmptyObject),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParams {
+    protocol_version: &'static str,
+    capabilities: EmptyObject,
+    client_info: ClientInfo,
+}
+
+#[derive(Serialize)]
+struct ClientInfo {
+    name: &'static str,
+    version: &'static str,
+}
+
+/// An empty JSON object, written `{}` (a unit struct would serialize as `null`).
+#[derive(Serialize)]
+struct EmptyObject {}
+
+/// Build the MCP `initialize` JSON-RPC 2.0 request.
+fn initialize_request() -> JsonRpc {
+    JsonRpc::request(
+        1,
+        "initialize",
+        JsonRpcParams::Initialize(InitializeParams {
+            protocol_version: MCP_PROTOCOL_VERSION,
+            capabilities: EmptyObject {},
+            client_info: ClientInfo {
+                name: "droppen",
+                version: droppen_http::SERVER_VERSION,
+            },
+        }),
+    )
 }
 
 /// Build the MCP `notifications/initialized` notification.
-fn initialized_notification() -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/initialized"
-    })
+fn initialized_notification() -> JsonRpc {
+    JsonRpc::notification("notifications/initialized")
 }
 
 /// Build the MCP `tools/list` JSON-RPC 2.0 request.
-fn tools_list_request() -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/list",
-        "params": {}
-    })
+fn tools_list_request() -> JsonRpc {
+    JsonRpc::request(2, "tools/list", JsonRpcParams::Empty(EmptyObject {}))
 }
 
 /// Extracted server metadata from a successful `initialize` response.
@@ -330,7 +379,7 @@ impl HttpSession<'_> {
 
     /// Send a best-effort JSON-RPC notification over HTTP POST using the time
     /// remaining until `self.deadline`.
-    async fn notify(&self, payload: &Value) -> Result<(), ()> {
+    async fn notify(&self, payload: &JsonRpc) -> Result<(), ()> {
         let remaining = self.deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(());
@@ -359,7 +408,7 @@ impl HttpSession<'_> {
 
     /// Send a JSON-RPC request over HTTP POST and read the JSON or SSE response
     /// matching `expected_id`, redacting upstream diagnostics via `self.redact`.
-    async fn call(&self, payload: &Value, expected_id: i64) -> Result<HttpJsonRpcAnswer, McpServerCheck> {
+    async fn call(&self, payload: &JsonRpc, expected_id: i64) -> Result<HttpJsonRpcAnswer, McpServerCheck> {
         let remaining = self.deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(McpServerCheck::ended(
@@ -848,7 +897,7 @@ fn trim_tail_utf8(text: &str, max_bytes: usize) -> String {
 
 async fn write_stdio_json(
     stdin: &mut tokio::process::ChildStdin,
-    payload: &Value,
+    payload: &JsonRpc,
     deadline: tokio::time::Instant,
 ) -> Result<(), (McpServerCheckState, String)> {
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
