@@ -1,12 +1,23 @@
+//! Tool catalog for `droppen mcp-agents`.
+//!
+//! [`tool_definitions`] builds the cross-session agent bus tool list, and
+//! [`listed_tools`] appends any schedule tools returned by [`schedules::tools`].
+
+use serde_json::json;
+
+use droppen_http::config::AgentSchedules;
+
+use super::{schedules, ToolDef, READ_ONLY_ANNOTATIONS};
+
 /// Every tool a session is offered.
-fn listed_tools(offered: AgentSchedules) -> Vec<ToolDef> {
+pub(super) fn listed_tools(offered: AgentSchedules) -> Vec<ToolDef> {
     let mut tools = tool_definitions();
     tools.extend(schedules::tools(offered));
     tools
 }
 
 /// The tools for other sessions.
-fn tool_definitions() -> Vec<ToolDef> {
+pub(super) fn tool_definitions() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "list_agents",

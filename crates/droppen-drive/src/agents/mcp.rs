@@ -10,6 +10,7 @@
 //! diagnostics are ever written there.
 
 mod schedules;
+mod tools;
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -17,12 +18,12 @@ use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
-
-use droppen_http::config::AgentSchedules;
 
 use crate::mcp_io::{read_bounded_line, RpcResponse, StdinLine};
 
@@ -37,6 +38,9 @@ use super::status::{
     StatusReceiptsBody, SubscribeStatusBody, AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH,
 };
 use super::token::MCP_SERVER_NAME;
+use tools::listed_tools;
+#[cfg(test)]
+use tools::tool_definitions;
 
 /// How long a call waits for the server's answer: every tool but a send and
 /// a start is answered at once.
