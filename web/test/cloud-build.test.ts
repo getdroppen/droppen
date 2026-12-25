@@ -9,10 +9,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { RETIRING_WORKER, cloudConfig, contentSecurityPolicy, headersFile, hubDocument, markShell, writeCloudBuild } from "../build/cloud-mode.js";
+import { PLUGIN_FRAME_HTML } from "../build/plugin-frame.js";
 import { fillServiceWorker } from "../build/service-worker.js";
+// @ts-expect-error -- plain .mjs without types; runs under tsx.
+import { createStatic, headersFor, parseHeaders } from "../../e2e/server/static.mjs";
 
 const SHELL = '<!doctype html><html><head><meta charset="UTF-8" /><script>boot()</script></head><body><div id="root"></div></body></html>';
 const HASH = `'sha256-${createHash("sha256").update("boot()").digest("base64")}'`;
+/**
+ * The plugin frame's policy (docs/plugins/cloud.md §2), written out rather than
+ * read from the build: whoever loosens any part of it there has to do it here too.
+ */
+const FRAME_POLICY =
+  "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:; connect-src 'none'; frame-ancestors 'self'";
 /** The hub's documented hosts route (docs/hub-api/http.md). */
 const HOSTS_PATH = "/.well-known/droppen-hub";
 const config = cloudConfig({ DROPPEN_WEB_MODE: "cloud" });
@@ -97,8 +106,69 @@ test("`_headers` carries CSP, Permissions-Policy, Referrer-Policy and HSTS for e
   assert.ok(headers.includes("  Permissions-Policy: publickey-credentials-get=(self), publickey-credentials-create=(self)\n"));
   assert.ok(headers.includes("  Referrer-Policy: no-referrer\n"));
   assert.ok(headers.includes("  Strict-Transport-Security: max-age=31536000; includeSubDomains\n"));
-  assert.ok(headers.includes("/plugin-frame.html\n  Content-Security-Policy: sandbox allow-scripts;"));
   assert.ok(headers.includes("/.well-known/droppen-hub\n  Content-Type: application/json"));
+});
+
+/** What a host with these files answers `path` with: the file's text, and the headers sent with it. */
+function answers(dir: string): (path: string) => { body: string; headers: Record<string, string> } {
+  const serve = createStatic(dir);
+  return (path) => {
+    let headers = {};
+    let body = "";
+    serve({ method: "GET" }, { writeHead: (_: number, sent: Record<string, string>) => (headers = sent), end: (sent: unknown) => (body = String(sent)) }, path);
+    return { body, headers };
+  };
+}
+
+test("on the app host each page goes with its own policy: the plugin frame's with the frame's alone, every other with the app's", () => {
+  const dir = mkdtempSync(join(tmpdir(), "droppen-headers-"));
+  try {
+    const page = markShell(SHELL, config!.hubOrigin);
+    writeFileSync(join(dir, "index.html"), page);
+    writeFileSync(join(dir, "plugin-frame.html"), PLUGIN_FRAME_HTML);
+    writeFileSync(join(dir, "_headers"), headersFile(page, config!));
+    const answer = answers(dir);
+    const { "content-security-policy": app, ...rest } = answer("/").headers;
+    assert.equal(app, contentSecurityPolicy(page, config!));
+    assert.deepEqual(answer("/plugin-frame.html"), { body: PLUGIN_FRAME_HTML, headers: { ...rest, "content-security-policy": FRAME_POLICY } });
+    // No file has these names, the frame's without `.html` among them: they are the app.
+    for (const path of ["/index.html", "/sessions/x", "/plugin-frame", "/plugin-frame/", "/plugin-frame/x"]) assert.deepEqual(answer(path), answer("/"), path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Every file at its own name only, as here: no redirect from `/plugin-frame.html`, and no page at `/plugin-frame`.
+  assert.match(readFileSync(new URL("../wrangler.my.jsonc", import.meta.url), "utf8"), /^\s*"html_handling": "none",$/m);
+});
+
+test("on the site host, which moves the plugin frame to its name without `.html`, both names carry the frame's policy alone", () => {
+  const site = cloudConfig({ DROPPEN_WEB_MODE: "cloud", DROPPEN_WEB_ROLE: "site" })!;
+  const rules = parseHeaders(headersFile(SHELL, site));
+  const { "content-security-policy": policy, ...rest } = headersFor(rules, "/");
+  assert.equal(policy, contentSecurityPolicy(SHELL, site));
+  for (const path of ["/plugin-frame.html", "/plugin-frame"]) assert.deepEqual(headersFor(rules, path), { ...rest, "content-security-policy": FRAME_POLICY }, path);
+  for (const path of ["/index.html", "/download", "/plugin-frame/x"]) assert.deepEqual(headersFor(rules, path), headersFor(rules, "/"), path);
+  assert.doesNotMatch(readFileSync(new URL("../wrangler.www.jsonc", import.meta.url), "utf8"), /html_handling/);
+});
+
+test("the harness applies `_headers` as Cloudflare does", () => {
+  const sent = (text: string, path: string, defaults?: Record<string, string>) => headersFor(parseHeaders(text), path, defaults);
+  const all = "/*\n  X-A: 1\n  X-B: 1\n";
+  assert.deepEqual(sent(`${all}/both\n  x-a: 2\n`, "/both"), { "x-a": "1, 2", "x-b": "1" }, "a second rule's value joins the first's");
+  assert.deepEqual(sent(`${all}/own\n  X-A: 2\n  ! X-A\n`, "/own"), { "x-a": "2", "x-b": "1" }, "`!` takes off what earlier rules set, never its own rule's");
+  assert.deepEqual(sent("/x\n  X-A: 1\n  x-a: 2\n", "/x"), { "x-a": "1, 2" }, "a name twice in one rule");
+  assert.deepEqual(sent(`/own\n  ! X-A\n${all}`, "/own"), { "x-b": "1" }, "rules run in the order of their patterns, whatever the file's");
+  assert.deepEqual(sent(`/a/b\n  ! X-A\n/a/*\n  X-A: 1\n/*\n  X-A: 0\n`, "/a/b"), {}, "`/*`, `/a/*`, then `/a/b`");
+  assert.deepEqual(sent("/x\n  X-A: 1\n/x\n  ! X-A\n", "/x"), { "x-a": "1" }, "two blocks for one path are one rule");
+  assert.deepEqual(sent("/*\n  A: 1\n/x\n  ! B\n", "/x", { a: "0", b: "0", c: "0" }), { a: "1", c: "0" }, "a value replaces the host's own, and `!` takes that off too");
+  assert.deepEqual(sent("# a comment: 1\n/a/*\n  X-A: 1\n", "/a"), {}, "`/a/*` is not `/a`");
+  for (const [text, why] of [
+    ["/x\n  !X-A\n", /header pair/],
+    ["/x\n  ! X-A: 1\n", /header pair/],
+    ["/x\n  X-A\n", /header pair/],
+    ["  X-A: 1\n", /no path/],
+    ["/a/:name\n  X-A: 1\n", /does not read/],
+    ["https://example.com/*\n  X-A: 1\n", /does not read/],
+  ] as const) assert.throws(() => parseHeaders(text), why, text);
 });
 
 test("the site role allows no WebAuthn, frames nothing and calls only itself and the HTTP API", () => {
