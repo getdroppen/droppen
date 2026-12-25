@@ -1237,6 +1237,7 @@ dependencies = [
  "futures-util",
  "gotcha",
  "libc",
+ "percent-encoding",
  "regex",
  "rusqlite",
  "serde",
@@ -1782,6 +1783,7 @@ dependencies = [
  "tower-http",
  "tower-service",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "zeroize",
 ]

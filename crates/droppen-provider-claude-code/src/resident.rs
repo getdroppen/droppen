@@ -109,6 +109,7 @@ mod journal;
 #[cfg(test)]
 mod journal_tests;
 mod lifecycle;
+mod local_login;
 mod mcp;
 mod permission_switch;
 mod queue;
@@ -153,8 +154,8 @@ use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
 #[cfg(test)]
 use wire::classify;
 use wire::{
-    answered_in, classify_value, clip, clip_to, init_version, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks,
-    ControlAnswer, ControlOutcome, ControlRequest, DeadlineKind, Event, StdinLine, Wake,
+    answered_in, classify_value, clip, clip_to, init_version, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks, ControlAnswer,
+    ControlOutcome, ControlRequest, DeadlineKind, Event, ResultEvent, StdinLine, Wake,
 };
 
 /// Claude Code, as the provider registry knows it.

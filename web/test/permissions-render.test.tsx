@@ -25,7 +25,9 @@ const { composerAnswersQuestion } = await import("../src/features/sessions/sessi
 const {
   effectivePermission,
   hasRejectOption,
+  isRejectedPermission,
   pendingPermissionsOf,
+  rejectedToolCallIdsOf,
   selectedOptionName,
 } = await import("../src/features/sessions/session-permissions.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
@@ -243,4 +245,55 @@ test("with nowhere to send a decision, a pending permission says it waits for on
   const settled = container.querySelector<HTMLElement>('[data-settled="pending"]');
   assert.match(settled?.textContent ?? "", /waiting for a decision/);
   assert.equal(settled?.className.includes("text-warn-fg"), true, "in the tone of something still asked");
+});
+
+test("isRejectedPermission and rejectedToolCallIdsOf track reject_once, reject_always, and cancelled prompts", () => {
+  const pending = samplePermission({ requestId: "p-pending", toolCallId: "tu-pending", state: "pending" });
+  const allowed = samplePermission({
+    requestId: "p-allow",
+    toolCallId: "tu-allow",
+    state: "resolved",
+    selectedOptionId: "once",
+  });
+  const denied = samplePermission({
+    requestId: "p-deny",
+    toolCallId: "tu-deny",
+    state: "resolved",
+    selectedOptionId: "deny",
+  });
+  const deniedAlways = samplePermission({
+    requestId: "p-deny-always",
+    toolCallId: "tu-deny-always",
+    options: [{ id: "never", name: "Always deny", kind: "reject_always" }],
+    state: "resolved",
+    selectedOptionId: "never",
+  });
+  const cancelled = samplePermission({
+    requestId: "p-cancel",
+    toolCallId: "tu-cancel",
+    state: "cancelled",
+  });
+  const withoutId = samplePermission({
+    requestId: "p-no-id",
+    toolCallId: null,
+    state: "resolved",
+    selectedOptionId: "deny",
+  });
+
+  assert.equal(isRejectedPermission(pending), false);
+  assert.equal(isRejectedPermission(allowed), false);
+  assert.equal(isRejectedPermission(denied), true);
+  assert.equal(isRejectedPermission(deniedAlways), true);
+  assert.equal(isRejectedPermission(cancelled), true);
+
+  assert.equal(rejectedToolCallIdsOf([]), rejectedToolCallIdsOf(undefined));
+  assert.deepEqual(
+    [...rejectedToolCallIdsOf([pending, allowed, denied, deniedAlways, cancelled, withoutId])],
+    ["tu-deny", "tu-deny-always", "tu-cancel"],
+  );
+  // A later non-rejected entry for the same toolCallId overrides an earlier one.
+  assert.deepEqual(
+    [...rejectedToolCallIdsOf([denied, { ...allowed, toolCallId: "tu-deny" }])],
+    [],
+  );
 });

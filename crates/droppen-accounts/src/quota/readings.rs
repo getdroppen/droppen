@@ -67,9 +67,10 @@ pub const PROBE_FAILURE_BACKOFF: Duration = Duration::from_secs(30 * 60);
 ///
 /// Twelve hours stops the 30-minute retry loop (at most two probes a day while
 /// idle) without permanently bricking accounts across upgrades if a CLI
-/// `/usage` output format change ever produces a false `not_logged_in`
-/// (remember `claude auth status --json` checks local token presence only and
-/// cannot tell a revoked refresh token from a live one). Re-verifying the
+/// `/usage` output format change ever produces a false `not_logged_in`.
+/// `claude auth status --json`, which decides it, only looks for a token: by
+/// itself it cannot tell a revoked refresh token from a live one, and it can
+/// right after `/usage`, which drops a token that was refused. Re-verifying the
 /// login clears the error immediately, and a newer local session heals
 /// [`UsageLogin::Local`] immediately.
 pub const NOT_LOGGED_IN_BACKOFF: Duration = Duration::from_secs(12 * 60 * 60);
@@ -383,6 +384,12 @@ impl SharedReading {
         if newest_in.is_some_and(|at| at > failed_at) {
             self.clear_probe_error();
         }
+    }
+
+    /// Whether this reading records a [`QuotaProbeError::NotLoggedIn`] verdict of
+    /// a probe started before `before_ms`. One without a time is not known to be.
+    pub fn is_not_logged_in_before(&self, before_ms: i64) -> bool {
+        self.probe_error == Some(QuotaProbeError::NotLoggedIn) && self.probe_error_at_ms.is_some_and(|at| at < before_ms)
     }
 
     /// Whether this reading records a [`QuotaProbeError::NotLoggedIn`] verdict
