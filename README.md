@@ -2,9 +2,15 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Your computer's AI, from your phone.** Claude Code and Codex keep running on
-your own computers. From a browser on your phone or another device, answer
-their questions, steer them and open a terminal on the computer.
+**Run coding agents on your own Mac and Linux machines, and use them from your
+phone or any browser.** Droppen drives Claude Code, Codex and other
+command-line agents, including ones that use an API key, a custom gateway or a
+server with no screen.
+
+It is free on one computer, with no account. A free account connects up to
+three computers and your phone. Start with the
+**[Quickstart](docs/quickstart.md)** or
+**[download the app](https://www.droppen.app/download)**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/app-en-dark.webp">
@@ -18,98 +24,155 @@ their questions, steer them and open a terminal on the computer.
   <img src="docs/readme/phone-en-light.webp" width="380" align="right" alt="Droppen on a phone: what needs you across every device, and a session's question">
 </picture>
 
-- **Every computer, one list.** Home and work computers on one account, with
-  every session that is waiting for an answer, has unread messages or is
-  running in one list.
-- **Answer and steer.** Answer the AI's questions, add a message while it
-  works, or stop the current run if it goes the wrong way.
-- **Notified when a session needs you**: when the AI asks a question, finishes
-  a reply you haven't read, or fails.
-- **Start a session from your phone.** Choose Claude Code or Codex, a computer
-  and a folder, optionally attach a screenshot, and send.
-- **Terminals and files.** Open a terminal on the computer, browse its folders
-  and preview files.
-- **Run prompts on a schedule**, for example every morning or every hour on
-  weekdays.
-- **Readable while the computer is offline.** Your phone can still open recent
-  sessions; sending a message waits until the computer is back.
+- **See every computer in one list.** Sessions that are waiting for you, have
+  unread replies or are still running stand out.
+- **Answer from your phone.** Approve or deny a command, answer the agent's
+  question, add a message while it works, or stop it. Notifications tell you
+  when a session needs you, finishes or fails.
+- **Use your own API key or gateway.** Give Claude Code or Codex a set of
+  environment variables, and choose which sessions run with them.
+- **Run on a server with no screen.** On Linux, Droppen installs as a systemd
+  service.
+- **Let sessions work together.** One session can start another on the same
+  computer, give it work and read the result.
+  [More below](#sessions-that-work-together).
+- **Run prompts on a schedule**, once or repeatedly.
+- **Open terminals and files** on the computer, next to the conversation.
+- **Read recent sessions while a computer is offline.** Sending a message waits
+  until it is back.
 
-Droppen can also drive any agent that speaks the
-[Agent Client Protocol](https://agentclientprotocol.com).
+Besides Claude Code and Codex, Droppen runs Antigravity and any agent that
+speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), such
+as OpenCode.
 
 <br clear="right">
 
-## Get Droppen
+## Droppen and the official remote apps
 
-Install Droppen on the computer where Claude Code or Codex runs. Your phone and
-other devices need nothing installed: they open
-[my.droppen.app](https://my.droppen.app) in a browser.
+If one vendor's subscription covers all your work, its own remote app may be
+all you need. Droppen is for setups that go beyond that: API keys and gateways,
+Linux servers, or several agents in one place.
+
+| | Claude Code [Remote Control](https://code.claude.com/docs/en/remote-control) | Codex [remote connections](https://learn.chatgpt.com/docs/remote-connections) | Droppen |
+|---|---|---|---|
+| **Agents** | Claude Code | Codex | Claude Code, Codex, Antigravity and ACP agents |
+| **The agent signs in with** | A Claude Pro, Max, Ultra, Team or Enterprise plan | A ChatGPT account with Codex access | Its own login, an API key or a gateway |
+| **Runs on** | A machine running Claude Code | A Mac or Windows PC running the ChatGPT desktop app, which can also open projects over SSH | A Mac, a Linux desktop, or a Linux server with no screen |
+| **You use it from** | claude.ai/code or the Claude app for iOS and Android | The ChatGPT app for iOS and Android, or another Mac or Windows PC | Any browser, or the Droppen app for Mac and Linux |
+
+The two vendor columns come from the documentation linked in the header, as
+read on 25 December 2026.
+
+## Install
+
+Install Droppen on the computer where your agents run. Your phone needs
+nothing installed: it opens [my.droppen.app](https://my.droppen.app).
 
 - **Mac** (macOS 13 or later, Apple silicon and Intel):
-  [download the app](https://www.droppen.app/download), or take the `.dmg`
-  from the [latest release](https://github.com/getdroppen/droppen/releases/latest).
-  To use it from your phone, sign in to Droppen from the app.
-- **Linux** (x86_64 or aarch64), and Macs without a screen:
+  [download the app](https://www.droppen.app/download).
+- **Linux desktop** (x86_64 or aarch64, glibc 2.35 or later): take the
+  `.AppImage` or `.deb` from the
+  [latest release](https://github.com/getdroppen/droppen/releases/latest).
+- **Linux server, or a Mac without a screen:**
 
   ```sh
   curl -fsSL https://droppen.app/install.sh | sh
   ```
 
-  To join your account in the same step, end it with `| DROPPEN_CODE=<code> sh`
-  instead, using a one-time code from my.droppen.app
-  (*my devices → add a device that runs AI*).
-- **Windows**: not yet. Run it in WSL with systemd turned on, or use
-  my.droppen.app to reach your other computers.
+- **Windows:** there is no Windows version yet. The server runs in WSL with
+  systemd turned on, and a browser on Windows can use your other computers.
 
-[Installing, upgrading and uninstalling](docs/install.md) ·
-[Verify a download](docs/install.md#verify-a-download)
+The [Quickstart](docs/quickstart.md) goes from here to a first session, an API
+key and your phone. [Installing Droppen](docs/install.md) covers upgrading,
+uninstalling and [checking a download](docs/install.md#verify-a-download).
 
-## Droppen can't read your code
+## Sessions that work together
 
-- **Local-first.** The AI runs on your own computer, with your files. On one
-  computer, Droppen needs no account and talks to no Droppen service.
-- **End-to-end encrypted.** Encrypted on your computer and decrypted only on
-  your devices. Droppen Hub stores only encrypted copies and Droppen relays
-  forward only ciphertext; neither holds a key that can decrypt them.
-- **Only devices you approve can join.** A new phone or browser joins only when
-  a device you already have approves it.
-- **Open-source client.** The `droppen` program, the Mac app, the web app and
-  the relay are open source in this repository, and every release file carries
-  an attestation that this repository's release workflow built it
-  ([verify a download](docs/install.md#verify-a-download)). Droppen Hub is not
-  open source.
+Every session Droppen starts gets a set of tools for working with the other
+sessions on the same computer. For example, you can ask a Claude Code session
+to have a Codex session run the tests and report back. Sessions can also read
+each other, send messages and set schedules.
 
-Droppen is in beta: its encryption design has had internal security reviews,
-not an external audit. [How the encryption works](https://www.droppen.app/security) ·
-[Security model](docs/security-model.md)
+There are limits, and there is a record:
 
-## For developers
+- One session can send another at most six messages a minute, and by default
+  can start ten sessions an hour.
+- Droppen labels a message from another session as such, and keeps a log of
+  what sessions start, send and answer.
+- If a session sets up a schedule that would start an agent without its usual
+  permission checks, the schedule waits for your approval.
 
+**Sessions on one computer can act for each other.** A session can answer
+another session's permission request, though never its own; it can only allow
+the action once or deny it, and the answer is logged. A session can also start
+another one without permission checks if it asks for that explicitly. The
+[Quickstart](docs/quickstart.md#5-let-sessions-work-together) has the details.
+
+## Security
+
+- **Your agents and files stay on your computer.** On one computer, Droppen
+  needs no account and talks to no Droppen service.
+- **Connected devices use end-to-end encryption.** When you sign in, **Droppen
+  Hub**, our hosted service, handles your account and stores encrypted copies
+  for offline reading. **Relays** are servers that pass encrypted traffic
+  between your devices. Neither holds a key that can decrypt it.
+- **Only devices you approve can join.** A new phone or browser needs approval
+  from a device you already have, or your recovery words.
+- **The Hub does see metadata:** your email and IP address, your devices and
+  when they are online, and the size and timing of encrypted data. It does not
+  see your conversations, terminals, or file names and contents.
+  [The full list](docs/security-model.md#what-holds)
+- **Droppen Hub is closed source.** The local program, the desktop and web apps
+  and the relay are open source in this repository. droppen.app currently uses
+  only the relays it runs itself.
+- **Droppen is in beta.** Its encryption design has had internal security
+  reviews, not an external audit.
+- **In a browser, you trust the page you are served.** For higher assurance,
+  use the desktop app or the local web page.
+
+Read the [security model](docs/security-model.md), or
+[how the encryption works](https://www.droppen.app/security).
+
+## Known limits
+
+- On a phone, Droppen runs in the browser; there is no App Store or Google Play
+  app. On an iPhone, notifications need Droppen on the Home Screen.
+- Droppen shows the changes an agent makes, but does not create Git worktrees
+  or review pull requests.
+- Sessions can work together only on the same computer.
+- The free account has [limits](https://www.droppen.app/pricing) on devices,
+  offline history and relay traffic. A paid plan with higher limits is not on
+  sale yet.
+
+## Documentation
+
+- [Quickstart](docs/quickstart.md)
+- [Installing, upgrading and uninstalling](docs/install.md)
+- [Security model](docs/security-model.md)
 - [Development](docs/development.md): what is in this repository, building from
   source, running the tests
-- [Running a relay](docs/relay.md)
-- [Security model](docs/security-model.md) and the
-  [Hub API](docs/hub-api/README.md), the contract between this code and Droppen Hub
 - [Plugins](docs/plugins/runtime.md)
-- [Contributing](CONTRIBUTING.md) · [Reporting a vulnerability](SECURITY.md)
+- [Hub API](docs/hub-api/README.md): the contract between this code and Droppen
+  Hub
+- [Running a relay](docs/relay.md)
 - [The full manual](docs/manual.zh-CN.md), in Chinese
+- [Contributing](CONTRIBUTING.md) · [Reporting a vulnerability](SECURITY.md)
 
 ## Licence
 
 Copyright (C) 2026 Kilerd.
 
 - **The applications** are licensed under the GNU Affero General Public License
-  v3.0 only ([LICENSE](LICENSE), `AGPL-3.0-only`): the local program (the
-  `droppen-server` crate, `crates/droppen-server/`), the desktop app (`desktop/`), the web app (`web/`) and
-  the relay program (`droppen-relay`).
-- **The protocol and library crates**, `droppen-proto`, `droppen-relay-core` (the library),
-  `droppen-client` and `droppen-devkit`, and the plugin SDKs (`packages/plugin-sdk`,
-  `crates/droppen-plugin-sdk`) are licensed under `MIT OR
-  Apache-2.0`, at your option; each has `LICENSE-MIT` and `LICENSE-APACHE` in
-  its directory. These are the only parts of this repository the closed Hub
-  links.
+  v3.0 only ([LICENSE](LICENSE), `AGPL-3.0-only`): the local program
+  (`crates/droppen-server/`), the desktop app (`desktop/`), the web app
+  (`web/`) and the relay program (`droppen-relay`).
+- **The protocol and library crates** (`droppen-proto`, `droppen-relay-core`,
+  `droppen-client` and `droppen-devkit`) and **the plugin SDKs**
+  (`packages/plugin-sdk` and `crates/droppen-plugin-sdk`) are licensed under
+  `MIT OR Apache-2.0`, at your option. Each has `LICENSE-MIT` and
+  `LICENSE-APACHE` in its directory. These are the only parts of this
+  repository the closed Hub links.
 
 Releases carry `LICENSE` and `THIRD_PARTY_NOTICES`, which lists the licences of
 every dependency compiled in. Every build of the web app serves the licences of
-the npm packages in it at `/THIRD_PARTY_NOTICES.txt` (on droppen.app too),
-linked from the footer of its public pages.
+its npm packages at `/THIRD_PARTY_NOTICES.txt`.

@@ -4,7 +4,7 @@ Install Droppen on the computer where Claude Code or Codex runs. Your phone and
 other devices need nothing installed: they open
 [my.droppen.app](https://my.droppen.app) in a browser.
 [droppen.app/download](https://www.droppen.app/download) walks through the
-same steps.
+same steps, and the [Quickstart](quickstart.md) goes on to a first session.
 
 ## Releases
 
@@ -23,6 +23,45 @@ Download `Droppen-<version>.dmg` from the
 install it. The app starts its own copy of the local program, logs in to it for
 you and keeps itself up to date.
 
+## Desktop app (Linux)
+
+The same app, for x86_64 and 64-bit Arm. It needs glibc 2.35 or later (Ubuntu
+22.04, Debian 12 or newer). Take one of these from the
+[latest release](https://github.com/getdroppen/droppen/releases/latest):
+
+| | x86_64 | 64-bit Arm |
+|---|---|---|
+| AppImage | `Droppen-<version>-x86_64.AppImage` | `Droppen-<version>-aarch64.AppImage` |
+| Debian and Ubuntu package | `droppen_<version>_amd64.deb` | `droppen_<version>_arm64.deb` |
+
+**The AppImage** is one file that carries its own libraries. Keep it in a folder
+you can write to, make it executable and open it:
+
+```sh
+chmod +x Droppen-<version>-x86_64.AppImage
+./Droppen-<version>-x86_64.AppImage
+```
+
+It updates itself: it downloads a new release in the background, checks its
+signature, and replaces the file the next time you quit, or at once with
+*Restart to update*. It cannot do that in a folder you cannot write to, or when
+it runs unpacked with `--appimage-extract-and-run`. If it stops with *Cannot
+mount AppImage, please check your FUSE setup*, the computer has no working
+FUSE, which an AppImage needs to open itself: set FUSE up, or use the `.deb`.
+
+**The `.deb`** installs with its dependencies, and then Droppen is in your app
+launcher:
+
+```sh
+sudo apt install ./droppen_<version>_amd64.deb
+```
+
+It does not update itself. To upgrade, install the newer `.deb` the same way.
+
+Each release also has `Droppen-<version>-linux-sources.tar`, the source of the
+libraries the AppImages carry and of the AppImage runtime, and
+`LIBRARIES-x86_64.txt` and `LIBRARIES-aarch64.txt`, which list those libraries.
+
 ## Server (macOS and Linux)
 
 For a computer you use in the background, or one with no screen:
@@ -31,10 +70,10 @@ For a computer you use in the background, or one with no screen:
 curl -fsSL https://droppen.app/install.sh | sh
 ```
 
-It downloads the latest release, checks it against the release's `SHA256SUMS`,
-creates the first local account, installs the program to
-`~/.local/share/remote-hand/bin/` (the command is `droppen`) and runs it on
-`127.0.0.1:8700` (or the next free port) as a launchd user agent
+It downloads the latest release, checks it against the release's signed
+checksums (`SHA256SUMS-server`), creates the first local account, installs the
+program to `~/.local/share/remote-hand/bin/` (the command is `droppen`) and
+runs it on `127.0.0.1:8700` (or the next free port) as a launchd user agent
 (`app.droppen.server`) on macOS, or a systemd user service (`droppen.service`)
 on Linux (x86_64 and aarch64, glibc 2.28 or later). Run it again to upgrade;
 `curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall` removes it
@@ -102,9 +141,15 @@ gh attestation verify <file> --repo getdroppen/droppen \
 ```
 
 Without the GitHub CLI, compare a file with its line in the release's
-`SHA256SUMS` (`shasum -a 256 <file>`); the install script runs the same check
-before it installs anything. [Releasing Droppen](releasing.md#verifying-a-download)
-covers the rest: the Sigstore bundle, the desktop app's Developer ID signature
-and notarisation, and the signed updates. The web app at droppen.app is checked
-against the source with `node scripts/verify-web.mjs`
-([web-integrity.md](web-integrity.md), in Chinese).
+`SHA256SUMS` (`shasum -a 256 <file>`); the install script makes the same
+comparison, against checksums signed with the release key, before it installs
+anything. [Releasing Droppen](releasing.md#verifying-a-download) covers the
+rest: the Sigstore bundle, the desktop app's Developer ID signature and
+notarisation, and the signed updates.
+
+The web app at droppen.app is checked against the source with
+`node scripts/verify-web.mjs` ([web-integrity.md](web-integrity.md), in
+Chinese). By default the script compares with the latest release, while
+`my.droppen.app` and `www.droppen.app` are built from `main`. Once `main` has
+moved on from that release, the script reports `FAIL` for them; to check them
+then, build the web app from `main` yourself and compare with that.
