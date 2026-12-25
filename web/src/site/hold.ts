@@ -3,11 +3,11 @@ import { HOLD_ATTR } from "./reader";
 /**
  * The longest a page is kept unseen for the script that shows it in its
  * reader's language: more than slow connections need, which a shorter wait
- * would show the English first. From here to the last of the public pages in
- * its reader's language, at a quarter of a computer's speed, it is 3.4 seconds
- * over 1.6 Mbit/s with 150 ms of latency, 12.7 over 400 kbit/s with 400 ms,
- * and 13.9 with 2 seconds of latency. Only a request that neither fails nor
- * ends takes all of it: an error shows the page at once.
+ * would show the English first. From here to the slowest public page in its
+ * reader's language, at a quarter of a computer's speed, it is about 3.5
+ * seconds over 1.6 Mbit/s with 150 ms of latency, 13 over 400 kbit/s with
+ * 400 ms, and 14 with 2 seconds of latency. Only a request that neither fails
+ * nor ends takes all of it: an error shows the page at once.
  */
 export const HOLD_LIMIT_MS = 20_000;
 
