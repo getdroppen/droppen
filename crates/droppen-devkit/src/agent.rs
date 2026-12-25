@@ -20,7 +20,8 @@ use droppen_proto::identity::{EnrollCode, MachineIdentity};
 use droppen_proto::mux::Role;
 use droppen_proto::noise::{RekeyPolicy, ReplayGuard};
 use droppen_proto::sig::{HubLogin, LoginRole};
-use serde_json::json;
+use droppen_proto::wire::agent::AgentToHub;
+use droppen_proto::wire::connect::PeerToRelay;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -73,11 +74,9 @@ impl EchoAgent {
         let (mut sink, mut stream) = ws.split();
         let challenge = crate::next_json(&mut stream, AGENT_PATH).await?;
         let nonce = key32(challenge["nonce"].as_str().ok_or("no nonce")?)?;
-        sink.send(Message::Text(
-            traffic::sent(AGENT_PATH, json!({"t": "enroll", "token": hex(&code.token())}).to_string()).into(),
-        ))
-        .await
-        .map_err(err("send"))?;
+        sink.send(agent_message(&AgentToHub::Enroll { token: hex(&code.token()) })?)
+            .await
+            .map_err(err("send"))?;
         let assigned = crate::next_json(&mut stream, AGENT_PATH).await?;
         if assigned["t"] != "enroll_assigned" {
             return Err(format!("enrollment refused: {assigned}"));
@@ -96,30 +95,28 @@ impl EchoAgent {
         .sign(identity.signing_key())
         .map_err(err("sign"))?;
         let proof = code.proof(&account, &machine, &identity.sign_public(), &identity.dh_public());
-        let message = json!({"t": "enroll_proof", "sign_key": hex(&identity.sign_public()), "dh_key": hex(&identity.dh_public()), "time_ms": time_ms, "sig": hex(&sig), "proof": hex(&proof)});
-        sink.send(Message::Text(traffic::sent(AGENT_PATH, message.to_string()).into()))
-            .await
-            .map_err(err("send"))?;
+        sink.send(agent_message(&AgentToHub::EnrollProof {
+            sign_key: hex(&identity.sign_public()),
+            dh_key: hex(&identity.dh_public()),
+            time_ms,
+            sig: hex(&sig),
+            proof: hex(&proof),
+        })?)
+        .await
+        .map_err(err("send"))?;
         let welcome = crate::next_json(&mut stream, AGENT_PATH).await?;
         if welcome["t"] != "welcome" {
             return Err(format!("enrollment proof refused: {welcome}"));
         }
         if !features.is_empty() {
-            sink.send(Message::Text(
-                traffic::sent(
-                    AGENT_PATH,
-                    json!({"t": "agent_info", "version": "devkit", "features": features}).to_string(),
-                )
-                .into(),
-            ))
+            sink.send(agent_message(&AgentToHub::AgentInfo {
+                version: "devkit".into(),
+                features: features.iter().map(|&f| f.to_string()).collect(),
+            })?)
             .await
             .map_err(err("send"))?;
         }
-        sink.send(Message::Text(
-            traffic::sent(AGENT_PATH, json!({"t": "chain_sub", "from": 0}).to_string()).into(),
-        ))
-        .await
-        .map_err(err("send"))?;
+        sink.send(agent_message(&AgentToHub::ChainSub { from: 0 })?).await.map_err(err("send"))?;
         let state = Arc::new(Mutex::new(State {
             root: TrustRoot::from_fingerprint(code.account_fingerprint),
             chain: None,
@@ -269,7 +266,11 @@ impl EchoAgent {
     /// and sign in there as this machine: channels from devices then arrive
     /// over the relay and are answered exactly as before.
     pub async fn attach_relay(&self, relay: &str, timeout: Duration) -> Result<()> {
-        self.send_control(&json!({"t": "relay_tickets", "relays": [relay]}))?;
+        let request = serde_json::to_string(&AgentToHub::RelayTickets {
+            relays: vec![relay.to_string()],
+        })
+        .map_err(err("serialize"))?;
+        self.text.send(request).map_err(|_| "the agent's connection is closed".to_string())?;
         let answer = self
             .wait_control(timeout, |v| v["t"] == "relay_tickets")
             .await
@@ -299,15 +300,15 @@ impl EchoAgent {
         }
         .sign(self.identity.signing_key())
         .map_err(err("sign"))?;
-        sink.send(Message::Text(
-            traffic::sent(
-                CONNECT_PATH,
-                json!({"t": "login", "ticket": ticket, "time_ms": time_ms, "sig": hex(&sig)}).to_string(),
-            )
-            .into(),
-        ))
-        .await
-        .map_err(err("send"))?;
+        let login = serde_json::to_string(&PeerToRelay::Login {
+            ticket,
+            time_ms,
+            sig: hex(&sig),
+        })
+        .map_err(err("serialize"))?;
+        sink.send(Message::Text(traffic::sent(CONNECT_PATH, login).into()))
+            .await
+            .map_err(err("send"))?;
         let welcome = crate::next_json(&mut stream, CONNECT_PATH).await?;
         if welcome["t"] != "welcome" {
             return Err(format!("the relay refused the agent: {welcome}"));
@@ -342,6 +343,11 @@ impl EchoAgent {
     pub async fn next_outcome(&self, timeout: Duration) -> Option<String> {
         tokio::time::timeout(timeout, self.outcomes.lock().await.recv()).await.ok().flatten()
     }
+}
+
+fn agent_message(message: &AgentToHub) -> Result<Message> {
+    let text = serde_json::to_string(message).map_err(err("serialize"))?;
+    Ok(Message::Text(traffic::sent(AGENT_PATH, text).into()))
 }
 
 fn on_frame(
