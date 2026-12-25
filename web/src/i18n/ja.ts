@@ -1836,8 +1836,9 @@ export const ja: Record<string, string> = {
   "Could not save permission, reverted to {{mode}}: {{reason}}": "権限設定の保存に失敗したため {{mode}} に戻しました：{{reason}}",
   "Could not save permission: {{reason}}": "権限設定の保存に失敗しました：{{reason}}",
   "{{name}} keeps your screens and is online, but could not be reached right now. Try again.": "画面は {{name}} に保存されます。オンラインですが今は接続できません。もう一度お試しください。",
-  "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make it a full device, then try again.":
-    "画面は {{name}} に保存されますが、このデバイスからの変更は許可されていません。別のデバイスで「マイデバイス」を開いてフルデバイスにしてから、もう一度お試しください。",
+  "{{name}} keeps your screens and does not accept changes from this device.": "画面は {{name}} に保存されますが、このデバイスからの変更は許可されていません。",
+  "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.":
+    "画面は {{name}} に保存されますが、このデバイスからの変更は許可されていません。別のデバイスで「マイデバイス」を開いて、このデバイスをフルデバイスにしてから、もう一度お試しください。",
   "{{name}} keeps your screens and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
     "画面は {{name}} に保存されますが、このデバイスの確認を待っています。アカウントの別のデバイスで Droppen を一度開いてから、もう一度お試しください。",
   "The screen could not be deleted: {{message}}": "画面を削除できませんでした：{{message}}",

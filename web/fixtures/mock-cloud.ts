@@ -1144,7 +1144,13 @@ export async function createMockCloud(
               return;
             }
             switching.setMode("offline");
-            info.set({ ...info.get(), state: "online", live: kind, retrying: undefined });
+            info.set({
+              ...info.get(),
+              state: "online",
+              live: kind,
+              retrying: undefined,
+              ...(kind === "refused" ? { canManage: false } : {}),
+            });
           },
           isWaiting: () => {
             const cur = info.get();

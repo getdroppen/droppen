@@ -12,6 +12,7 @@ export class MachineLiveError extends Error {
     readonly machineName: string,
     message: string,
     readonly online = false,
+    readonly canManage = false,
   ) {
     super(message);
     this.name = "MachineLiveError";
@@ -23,10 +24,22 @@ export const MACHINE_LIVE_TIMEOUT_MS = 30_000;
 
 function refusalError(info: MachineInfo): MachineLiveError | null {
   if (info.live === "refused") {
-    return new MachineLiveError("refused", info.name, `${info.name} does not accept changes from this device`);
+    return new MachineLiveError(
+      "refused",
+      info.name,
+      `${info.name} does not accept changes from this device`,
+      info.state === "online",
+      info.canManage,
+    );
   }
   if (info.live === "stale") {
-    return new MachineLiveError("stale", info.name, `${info.name} is waiting for this device to be confirmed`);
+    return new MachineLiveError(
+      "stale",
+      info.name,
+      `${info.name} is waiting for this device to be confirmed`,
+      info.state === "online",
+      info.canManage,
+    );
   }
   return null;
 }

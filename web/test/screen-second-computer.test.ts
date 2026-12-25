@@ -160,13 +160,17 @@ test("acquireMachineLive rejects and releases hold if the machine goes offline, 
   }
 
   // Becomes refused or stale while connecting from copy
-  for (const kind of ["refused", "stale"] as const) {
-    const { runtime, info, holds } = fakeRuntime({ state: "online", live: "copy" });
+  for (const [kind, canManage] of [
+    ["refused", false],
+    ["refused", true],
+    ["stale", true],
+  ] as const) {
+    const { runtime, info, holds } = fakeRuntime({ state: "online", live: "copy", canManage });
     const waiting = acquireMachineLive(runtime, { timeoutMs: 500 });
     info.set({ ...info.get(), live: kind });
     await assert.rejects(
       waiting,
-      (err: unknown) => err instanceof MachineLiveError && err.kind === kind,
+      (err: unknown) => err instanceof MachineLiveError && err.kind === kind && err.canManage === canManage,
     );
     assert.equal(holds(), 0);
   }
@@ -222,8 +226,12 @@ test("screenActionErrorText formats readable messages with next steps and every 
     "Studio Mac keeps your screens and is online, but could not be reached right now. Try again.",
   );
   assert.equal(
-    screenActionErrorText("update", new MachineLiveError("refused", "Studio Mac", "refused"), t),
-    "Studio Mac keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make it a full device, then try again.",
+    screenActionErrorText("update", new MachineLiveError("refused", "Studio Mac", "refused", true, false), t),
+    "Studio Mac keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.",
+  );
+  assert.equal(
+    screenActionErrorText("update", new MachineLiveError("refused", "Studio Mac", "refused", true, true), t),
+    "Studio Mac keeps your screens and does not accept changes from this device.",
   );
   assert.equal(
     screenActionErrorText("create", new MachineLiveError("stale", "Studio Mac", "stale"), t),
@@ -245,7 +253,8 @@ test("screenActionErrorText formats readable messages with next steps and every 
   const requiredKeys = [
     "{{name}} keeps your screens and cannot be reached right now. Try again once it is online.",
     "{{name}} keeps your screens and is online, but could not be reached right now. Try again.",
-    "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make it a full device, then try again.",
+    "{{name}} keeps your screens and does not accept changes from this device.",
+    "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.",
     "{{name}} keeps your screens and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.",
     "The screen could not be made: {{message}}",
     "The screen could not be deleted: {{message}}",

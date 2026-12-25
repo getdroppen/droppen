@@ -54,8 +54,13 @@ export function screenActionErrorText(action: ScreenActionKind, err: unknown, t:
           name: err.machineName,
         });
       case "refused":
+        if (err.canManage) {
+          return t("{{name}} keeps your screens and does not accept changes from this device.", {
+            name: err.machineName,
+          });
+        }
         return t(
-          "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make it a full device, then try again.",
+          "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.",
           { name: err.machineName },
         );
       case "stale":
