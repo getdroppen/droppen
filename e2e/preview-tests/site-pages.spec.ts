@@ -44,14 +44,19 @@ test.afterAll(async () => {
   if (dist) rmSync(dist, { recursive: true, force: true });
 });
 
-/** A reader's own browser, which reaches the pages' server and nothing else; `scripts: false`, before the page's script has run. */
-async function open(browser: Browser, path: string, reader: BrowserContextOptions & { scripts?: boolean } = {}): Promise<{ page: Page; problems: string[]; status: number }> {
-  const { scripts = true, ...options } = reader;
+/**
+ * A reader's own browser, which reaches the pages' server and nothing else;
+ * `scripts: false`, before the page's script has run. `entry`: that script in
+ * its place, `null` for one that never comes.
+ */
+async function open(browser: Browser, path: string, reader: BrowserContextOptions & { scripts?: boolean; entry?: string | null } = {}): Promise<{ page: Page; problems: string[]; status: number }> {
+  const { scripts = true, entry = scripts ? undefined : "", ...options } = reader;
   const context = await browser.newContext({ locale: "en-US", colorScheme: "light", serviceWorkers: "block", ...options });
   await context.route(/.*/, (route) => {
     const url = route.request().url();
     if (!url.startsWith(origin)) return route.abort();
-    return !scripts && ENTRY.test(url) ? route.fulfill({ contentType: "text/javascript", body: "" }) : route.continue();
+    if (entry === undefined || !ENTRY.test(url)) return route.continue();
+    return entry === null ? undefined : route.fulfill({ contentType: "text/javascript", body: entry });
   });
   const page = await context.newPage();
   const problems: string[] = [];
@@ -59,9 +64,10 @@ async function open(browser: Browser, path: string, reader: BrowserContextOption
   page.on("console", (message) => {
     if (message.type() === "error" && !message.location().url.startsWith("https://api.") && !message.text().includes("api.droppen.app") && !message.text().includes("interactive-widget")) problems.push(message.text());
   });
-  const response = await page.goto(`${origin}${path}`);
-  if (scripts && response!.status() === 200) await expect.poll(() => taken(page)).toBe(true);
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  if (entry === null) await page.clock.install();
+  const response = await page.goto(`${origin}${path}`, { waitUntil: entry === null ? "commit" : "load" });
+  if (entry === undefined && response!.status() === 200) await expect.poll(() => taken(page)).toBe(true);
+  if (entry !== null) await page.evaluate(() => document.fonts.ready.then(() => undefined));
   return { page, problems, status: response!.status() };
 }
 
@@ -113,6 +119,42 @@ test("a reader of another language is shown nothing until the page is in theirs"
     await before.page.context().close();
     await after.page.context().close();
   }
+});
+
+test("a reader of another language is shown nothing while their translation is slow to come", async ({ browser }) => {
+  const context = await browser.newContext({ locale: "ja-JP", serviceWorkers: "block" });
+  let send = () => {};
+  const sent = new Promise<void>((done) => (send = done));
+  await context.route(/.*/, async (route) => {
+    const url = route.request().url();
+    if (!url.startsWith(origin)) return route.abort();
+    if (/\/assets\/site-lang-ja-/.test(url)) await sent;
+    return route.continue();
+  });
+  const page = await context.newPage();
+  await page.goto(`${origin}/download`, { waitUntil: "commit" });
+  await page.waitForTimeout(4_000);
+  expect(await shown(page)).toEqual([]);
+  send();
+  await expect(page.locator("h1")).toHaveText("Droppen をダウンロード");
+  await context.close();
+});
+
+test("a reader of another language is shown the English when the page's script fails, or never comes", async ({ browser }) => {
+  const failed = await open(browser, "/download", { locale: "zh-CN", entry: 'throw new Error("no")' });
+  await expect(failed.page.locator("h1")).toBeVisible();
+  await expect(failed.page).toHaveTitle("Download Droppen");
+  expect(failed.problems).toEqual(["no"]);
+  await failed.page.context().close();
+
+  const hung = await open(browser, "/download", { locale: "ja-JP", entry: null });
+  await expect(hung.page.locator("h1")).toHaveText("Download Droppen");
+  await hung.page.clock.runFor(18_000);
+  await expect(hung.page.locator("h1")).toBeHidden();
+  await hung.page.clock.runFor(3_000);
+  await expect(hung.page.locator("h1")).toBeVisible();
+  await expect(hung.page).toHaveTitle("Download Droppen");
+  await hung.page.context().close();
 });
 
 test("the first frame has the reader's own way to get Droppen", async ({ browser }) => {

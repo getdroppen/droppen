@@ -80,9 +80,12 @@ test.describe("site on www.", () => {
       expect(text).toMatch(/<h1[ >]/);
     }
     expect(await get("/sessions/a%20b/c?x=1")).toMatchObject({ status: 302, location: `${APP}/sessions/a%20b/c?x=1` });
-    const none = await get("/no/such/page");
-    expect(none.status).toBe(404);
-    expect(none.text).toContain("Page not found");
+    expect(await get("/pricing.html?from=e2e")).toMatchObject({ status: 307, location: "/pricing?from=e2e" });
+    for (const path of ["/no/such/page", "/_redirects", "/_headers"]) {
+      const none = await get(path);
+      expect(none.status, path).toBe(404);
+      expect(none.text).toContain("Page not found");
+    }
   });
 
   test("app links are absolute to my.", async ({ page }) => {

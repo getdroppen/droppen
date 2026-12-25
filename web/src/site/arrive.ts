@@ -7,6 +7,7 @@
  */
 import { type DownloadOs, osOfSearch } from "@/features/landing/get-droppen";
 import { DOWNLOAD_PATH, frontPage } from "@/features/landing/route";
+import { HOLD_LIMIT_MS } from "./hold";
 
 /** Where the download page starts for the system `?os=` names, as the page itself has it (`test/site-pages.test.tsx` holds the two together). */
 const SECTION_FOR: Record<DownloadOs, string> = {
@@ -60,8 +61,13 @@ export function arrive(ready: () => void): void {
   );
 }
 
-/** Every stylesheet of the page in, or not to be had. */
+/**
+ * Every stylesheet of the page in, or not to be had. One that failed before
+ * this looks at it never says so again: then the page has loaded, or it has
+ * been long enough.
+ */
 async function styled(): Promise<void> {
   const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].filter((link) => !link.sheet);
-  await Promise.all(links.map((link) => new Promise((done) => (link.onload = link.onerror = done))));
+  const said = (target: EventTarget, ...types: string[]) => new Promise<unknown>((done) => types.forEach((type) => target.addEventListener(type, done, { once: true })));
+  await Promise.race([Promise.all(links.map((link) => said(link, "load", "error"))), said(window, "load"), new Promise((done) => setTimeout(done, HOLD_LIMIT_MS))]);
 }

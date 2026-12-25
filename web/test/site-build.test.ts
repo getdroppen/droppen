@@ -37,8 +37,10 @@ describe("the addresses of a site host", () => {
     assert.ok(lines.includes(`/signin ${APP}/signin 302`));
     assert.ok(lines.includes(`/sessions/* ${APP}/sessions/:splat 302`));
     assert.equal(lines.length, 2 + 2 * APP_PATHS.length);
-    // What Cloudflare takes of the file: 100 rules with a `*`, 2,000 without.
-    assert.ok(lines.filter((line) => line.includes("*")).length <= 100);
+    // What Cloudflare takes of the file, as it counts (`parseRedirects` in wrangler): from the first rule with a `*` or a `:name` on, all are of the kind it takes 100 of.
+    const from = lines.findIndex((line) => /[*]|\/:[a-z]/i.test(line.split(" ")[0]!));
+    assert.equal(lines.length - from, APP_PATHS.length, "only the rules that need it");
+    assert.ok(lines.length - from <= 100 && from <= 2000);
   });
 
   test("sitemap.xml lists the pages, robots.txt names it and keeps its own rules", () => {
@@ -54,7 +56,8 @@ describe("a page's head", () => {
   const of = (html: string) => {
     const { document } = createJsdom(html).window;
     const meta = (key: string) => [...document.querySelectorAll(`meta[name="${key}"], meta[property="${key}"]`)].map((el) => el.getAttribute("content"));
-    return { title: document.title, meta, canonical: [...document.querySelectorAll("link[rel=canonical]")].map((el) => el.getAttribute("href")) };
+    const shared = [...document.querySelectorAll('meta[property^="og:"], meta[name^="og:"], meta[name^="twitter:"], meta[property^="twitter:"]')].map((el) => el.outerHTML);
+    return { title: document.title, meta, shared, canonical: [...document.querySelectorAll("link[rel=canonical]")].map((el) => el.getAttribute("href")) };
   };
   const words = { title: 'A "page" & more', description: "What it's <about>" };
 
@@ -81,6 +84,10 @@ describe("a page's head", () => {
     const head = of(pageHead(shell, { url: null, ...words, front: false }));
     assert.deepEqual(head.meta("robots"), ["noindex"]);
     assert.deepEqual(head.canonical, []);
+    // Nor anything a card is made of: `og:url` would make it the front page's.
+    assert.deepEqual(head.shared, []);
+    assert.equal(head.title, words.title);
+    assert.deepEqual(head.meta("description"), [words.description]);
   });
 
   test("a shell without one of them fails the build", () => {

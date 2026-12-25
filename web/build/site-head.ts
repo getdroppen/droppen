@@ -31,9 +31,11 @@ export interface PageHead {
 
 export function pageHead(shell: string, { url, title, description, front }: PageHead): string {
   let html = replaceOne(shell, /<title>[^<]*<\/title>/, `<title>${escapeHtml(title)}</title>`);
-  const own = url ? `<link rel="canonical" href="${escapeHtml(url)}" />` : '<meta name="robots" content="noindex" />';
+  const own = url !== null ? `<link rel="canonical" href="${escapeHtml(url)}" />` : '<meta name="robots" content="noindex" />';
   html = replaceOne(html, metaTag('name="description"'), `<meta name="description" content="${escapeHtml(description)}" />\n    ${own}`);
-  if (url) html = setMeta(html, 'property="og:url"', url);
+  // Nothing to share: with the shell's `og:url`, a card made of this page would stand for the front page.
+  if (url === null) return html.replace(/\s*<meta\s+(?:property="og:|name="twitter:)[^>]*>/g, "");
+  html = setMeta(html, 'property="og:url"', url);
   if (front) return html;
   html = setMeta(html, 'property="og:title"', title);
   html = setMeta(html, 'property="og:description"', description);

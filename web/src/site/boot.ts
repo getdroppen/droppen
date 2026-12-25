@@ -7,29 +7,18 @@
  *   them and never another's (`reader.ts`);
  * - the page is drawn in English. A reader of another language is shown
  *   nothing until the page is in theirs, and the tab only the name, as when
- *   there was nothing to show without scripts. If a script of the page does
- *   not load, the English is better than nothing;
+ *   there was nothing to show without scripts. If a script of the page fails,
+ *   or takes too long, the English is better than nothing (`hold.ts`);
  * - an address that names a section opens the page there, not at its top
  *   (`arrive.ts`).
  */
 import { arrive, sectionOfAddress } from "./arrive";
+import { holdPage } from "./hold";
 import { readerLanguage } from "./language";
-import { dimensions, HOLD_ATTR, READER_ATTR, readReader } from "./reader";
+import { dimensions, READER_ATTR, readReader } from "./reader";
 
 const html = document.documentElement;
 const reader = readReader();
 for (const dimension of dimensions()) html.setAttribute(`${READER_ATTR}-${dimension}`, reader[dimension]);
-if (readerLanguage() !== "en") {
-  html.setAttribute(HOLD_ATTR, "");
-  document.title = "Droppen";
-  addEventListener(
-    "error",
-    (event) => {
-      if (event.target instanceof HTMLScriptElement) html.removeAttribute(HOLD_ATTR);
-    },
-    true,
-  );
-} else {
-  if (sectionOfAddress(location)) html.setAttribute(HOLD_ATTR, "");
-  arrive(() => html.removeAttribute(HOLD_ATTR));
-}
+if (readerLanguage() !== "en") holdPage("Droppen");
+else arrive(sectionOfAddress(location) ? holdPage() : () => undefined);

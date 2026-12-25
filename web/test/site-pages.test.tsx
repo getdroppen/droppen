@@ -6,7 +6,7 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import test, { after, mock } from "node:test";
 import { installJsdom } from "./jsdom.js";
 import { makeI18n } from "./render.js";
 
@@ -24,7 +24,9 @@ const { resolveLanguage, storedLanguagePref } = await import("../src/i18n/index.
 const { DOWNLOAD_OSES } = await import("../src/features/landing/get-droppen.js");
 const { default: DownloadPage } = await import("../src/features/landing/download.js");
 const { arrive, sectionOfAddress } = await import("../src/site/arrive.js");
+const { HOLD_LIMIT_MS, holdPage } = await import("../src/site/hold.js");
 const { readerLanguage } = await import("../src/site/language.js");
+const { forget, HOLD_ATTR } = await import("../src/site/reader.js");
 
 test("the head's script and the page agree on the reader's language", () => {
   const browser = globalThis.navigator;
@@ -96,4 +98,81 @@ test("the page opens at its section once its stylesheet is in, unless the reader
   window.dispatchEvent(new window.Event("load"));
   await wait(5);
   assert.ok(document.getElementById("manage"), "and is again after it");
+});
+
+test("a stylesheet that has failed before the page asks about it does not keep the page, nor does it lose its own listeners", async () => {
+  const open = async (end: () => void) => {
+    window.history.replaceState(null, "", "/download#manage");
+    container.innerHTML = '<section id="manage"></section>';
+    let said = 0;
+    const sheet = Object.assign(document.createElement("link"), { rel: "stylesheet", onload: () => said++ });
+    document.head.append(sheet);
+    let ready = 0;
+    arrive(() => ready++);
+    document.dispatchEvent(new window.Event("readystatechange"));
+    await wait(5);
+    assert.equal(ready, 0);
+    end();
+    await wait(5);
+    assert.equal(ready, 1);
+    sheet.dispatchEvent(new window.Event("load"));
+    assert.equal(said, 1, "the stylesheet's own listener is still there");
+    sheet.remove();
+  };
+  await open(() => window.dispatchEvent(new window.Event("load")));
+
+  const { setTimeout: real } = globalThis;
+  let limit: (() => void) | undefined;
+  globalThis.setTimeout = ((run: () => void, ms: number) => (ms === HOLD_LIMIT_MS ? void (limit = run) : real(run, ms))) as typeof setTimeout;
+  try {
+    await open(() => limit!());
+  } finally {
+    globalThis.setTimeout = real;
+  }
+});
+
+test("a page kept unseen shows as it came when a script fails or takes too long, and stays the page's own once it has it", () => {
+  const html = document.documentElement;
+  const image = document.body.appendChild(document.createElement("img"));
+  const script = document.body.appendChild(document.createElement("script"));
+  const held = () => [html.hasAttribute(HOLD_ATTR), document.title];
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const start = () => {
+      document.title = "Download Droppen";
+      const show = holdPage("Droppen");
+      assert.deepEqual(held(), [true, "Droppen"]);
+      return show;
+    };
+    for (const [what, fail] of [
+      ["an error nobody caught", () => window.dispatchEvent(new window.Event("error"))],
+      ["a rejection nobody caught", () => window.dispatchEvent(new window.Event("unhandledrejection"))],
+      ["a script that did not load", () => script.dispatchEvent(new window.Event("error"))],
+    ] as const) {
+      start();
+      image.dispatchEvent(new window.Event("error"));
+      assert.deepEqual(held(), [true, "Droppen"], "a picture that did not load");
+      fail();
+      assert.deepEqual(held(), [false, "Download Droppen"], what);
+      mock.timers.tick(HOLD_LIMIT_MS);
+    }
+
+    start();
+    mock.timers.tick(HOLD_LIMIT_MS - 1);
+    assert.deepEqual(held(), [true, "Droppen"]);
+    mock.timers.tick(1);
+    assert.deepEqual(held(), [false, "Download Droppen"], "too long");
+
+    const show = start();
+    forget(html);
+    document.title = "下载 Droppen";
+    show();
+    mock.timers.tick(HOLD_LIMIT_MS);
+    window.dispatchEvent(new window.Event("error"));
+    assert.deepEqual(held(), [false, "下载 Droppen"], "the page's script has it");
+  } finally {
+    mock.timers.reset();
+    image.remove();
+    script.remove();
+  }
 });

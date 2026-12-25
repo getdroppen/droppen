@@ -62,8 +62,9 @@ export function redirectFor(text, pathname) {
 
 /**
  * `root` as its host serves it. A dist with a `404.html` is the site role's:
- * every page is a file of its own, asked for without its `.html`, and any
- * other path is a 404 with that page. One without is a single-page app.
+ * every page is a file of its own, asked for without its `.html` (with it, it
+ * is a redirect there), and any other path is a 404 with that page. One
+ * without is a single-page app.
  */
 export function createStatic(root) {
   const rootPath = resolve(root);
@@ -71,6 +72,8 @@ export function createStatic(root) {
   const rules = parseHeaders(own("_headers"));
   const redirects = own("_redirects");
   const notFound = join(rootPath, "404.html");
+  /** What only the host itself reads is no file it serves. */
+  const has = (file) => existsSync(file) && ![join(rootPath, "_headers"), join(rootPath, "_redirects")].includes(file);
 
   return function serve(req, res, pathname) {
     let decoded;
@@ -87,6 +90,10 @@ export function createStatic(root) {
       return res.end();
     }
     if (redirect) decoded = redirect.to;
+    if (existsSync(notFound) && decoded.endsWith(".html") && existsSync(join(rootPath, normalize(decoded)))) {
+      res.writeHead(307, { location: `${decoded.slice(0, -".html".length).replace(/^\/index$/, "/")}${new URL(req.url, "http://x").search}` });
+      return res.end();
+    }
     let file = normalize(join(rootPath, decoded));
     if (!file.startsWith(rootPath + sep) && file !== rootPath) {
       res.writeHead(403);
@@ -94,11 +101,11 @@ export function createStatic(root) {
     }
     if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
     let status = 200;
-    if (!existsSync(file) && existsSync(notFound)) {
+    if (!has(file) && existsSync(notFound)) {
       status = existsSync(`${file}.html`) ? 200 : 404;
       file = status === 200 ? `${file}.html` : notFound;
     }
-    if (!existsSync(file)) {
+    if (!has(file)) {
       // SPA navigations get the shell; a missing asset is a 404.
       if (extname(decoded)) {
         res.writeHead(404, { "content-type": "text/plain" });

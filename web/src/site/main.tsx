@@ -14,7 +14,7 @@ import { createRoot, hydrateRoot } from "react-dom/client";
 import { browserHints, detectKind, osForKind } from "@/features/landing/detect";
 import { type FrontPage, frontPage } from "@/features/landing/route";
 import { pageViews } from "@/features/landing/site-hooks";
-import { rootInLanguage, targetLanguage } from "@/i18n";
+import { languageShown, rootInLanguage, targetLanguage } from "@/i18n";
 import { startBadgeSync } from "@/lib/badge";
 import { notInstallable, setHostMode } from "@/lib/hub/hosts";
 import { startKbNative } from "@/lib/kb-native";
@@ -68,6 +68,8 @@ async function takeOver(page: FrontPage): Promise<void> {
 
 async function draw(page: FrontPage | null): Promise<void> {
   if (page) await pageViews[page].preload();
+  // Unseen until then, for as long as `hold.ts` lets it: `rootInLanguage` would draw the English after three seconds.
+  await languageShown();
   container.replaceChildren();
   forget(document.documentElement);
   rootInLanguage(createRoot(container), withIcons).render(<SitePages />);

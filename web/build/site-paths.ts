@@ -37,12 +37,15 @@ export const APP_PATHS = [
  * `dist/_redirects`, as Cloudflare's static assets read it: the app's paths
  * and everything under them, at the same address on the app host (a query goes
  * along by itself, and a browser keeps the fragment); and a page's path with a
- * slash after it, which is the page.
+ * slash after it, which is the page. Every rule without a `*` first: from the
+ * first one with it on, Cloudflare counts each line toward the 100 it takes of
+ * those, and drops the rest without a word.
  */
 export function redirectsFile(appOrigin: string, pages: readonly string[]): string {
   return [
     ...pages.filter((path) => path !== "/").map((path) => `${path}/ ${path} 200`),
-    ...APP_PATHS.flatMap((path) => [`${path} ${appOrigin}${path} 302`, `${path}/* ${appOrigin}${path}/:splat 302`]),
+    ...APP_PATHS.map((path) => `${path} ${appOrigin}${path} 302`),
+    ...APP_PATHS.map((path) => `${path}/* ${appOrigin}${path}/:splat 302`),
     "",
   ].join("\n");
 }
