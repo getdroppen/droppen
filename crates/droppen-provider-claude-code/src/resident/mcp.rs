@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use droppen_base::process_env::MCP_TOKEN_ENV;
 use droppen_provider::gate::SessionClaim;
-use droppen_provider::McpLease;
+use droppen_provider::{McpLease, StdioMcpServer};
 use droppen_sessions::Source;
 
 use super::{ClaudeCodeRuns, Cmd, Driver, Pending, Phase, RetireReason};
@@ -63,7 +63,7 @@ impl ClaudeCodeRuns {
             tracing::warn!(session = %id, %error, "cannot secure MCP config directory; skipping Claude MCP config");
             return ClaudeMcpSetup::default();
         }
-        let Ok(payload) = serde_json::to_vec(&super::spawn::claude_mcp_config_json(&servers)) else {
+        let Ok(payload) = serde_json::to_vec(&claude_mcp_config_json(&servers)) else {
             return ClaudeMcpSetup::default();
         };
         let path = self.mcp_configs_dir.join(format!("claude-{shim_id}.json"));
@@ -117,6 +117,25 @@ impl ClaudeCodeRuns {
             let _ = handle.tx.send(Cmd::RefreshMcp);
         }
     }
+}
+
+pub(super) fn claude_mcp_config_json(servers: &[StdioMcpServer]) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for server in servers {
+        let mut env = serde_json::Map::new();
+        for (k, v) in &server.env {
+            env.insert(k.clone(), serde_json::Value::String(v.clone()));
+        }
+        map.insert(
+            server.name.clone(),
+            serde_json::json!({
+                "command": server.command.to_string_lossy(),
+                "args": server.args,
+                "env": env,
+            }),
+        );
+    }
+    serde_json::json!({ "mcpServers": map })
 }
 
 /// Extract `DROPPEN_MCP_TOKEN` values from a private (`0600`)

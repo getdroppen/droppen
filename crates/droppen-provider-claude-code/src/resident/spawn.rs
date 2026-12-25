@@ -11,7 +11,7 @@ use droppen_accounts::store::{AccountKind, AccountProvider};
 use droppen_base::process_env::{claude_env, claude_env_bare, clean_env_bare, Env};
 use droppen_instance::paths::{ClaudeRoot, Paths};
 use droppen_provider::common::{new_uuid, session_workdir, CHAT_SYSTEM_PROMPT};
-use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
+use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt};
 use droppen_sessions::context::{context_window, ModelIdExt, LARGE_CONTEXT_WINDOW};
 use droppen_sessions::Source;
 
@@ -204,25 +204,6 @@ pub(super) fn insert_mcp_config_arg(args: &mut Vec<String>, path: &Path) {
     } else {
         args.extend(pair);
     }
-}
-
-pub(super) fn claude_mcp_config_json(servers: &[StdioMcpServer]) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    for server in servers {
-        let mut env = serde_json::Map::new();
-        for (k, v) in &server.env {
-            env.insert(k.clone(), serde_json::Value::String(v.clone()));
-        }
-        map.insert(
-            server.name.clone(),
-            serde_json::json!({
-                "command": server.command.to_string_lossy(),
-                "args": server.args,
-                "env": env,
-            }),
-        );
-    }
-    serde_json::json!({ "mcpServers": map })
 }
 
 /// The variable the CLI's own compaction threshold is set through.
