@@ -920,8 +920,9 @@ describe("install.sh real systemd end-to-end", { skip: !SYSTEMD_BIN || process.p
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ username: user, password }),
       });
-      assert.equal(loginResp.status, 200, await loginResp.text());
-      const { token } = await loginResp.json();
+      const loginText = await loginResp.text();
+      assert.equal(loginResp.status, 200, loginText);
+      const { token } = JSON.parse(loginText);
       assert.ok(token, "login returned bearer token");
 
       const termResp = await fetch("http://127.0.0.1:18741/api/terminals", {
@@ -929,7 +930,8 @@ describe("install.sh real systemd end-to-end", { skip: !SYSTEMD_BIN || process.p
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({}),
       });
-      assert.equal(termResp.status, 200, await termResp.text());
+      const termText = await termResp.text();
+      assert.equal(termResp.status, 200, termText);
 
       // Spawn a real session-shim for default and a real pty-shim for another instance.
       const sesDir = join(dataDir, "instances/default/session-shims");
