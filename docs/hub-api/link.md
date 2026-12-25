@@ -99,22 +99,30 @@ All are plain objects with `v: 1` and a type `t`. Hex is lower-case.
 ## Which host the popup and the hand-off open
 
 The opener and the hand-off use the hub's **app origin**, `hubWeb`, which the
-local server works out (`crates/droppen-server/src/api/hub_web.rs`) and gives in
-`GET /api/cloud` and `POST /api/cloud/link`:
+local server works out (`crates/droppen-server/src/cloud/hub_web.rs`) and gives
+in `GET /api/cloud` and `POST /api/cloud/link`:
 
-- It asks the hub for `GET /.well-known/droppen-hub` (`http.md`) and takes
-  its `app` (`https://my.droppen.app` for droppen.app) when it is a plain
-  `https` origin (`http` only for a loopback test hub) whose host is the hub's
-  own or a subdomain of it, and the document's `origin`, when it has one, is
-  the hub the computer dialled.
+- While this computer is not in an active account membership (`none`, `removed`,
+  or `broken`) and has no sign-in attempt in flight, `GET /api/cloud` does not
+  contact any hub: it returns the known app origin (`https://my.droppen.app`)
+  for the default hub (`api.droppen.app`), and the hub's own `https://`
+  (`http://` on loopback) origin for any other hub.
+- `POST /api/cloud/link` — and `GET /api/cloud` while the computer is enrolling
+  or enrolled (`enrolling`, `linked`, `not_hosting`) — asks the hub for
+  `GET /.well-known/droppen-hub` (`http.md`) and takes its `app`
+  (`https://my.droppen.app` for `api.droppen.app`) when it is a plain `https`
+  origin (`http` only for a loopback test hub) whose host is the hub's own, a
+  subdomain of it, or a sibling under the hub's parent domain, and the
+  document's `origin`, when it has one, is the hub the computer dialled.
 - Anything else — no document (a hub that serves one host), a redirect, an
-  answer it does not take, the hub out of reach — leaves the hub's own origin
-  as `https://` (`https://droppen.app`), as before.
+  answer it does not take, or the hub out of reach — falls back to the known
+  app origin (`https://my.droppen.app`) for the default hub, and to the hub's
+  own origin as `https://` otherwise.
 - The computer itself keeps signing in to `wss://<hub>` (`/v1/agent`): the
   document moves only where a browser goes.
-- An answer is kept for ten minutes (a failure for 30 seconds). The status
-  waits at most a second for a hub's first answer; a sign-in asks again when
-  its answer is stale, at most 3 seconds.
+- An answer is kept for ten minutes (a failure for 30 seconds). For an active
+  membership, `GET /api/cloud` waits at most a second for a hub's first answer;
+  `POST /api/cloud/link` asks again when its answer is stale, at most 3 seconds.
 
 `/link?v=1` opens at `<hubWeb>`, and the opener takes messages from that
 origin only; the hand-off address is `<hubWeb>/link#droppen-link=…`. The

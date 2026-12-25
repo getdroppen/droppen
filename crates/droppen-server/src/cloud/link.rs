@@ -15,7 +15,7 @@ pub const ATTEMPT_TTL_MS: u64 = 15 * 60 * 1000;
 /// The hub a new sign-in uses unless the request (or `DROPPEN_HUB_DEFAULT`) says otherwise.
 pub const DEFAULT_HUB: &str = "https://api.droppen.app";
 /// Where a browser signs in to [`DEFAULT_HUB`] before a sign-in asks the hub itself.
-pub const DEFAULT_HUB_WEB: &str = "https://my.droppen.app";
+pub(crate) const DEFAULT_HUB_WEB: &str = "https://my.droppen.app";
 
 /// A sign-in in flight.
 #[derive(Debug, Clone)]
@@ -199,10 +199,7 @@ pub async fn post_link(
     let hub = match (&enrolled, &agent.hub) {
         // An enrolled computer stays with its hub.
         (Some(_), Some(hub)) => hub.clone(),
-        _ => match body.hub.as_deref().filter(|h| !h.trim().is_empty()) {
-            Some(requested) => resolve_hub(Some(requested))?,
-            None => cloud.default_hub()?,
-        },
+        _ => resolve_hub(body.hub.as_deref())?,
     };
     // Where the browser signs in: the hub's app origin, when its discovery
     // document names one (my.droppen.app), else its own (`crate::cloud::hub_web`).

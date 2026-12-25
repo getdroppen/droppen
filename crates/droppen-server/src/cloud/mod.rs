@@ -69,7 +69,9 @@ pub mod link_handoff;
 
 pub use access::remote_viewer;
 pub use file::LinkFile;
-pub use link::{post_cancel, post_finish, post_link, post_return, web_origin, ATTEMPT_TTL_MS, DEFAULT_HUB, DEFAULT_HUB_WEB};
+pub use link::{post_cancel, post_finish, post_link, post_return, web_origin, ATTEMPT_TTL_MS, DEFAULT_HUB};
+#[cfg(test)]
+pub(crate) use link::DEFAULT_HUB_WEB;
 
 use access::*;
 use control::{Control, ControlError};
@@ -93,8 +95,6 @@ pub struct Cloud {
     changed: tokio::sync::watch::Sender<u64>,
     /// Where a browser signs in to each hub ([`hub_web`]).
     pub hub_webs: HubWebs,
-    #[cfg(test)]
-    default_hub_override: Mutex<Option<String>>,
 }
 
 impl Cloud {
@@ -108,26 +108,7 @@ impl Cloud {
             file: Mutex::new(()),
             changed: tokio::sync::watch::channel(0).0,
             hub_webs: HubWebs::default(),
-            #[cfg(test)]
-            default_hub_override: Mutex::new(None),
         })
-    }
-
-    /// The default hub for this server (`DROPPEN_HUB_DEFAULT`, else [`DEFAULT_HUB`]).
-    pub(super) fn default_hub(&self) -> Result<String, ApiError> {
-        #[cfg(test)]
-        {
-            let override_hub = self.default_hub_override.lock().expect("default hub").clone();
-            if let Some(hub) = override_hub {
-                return resolve_hub(Some(&hub));
-            }
-        }
-        resolve_hub(None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_default_hub(&self, hub: Option<String>) {
-        *self.default_hub_override.lock().expect("default hub") = hub;
     }
 
     /// Hear whenever `cloud.json` changes (remote access, the aggregator, a
@@ -370,9 +351,11 @@ pub struct CloudStatus {
     /// The hub, as the agent signs in to it (`wss://…`).
     pub hub: String,
     /// Where a browser signs in to the hub, which the sign-in popup and the
-    /// browser hand-off open: the app origin the hub's
-    /// `/.well-known/droppen-hub` names (`https://my.droppen.app`), else the
-    /// hub's own origin as `https://`.
+    /// browser hand-off open: when not in an active account membership and no
+    /// sign-in is in flight, the known app origin (`https://my.droppen.app`)
+    /// for the default hub or the hub's own origin without contacting any hub;
+    /// during sign-in or while enrolled, the app origin the hub's
+    /// `/.well-known/droppen-hub` names, falling back to that same known origin.
     pub hub_web: String,
     /// The account, once known.
     pub account: Option<CloudAccount>,
@@ -576,6 +559,11 @@ fn standing_name(state: Standing) -> &'static str {
 
 /// The status for `user` (`None`: nobody signed in, local authentication off).
 async fn status_for(state: &CloudState, user: Option<&str>) -> CloudStatus {
+    let default_hub = resolve_hub(None).unwrap_or_else(|_| "wss://api.droppen.app".into());
+    status_for_with_default_hub(state, user, &default_hub).await
+}
+
+async fn status_for_with_default_hub(state: &CloudState, user: Option<&str>, default_hub: &str) -> CloudStatus {
     let cloud = &state.cloud;
     let agent: AgentStatus = cloud.control.status();
     // Read once: the lenient view (for what the status shows of the owner)
@@ -619,21 +607,7 @@ async fn status_for(state: &CloudState, user: Option<&str>) -> CloudStatus {
     } else {
         Vec::new()
     };
-    let (hub, hub_web) = match (&agent.hub, &attempt) {
-        (Some(hub), Some(a)) if a.hub == *hub => (hub.clone(), a.hub_web.clone()),
-        (Some(hub), _) => {
-            let hub_web = cloud.hub_webs.for_status(hub).await;
-            (hub.clone(), hub_web)
-        }
-        (None, Some(a)) => (a.hub.clone(), a.hub_web.clone()),
-        (None, None) => {
-            // Without an account or an in-flight sign-in, never contact the hub:
-            // report the known browser origin until `POST /api/cloud/link` asks.
-            let hub = cloud.default_hub().unwrap_or_else(|_| "wss://api.droppen.app".into());
-            let hub_web = known_web_origin(&hub);
-            (hub, hub_web)
-        }
-    };
+    let (hub, hub_web) = cloud.hub_webs.for_cloud_status(&agent, attempt.as_ref(), default_hub).await;
     // The fingerprint only when the key exists already: a status is never
     // what makes one.
     let fingerprint = droppen_agent::AgentFiles::of(&cloud.paths)
@@ -982,6 +956,11 @@ impl CloudState {
     #[cfg(test)]
     pub(crate) async fn status_for(&self, user: Option<&str>) -> CloudStatus {
         status_for(self, user).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn status_for_with_default_hub(&self, user: Option<&str>, default_hub: &str) -> CloudStatus {
+        status_for_with_default_hub(self, user, default_hub).await
     }
 
     #[cfg(test)]

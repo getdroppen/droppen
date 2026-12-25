@@ -225,12 +225,14 @@ test("a blocked popup leaves a link to open it, and a failed finish tells the po
   failing.close();
 });
 
-test("when POST /api/cloud/link resolves another hubWeb than status assumed, the opener replaces the popup and completes the handshake there", async (t) => {
+test("when POST /api/cloud/link resolves another hubWeb than status assumed, the opener navigates the existing popup in place and completes the handshake there", async (t) => {
   const listeners = new Set<(e: MessageEvent) => void>();
   type FakePopup = {
     url: string;
+    replacedUrls: string[];
     closed: boolean;
     sent: { message: unknown; origin: string }[];
+    location: { replace(url: string): void };
     postMessage(message: unknown, origin: string): void;
     close(): void;
     focus(): void;
@@ -245,8 +247,15 @@ test("when POST /api/cloud/link resolves another hubWeb than status assumed, the
       }
       const p: FakePopup = {
         url,
+        replacedUrls: [],
         closed: false,
         sent: [],
+        location: {
+          replace(nextUrl: string) {
+            p.url = nextUrl;
+            p.replacedUrls.push(nextUrl);
+          },
+        },
         postMessage(message, origin) {
           this.sent.push({ message, origin });
         },
@@ -288,37 +297,64 @@ test("when POST /api/cloud/link resolves another hubWeb than status assumed, the
   assert.equal(popups.length, 1);
   assert.equal(popups[0]!.url, "https://hub.example/link?v=1");
   // Even if the initial popup sends ready before POST /api/cloud/link answers,
-  // replacing the popup must not send a request before the new popup is ready.
+  // navigating it to the resolved origin must not send a request before the new origin is ready.
   deliver({ t: "rh-link/ready", v: 1 }, "https://hub.example", popups[0]);
 
   resolveStart({ ...ATTEMPT, hubWeb: "https://app.hub.example" });
   await tick();
 
-  assert.equal(popups.length, 2, "opened a replacement popup at the resolved hubWeb");
-  assert.equal(popups[0]!.closed, true, "closed the assumed-origin popup");
-  assert.equal(popups[1]!.url, "https://app.hub.example/link?v=1", "replacement popup opens at the hub-discovered origin");
-  assert.equal(popups[1]!.sent.length, 0, "does not post the request before the replacement popup sends ready");
+  assert.equal(popups.length, 1, "does not open a second window (avoids popup blocker)");
+  assert.equal(popups[0]!.closed, false, "keeps the existing popup open");
+  assert.deepEqual(popups[0]!.replacedUrls, ["https://app.hub.example/link?v=1"], "navigates the popup in place via location.replace");
+  assert.equal(popups[0]!.sent.length, 0, "does not post the request before the resolved origin sends ready");
   assert.equal(opener.current.kind, "waiting");
 
-  // Messages from the old popup or old origin are ignored.
+  // A late ready from the old origin (same window before navigation commits) is ignored.
   deliver({ t: "rh-link/ready", v: 1 }, "https://hub.example", popups[0]);
-  deliver({ t: "rh-link/ready", v: 1 }, "https://hub.example", popups[1]);
-  assert.equal(popups[1]!.sent.length, 0);
+  assert.equal(popups[0]!.sent.length, 0);
 
-  // Handshake completes on the replacement popup and its origin.
-  deliver({ t: "rh-link/ready", v: 1 }, "https://app.hub.example", popups[1]);
-  assert.equal(popups[1]!.sent.length, 1);
-  assert.equal(popups[1]!.sent[0]!.origin, "https://app.hub.example");
-  deliver({ t: "rh-link/code", v: 1, nonce: NONCE, code: "DR1-AAAA-BBBB", email: "me@example.com" }, "https://app.hub.example", popups[1]);
+  // Handshake completes on the navigated popup and its resolved origin.
+  deliver({ t: "rh-link/ready", v: 1 }, "https://app.hub.example", popups[0]);
+  assert.equal(popups[0]!.sent.length, 1);
+  assert.equal(popups[0]!.sent[0]!.origin, "https://app.hub.example");
+  deliver({ t: "rh-link/code", v: 1, nonce: NONCE, code: "DR1-AAAA-BBBB", email: "me@example.com" }, "https://app.hub.example", popups[0]);
   await tick();
   assert.deepEqual(finished, [{ attempt: "att-1", nonce: NONCE, code: "DR1-AAAA-BBBB", email: "me@example.com" }]);
   assert.equal(opener.current.kind, "enrolling");
-  deliver({ t: "rh-link/done", v: 1, nonce: NONCE, account: "a-1", email: "me@example.com", machine: "m-2" }, "https://app.hub.example", popups[1]);
+  deliver({ t: "rh-link/done", v: 1, nonce: NONCE, account: "a-1", email: "me@example.com", machine: "m-2" }, "https://app.hub.example", popups[0]);
   assert.equal(opener.current.kind, "done");
   opener.close();
 
-  // If the browser blocks the replacement popup (async after start resolves),
-  // opener enters `blocked` and reopen() opens the resolved hubWeb.
+  // If the user already closed the popup before start() resolves with a different hubWeb,
+  // opener falls back to `blocked` and reopen() opens the resolved hubWeb.
+  let resolveClosed!: (attempt: typeof ATTEMPT) => void;
+  const openerClosed = new LinkOpener({
+    win,
+    start: () =>
+      new Promise((resolve) => {
+        resolveClosed = resolve;
+      }),
+    finish: async () => ({ machine: "m-2", account: "a-1" }),
+    cancel: async () => {},
+    onState: () => {},
+    pollMs: 10_000,
+  });
+  t.after(() => openerClosed.close());
+  openerClosed.open("https://hub.example");
+  const closedPopup = popups.at(-1)!;
+  closedPopup.closed = true;
+  resolveClosed({ ...ATTEMPT, hubWeb: "https://app.hub.example" });
+  await tick();
+  assert.deepEqual(closedPopup.replacedUrls, [], "does not navigate an already-closed popup");
+  assert.equal(openerClosed.current.kind, "blocked");
+  openerClosed.reopen();
+  assert.equal(popups.at(-1)!.url, "https://app.hub.example/link?v=1");
+  assert.equal(openerClosed.current.kind, "waiting");
+  openerClosed.close();
+
+  // If the initial popup was blocked from the start, opener enters `blocked`
+  // and reopen() opens the resolved hubWeb.
+  blockNext = true;
   const openerBlocked = new LinkOpener({
     win,
     start: async () => ({ ...ATTEMPT, hubWeb: "https://app.hub.example" }),
@@ -329,7 +365,6 @@ test("when POST /api/cloud/link resolves another hubWeb than status assumed, the
   });
   t.after(() => openerBlocked.close());
   openerBlocked.open("https://hub.example");
-  blockNext = true;
   await tick();
   assert.equal(openerBlocked.current.kind, "blocked");
   openerBlocked.reopen();

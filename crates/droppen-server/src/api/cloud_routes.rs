@@ -497,11 +497,9 @@ async fn opened_from_a_page(home: &std::path::Path, hub: Option<String>, enroll:
     opened_from_a_page_with(home, hub, enroll, false).await
 }
 
-/// [`opened_from_a_page`], asking the hub where its app is when
-/// `discover` ([`crate::cloud::hub_web`]).
-async fn opened_from_a_page_with(home: &std::path::Path, hub: Option<String>, enroll: bool, discover: bool) -> (AppState, LinkAttempt) {
-    let (state, addr) = crate::api::test_support::served(home).await;
-    state.cloud.hub_webs.set_discover(discover);
+/// Attach a test [`droppen_agent::link::LinkEnv`] to `state` so the link control
+/// owns its instance as `app` does.
+pub(super) fn attach_link(state: &AppState, addr: std::net::SocketAddr) {
     state.cloud.control.attach(droppen_agent::link::LinkEnv {
         addr,
         credential: "test".into(),
@@ -514,6 +512,14 @@ async fn opened_from_a_page_with(home: &std::path::Path, hub: Option<String>, en
         cancel: tokio_util::sync::CancellationToken::new(),
         aggregator_switch: state.cloud.aggregator_switch(),
     });
+}
+
+/// [`opened_from_a_page`], asking the hub where its app is when
+/// `discover` ([`crate::cloud::hub_web`]).
+async fn opened_from_a_page_with(home: &std::path::Path, hub: Option<String>, enroll: bool, discover: bool) -> (AppState, LinkAttempt) {
+    let (state, addr) = crate::api::test_support::served(home).await;
+    state.cloud.hub_webs.set_discover(discover);
+    attach_link(&state, addr);
     state.drive.auth.users.add("alice", "correct horse battery staple").await.unwrap();
     if enroll {
         linked(&state);
@@ -533,6 +539,11 @@ async fn opened_from_a_page_with(home: &std::path::Path, hub: Option<String>, en
 /// Pretend this device is in an account and runs AI in it (`linked`): a
 /// verified chain that adds it, saved as the link would.
 fn linked(state: &AppState) {
+    linked_to(state, "wss://hub.example");
+}
+
+/// [`linked`], enrolled with `hub`.
+pub(super) fn linked_to(state: &AppState, hub: &str) {
     use droppen_proto::chain::{genesis_draft, Action, ChainClock, ChainState, DeviceInfo, Signer};
     use droppen_proto::identity::{fingerprint, MachineIdentity};
     let ak = MachineIdentity::from_seed(&[1; 32]);
@@ -550,9 +561,9 @@ fn linked(state: &AppState) {
         .draft(Signer::Device("d-1".into()), Action::AddMachine(machine.info("m-1")), 2_000)
         .sign(device.signing_key());
     chain.apply(&add, &mut ChainClock::history()).unwrap();
-    let mut st = droppen_agent::state::AgentState::enrolling("wss://hub.example", "a-1", "m-1", fingerprint(&ak.sign_public()), 5_000);
+    let mut st = droppen_agent::state::AgentState::enrolling(hub, "a-1", "m-1", fingerprint(&ak.sign_public()), 5_000);
     assert_eq!(st.absorb(&[genesis, add], 5_000).error, None);
-    st.save(&droppen_agent::AgentFiles::of(&state.cloud.paths())).unwrap();
+    st.save(&droppen_agent::AgentFiles::of(state.cloud.paths())).unwrap();
     assert_eq!(state.cloud.control.status().state, Standing::Linked);
 }
 

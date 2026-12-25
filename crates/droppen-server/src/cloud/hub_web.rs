@@ -18,16 +18,18 @@
 //!
 //! Anything else — no such document (a hub from before it answers with the
 //! app's shell), an answer that is not one, a redirect, the hub out of reach —
-//! leaves today's address: the hub's own origin as `https://`
-//! ([`super::web_origin`]). The agent's own connection never changes:
-//! it stays `wss://<hub>`.
+//! falls back to [`super::known_web_origin`]: [`super::DEFAULT_HUB_WEB`]
+//! (`https://my.droppen.app`) for [`super::DEFAULT_HUB`], or the hub's own
+//! origin as `https://` ([`super::web_origin`]) for any other hub. The agent's
+//! own connection never changes: it stays `wss://<hub>`.
 //!
 //! An answer is kept for [`ANSWER_TTL`], a failure for [`FAILURE_TTL`], per
-//! hub. For an enrolled hub, `GET /api/cloud` waits for a first look at most
-//! [`STATUS_WAIT`] and never for a refresh (an unlinked instance with no
-//! sign-in in flight never looks up any hub); `POST /api/cloud/link` waits for
-//! a stale or missing answer as long as the lookup may take ([`LOOKUP_TIMEOUT`]),
-//! and otherwise uses what it had.
+//! hub. For an active membership (`enrolling`, `linked`, `not_hosting`),
+//! `GET /api/cloud` waits for a first look at most [`STATUS_WAIT`] and never
+//! for a refresh (an unlinked, broken, or removed instance with no sign-in in
+//! flight never looks up any hub); `POST /api/cloud/link` waits for a stale or
+//! missing answer as long as the lookup may take ([`LOOKUP_TIMEOUT`]), and
+//! otherwise uses what it had.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -36,10 +38,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use droppen_agent::status::{AgentStatus, Standing};
 use futures_util::future::{FutureExt, Shared};
 use serde_json::Value;
 
-use super::web_origin;
+use super::{known_web_origin, web_origin, Attempt};
 
 /// Where a hub says which hosts it serves.
 pub const DISCOVERY_PATH: &str = "/.well-known/droppen-hub";
@@ -104,6 +107,17 @@ impl HubWebs {
     pub(crate) fn set_discover(&self, on: bool) {
         self.discover.store(on, Ordering::SeqCst);
     }
+
+    /// Record a failed lookup (`NOTHING`) for `hub` without touching the network.
+    pub(crate) fn record_failure_for_test(&self, hub: &str) {
+        self.inner.entries.lock().expect("hub webs").insert(
+            hub.to_string(),
+            Entry {
+                found: NOTHING,
+                at: Instant::now(),
+            },
+        );
+    }
 }
 
 impl HubWebs {
@@ -131,8 +145,31 @@ impl HubWebs {
         })
     }
 
+    /// The hub and browser sign-in origin `GET /api/cloud` reports.
+    ///
+    /// Only an active membership (`enrolling`, `linked`, `not_hosting`) queries
+    /// `/.well-known/droppen-hub` via [`Self::for_status`]; an unlinked,
+    /// broken, or removed instance with no sign-in in flight never contacts any
+    /// hub and reports the known browser origin of `default_hub`.
+    pub(super) async fn for_cloud_status(&self, agent: &AgentStatus, attempt: Option<&Attempt>, default_hub: &str) -> (String, String) {
+        let hub = match (&agent.hub, attempt) {
+            (Some(hub), _) => hub.clone(),
+            (None, Some(a)) => a.hub.clone(),
+            (None, None) => default_hub.to_string(),
+        };
+        let hub_web = match (agent.state, attempt) {
+            // The attempt's own: the page that opened it follows that one.
+            (_, Some(a)) if a.hub == hub => a.hub_web.clone(),
+            (Standing::Enrolling | Standing::Linked | Standing::NotHosting, _) => self.for_status(&hub).await,
+            // `Removed` keeps its previous `agent.hub` in `hub`, while re-joining
+            // starts on `default_hub`, so `hub_web` uses `default_hub`'s known origin.
+            (Standing::None | Standing::Removed | Standing::Broken, _) => known_web_origin(default_hub),
+        };
+        (hub, hub_web)
+    }
+
     async fn resolve(&self, hub: &str, wait: Duration) -> String {
-        let fallback = web_origin(hub);
+        let fallback = known_web_origin(hub);
         if !self.discover.load(Ordering::SeqCst) {
             return fallback;
         }

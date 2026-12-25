@@ -4412,9 +4412,11 @@ export interface components {
             hub: string;
             /**
              * @description Where a browser signs in to the hub, which the sign-in popup and the
-             *     browser hand-off open: the app origin the hub's
-             *     `/.well-known/droppen-hub` names (`https://my.droppen.app`), else the
-             *     hub's own origin as `https://`.
+             *     browser hand-off open: when not in an active account membership and no
+             *     sign-in is in flight, the known app origin (`https://my.droppen.app`)
+             *     for the default hub or the hub's own origin without contacting any hub;
+             *     during sign-in or while enrolled, the app origin the hub's
+             *     `/.well-known/droppen-hub` names, falling back to that same known origin.
              */
             hubWeb: string;
             /** @description The hub connection, once there is a state. */
