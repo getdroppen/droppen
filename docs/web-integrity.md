@@ -49,6 +49,15 @@ node scripts/verify-web.mjs --site https://a.example --site https://b.example   
 5. 检查每个主机上每个页面（各路由的外壳和清单里的每个 `.html`）响应头里的 CSP。没有 CSP 响应头的页面算失败。`script-src`、`script-src-elem`、`script-src-attr`（以及兜底的 `default-src`）只许 `'self'`、`'none'` 和这些页面自己内联脚本的哈希；`frame-ancestors` 必须有，且只许 `'none'` 或 `'self'`（别的网站不能把页面框进去）；`object-src`（没有时看 `default-src`）只许 `'none'` 或 `'self'`。一个响应头里有几条策略时，每条都生效，所以每一项有一条策略够严就行。各主机的 CSP 各不相同（`connect-src` 写的是自己的主机），所以每个主机单独检查。
 6. 读清单里那份 `sw.js` 的完整性表（[下文](#service-worker-的缓存)），它必须与清单逐项一致：`assets/` 下的每个文件和它的 sha256，不多不少，外壳是 `index.html` 的 sha256，离线外壳允许的内联脚本正是 `index.html` 自己的。没有这张表的 `sw.js`（早于这项检查的构建）也算失败：它的缓存不经核对就交给页面。`/sw.js` 还按浏览器检查更新时的样子（带 `Service-Worker: script`）再取一次。不放应用的主机（应用搬到 `my.` 之后的 droppen.app，以及 `www`）在 `/sw.js` 给的是「退役 Worker」：清空这个源的缓存、注销自己，别的什么都不碰（[下文](#service-worker-的缓存)）。脚本只接受与它内置的那段代码逐字节相同的退役 Worker，别的都算失败。
 
+**站点主机（`www.droppen.app`）没有外壳。** 它的每个公开页面是一个单独的文件，构建时就画好（§3「站点主机的页面」），清单把这些文件列在 `site` 里。脚本取一次 `/`：给出的是 `site` 里的首页，就按站点主机检查；`www.droppen.app` 的 `/` 既不是它、也不是证过的外壳时，同样按站点主机检查（于是失败）。检查的东西换成这些，同样逐字节比较，标记和 CSP 的规则（第 4、5 步）对每一页都一样：
+
+- 清单里的每个文件，`site` 里有同名的用 `site` 的那份；`/sw.js` 必须是退役 Worker；
+- 每个页面在它自己的地址上（`/`、`/download`、`/pricing` 等，页面名单就是清单里的 `.html`）。页面的文件名（`/download.html`）只许给出这一页，或者重定向到**同一主机**上它自己的地址，而那里给出的正是证过的这一页；
+- 一个当场随机生成、不可能存在的地址，必须是状态码 `404`，内容是证过的 `404.html`：给 `200`、给别的内容都算失败；
+- 应用的路由 `/link`、`/signin`、`/sessions`、`/move` 必须重定向到这次也在检查的另一个主机上的同一路径，自己给出内容就算失败。所以 `www` 要和 `my` 在同一次运行里检查。
+
+清单里没有 `site` 的发版（有这几页之前的）对不上这样的主机，判失败。
+
 结果是每个主机一个 `PASS` 或 `FAIL`，并列出不同的文件。退出码：0 全部通过，1 有主机不通过，2 有主机没能检查（网络、参数）、其余都通过。
 
 ### my. 和 www.：对照 main 的构建
@@ -61,11 +70,12 @@ git checkout <main 的提交>      # 刚克隆下来就是最新的 main，通�
 # Node 用 .nvmrc 里的版本（如 nvm use），pnpm 用 package.json 里的 packageManager
 pnpm install --frozen-lockfile --filter "@droppen/web..."
 pnpm --filter @droppen/web build
-node scripts/web-manifest.mjs web/dist --out main.json
+DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site pnpm --filter @droppen/web build --outDir /tmp/droppen-site
+node scripts/web-manifest.mjs web/dist --site /tmp/droppen-site --out main.json
 node scripts/verify-web.mjs --site https://my.droppen.app --site https://www.droppen.app --manifest main.json
 ```
 
-- **用干净的检出（下一节）和普通构建，不设 `DROPPEN_WEB_*`。** 云构建的文件与普通构建的逐字节相同，只多了外壳上的标记（脚本剥掉它）和不在清单里的 `_headers`、`.well-known/droppen-hub`（§3），所以一份清单对照两个主机；`www` 的 `/sw.js` 是退役 Worker，脚本按它内置的那段代码核对。
+- **用干净的检出（下一节）。`web/dist` 是普通构建，不设 `DROPPEN_WEB_*`；`www` 自己的页面另做一次站点构建，用 `--site` 交给同一份清单。** `my` 的文件与普通构建的逐字节相同，只多了外壳上的标记（脚本剥掉它）和不在清单里的 `_headers`、`.well-known/droppen-hub`（§3）；`www` 在此之外多出和换掉的文件都列在清单的 `site` 里，所以一份清单对照两个主机。`www` 的 `/sw.js` 是退役 Worker，脚本按它内置的那段代码核对。
 - **要的是 Cloudflare 构建的那个提交。** 两个主机不说是哪个，通常是 `main` 的最新提交。对不上时，可能是刚合并了新提交、部署还没换完（两个主机可能一个已换、一个还没换）：过几分钟用新的 `main` 再查，或用前一个提交查。
 - **这份清单没有证明。** `PASS` 说明两个主机给出的正是你从这个提交构建的字节；可信程度来自你自己的检出和构建，不来自 GitHub Actions。
 
@@ -81,7 +91,7 @@ node scripts/web-manifest.mjs web/dist --out mine.json
 node scripts/verify-web.mjs --manifest mine.json
 ```
 
-要用干净的检出：`web/` 下多出的文件会被 Tailwind 扫到，改变 CSS。拿自己的构建对照发版清单：`node scripts/web-manifest.mjs web/dist --check web-manifest.json`。
+要用干净的检出：`web/` 下多出的文件会被 Tailwind 扫到，改变 CSS。拿自己的构建对照发版清单：`node scripts/web-manifest.mjs web/dist --check web-manifest.json`，站点构建一起对照就加 `--site <目录>`。
 
 不用 Node 也能算摘要：
 
@@ -93,14 +103,21 @@ cd web/dist && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum
 
 **可复现构建。** Node 钉在 `.nvmrc`（22.23.3），Hub 的镜像构建网页时用同一版本；pnpm 是 `packageManager` 里的 10.6.3；依赖由 `pnpm-lock.yaml` 钉死。网页构建本身不带任何插件：插件按实例在运行时安装，由该实例自己的服务器提供（[plugins/runtime.md](plugins/runtime.md)）。构建产物里没有时间戳和本机路径；发版和 CI 仍设 `SOURCE_DATE_EPOCH`（提交时间），留给以后读时间的工具。
 
-**云构建（静态下发）。** 默认的 `pnpm --filter @droppen/web build` 不设任何变量，产物就是证过的这一份：没有标记，没有云文件。要交给静态托管（Cloudflare Pages 一类）时设 `DROPPEN_WEB_MODE=cloud`，它在同一个产物上再加三样东西：`index.html` 的 `<head>` 后面写上指向规范服务源的 `droppen-hub` 标记（默认 `wss://api.droppen.app`；还没切换的 Hub 仍写 `rh-hub`，这一版两个都认），`dist/.well-known/droppen-hub`（`{origin, app, site}`，与 Hub 的回答同形），以及 `dist/_headers`（CSP、`Permissions-Policy`、`Referrer-Policy`、HSTS）。CSP 里内联脚本的哈希用的就是 Service Worker 表里那套例程；标记在 `sw.js` 的完整性表写好之后才写进外壳，所以外壳的 sha256 仍是加标记之前的那一份。`sw.js` 也是证过的那一份，逐字节相同：每次构建的 Worker 都在自己的源码里写着 droppen.app 的规范服务源（`CANONICAL_HUB`，即 `wss://api.droppen.app`），接受指向它的标记（[下文](#service-worker-的缓存)），云构建不必往里填任何东西。只有把 `DROPPEN_WEB_HUB_ORIGIN` 设成别的服务源时，构建才把它写进 `sw.js` 的 `HUB_ORIGIN`，那个 Worker 也接受它：这样的构建照常工作，只是 `sw.js` 与发版清单里的不同，对不上清单（别的文件不受影响）。`DROPPEN_WEB_ROLE=app|site`（默认 `app`）说明这份 dist 部署在哪一类主机上：`app`（`my.`）允许本站 WebAuthn、可框 Turnstile、跨源调用 API 与中继；`site`（`www.`、apex）一律 `=()`、`frame-src 'none'`，`connect-src` 只有本站和 API 的 `https://` origin（公开页面要问最新发版、加入候补名单，apex 上的迁移提示要用 `/v1/me` 和 `/v1/logout`；不连 socket，也不连中继）。两种角色只有 `_headers` 和 `sw.js` 不同（`site` 的是退役 Worker，[下文](#service-worker-的缓存)），其余文件逐字节相同。云构建不写 `/.well-known/droppen-build`（那是 Hub 的回答），所以静态主机不说自己是哪个构建，验证脚本按给它的清单核对（默认是最新发版的，两次发版之间用自己构建的，§2），标记剥掉、清单外的文件不看。主机、应用与站点、Turnstile、中继的 origin 都能用 `DROPPEN_WEB_*` 变量改，默认即 droppen.app 的值；不设 `DROPPEN_WEB_MODE=cloud` 时它们一概不参与，自建服务器与公开分发不受影响。
+**云构建（静态下发）。** 默认的 `pnpm --filter @droppen/web build` 不设任何变量，产物就是证过的这一份：没有标记，没有云文件。要交给静态托管（Cloudflare Pages 一类）时设 `DROPPEN_WEB_MODE=cloud`，它在同一个产物上再加三样东西：`index.html` 的 `<head>` 后面写上指向规范服务源的 `droppen-hub` 标记（默认 `wss://api.droppen.app`；还没切换的 Hub 仍写 `rh-hub`，这一版两个都认），`dist/.well-known/droppen-hub`（`{origin, app, site}`，与 Hub 的回答同形），以及 `dist/_headers`（CSP、`Permissions-Policy`、`Referrer-Policy`、HSTS）。CSP 里内联脚本的哈希用的就是 Service Worker 表里那套例程；标记在 `sw.js` 的完整性表写好之后才写进外壳，所以外壳的 sha256 仍是加标记之前的那一份。`sw.js` 也是证过的那一份，逐字节相同：每次构建的 Worker 都在自己的源码里写着 droppen.app 的规范服务源（`CANONICAL_HUB`，即 `wss://api.droppen.app`），接受指向它的标记（[下文](#service-worker-的缓存)），云构建不必往里填任何东西。只有把 `DROPPEN_WEB_HUB_ORIGIN` 设成别的服务源时，构建才把它写进 `sw.js` 的 `HUB_ORIGIN`，那个 Worker 也接受它：这样的构建照常工作，只是 `sw.js` 与发版清单里的不同，对不上清单（别的文件不受影响）。`DROPPEN_WEB_ROLE=app|site`（默认 `app`）说明这份 dist 部署在哪一类主机上：`app`（`my.`）允许本站 WebAuthn、可框 Turnstile、跨源调用 API 与中继；`site`（`www.`、apex）一律 `=()`、`frame-src 'none'`，`connect-src` 只有本站和 API 的 `https://` origin（公开页面要问最新发版、加入候补名单，apex 上的迁移提示要用 `/v1/me` 和 `/v1/logout`；不连 socket，也不连中继）。`app` 的其余文件与普通构建逐字节相同；`site` 多出自己的页面（下一段），`sw.js` 是退役 Worker（[下文](#service-worker-的缓存)）。云构建不写 `/.well-known/droppen-build`（那是 Hub 的回答），所以静态主机不说自己是哪个构建，验证脚本按给它的清单核对（默认是最新发版的，两次发版之间用自己构建的，§2），标记剥掉、清单外的文件不看。主机、应用与站点、Turnstile、中继的 origin 都能用 `DROPPEN_WEB_*` 变量改，默认即 droppen.app 的值；不设 `DROPPEN_WEB_MODE=cloud` 时它们一概不参与，自建服务器与公开分发不受影响。
 
-CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上构建一次，必须与 Linux 的清单相同；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版时 `stage` 任务还核对：写清单的那次构建（macOS 上）与二进制内嵌的那份网页（`web` 任务在 Linux 上构建）逐字节相同。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
+**站点主机的页面。** `DROPPEN_WEB_ROLE=site` 在云构建之后再加一步（`web/build/site-build.ts`）：在 Node 里把 6 个公开页面（`/`、`/download`、`/pricing`、`/security`、`/privacy`、`/terms`）各画成一个 HTML 文件，用的是浏览器里同一套 React 组件，语言是英文，各有自己的标题、描述、`og:url` 和 canonical（标题和描述只写在页面自己的 `usePageMeta` 里）；另有一套只含公开页面的脚本 `assets/site-*`、`404.html`、`sitemap.xml`、带 `Sitemap:` 一行的 `robots.txt`，以及静态托管读的 `_redirects`（应用的路径去 `my.` 的同一路径，斜杠结尾的页面地址仍是那一页）。普通构建的其余文件都还在，逐字节不变：这一步只加文件，只换掉 `index.html`、`robots.txt`、`sw.js`、`_headers`，遇到同名而内容不同的资源就让构建失败。
+
+页面里取决于读者的部分（主题按钮、是否减少动画、按系统给的下载方式）每种都画一份，`<head>` 里的一小段内联脚本（`web/src/site/boot.ts`）在绘制之前选出这位读者的那份；构建时逐一核对，每种读者剩下的都正好等于单独为他画的那一页，对不上就让构建失败。英文读者的页面由 React 原地接管；别的语言在自己的翻译到齐之前什么也不显示，与从外壳打开时一样。内联脚本只有两段，每一页都相同，哈希写在 `_headers` 的 CSP 里；CSP 没有放宽。
+
+画的时候不读构建机器的时间、语言和时区，所以同一份源码给出同样的字节，`site` 的文件与别的文件一样可以逐字节核对。
+
+CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同，站点构建也是。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上构建一次，必须与 Linux 的清单相同；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版时 `stage` 任务还核对：写清单的那次构建（macOS 上）与二进制内嵌的那份网页（`web` 任务在 Linux 上构建）逐字节相同。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
 
 **清单。** 每次发版，`release.yml` 的 `web` 任务按 Hub 镜像构建网页时同样的命令构建，作为构建产物交给构建二进制的任务；`stage` 任务里的 `scripts/release-public.sh` 用同样的命令再构建一次，用 `scripts/web-manifest.mjs` 写出 `web-manifest.json`（[`docs/releasing.md`](releasing.md)）：
 
 - `files`：每个文件的路径、大小、sha256；
 - `digest`：构建摘要。每个文件一行 `<sha256>  <路径>\n`（即 `sha256sum` 的输出），按路径逐字节排序，整体再取 sha256；
+- `site`：站点构建里普通构建没有、或与它不同的文件，同样是路径、大小、sha256，加上它们自己的 `digest`；页面按去掉标记之后的字节算。`sw.js`（必须是退役 Worker）和没有地址能取到的 `_headers`、`_redirects` 不列：脚本检查的是它们的效果（每一页的 CSP、应用路由的重定向）。它和 `files` 在同一个文件里，所以由同一份证明覆盖；`digest` 仍只算 `files`，Hub 报告的摘要和旧清单都不受影响；
 - `commit`、`ref`、`repository`，以及构建输入：Node 和 pnpm 版本、`SOURCE_DATE_EPOCH`、`.nvmrc`、`package.json`、`pnpm-lock.yaml` 的哈希。
 
 签名与构建分开。构建任务要跑依赖代码（安装、vite、cargo），所以没有签名权限（没有 `id-token`），也拿不到任何密钥。签名的 `attest` 任务只在真正发版时运行（试运行不生成证明），不装依赖、不编译，也不运行任何构建出来的程序，构建产物都先按产出它的任务给的 sha256 核对：它用 GitHub 自己的 `actions/attest-build-provenance` 为发版的每个文件（清单也在内）生成 SLSA 构建来源证明，再为清单单独生成一份；`publish` 任务把清单和这份 bundle（`web-manifest.sigstore.json`）连同发版的其他文件一起发布到本仓库同一标签的 GitHub Release 上。这样任何构建期依赖都拿不到能签证明的 OIDC 令牌。证明把清单绑定到这个仓库、`release.yml` 和发版标签。
@@ -141,7 +158,7 @@ CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同
 - **v0.2.127 之前的发版没有证明。** 它们在发版用的 Mac 上构建，私有仓库也用不了构建证明，所以只附了未证明的 `web-manifest.json`；从 v0.2.127 起，每次发版都由 `release.yml` 构建并证明。对照更早的发版要加 `--allow-unattested`，或者拿自己重建的清单来比（`--manifest`）。
 - **Hub 可能跑着没发过版的网页。** Hub 由运营者手动从选定的提交部署，`/.well-known/droppen-build` 报告的就是这个提交；它不一定是发版标签。如果这个提交里 `web/` 有还没发版的改动，站点的摘要就不在任何发版里，验证会失败。这时按站点报告的提交自己重建。只从发版标签部署 Hub 能彻底避免这种情况。
 - **`my.` 和 `www.` 通常跑着没发过版的网页。** 它们从 `main` 部署（§1），两次发版之间只能对照自己构建的清单（§2），那份清单没有证明。它们也不说自己跑的是哪个提交，所以对不上时，要先排除部署还没换完，才能说它们给的不是 `main` 的构建。
-- **只核对列出的文件。** Hub 可以多放别的路径，但开源代码不会去加载它们，除非外壳或已核对的 JS 引用。外壳只抽查了七个路由；Hub 理论上能在别的路由上给出不同的外壳。
+- **只核对列出的文件。** Hub 可以多放别的路径，但开源代码不会去加载它们，除非外壳或已核对的 JS 引用。外壳只抽查了七个路由；Hub 理论上能在别的路由上给出不同的外壳。站点主机上不存在的地址也只抽查一个随机的，应用的路由只查四个。
 - **只核对检查的主机。** 不给 `--site` 时是 droppen.app 的三个主机。别的主机（如中继）不下发这份网页，不在检查之内。
 - **CSP 只检查脚本来源、`frame-ancestors` 和 `object-src`。** 其它指令（`connect-src`、`style-src` 等）和别的响应头不在证明范围内。普通构建的 CSP 是 Hub 在响应头里给的，不在构建产物里（静态下发的云构建把同一份策略写进 `_headers`，但静态托管是否照发、发成什么样，只有站点当场给的响应头能说明）：验证脚本只能说明它拿到的那几次响应带着这样的 CSP。浏览器第一次打开、Service Worker 还没接管页面时，页面的 CSP 就是 Hub 当时给的那一个；之后离线外壳的 CSP 由 Worker 自己设（§3）。
 - **刚发版、Hub 还没重新部署时，默认检查会失败。** 发版之后到 Hub 换上新构建之前，`droppen.app` 给的是上一次发版的构建，不是最新发版的，默认检查判失败。这时用 `--allow-older`，或 `--release <上一个标签>` 检查它确实是那次发版的构建。
