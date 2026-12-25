@@ -74,6 +74,7 @@ import {
   type LiveSubtask,
 } from "@/features/sessions/session-activity";
 import { BackgroundTaskPanel } from "@/features/sessions/background-panel";
+import { rejectedToolCallIdsOf } from "@/features/sessions/session-permissions";
 import { questionsByToolUse } from "@/features/sessions/session-questions";
 import { usePendingDeliveries } from "@/features/sessions/delivery-preview-view";
 import { SessionAccountBadge } from "@/features/sessions/session-account-badge";
@@ -130,6 +131,7 @@ import {
   PairingContext,
   type QuestionIndex,
   QuestionsContext,
+  RejectedToolCallsContext,
   RunningCallsContext,
   RunningTasksContext,
   StateLiveContext,
@@ -652,6 +654,9 @@ export function SessionDetailInner({
     () => ({ session: subagentSession, answers: answersHere, held: !stateLive, byToolUse: questionsByToolUse(data?.questions) }),
     [answersHere, stateLive, subagentSession, data?.questions],
   );
+  // Tool calls whose interactive permission prompt ended in rejection or
+  // cancellation, held by identity until membership changes.
+  const rejectedToolCalls = useStableIdSet(useMemo(() => rejectedToolCallIdsOf(data?.permissions), [data?.permissions]));
   // Chunking is pure and depends only on the window, so a state frame — which
   // arrives twice a second and leaves `items` untouched — reuses these objects
   // and every memoized row below bails out instead of reconciling.
@@ -1756,6 +1761,7 @@ export function SessionDetailInner({
         <PairingContext.Provider value={pairing}>
         <RunningTasksContext.Provider value={residentTasks}>
         <RunningCallsContext.Provider value={runningCalls}>
+        <RejectedToolCallsContext.Provider value={rejectedToolCalls}>
         <QuestionsContext.Provider value={questionIndex}>
         <LiveContext.Provider value={live}>
         <StateLiveContext.Provider value={stateLive}>
@@ -1832,6 +1838,7 @@ export function SessionDetailInner({
         </StateLiveContext.Provider>
         </LiveContext.Provider>
         </QuestionsContext.Provider>
+        </RejectedToolCallsContext.Provider>
         </RunningCallsContext.Provider>
         </RunningTasksContext.Provider>
         </PairingContext.Provider>
