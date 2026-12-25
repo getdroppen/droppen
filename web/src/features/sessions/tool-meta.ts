@@ -109,15 +109,91 @@ export function extractExitCode(result?: TranscriptItem): string | undefined {
   );
 }
 
-const REJECTED_RE =
-  /user doesn['’]t want to proceed|user rejected|rejected by user|permission denied|approval denied|sandbox denied|blocked by hook|hook_blocked|tool use was cancell?ed|request cancell?ed|interrupted by user/i;
+/**
+ * Pre-execution permission, approval, hook, and user-rejection messages across
+ * Droppen (web/phone deny & cancel, cross-session agent deny, non-interactive
+ * fallback, Codex interactive refusal), Claude Code CLI (TUI deny with or
+ * without custom user reason, auto-mode/safety-check/don't-ask denials,
+ * PreToolUse hook errors, user interrupts), Codex (declined/rejected status,
+ * PreToolUse hook blocks, patch approval rejection, user cancelled MCP calls,
+ * code-cell `Script error:` command rejections), and ACP pre-execution
+ * permission check failures (user or policy denial).
+ *
+ * Anchored to the start of the result headline (plus the immediate next line
+ * of a Codex `Script error:` detail) so an ordinary command or tool failure
+ * whose output mentions "permission denied" (EACCES, SSH publickey, HTTP 403)
+ * or "request cancelled" (upstream peer cancel) stays "failed".
+ */
+const REJECTED_RE = new RegExp(
+  [
+    // Droppen Claude Code web/phone Deny & Cancel (`permissions.rs`)
+    String.raw`^the user denied permission to use\b`,
+    String.raw`^permission request for .+ was cancell?ed\.?$`,
+    // Droppen cross-session `answer_permission` Deny (`agents/routes.rs`)
+    String.raw`^permission for .+ denied by agent\b`,
+    // Droppen non-interactive denial (`questions.rs`) & Claude CLI auto-mode/safety/don't-ask denials
+    String.raw`^permission to use .+ (?:was|has been) (?:auto-)?denied\b`,
+    String.raw`^permission for this (?:action|command) was denied by\b`,
+    // Droppen Codex unexpected approval refusal (`codex/app_server.rs`)
+    String.raw`^interactive requests are not supported by droppen\b`,
+    // ACP pre-execution permission check failure (user or policy denial)
+    String.raw`^permission check failed for `,
+    // Claude CLI TUI rejection (with or without custom user reason) & generic user rejections
+    String.raw`^(?:the )?user doesn['’]t want to proceed\b`,
+    String.raw`^(?:the )?user (?:rejected|declined|denied|cancell?ed)\b`,
+    String.raw`^(?:(?:tool|tool call|tool use|command|exec command|patch|operation|action|request) (?:was )?)?(?:rejected|declined|denied|aborted) by (?:the )?user\b`,
+    String.raw`^execution aborted by (?:the )?user\b`,
+    // Codex patch approval rejection
+    String.raw`^patch rejected: .*rejected by user approval settings\b`,
+    // Explicit permission/approval/sandbox/hook rejections (never bare OS/SSH/HTTP "Permission denied")
+    String.raw`^permission denied (?:by (?:the )?(?:user|policy|agent|hook)|for (?:command|tool|this tool|the tool))\b`,
+    String.raw`^(?:approval|sandbox) denied\b`,
+    String.raw`^PreToolUse:\S+ hook error\b`,
+    String.raw`^(?:command|tool call) blocked by PreToolUse hook\b`,
+    String.raw`^blocked by hook\b`,
+    String.raw`^hook_blocked\b`,
+    // Pre-execution cancellation / user interruption
+    String.raw`^tool (?:use|call) was cancell?ed\b`,
+    String.raw`^request (?:was )?cancell?ed(?:\s+before execution|\s+by (?:the )?user)?\.?$`,
+    String.raw`^\[?(?:request )?interrupted by (?:the )?user\b`,
+    // Codex FileChange bare terminal status when stderr/stdout were empty (`codex_tools.rs`)
+    String.raw`^(?:declined|rejected)$`,
+  ].join("|"),
+  "i",
+);
+
+const SCRIPT_ERROR_HEADLINE_RE = /^script error:$/i;
+const SCRIPT_ERROR_REJECTED_RE = /^exec_command failed.*Rejected\(.*rejected by user/i;
+
+function nextLineAfterScriptError(text: string, detail?: string | null): string | null {
+  const textLines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!textLines[0] || !SCRIPT_ERROR_HEADLINE_RE.test(textLines[0])) return null;
+  if (textLines[1]) return textLines[1];
+  const detailLines = (detail ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!detailLines[0]) return null;
+  return SCRIPT_ERROR_HEADLINE_RE.test(detailLines[0]) ? (detailLines[1] ?? null) : detailLines[0];
+}
 
 function looksRejected(item: TranscriptItem, result?: TranscriptItem): boolean {
   // For a tool call, only inspect its result — never its input arguments (e.g.
   // a Grep pattern or Bash script mentioning "user rejected" or "permission denied").
-  const sources = item.kind === "tool_use" ? [result?.text, result?.detail] : [item.text, item.detail];
-  for (const text of sources) {
-    if (text && REJECTED_RE.test(text)) return true;
+  const target = item.kind === "tool_use" ? result : item;
+  if (!target) return false;
+  const text = target.text.trim();
+  if (text && REJECTED_RE.test(text)) return true;
+  const scriptErrorNext = nextLineAfterScriptError(text, target.detail);
+  if (scriptErrorNext && SCRIPT_ERROR_REJECTED_RE.test(scriptErrorNext)) return true;
+  // Inspect detail only when the headline is empty or a placeholder so a
+  // multi-line command failure containing rejection words stays failed.
+  if (!text || text === "(empty)" || text === "no output") {
+    const detail = target.detail?.trim();
+    if (detail && REJECTED_RE.test(detail)) return true;
   }
   return false;
 }
@@ -132,6 +208,7 @@ export function classifyToolStatus(
   result?: TranscriptItem,
   live = false,
   ack?: AsyncLaunchAck | null,
+  permissionRejected = false,
 ): ToolStatus {
   const isUse = item.kind === "tool_use";
   const exitSource = isUse ? result : item;
@@ -141,7 +218,11 @@ export function classifyToolStatus(
   if (errored) {
     // A non-zero exit code means the command actually ran and failed; never
     // reclassify it as a pre-execution rejection.
-    const kind = nonZeroExit ? "failed" : looksRejected(item, result) ? "rejected" : "failed";
+    const kind = nonZeroExit
+      ? "failed"
+      : permissionRejected || looksRejected(item, result)
+        ? "rejected"
+        : "failed";
     return exitCode !== undefined ? { kind, exitCode } : { kind };
   }
   const launchAck = ack !== undefined ? ack : exitSource ? asyncLaunchAckOf(exitSource) : null;
@@ -194,6 +275,65 @@ export function formatToolDuration(ms: number | null): string | null {
   if (ms < 9_950) return `${(ms / 1000).toFixed(1)}s`;
   if (ms < 59_500) return `${Math.round(ms / 1000)}s`;
   return formatDuration(Math.round(ms / 1000) * 1000);
+}
+
+export interface StepGroupOutcomes {
+  failedCount: number;
+  rejectedCount: number;
+  duration: string | null;
+}
+
+/** Count failed/rejected calls and wall-clock span across a folded step group. */
+export function summarizeStepGroupOutcomes(
+  items: readonly TranscriptItem[],
+  resultFor: ReadonlyMap<string, TranscriptItem>,
+  consumed: ReadonlySet<TranscriptItem>,
+  externalResults?: ReadonlyMap<string, TranscriptItem>,
+  rejectedToolCalls?: ReadonlySet<string>,
+): StepGroupOutcomes {
+  let failedCount = 0;
+  let rejectedCount = 0;
+  let minMs = Number.POSITIVE_INFINITY;
+  let maxMs = Number.NEGATIVE_INFINITY;
+  const recordTs = (ts: string | null | undefined) => {
+    if (!ts) return;
+    const ms = Date.parse(ts);
+    if (Number.isNaN(ms)) return;
+    if (ms < minMs) minMs = ms;
+    if (ms > maxMs) maxMs = ms;
+  };
+  for (const item of items) {
+    recordTs(item.timestamp);
+    if (item.kind === "tool_use") {
+      const result = item.toolUseId
+        ? (resultFor.get(item.toolUseId) ?? externalResults?.get(item.toolUseId))
+        : undefined;
+      recordTs(result?.timestamp);
+      const status = classifyToolStatus(
+        item,
+        result,
+        false,
+        undefined,
+        Boolean(item.toolUseId && rejectedToolCalls?.has(item.toolUseId)),
+      );
+      if (status.kind === "failed") failedCount++;
+      else if (status.kind === "rejected") rejectedCount++;
+    } else if (item.kind === "tool_result" && !consumed.has(item)) {
+      const status = classifyToolStatus(
+        item,
+        undefined,
+        false,
+        undefined,
+        Boolean(item.resultOf && rejectedToolCalls?.has(item.resultOf)),
+      );
+      if (status.kind === "failed") failedCount++;
+      else if (status.kind === "rejected") rejectedCount++;
+    }
+  }
+  const duration = formatToolDuration(
+    Number.isFinite(minMs) && Number.isFinite(maxMs) && maxMs >= minMs ? maxMs - minMs : null,
+  );
+  return { failedCount, rejectedCount, duration };
 }
 
 const SUMMARY_JSON_KEYS = [
