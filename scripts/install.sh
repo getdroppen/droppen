@@ -9,7 +9,7 @@
 #   curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh      ... and join your account
 #   curl -fsSL https://droppen.app/install.sh | sh -s -- --code -           (the same, typing the code)
 #   curl -fsSL https://droppen.app/install.sh | sh -s -- --system           Linux: a system service
-#   curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall        uninstall (keeps your data)
+#   curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall        uninstall (stops running sessions, keeps your data)
 #
 # What it does, for the user who runs it:
 #   1. downloads the latest release (or $DROPPEN_VERSION) for this OS and CPU from
@@ -109,6 +109,19 @@ step() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf '\nerror: %s\n' "$*" >&2; exit 1; }
 
+# Follow POSIX message-locale precedence (LC_ALL > LC_MESSAGES > LANG): show
+# Chinese notes only under a zh* locale; everywhere else stay in English.
+is_zh_locale() {
+  case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+    [zZ][hH]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+say_zh() {
+  if is_zh_locale; then say "$*"; fi
+}
+
 usage() {
   cat <<'EOF'
 Droppen server installer for macOS and Linux, for background and headless use.
@@ -119,12 +132,12 @@ https://github.com/getdroppen/droppen/releases/latest
   curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh    ... and join your account
   curl -fsSL https://droppen.app/install.sh | sh -s -- --code -         (the same, typing the code)
   curl -fsSL https://droppen.app/install.sh | sh -s -- --system         Linux: a system service (sudo)
-  curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall      uninstall (keeps your data)
+  curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall      uninstall (stops running sessions, keeps your data)
 
 Options:
   --code -      ask for the one-time code on the terminal, without echo
   --system      Linux: a system service that starts at boot and runs as you
-  --uninstall   stop and remove the service and the server; keep the data
+  --uninstall   stop the service and any running terminals/agent sessions for this instance, remove the server; keep the data
   -h, --help    this text
 
 Settings (environment):
@@ -221,7 +234,7 @@ ours() { [ -f "$MARKER" ]; }
 # of this shell's environment (an APP_INSTANCE or APP_HOME_DIR here must not
 # redirect it).
 run_bin() {
-  (cd "$HOME" && env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" "$RUN_BIN" "$@")
+  (cd "$HOME" && env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG="${LANG:-C.UTF-8}" DROPPEN_RUN_AS="$CMD_NAME" "$RUN_BIN" "$@")
 }
 
 sha256_of() {
@@ -392,7 +405,7 @@ refuse_conflict() {
   report_others
   say ""
   say "Found an existing install: $CONFLICT."
-  say "发现已有的安装，本脚本不会改动它。"
+  say_zh "发现已有的安装，本脚本不会改动它。"
   say "Nothing was changed. This installer only manages a server it installed itself"
   say "($LABEL). Keep using the existing one, or remove it first."
   exit 1
@@ -484,10 +497,13 @@ download_and_verify() {
   mkdir "$TMP/x"
   tar -xzf "$TMP/$ASSET" -C "$TMP/x" "$MEMBER" || die "$ASSET does not contain $MEMBER"
   # Run from beside the installed binary, not from $TMP: a /tmp mounted
-  # noexec runs nothing. Not a .staging-* name, which a starting server sweeps.
+  # noexec runs nothing. Keep the basename `droppen` so the binary picks its
+  # Droppen name (and `droppen:` error prefix) from argv[0]. Not a .staging-*
+  # name, which a starting server sweeps.
   mkdir -p "$BIN_DIR"
-  NEW=$BIN_DIR/.installer-new
-  STAGED=$NEW
+  STAGED_DIR=$(mktemp -d "$BIN_DIR/.installer-new.XXXXXX")
+  NEW=$STAGED_DIR/$CMD_NAME
+  STAGED=$STAGED_DIR
   cp "$TMP/x/$MEMBER" "$NEW"
   chmod 755 "$NEW"
   [ "$OS" != macos ] || xattr -d com.apple.quarantine "$NEW" 2>/dev/null || true
@@ -517,12 +533,19 @@ choose_port() {
   done
 }
 
+# Remove any staged binaries left behind by this or an earlier interrupted run.
+cleanup_old_staged() {
+  rm -rf "$BIN_DIR/.installer-new" "$BIN_DIR"/.installer-new.*
+  STAGED=""
+}
+
 # Make the downloaded binary the installed one. A changed binary leaves
 # `restart=1` in the marker until the service has restarted into it, so a run
 # that stops in between still restarts on the next one.
 install_binary() {
   mkdir -p "$BIN_DIR"
   if [ -f "$BIN" ] && cmp -s "$NEW" "$BIN"; then
+    cleanup_old_staged
     say "Already installed: $NEW_VERSION"
     return 0
   fi
@@ -537,6 +560,7 @@ install_binary() {
   write_marker
   # Staged beside it, then renamed: the installed path is never half written.
   mv -f "$NEW" "$BIN"
+  cleanup_old_staged
   if [ -n "$OLD_VERSION" ]; then
     say "Upgraded $OLD_VERSION -> $NEW_VERSION"
   else
@@ -600,12 +624,16 @@ ensure_account() {
   USER_NAME=$(default_user)
   if (: </dev/tty) 2>/dev/null; then
     say "Choose a password for this server's local page (user: $USER_NAME, at least 12 characters)."
-    say "为这台设备上的 Droppen 本地页面设置密码（用户名 ${USER_NAME}，至少 12 个字符）。"
+    say_zh "为这台设备上的 Droppen 本地页面设置密码（用户名 ${USER_NAME}，至少 12 个字符）。"
     tries=0
     until run_bin user add "$USER_NAME" --instance "$INSTANCE" </dev/tty; do
       tries=$((tries + 1))
       [ "$tries" -lt 3 ] || die "no account was created (the page would wait in its setup state, and adding this device to Droppen needs one). $(nothing_changed) Run the installer again."
-      say "Try again. / 请重试。"
+      if is_zh_locale; then
+        say "Try again. / 请重试。"
+      else
+        say "Try again."
+      fi
     done
     ACCOUNT_NOTE="$USER_NAME, with the password you just chose"
     return 0
@@ -672,7 +700,7 @@ enroll() {
     service_halt
   fi
   say "Keep the my.droppen.app page that showed the code open: it adds this device by itself. Waiting up to 10 minutes..."
-  say "请保持显示该代码的 my.droppen.app 页面打开，它会自动添加这台设备（最多等待 10 分钟）。"
+  say_zh "请保持显示该代码的 my.droppen.app 页面打开，它会自动添加这台设备（最多等待 10 分钟）。"
   # The command's exit status says how it ended (`agent enroll --help`): 0 the
   # device is added, 76 the hub took the code and the page has not added the
   # device yet, 75 another process holds this instance's lock (the code was
@@ -1190,7 +1218,7 @@ on_exit() {
   trap '' INT TERM HUP
   resume_halted || true
   rm -rf "$TMP"
-  [ -z "$STAGED" ] || rm -f "$STAGED"
+  [ -z "${STAGED:-}" ] || rm -rf "$STAGED"
 }
 
 do_install() {
@@ -1250,13 +1278,13 @@ do_install() {
   say ""
   if [ "$SERVICE" = none ] && [ -z "$RUNNING_BY_HAND" ]; then
     say "Droppen $VERSION is installed. There is no systemd user session here, so nothing starts it."
-    say "Droppen $VERSION 已安装；这里没有 systemd 用户会话，需要你自己启动它。"
+    say_zh "Droppen $VERSION 已安装；这里没有 systemd 用户会话，需要你自己启动它。"
     say "Start it now, and from your init system at boot:"
     say ""
     say "    $(manual_command)"
   else
     say "Droppen $VERSION is running on 127.0.0.1:$PORT."
-    say "Droppen $VERSION 已在 127.0.0.1:$PORT 运行。"
+    say_zh "Droppen $VERSION 已在 127.0.0.1:$PORT 运行。"
   fi
   say ""
   if [ -n "$ENROLLED" ]; then
@@ -1285,14 +1313,638 @@ do_install() {
     say ""
     say "This is the server, for background and headless use. For everyday use, the"
     say "Droppen desktop App is recommended: $RELEASES_URL/releases/latest"
-    say "这是后台/无界面使用的服务端；日常使用推荐 Droppen 桌面 App（同一发布页）。"
+    say_zh "这是后台/无界面使用的服务端；日常使用推荐 Droppen 桌面 App（同一发布页）。"
   fi
 }
 
 # ---------------------------------------------------------------- uninstall
 
+# Canonical directory path, POSIX-portable (no `readlink -f`).
+real_dir() {
+  [ -d "$1" ] || return 1
+  (cd "$1" 2>/dev/null && pwd -P)
+}
+
+UNINSTALL_TMP=""
+
+cleanup_uninstall_tmp() {
+  [ -z "${UNINSTALL_TMP:-}" ] || rm -rf "$UNINSTALL_TMP"
+  UNINSTALL_TMP=""
+}
+
+uninstall_on_exit() {
+  trap '' INT TERM HUP
+  cleanup_uninstall_tmp
+}
+
+# Process table snapshot: pid ppid uid pgid args (untruncated where supported).
+# Deliberately does NOT set LC_ALL=C so non-ASCII paths in args are not escaped.
+list_procs() {
+  ps -ww -eo pid=,ppid=,uid=,pgid=,args= 2>/dev/null || ps -eo pid=,ppid=,uid=,pgid=,args= 2>/dev/null || true
+}
+
+# Executable path from /proc on Linux, if readable. Uses `-L` so a binary
+# replaced while a shim stayed running ("... (deleted)") is still read.
+proc_exe() { # pid
+  [ "$OS" = linux ] && [ -L "/proc/$1/exe" ] || return 1
+  readlink "/proc/$1/exe" 2>/dev/null
+}
+
+# Path to Linux /proc/<pid>/stat (separated so unit tests can feed synthetic stat lines).
+proc_stat_file() { # pid
+  printf '/proc/%s/stat' "$1"
+}
+
+# Process start-time token:
+# - Linux: field 22 of /proc/<pid>/stat (ticks since boot, immune to wall-clock
+#   steps, matching droppen-base's procs::start_token), parsed after the last
+#   ')' so process names containing spaces or parentheses do not shift fields.
+#   Falls back to `LC_ALL=C ps -o lstart=` when /proc/<pid>/stat is absent.
+# - macOS: `LC_ALL=C ps -o lstart=` (queried separately from `list_procs` so
+#   lstart formatting stays locale-independent without escaping args paths).
+proc_start() { # pid
+  if [ "$OS" = linux ]; then
+    ps_stat=$(proc_stat_file "$1")
+    if [ -r "$ps_stat" ]; then
+      awk '
+        {
+          s = $0
+          last = 0
+          for (i = length(s); i >= 1; i--) {
+            if (substr(s, i, 1) == ")") { last = i; break }
+          }
+          if (last == 0) next
+          rest = substr(s, last + 1)
+          sub(/^[ \t]+/, "", rest)
+          n = split(rest, f, /[ \t]+/)
+          if (n >= 20 && f[20] ~ /^[0-9]+$/) print f[20]
+        }
+      ' "$ps_stat" 2>/dev/null
+      return 0
+    fi
+  fi
+  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# Live ppid and pgid of `pid`, as "<ppid> <pgid>".
+proc_ppid_pgid() { # pid
+  ps -o ppid=,pgid= -p "$1" 2>/dev/null | awk 'NR == 1 { print $1, $2 }'
+}
+
+# Live pgid of `pid`.
+proc_pgid() { # pid
+  ps -o pgid=,ppid= -p "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'
+}
+
+# Live args of `pid` (trimmed identically to the awk snapshot: ASCII spaces/tabs only).
+proc_args() { # pid
+  ps -o args= -p "$1" 2>/dev/null | awk '{ sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print }'
+}
+
+# Whether `path` names the executable this installer's server runs (including
+# the `droppen` link, `.prev`/`.bad` rollback copies, canonicalized HOME, and
+# Linux's ` (deleted)` suffix).
+is_our_shim_exe() { # path
+  shim_exe=${1% (deleted)}
+  case "$shim_exe" in
+    "$BIN" | "$CMD" | "$BIN.prev" | "$BIN.bad" | "$REAL_BIN" | "$REAL_CMD" | "$REAL_BIN.prev" | "$REAL_BIN.bad")
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+shim_count_label() { # pty_count, session_count
+  parts=""
+  if [ "$1" -gt 0 ]; then
+    if [ "$1" -eq 1 ]; then parts="1 terminal"; else parts="$1 terminals"; fi
+  fi
+  if [ "$2" -gt 0 ]; then
+    if [ "$2" -eq 1 ]; then ses="1 agent session"; else ses="$2 agent sessions"; fi
+    parts="${parts:+$parts and }$ses"
+  fi
+  printf '%s' "$parts"
+}
+
+shim_kind_label() { # pty | session
+  if [ "$1" = pty ]; then printf 'terminal'; else printf 'agent session'; fi
+}
+
+# Whether a pid is still running (not gone and not a zombie waiting to be reaped).
+pid_alive() { # pid
+  kill -0 "$1" 2>/dev/null || return 1
+  case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d '[:space:]')" in
+    "" | Z*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Strict fail-closed identity check (same contract as droppen-base's
+# is_same_process_strict): true ONLY when pid > 1 is live (non-zombie) AND both
+# recorded and current start-time tokens are non-empty and identical.
+same_proc_strict() { # pid, recorded_start
+  sp_pid=$1; sp_rec=$2
+  [ -n "$sp_pid" ] && [ "$sp_pid" -gt 1 ] && [ "$sp_pid" != "$$" ] || return 1
+  [ -n "$sp_rec" ] || return 1
+  pid_alive "$sp_pid" || return 1
+  sp_now=$(proc_start "$sp_pid" || true)
+  [ -n "$sp_now" ] && [ "$sp_now" = "$sp_rec" ]
+}
+
+# Signal a verified child (its process group ONLY while the recorded group
+# leader itself still passes same_proc_strict; never signal -pgid once the
+# leader is gone or its pid has been reused). Appends to SIGNALED_GROUPS when
+# a process group was signalled so same-group members are not signalled twice,
+# and increments SIGNALS_SENT whenever a signal is issued.
+signal_verified_child() { # signal, cpid, cpgid, cstart, my_pgid
+  sv_sig=$1; sv_pid=$2; sv_pgid=$3; sv_start=$4; sv_my_pg=$5
+  same_proc_strict "$sv_pid" "$sv_start" || return 0
+  if [ -n "$sv_pgid" ] && [ "$sv_pgid" = "$sv_pid" ] && [ "$sv_pgid" -gt 1 ] && [ "$sv_pgid" != "$sv_my_pg" ]; then
+    kill "-$sv_sig" "-$sv_pgid" 2>/dev/null || true
+    SIGNALED_GROUPS="${SIGNALED_GROUPS} ${sv_pgid} "
+    SIGNALS_SENT=$((SIGNALS_SENT + 1))
+  else
+    kill "-$sv_sig" "$sv_pid" 2>/dev/null || true
+    SIGNALS_SENT=$((SIGNALS_SENT + 1))
+  fi
+}
+
+# Signal one verified process (shim or recorded group member).
+signal_verified_pid() { # signal, pid, recorded_start
+  same_proc_strict "$2" "$3" || return 0
+  kill "-$1" "$2" 2>/dev/null || true
+  SIGNALS_SENT=$((SIGNALS_SENT + 1))
+}
+
+# Whether any confirmed shim, child, or recorded group member is still alive
+# with its original start-time identity.
+any_verified_alive() { # shims_file, children_file, members_file
+  ava_tab=$(printf '\t')
+  while IFS="$ava_tab" read -r ava_pid ava_start; do
+    [ -n "$ava_pid" ] || continue
+    same_proc_strict "$ava_pid" "$ava_start" && return 0
+  done <"$1"
+  while IFS="$ava_tab" read -r ava_pid ava_pgid ava_start; do
+    [ -n "$ava_pid" ] || continue
+    same_proc_strict "$ava_pid" "$ava_start" && return 0
+  done <"$2"
+  while IFS="$ava_tab" read -r ava_pid ava_pgid ava_start; do
+    [ -n "$ava_pid" ] || continue
+    same_proc_strict "$ava_pid" "$ava_start" && return 0
+  done <"$3"
+  return 1
+}
+
+# Stop detached `pty-shim` (terminals) and `session-shim` (agent sessions) that
+# outlive the service by design (`KillMode=process` on systemd,
+# `AbandonProcessGroup` on launchd) — only for THIS user, THIS binary, and THIS
+# instance. Processes whose ownership cannot be proven are left alone and
+# reported. Best-effort: internal failures warn and let uninstall finish.
+# Never prompts, so unattended `--uninstall` runs to completion.
+stop_instance_shims() {
+  command -v ps >/dev/null 2>&1 || return 0
+  MY_UID=$(id -u)
+  MY_PGID=$(ps -o pgid= -p "$$" 2>/dev/null | tr -dc '0-9' || true)
+  REAL_BIN_DIR=$(real_dir "$BIN_DIR" || printf '%s' "$BIN_DIR")
+  REAL_BIN=$REAL_BIN_DIR/$BIN_NAME
+  REAL_CMD=$REAL_BIN_DIR/$CMD_NAME
+  INSTANCE_DIR=$DATA_DIR/instances/$INSTANCE
+  REAL_DATA_DIR=$(real_dir "$DATA_DIR" || printf '%s' "$DATA_DIR")
+  REAL_INSTANCE_DIR=$REAL_DATA_DIR/instances/$INSTANCE
+
+  UNINSTALL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/droppen-uninstall.XXXXXX" 2>/dev/null || true)
+  if [ -z "$UNINSTALL_TMP" ] || [ ! -d "$UNINSTALL_TMP" ]; then
+    UNINSTALL_TMP=""
+    warn "could not create a temporary directory to check running terminals/sessions; continuing uninstall"
+    return 0
+  fi
+
+  shim_tmp=$UNINSTALL_TMP/classified
+  shims_file=$UNINSTALL_TMP/shims
+  children_file=$UNINSTALL_TMP/children
+  members_file=$UNINSTALL_TMP/members
+  uncertain_tmp=$UNINSTALL_TMP/uncertain
+  self_tmp=$UNINSTALL_TMP/self
+  # Use `printf ''` rather than `:` (a POSIX special built-in whose redirection
+  # error aborts dash immediately even inside `if` / `||`).
+  if ! (printf '' >"$shims_file" && printf '' >"$children_file" && printf '' >"$members_file" && printf '' >"$uncertain_tmp" && printf '' >"$self_tmp") 2>/dev/null; then
+    warn "could not create temporary files to check running terminals/sessions; continuing uninstall"
+    cleanup_uninstall_tmp
+    return 0
+  fi
+
+  # Pass paths via ENVIRON rather than `awk -v` so backslashes in HOME stay literal.
+  if ! list_procs | \
+    SHIM_MY_UID="$MY_UID" \
+    SHIM_MY_PID="$$" \
+    SHIM_CONFLICT="${CONFLICT:-}" \
+    SHIM_BIN1="$BIN" \
+    SHIM_BIN2="$CMD" \
+    SHIM_BIN3="$REAL_BIN" \
+    SHIM_BIN4="$REAL_CMD" \
+    SHIM_INST1="$INSTANCE_DIR" \
+    SHIM_INST2="$REAL_INSTANCE_DIR" \
+    SHIM_INSTANCE="$INSTANCE" \
+    awk '
+    function strip_known(str, p1, p2,    pos) {
+      if (p1 != "") {
+        while ((pos = index(str, p1)) > 0) {
+          str = substr(str, 1, pos - 1) substr(str, pos + length(p1))
+        }
+      }
+      if (p2 != "" && p2 != p1) {
+        while ((pos = index(str, p2)) > 0) {
+          str = substr(str, 1, pos - 1) substr(str, pos + length(p2))
+        }
+      }
+      return str
+    }
+    BEGIN {
+      my_uid = ENVIRON["SHIM_MY_UID"]
+      my_pid = ENVIRON["SHIM_MY_PID"]
+      conflict = ENVIRON["SHIM_CONFLICT"]
+      bin1 = ENVIRON["SHIM_BIN1"]
+      bin2 = ENVIRON["SHIM_BIN2"]
+      bin3 = ENVIRON["SHIM_BIN3"]
+      bin4 = ENVIRON["SHIM_BIN4"]
+      inst1 = ENVIRON["SHIM_INST1"]
+      inst2 = ENVIRON["SHIM_INST2"]
+      inst_name = ENVIRON["SHIM_INSTANCE"]
+
+      bins[bin1] = 1
+      if (bin2 != "") bins[bin2] = 1
+      if (bin3 != "") bins[bin3] = 1
+      if (bin4 != "") bins[bin4] = 1
+      bins[bin1 ".prev"] = 1
+      bins[bin1 ".bad"] = 1
+      if (bin3 != "") {
+        bins[bin3 ".prev"] = 1
+        bins[bin3 ".bad"] = 1
+      }
+    }
+    {
+      if (NF < 5) next
+      pid = $1; ppid = $2; uid = $3; pgid = $4
+      if (pid !~ /^[0-9]+$/ || ppid !~ /^[0-9]+$/ || uid !~ /^[0-9]+$/ || pgid !~ /^[0-9]+$/) next
+      all_ppid[pid] = ppid
+      all_pgid[pid] = pgid
+      if (uid != my_uid) next
+      args = $0
+      sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+/, "", args)
+      n_mine++
+      mine_pid[n_mine] = pid
+      mine_args[pid] = args
+    }
+    END {
+      cur = my_pid
+      hops = 0
+      while (cur != "" && cur != "0" && cur != "1" && hops < 128) {
+        if (cur in ancestors) break
+        ancestors[cur] = 1
+        cur = all_ppid[cur]
+        hops++
+      }
+      my_pgid = all_pgid[my_pid]
+
+      for (i = 1; i <= n_mine; i++) {
+        pid = mine_pid[i]
+        if (pid == my_pid) continue
+        args = mine_args[pid]
+
+        exe_ok = 0
+        kind = ""
+        rest = ""
+        exe_head = ""
+        for (b in bins) {
+          if (b == "") continue
+          p_pty = b " pty-shim"
+          p_ses = b " session-shim"
+          if (args == p_pty || substr(args, 1, length(p_pty) + 1) == p_pty " ") {
+            exe_ok = 1; kind = "pty"; exe_head = b; rest = substr(args, length(p_pty) + 2); break
+          }
+          if (args == p_ses || substr(args, 1, length(p_ses) + 1) == p_ses " ") {
+            exe_ok = 1; kind = "session"; exe_head = b; rest = substr(args, length(p_ses) + 2); break
+          }
+        }
+        if (!exe_ok) {
+          clean_args = strip_known(args, inst1, inst2)
+          sep = index(clean_args, " -- ")
+          # Inspect before the command separator so shells/commands mentioning
+          # pty-shim after `--` are never misread.
+          head_limit = (sep > 0) ? index(args, " -- ") : 0
+          head = (head_limit > 0) ? substr(args, 1, head_limit - 1) : args
+          idx_pty = index(head, " pty-shim ")
+          idx_ses = index(head, " session-shim ")
+          if (idx_pty > 0 && (idx_ses == 0 || idx_pty < idx_ses)) {
+            kind = "pty"; exe_head = substr(args, 1, idx_pty - 1); rest = substr(args, idx_pty + length(" pty-shim "))
+          } else if (idx_ses > 0) {
+            kind = "session"; exe_head = substr(args, 1, idx_ses - 1); rest = substr(args, idx_ses + length(" session-shim "))
+          } else {
+            continue
+          }
+        }
+
+        sub_dir = (kind == "pty") ? "/pty-shims/" : "/session-shims/"
+        pref1 = inst1 sub_dir
+        pref2 = (inst2 != "") ? (inst2 sub_dir) : ""
+
+        # Locate --exit-file before the `--` command separator. Match our exact
+        # instance prefix first so a HOME containing ` --` still parses cleanly.
+        exit_file = ""
+        inst_ok = 0
+        padded = " " rest
+        ef_pos = index(padded, " --exit-file ")
+        ef_len = length(" --exit-file ")
+        if (ef_pos == 0) {
+          ef_pos = index(padded, " --exit-file=")
+          ef_len = length(" --exit-file=")
+        }
+        if (ef_pos > 0) {
+          before_ef = substr(padded, 1, ef_pos - 1)
+          before_ef_clean = strip_known(before_ef, inst1, inst2)
+          if (index(before_ef_clean, " -- ") == 0) {
+            after = substr(padded, ef_pos + ef_len)
+            if (substr(after, 1, length(pref1)) == pref1) {
+              tail = substr(after, length(pref1) + 1)
+              sub(/[ \t].*$/, "", tail)
+              exit_file = pref1 tail
+              if (tail != "" && index(tail, "/") == 0 && index(exit_file, "/../") == 0 && substr(exit_file, length(exit_file) - 2) != "/..") {
+                inst_ok = 1
+              }
+            } else if (pref2 != "" && substr(after, 1, length(pref2)) == pref2) {
+              tail = substr(after, length(pref2) + 1)
+              sub(/[ \t].*$/, "", tail)
+              exit_file = pref2 tail
+              if (tail != "" && index(tail, "/") == 0 && index(exit_file, "/../") == 0 && substr(exit_file, length(exit_file) - 2) != "/..") {
+                inst_ok = 1
+              }
+            } else {
+              sep = index(after, " -- ")
+              ef_chunk = (sep > 0) ? substr(after, 1, sep - 1) : after
+              next_opt = index(ef_chunk, " --")
+              exit_file = (next_opt > 0) ? substr(ef_chunk, 1, next_opt - 1) : ef_chunk
+              sub(/[ \t]+$/, "", exit_file)
+            }
+          }
+        }
+
+        if (exe_ok && inst_ok && conflict == "") {
+          is_self = (pid in ancestors) ? 1 : 0
+          children = ""
+          delete child_seen
+          delete child_pgids
+          for (j = 1; j <= n_mine; j++) {
+            cpid = mine_pid[j]
+            if (all_ppid[cpid] != pid) continue
+            if (cpid in ancestors || (my_pgid != "" && all_pgid[cpid] == my_pgid)) {
+              is_self = 1
+            }
+            cpg = all_pgid[cpid]
+            child_seen[cpid] = 1
+            if (cpg == cpid && cpg != "" && cpg != "0" && cpg != "1" && cpg != my_pgid) {
+              child_pgids[cpg] = 1
+            }
+            entry = cpid ":" cpg
+            children = (children == "") ? entry : (children "," entry)
+          }
+          members = ""
+          for (j = 1; j <= n_mine; j++) {
+            mpid = mine_pid[j]
+            if (mpid == pid || mpid == my_pid || (mpid in child_seen)) continue
+            if (!(all_pgid[mpid] in child_pgids)) continue
+            if (mpid in ancestors) {
+              is_self = 1
+              continue
+            }
+            mentry = mpid ":" all_pgid[mpid]
+            members = (members == "") ? mentry : (members "," mentry)
+          }
+          if (is_self) {
+            printf "SELF\t%s\t%s\n", kind, pid
+          } else {
+            clean_snap = args
+            sub(/^[ \t]+/, "", clean_snap)
+            sub(/[ \t]+$/, "", clean_snap)
+            c_out = (children == "") ? "-" : children
+            m_out = (members == "") ? "-" : members
+            printf "MATCH\t%s\t%s\t%s\t%s\t%s\n", kind, pid, c_out, m_out, clean_snap
+          }
+        } else if (exe_ok && inst_ok && conflict != "") {
+          printf "UNCERTAIN\t%s\t%s\t%s\n", kind, pid, conflict
+        } else if (exe_ok && exit_file == "") {
+          printf "UNCERTAIN\t%s\t%s\tcould not confirm its instance directory\n", kind, pid
+        } else if (!exe_ok && inst_ok) {
+          printf "UNCERTAIN\t%s\t%s\tstarted by a different binary\n", kind, pid
+        } else if (!exe_ok && !inst_ok && exit_file != "") {
+          # Under LC_ALL=C with a non-ASCII HOME, ps may mangle the leading HOME
+          # bytes while leaving the fixed suffix intact: warn instead of ignoring.
+          rel_suf = "/.local/share/remote-hand/instances/" inst_name sub_dir
+          suf_pos = index(exit_file, rel_suf)
+          if (suf_pos > 0) {
+            suf_tail = substr(exit_file, suf_pos + length(rel_suf))
+            if (suf_tail != "" && index(suf_tail, "/") == 0 && (exe_head ~ /\/\.local\/share\/remote-hand\/bin\/(remote-hand-server(\.(prev|bad))?|droppen)$/)) {
+              printf "UNCERTAIN\t%s\t%s\tcould not verify full path\n", kind, pid
+            }
+          }
+        }
+      }
+    }
+  ' >"$shim_tmp"; then
+    warn "could not inspect running terminals/sessions; continuing uninstall"
+    cleanup_uninstall_tmp
+    return 0
+  fi
+
+  pty_count=0
+  ses_count=0
+  TAB=$(printf '\t')
+  while IFS="$TAB" read -r tag kind pid children_spec members_spec snap_args; do
+    [ -n "$tag" ] || continue
+    case "$tag" in
+      MATCH)
+        [ "$children_spec" != - ] || children_spec=""
+        [ "$members_spec" != - ] || members_spec=""
+        # Record start time FIRST, then re-verify identity against the live
+        # process so a pid reused between the snapshot and here is never
+        # recorded under its new owner's start time.
+        sstart=$(proc_start "$pid" || true)
+        if [ -z "$sstart" ]; then
+          if pid_alive "$pid"; then
+            printf '%s\t%s\tcould not read start time\n' "$kind" "$pid" >>"$uncertain_tmp"
+          fi
+          continue
+        fi
+        if [ "$OS" = linux ]; then
+          exe=$(proc_exe "$pid" || true)
+          if [ -z "$exe" ]; then
+            if pid_alive "$pid"; then
+              printf '%s\t%s\tcould not verify /proc/%s/exe\n' "$kind" "$pid" "$pid" >>"$uncertain_tmp"
+            fi
+            continue
+          fi
+          if ! is_our_shim_exe "$exe"; then
+            printf '%s\t%s\texecutable %s does not match %s\n' "$kind" "$pid" "$exe" "$BIN" >>"$uncertain_tmp"
+            continue
+          fi
+        else
+          cur_args=$(proc_args "$pid" || true)
+          if [ -z "$cur_args" ] || [ "$cur_args" != "$snap_args" ]; then
+            if pid_alive "$pid"; then
+              printf '%s\t%s\tcommand line no longer matches snapshot\n' "$kind" "$pid" >>"$uncertain_tmp"
+            fi
+            continue
+          fi
+        fi
+        printf '%s\t%s\n' "$pid" "$sstart" >>"$shims_file"
+        confirmed_groups=""
+        if [ -n "$children_spec" ]; then
+          old_ifs=$IFS
+          IFS=,
+          for spec in $children_spec; do
+            [ -n "$spec" ] || continue
+            cpid=${spec%%:*}
+            cpgid=${spec#*:}
+            cstart=$(proc_start "$cpid" || true)
+            [ -n "$cstart" ] || continue
+            # Re-verify parent and process group AFTER reading start time.
+            cur_pair=$(proc_ppid_pgid "$cpid" || true)
+            if [ "$cur_pair" = "$pid $cpgid" ]; then
+              printf '%s\t%s\t%s\n' "$cpid" "$cpgid" "$cstart" >>"$children_file"
+              if [ -n "$cpgid" ] && [ "$cpgid" = "$cpid" ] && [ "$cpgid" -gt 1 ] && [ "$cpgid" != "$MY_PGID" ]; then
+                confirmed_groups="${confirmed_groups} ${cpgid} "
+              fi
+            fi
+          done
+          IFS=$old_ifs
+        fi
+        if [ -n "$members_spec" ]; then
+          old_ifs=$IFS
+          IFS=,
+          for mspec in $members_spec; do
+            [ -n "$mspec" ] || continue
+            mpid=${mspec%%:*}
+            mpgid=${mspec#*:}
+            # Only record group members whose group leader passed verification.
+            case "$confirmed_groups" in *" $mpgid "*) ;; *) continue ;; esac
+            mstart=$(proc_start "$mpid" || true)
+            [ -n "$mstart" ] || continue
+            # Re-verify process group AFTER reading start time.
+            cur_mpgid=$(proc_pgid "$mpid" || true)
+            if [ "$cur_mpgid" = "$mpgid" ]; then
+              printf '%s\t%s\t%s\n' "$mpid" "$mpgid" "$mstart" >>"$members_file"
+            fi
+          done
+          IFS=$old_ifs
+        fi
+        if [ "$kind" = pty ]; then
+          pty_count=$((pty_count + 1))
+        else
+          ses_count=$((ses_count + 1))
+        fi ;;
+      SELF)
+        printf '%s\t%s\n' "$kind" "$pid" >>"$self_tmp" ;;
+      UNCERTAIN)
+        printf '%s\t%s\t%s\n' "$kind" "$pid" "$children_spec" >>"$uncertain_tmp" ;;
+    esac
+  done <"$shim_tmp"
+
+  if [ -s "$shims_file" ]; then
+    desc=$(shim_count_label "$pty_count" "$ses_count")
+    say "Stopping $desc from instance $INSTANCE..."
+    SIGNALS_SENT=0
+
+    # Signal verified children first (while shims are still alive and before any
+    # reparenting), then recorded group members ONLY when their group leader was
+    # not signalled as a group (avoiding double TERM), then the shims themselves
+    # so they do not linger 15s. Re-check start-time identity before every signal.
+    SIGNALED_GROUPS=""
+    while IFS="$TAB" read -r cpid cpgid cstart; do
+      [ -n "$cpid" ] || continue
+      signal_verified_child TERM "$cpid" "$cpgid" "$cstart" "$MY_PGID"
+    done <"$children_file"
+    while IFS="$TAB" read -r mpid mpgid mstart; do
+      [ -n "$mpid" ] || continue
+      case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
+      signal_verified_pid TERM "$mpid" "$mstart"
+    done <"$members_file"
+    while IFS="$TAB" read -r spid sstart; do
+      [ -n "$spid" ] || continue
+      signal_verified_pid TERM "$spid" "$sstart"
+    done <"$shims_file"
+
+    # Wait up to 2s for graceful exit, then escalate to SIGKILL (interactive
+    # login shells ignore SIGTERM), re-checking start-time identity before every
+    # KILL so a reused pid is never signalled.
+    i=0
+    while [ "$i" -lt 20 ]; do
+      any_verified_alive "$shims_file" "$children_file" "$members_file" || break
+      i=$((i + 1))
+      sleep 0.1
+    done
+
+    if any_verified_alive "$shims_file" "$children_file" "$members_file"; then
+      SIGNALED_GROUPS=""
+      while IFS="$TAB" read -r cpid cpgid cstart; do
+        [ -n "$cpid" ] || continue
+        signal_verified_child KILL "$cpid" "$cpgid" "$cstart" "$MY_PGID"
+      done <"$children_file"
+      while IFS="$TAB" read -r mpid mpgid mstart; do
+        [ -n "$mpid" ] || continue
+        case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
+        signal_verified_pid KILL "$mpid" "$mstart"
+      done <"$members_file"
+      while IFS="$TAB" read -r spid sstart; do
+        [ -n "$spid" ] || continue
+        signal_verified_pid KILL "$spid" "$sstart"
+      done <"$shims_file"
+      i=0
+      while [ "$i" -lt 10 ]; do
+        any_verified_alive "$shims_file" "$children_file" "$members_file" || break
+        i=$((i + 1))
+        sleep 0.1
+      done
+    fi
+
+    still_alive=""
+    while IFS="$TAB" read -r spid sstart; do
+      [ -n "$spid" ] || continue
+      if same_proc_strict "$spid" "$sstart"; then still_alive="${still_alive:+$still_alive }$spid"; fi
+    done <"$shims_file"
+    while IFS="$TAB" read -r cpid cpgid cstart; do
+      [ -n "$cpid" ] || continue
+      if same_proc_strict "$cpid" "$cstart"; then still_alive="${still_alive:+$still_alive }$cpid"; fi
+    done <"$children_file"
+    while IFS="$TAB" read -r mpid mpgid mstart; do
+      [ -n "$mpid" ] || continue
+      if same_proc_strict "$mpid" "$mstart"; then still_alive="${still_alive:+$still_alive }$mpid"; fi
+    done <"$members_file"
+    if [ -n "$still_alive" ]; then
+      warn "some processes from instance $INSTANCE did not exit (pids: $still_alive)"
+    elif [ "$SIGNALS_SENT" -eq 0 ]; then
+      warn "could not verify or signal any of the $desc from instance $INSTANCE (they may have already exited or changed identity)"
+    else
+      say "Stopped $desc from instance $INSTANCE"
+    fi
+  fi
+
+  while IFS="$TAB" read -r kind pid; do
+    [ -n "$pid" ] || continue
+    warn "left $(shim_kind_label "$kind") pid $pid running (this uninstall is running inside it)"
+  done <"$self_tmp"
+
+  while IFS="$TAB" read -r kind pid reason; do
+    [ -n "$pid" ] || continue
+    warn "left unverified $(shim_kind_label "$kind") process pid $pid running ($reason); stop it manually if it belongs to this install"
+  done <"$uncertain_tmp"
+
+  cleanup_uninstall_tmp
+}
+
 do_uninstall() {
   check_platform
+  trap uninstall_on_exit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   if [ "$OS" = linux ]; then
     SERVICE=$(marker_get service)
     [ -n "$SERVICE" ] || SERVICE=systemd-user
@@ -1314,10 +1966,12 @@ do_uninstall() {
   fi
   step "Uninstalling $LABEL"
   service_stop
+  stop_instance_shims || warn "could not check running terminals/sessions; continuing uninstall"
   if [ -n "$CONFLICT" ] && [ -e "$BIN" ]; then
     say "Kept $BIN: $CONFLICT."
   else
     rm -f "$BIN" "$BIN.prev" "$BIN.bad" "$BIN_DIR"/.staging-* "$BIN_DIR/.installer-link"
+    rm -rf "$BIN_DIR"/.installer-new "$BIN_DIR"/.installer-new.*
     removed=$BIN
     # The link, if it is ours (anything else there is not).
     if our_link; then
@@ -1338,10 +1992,10 @@ do_uninstall() {
   fi
   report_others
   logs_note=$(log_paths_note)
+  say ""
+  say "Droppen is uninstalled. Your data was kept, so installing again picks it up:"
+  say_zh "Droppen 已卸载；数据已保留，重新安装即可继续使用："
   cat <<EOF
-
-Droppen is uninstalled. Your data was kept, so installing again picks it up:
-Droppen 已卸载；数据已保留，重新安装即可继续使用：
     $DATA_DIR
     $CONFIG_DIR
     $logs_note
