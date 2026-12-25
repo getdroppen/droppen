@@ -64,6 +64,8 @@ mod cloud_control;
 #[cfg(test)]
 mod cloud_gateway;
 #[cfg(test)]
+mod cloud_hub_lookup;
+#[cfg(test)]
 mod cloud_routes;
 /// The drive's routes, a session's feed, the session feeds' socket, the
 /// session-list socket and the scheduled-task routes (`droppen_drive::routes`,
