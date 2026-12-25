@@ -906,7 +906,7 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
         }
         who() {
           t=$(cat "$W/tick")
-          if [ "$SC" = early ] && [ -f "$W/snapshot" ]; then
+          if { [ "$SC" = early ] || [ "$SC" = early_group ]; } && [ -f "$W/snapshot" ]; then
             if [ "$1" = 5001 ] || [ "$1" = 5002 ] || { [ "$1" = 5000 ] && [ "$OS" = macos ]; }; then
               echo "Sat Dec 26 02:00:00 2026 STRANGER-$1"
               return 0
@@ -933,7 +933,16 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
             ppid=*|pgid=,ppid=*|args=)
               w=$(who "$4")
               case "$w" in
-                "" | *STRANGER*) echo "1 1 stranger" ;;
+                "" | *STRANGER*)
+                  if [ "$SC" = early_group ]; then
+                    case "$2" in
+                      ppid=*) echo "1 5001" ;;
+                      pgid=*) echo "5001 1" ;;
+                      *) echo "stranger" ;;
+                    esac
+                  else
+                    echo "1 1 stranger"
+                  fi ;;
                 *)
                   case "$4" in
                     5000) [ "$2" = "args=" ] && echo "$BIN pty-shim --socket /tmp/a.sock --exit-file $E/pty-shims/a.exit -- /bin/bash" || { [ "$2" = "pgid=,ppid=" ] && echo "5000 1" || echo "1 5000"; } ;;
@@ -977,15 +986,19 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
     assert.match(reused.stdout, /Stopped 1 terminal and 1 agent session from instance default/);
     assert.doesNotMatch(reused.stderr, /5000/, "reused pid must not be reported as still alive");
 
-    // Early PID reuse between snapshot and recording start time (both Linux and macOS)
-    for (const osName of ["linux", "macos"]) {
-      const early = runSim("early", osName);
-      assert.equal(early.code, 0, early.stderr);
-      assert.doesNotMatch(early.log, /STRANGER/, `early-reused pids on ${osName} must never be signalled:\n${early.log}`);
-      assert.doesNotMatch(early.log, /-5001/, `early-reused child 5001 on ${osName} must not be signalled:\n${early.log}`);
-      assert.doesNotMatch(early.log, /5002/, `early-reused member 5002 on ${osName} must not be signalled:\n${early.log}`);
-      if (osName === "macos") {
-        assert.doesNotMatch(early.log, / 5000 /, `early-reused shim 5000 on macOS must not be signalled:\n${early.log}`);
+    // Early PID reuse between snapshot and recording start time (both Linux and macOS),
+    // including strangers reusing both leader and member pids in the same pgid layout.
+    for (const sc of ["early", "early_group"]) {
+      for (const osName of ["linux", "macos"]) {
+        const early = runSim(sc, osName);
+        assert.equal(early.code, 0, early.stderr);
+        assert.doesNotMatch(early.log, /STRANGER/, `${sc}-reused pids on ${osName} must never be signalled:\n${early.log}`);
+        assert.doesNotMatch(early.log, /-5001/, `${sc}-reused child 5001 on ${osName} must not be signalled:\n${early.log}`);
+        assert.doesNotMatch(early.log, /5002/, `${sc}-reused member 5002 on ${osName} must not be signalled:\n${early.log}`);
+        if (osName === "macos") {
+          assert.doesNotMatch(early.log, / 5000 /, `${sc}-reused shim 5000 on macOS must not be signalled:\n${early.log}`);
+          assert.match(early.stderr, /left unverified terminal process pid 5000 running \(command line no longer matches snapshot\)/);
+        }
       }
     }
 
@@ -1015,24 +1028,102 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
     assert.match(unreadable.stderr, /could not verify or signal any of the/);
   });
 
-  test("parses Linux /proc/<pid>/stat field 22 even when comm contains spaces and parentheses", () => {
+  test("parses Linux /proc/<pid>/stat field 22 even when comm contains spaces, parentheses, or newlines", () => {
     const statDir = mkdtempSync(join(root, "proc-stat-"));
-    const statFile = join(statDir, "stat");
-    // Field 1: pid, Field 2: (comm with (parens) and spaces), Fields 3..21 (19 tokens), Field 22: 987654321
     const fields3to21 = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18";
-    writeFileSync(statFile, `4242 (my (weird) cmd) ${fields3to21} 987654321 0 0\n`);
-    const out = execFileSync(
+    for (const [name, content] of [
+      ["parens", `4242 (my (weird) cmd) ${fields3to21} 987654321 0 0\n`],
+      ["newline", `4243 (line1\nline2) ${fields3to21} 123456789 0 0\n`],
+    ]) {
+      const statFile = join(statDir, name);
+      writeFileSync(statFile, content);
+      const out = execFileSync(
+        "sh",
+        [
+          "-c",
+          '. "$1"; OS=linux; STAT_PATH=$2; proc_stat_file() { printf "%s" "$STAT_PATH"; }; proc_start 4242',
+          "sh",
+          libraryOfRepo(),
+          statFile,
+        ],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home") }, encoding: "utf8" },
+      ).trim();
+      assert.equal(out, name === "parens" ? "987654321" : "123456789", name);
+    }
+  });
+
+  test("macOS args check warns when command line changes and preserves trailing full-width space", () => {
+    const home = mkdtempSync(join(root, "macos-args-"));
+    const dataDir = join(home, ".local/share/remote-hand");
+    const binDir = join(dataDir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const bin = join(binDir, "remote-hand-server");
+    writeFileSync(bin, "#!/bin/sh\n");
+    chmodSync(bin, 0o755);
+    const uid = process.getuid();
+
+    // 1. Live args mismatch while pid is still alive -> warns (never silently skips)
+    const mismatch = spawnSync(
       "sh",
       [
         "-c",
-        '. "$1"; OS=linux; STAT_PATH=$2; proc_stat_file() { printf "%s" "$STAT_PATH"; }; proc_start 4242',
+        `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT=""
+          list_procs() {
+            printf '93001 1 %s 93001 %s pty-shim --socket /tmp/m.sock --exit-file %s/instances/default/pty-shims/m.exit -- /bin/sh\\n' \
+              "${uid}" "$BIN" "$DATA_DIR"
+          }
+          proc_start() { echo "Fri Dec 25 03:00:00 2026"; }
+          proc_args() { echo "/usr/bin/other-program"; }
+          pid_alive() { return 0; }
+          stop_instance_shims
+        `,
         "sh",
         libraryOfRepo(),
-        statFile,
       ],
-      { env: { PATH: process.env.PATH, HOME: join(root, "home") }, encoding: "utf8" },
-    ).trim();
-    assert.equal(out, "987654321");
+      { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+    );
+    assert.equal(mismatch.status, 0, mismatch.stderr);
+    assert.match(mismatch.stderr, /left unverified terminal process pid 93001 running \(command line no longer matches snapshot\)/);
+
+    // 2. Trailing full-width space (U+3000) trimmed identically in snapshot and live proc_args -> matched & stopped
+    const fullWidth = spawnSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT=""
+          fw_args="$BIN pty-shim --socket /tmp/fw.sock --exit-file $DATA_DIR/instances/default/pty-shims/fw.exit -- /bin/sh arg\u3000"
+          list_procs() {
+            printf '93002 1 %s 93002 %s\\n' "${uid}" "$fw_args"
+          }
+          ps() {
+            case "$2" in
+              pgid=) echo 999 ;;
+              args=) printf '%s\\n' "$fw_args" ;;
+              lstart=) echo "Fri Dec 25 03:00:01 2026" ;;
+              stat=) echo S ;;
+            esac
+          }
+          kill() { [ "$1" = -0 ] && return 1; return 0; }
+          pid_alive() { return 0; }
+          same_proc_strict() { return 1; }
+          stop_instance_shims
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+    );
+    assert.equal(fullWidth.status, 0, fullWidth.stderr);
+    assert.match(fullWidth.stdout, /Stopping 1 terminal from instance default\.\.\./);
+    assert.doesNotMatch(fullWidth.stderr, /command line no longer matches snapshot/);
   });
 
   test("uninstall still removes the binary and marker when TMPDIR is unusable", () => {

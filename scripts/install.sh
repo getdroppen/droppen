@@ -1373,7 +1373,7 @@ proc_start() { # pid
           for (i = length(s); i >= 1; i--) {
             if (substr(s, i, 1) == ")") { last = i; break }
           }
-          if (last == 0) exit 1
+          if (last == 0) next
           rest = substr(s, last + 1)
           sub(/^[ \t]+/, "", rest)
           n = split(rest, f, /[ \t]+/)
@@ -1396,9 +1396,9 @@ proc_pgid() { # pid
   ps -o pgid=,ppid= -p "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'
 }
 
-# Live args of `pid` (trimmed).
+# Live args of `pid` (trimmed identically to the awk snapshot: ASCII spaces/tabs only).
 proc_args() { # pid
-  ps -o args= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  ps -o args= -p "$1" 2>/dev/null | awk '{ sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print }'
 }
 
 # Whether `path` names the executable this installer's server runs (including
@@ -1788,10 +1788,14 @@ stop_instance_shims() {
         else
           cur_args=$(proc_args "$pid" || true)
           if [ -z "$cur_args" ] || [ "$cur_args" != "$snap_args" ]; then
+            if pid_alive "$pid"; then
+              printf '%s\t%s\tcommand line no longer matches snapshot\n' "$kind" "$pid" >>"$uncertain_tmp"
+            fi
             continue
           fi
         fi
         printf '%s\t%s\n' "$pid" "$sstart" >>"$shims_file"
+        confirmed_groups=""
         if [ -n "$children_spec" ]; then
           old_ifs=$IFS
           IFS=,
@@ -1805,6 +1809,9 @@ stop_instance_shims() {
             cur_pair=$(proc_ppid_pgid "$cpid" || true)
             if [ "$cur_pair" = "$pid $cpgid" ]; then
               printf '%s\t%s\t%s\n' "$cpid" "$cpgid" "$cstart" >>"$children_file"
+              if [ -n "$cpgid" ] && [ "$cpgid" = "$cpid" ] && [ "$cpgid" -gt 1 ] && [ "$cpgid" != "$MY_PGID" ]; then
+                confirmed_groups="${confirmed_groups} ${cpgid} "
+              fi
             fi
           done
           IFS=$old_ifs
@@ -1816,6 +1823,8 @@ stop_instance_shims() {
             [ -n "$mspec" ] || continue
             mpid=${mspec%%:*}
             mpgid=${mspec#*:}
+            # Only record group members whose group leader passed verification.
+            case "$confirmed_groups" in *" $mpgid "*) ;; *) continue ;; esac
             mstart=$(proc_start "$mpid" || true)
             [ -n "$mstart" ] || continue
             # Re-verify process group AFTER reading start time.
