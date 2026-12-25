@@ -8,11 +8,15 @@ import { onboardingZhCN } from "../src/i18n/onboarding.zh-CN.js";
 import { onboardingZhTW } from "../src/i18n/onboarding.zh-TW.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
 import { zhTW } from "../src/i18n/zh-TW.js";
-import { acquireMachineLive, MachineLiveError } from "../src/lib/machines/live.js";
+import {
+  acquireMachineLive,
+  MACHINE_LIVE_TIMEOUT_MS,
+  MachineLiveError,
+} from "../src/lib/machines/live.js";
 import type { MachineInfo } from "../src/lib/machines/runtime.js";
 import { createStore } from "../src/lib/machines/store.js";
 
-function fakeRuntime(initial: Partial<MachineInfo> = {}) {
+function fakeRuntime(initial: Partial<MachineInfo> = {}, onHold?: (info: ReturnType<typeof createStore<MachineInfo>>) => void) {
   const info = createStore<MachineInfo>({
     key: "m-studio-mac",
     name: "Studio Mac",
@@ -29,6 +33,7 @@ function fakeRuntime(initial: Partial<MachineInfo> = {}) {
     hold: () => {
       holds += 1;
       totalHolds += 1;
+      onHold?.(info);
       let released = false;
       return () => {
         if (released) return;
@@ -39,6 +44,10 @@ function fakeRuntime(initial: Partial<MachineInfo> = {}) {
   };
   return { runtime, info, holds: () => holds, totalHolds: () => totalHolds };
 }
+
+test("MACHINE_LIVE_TIMEOUT_MS matches the 30s multi-relay live connect budget", () => {
+  assert.equal(MACHINE_LIVE_TIMEOUT_MS, 30_000);
+});
 
 test("acquireMachineLive resolves immediately when already live and holds until released", async () => {
   const { runtime, holds, totalHolds } = fakeRuntime({ live: "live" });
@@ -71,7 +80,73 @@ test("acquireMachineLive rejects immediately when the main machine is offline wi
   assert.equal(totalHolds(), 0);
 });
 
-test("acquireMachineLive rejects and releases hold if the machine goes offline, is refused/stale, times out, or aborts", async () => {
+test("acquireMachineLive retries via hold when initial state is stale or refused and ignores the prior refusal", async () => {
+  for (const kind of ["stale", "refused"] as const) {
+    // 1. Fresh retry succeeds after the user fixed the device elsewhere -> resolves and keeps hold.
+    {
+      const { runtime, info, holds, totalHolds } = fakeRuntime(
+        { state: "online", live: kind },
+        (store) => {
+          store.set({ ...store.get(), retrying: true });
+        },
+      );
+      const waiting = acquireMachineLive(runtime, { timeoutMs: 500 });
+      assert.equal(totalHolds(), 1, `${kind}: must call hold() to trigger an immediate retry`);
+      assert.equal(holds(), 1);
+      info.set({ ...info.get(), live: "live", retrying: undefined });
+      const release = await waiting;
+      assert.equal(holds(), 1);
+      release();
+      assert.equal(holds(), 0);
+    }
+
+    // 2. Fresh retry ends in the same refusal (HubMachine retrying true -> undefined) -> rejects and releases hold.
+    {
+      const { runtime, info, holds, totalHolds } = fakeRuntime(
+        { state: "online", live: kind },
+        (store) => {
+          store.set({ ...store.get(), retrying: true });
+        },
+      );
+      const waiting = acquireMachineLive(runtime, { timeoutMs: 500 });
+      assert.equal(totalHolds(), 1);
+      // Old refusal is still present while retrying: must not settle until retrying ends.
+      let settledEarly = false;
+      void waiting.then(
+        () => {
+          settledEarly = true;
+        },
+        () => {
+          settledEarly = true;
+        },
+      );
+      await Promise.resolve();
+      assert.equal(settledEarly, false, `${kind}: prior refusal must not settle before the retry finishes`);
+      info.set({ ...info.get(), live: kind, retrying: undefined });
+      await assert.rejects(
+        waiting,
+        (err: unknown) => err instanceof MachineLiveError && err.kind === kind,
+      );
+      assert.equal(holds(), 0);
+    }
+
+    // 3. Fresh retry transitions through live: "connecting" -> refusal -> rejects and releases hold.
+    {
+      const { runtime, info, holds, totalHolds } = fakeRuntime({ state: "online", live: kind });
+      const waiting = acquireMachineLive(runtime, { timeoutMs: 500 });
+      assert.equal(totalHolds(), 1);
+      info.set({ ...info.get(), live: "connecting" });
+      info.set({ ...info.get(), live: kind });
+      await assert.rejects(
+        waiting,
+        (err: unknown) => err instanceof MachineLiveError && err.kind === kind,
+      );
+      assert.equal(holds(), 0);
+    }
+  }
+});
+
+test("acquireMachineLive rejects and releases hold if the machine goes offline, is refused/stale during connect, times out, or aborts", async () => {
   // Goes offline mid-connect
   {
     const { runtime, info, holds } = fakeRuntime({ state: "online", live: "copy" });
@@ -84,22 +159,34 @@ test("acquireMachineLive rejects and releases hold if the machine goes offline, 
     assert.equal(holds(), 0);
   }
 
-  // Refused / stale
+  // Becomes refused or stale while connecting from copy
   for (const kind of ["refused", "stale"] as const) {
-    const { runtime, holds } = fakeRuntime({ state: "online", live: kind });
+    const { runtime, info, holds } = fakeRuntime({ state: "online", live: "copy" });
+    const waiting = acquireMachineLive(runtime, { timeoutMs: 500 });
+    info.set({ ...info.get(), live: kind });
     await assert.rejects(
-      acquireMachineLive(runtime, { timeoutMs: 500 }),
+      waiting,
       (err: unknown) => err instanceof MachineLiveError && err.kind === kind,
     );
     assert.equal(holds(), 0);
   }
 
-  // Timeout
+  // Timeout while online records online = true
   {
     const { runtime, holds } = fakeRuntime({ state: "online", live: "copy" });
     await assert.rejects(
       acquireMachineLive(runtime, { timeoutMs: 15 }),
-      (err: unknown) => err instanceof MachineLiveError && err.kind === "timeout",
+      (err: unknown) => err instanceof MachineLiveError && err.kind === "timeout" && err.online === true,
+    );
+    assert.equal(holds(), 0);
+  }
+
+  // Timeout while state is unknown records online = false
+  {
+    const { runtime, holds } = fakeRuntime({ state: "unknown", live: "copy" });
+    await assert.rejects(
+      acquireMachineLive(runtime, { timeoutMs: 15 }),
+      (err: unknown) => err instanceof MachineLiveError && err.kind === "timeout" && err.online === false,
     );
     assert.equal(holds(), 0);
   }
@@ -118,7 +205,7 @@ test("acquireMachineLive rejects and releases hold if the machine goes offline, 
   }
 });
 
-test("screenActionErrorText formats readable messages and every key exists in zh-CN, zh-TW, and ja", () => {
+test("screenActionErrorText formats readable messages with next steps and every key exists in zh-CN, zh-TW, and ja", () => {
   const t = ((key: string, vars?: Record<string, string>) =>
     vars ? key.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? "") : key) as Parameters<typeof screenActionErrorText>[2];
 
@@ -127,16 +214,20 @@ test("screenActionErrorText formats readable messages and every key exists in zh
     "Studio Mac keeps your screens and cannot be reached right now. Try again once it is online.",
   );
   assert.equal(
-    screenActionErrorText("delete", new MachineLiveError("timeout", "Studio Mac", "timeout"), t),
+    screenActionErrorText("delete", new MachineLiveError("timeout", "Studio Mac", "timeout", false), t),
     "Studio Mac keeps your screens and cannot be reached right now. Try again once it is online.",
   );
   assert.equal(
+    screenActionErrorText("create", new MachineLiveError("timeout", "Studio Mac", "timeout", true), t),
+    "Studio Mac keeps your screens and is online, but could not be reached right now. Try again.",
+  );
+  assert.equal(
     screenActionErrorText("update", new MachineLiveError("refused", "Studio Mac", "refused"), t),
-    "Studio Mac keeps your screens and does not accept changes from this device.",
+    "Studio Mac keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make it a full device, then try again.",
   );
   assert.equal(
     screenActionErrorText("create", new MachineLiveError("stale", "Studio Mac", "stale"), t),
-    "Studio Mac keeps your screens and is waiting for this device to be confirmed.",
+    "Studio Mac keeps your screens and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.",
   );
   assert.equal(
     screenActionErrorText("create", new ApiError({ error: "boom", hint: "disk full" }), t),
@@ -153,8 +244,9 @@ test("screenActionErrorText formats readable messages and every key exists in zh
 
   const requiredKeys = [
     "{{name}} keeps your screens and cannot be reached right now. Try again once it is online.",
-    "{{name}} keeps your screens and does not accept changes from this device.",
-    "{{name}} keeps your screens and is waiting for this device to be confirmed.",
+    "{{name}} keeps your screens and is online, but could not be reached right now. Try again.",
+    "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make it a full device, then try again.",
+    "{{name}} keeps your screens and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.",
     "The screen could not be made: {{message}}",
     "The screen could not be deleted: {{message}}",
     "The screen could not be updated: {{message}}",

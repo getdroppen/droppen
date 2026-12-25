@@ -206,6 +206,16 @@ test("a machine that refuses this browser shows why: refused outright, or waitin
   channel.refusal = { kind: "unconfirmed" };
   (channel as unknown as { setStatus(s: MachineStatus, e?: string): void }).setStatus("error", "the device refused the channel");
   await until(() => live() === "stale");
+
+  // Re-trying while refused marks `retrying: true` until the new attempt settles,
+  // so callers waiting on `acquireMachineLive` observe the fresh result.
+  const infoOf = () => shell.runtime("m-a").info().get();
+  (channel as unknown as { setStatus(s: MachineStatus, e?: string): void }).setStatus("connecting");
+  await until(() => infoOf().retrying === true);
+  assert.equal(infoOf().live, "stale");
+  (channel as unknown as { setStatus(s: MachineStatus, e?: string): void }).setStatus("error", "still unconfirmed");
+  await until(() => infoOf().retrying === undefined);
+  assert.equal(infoOf().live, "stale");
 });
 
 test("every active machine of the account is on the page at once, on its copy, and none is dialled until one is wanted", async (t) => {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -41,18 +41,28 @@ export function screenActionErrorText(action: ScreenActionKind, err: unknown, t:
   if (err instanceof MachineLiveError) {
     switch (err.kind) {
       case "offline":
+        return t("{{name}} keeps your screens and cannot be reached right now. Try again once it is online.", {
+          name: err.machineName,
+        });
       case "timeout":
+        if (err.online) {
+          return t("{{name}} keeps your screens and is online, but could not be reached right now. Try again.", {
+            name: err.machineName,
+          });
+        }
         return t("{{name}} keeps your screens and cannot be reached right now. Try again once it is online.", {
           name: err.machineName,
         });
       case "refused":
-        return t("{{name}} keeps your screens and does not accept changes from this device.", {
-          name: err.machineName,
-        });
+        return t(
+          "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make it a full device, then try again.",
+          { name: err.machineName },
+        );
       case "stale":
-        return t("{{name}} keeps your screens and is waiting for this device to be confirmed.", {
-          name: err.machineName,
-        });
+        return t(
+          "{{name}} keeps your screens and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.",
+          { name: err.machineName },
+        );
     }
   }
   const message = errorText(err);
@@ -151,9 +161,12 @@ const NOTICE_MS = 8_000;
  */
 export function ScreensProvider({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const machine = useMachine();
   const runtime = useMachineRuntime();
   const api = useApi();
+  const router = useRouter();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const feed = useGlobalFeedStore();
@@ -385,9 +398,6 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
             const status = res.response.status;
             throw new ApiError(res.error ?? { error: `HTTP ${status}` });
           }
-        } catch (err) {
-          if (isAbortError(err)) throw err;
-          throw new Error(screenActionErrorText("update", err, t));
         } finally {
           release?.();
         }
@@ -428,7 +438,7 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
     }
 
     return { edited, retryFailedNow, writeMetadata, flushOnPageHide, forget };
-  }, [api, machine, runtime, commit, putInCache, queryClient, raiseNotice, noteDropped, t]);
+  }, [api, machine, runtime, commit, putInCache, queryClient, raiseNotice, noteDropped]);
 
   useEffect(() => {
     window.addEventListener("pagehide", engine.flushOnPageHide);
@@ -502,7 +512,7 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
   const removingRef = useRef<Set<string>>(new Set());
 
   const create = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (startedAt: string) => {
       const release = await acquireMachineLive(runtime, { signal: unmountRef.current?.signal });
       try {
         const res = await api.POST("/api/screens", { body: {} });
@@ -510,12 +520,12 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
           const status = res.response.status;
           throw new ApiError(res.error ?? { error: `HTTP ${status}` });
         }
-        return res.data;
+        return { screen: res.data, startedAt };
       } finally {
         release();
       }
     },
-    onSuccess: (screen) => {
+    onSuccess: ({ screen, startedAt }) => {
       setActionError(null);
       // Write-through so the rail entry and layout exist before the refetch.
       queryClient.setQueryData<ScreenList>(screensKey(machine), (old) => ({
@@ -524,10 +534,12 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       }));
       commit(seedScreen(copyRef.current, screen));
       void queryClient.invalidateQueries({ queryKey: screensKey(machine) });
-      void navigate({ to: "/screens/$id", params: { id: screen.id } });
+      if (router.state.location.href === startedAt) {
+        void navigate({ to: "/screens/$id", params: { id: screen.id } });
+      }
     },
     onError: (err) => {
-      if (!isAbortError(err)) setActionError(screenActionErrorText("create", err, t));
+      if (!isAbortError(err)) setActionError(screenActionErrorText("create", err, tRef.current));
     },
   });
 
@@ -555,7 +567,7 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       if (activeScreenIdRef.current === id) void navigate({ to: "/sessions" });
     },
     onError: (err) => {
-      if (!isAbortError(err)) setActionError(screenActionErrorText("delete", err, t));
+      if (!isAbortError(err)) setActionError(screenActionErrorText("delete", err, tRef.current));
     },
   });
 
@@ -566,17 +578,28 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
     if (createPendingRef.current) return false;
     createPendingRef.current = true;
     setActionError(null);
+    const startedAt = router.state.location.href;
     try {
-      await createMutateAsync();
+      await createMutateAsync(startedAt);
       return true;
     } catch {
       return false;
     } finally {
       createPendingRef.current = false;
     }
-  }, [createMutateAsync]);
-  const renameScreen = useCallback((id: string, title: string) => engine.writeMetadata(id, { title }), [engine]);
-  const setScreenEmoji = useCallback((id: string, emoji: string) => engine.writeMetadata(id, { emoji }), [engine]);
+  }, [createMutateAsync, router]);
+  const translateMetadataError = useCallback((err: unknown): never => {
+    if (isAbortError(err)) throw err;
+    throw new Error(screenActionErrorText("update", err, tRef.current));
+  }, []);
+  const renameScreen = useCallback(
+    (id: string, title: string) => engine.writeMetadata(id, { title }).catch(translateMetadataError),
+    [engine, translateMetadataError],
+  );
+  const setScreenEmoji = useCallback(
+    (id: string, emoji: string) => engine.writeMetadata(id, { emoji }).catch(translateMetadataError),
+    [engine, translateMetadataError],
+  );
   const removeScreen = useCallback(
     async (id: string): Promise<boolean> => {
       if (removingRef.current.has(id)) return false;

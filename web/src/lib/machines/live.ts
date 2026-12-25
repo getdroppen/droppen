@@ -11,23 +11,22 @@ export class MachineLiveError extends Error {
     readonly kind: MachineLiveErrorKind,
     readonly machineName: string,
     message: string,
+    readonly online = false,
   ) {
     super(message);
     this.name = "MachineLiveError";
   }
 }
 
-export const MACHINE_LIVE_TIMEOUT_MS = 15_000;
+/** Shared live-connection wait budget across multi-relay handshake attempts. */
+export const MACHINE_LIVE_TIMEOUT_MS = 30_000;
 
-function terminalFailure(info: MachineInfo): MachineLiveError | null {
+function refusalError(info: MachineInfo): MachineLiveError | null {
   if (info.live === "refused") {
     return new MachineLiveError("refused", info.name, `${info.name} does not accept changes from this device`);
   }
   if (info.live === "stale") {
     return new MachineLiveError("stale", info.name, `${info.name} is waiting for this device to be confirmed`);
-  }
-  if (info.state === "offline") {
-    return new MachineLiveError("offline", info.name, `${info.name} is offline`);
   }
   return null;
 }
@@ -36,9 +35,10 @@ function terminalFailure(info: MachineInfo): MachineLiveError | null {
  * Hold `runtime` and resolve once its live channel is ready.
  *
  * Returns a release callback the caller must invoke in a `finally` block once
- * its request finishes. Rejects with {@link MachineLiveError} when the device
- * is offline, refuses control, is stale/unconfirmed, or does not connect in
- * time (and with `AbortError` if `signal` aborts).
+ * its request finishes. Rejects immediately without holding when the device is
+ * known to be offline; when a prior refusal (`stale` or `refused`) is shown,
+ * still calls `hold()` to trigger a fresh attempt and waits for that attempt's
+ * outcome before rejecting. Also rejects on timeout or `signal` abort.
  */
 export async function acquireMachineLive(
   runtime: Pick<MachineRuntime, "hold" | "info">,
@@ -55,15 +55,19 @@ export async function acquireMachineLive(
   if (initial.live === "live") {
     return runtime.hold();
   }
-  const immediate = terminalFailure(initial);
-  if (immediate) throw immediate;
+  if (initial.state === "offline") {
+    throw new MachineLiveError("offline", initial.name, `${initial.name} is offline`);
+  }
 
-  const release = runtime.hold();
+  const holdRef: { release: (() => void) | null } = { release: null };
   try {
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let off: (() => void) | undefined;
+      const startedRefused = initial.live === "refused" || initial.live === "stale";
+      let sawFreshAttempt = !startedRefused || initial.retrying === true;
+
       const cleanup = () => {
         if (timer !== undefined) clearTimeout(timer);
         off?.();
@@ -82,21 +86,55 @@ export async function acquireMachineLive(
           done(resolve);
           return;
         }
-        const err = terminalFailure(info);
-        if (err) done(() => reject(err));
+        if (info.state === "offline") {
+          done(() => reject(new MachineLiveError("offline", info.name, `${info.name} is offline`)));
+          return;
+        }
+        if (info.retrying === true || info.live === "connecting" || info.live === "copy") {
+          sawFreshAttempt = true;
+          return;
+        }
+        const err = refusalError(info);
+        if (err) {
+          if (!sawFreshAttempt) {
+            if (info.live !== initial.live) {
+              sawFreshAttempt = true;
+            } else {
+              return;
+            }
+          }
+          done(() => reject(err));
+        }
       };
+
       signal?.addEventListener("abort", onAbort, { once: true });
       off = store.subscribe(check);
       timer = setTimeout(() => {
         const info = store.get();
-        done(() => reject(new MachineLiveError("timeout", info.name, `${info.name} could not be reached in time`)));
+        done(() =>
+          reject(
+            new MachineLiveError(
+              "timeout",
+              info.name,
+              `${info.name} could not be reached in time`,
+              info.state === "online",
+            ),
+          ),
+        );
       }, timeoutMs);
-      // Re-check synchronously in case `runtime.hold()` switched `live` right away.
+
+      try {
+        holdRef.release = runtime.hold();
+      } catch (err) {
+        done(() => reject(err));
+        return;
+      }
+      // Re-check synchronously in case `runtime.hold()` switched state right away.
       check();
     });
-    return release;
+    return holdRef.release!;
   } catch (err) {
-    release();
+    holdRef.release?.();
     throw err;
   }
 }

@@ -404,6 +404,7 @@ export class HubMachine implements MachineDriver {
       ...(os ? { os } : {}),
       canManage: this.opts.account.isAdmin !== false,
       live,
+      ...(channel === "connecting" && (live === "refused" || live === "stale") ? { retrying: true } : {}),
     };
   }
 

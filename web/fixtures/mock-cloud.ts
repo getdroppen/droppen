@@ -1093,6 +1093,7 @@ export async function createMockCloud(
         let mainPresence: hubComponents["schemas"]["PresenceState"] = mainHost.presence;
         let holds = 0;
         let disposedMain = false;
+        let connectPaused = false;
         const switching = new SwitchingTransport(
           { live: liveMainServer.transport, offline: mainMachine.transport },
           "offline",
@@ -1108,19 +1109,49 @@ export async function createMockCloud(
             liveMainTimer = null;
           }
         };
+        const finishConnect = () => {
+          liveMainTimer = null;
+          if (disposedMain || mainPresence !== "online") return;
+          switching.setMode("live");
+          info.set({ ...info.get(), state: "online", live: "live", retrying: undefined });
+        };
         const beginConnect = () => {
           if (disposedMain || mainPresence !== "online" || switching.current === "live") return;
-          if (info.get().live !== "connecting") {
-            info.set({ ...info.get(), state: "online", live: "connecting" });
+          const cur = info.get();
+          if (cur.live === "stale" || cur.live === "refused") {
+            if (!cur.retrying) info.set({ ...cur, state: "online", retrying: true });
+          } else if (cur.live !== "connecting") {
+            info.set({ ...cur, state: "online", live: "connecting", retrying: undefined });
           }
-          if (liveMainTimer !== null) return;
-          liveMainTimer = setTimeout(() => {
-            liveMainTimer = null;
-            if (disposedMain || mainPresence !== "online") return;
-            switching.setMode("live");
-            info.set({ ...info.get(), state: "online", live: "live" });
-          }, preset.mainLiveConnectMs);
+          if (connectPaused || liveMainTimer !== null) return;
+          liveMainTimer = setTimeout(finishConnect, preset.mainLiveConnectMs);
         };
+        const previewControl = {
+          pause: () => {
+            connectPaused = true;
+            cancelConnect();
+          },
+          release: () => {
+            connectPaused = false;
+            if (holds > 0 && switching.current !== "live") {
+              finishConnect();
+            }
+          },
+          fail: (kind: "stale" | "refused" | "offline") => {
+            cancelConnect();
+            if (kind === "offline") {
+              onMainPresenceChange?.("offline");
+              return;
+            }
+            switching.setMode("offline");
+            info.set({ ...info.get(), state: "online", live: kind, retrying: undefined });
+          },
+          isWaiting: () => {
+            const cur = info.get();
+            return holds > 0 && (cur.live === "connecting" || cur.retrying === true);
+          },
+        };
+        (globalThis as { __previewMainConnect?: typeof previewControl }).__previewMainConnect = previewControl;
         const mainDriver: MachineDriver = {
           info,
           ensureLive: () => beginConnect(),
@@ -1134,13 +1165,21 @@ export async function createMockCloud(
               holds = Math.max(0, holds - 1);
               if (holds === 0 && switching.current !== "live") {
                 cancelConnect();
-                info.set({ ...info.get(), state: mainPresence, live: "copy" });
+                const cur = info.get();
+                if (cur.live === "stale" || cur.live === "refused") {
+                  info.set({ ...cur, state: mainPresence, retrying: undefined });
+                } else {
+                  info.set({ ...cur, state: mainPresence, live: "copy", retrying: undefined });
+                }
               }
             };
           },
           dispose: () => {
             disposedMain = true;
             cancelConnect();
+            if ((globalThis as { __previewMainConnect?: typeof previewControl }).__previewMainConnect === previewControl) {
+              delete (globalThis as { __previewMainConnect?: typeof previewControl }).__previewMainConnect;
+            }
             switching.dispose();
           },
         };
@@ -1149,9 +1188,9 @@ export async function createMockCloud(
           if (next === "offline") {
             cancelConnect();
             switching.setMode("offline");
-            info.set({ ...info.get(), state: "offline", live: "copy" });
+            info.set({ ...info.get(), state: "offline", live: "copy", retrying: undefined });
           } else {
-            info.set({ ...info.get(), state: next, live: switching.current === "live" ? "live" : "copy" });
+            info.set({ ...info.get(), state: next, live: switching.current === "live" ? "live" : "copy", retrying: undefined });
             if (holds > 0) beginConnect();
           }
         };

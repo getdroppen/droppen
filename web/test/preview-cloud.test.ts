@@ -562,7 +562,7 @@ test("contract (M3 + L3): real HubLink stays open >=90s via binary PING/PONG und
 
   assert.equal(socketCreateCount, 1, "HubLink must never reconnect over 100s of heartbeat traffic");
   assert.deepEqual(states, ["connecting", "open"]);
-  assert.equal(sentPings.length >= 9, true, `expected >= 9 binary PING frames over 100s, got ${sentPings.length}`);
+  assert.ok(sentPings.length >= 9, `expected >= 9 binary PING frames over 100s, got ${sentPings.length}`);
   assert.deepEqual(receivedPongs, sentPings, "every binary PING must receive a matching binary PONG");
 });
 

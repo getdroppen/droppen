@@ -1,5 +1,16 @@
 import { expect, test } from "@playwright/test";
 
+declare global {
+  interface Window {
+    __previewMainConnect?: {
+      pause(): void;
+      release(): void;
+      fail(kind: "stale" | "refused" | "offline"): void;
+      isWaiting(): boolean;
+    };
+  }
+}
+
 test.describe("screen actions while viewing a second computer", () => {
   test.skip(({ isMobile }) => isMobile, "screens rail and side-by-side tip are desktop-only");
 
@@ -12,17 +23,43 @@ test.describe("screen actions while viewing a second computer", () => {
     await expect(tip).toBeVisible();
     await expect(page).toHaveURL(/\/m\/m-workstation-linux\//);
 
-    // Click once and try clicking again immediately while connecting to the main device.
+    // Pause the mock main-device handshake so the connecting state is deterministic.
+    await page.evaluate(() => window.__previewMainConnect?.pause());
+
     await btn.click();
     await expect(btn).toBeDisabled();
     await expect(btn).toHaveAttribute("aria-busy", "true");
-    await btn.click({ force: true }).catch(() => undefined);
+    await expect.poll(() => page.evaluate(() => window.__previewMainConnect?.isWaiting() ?? false)).toBe(true);
+    await btn.click({ force: true, timeout: 1_000 }).catch(() => undefined);
 
-    // Once the main device comes live, exactly one new screen is created and opened.
+    // Release the main-device handshake and verify exactly one new screen is created and opened.
+    await page.evaluate(() => window.__previewMainConnect?.release());
     await expect(page).toHaveURL(/\/screens\/[\w-]+/, { timeout: 10_000 });
     await expect(tip).toBeHidden();
     // Existing pre-seeded Workspace + 1 newly created screen = 2 links in the rail.
     await expect(page.locator('nav a[href^="/screens/"]')).toHaveCount(2);
+  });
+
+  test("moving to another page while waiting for the main computer keeps the user there and adds the new screen to the rail", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?scenario=cloud-second-computer&lang=en&chrome=0", { waitUntil: "domcontentloaded" });
+
+    const btn = page.locator('[data-testid="side-by-side-tip-screen"]');
+    await expect(btn).toBeVisible();
+    await page.evaluate(() => window.__previewMainConnect?.pause());
+
+    await btn.click();
+    await expect(btn).toBeDisabled();
+    await expect.poll(() => page.evaluate(() => window.__previewMainConnect?.isWaiting() ?? false)).toBe(true);
+
+    // User navigates to Settings while the main computer is still connecting.
+    await page.locator('nav a[href*="/settings"]').first().click();
+    await expect(page).toHaveURL(/\/settings/, { timeout: 10_000 });
+
+    // Once the main computer finishes connecting, the screen lands in the rail without yanking the user away.
+    await page.evaluate(() => window.__previewMainConnect?.release());
+    await expect(page.locator('nav a[href^="/screens/"]')).toHaveCount(2, { timeout: 10_000 });
+    await expect(page).toHaveURL(/\/settings/);
   });
 
   test("rail + screen, rename screen, and delete screen connect to the main computer while viewing a second computer", async ({ page }) => {
