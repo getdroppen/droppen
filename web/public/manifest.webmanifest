@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Droppen",
   "short_name": "Droppen",
-  "description": "Drive Claude Code, Codex, and ACP agents across your Mac and Linux hosts—end-to-end encrypted, with API keys and a local agent bus.",
+  "description": "Use the coding agents on your own Mac and Linux machines from your phone or any browser.",
   "start_url": "/sessions",
   "scope": "/",
   "display": "standalone",

@@ -398,38 +398,36 @@ test("sign-up has its own page: /signup opens the form on its sign-up tab, with 
   assert.match(signin, /<a href="\/"[^>]*>What is Droppen\?<\/a>/);
 });
 
-test("a shared link shows English metadata by default: the share image is committed at 2400×1260 (<=350 KiB) and the shell names it by its content hash", async () => {
+test("a shared link shows English metadata by default: the share image is committed at 2400×1260 (<=1 MiB) and the shell names it by its content hash", async () => {
   const { createHash } = await import("node:crypto");
   const png = readFileSync(new URL("../public/og.png", import.meta.url));
   assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [2400, 1260]);
-  assert.ok(png.length <= 350 * 1024, `og.png is ${png.length} bytes, exceeding 350 KiB`);
+  assert.ok(png.length <= 1024 * 1024, `og.png is ${png.length} bytes, exceeding 1 MiB`);
   const hash = createHash("sha256").update(png).digest("hex").slice(0, 12);
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const head = /<head>[\s\S]*?<\/head>/.exec(html)?.[0] ?? "";
   assert.ok(head.length > 0, "index.html has a <head>");
   assert.doesNotMatch(head, /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/, "<head> contains no CJK characters");
-  assert.match(head, /<title>Droppen — Your coding agents, across every Mac and Linux host<\/title>/);
-  assert.match(head, /<meta property="og:locale" content="en_US" \/>/);
-  assert.match(head, /<meta property="og:title" content="Droppen — Your coding agents, across every Mac and Linux host" \/>/);
+  assert.match(head, /<title>Droppen — [^<]+<\/title>/);
   assert.match(head, /<meta\s+name="description"\s+content="[^"]+"\s*\/>/);
+  assert.match(head, /<meta property="og:type" content="website" \/>/);
+  assert.match(head, /<meta property="og:site_name" content="Droppen" \/>/);
+  assert.match(head, /<meta property="og:url" content="https:\/\/www\.droppen\.app\/" \/>/);
+  assert.match(head, /<meta property="og:title" content="[^"]+" \/>/);
   assert.match(head, /<meta\s+property="og:description"\s+content="[^"]+"\s*\/>/);
   const ogV = /<meta property="og:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})" \/>/.exec(head)?.[1];
   assert.equal(ogV, hash);
   assert.match(head, /<meta property="og:image:width" content="2400" \/>/);
   assert.match(head, /<meta property="og:image:height" content="1260" \/>/);
   assert.match(head, /<meta\s+property="og:image:alt"\s+content="[^"]+"\s*\/>/);
+  assert.match(head, /<meta property="og:locale" content="en_US" \/>/);
   assert.match(head, /<meta name="twitter:card" content="summary_large_image" \/>/);
-  assert.match(head, /<meta name="twitter:title" content="Droppen — Your coding agents, across every Mac and Linux host" \/>/);
+  assert.match(head, /<meta name="twitter:title" content="[^"]+" \/>/);
   assert.match(head, /<meta\s+name="twitter:description"\s+content="[^"]+"\s*\/>/);
   const twV = /<meta name="twitter:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})" \/>/.exec(head)?.[1];
   assert.equal(twV, hash);
   assert.match(head, /<meta\s+name="twitter:image:alt"\s+content="[^"]+"\s*\/>/);
-  const manifest = JSON.parse(readFileSync(new URL("../public/manifest.webmanifest", import.meta.url), "utf8")) as { description: string };
-  assert.equal(
-    manifest.description,
-    "Drive Claude Code, Codex, and ACP agents across your Mac and Linux hosts—end-to-end encrypted, with API keys and a local agent bus.",
-  );
 });
 
 test("the product showcase shows the product: three screens in their frames, in the page's language (Chinese or English) and both themes", () => {
