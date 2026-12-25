@@ -55,6 +55,14 @@ pub const PROBE_PROMPT: &str = "ping";
 /// check that outlived the request it belongs to would reach the user as a
 /// gateway error rather than as a verdict.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many times a probe's CLI may retry a request that failed.
+///
+/// Left to themselves both CLIs keep retrying an address that does not answer
+/// for longer than [`PROBE_TIMEOUT`], so a mistyped base URL was reported as a
+/// timeout and the CLI's own explanation was never seen. Two retries take a
+/// couple of seconds. Not zero, so that one dropped connection does not leave a
+/// working credential unchecked.
+pub const PROBE_RETRIES: u32 = 2;
 /// How much of a failing CLI's output is quoted back to the user.
 const MAX_REASON: usize = 300;
 
@@ -68,6 +76,36 @@ pub enum Verdict {
     Invalid(String),
     /// The probe did not happen. Says nothing about the credential.
     Unverifiable(String),
+}
+
+impl Verdict {
+    /// The same verdict with `advice` after its reason, for a user who has to
+    /// find out what to change. A credential that works needs none.
+    pub fn with_advice(self, advice: &str) -> Self {
+        match self {
+            Verdict::Valid => Verdict::Valid,
+            Verdict::Invalid(reason) => Verdict::Invalid(format!("{reason} · {advice}")),
+            Verdict::Unverifiable(why) => Verdict::Unverifiable(format!("{why} · {advice}")),
+        }
+    }
+}
+
+/// Why [`run_cli_probe`] has nothing a CLI said to judge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// The CLI could not be started. Carries the reason.
+    NotStarted(String),
+    /// The CLI was still running after [`PROBE_TIMEOUT`].
+    TimedOut,
+}
+
+impl From<NoAnswer> for Verdict {
+    fn from(no_answer: NoAnswer) -> Self {
+        Verdict::Unverifiable(match no_answer {
+            NoAnswer::NotStarted(reason) => reason,
+            NoAnswer::TimedOut => "the check timed out before the CLI answered".to_string(),
+        })
+    }
 }
 
 /// What a CLI printed: its standard output and its standard error.
@@ -154,14 +192,14 @@ impl Scratch {
 }
 
 /// Run a short-lived CLI verification probe with a clean stdin, `kill_on_drop`,
-/// and [`PROBE_TIMEOUT`]. Returns `(success, stdout, stderr)` or an
-/// [`Verdict::Unverifiable`] if the process could not be started or timed out.
+/// and [`PROBE_TIMEOUT`]. Returns `(success, stdout, stderr)`, or a [`NoAnswer`]
+/// if the process could not be started or timed out.
 pub async fn run_cli_probe<I, S>(
     program: &str,
     args: I,
     cwd: &std::path::Path,
     env: &droppen_base::process_env::Env,
-) -> Result<(bool, String, String), Verdict>
+) -> Result<(bool, String, String), NoAnswer>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
@@ -178,8 +216,8 @@ where
 
     let output = match tokio::time::timeout(PROBE_TIMEOUT, command.output()).await {
         Ok(Ok(output)) => output,
-        Ok(Err(error)) => return Err(Verdict::Unverifiable(format!("the `{program}` CLI could not be started: {error}"))),
-        Err(_) => return Err(Verdict::Unverifiable("the check timed out before the CLI answered".to_string())),
+        Ok(Err(error)) => return Err(NoAnswer::NotStarted(format!("the `{program}` CLI could not be started: {error}"))),
+        Err(_) => return Err(NoAnswer::TimedOut),
     };
     Ok((
         output.status.success(),
