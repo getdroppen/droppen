@@ -231,13 +231,17 @@ fn an_answer_through_the_browser_is_refused_once_the_attempt_expired() {
 #[test]
 fn hubs_resolve_to_an_agent_origin_and_a_web_origin() {
     assert_eq!(DEFAULT_HUB, "https://api.droppen.app");
+    assert_eq!(DEFAULT_HUB_WEB, "https://my.droppen.app");
     assert_eq!(resolve_hub(Some("https://api.droppen.app")).unwrap(), "wss://api.droppen.app");
     assert_eq!(web_origin("wss://api.droppen.app"), "https://api.droppen.app");
+    assert_eq!(known_web_origin("wss://api.droppen.app"), "https://my.droppen.app");
     // The apex is a temporary machine alias during the compatibility window.
     assert_eq!(resolve_hub(Some("https://droppen.app")).unwrap(), "wss://droppen.app");
     assert_eq!(web_origin("wss://droppen.app"), "https://droppen.app");
+    assert_eq!(known_web_origin("wss://droppen.app"), "https://droppen.app");
     assert_eq!(resolve_hub(Some("http://127.0.0.1:9000/")).unwrap(), "ws://127.0.0.1:9000");
     assert_eq!(web_origin("ws://127.0.0.1:9000"), "http://127.0.0.1:9000");
+    assert_eq!(known_web_origin("ws://127.0.0.1:9000"), "http://127.0.0.1:9000");
     assert_eq!(code_of(resolve_hub(Some("http://evil.example")).unwrap_err()).1, "bad_hub");
 }
 
