@@ -89,7 +89,7 @@ test("splitToolName splits MCP server:tool at the first colon and preserves non-
 });
 
 test("classifyToolStatus distinguishes rejected, failed, background, running, succeeded, and idle", () => {
-  // User / policy rejections across Droppen, Claude, Codex, ACP
+    // User / policy rejections across Droppen, Claude, Codex, ACP
   for (const text of [
     "The user denied permission to use Bash.",
     "The user denied permission to use this tool.",
@@ -98,17 +98,22 @@ test("classifyToolStatus distinguishes rejected, failed, background, running, su
     "Permission to use Write was denied (outside the workspace). This session runs under Droppen, which does not grant interactive permissions; do it another way or ask the user to.",
     "Permission to use Bash has been denied.",
     "Permission to use Bash has been auto-denied (prompts unavailable).",
+    "Permission for this action was denied by the Claude Code auto mode classifier.",
+    "Permission for this command was denied by a built-in Claude Code safety check",
     "The user doesn't want to proceed with this tool use. The tool use was not executed.",
     "The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\nuse pnpm instead",
     "The user doesn’t want to proceed",
     "Tool call was rejected by user",
+    "user cancelled MCP tool call",
     "Permission denied by user",
     "Permission denied for command",
     "Approval denied by policy",
     "Sandbox denied write access",
+    "PreToolUse:Bash hook error: command blocked by policy",
+    "Command blocked by PreToolUse hook: disallowed flag",
+    "Tool call blocked by PreToolUse hook: policy refused",
     "Blocked by hook: pre-tool-use",
     "hook_blocked: disallowed flag",
-    "Hook PreToolUse blocked Bash",
     "Tool use was cancelled",
     "Request canceled before execution",
     "Interrupted by user",
@@ -168,6 +173,7 @@ test("classifyToolStatus distinguishes rejected, failed, background, running, su
     ["HTTP 403 without exit code", answer({ isError: true, text: "403 Permission denied" })],
     ["bare OS Permission denied", answer({ isError: true, text: "Permission denied" })],
     ["upstream request cancelled without exit code", answer({ isError: true, text: "Error: upstream request cancelled by peer" })],
+    ["ordinary failure starting with Hook ... blocked", answer({ isError: true, text: "Hook installation is blocked by a lock file" })],
     ["rejection words buried in multi-line failure detail", answer({ isError: true, text: "Build failed", detail: "tests/auth.test.ts: expected 'user rejected' to pass" })],
   ] as const) {
     assert.deepEqual(classifyToolStatus(call(), res), { kind: "failed" }, label);
@@ -236,6 +242,181 @@ test("classifyToolStatus distinguishes rejected, failed, background, running, su
     classifyToolStatus(call(), answer({ text: "ok" })),
     { kind: "succeeded" },
   );
+});
+
+test("classifyToolStatus classifies ACP permission check failures without structured permission records", () => {
+  // Short args: user denied (no structured permission record passed)
+  assert.deepEqual(
+    classifyToolStatus(
+      call({ toolName: "run_command", text: "git status" }),
+      answer({
+        isError: true,
+        text: 'permission check failed for run_command "git status": user denied permission for run_command(git status)',
+        detail:
+          'permission check failed for run_command "git status": user denied permission for run_command(git status)\nPlease choose another approach.',
+      }),
+    ),
+    { kind: "rejected" },
+  );
+
+  // Long command truncated at the headline boundary so "user denied" is not visible on line 1
+  const longCmd = Array.from({ length: 24 }, (_, i) => `step_${i + 1}`).join(" && ");
+  const truncatedHeadline = `permission check failed for run_command "${longCmd.slice(0, 140)}…`;
+  assert.doesNotMatch(truncatedHeadline, /user denied/i);
+  assert.deepEqual(
+    classifyToolStatus(
+      call({ toolName: "run_command", text: longCmd }),
+      answer({
+        isError: true,
+        text: truncatedHeadline,
+        detail: `permission check failed for run_command "${longCmd}": user denied permission for run_command(${longCmd})\nAsk before retrying.`,
+      }),
+    ),
+    { kind: "rejected" },
+  );
+
+  // Policy denial without structured permission record
+  assert.deepEqual(
+    classifyToolStatus(
+      call({ toolName: "read_file", text: "/etc/example.conf" }),
+      answer({
+        isError: true,
+        text: 'permission check failed for read_file "/etc/example.conf": Permission denied for read_file(/etc/example.conf). Matches hardcoded deny rule.',
+      }),
+    ),
+    { kind: "rejected" },
+  );
+});
+
+test("classifyToolStatus handles Codex code-cell Script error and patch approval rejections without over-matching", () => {
+  // Codex code cell: headline is "Script error:", detail carries full output or body line
+  assert.deepEqual(
+    classifyToolStatus(
+      call({ toolName: "js", text: "exec_command" }),
+      answer({
+        isError: true,
+        text: "Script error:",
+        detail: 'Script error:\nexec_command failed: CreateProcess { message: "Rejected(\\"rejected by user\\")" }',
+      }),
+    ),
+    { kind: "rejected" },
+  );
+  assert.deepEqual(
+    classifyToolStatus(
+      call({ toolName: "js", text: "exec_command" }),
+      answer({
+        isError: true,
+        text: "Script error:",
+        detail: 'exec_command failed: CreateProcess { message: "Rejected(\\"rejected by user\\")" }',
+      }),
+    ),
+    { kind: "rejected" },
+  );
+
+  // Codex patch approval rejection
+  assert.deepEqual(
+    classifyToolStatus(
+      call({ toolName: "apply_patch", text: "notes.txt" }),
+      answer({
+        isError: true,
+        text: "patch rejected: writing outside of the project; rejected by user approval settings",
+      }),
+    ),
+    { kind: "rejected" },
+  );
+
+  // Ordinary Script error failures stay "failed" (never unanchored search)
+  for (const [label, detail] of [
+    ["approval request failed", 'Script error:\nexec_command failed: CreateProcess { message: "approval request failed" }'],
+    ["SSH permission denied in cell", "Script error:\nssh: Permission denied (publickey)"],
+    ["HTTP 403 in cell", "Script error:\nError: HTTP 403 Permission denied"],
+    ["rejection phrase buried below error line", 'Script error:\nTypeError: bad arg\nexec_command failed: CreateProcess { message: "Rejected(\\"rejected by user\\")" }'],
+  ] as const) {
+    assert.deepEqual(
+      classifyToolStatus(
+        call({ toolName: "js", text: "exec_command" }),
+        answer({ isError: true, text: "Script error:", detail }),
+      ),
+      { kind: "failed" },
+      label,
+    );
+  }
+});
+
+test("classifyToolStatus preserves every genuine rejection wording that main classified as rejected", () => {
+  const baselineRejections: readonly { label: string; text: string; detail?: string }[] = [
+    {
+      label: "Claude TUI deny without reason",
+      text: "The user doesn't want to proceed with this tool use. The tool use was not executed.",
+    },
+    {
+      label: "Claude TUI deny with reason",
+      text: "The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\nuse another flag",
+    },
+    {
+      label: "Generic user rejected",
+      text: "User rejected the tool call",
+    },
+    {
+      label: "Generic rejected by user",
+      text: "Tool call was rejected by user",
+    },
+    {
+      label: "ACP policy deny",
+      text: 'permission check failed for read_file "/etc/example.conf": Permission denied for read_file(/etc/example.conf). Matches hardcoded deny rule.',
+    },
+    {
+      label: "Codex code-cell Script error user rejection",
+      text: "Script error:",
+      detail: 'Script error:\nexec_command failed: CreateProcess { message: "Rejected(\\"rejected by user\\")" }',
+    },
+    {
+      label: "Codex patch approval settings rejection",
+      text: "patch rejected: writing outside of the project; rejected by user approval settings",
+    },
+    {
+      label: "Explicit permission denied by user",
+      text: "Permission denied by user",
+    },
+    {
+      label: "Approval denied",
+      text: "Approval denied by policy",
+    },
+    {
+      label: "Sandbox denied",
+      text: "Sandbox denied write access",
+    },
+    {
+      label: "Blocked by hook",
+      text: "Blocked by hook: pre-tool-use",
+    },
+    {
+      label: "hook_blocked",
+      text: "hook_blocked: disallowed flag",
+    },
+    {
+      label: "Tool use was cancelled",
+      text: "Tool use was cancelled",
+    },
+    {
+      label: "Request cancelled",
+      text: "Request cancelled",
+    },
+    {
+      label: "Interrupted by user",
+      text: "[Request interrupted by user for tool use]",
+    },
+  ];
+  for (const entry of baselineRejections) {
+    assert.deepEqual(
+      classifyToolStatus(
+        call(),
+        answer({ isError: true, text: entry.text, detail: entry.detail }),
+      ),
+      { kind: "rejected" },
+      entry.label,
+    );
+  }
 });
 
 test("extractExitCode ignores exit code mentions inside ordinary stdout", () => {

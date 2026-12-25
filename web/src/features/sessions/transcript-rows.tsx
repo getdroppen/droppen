@@ -35,7 +35,6 @@ import {
   InRaisedSurfaceContext,
   InStepGroupContext,
   LiveContext,
-  NO_REJECTED_TOOL_CALLS,
   PairingContext,
   QuestionsContext,
   RejectedToolCallsContext,
@@ -463,26 +462,24 @@ export function AgentTranscriptBody({
       {!data && !error && <Spinner className="py-2" />}
       <PairingContext.Provider value={subPairing}>
         <RunningCallsContext.Provider value={subRunningCalls}>
-          <RejectedToolCallsContext.Provider value={NO_REJECTED_TOOL_CALLS}>
-            {/* The card's own header names the *parent's* model; these messages are
-                the child's, so nothing above them has said which model wrote them. */}
-            <BubbleModelContext.Provider value={null}>
-              {headItems.map((sub: TranscriptItem, i: number) => (
-                <ItemBlock key={stepRowKey(sub, i)} item={sub} subagentSession={session} />
-              ))}
-              {omitted > 0 && (
-                <div
-                  data-subagent-omitted=""
-                  className="my-1 border-y border-border px-3 py-1 font-mono text-2xs tabular-nums text-faint"
-                >
-                  {t("…{{n}} earlier steps omitted", { n: omitted })}
-                </div>
-              )}
-              {tailItems.map((sub: TranscriptItem, i: number) => (
-                <ItemBlock key={stepRowKey(sub, headCount + i + omitted)} item={sub} subagentSession={session} />
-              ))}
-            </BubbleModelContext.Provider>
-          </RejectedToolCallsContext.Provider>
+          {/* The card's own header names the *parent's* model; these messages are
+              the child's, so nothing above them has said which model wrote them. */}
+          <BubbleModelContext.Provider value={null}>
+            {headItems.map((sub: TranscriptItem, i: number) => (
+              <ItemBlock key={stepRowKey(sub, i)} item={sub} subagentSession={session} />
+            ))}
+            {omitted > 0 && (
+              <div
+                data-subagent-omitted=""
+                className="my-1 border-y border-border px-3 py-1 font-mono text-2xs tabular-nums text-faint"
+              >
+                {t("…{{n}} earlier steps omitted", { n: omitted })}
+              </div>
+            )}
+            {tailItems.map((sub: TranscriptItem, i: number) => (
+              <ItemBlock key={stepRowKey(sub, headCount + i + omitted)} item={sub} subagentSession={session} />
+            ))}
+          </BubbleModelContext.Provider>
         </RunningCallsContext.Provider>
       </PairingContext.Provider>
     </div>

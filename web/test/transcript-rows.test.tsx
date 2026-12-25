@@ -432,6 +432,30 @@ test("AgentTranscriptBody marks its own active-turn call as running without inhe
   assert.doesNotMatch(staleHtml, /data-live/, "disconnected StateLiveContext clears subagent running dots");
 });
 
+test("AgentTranscriptBody inherits RejectedToolCallsContext from the parent session", () => {
+  const deniedCall = call({ toolUseId: "sub-denied-1", text: "Remove stale build" });
+  const deniedRes = answer({ resultOf: "sub-denied-1", text: "Please leave build directory intact", isError: true });
+  const fakeQuery = {
+    data: {
+      items: [deniedCall, deniedRes],
+      omittedItems: 0,
+      totalItems: 2,
+    },
+    error: null,
+    isFetching: false,
+    refetch: async () => undefined,
+  } as unknown as Parameters<typeof AgentTranscriptBody>[0]["query"];
+  const html = draw(
+    <RejectedToolCallsContext.Provider value={new Set(["sub-denied-1"])}>
+      <AgentTranscriptBody query={fakeQuery} session={session} />
+    </RejectedToolCallsContext.Provider>,
+  );
+  const summary = summaryOf(html);
+  assert.equal(visibleText(summary), "BashRemove stale buildrejected");
+  assert.match(summary, /data-signal="rejected"/);
+  assert.doesNotMatch(summary, /text-danger/);
+});
+
 /* ── boilerplate results, in words ──────────────────────────────────────── */
 
 test("a launch receipt reads as a sentence, not as internal metadata", () => {

@@ -112,13 +112,17 @@ export function extractExitCode(result?: TranscriptItem): string | undefined {
 /**
  * Pre-execution permission, approval, hook, and user-rejection messages across
  * Droppen (web/phone deny & cancel, cross-session agent deny, non-interactive
- * fallback), Claude Code CLI (TUI deny with or without custom user reason,
- * auto-deny, hook block, user interrupt), Codex (declined/rejected status,
- * sandbox/approval denial, user abort), and ACP agents.
+ * fallback, Codex interactive refusal), Claude Code CLI (TUI deny with or
+ * without custom user reason, auto-mode/safety-check/don't-ask denials,
+ * PreToolUse hook errors, user interrupts), Codex (declined/rejected status,
+ * PreToolUse hook blocks, patch approval rejection, user cancelled MCP calls,
+ * code-cell `Script error:` command rejections), and ACP pre-execution
+ * permission check failures (user or policy denial).
  *
- * Anchored to the start of the result headline so an ordinary command or tool
- * failure whose output mentions "permission denied" (EACCES, SSH publickey,
- * HTTP 403) or "request cancelled" (upstream peer cancel) stays "failed".
+ * Anchored to the start of the result headline (plus the immediate next line
+ * of a Codex `Script error:` detail) so an ordinary command or tool failure
+ * whose output mentions "permission denied" (EACCES, SSH publickey, HTTP 403)
+ * or "request cancelled" (upstream peer cancel) stays "failed".
  */
 const REJECTED_RE = new RegExp(
   [
@@ -127,21 +131,27 @@ const REJECTED_RE = new RegExp(
     String.raw`^permission request for .+ was cancell?ed\.?$`,
     // Droppen cross-session `answer_permission` Deny (`agents/routes.rs`)
     String.raw`^permission for .+ denied by agent\b`,
-    // Droppen non-interactive denial (`questions.rs`) & Claude CLI auto-deny
+    // Droppen non-interactive denial (`questions.rs`) & Claude CLI auto-mode/safety/don't-ask denials
     String.raw`^permission to use .+ (?:was|has been) (?:auto-)?denied\b`,
+    String.raw`^permission for this (?:action|command) was denied by\b`,
     // Droppen Codex unexpected approval refusal (`codex/app_server.rs`)
     String.raw`^interactive requests are not supported by droppen\b`,
+    // ACP pre-execution permission check failure (user or policy denial)
+    String.raw`^permission check failed for `,
     // Claude CLI TUI rejection (with or without custom user reason) & generic user rejections
     String.raw`^(?:the )?user doesn['’]t want to proceed\b`,
-    String.raw`^(?:the )?user (?:rejected|declined|denied)\b`,
+    String.raw`^(?:the )?user (?:rejected|declined|denied|cancell?ed)\b`,
     String.raw`^(?:(?:tool|tool call|tool use|command|exec command|patch|operation|action|request) (?:was )?)?(?:rejected|declined|denied|aborted) by (?:the )?user\b`,
     String.raw`^execution aborted by (?:the )?user\b`,
+    // Codex patch approval rejection
+    String.raw`^patch rejected: .*rejected by user approval settings\b`,
     // Explicit permission/approval/sandbox/hook rejections (never bare OS/SSH/HTTP "Permission denied")
     String.raw`^permission denied (?:by (?:the )?(?:user|policy|agent|hook)|for (?:command|tool|this tool|the tool))\b`,
     String.raw`^(?:approval|sandbox) denied\b`,
+    String.raw`^PreToolUse:\S+ hook error\b`,
+    String.raw`^(?:command|tool call) blocked by PreToolUse hook\b`,
     String.raw`^blocked by hook\b`,
     String.raw`^hook_blocked\b`,
-    String.raw`^hook .+ blocked\b`,
     // Pre-execution cancellation / user interruption
     String.raw`^tool (?:use|call) was cancell?ed\b`,
     String.raw`^request (?:was )?cancell?ed(?:\s+before execution|\s+by (?:the )?user)?\.?$`,
@@ -152,6 +162,24 @@ const REJECTED_RE = new RegExp(
   "i",
 );
 
+const SCRIPT_ERROR_HEADLINE_RE = /^script error:$/i;
+const SCRIPT_ERROR_REJECTED_RE = /^exec_command failed.*Rejected\(.*rejected by user/i;
+
+function nextLineAfterScriptError(text: string, detail?: string | null): string | null {
+  const textLines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!textLines[0] || !SCRIPT_ERROR_HEADLINE_RE.test(textLines[0])) return null;
+  if (textLines[1]) return textLines[1];
+  const detailLines = (detail ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!detailLines[0]) return null;
+  return SCRIPT_ERROR_HEADLINE_RE.test(detailLines[0]) ? (detailLines[1] ?? null) : detailLines[0];
+}
+
 function looksRejected(item: TranscriptItem, result?: TranscriptItem): boolean {
   // For a tool call, only inspect its result — never its input arguments (e.g.
   // a Grep pattern or Bash script mentioning "user rejected" or "permission denied").
@@ -159,6 +187,8 @@ function looksRejected(item: TranscriptItem, result?: TranscriptItem): boolean {
   if (!target) return false;
   const text = target.text.trim();
   if (text && REJECTED_RE.test(text)) return true;
+  const scriptErrorNext = nextLineAfterScriptError(text, target.detail);
+  if (scriptErrorNext && SCRIPT_ERROR_REJECTED_RE.test(scriptErrorNext)) return true;
   // Inspect detail only when the headline is empty or a placeholder so a
   // multi-line command failure containing rejection words stays failed.
   if (!text || text === "(empty)" || text === "no output") {
