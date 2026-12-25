@@ -89,19 +89,34 @@ test("splitToolName splits MCP server:tool at the first colon and preserves non-
 });
 
 test("classifyToolStatus distinguishes rejected, failed, background, running, succeeded, and idle", () => {
-  // User / policy rejections across Claude, Codex, ACP
+  // User / policy rejections across Droppen, Claude, Codex, ACP
   for (const text of [
+    "The user denied permission to use Bash.",
+    "The user denied permission to use this tool.",
+    "Permission request for Bash was cancelled.",
+    "Permission for Bash denied by agent chief (claude/boss): wait for human approval",
+    "Permission to use Write was denied (outside the workspace). This session runs under Droppen, which does not grant interactive permissions; do it another way or ask the user to.",
+    "Permission to use Bash has been denied.",
+    "Permission to use Bash has been auto-denied (prompts unavailable).",
     "The user doesn't want to proceed with this tool use. The tool use was not executed.",
+    "The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\nuse pnpm instead",
     "The user doesn’t want to proceed",
     "Tool call was rejected by user",
+    "Permission denied by user",
     "Permission denied for command",
     "Approval denied by policy",
     "Sandbox denied write access",
     "Blocked by hook: pre-tool-use",
     "hook_blocked: disallowed flag",
+    "Hook PreToolUse blocked Bash",
     "Tool use was cancelled",
     "Request canceled before execution",
     "Interrupted by user",
+    "[Request interrupted by user for tool use]",
+    "Execution aborted by user",
+    "interactive requests are not supported by Droppen",
+    "declined",
+    "rejected",
   ]) {
     assert.deepEqual(
       classifyToolStatus(call(), answer({ isError: true, text })),
@@ -110,8 +125,53 @@ test("classifyToolStatus distinguishes rejected, failed, background, running, su
     );
   }
 
-  // Genuine failures (including a shell command that ran and hit UNIX Permission denied,
-  // a non-zero exit code with "request cancelled" in output, and a tool whose INPUT mentions "user rejected")
+  // Structured permission rejection recognizes arbitrary custom user reasons and
+  // empty/localized ACP outputs, while still letting a non-zero exit code win.
+  assert.deepEqual(
+    classifyToolStatus(
+      call(),
+      answer({ isError: true, text: "Please check git status first" }),
+      false,
+      undefined,
+      true,
+    ),
+    { kind: "rejected" },
+  );
+  assert.deepEqual(
+    classifyToolStatus(
+      call({ toolName: "shell" }),
+      answer({ isError: true, text: "no output" }),
+      false,
+      undefined,
+      true,
+    ),
+    { kind: "rejected" },
+  );
+  assert.deepEqual(
+    classifyToolStatus(
+      call(),
+      answer({ isError: true, text: "Exit code: 1", detail: "The user denied permission to use Bash." }),
+      false,
+      undefined,
+      true,
+    ),
+    { kind: "failed", exitCode: "1" },
+  );
+
+  // Genuine failures (including OS/SSH/HTTP permission errors without an exit code,
+  // upstream peer cancellation, rejection phrases inside multi-line failure output,
+  // and a tool whose INPUT mentions "user rejected")
+  for (const [label, res] of [
+    ["EACCES without exit code", answer({ isError: true, text: "EACCES: permission denied, open '/etc/shadow'" })],
+    ["SSH publickey without exit code", answer({ isError: true, text: "git@github.com: Permission denied (publickey)." })],
+    ["os error 13 without exit code", answer({ isError: true, text: "Permission denied (os error 13)" })],
+    ["HTTP 403 without exit code", answer({ isError: true, text: "403 Permission denied" })],
+    ["bare OS Permission denied", answer({ isError: true, text: "Permission denied" })],
+    ["upstream request cancelled without exit code", answer({ isError: true, text: "Error: upstream request cancelled by peer" })],
+    ["rejection words buried in multi-line failure detail", answer({ isError: true, text: "Build failed", detail: "tests/auth.test.ts: expected 'user rejected' to pass" })],
+  ] as const) {
+    assert.deepEqual(classifyToolStatus(call(), res), { kind: "failed" }, label);
+  }
   assert.deepEqual(
     classifyToolStatus(call(), answer({ isError: true, text: "Exit code: 1", detail: "HTTP 502" })),
     { kind: "failed", exitCode: "1" },
