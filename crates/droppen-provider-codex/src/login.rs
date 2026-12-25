@@ -112,6 +112,10 @@ const CODEX_BASE_URL_ADVICE: &str = "Check OPENAI_BASE_URL in the environment bl
 /// the first two add to, and are a probe's only: a session keeps codex's own
 /// patience.
 ///
+/// The two retry counts multiply, since each new stream sends its request that
+/// many times over. One of them is therefore zero, and the other alone says how
+/// often the probe asks.
+///
 /// The feature is what makes codex wait for the network without end when an
 /// address does not answer; a codex that does not know it ignores the key.
 fn probe_retry_args() -> [String; 6] {
@@ -125,17 +129,25 @@ fn probe_retry_args() -> [String; 6] {
     ]
 }
 
-/// The last `ERROR:` line of what codex printed, or all of it when there is none.
+/// The last error in what codex printed, or everything it printed at the end
+/// when no line of that is marked as one.
 ///
 /// `codex exec` opens its stderr with a banner and warnings that fill a quote on
-/// their own, and says what went wrong at the very end.
-fn last_error_line(stderr: &str) -> &str {
-    stderr
-        .lines()
+/// their own, and says what went wrong at the very end. Before that it announces
+/// each retry as an error too, which is no reason: the end starts after those,
+/// so that a crash is not explained by the retry before it.
+fn last_error(stderr: &str) -> &str {
+    const RETRY: &str = "ERROR: Reconnecting";
+    let after_retries = stderr
+        .rsplit_once(RETRY)
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .map_or("", |(_, rest)| rest);
+    let end = if after_retries.trim().is_empty() { stderr } else { after_retries };
+    end.lines()
         .rev()
         .map(str::trim)
-        .find(|line| line.starts_with("ERROR:"))
-        .unwrap_or(stderr)
+        .find(|line| line.to_ascii_lowercase().starts_with("error:") && !line.starts_with(RETRY))
+        .unwrap_or(end)
 }
 
 /// Whether codex is complaining about the *key* rather than about itself.
@@ -152,6 +164,26 @@ fn is_codex_refusal(text: &str) -> bool {
         "invalid api key",
     ];
     MARKERS.iter().any(|marker| lower.contains(marker)) || lower.mentions_status("401", None)
+}
+
+/// The advice, as what a launch can say about its own `OPENAI_BASE_URL`.
+///
+/// An extension trait rather than an inherent method: the launch is the
+/// accounts' type, and the advice is Codex's.
+trait BaseUrlAdviceExt {
+    /// Put [`CODEX_BASE_URL_ADVICE`] after a verdict the address may explain, for
+    /// a launch whose block names one.
+    fn with_base_url_advice(&self, verdict: Verdict) -> Verdict;
+}
+
+impl BaseUrlAdviceExt for AccountLaunch {
+    fn with_base_url_advice(&self, verdict: Verdict) -> Verdict {
+        if self.env.iter().any(|(key, value)| key == CODEX_BASE_URL_VAR && !value.trim().is_empty()) {
+            verdict.with_advice(CODEX_BASE_URL_ADVICE)
+        } else {
+            verdict
+        }
+    }
 }
 
 /// Codex's [`Login`].
@@ -192,40 +224,33 @@ impl CodexLogin {
                 .chain(launch.env.iter().cloned()),
         );
         match droppen_accounts::verify::run_cli_probe("codex", args, &scratch.cwd(), &env).await {
-            Ok((success, stdout, stderr)) => self.verdict(launch, success, &stdout, &stderr, secrets),
-            Err(NoAnswer::TimedOut) => self.with_base_url_advice(launch, NoAnswer::TimedOut.into()),
+            Ok((success, stdout, stderr)) => {
+                let output = CliOutput {
+                    stdout: &stdout,
+                    stderr: &stderr,
+                };
+                self.verdict(launch, success, output, secrets)
+            }
+            Err(NoAnswer::TimedOut) => launch.with_base_url_advice(NoAnswer::TimedOut.into()),
             Err(not_started) => not_started.into(),
-        }
-    }
-
-    /// Put [`CODEX_BASE_URL_ADVICE`] after a verdict the address may explain, for
-    /// a launch whose block names one.
-    fn with_base_url_advice(&self, launch: &AccountLaunch, verdict: Verdict) -> Verdict {
-        if launch
-            .env
-            .iter()
-            .any(|(key, value)| key == CODEX_BASE_URL_VAR && !value.trim().is_empty())
-        {
-            verdict.with_advice(CODEX_BASE_URL_ADVICE)
-        } else {
-            verdict
         }
     }
 
     /// What one finished `codex exec ping` says about the key `launch` ran it
     /// with: its words first, then its exit status.
-    fn verdict(&self, launch: &AccountLaunch, success: bool, stdout: &str, stderr: &str, secrets: &[&str]) -> Verdict {
+    fn verdict(&self, launch: &AccountLaunch, success: bool, output: CliOutput<'_>, secrets: &[&str]) -> Verdict {
+        let CliOutput { stdout, stderr } = output;
         let quoted = || {
             CliOutput {
                 stdout,
-                stderr: last_error_line(stderr),
+                stderr: last_error(stderr),
             }
             .reason(secrets)
         };
         // `codex exec` reports a refusal on stderr and still exits zero often
         // enough that the exit code cannot be the test; the words are.
         if is_codex_refusal(stdout) || is_codex_refusal(stderr) {
-            return self.with_base_url_advice(launch, Verdict::Invalid(format!("the key was refused: {}", quoted())));
+            return launch.with_base_url_advice(Verdict::Invalid(format!("the key was refused: {}", quoted())));
         }
         if success {
             return Verdict::Valid;
@@ -234,7 +259,7 @@ impl CodexLogin {
             return Verdict::Unverifiable("the account is rate-limited, so the key could not be checked".to_string());
         }
         let failed = Verdict::Unverifiable(format!("the check itself failed, so the key was not tested: {}", quoted()));
-        self.with_base_url_advice(launch, failed)
+        launch.with_base_url_advice(failed)
     }
 }
 
@@ -311,7 +336,7 @@ mod tests {
     use super::*;
     use droppen_accounts::verify::StubCli;
     use droppen_base::env_block::parse_env_block;
-    use droppen_base::process_env::set_child_path;
+    use droppen_base::process_env::{set_child_path, ChildPathGuard};
 
     /// A codex session stays on its account, whatever its model, and its
     /// accounts carry no reading each.
@@ -345,6 +370,10 @@ mod tests {
         );
     }
 
+    fn on_stderr(stderr: &str) -> CliOutput<'_> {
+        CliOutput { stdout: "", stderr }
+    }
+
     /// A finished check is judged by its words first, because `codex exec`
     /// can print a refusal and still exit zero; then by its exit status.
     #[test]
@@ -353,8 +382,7 @@ mod tests {
         let refused = login.verdict(
             &launch(""),
             true,
-            "",
-            "ERROR: 401 Unauthorized: invalid_api_key for not-a-real-key",
+            on_stderr("ERROR: 401 Unauthorized: invalid_api_key for not-a-real-key"),
             &["not-a-real-key"],
         );
         let Verdict::Invalid(why) = refused else {
@@ -363,16 +391,19 @@ mod tests {
         assert!(why.starts_with("the key was refused: "), "{why}");
         assert!(!why.contains("not-a-real-key"), "the key is taken out: {why}");
         assert!(matches!(
-            login.verdict(&launch(""), false, "", "Incorrect API key provided", &[]),
+            login.verdict(&launch(""), false, on_stderr("Incorrect API key provided"), &[]),
             Verdict::Invalid(_)
         ));
 
-        assert_eq!(login.verdict(&launch(""), true, "pong", "", &[]), Verdict::Valid);
         assert_eq!(
-            login.verdict(&launch(""), false, "", "HTTP 429 Too Many Requests", &[]),
+            login.verdict(&launch(""), true, CliOutput { stdout: "pong", stderr: "" }, &[]),
+            Verdict::Valid
+        );
+        assert_eq!(
+            login.verdict(&launch(""), false, on_stderr("HTTP 429 Too Many Requests"), &[]),
             Verdict::Unverifiable("the account is rate-limited, so the key could not be checked".to_string())
         );
-        let failed = login.verdict(&launch(""), false, "", "getaddrinfo ENOTFOUND api.openai.com", &[]);
+        let failed = login.verdict(&launch(""), false, on_stderr("getaddrinfo ENOTFOUND api.openai.com"), &[]);
         let Verdict::Unverifiable(why) = failed else {
             panic!("no verdict: {failed:?}")
         };
@@ -400,6 +431,7 @@ mod tests {
     async fn verdict_on(launch: &AccountLaunch, error: &str, secrets: &[&str]) -> Verdict {
         let stderr = format!("{BANNER}{error}\n").replace('\'', r"'\''");
         let codex = StubCli::new("codex", &[], &format!("printf '%s' '{stderr}' >&2\nexit 1\n"));
+        let _path = ChildPathGuard::take();
         set_child_path(Some(codex.path()));
         let home = tempfile::tempdir().expect("tempdir");
         CodexLogin.verify(&Paths::new(home.path().to_path_buf()), launch, secrets).await
@@ -435,11 +467,44 @@ mod tests {
         );
     }
 
+    /// Codex announces a retry as an error too. What stopped it comes after the
+    /// last of them, also where it is not marked as codex marks its errors.
+    #[tokio::test]
+    async fn a_retry_is_not_quoted_as_the_failure() {
+        let crash = "thread 'main' panicked at exec/src/lib.rs:1:1:";
+        for (error, words) in [
+            ("Error: no such model", "Error: no such model"),
+            (crash, crash),
+            ("ERROR: bad request\nstack backtrace:", "ERROR: bad request"),
+        ] {
+            assert_eq!(
+                verdict_on(&launch(""), error, &[]).await,
+                Verdict::Unverifiable(format!("the check itself failed, so the key was not tested: {words}"))
+            );
+        }
+        assert_eq!(last_error("ERROR: stream closed\nERROR: Reconnecting... 1/2\n"), "ERROR: stream closed");
+    }
+
+    /// Codex names the address it asked, path and all, with the key that is in it.
+    #[tokio::test]
+    async fn a_key_in_the_address_is_not_quoted() {
+        let address = "https://gw.example.com/v1?key=hunter2-in-query";
+        let error = "ERROR: unexpected status 502 Bad Gateway, url: https://gw.example.com/v1/responses?key=hunter2-in-query";
+        assert_eq!(
+            verdict_on(&launch(address), error, &["not-a-real-key", address]).await,
+            Verdict::Unverifiable(
+                "the check itself failed, so the key was not tested: ERROR: unexpected status 502 Bad Gateway, url: https://gw.example.com/v1/responses[redacted] · Check OPENAI_BASE_URL in the environment block."
+                    .to_string()
+            )
+        );
+    }
+
     /// A provider that takes the request and never answers still ends in a
     /// timeout, which points at the address too.
     #[tokio::test(start_paused = true)]
     async fn a_check_that_times_out_points_at_the_address() {
         let codex = StubCli::new("codex", &[], "while :; do :; done\n");
+        let _path = ChildPathGuard::take();
         set_child_path(Some(codex.path()));
         let home = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(home.path().to_path_buf());
@@ -456,6 +521,7 @@ mod tests {
         // can only be codex's own check stopping. The override is this test
         // thread's own (`process_env`).
         let empty = tempfile::tempdir().expect("a PATH directory with nothing in it");
+        let _path = ChildPathGuard::take();
         set_child_path(Some(empty.path().to_string_lossy().into_owned()));
         let home = tempfile::tempdir().expect("tempdir");
         let paths = droppen_accounts::verify::paths_where_no_scratch_can_be_made(home.path());
@@ -483,6 +549,7 @@ mod tests {
             &["CODEX_HOME", "DROPPEN_CODEX_API_KEY"],
             "printf 'ERROR: 401 Unauthorized: invalid_api_key %s\\n' \"$DROPPEN_CODEX_API_KEY\" >&2\nexit 0\n",
         );
+        let _path = ChildPathGuard::take();
         set_child_path(Some(codex.path()));
         let home = tempfile::tempdir().expect("tempdir");
         // Canonical, because the stub reports its working directory physically.

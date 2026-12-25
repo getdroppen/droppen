@@ -1,7 +1,7 @@
 use super::*;
 use droppen_base::env_block::parse_env_block;
 use droppen_accounts::verify::StubCli;
-use droppen_base::process_env::set_child_path;
+use droppen_base::process_env::{set_child_path, ChildPathGuard};
 use droppen_accounts::quota::{QuotaReadingSource, QuotaWindow};
 
 #[test]
@@ -62,15 +62,22 @@ fn each_refusal_marker_counts_on_its_own() {
     }
 }
 
+fn output<'a>(stdout: &'a str, stderr: &'a str) -> CliOutput<'a> {
+    CliOutput { stdout, stderr }
+}
+
 /// A finished check is judged by its exit status first, then, on a
 /// failure, by its words: over its limit is a working account, a refusal
 /// is quoted without the credential, and anything else proves nothing.
 #[test]
 fn a_finished_check_is_judged_by_its_exit_and_then_its_words() {
     let login = ClaudeCodeLogin;
-    assert_eq!(login.verdict(&oauth_launch(), true, "{\"result\":\"pong\"}", "", &[]), Verdict::Valid);
     assert_eq!(
-        login.verdict(&oauth_launch(), true, "", "unauthorized", &[]),
+        login.verdict(&oauth_launch(), true, output("{\"result\":\"pong\"}", ""), &[]),
+        Verdict::Valid
+    );
+    assert_eq!(
+        login.verdict(&oauth_launch(), true, output("", "unauthorized"), &[]),
         Verdict::Valid,
         "a clean exit is a request that went through, whatever was printed beside it"
     );
@@ -78,8 +85,7 @@ fn a_finished_check_is_judged_by_its_exit_and_then_its_words() {
     let refused = login.verdict(
         &oauth_launch(),
         false,
-        "",
-        "API Error: 401 Unauthorized for not-a-real-token",
+        output("", "API Error: 401 Unauthorized for not-a-real-token"),
         &["not-a-real-token"],
     );
     let Verdict::Invalid(why) = refused else { panic!("a refusal: {refused:?}") };
@@ -87,11 +93,11 @@ fn a_finished_check_is_judged_by_its_exit_and_then_its_words() {
     assert!(!why.contains("not-a-real-token"), "the credential is taken out: {why}");
 
     assert_eq!(
-        login.verdict(&oauth_launch(), false, "", "HTTP 429 Too Many Requests: unauthorized", &[]),
+        login.verdict(&oauth_launch(), false, output("", "HTTP 429 Too Many Requests: unauthorized"), &[]),
         Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string()),
         "a rate limit outranks words that would otherwise be a refusal"
     );
-    let failed = login.verdict(&oauth_launch(), false, "", "getaddrinfo ENOTFOUND api.anthropic.com", &[]);
+    let failed = login.verdict(&oauth_launch(), false, output("", "getaddrinfo ENOTFOUND api.anthropic.com"), &[]);
     let Verdict::Unverifiable(why) = failed else { panic!("no verdict: {failed:?}") };
     assert!(
         why.starts_with("the check itself failed, so the token was not tested: getaddrinfo ENOTFOUND"),
@@ -107,6 +113,7 @@ async fn a_check_that_cannot_run_proves_nothing_and_still_carries_the_hint() {
     // can only be claude's own check stopping. The override is this test
     // thread's own (`process_env`).
     let empty = tempfile::tempdir().expect("a PATH directory with nothing in it");
+    let _path = ChildPathGuard::take();
     set_child_path(Some(empty.path().to_string_lossy().into_owned()));
     let home = tempfile::tempdir().expect("tempdir");
     let paths = droppen_accounts::verify::paths_where_no_scratch_can_be_made(home.path());
@@ -130,6 +137,7 @@ async fn the_check_runs_claude_in_a_scratch_of_its_own() {
         &["CLAUDE_CONFIG_DIR", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_MAX_RETRIES"],
         "printf 'API Error: 401 Unauthorized for %s\\n' \"$ANTHROPIC_AUTH_TOKEN\" >&2\nexit 1\n",
     );
+    let _path = ChildPathGuard::take();
     set_child_path(Some(claude.path()));
     let home = tempfile::tempdir().expect("tempdir");
     // Canonical, because the stub reports its working directory physically.
@@ -178,6 +186,7 @@ async fn verdict_on(launch: &AccountLaunch, stdout: &str, stderr: &str, secrets:
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
     let tail = format!("printf '%s' {}\nprintf '%s' {} >&2\nexit 1\n", quote(stdout), quote(stderr));
     let claude = StubCli::new("claude", &[], &tail);
+    let _path = ChildPathGuard::take();
     set_child_path(Some(claude.path()));
     let home = tempfile::tempdir().expect("tempdir");
     ClaudeCodeLogin.verify(&Paths::new(home.path().to_path_buf()), launch, secrets).await
@@ -193,6 +202,10 @@ async fn a_wrong_address_is_reported_in_the_clis_own_words() {
         "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
         "API Error: Unable to connect to API: Self-signed certificate detected (DEPTH_ZERO_SELF_SIGNED_CERT)",
         "API Error: Unable to connect to API: SSL certificate has expired",
+        "API Error: Unable to connect to API: certificate has expired (CERT_HAS_EXPIRED)",
+        "API Error: Unable to connect to API (CERT_HAS_EXPIRED)",
+        "API Error: SSL certificate expired",
+        "API Error: the gateway sent an expired certificate",
     ] {
         assert_eq!(
             verdict_on(&launch("https://gw.example.com"), &printed(94, "null", words), "", &[]).await,
@@ -260,11 +273,139 @@ async fn what_surrounds_the_clis_words_is_not_held_against_the_credential() {
     );
 }
 
+/// A gateway words its refusals as it likes, in any language. The status beside
+/// the words is what counts, and it counts against the words too.
+#[tokio::test]
+async fn the_status_decides_whatever_the_words_are() {
+    let refused = |words: &str| Verdict::Invalid(format!("the token was refused: {words}"));
+    let failed = |words: &str| Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {words}"));
+    let limited = |_: &str| Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string());
+    for (status, words, verdict) in [
+        ("401", "密钥无效", &refused as &dyn Fn(&str) -> Verdict),
+        ("401", "key revoked", &refused),
+        (r#""401""#, "key revoked", &refused),
+        ("403", "Access denied", &refused),
+        ("429", "请求过于频繁", &limited),
+        ("500", "authentication backend is down", &failed),
+        ("503", "401 from upstream", &failed),
+        ("404", "no such model", &failed),
+        ("null", "密钥无效", &failed),
+    ] {
+        assert_eq!(
+            verdict_on(&oauth_launch(), &printed(94, status, words), "", &[]).await,
+            verdict(words),
+            "{status}: {words}"
+        );
+    }
+}
+
+/// Without a status, stderr counts when it repeats a server's refusal. A
+/// warning does not, nor does anything about a login: neither has to be about
+/// the credential that was tried.
+#[tokio::test]
+async fn a_refusal_on_stderr_counts_where_the_result_has_no_status() {
+    let stopped = "Execution error";
+    for line in ["API Error: 401 key revoked", "Error: Invalid API key", "403 Forbidden"] {
+        assert_eq!(
+            verdict_on(&oauth_launch(), &printed(94, "null", stopped), &format!("starting\n{line}\nbye"), &[]).await,
+            Verdict::Invalid(format!("the token was refused: {line}"))
+        );
+    }
+    for line in [
+        "warning: your sign-in has expired",
+        "Your OAuth session has expired. Please run /login",
+        "[WARN] telemetry: 401 Unauthorized",
+        "MCP server docs: 401 Unauthorized",
+        "HTTP 429 Too Many Requests: unauthorized",
+    ] {
+        let verdict = verdict_on(&oauth_launch(), &printed(94, "null", stopped), line, &[]).await;
+        let wanted = Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {stopped}"));
+        assert_eq!(verdict, wanted, "{line}");
+    }
+    assert!(
+        matches!(
+            verdict_on(&oauth_launch(), &printed(94, "500", stopped), "401 Unauthorized", &[]).await,
+            Verdict::Unverifiable(_)
+        ),
+        "a status outranks stderr"
+    );
+}
+
+/// The numbers of the JSON are not a status, whether or not there are words in
+/// it, and whatever is printed around it or missing from it.
+#[tokio::test]
+async fn a_result_is_never_read_for_its_numbers() {
+    let offline = "API Error: Can't reach the API server (ENOTFOUND)";
+    let silent = printed(401, "null", "");
+    let failed = |words: &str| Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {words}"));
+    for (stdout, stderr, words) in [
+        (silent.clone(), "", "claude gave no reason"),
+        (silent.replace(r#""result":"""#, r#""result":null"#), "", "claude gave no reason"),
+        (silent, "error: unknown option", "error: unknown option"),
+        (printed(401, "404", ""), "", "HTTP status 404"),
+        (format!("update available\n{}\nbye", printed(401, "null", offline)), "", offline),
+        (format!("Welcome back!{}", printed(401, "null", offline)), "", offline),
+        (printed(401, "null", offline).replace(',', ",\n"), "", offline),
+        (
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":401,"errors":["no such model"]}"#.to_string(),
+            "",
+            "no such model",
+        ),
+        // Cut short, so nobody can tell what it says.
+        (
+            r#"{"type":"result","duration_ms":401,"resu"#.to_string(),
+            "",
+            r#"{"type":"result","duration_ms":401,"resu"#,
+        ),
+        (r#"Hello!{"duration_ms":401,"resu"#.to_string(), "", r#"Hello!{"duration_ms":401,"resu"#),
+        ("{\n  \"duration_ms\": 401,\n  \"resu".to_string(), "", r#"{ · "duration_ms": 401, · "resu"#),
+    ] {
+        assert_eq!(verdict_on(&oauth_launch(), &stdout, stderr, &[]).await, failed(words), "{stdout}");
+    }
+    for stdout in [printed(94, "401", ""), format!("update available\n{}", printed(94, "401", ""))] {
+        assert_eq!(
+            verdict_on(&oauth_launch(), &stdout, "", &[]).await,
+            Verdict::Invalid("the token was refused: HTTP status 401".to_string()),
+            "a refusal without a word is still one"
+        );
+    }
+}
+
+/// The words are quoted without the credential, in the shapes an error about an
+/// address or a gateway's answer has it in.
+#[tokio::test]
+async fn a_credential_is_taken_out_however_it_is_spelled() {
+    let launch = launch("https://gw-user-01:hunter2-in-url@gw.example.com/?key=hunter2-in-query");
+    let secrets = [
+        "https://gw-user-01:hunter2-in-url@gw.example.com/?key=hunter2-in-query",
+        r#"Bearer gate"way\issued/0001"#,
+    ];
+    for (words, shown) in [
+        (
+            "Invalid URL: https://gw-user-01:hunter2-in-url@gw.example.com/v1/messages?key=hunter2-in-query",
+            "Invalid URL: [redacted]gw.example.com/v1/messages[redacted]",
+        ),
+        // As it stands in the CLI's JSON: a gateway's own JSON inside it.
+        (
+            r#"API Error: 400 {\"error\":\"bad key gate\\\"way\\\\issued\\/0001\"}"#,
+            r#"API Error: 400 {"error":"bad key [redacted]"}"#,
+        ),
+    ] {
+        assert_eq!(
+            verdict_on(&launch, &printed(94, "400", words), "", &secrets).await,
+            Verdict::Unverifiable(format!(
+                "the check itself failed, so the token was not tested: {shown} · Check ANTHROPIC_BASE_URL in the environment block."
+            ))
+        );
+    }
+}
+
 /// A gateway that takes the request and never answers still ends in a timeout,
 /// which points at the address too.
 #[tokio::test(start_paused = true)]
 async fn a_check_that_times_out_points_at_the_address() {
     let claude = StubCli::new("claude", &[], "while :; do :; done\n");
+    let _path = ChildPathGuard::take();
     set_child_path(Some(claude.path()));
     let home = tempfile::tempdir().expect("tempdir");
     let paths = Paths::new(home.path().to_path_buf());

@@ -4,6 +4,7 @@
 use futures_util::future::BoxFuture;
 
 use droppen_accounts::login::{local_state_from_reading, LocalPlan, Login};
+use droppen_accounts::parse_auth_status;
 use droppen_accounts::local_login::LocalLoginState;
 use droppen_accounts::quota::readings::SharedReading;
 use crate::quota::ClaudeUsageProbeExt;
@@ -17,8 +18,7 @@ use droppen_accounts::verify::{CliOutput, NoAnswer, Scratch, Verdict, PROBE_PROM
 use crate::claude_roots::ClaudeRoots;
 use droppen_base::process_env::{claude_env, clean_env_bare, resolve_on_path};
 use droppen_instance::paths::Paths;
-use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::path::Path;
 
 /// What `ANTHROPIC_BASE_URL` is called, for a claude account that names one.
@@ -119,21 +119,24 @@ impl BaseUrlHintExt for AccountLaunch {
 /// Deliberately the narrow direction: a miss stores an unchecked credential and
 /// says so, while a false positive refuses a working token with no way around it.
 fn is_credential_refusal(text: &str) -> bool {
-    // A certificate that ran out is the gateway's, not the credential's.
-    let lower = text.to_ascii_lowercase().replace("certificate has expired", "");
-    const MARKERS: [&str; 12] = [
-        "authentication",
-        "authenticate",
+    let lower = text.to_ascii_lowercase();
+    const MARKERS: [&str; 5] = ["authentication", "authenticate", "oauth", "/login", "not logged in"];
+    // A certificate runs out too. That is the gateway's trouble, in whichever
+    // words it comes: "certificate has expired", `CERT_HAS_EXPIRED`.
+    let is_about_a_certificate = lower.contains("certificate") || lower.contains("cert_");
+    is_refused_request(&lower) || MARKERS.iter().any(|marker| lower.contains(marker)) || (lower.contains("expired") && !is_about_a_certificate)
+}
+
+/// Whether `lower`, already in lower case, is a server's answer to a credential
+/// it does not take, which leaves out what the CLI says about a login of its own.
+fn is_refused_request(lower: &str) -> bool {
+    const MARKERS: [&str; 6] = [
         "unauthorized",
         "forbidden",
         "invalid api key",
         "invalid bearer",
         "invalid token",
         "invalid_api_key",
-        "expired",
-        "oauth",
-        "/login",
-        "not logged in",
     ];
     MARKERS.iter().any(|marker| lower.contains(marker)) || lower.mentions_status("401", None) || lower.mentions_status("403", None)
 }
@@ -143,13 +146,142 @@ fn is_credential_refusal(text: &str) -> bool {
 /// The JSON around the CLI's words is not evidence: a `"duration_ms":401` would
 /// read as a status code, and the words come so late in the line that a quote
 /// of its start never reached them.
-#[derive(Deserialize)]
 struct CliResult {
-    /// What the CLI would have shown a person.
-    result: String,
+    /// What the CLI would have shown a person. Empty when it gave no reason.
+    words: String,
     /// The HTTP status behind a failure, when a server answered at all.
-    #[serde(default)]
-    api_error_status: Option<u16>,
+    status: Option<u64>,
+}
+
+impl CliResult {
+    /// The result in what the CLI printed, which is one line and the last one,
+    /// whatever was printed around it.
+    fn read(stdout: &str) -> Option<Self> {
+        stdout
+            .lines()
+            .rev()
+            .chain([stdout])
+            .filter_map(parse_auth_status)
+            .find_map(|object| Self::from_object(&object))
+    }
+
+    /// Field by field rather than into a type of its own, so that a field that is
+    /// not what it used to be costs that field and not the words beside it.
+    fn from_object(object: &Map<String, Value>) -> Option<Self> {
+        let words = object.get("result");
+        if words.is_none() && object.get("type").and_then(Value::as_str) != Some("result") {
+            return None;
+        }
+        // A CLI that failed before it asked anything leaves `result` out and
+        // lists what went wrong in `errors`.
+        let errors = || {
+            object
+                .get("errors")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        };
+        let words = words.and_then(Value::as_str).unwrap_or_default().trim();
+        Some(Self {
+            words: if words.is_empty() { errors().collect::<Vec<_>>().join("\n") } else { words.to_owned() },
+            status: object
+                .get("api_error_status")
+                .and_then(|status| status.as_u64().or_else(|| status.as_str()?.trim().parse().ok())),
+        })
+    }
+}
+
+/// What stopped a check that failed.
+enum Cause {
+    /// The account is over its request limit, so it is a working account.
+    RateLimited,
+    /// The credential was turned down.
+    Refused,
+    /// Something that says nothing about the credential.
+    Other,
+}
+
+/// A failed `claude -p ping`: what stopped it, and the words that say so.
+struct Failure {
+    cause: Cause,
+    words: String,
+}
+
+impl Failure {
+    /// What the CLI says about its failure, judged by the first of these that is there:
+    ///
+    /// 1. the HTTP status in its result, which needs no words, since a gateway
+    ///    words its answers as it likes and in any language;
+    /// 2. the words of its result;
+    /// 3. a line on stderr that is a server's refusal ([`is_refused_request`]),
+    ///    unless it is a warning or an MCP server's. Nothing else on stderr counts
+    ///    beside a result: most of it is about something else, such as an old
+    ///    login that has expired;
+    /// 4. without a result, everything the CLI printed.
+    fn read(output: CliOutput<'_>) -> Self {
+        let Some(CliResult { words, status }) = CliResult::read(output.stdout) else {
+            return Self::without_a_result(output);
+        };
+        let refusal = || {
+            output.stderr.lines().map(str::trim).find(|line| {
+                let lower = line.to_ascii_lowercase();
+                let is_about_another = ["warn", "mcp"].iter().any(|word| lower.contains(word));
+                !is_about_another && !lower.is_rate_limited() && is_refused_request(&lower)
+            })
+        };
+        let (cause, words) = match status {
+            Some(429) => (Cause::RateLimited, words),
+            Some(401 | 403) => (Cause::Refused, words),
+            // A server that broke down, whose name the CLI quotes: a host called
+            // `oauth.example.com` would read as a complaint about the login.
+            Some(500..) => (Cause::Other, words),
+            _ if words.is_rate_limited() => (Cause::RateLimited, words),
+            _ if is_credential_refusal(&words) => (Cause::Refused, words),
+            Some(_) => (Cause::Other, words),
+            None => match refusal() {
+                Some(line) => (Cause::Refused, line.to_owned()),
+                None => (Cause::Other, words),
+            },
+        };
+        let words = match status {
+            _ if !words.trim().is_empty() => words,
+            _ if !output.stderr.trim().is_empty() => output.stderr.to_owned(),
+            Some(status) => format!("HTTP status {status}"),
+            None => "claude gave no reason".to_owned(),
+        };
+        Self { cause, words }
+    }
+
+    /// The failure of a CLI that printed no result: one from before there was
+    /// one, or one that fell over first. Its words may come on either stream.
+    fn without_a_result(output: CliOutput<'_>) -> Self {
+        // The numbers in JSON are durations and counts, not a status: those behind
+        // a line's `{`, and those of a member that has a line to itself.
+        let without_json_numbers = |text: &str| {
+            text.lines()
+                .map(|line| {
+                    let is_member = line.trim_start().starts_with('"');
+                    let (words, json) = line.split_at(if is_member { 0 } else { line.find('{').unwrap_or(line.len()) });
+                    words.to_owned() + &json.replace(|c: char| c.is_ascii_digit(), "")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let printed = [output.stdout, output.stderr].map(without_json_numbers);
+        let cause = if printed.iter().any(|text| text.is_rate_limited()) {
+            Cause::RateLimited
+        } else if printed.iter().any(|text| is_credential_refusal(text)) {
+            Cause::Refused
+        } else {
+            Cause::Other
+        };
+        let words = if output.stderr.trim().is_empty() { output.stdout } else { output.stderr };
+        Self {
+            cause,
+            words: words.to_owned(),
+        }
+    }
 }
 
 /// Claude Code's [`Login`].
@@ -175,7 +307,13 @@ impl ClaudeCodeLogin {
                 .chain([(MAX_RETRIES_ENV.to_string(), PROBE_RETRIES.to_string())]),
         );
         match droppen_accounts::verify::run_cli_probe("claude", PROBE_ARGS, &scratch.cwd(), &env).await {
-            Ok((success, stdout, stderr)) => self.verdict(launch, success, &stdout, &stderr, secrets),
+            Ok((success, stdout, stderr)) => {
+                let output = CliOutput {
+                    stdout: &stdout,
+                    stderr: &stderr,
+                };
+                self.verdict(launch, success, output, secrets)
+            }
             Err(NoAnswer::TimedOut) => launch.with_base_url_advice(NoAnswer::TimedOut.into()),
             Err(not_started) => not_started.into(),
         }
@@ -184,37 +322,27 @@ impl ClaudeCodeLogin {
     /// What one finished `claude -p ping` says about the credential `launch` ran
     /// it with: a clean exit is a request that went through, and a failure is
     /// read for what the CLI says about it.
-    fn verdict(&self, launch: &AccountLaunch, success: bool, stdout: &str, stderr: &str, secrets: &[&str]) -> Verdict {
+    fn verdict(&self, launch: &AccountLaunch, success: bool, output: CliOutput<'_>, secrets: &[&str]) -> Verdict {
         if success {
             return Verdict::Valid;
         }
-        let said = serde_json::from_str::<CliResult>(stdout.trim())
-            .ok()
-            .filter(|said| !said.result.trim().is_empty());
-        // The result is the CLI's whole answer: beside it, stderr holds only
-        // warnings, which would otherwise be quoted in its place.
-        let (stdout, stderr) = match &said {
-            Some(said) => (said.result.as_str(), ""),
-            None => (stdout, stderr),
+        let failure = Failure::read(output);
+        let quoted = || {
+            CliOutput {
+                stdout: &failure.words,
+                stderr: "",
+            }
+            .reason(secrets)
         };
-        // An account over its request limit is a working account, and a refusal here
-        // would send the user back through a wizard that cannot help.
-        if stdout.is_rate_limited() || stderr.is_rate_limited() {
-            return Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string());
-        }
-        let quoted = CliOutput { stdout, stderr }.reason(secrets);
-        // A non-zero exit is not a verdict on the credential unless the CLI said so.
-        // An older CLI that does not know one of these flags, a DNS failure behind a
-        // proxy, a crash — all exit non-zero, and turning any of them into a refusal
-        // would lock the user out of adding an account at all.
-        // Neither is a server that broke down, whose name the CLI quotes: a host
-        // called `oauth.example.com` would read as a complaint about the login.
-        let server_error = said.as_ref().and_then(|said| said.api_error_status).is_some_and(|status| status >= 500);
-        let refused = !server_error && (is_credential_refusal(stdout) || is_credential_refusal(stderr));
-        launch.with_base_url_advice(if refused {
-            Verdict::Invalid(format!("the token was refused: {quoted}"))
-        } else {
-            Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {quoted}"))
+        launch.with_base_url_advice(match failure.cause {
+            // A refusal here would send the user back through a wizard that cannot help.
+            Cause::RateLimited => return Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string()),
+            Cause::Refused => Verdict::Invalid(format!("the token was refused: {}", quoted())),
+            // A non-zero exit is not a verdict on the credential unless the CLI said so.
+            // An older CLI that does not know one of these flags, a DNS failure behind a
+            // proxy, a crash — all exit non-zero, and turning any of them into a refusal
+            // would lock the user out of adding an account at all.
+            Cause::Other => Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {}", quoted())),
         })
     }
 }

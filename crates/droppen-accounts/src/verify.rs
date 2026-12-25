@@ -37,10 +37,11 @@
 //! capture with two possible readings refuses to guess — see
 //! `droppen_provider_claude_code::setup_token::choose_reading`.
 
+mod echo;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
-use droppen_base::process_env::{redact_secrets, redact_values};
 use droppen_instance::paths::Paths;
 
 use super::login::Logins;
@@ -132,9 +133,10 @@ impl CliOutput<'_> {
         // relay key are arbitrary strings, and the pattern below can only find the
         // ones that look like credentials. The pattern still runs, for the ones this probe
         // was never handed — a `CLAUDE_CONFIG_DIR` login the CLI mentions, a key in
-        // the CLI's own diagnostics.
-        let raw = redact_values(raw, secrets.iter().copied());
-        let text = redact_secrets(&raw)
+        // the CLI's own diagnostics. All of it before the cut below, which could
+        // otherwise leave half a credential that nothing recognizes.
+        let text = echo::Echoes::of(secrets)
+            .take_out(raw)
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
@@ -329,6 +331,7 @@ mod tests {
     use crate::login::Login;
     use crate::store::{AccountError, AccountKind, AccountLaunch};
     use droppen_base::env_block::{parse_env_block, EnvVar};
+    use droppen_base::process_env::redact_values;
     use futures_util::future::BoxFuture;
     use std::sync::{Arc, Mutex};
 
