@@ -371,32 +371,154 @@ async fn a_result_is_never_read_for_its_numbers() {
     }
 }
 
-/// The words are quoted without the credential, in the shapes an error about an
-/// address or a gateway's answer has it in.
+/// The words of a CLI whose block has a secret in one of its addresses, or that
+/// repeat a token in another shape than it was typed in, are not shown. What is
+/// said instead is what sort of failure it was.
 #[tokio::test]
-async fn a_credential_is_taken_out_however_it_is_spelled() {
-    let launch = launch("https://gw-user-01:hunter2-in-url@gw.example.com/?key=hunter2-in-query");
-    let secrets = [
-        "https://gw-user-01:hunter2-in-url@gw.example.com/?key=hunter2-in-query",
-        r#"Bearer gate"way\issued/0001"#,
-    ];
-    for (words, shown) in [
+async fn words_that_may_hold_a_secret_are_left_out() {
+    const TOKEN: &str = "gateway-issued-0001";
+    const PLAIN: &str = "https://gw.example.com";
+    let unreachable = "the server could not be reached";
+    let invalid = "the address is not a valid URL";
+    let nested = format!("API Error: bad key gate%{}2Dway-0001", "25".repeat(6));
+    let mut shown = Vec::new();
+    // The address, the token, the status and the words of the CLI, what it is
+    // told as, and what must not come back.
+    for (address, token, status, words, sort, secret) in [
+        // A password that starts with a digit or a slash, which ends the host early.
         (
-            "Invalid URL: https://gw-user-01:hunter2-in-url@gw.example.com/v1/messages?key=hunter2-in-query",
-            "Invalid URL: [redacted]gw.example.com/v1/messages[redacted]",
+            "https://user:1234/pass@gw.example.com/",
+            TOKEN,
+            "null",
+            "Invalid URL: https://user:1234/pass@gw.example.com:443/",
+            invalid,
+            "1234/pass",
         ),
-        // As it stands in the CLI's JSON: a gateway's own JSON inside it.
         (
-            r#"API Error: 400 {\"error\":\"bad key gate\\\"way\\\\issued\\/0001\"}"#,
-            r#"API Error: 400 {"error":"bad key [redacted]"}"#,
+            "https://user:/pass@gw.example.com/",
+            TOKEN,
+            "null",
+            "Invalid URL: https://user:/pass@gw.example.com:443/",
+            invalid,
+            "/pass",
+        ),
+        // An `@` in the path as well.
+        (
+            "https://user:pa/ss@gw.example.com/@scope/proxy",
+            TOKEN,
+            "null",
+            "Invalid URL: https://user:pa/ss@gw.example.com:443/",
+            invalid,
+            "pa/ss",
+        ),
+        // A short sign-in, with another scheme and with none.
+        (
+            "http://me:pass@gw.example.com",
+            TOKEN,
+            "null",
+            "Can't reach https://me:pass@gw.example.com (ENOTFOUND)",
+            unreachable,
+            "me:pass",
+        ),
+        (
+            "http://me:pass@gw.example.com",
+            TOKEN,
+            "null",
+            "Can't reach me:pass@gw.example.com (ENOTFOUND)",
+            unreachable,
+            "me:pass",
+        ),
+        // A query before a fragment, and one of a few characters.
+        (
+            "https://gw.example.com/v1/x?key=hunter2-in-query#v1",
+            TOKEN,
+            "401",
+            "no access to /v1/x?key=hunter2-in-query",
+            "the server answered with HTTP status 401",
+            "hunter2",
+        ),
+        (
+            "https://gw.example.com/?k=1234",
+            TOKEN,
+            "502",
+            "no answer from /?k=1234",
+            "the server answered with HTTP status 502",
+            "1234",
+        ),
+        // A token escaped as JSON that itself looks like an escaped URL.
+        (
+            PLAIN,
+            r#"tok"en%2F1234"#,
+            "400",
+            r#"{\"error\":\"bad key tok\\\"en%2F1234\"}"#,
+            "the server answered with HTTP status 400",
+            "en%2F1234",
+        ),
+        // One escaped more often than anyone looks.
+        (PLAIN, "gate-way-0001", "null", nested.as_str(), "", "way-0001"),
+        // One in upper case, and one broken over two lines.
+        (
+            PLAIN,
+            TOKEN,
+            "401",
+            "bad key GATEWAY-ISSUED-0001",
+            "the server answered with HTTP status 401",
+            "GATEWAY-ISSUED",
+        ),
+        (
+            PLAIN,
+            TOKEN,
+            "500",
+            r"bad key gateway-iss\n  ued-0001",
+            "the server answered with HTTP status 500",
+            "gateway-iss",
         ),
     ] {
-        assert_eq!(
-            verdict_on(&launch, &printed(94, "400", words), "", &secrets).await,
-            Verdict::Unverifiable(format!(
-                "the check itself failed, so the token was not tested: {shown} · Check ANTHROPIC_BASE_URL in the environment block."
-            ))
+        let verdict = verdict_on(&launch(address), &printed(94, status, words), "", &[token, address]).await;
+        let prefix = match status {
+            "401" => "the token was refused",
+            _ => "the check itself failed, so the token was not tested",
+        };
+        let separator = if sort.is_empty() { "" } else { " · " };
+        let expected = format!(
+            "{prefix}: {sort}{separator}the CLI's own words are not shown, because a password or a key may be in them \
+             · Check ANTHROPIC_BASE_URL in the environment block."
         );
+        let (Verdict::Invalid(said) | Verdict::Unverifiable(said)) = &verdict else {
+            panic!("{words}: {verdict:?}")
+        };
+        if said.contains(secret) || *said != expected || matches!(verdict, Verdict::Invalid(_)) != (status == "401") {
+            shown.push(format!("{words}\n    -> {verdict:?}"));
+        }
+    }
+    assert!(shown.is_empty(), "{} of them went wrong:\n{}", shown.len(), shown.join("\n"));
+}
+
+/// An ordinary address and an ordinary token leave the words worth reading. The
+/// token is taken out where the gateway repeats it.
+#[tokio::test]
+async fn an_ordinary_gateway_is_quoted_without_the_token() {
+    let address = "https://gw.example.com/v1/proxy";
+    let secrets = ["gateway-issued-0001", address, "claude-opus-4-1@20250805"];
+    let advice = "Check ANTHROPIC_BASE_URL in the environment block.";
+    for (status, words, shown) in [
+        (
+            "401",
+            "API Error: 401 no such key: gateway-issued-0001",
+            "API Error: 401 no such key: [redacted]",
+        ),
+        ("500", "API Error: 500 Internal server error", "API Error: 500 Internal server error"),
+        (
+            "null",
+            "API Error: Unable to connect to API: SSL certificate has expired",
+            "API Error: Unable to connect to API: SSL certificate has expired",
+        ),
+    ] {
+        let expected = match status {
+            "401" => Verdict::Invalid(format!("the token was refused: {shown} · {advice}")),
+            _ => Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {shown} · {advice}")),
+        };
+        assert_eq!(verdict_on(&launch(address), &printed(94, status, words), "", &secrets).await, expected);
     }
 }
 

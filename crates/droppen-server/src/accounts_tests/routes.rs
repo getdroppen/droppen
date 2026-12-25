@@ -104,7 +104,7 @@ async fn a_failed_check_keeps_the_secrets_out_of_the_answer_and_the_log() {
         .expect("stored all the same");
     let answer = serde_json::to_string(&account.into_inner().0).expect("json");
     let logged = String::from_utf8(log.0.lock().expect("log").clone()).expect("utf-8");
-    let words = "cannot ask [redacted]gw.example.com/v1/messages[redacted] as [redacted]";
+    let words = "the CLI's own words are not shown, because a password or a key may be in them";
     assert!(answer.contains(words), "{answer}");
     let line = logged
         .lines()

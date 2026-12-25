@@ -7,7 +7,7 @@ use crate::quota::{app_server_call, CodexReadingExt};
 use droppen_accounts::login::Login;
 use droppen_accounts::quota::{CliTextExt, CodexQuota, ProbeRoots};
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider, CODEX_BASE_URL_VAR, CODEX_KEY_CANDIDATES};
-use droppen_accounts::verify::{CliOutput, NoAnswer, Scratch, Verdict, PROBE_PROMPT, PROBE_RETRIES};
+use droppen_accounts::verify::{with_inherited_proxies, CliOutput, NoAnswer, Scratch, Verdict, PROBE_PROMPT, PROBE_RETRIES};
 use droppen_base::env_block::EnvVar;
 use droppen_base::process_env::{clean_env, clean_env_bare, resolve_on_path, Env};
 use droppen_instance::paths::Paths;
@@ -229,7 +229,7 @@ impl CodexLogin {
                     stdout: &stdout,
                     stderr: &stderr,
                 };
-                self.verdict(launch, success, output, secrets)
+                self.verdict(launch, success, output, &with_inherited_proxies(secrets, &env))
             }
             Err(NoAnswer::TimedOut) => launch.with_base_url_advice(NoAnswer::TimedOut.into()),
             Err(not_started) => not_started.into(),
@@ -240,13 +240,8 @@ impl CodexLogin {
     /// with: its words first, then its exit status.
     fn verdict(&self, launch: &AccountLaunch, success: bool, output: CliOutput<'_>, secrets: &[&str]) -> Verdict {
         let CliOutput { stdout, stderr } = output;
-        let quoted = || {
-            CliOutput {
-                stdout,
-                stderr: last_error(stderr),
-            }
-            .reason(secrets)
-        };
+        let words = if stderr.trim().is_empty() { stdout } else { last_error(stderr) };
+        let quoted = || output.reason(words, None, secrets);
         // `codex exec` reports a refusal on stderr and still exits zero often
         // enough that the exit code cannot be the test; the words are.
         if is_codex_refusal(stdout) || is_codex_refusal(stderr) {
@@ -486,16 +481,27 @@ mod tests {
     }
 
     /// Codex names the address it asked, path and all, with the key that is in it.
+    /// And a key it breaks over two lines is still a key, although only the first
+    /// of them is the line it marks as the error.
     #[tokio::test]
-    async fn a_key_in_the_address_is_not_quoted() {
+    async fn words_that_may_hold_a_secret_are_left_out() {
         let address = "https://gw.example.com/v1?key=hunter2-in-query";
+        let left_out = "the CLI's own words are not shown, because a password or a key may be in them";
+        let advice = "Check OPENAI_BASE_URL in the environment block.";
         let error = "ERROR: unexpected status 502 Bad Gateway, url: https://gw.example.com/v1/responses?key=hunter2-in-query";
         assert_eq!(
             verdict_on(&launch(address), error, &["not-a-real-key", address]).await,
-            Verdict::Unverifiable(
-                "the check itself failed, so the key was not tested: ERROR: unexpected status 502 Bad Gateway, url: https://gw.example.com/v1/responses[redacted] · Check OPENAI_BASE_URL in the environment block."
-                    .to_string()
-            )
+            Verdict::Unverifiable(format!(
+                "the check itself failed, so the key was not tested: the server answered with HTTP status 502 · {left_out} · {advice}"
+            ))
+        );
+        let address = "https://gw.example.com/v1";
+        let error = "ERROR: unexpected status 401 Unauthorized: no such key not-a-re\nal-key";
+        assert_eq!(
+            verdict_on(&launch(address), error, &["not-a-real-key", address]).await,
+            Verdict::Invalid(format!(
+                "the key was refused: the server answered with HTTP status 401 · {left_out} · {advice}"
+            ))
         );
     }
 

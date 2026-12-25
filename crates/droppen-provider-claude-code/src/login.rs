@@ -14,7 +14,7 @@ use droppen_accounts::quota::{CliTextExt, ProbeRoots, UsageProbe};
 use droppen_accounts::quota::QuotaProbeError;
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider};
 use droppen_base::env_block::EnvVar;
-use droppen_accounts::verify::{CliOutput, NoAnswer, Scratch, Verdict, PROBE_PROMPT, PROBE_RETRIES};
+use droppen_accounts::verify::{with_inherited_proxies, CliOutput, NoAnswer, Scratch, Verdict, PROBE_PROMPT, PROBE_RETRIES};
 use crate::claude_roots::ClaudeRoots;
 use droppen_base::process_env::{claude_env, clean_env_bare, resolve_on_path};
 use droppen_instance::paths::Paths;
@@ -206,6 +206,8 @@ enum Cause {
 struct Failure {
     cause: Cause,
     words: String,
+    /// The HTTP status in its result, when a server answered.
+    status: Option<u64>,
 }
 
 impl Failure {
@@ -250,7 +252,7 @@ impl Failure {
             Some(status) => format!("HTTP status {status}"),
             None => "claude gave no reason".to_owned(),
         };
-        Self { cause, words }
+        Self { cause, words, status }
     }
 
     /// The failure of a CLI that printed no result: one from before there was
@@ -280,6 +282,7 @@ impl Failure {
         Self {
             cause,
             words: words.to_owned(),
+            status: None,
         }
     }
 }
@@ -312,7 +315,7 @@ impl ClaudeCodeLogin {
                     stdout: &stdout,
                     stderr: &stderr,
                 };
-                self.verdict(launch, success, output, secrets)
+                self.verdict(launch, success, output, &with_inherited_proxies(secrets, &env))
             }
             Err(NoAnswer::TimedOut) => launch.with_base_url_advice(NoAnswer::TimedOut.into()),
             Err(not_started) => not_started.into(),
@@ -327,13 +330,7 @@ impl ClaudeCodeLogin {
             return Verdict::Valid;
         }
         let failure = Failure::read(output);
-        let quoted = || {
-            CliOutput {
-                stdout: &failure.words,
-                stderr: "",
-            }
-            .reason(secrets)
-        };
+        let quoted = || output.reason(&failure.words, failure.status, secrets);
         launch.with_base_url_advice(match failure.cause {
             // A refusal here would send the user back through a wizard that cannot help.
             Cause::RateLimited => return Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string()),

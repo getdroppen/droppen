@@ -45,6 +45,7 @@ use std::time::Duration;
 use droppen_instance::paths::Paths;
 
 use super::login::Logins;
+use super::quota::CliTextExt;
 use super::store::{AccountError, AccountProvider, Credential};
 
 /// The prompt the probe sends. Short on purpose: it is billed like any other.
@@ -119,41 +120,96 @@ pub struct CliOutput<'a> {
 }
 
 impl CliOutput<'_> {
-    /// The first few lines of whatever the CLI complained about, fit to be shown.
+    /// Why the CLI failed, fit to be shown: the first few lines of `words`, the
+    /// part of this output that says so.
     ///
     /// A failing CLI happily echoes the credential it was handed ("Authentication
-    /// failed for sk-ant-…"), so the redaction is not optional: this string ends up
-    /// in an API response and in the capture status the browser polls.
-    pub fn reason(&self, secrets: &[&str]) -> String {
-        let raw = if self.stderr.trim().is_empty() { self.stdout } else { self.stderr };
-        // The credential being checked is known *here*, before anything has been
-        // stored, so it is taken out by value rather than guessed at by shape —
-        // every value of the block, because any of them can be the one the CLI
-        // quotes back. It has to be done this way: a gateway's bearer token and a
-        // relay key are arbitrary strings, and the pattern below can only find the
-        // ones that look like credentials. The pattern still runs, for the ones this probe
-        // was never handed — a `CLAUDE_CONFIG_DIR` login the CLI mentions, a key in
-        // the CLI's own diagnostics. All of it before the cut below, which could
-        // otherwise leave half a credential that nothing recognizes.
-        let text = echo::Echoes::of(secrets)
-            .take_out(raw)
+    /// failed for sk-ant-…"), and this string ends up in an API response, in the
+    /// log and in the capture status the browser polls. The credential is known
+    /// *here*, before anything has been stored, so it is taken out by value rather
+    /// than guessed at by shape: every one of `values`, what the CLI was started
+    /// with, because any of them can be the one it quotes back. A gateway's bearer
+    /// token and a relay key are arbitrary strings, which no pattern finds. The
+    /// pattern still runs, for the ones this probe was never handed — a
+    /// `CLAUDE_CONFIG_DIR` login the CLI mentions, a key in its own diagnostics.
+    ///
+    /// Where that may leave a part of a value behind ([`echo::quotable`]), the
+    /// words are left out, and the reason is only what sort of failure it was. An
+    /// HTTP `status` that the CLI gave apart from its words says that best.
+    pub fn reason(&self, words: &str, status: Option<u64>, values: &[&str]) -> String {
+        if words.trim().is_empty() {
+            return "the claude CLI rejected the token without saying why".to_string();
+        }
+        let Some(words) = echo::quotable(words, [self.stdout, self.stderr], values) else {
+            return match sort_of_failure(status, words) {
+                Some(sort) => format!("{sort} · {WORDS_LEFT_OUT}"),
+                None => WORDS_LEFT_OUT.to_string(),
+            };
+        };
+        let mut text = words
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        if text.is_empty() {
-            return "the claude CLI rejected the token without saying why".to_string();
-        }
-        if text.len() <= MAX_REASON {
-            return text;
-        }
-        let mut cut = MAX_REASON;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text[..cut].to_string()
+        // Cut only now: half a credential is one that nothing recognizes.
+        text.truncate(text.floor_char_boundary(MAX_REASON));
+        text
     }
+}
+
+/// Said where a CLI's words are not shown.
+const WORDS_LEFT_OUT: &str = "the CLI's own words are not shown, because a password or a key may be in them";
+
+/// What sort of failure `words` tell of, in words of our own. `None` when they
+/// tell of none of these.
+fn sort_of_failure(status: Option<u64>, words: &str) -> Option<String> {
+    const STATUSES: [&str; 14] = [
+        "400", "401", "402", "403", "404", "405", "407", "413", "422", "500", "502", "503", "504", "529",
+    ];
+    /// The first that fits counts: a certificate is also a failed connection.
+    const SORTS: [(&[&str], &str); 4] = [
+        (&["certificate", "cert_"], "the server's certificate was not accepted"),
+        (&["invalid url", "builder error"], "the address is not a valid URL"),
+        (
+            &[
+                "enotfound",
+                "econn",
+                "etimedout",
+                "connection",
+                "connect to",
+                "can't reach",
+                "error sending request",
+            ],
+            "the server could not be reached",
+        ),
+        (&["high demand", "overloaded"], "the server is overloaded or out of order"),
+    ];
+    let lower = words.to_ascii_lowercase();
+    let status = status
+        .filter(|status| (100..600).contains(status))
+        .map(|status| status.to_string())
+        .or_else(|| {
+            let beside_a_marker = Some((["status", "error"].as_slice(), 12));
+            let status = STATUSES.into_iter().find(|status| lower.mentions_status(status, beside_a_marker))?;
+            Some(status.to_string())
+        });
+    if let Some(status) = status {
+        return Some(format!("the server answered with HTTP status {status}"));
+    }
+    let (_, sort) = SORTS.iter().find(|(markers, _)| markers.iter().any(|marker| lower.contains(marker)))?;
+    Some((*sort).to_string())
+}
+
+/// `values`, and every proxy with a secret in its address that the CLI gets from
+/// this server's own environment in `env`. An error about a proxy names it.
+pub fn with_inherited_proxies<'a>(values: &[&'a str], env: &'a droppen_base::process_env::Env) -> Vec<&'a str> {
+    const PROXIES: [&str; 3] = ["http_proxy", "https_proxy", "all_proxy"];
+    let proxies = env
+        .iter()
+        .filter(|(name, address)| PROXIES.contains(&name.to_ascii_lowercase().as_str()) && echo::has_secret_parts(address))
+        .map(|(_, address)| address.as_str());
+    values.iter().copied().chain(proxies).collect()
 }
 
 /// Where a probe runs: a config directory with no login of its own, plus an
@@ -440,13 +496,15 @@ mod tests {
         );
     }
 
+    /// What is said of a CLI that printed `words` and nothing else.
+    fn reason(words: &str, values: &[&str]) -> String {
+        let output = CliOutput { stdout: "", stderr: words };
+        output.reason(words, None, values)
+    }
+
     #[test]
     fn a_refusal_is_quoted_back_without_the_credential_in_it() {
-        let text = CliOutput {
-            stdout: "",
-            stderr: "Authentication failed for sk-ant-oat01-AbCdEfGhIjKlMnOp\n\nrun /login\n",
-        }
-        .reason(&[]);
+        let text = reason("Authentication failed for sk-ant-oat01-AbCdEfGhIjKlMnOp\n\nrun /login\n", &[]);
         assert!(!text.contains("AbCdEfGhIjKlMnOp"), "the secret must never reach a response: {text}");
         assert!(text.contains("[redacted]"), "{text}");
         assert_eq!(text, "Authentication failed for sk-ant-\u{2026}[redacted] · run /login");
@@ -458,21 +516,13 @@ mod tests {
     #[test]
     fn the_credential_being_probed_is_removed_by_value_before_it_is_ever_stored() {
         let secret = "hunter2-gateway-issued-value";
-        let text = CliOutput {
-            stdout: "",
-            stderr: &format!("401 unauthorized for {secret} at https://gw/v1"),
-        }
-        .reason(&[secret]);
+        let text = reason(&format!("401 unauthorized for {secret} at https://gw/v1"), &[secret]);
         assert!(!text.contains("hunter2"), "the value must not reach a 400 body: {text}");
         assert_eq!(text, "401 unauthorized for [redacted] at https://gw/v1");
 
         // And the pattern still runs underneath, for credentials this probe was
         // never handed — a login the CLI found for itself, a key in its output.
-        let both = CliOutput {
-            stdout: "",
-            stderr: "bad token hunter2-gateway-issued-value; config has sk-ant-oat01-AbCdEfGhIj",
-        }
-        .reason(&[secret]);
+        let both = reason("bad token hunter2-gateway-issued-value; config has sk-ant-oat01-AbCdEfGhIj", &[secret]);
         assert!(!both.contains("hunter2") && !both.contains("AbCdEfGhIj"), "{both}");
 
         // A short "secret" is a word, and replacing every occurrence of one
@@ -482,29 +532,63 @@ mod tests {
     }
 
     #[test]
-    fn stdout_is_used_when_the_cli_said_nothing_on_stderr() {
+    fn a_failure_without_words_says_so() {
+        assert_eq!(reason(" \n", &[]), "the claude CLI rejected the token without saying why");
+    }
+
+    /// Words that may hold a secret are left out, and what is said instead tells
+    /// the kinds of failure apart that a user can do something about.
+    #[test]
+    fn words_left_out_leave_the_sort_of_failure() {
+        let address = "https://me:pass@gw.example.com/v1";
+        for (words, sort) in [
+            (
+                "ERROR: unexpected status 401 Unauthorized: no me:pass",
+                "the server answered with HTTP status 401 · ",
+            ),
+            ("API Error: 502 Bad Gateway", "the server answered with HTTP status 502 · "),
+            ("SSL certificate has expired", "the server's certificate was not accepted · "),
+            (
+                "Unable to connect to API (CERT_HAS_EXPIRED)",
+                "the server's certificate was not accepted · ",
+            ),
+            ("Invalid URL: https://me:pass@gw.example.com", "the address is not a valid URL · "),
+            ("Can't reach the API server (ENOTFOUND)", "the server could not be reached · "),
+            ("Connection failed: error sending request", "the server could not be reached · "),
+            ("We're currently experiencing high demand", "the server is overloaded or out of order · "),
+            ("No such model, me:pass, on port 8502", ""),
+        ] {
+            assert_eq!(reason(words, &[address]), format!("{sort}{WORDS_LEFT_OUT}"), "{words}");
+        }
+        let output = CliOutput { stdout: "", stderr: "" };
         assert_eq!(
-            CliOutput {
-                stdout: "{\"error\":\"invalid token\"}",
-                stderr: "  \n"
-            }
-            .reason(&[]),
-            "{\"error\":\"invalid token\"}"
+            output.reason("密钥无效", Some(401), &[address]),
+            format!("the server answered with HTTP status 401 · {WORDS_LEFT_OUT}"),
+            "a status the CLI gave apart from its words"
         );
+    }
+
+    /// The proxy of the machine reaches the CLI too, and is in no block.
+    #[test]
+    fn a_proxy_that_signs_in_counts_as_a_value_the_cli_was_started_with() {
+        let env = [
+            ("HTTPS_PROXY", "http://me:pass@proxy.example.com:3128"),
+            ("http_proxy", "http://proxy.example.com:3128"),
+            ("PATH", "/opt/python@3/bin:/usr/bin"),
+        ];
+        let env = env.map(|(name, value)| (name.to_string(), value.to_string())).into();
         assert_eq!(
-            CliOutput { stdout: "", stderr: "" }.reason(&[]),
-            "the claude CLI rejected the token without saying why"
+            with_inherited_proxies(&["the-key"], &env),
+            ["the-key", "http://me:pass@proxy.example.com:3128"]
         );
     }
 
     #[test]
     fn a_wall_of_output_is_cut_to_something_showable() {
-        let text = CliOutput {
-            stdout: "",
-            stderr: &"x".repeat(4096),
+        for wall in ["x", "é"] {
+            let text = reason(&wall.repeat(4096), &[]);
+            assert!(text.len() <= MAX_REASON && text.len() + 2 > MAX_REASON, "cut to {} bytes", text.len());
         }
-        .reason(&[]);
-        assert!(text.len() <= MAX_REASON, "cut to {} characters", text.len());
     }
 
     /// `codex` refuses to start at all when `CODEX_HOME` names a path that is

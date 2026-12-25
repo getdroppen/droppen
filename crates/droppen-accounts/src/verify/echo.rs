@@ -1,117 +1,99 @@
-//! The shapes a credential comes back in.
+//! Whether a CLI's own words can be shown.
 //!
-//! A check takes every value its CLI was started with out of the words it
-//! quotes. Those words are often not the CLI's own but a gateway's answer or an
-//! error about an address, and they repeat a value in another shape than it was
-//! typed in: an address with a path put behind it, a token without the `Bearer`
-//! before it, a key escaped inside JSON or a URL.
-//!
-//! The shapes are worked out from the values themselves, not guessed at in the
-//! text, so words that only look like a credential stay as they are.
+//! What a CLI says about a failure is often a gateway's answer or an error about
+//! an address, and may repeat a value the CLI was started with. Such a value is
+//! taken out where it stands as it was typed. It can come back in more shapes
+//! than anyone can list, though, above all the parts of an address. So the words
+//! are shown only when it is certain that none is left in them, and otherwise not
+//! at all.
 
-use droppen_base::process_env::redact_values_and_secrets;
+use droppen_base::process_env::{credential_variants, redact_values_and_secrets, MIN_REDACTABLE_SECRET};
 use percent_encoding::percent_decode_str;
 
-/// The values one check has to keep out of what it says, in every shape they
-/// may come back in.
-pub(super) struct Echoes {
-    forms: Vec<String>,
+/// How often the escapes in a text are undone in search of a value: an answer
+/// quoted inside another's is escaped twice, and two more are to spare.
+const LAYERS: usize = 4;
+
+/// `words` without any of `values`, nor anything else that is recognizably a
+/// key; `None` when a value may still be in them.
+///
+/// `printed` is all the CLI printed, which `words` are a part of: a value broken
+/// over two lines is only recognized where both of them are.
+pub(super) fn quotable(words: &str, printed: [&str; 2], values: &[&str]) -> Option<String> {
+    if values.iter().any(|value| has_secret_parts(value)) {
+        return None;
+    }
+    let tokens = values.iter().filter_map(|value| header_token(value));
+    let values: Vec<&str> = values.iter().copied().chain(tokens).flat_map(credential_variants).collect();
+    let redact = |text: &str| redact_values_and_secrets(text, values.iter().copied());
+    let sought: Vec<String> = values
+        .iter()
+        .filter(|value| value.len() >= MIN_REDACTABLE_SECRET)
+        .map(|value| folded(value))
+        .collect();
+    let holds_a_value = |text: &str| {
+        let text = folded(text);
+        sought.iter().any(|value| text.contains(value))
+    };
+    let shown = redact(words);
+    let is_certain = [shown.clone(), redact(printed[0]), redact(printed[1])]
+        .into_iter()
+        .all(|text| is_free_of(text, holds_a_value));
+    is_certain.then_some(shown)
 }
 
-impl Echoes {
-    /// The shapes of `values`: what the CLI under check was started with.
-    pub(super) fn of(values: &[&str]) -> Self {
-        let mut forms = Vec::new();
-        for value in values {
-            forms.push((*value).to_owned());
-            forms.extend(header_token(value).map(str::to_owned));
-            forms.extend(address_secrets(value));
-        }
-        Self { forms }
-    }
-
-    /// `text` with none of the values in it, nor anything else that is
-    /// recognizably a key.
-    ///
-    /// A value written with the escapes of JSON or of a URL is found by undoing
-    /// them, whichever characters the writer chose to escape. That is shown only
-    /// where it uncovered something; other text comes back as it was. An answer
-    /// quoted inside another's is escaped more than once, so the escapes are
-    /// undone until there is nothing left to undo.
-    pub(super) fn take_out(&self, text: &str) -> String {
-        let mut shown = self.redact(text);
-        let mut read = shown.clone();
-        loop {
-            let unescaped = percent_decode_str(&json_unescaped(&read)).decode_utf8_lossy().into_owned();
-            if unescaped == read {
-                return shown;
-            }
-            read = self.redact(&unescaped);
-            if read != unescaped {
-                shown.clone_from(&read);
-            }
-        }
-    }
-
-    fn redact(&self, text: &str) -> String {
-        redact_values_and_secrets(text, self.forms.iter().map(String::as_str))
-    }
+/// Whether `value` may be an address with a secret in a part of it: a query, a
+/// fragment, or somebody signing in. An `@` alone is none of these, since a
+/// model's name can have one: `claude-opus-4-1@20250805`.
+pub(super) fn has_secret_parts(value: &str) -> bool {
+    value.contains(['?', '#']) || (value.contains('@') && value.contains([':', '/']))
 }
 
 /// The token of a value that is a whole HTTP header, `Name: token`, as
 /// `ANTHROPIC_CUSTOM_HEADERS` holds one. A scheme before it (`Bearer`) is left
-/// to [`redact_values_and_secrets`], which looks for the token without it too.
+/// to [`credential_variants`].
 fn header_token(value: &str) -> Option<&str> {
     let (name, token) = value.split_once(':')?;
     let is_name = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
     (is_name && !token.starts_with("//")).then(|| token.trim())
 }
 
-/// What is not to be shown of a value that is an address: who signs in with it,
-/// and what its query says. Empty for a value that has neither.
-///
-/// Each part is listed by itself, and once more with the punctuation it stands
-/// between: a password or a key of a few characters is too short to be looked
-/// for alone ([`redact_values_and_secrets`]) and would otherwise stay.
-fn address_secrets(value: &str) -> Vec<String> {
-    let value = value.trim();
-    let mut secrets = Vec::new();
-    let (scheme, rest) = value.split_at(value.find("://").map_or(0, |at| at + 3));
-    if let Some(sign_in) = sign_in(rest) {
-        let (user, password) = sign_in.split_once(':').unwrap_or((sign_in, ""));
-        secrets.extend([format!("{scheme}{sign_in}@"), user.to_owned(), password.to_owned()]);
-    }
-    for parameter in rest.split_once('?').map_or("", |(_, query)| query).split('&') {
-        let value = parameter.split_once('=').map_or(parameter, |(_, value)| value);
-        // A query may write a space as `+`, so either can stand for the other.
-        for parameter in [parameter.to_owned(), parameter.replace('+', " "), parameter.replace(' ', "+")] {
-            secrets.push(parameter[parameter.len() - value.len()..].to_owned());
-            secrets.extend(['?', '&'].map(|before| format!("{before}{parameter}")));
-        }
-    }
-    // As it reads once its escapes are undone, which is how a server repeats it.
-    let unescaped: Vec<String> = secrets
-        .iter()
-        .map(|part| percent_decode_str(part).decode_utf8_lossy().into_owned())
-        .collect();
-    secrets.extend(unescaped);
-    secrets
+/// `text` without what can change when it is quoted: upper and lower case, and
+/// white space, which a URL may write as `+`.
+fn folded(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != '+')
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
-/// The `user:password` of an address without its scheme.
+/// Whether `holds_a_value` is false for `text` and for everything it reads as
+/// with its escapes undone. False too for a text that has escapes left after
+/// [`LAYERS`] of them, because nobody knows what is below.
 ///
-/// It stands before the host, which ends at the first `/`, `?` or `#`. A
-/// password with one of those in it, which should have been escaped, makes that
-/// end too early. It shows where a port should be a number and is not, and then
-/// everything up to the last `@` is taken for the sign-in.
-fn sign_in(address: &str) -> Option<&str> {
-    let host = address.split(['/', '?', '#']).next().unwrap_or(address);
-    let is_cut_short = !host.contains('@')
-        && host
-            .rsplit_once(':')
-            .is_some_and(|(_, port)| port.bytes().any(|byte| !byte.is_ascii_digit()));
-    let (sign_in, _) = if is_cut_short { address } else { host }.rsplit_once('@')?;
-    Some(sign_in)
+/// JSON's escapes and a URL's are undone apart from each other, in either order:
+/// a value may itself hold what looks like the other kind.
+fn is_free_of(text: String, mut holds_a_value: impl FnMut(&str) -> bool) -> bool {
+    let mut readings = vec![text];
+    for _ in 0..=LAYERS {
+        if readings.iter().any(|text| holds_a_value(text)) {
+            return false;
+        }
+        let mut below: Vec<String> = Vec::new();
+        for text in &readings {
+            let url = percent_decode_str(text).decode_utf8_lossy().into_owned();
+            for plain in [json_unescaped(text), url] {
+                if plain != *text && !below.contains(&plain) {
+                    below.push(plain);
+                }
+            }
+        }
+        if below.is_empty() {
+            return true;
+        }
+        readings = below;
+    }
+    false
 }
 
 /// `text` with one layer of JSON's string escapes undone. What only looks like
@@ -146,134 +128,66 @@ fn json_unescaped(text: &str) -> String {
 mod tests {
     use super::*;
 
-    /// What is shown of `text` by a check of a CLI started with `value`.
-    fn shown(value: &str, text: &str) -> String {
-        Echoes::of(&[value]).take_out(text)
+    /// What is shown of `text`, all that a CLI started with `value` printed.
+    fn shown(value: &str, text: &str) -> Option<String> {
+        quotable(text, ["", text], &[value])
     }
 
-    /// The secrets of an address, wherever the CLI puts it back together: with a
-    /// path behind it, with the default port, without the slash at its end.
     #[test]
-    fn an_address_comes_back_without_who_signs_in_and_what_it_asks() {
-        let address = "https://gw-user-01:hunter2-in-url@gw.example.com/v1/?key=hunter2-in-query&beta=1";
-        for (echoed, wanted) in [
-            (
-                "https://gw-user-01:hunter2-in-url@gw.example.com/v1/messages",
-                "[redacted]gw.example.com/v1/messages",
-            ),
-            (
-                "https://gw.example.com:443/v1/?beta=1&key=hunter2-in-query/v1/messages",
-                "https://gw.example.com:443/v1/?beta=1[redacted]/v1/messages",
-            ),
-            (
-                "no user gw-user-01 with password hunter2-in-url",
-                "no user [redacted] with password [redacted]",
-            ),
-            ("key hunter2-in-query is not known", "key [redacted] is not known"),
+    fn only_an_address_with_secret_parts_rules_out_a_quote() {
+        for value in [
+            "https://user:1234/pass@gw.example.com/",
+            "http://me@proxy.example.com",
+            "me:pass@proxy.example.com:3128",
+            "https://gw.example.com/v1?k=1234",
+            "https://gw.example.com/v1#k",
         ] {
-            assert_eq!(shown(address, echoed), wanted);
+            assert!(has_secret_parts(value), "{value}");
+            assert_eq!(shown(value, "Connection refused"), None, "{value}");
         }
-    }
-
-    /// A CLI escapes what was typed plainly when it builds the address, each in
-    /// its own way, and a server undoes what was typed with escapes.
-    #[test]
-    fn an_address_is_recognized_in_either_spelling() {
-        let typed = "https://user:pass word^1@gw.example.com/?key=two words<1>";
-        assert_eq!(
-            shown(typed, "GET https://user:pass%20word%5E1@gw.example.com/x"),
-            "GET [redacted]gw.example.com/x"
-        );
-        assert_eq!(shown(typed, "bad key two%20words%3C1%3E"), "bad key [redacted]");
-        assert_eq!(shown(typed, "bad key two+words%3C1%3E"), "bad key [redacted]");
-
-        let base64 = "https://gw.example.com/v1?key=ab+/cdef==";
-        for echoed in [
-            "/v1?key=ab+/cdef==/messages",
-            "/v1?key=ab+%2Fcdef%3D%3D/messages",
-            "/v1?key=ab%2B%2fcdef%3D%3D/messages",
-            "/v1?key=ab /cdef==/messages",
-        ] {
-            assert_eq!(shown(base64, echoed), "/v1[redacted]/messages", "{echoed}");
-        }
-
-        let escaped = "https://user:pass%40word%2F1@gw.example.com/?key=two+words%2F1";
-        assert_eq!(shown(escaped, "bad password pass@word/1"), "bad password [redacted]");
-        assert_eq!(shown(escaped, "bad key two words/1"), "bad key [redacted]");
-    }
-
-    /// A few characters are a word by themselves, and a secret where the address
-    /// has them.
-    #[test]
-    fn a_short_secret_is_taken_out_where_the_address_has_it() {
-        let address = "http://me:pass@gw.example.com/v1?key=abc123";
-        assert_eq!(
-            shown(address, "http://me:pass@gw.example.com/v1/messages?key=abc123 did not pass"),
-            "[redacted]gw.example.com/v1/messages[redacted] did not pass"
-        );
-    }
-
-    /// An address the CLI cannot read is quoted back too: a password with a
-    /// character that should have been escaped, and one without `https://`.
-    #[test]
-    fn an_address_that_does_not_parse_keeps_its_secrets_too() {
-        assert_eq!(
-            shown(
-                "https://user:pa/ss?w0rd@gw.example.com/",
-                "Invalid URL: https://user:pa/ss?w0rd@gw.example.com:443/"
-            ),
-            "Invalid URL: [redacted]gw.example.com:443/"
-        );
-        assert_eq!(
-            shown(
-                "gw.example.com/v1?key=hunter2-in-query",
-                "Invalid URL: gw.example.com?key=hunter2-in-query"
-            ),
-            "Invalid URL: gw.example.com[redacted]"
-        );
-    }
-
-    /// An address with no secret in it is worth reading, and an `@` in a path is
-    /// nobody signing in.
-    #[test]
-    fn an_address_without_secrets_is_left_readable() {
-        for address in ["https://gw.example.com/@scope/v1", "https://gw.example.com"] {
-            let echoed = "Can't reach gw.example.com:443 (ENOTFOUND), scope";
-            assert_eq!(shown(address, echoed), echoed, "{address}");
+        for value in ["https://gw.example.com:8443/v1", "claude-opus-4-1@20250805", "gateway-issued-0001"] {
+            assert!(!has_secret_parts(value), "{value}");
         }
     }
 
     /// A gateway repeats the token it was sent, not the header around it.
     #[test]
-    fn a_token_is_recognized_without_the_header_around_it() {
+    fn a_token_is_taken_out_without_the_header_around_it() {
         for value in [
             "Bearer gateway-issued-0001",
             "Authorization: Bearer gateway-issued-0001",
             "X-Api-Key: gateway-issued-0001",
         ] {
-            assert_eq!(shown(value, "key gateway-issued-0001 revoked"), "key [redacted] revoked", "{value}");
+            let text = shown(value, "key gateway-issued-0001 revoked");
+            assert_eq!(text.as_deref(), Some("key [redacted] revoked"), "{value}");
+            assert_eq!(shown(value, "key GATEWAY-ISSUED-0001 revoked"), None, "{value}");
         }
     }
 
-    /// However a gateway's JSON encoder writes a key, and in an answer quoted
-    /// inside another one.
+    /// A key that is there in another shape than it was typed in, whichever way
+    /// it was escaped, and in an answer quoted inside another one.
     #[test]
-    fn a_key_is_recognized_in_its_json_spellings() {
-        let key = r#"ab+/cd"ef\gh=é"#;
-        for echoed in [
-            r#"{"error":"bad key ab+/cd\"ef\\gh=é"}"#,
-            r#"{"error":"bad key ab+\/cd\"ef\\gh=\u00e9"}"#,
-            r#"{"error":"bad key ab\u002B/cd\u0022ef\\gh=\u00E9"}"#,
-            r#"{"raw":"{\"error\":\"bad key ab+\\/cd\\\"ef\\\\gh=\\u00e9\"}"}"#,
+    fn words_that_still_hold_a_value_are_not_shown() {
+        let key = r#"ab+/cd"ef\gh%2F=é"#;
+        for text in [
+            r#"{"error":"bad key ab+/cd\"ef\\gh%2F=é"}"#,
+            r#"{"error":"bad key ab\u002B\/cd\u0022ef\\gh%2f=\u00E9"}"#,
+            r#"{"raw":"{\"error\":\"bad key ab+\\/cd\\\"ef\\\\gh%2F=\\u00e9\"}"}"#,
+            "/v1/ab%2B%2Fcd%22ef%5Cgh%252F%3D%C3%A9/messages",
+            "/v1/ab+%2Fcd%22ef%5Cgh%252F%3D%C3%A9/messages",
+            r#"AB+/CD"EF\GH%2F=É"#,
+            "ab+/cd\"ef\\\n  gh%2F=é",
         ] {
-            let shown = shown(key, echoed);
-            assert!(shown.contains("bad key [redacted]"), "{echoed}: {shown}");
+            assert_eq!(shown(key, text), None, "{text}");
         }
+        let half = quotable("bad key gateway-", ["", "bad key gateway-\nissued-0001"], &["gateway-issued-0001"]);
+        assert_eq!(half, None, "the line that is quoted holds the first half");
     }
 
-    /// Undoing escapes is for finding a key. Text without one is not rewritten.
+    /// Undoing escapes is for finding a value. Words without one come back as
+    /// they were, whatever they look like.
     #[test]
-    fn text_without_a_secret_in_it_comes_back_as_it_was() {
+    fn words_without_a_value_are_shown_as_they_are() {
         for text in [
             r#"400 {"error":"no such model \"opus\"\n"}"#,
             r"cannot open C:\new\table\users",
@@ -281,8 +195,30 @@ mod tests {
             "Can't reach gw.example.com/a%20b, 100% of the time",
             "",
         ] {
-            assert_eq!(shown("gateway-issued-0001", text), text);
+            assert_eq!(shown("gateway-issued-0001", text).as_deref(), Some(text));
         }
+    }
+
+    /// Every layer is read once and the search ends at the last, however deep
+    /// the escapes go. What is below stays unknown, so the text is not shown.
+    #[test]
+    fn a_text_is_searched_only_so_many_layers_deep() {
+        let search = |text: String| {
+            let mut read = 0;
+            let is_free = is_free_of(text, |_| {
+                read += 1;
+                false
+            });
+            (is_free, read)
+        };
+        let nested = |layers: usize| format!("%{}", "25".repeat(layers)) + "41";
+        assert_eq!(search("plain".into()), (true, 1));
+        assert_eq!(search(nested(LAYERS - 1)), (true, LAYERS + 1));
+        assert_eq!(search(nested(LAYERS)), (false, LAYERS + 1));
+        assert_eq!(search(nested(50_000)), (false, LAYERS + 1));
+        // Both kinds at every layer: no more readings than there are orders.
+        let (is_free, read) = search(format!("{} {}", nested(50_000), "\\".repeat(50_000)));
+        assert!(!is_free && read < 1 << (LAYERS + 1), "{read} readings");
     }
 
     #[test]
