@@ -21,7 +21,8 @@
 #    plugin-sdk test reads
 #    crates/droppen-plugin-sdk/src/lib.rs (the SDK version);
 #  - the web tests read droppen-proto's committed vectors and src/sig.rs, the two
-#    lint scripts they import, SECURITY.md, the repository paths the
+#    lint scripts they import, the rules by which a static host applies
+#    `_headers` (e2e/server/static.mjs), SECURITY.md, the repository paths the
 #    security page cites (droppen-relay-core, droppen-client, droppen-relay, docs),
 #    and the voice upload both sides pin (droppen-server's
 #    src/api/voice_transcribe/contract-request.multipart);

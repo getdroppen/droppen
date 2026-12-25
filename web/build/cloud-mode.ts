@@ -179,8 +179,16 @@ export function contentSecurityPolicy(html: string, config: CloudConfig): string
   ].join("; ");
 }
 
-/** The plugin frame's page, by its file's name and by the one a static host may give it (`html_handling` in `wrangler.*.jsonc`). */
-const PLUGIN_FRAME_PATHS = ["/plugin-frame.html", "/plugin-frame"];
+/**
+ * The addresses each host answers with the plugin frame's page
+ * (`html_handling` in `wrangler.*.jsonc`): the app's by the file's own name
+ * and no other, so that `/plugin-frame` is the app there, like every address
+ * without a file; the site's at `/plugin-frame`, where it sends the file's name.
+ */
+const PLUGIN_FRAME_PATHS: Record<CloudConfig["role"], string[]> = {
+  app: ["/plugin-frame.html"],
+  site: ["/plugin-frame.html", "/plugin-frame"],
+};
 
 /**
  * `dist/_headers`, in the format a static host (Cloudflare) reads: the
@@ -207,7 +215,7 @@ export function headersFile(html: string, config: CloudConfig): string {
     "  Strict-Transport-Security: max-age=31536000; includeSubDomains",
     "",
     "# The sandboxed plugin frame runs in an opaque origin with no network access.",
-    ...PLUGIN_FRAME_PATHS.flatMap((path) => [path, "  ! Content-Security-Policy", `  Content-Security-Policy: ${PLUGIN_FRAME_CSP}`, ""]),
+    ...PLUGIN_FRAME_PATHS[config.role].flatMap((path) => [path, "  ! Content-Security-Policy", `  Content-Security-Policy: ${PLUGIN_FRAME_CSP}`, ""]),
     "# The hosts document is JSON: a static host has no extension to guess it from.",
     "/.well-known/droppen-hub",
     "  Content-Type: application/json; charset=utf-8",

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { PLUGIN_FRAME_CSP } from "../../web/build/plugin-frame";
 import { API, APP, HOSTS, HUB_WS, cspSources, waitForHub } from "./helpers";
 
 /**
@@ -38,9 +39,10 @@ test.describe("app on my.", () => {
     expect(cspSources(csp, "connect-src")).toEqual(expect.arrayContaining([API, HUB_WS]));
   });
 
-  test("the page can open the plugin frame, which runs in an origin of its own", async ({ page }) => {
+  test("the page can open the plugin frame, which gets the frame's policy: an origin of its own, and no network", async ({ page }) => {
     await page.goto(`${APP}/signin`);
-    const origin = await page.evaluate(
+    const answered = page.waitForResponse(`${APP}/plugin-frame.html`);
+    const inside = await page.evaluate(
       () =>
         new Promise((done) => {
           const frame = document.createElement("iframe");
@@ -49,14 +51,31 @@ test.describe("app on my.", () => {
           frame.onload = () => {
             const { port1, port2 } = new MessageChannel();
             port1.onmessage = (event) => done(event.data);
-            const runtimeCode = "export const bootFrame = (port) => port.postMessage(self.origin);";
+            // `no-cors`: only the policy refuses that request, not the origin it comes from.
+            const runtimeCode = `export async function bootFrame(port) {
+              const network = await fetch("/", { mode: "no-cors" }).then(() => "answered", () => "refused");
+              port.postMessage({ origin: self.origin, network });
+            }`;
             frame.contentWindow!.postMessage({ type: "droppen-plugin-init", runtimeCode }, "*", [port2]);
           };
           document.body.append(frame);
           setTimeout(() => done("the frame did not answer"), 10_000);
         }),
     );
-    expect(origin).toBe("null");
+    // The policy must be the answer's own: the element's `sandbox` alone already makes the origin `null`.
+    const response = await answered;
+    const sent = { status: response.status(), policy: await response.headerValue("content-security-policy") };
+    expect({ ...sent, inside }).toEqual({ status: 200, policy: PLUGIN_FRAME_CSP, inside: { origin: "null", network: "refused" } });
+  });
+
+  test("the plugin frame's address without `.html` is the app, with the app's policy", async ({ page }) => {
+    const policies = [];
+    for (const path of ["/signin", "/plugin-frame"]) {
+      const response = await page.goto(`${APP}${path}`);
+      expect(await response?.text()).toContain('name="droppen-hub"');
+      policies.push(await response?.headerValue("content-security-policy"));
+    }
+    expect(policies[1]).toBe(policies[0]);
   });
 
   test("a device session and /v1/me succeed from my.", async ({ page }) => {
