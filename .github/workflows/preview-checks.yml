@@ -77,9 +77,10 @@ jobs:
 
   preview-specs:
     runs-on: ubuntu-latest
-    # Split across 3 parallel shards (both engines, one worker per shard).
+    # Measured 2026-12-25 across 3 shards (both engines, one worker per shard):
+    # shard 1 = 6m36s, shard 2 = 8m10s, shard 3 = 10m59s (max ~11m; 18m is ~1.64x).
     # A hung spec is still cut off by Playwright's own 45 s per test.
-    timeout-minutes: 20
+    timeout-minutes: 18
     permissions:
       contents: read
     strategy:
