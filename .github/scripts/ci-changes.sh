@@ -21,7 +21,8 @@
 #    plugin-sdk test reads
 #    crates/droppen-plugin-sdk/src/lib.rs (the SDK version);
 #  - the web tests read droppen-proto's committed vectors and src/sig.rs, the two
-#    lint scripts they import, SECURITY.md, the repository paths the
+#    lint scripts they import, the rules by which a static host applies
+#    `_headers` (e2e/server/static.mjs), SECURITY.md, the repository paths the
 #    security page cites (droppen-relay-core, droppen-client, droppen-relay, docs),
 #    and the voice upload both sides pin (droppen-server's
 #    src/api/voice_transcribe/contract-request.multipart);
@@ -135,9 +136,9 @@ while IFS= read -r path; do
   # The web tests also read droppen-proto's vectors and sources (the interop and the
   # security page's code references), the crates and repository paths that page
   # links to (it stats them), SECURITY.md, the distribution manifest, the
-  # two lint scripts they import, and the voice upload the server's test pins too.
+  # two lint scripts and the static host's rules they import, and the voice upload the server's test pins too.
   case "$path" in
-    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/check-preview-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|scripts/ui-audit/*|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs|crates/droppen-server/src/api/voice_transcribe/contract-request.multipart)
+    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|e2e/server/static.mjs|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/check-preview-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|scripts/ui-audit/*|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs|crates/droppen-server/src/api/voice_transcribe/contract-request.multipart)
       web_tests=1; matched=1 ;;
   esac
 
