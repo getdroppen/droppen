@@ -136,7 +136,7 @@ impl Driver {
     /// is nobody's to file under. The root is read off the recipe's environment
     /// when this server started the process, and off where the transcript lives
     /// when it inherited one.
-    async fn usage_login(&self) -> Option<droppen_accounts::quota::UsageLogin> {
+    pub(super) async fn usage_login(&self) -> Option<droppen_accounts::quota::UsageLogin> {
         let account = match &self.live {
             Some(live) => live.account.clone(),
             None => self.runs.host.accounts.session_account_id_for(&self.id, AccountProvider::Claude).await,
@@ -211,7 +211,8 @@ impl Driver {
     }
 
     /// `result`: the turn is over, whatever else the process goes on to do.
-    pub(super) async fn on_result(&mut self, is_error: bool, subtype: &str, detail: Option<&str>, api_status: Option<u16>) {
+    pub(super) async fn on_result(&mut self, result: ResultEvent) {
+        let (is_error, subtype, detail) = (result.is_error, result.subtype.as_str(), result.detail.as_deref());
         // Whether or not a turn is in flight here: a `result` is claude saying
         // nothing more is coming, which is what closes the draft — no think is
         // in flight after it. See `drafts`.
@@ -225,7 +226,7 @@ impl Driver {
         // asked for. A turn being stopped from here cannot — its failure is the
         // Stop, not the account.
         let limit = if !self.turn.as_ref().is_some_and(|turn| turn.ladder.is_some()) {
-            self.note_result_limit(is_error, detail, api_status).await
+            self.note_result_limit(is_error, detail, result.api_status).await
         } else {
             None
         };
@@ -275,6 +276,9 @@ impl Driver {
         let ended_normally = limit.is_none() && turn.ladder.is_none() && !is_error;
         let slash_model = self.pending_slash_model.take();
         self.close_turn(&turn, outcome, error);
+        if ended_normally && result.is_answer() {
+            self.note_local_login_works(turn.asked_at_ms).await;
+        }
         if ended_normally {
             if let Some(pending) = slash_model {
                 if !pending.awaiting_init {
@@ -977,6 +981,7 @@ impl Driver {
             // in doubt: claude is talking.
             provisional: false,
             rotation_attempt: 0,
+            asked_at_ms: None,
         };
         // Deliberately no journal mark. `start_turn` writes one because the
         // prompt it wrote is the only evidence its turn exists; this turn's

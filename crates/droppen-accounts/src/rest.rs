@@ -500,6 +500,25 @@ impl LimitLog {
         })
     }
 
+    /// End an account's rests of one class that were last seen before `before_ms`.
+    /// How many ended.
+    ///
+    /// A rest seen again by the same session keeps its first time for
+    /// [`DUPLICATE_WINDOW_MS`] (see [`Self::record`]), so one that is less than
+    /// that older than `before_ms` may have been seen since, and stays.
+    pub fn clear_class_before(&self, account_id: &str, class: LimitClass, before_ms: i64) -> rusqlite::Result<usize> {
+        // Most callers find nothing resting, which needs no write.
+        if self.active_observed_ms(account_id, class, now_ms()).is_none() {
+            return Ok(0);
+        }
+        self.db.write(|tx| {
+            tx.execute(
+                "DELETE FROM account_rest WHERE account_id = ?1 AND class = ?2 AND observed_ms < ?3",
+                (account_id, class.as_str(), before_ms.saturating_sub(DUPLICATE_WINDOW_MS)),
+            )
+        })
+    }
+
     /// The newest `limit` events, for one account or for all of them.
     pub fn events(&self, account_id: Option<&str>, limit: usize) -> Vec<AccountLimitEvent> {
         let limit = limit.clamp(1, EVENTS_CAP as usize) as i64;

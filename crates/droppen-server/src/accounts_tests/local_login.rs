@@ -5,7 +5,7 @@ use std::sync::Arc;
 use droppen_accounts::limits::Verdict;
 use droppen_accounts::local_login::*;
 use droppen_accounts::quota::readings::SharedReading;
-use droppen_accounts::quota::{QuotaProbeError, QuotaReadingSource, QuotaWindow};
+use droppen_accounts::quota::{QuotaProbeError, QuotaReadingSource, QuotaWindow, UsageProbe};
 use droppen_accounts::rest::{LimitLog, Observation, LOCAL_CLAUDE};
 use droppen_instance::db::Db;
 use droppen_sessions::account::LimitClass;
@@ -91,4 +91,28 @@ fn each_local_login_is_weighed_by_its_own_clis_login() {
     assert_eq!(healed.claude.state, LocalLoginState::SignedIn, "a reading newer than the refusal");
     assert_eq!(healed.codex.state, LocalLoginState::Unknown, "claude's reading says nothing about codex's login");
     assert_eq!(healed.agy.state, LocalLoginState::Unknown, "claude's reading says nothing about agy's login");
+}
+
+/// A probe that could not tell is no evidence, either way: a refused login stays
+/// refused, and one nothing was known about stays unknown.
+#[test]
+fn a_probe_that_could_not_tell_changes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = LimitLog::new(Arc::new(Db::open(dir.path().join("state.db"))));
+    let logins = crate::app::logins();
+    let now = 1_000 * MINUTE;
+    let mut probed = SharedReading::default();
+    probed.record_probe(UsageProbe::failed(false), now);
+
+    let claude = logins.local_logins(&log, &probed, &SharedReading::default(), now).claude;
+    assert_eq!(claude.state, LocalLoginState::Unknown);
+
+    refuse_local_claude(&log, now - MINUTE);
+    let claude = logins.local_logins(&log, &probed, &SharedReading::default(), now).claude;
+    assert_eq!(
+        claude.state,
+        LocalLoginState::SignedOut,
+        "the probe is newer than the refusal, and still says nothing"
+    );
+    assert_eq!(claude.rest.len(), 1);
 }
