@@ -1,15 +1,13 @@
-// Tests for scripts/install.sh's download checks and scripts/install-key.sh:
+// Tests for scripts/install.sh and scripts/install-key.sh:
 // `node --test scripts/install.test.mjs`. Needs sh, curl, tar and openssl.
 //
-// install.sh is read as a library (its last line, `main "$@"`, left out) and
-// its download step is run against a release served from 127.0.0.1 by this
-// file: the checksums, their signature (by a key made here, pinned into a
-// copy of the script), and a tarball whose `droppen` only prints a version.
-// Nothing is installed: the step stops at the staged binary, under a
-// throwaway HOME.
+// Nothing is installed on the host: install.sh is read as a library (its last
+// line, `main "$@"`, left out) and run under a throwaway HOME against a fake
+// release on 127.0.0.1. Real-service install/uninstall smoke tests (which touch
+// $HOME on ephemeral CI VMs) live in scripts/install-service.test.mjs.
 
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -792,7 +790,7 @@ describe("install.sh uninstall shim cleanup", () => {
       });
       assert.equal(rConflict.code, 0, rConflict.stderr);
       assert.equal(isAlive(conflictShim.pid), true, "conflict shim must not be killed");
-      assert.match(rConflict.stderr, /another service also uses/);
+      assert.match(rConflict.stderr, /another unit runs .*remote-hand-server/);
 
       // 2. Ancestor self-protection: uninstall running inside a pty-shim leaves it alive and warns
       const rSelf = await new Promise((resolve) => {
@@ -852,170 +850,295 @@ describe("install.sh POSIX shell compatibility", () => {
   });
 });
 
-const SYSTEMD_BIN = process.env.DROPPEN_SYSTEMD_TEST_BIN || "";
+describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, staging cleanup, help, special HOME)", () => {
+  test("never signals a reused pid or group leader during TERM/KILL escalation, and signals only verified group members", () => {
+    const work = mkdtempSync(join(root, "pid-reuse-"));
+    const src = readFileSync(INSTALL, "utf8");
+    const startIdx = src.indexOf("# Canonical directory path");
+    const endIdx = src.indexOf("\ndo_uninstall()");
+    assert.ok(startIdx >= 0 && endIdx > startIdx, "located uninstall helper section");
+    const section = src
+      .slice(startIdx, endIdx)
+      .split("\n")
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n")
+      .replace(/(^|[^A-Za-z0-9_-])(kill|ps|sleep) (["0-9-])/g, "$1fake_$2 $3");
+    assert.doesNotMatch(section, /(^|[^A-Za-z0-9_-])(kill|sleep) /, "no real kill/sleep remains in stubbed section");
+    const libPath = join(work, "stub-lib.sh");
+    writeFileSync(libPath, `${section}\n`);
 
-describe("install.sh real systemd end-to-end", { skip: !SYSTEMD_BIN || process.platform !== "linux" }, () => {
-  test("installs under systemd --user, opens a real terminal, uninstalls cleanly with zero leftover shims and data kept", async () => {
-    const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-    const ver = "v0.0.1";
-    const tgz = `droppen-${ver}-linux-${arch}.tar.gz`;
-    const pkgDir = mkdtempSync(join(root, "systemd-pkg-"));
-    const relDir = join(files, "releases", "download", ver);
-    mkdirSync(relDir, { recursive: true });
-    writeFileSync(join(pkgDir, "droppen"), readFileSync(SYSTEMD_BIN));
-    chmodSync(join(pkgDir, "droppen"), 0o755);
-    execFileSync("tar", ["-czf", join(relDir, tgz), "-C", pkgDir, "droppen"]);
-    const bytes = readFileSync(join(relDir, tgz));
-    writeFileSync(join(relDir, "SHA256SUMS"), `${sha256(bytes)}  ./${tgz}\n`);
-
-    const home = process.env.HOME;
-    const label = "droppen-ci-smoke";
-    const dataDir = join(home, ".local/share/remote-hand");
-    const cfgDir = join(home, ".config/remote-hand");
-    const bin = join(dataDir, "bin/remote-hand-server");
-    const env = {
-      ...process.env,
-      LANG: "en_US.UTF-8",
-      LC_ALL: "en_US.UTF-8",
-      DROPPEN_RELEASE_BASE: base,
-      DROPPEN_VERSION: ver,
-      DROPPEN_ALLOW_UNSIGNED: "1",
-      DROPPEN_NO_OPEN: "1",
-      DROPPEN_LABEL: label,
-      DROPPEN_PORT: "18741",
-    };
-
-    let sesShim = null;
-    let otherShim = null;
-    const findShims = (inst) => {
-      const ps = execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" });
-      return ps
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => (l.includes(" pty-shim ") || l.includes(" session-shim ")) && l.includes(`/instances/${inst}/`))
-        .map((l) => Number(l.split(/\s+/)[0]));
-    };
-
-    try {
-      const installRes = await new Promise((resolve) => {
-        execFile("sh", [INSTALL], { env }, (error, stdout, stderr) =>
-          resolve({ code: error ? error.code : 0, stdout, stderr }),
-        );
-      });
-      assert.equal(installRes.code, 0, `${installRes.stdout}\n${installRes.stderr}`);
-      assert.doesNotMatch(installRes.stdout, CJK, "no CJK in English install output");
-      assert.match(installRes.stdout, /systemd user service droppen-ci-smoke\.service/);
-
-      const active = execFileSync("systemctl", ["--user", "is-active", `${label}.service`], { env, encoding: "utf8" }).trim();
-      assert.equal(active, "active");
-
-      const pwFile = join(cfgDir, "initial-password");
-      const pwText = readFileSync(pwFile, "utf8");
-      const user = pwText.match(/^user:\s*(.+)$/m)?.[1]?.trim();
-      const password = pwText.match(/^password:\s*(.+)$/m)?.[1]?.trim();
-      assert.ok(user && password, `initial-password missing credentials:\n${pwText}`);
-
-      const loginResp = await fetch("http://127.0.0.1:18741/api/auth/login", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username: user, password }),
-      });
-      const loginText = await loginResp.text();
-      assert.equal(loginResp.status, 200, loginText);
-      const { token } = JSON.parse(loginText);
-      assert.ok(token, "login returned bearer token");
-
-      const termResp = await fetch("http://127.0.0.1:18741/api/terminals", {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({}),
-      });
-      const termText = await termResp.text();
-      assert.equal(termResp.status, 200, termText);
-
-      // Spawn a real session-shim for default and a real pty-shim for another instance.
-      const sesDir = join(dataDir, "instances/default/session-shims");
-      const otherDir = join(dataDir, "instances/other-ci/pty-shims");
-      mkdirSync(sesDir, { recursive: true });
-      mkdirSync(otherDir, { recursive: true });
-      sesShim = spawn(
-        bin,
-        [
-          "session-shim",
-          "--socket", join(root, "ci-ses.sock"),
-          "--stderr-file", join(sesDir, "s1.stderr"),
-          "--exit-file", join(sesDir, "s1.exit"),
-          "--", "/bin/sh", "-c", "sleep 120",
-        ],
-        { detached: true, stdio: "ignore" },
-      );
-      otherShim = spawn(
-        bin,
-        [
-          "pty-shim",
-          "--socket", join(root, "ci-other.sock"),
-          "--exit-file", join(otherDir, "o1.exit"),
-          "--", "/bin/sh", "-c", "sleep 120",
-        ],
-        { detached: true, stdio: "ignore" },
-      );
-      await new Promise((r) => setTimeout(r, 400));
-
-      const beforeDefault = findShims("default");
-      const beforeOther = findShims("other-ci");
-      assert.equal(beforeDefault.length, 2, `expected 1 pty-shim + 1 session-shim before uninstall: ${beforeDefault}`);
-      assert.equal(beforeOther.length, 1, `expected 1 other-instance shim: ${beforeOther}`);
-      const psBefore = execFileSync("ps", ["-ww", "-eo", "pid=,ppid="], { encoding: "utf8" });
-      const defaultChildren = psBefore
-        .split("\n")
-        .map((l) => l.trim().split(/\s+/))
-        .filter((a) => beforeDefault.includes(Number(a[1])))
-        .map((a) => Number(a[0]));
-      assert.ok(defaultChildren.length >= 2, `expected children for both shims before uninstall: ${defaultChildren}`);
-
-      const uninstallRes = await new Promise((resolve) => {
-        execFile("sh", [INSTALL, "--uninstall"], { env }, (error, stdout, stderr) =>
-          resolve({ code: error ? error.code : 0, stdout, stderr }),
-        );
-      });
-      assert.equal(uninstallRes.code, 0, `${uninstallRes.stdout}\n${uninstallRes.stderr}`);
-      assert.doesNotMatch(uninstallRes.stdout, CJK, "no CJK in English uninstall output");
-      assert.match(uninstallRes.stdout, /Stopping 1 terminal and 1 agent session from instance default\.\.\./);
-      assert.match(uninstallRes.stdout, /Stopped 1 terminal and 1 agent session from instance default/);
-
-      let stillActive = false;
-      try {
-        execFileSync("systemctl", ["--user", "is-active", "--quiet", `${label}.service`], { env });
-        stillActive = true;
-      } catch {}
-      assert.equal(stillActive, false, "systemd user service is stopped");
-      assert.ok(!existsSync(join(home, `.config/systemd/user/${label}.service`)), "unit file is removed");
-      assert.equal(findShims("default").length, 0, "no leftover shims for uninstalled default instance");
-      for (const cpid of defaultChildren) {
-        let alive = false;
-        try {
-          process.kill(cpid, 0);
-          const stat = execFileSync("ps", ["-o", "stat=", "-p", String(cpid)], { encoding: "utf8" }).trim();
-          alive = stat !== "" && !stat.startsWith("Z");
-        } catch {}
-        assert.equal(alive, false, `shim child pid ${cpid} must not remain after uninstall`);
-      }
-      assert.equal(findShims("other-ci").length, 1, "other instance shim stays running");
-      assert.ok(existsSync(join(dataDir, "instances/default")), "instance data is kept");
-      assert.ok(existsSync(join(cfgDir, "droppen-install.env")), "install marker is kept");
-      assert.ok(!existsSync(bin), "installed binary is removed");
-    } finally {
-      for (const p of [sesShim, otherShim]) {
-        if (p?.pid) {
-          try { process.kill(-p.pid, "SIGKILL"); } catch {}
-          try { process.kill(p.pid, "SIGKILL"); } catch {}
+    const runSim = (scenario) => {
+      const simDir = mkdtempSync(join(work, `run-${scenario}-`));
+      const logFile = join(simDir, "log");
+      const tickFile = join(simDir, "tick");
+      writeFileSync(logFile, "");
+      writeFileSync(tickFile, "0\n");
+      const uid = process.getuid();
+      const script = `
+        set -eu
+        . "$1"
+        W=$2; SC=$3; LOG=$W/log
+        say() { printf '%s\\n' "$*"; }
+        warn() { printf 'warning: %s\\n' "$*" >&2; }
+        OS=linux
+        DATA_DIR=/home/u/.local/share/remote-hand
+        BIN_DIR=$DATA_DIR/bin
+        BIN_NAME=remote-hand-server
+        CMD_NAME=droppen
+        BIN=$BIN_DIR/$BIN_NAME
+        CMD=$BIN_DIR/$CMD_NAME
+        INSTANCE=default
+        CONFLICT=""
+        E=$DATA_DIR/instances/default
+        proc_exe() { printf '%s\\n' "$BIN"; }
+        list_procs() {
+          echo "5000 1 ${uid} 5000 $BIN pty-shim --socket /tmp/a.sock --exit-file $E/pty-shims/a.exit -- /bin/bash"
+          echo "5001 5000 ${uid} 5001 -bash"
+          echo "5002 5001 ${uid} 5001 sleeper-in-group"
+          echo "6000 1 ${uid} 6000 $BIN session-shim --socket /tmp/b.sock --stderr-file $E/session-shims/b.stderr --exit-file $E/session-shims/b.exit -- claude"
+          echo "6001 6000 ${uid} 6001 claude"
         }
-      }
-      try { execFileSync("systemctl", ["--user", "disable", "--now", `${label}.service`], { env, stdio: "ignore" }); } catch {}
-      rmSync(join(home, `.config/systemd/user/${label}.service`), { force: true });
-      rmSync(dataDir, { recursive: true, force: true });
-      rmSync(cfgDir, { recursive: true, force: true });
-      rmSync(join(home, ".local/state/droppen"), { recursive: true, force: true });
+        who() {
+          t=$(cat "$W/tick")
+          taken=0
+          if [ "$SC" = reuse ] && [ "$t" -ge 3 ]; then taken=1; fi
+          case "$1" in
+            5000) if [ ! -f "$W/t5000" ]; then echo "Fri Dec 25 01:00:00 2026"; elif [ "$taken" = 1 ]; then echo "Fri Dec 25 01:00:05 2026 STRANGER-vim"; fi ;;
+            5001) if [ ! -f "$W/t5001" ]; then echo "Fri Dec 25 01:00:01 2026"; elif [ "$taken" = 1 ]; then echo "Fri Dec 25 01:00:06 2026 STRANGER-cargo"; fi ;;
+            5002) if [ "$SC" = member_only ]; then [ -f "$W/k5002" ] || echo "Fri Dec 25 01:00:02 2026"; fi ;;
+            6000) [ -f "$W/t6000" ] || echo "Fri Dec 25 01:00:03 2026" ;;
+            6001) if [ "$SC" = stubborn_child ]; then echo "Fri Dec 25 01:00:04 2026"; else [ -f "$W/k6001" ] || echo "Fri Dec 25 01:00:04 2026"; fi ;;
+          esac
+        }
+        fake_ps() {
+          case "$2" in
+            pgid=) echo 999 ;;
+            stat=) [ -z "$(who "$4")" ] || echo S ;;
+            lstart=) who "$4" ;;
+          esac
+        }
+        fake_sleep() { echo $(($(cat "$W/tick") + 1)) >"$W/tick"; }
+        fake_kill() {
+          p=\${2#-}
+          w=$(who "$p")
+          [ -n "$w" ] || return 1
+          [ "$1" != -0 ] || return 0
+          echo "tick=$(cat "$W/tick") $1 $2 -> $w" >>"$LOG"
+          case "$1" in
+            -TERM) : >"$W/t$p" ;;
+            -KILL) : >"$W/k$p" ;;
+          esac
+        }
+        stop_instance_shims
+      `;
+      const res = spawnSync("sh", ["-c", script, "sh", libPath, simDir, scenario], {
+        env: { PATH: process.env.PATH, HOME: join(root, "home") },
+        encoding: "utf8",
+      });
+      return { code: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "", log: readFileSync(logFile, "utf8") };
+    };
+
+    const reused = runSim("reuse");
+    assert.equal(reused.code, 0, reused.stderr);
+    assert.doesNotMatch(reused.log, /STRANGER/, `reused pids must never be signalled:\n${reused.log}`);
+    assert.match(reused.log, /tick=20 -KILL -6001/, "stubborn original child still receives SIGKILL");
+    assert.match(reused.stdout, /Stopped 1 terminal and 1 agent session from instance default/);
+    assert.doesNotMatch(reused.stderr, /5000/, "reused pid must not be reported as still alive");
+
+    const memberOnly = runSim("member_only");
+    assert.equal(memberOnly.code, 0, memberOnly.stderr);
+    assert.doesNotMatch(memberOnly.log, /tick=20 -KILL -5001/, "dead group leader's pgid must not receive SIGKILL");
+    assert.match(memberOnly.log, /tick=20 -KILL 5002/, "surviving verified group member is signalled individually");
+
+    // When a child survives SIGKILL after its shim died, warn instead of printing "Stopped ..."
+    const stubborn = runSim("stubborn_child");
+    assert.equal(stubborn.code, 0, stubborn.stderr);
+    assert.doesNotMatch(stubborn.stdout, /Stopped 1 terminal and 1 agent session/);
+    assert.match(stubborn.stderr, /some processes from instance default did not exit \(pids: 6001\)/);
+  });
+
+  test("uninstall still removes the binary and marker when TMPDIR is unusable", () => {
+    const home = mkdtempSync(join(root, "bad-tmpdir-"));
+    const dataDir = join(home, ".local/share/remote-hand");
+    const binDir = join(dataDir, "bin");
+    const cfgDir = join(home, ".config/remote-hand");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(cfgDir, { recursive: true });
+    const bin = join(binDir, "remote-hand-server");
+    writeFileSync(bin, "#!/bin/sh\n");
+    writeFileSync(join(cfgDir, "droppen-install.env"), "label=droppen\nservice=none\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n");
+
+    const res = spawnSync(
+      "sh",
+      [
+        "-c",
+        '. "$1"; set_paths; OS=linux; USER_UNIT_DIR="$HOME/.config/systemd/user"; check_platform() { :; }; service_stop() { :; }; do_uninstall',
+        "sh",
+        libraryOfRepo(),
+      ],
+      {
+        env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(root, "does-not-exist"), LANG: "en_US.UTF-8" },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /could not create a temporary directory.*continuing uninstall/);
+    assert.ok(!existsSync(bin), "binary must still be removed even if mktemp fails");
+    assert.match(res.stdout, /Droppen is uninstalled/);
+    assert.match(readFileSync(join(cfgDir, "droppen-install.env"), "utf8"), /^service=$/m);
+  });
+
+  test("corrupted instance= in marker does not redirect uninstall INSTANCE or LOCK", () => {
+    const home = mkdtempSync(join(root, "bad-inst-"));
+    const cfgDir = join(home, ".config/remote-hand");
+    const binDir = join(home, ".local/share/remote-hand/bin");
+    mkdirSync(cfgDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+    writeFileSync(join(cfgDir, "droppen-install.env"), "label=droppen\nservice=none\ninstance=../../evil\nport=8700\nversion=v9.9.9\nrestart=\n");
+
+    const out = execFileSync(
+      "sh",
+      [
+        "-c",
+        '. "$1"; set_paths; OS=linux; USER_UNIT_DIR="$HOME/.config/systemd/user"; check_platform() { :; }; service_stop() { echo "LOCK=$LOCK INST=$INSTANCE"; }; stop_instance_shims() { :; }; do_uninstall',
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+    );
+    assert.match(out, /INST=default\n/);
+    assert.match(out, /\/instances\/default\/lock INST=default/);
+  });
+
+  test("install_binary removes stale .installer-new files and directories from earlier interrupted runs", () => {
+    const home = mkdtempSync(join(root, "stale-stage-"));
+    const binDir = join(home, ".local/share/remote-hand/bin");
+    mkdirSync(binDir, { recursive: true });
+    const staleFile = join(binDir, ".installer-new");
+    const staleDir = join(binDir, ".installer-new.old999");
+    const currentStage = join(binDir, ".installer-new.cur123");
+    mkdirSync(staleDir, { recursive: true });
+    mkdirSync(currentStage, { recursive: true });
+    writeFileSync(staleFile, "stale");
+    writeFileSync(join(staleDir, "droppen"), "stale");
+    const newBin = join(currentStage, "droppen");
+    writeFileSync(newBin, "#!/bin/sh\necho 9.9.9\n");
+    chmodSync(newBin, 0o755);
+
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        '. "$1"; set_paths; VERSION=v9.9.9; PORT=8700; MARKER_SERVICE=none; NEW="$2"; STAGED="$3"; NEW_VERSION="9.9.9"; install_binary',
+        "sh",
+        libraryOfRepo(),
+        newBin,
+        currentStage,
+      ],
+      { env: { PATH: process.env.PATH, HOME: home } },
+    );
+    assert.ok(!existsSync(staleFile), "legacy .installer-new file removed");
+    assert.ok(!existsSync(staleDir), "stale .installer-new.* dir removed");
+    assert.ok(!existsSync(currentStage), "current staging dir removed");
+    assert.ok(existsSync(join(binDir, "remote-hand-server")), "new binary installed");
+  });
+
+  test("--help documents that --uninstall stops running terminals and agent sessions while keeping data", () => {
+    const help = execFileSync("sh", [INSTALL, "--help"], { encoding: "utf8" });
+    assert.match(help, /--uninstall.*terminals\/agent sessions.*keep the data/);
+  });
+
+  test("handles HOME with backslashes or ' --', and warns on mangled non-ASCII HOME paths", () => {
+    const uid = process.getuid();
+    for (const dirName of ["home --flag", "home\\slash"]) {
+      const home = join(root, dirName);
+      const dataDir = join(home, ".local/share/remote-hand");
+      const binDir = join(dataDir, "bin");
+      mkdirSync(binDir, { recursive: true });
+      const bin = join(binDir, "remote-hand-server");
+      writeFileSync(bin, "#!/bin/sh\n");
+      chmodSync(bin, 0o755);
+      const res = execFileSync(
+        "sh",
+        [
+          "-c",
+          `
+            . "$1"
+            set_paths
+            OS=macos
+            CONFLICT=""
+            list_procs() {
+              printf '%s 1 %s %s %s pty-shim --socket /tmp/x.sock --exit-file %s/instances/default/pty-shims/a.exit -- /bin/sh\\n' \
+                "91234" "${uid}" "91234" "$BIN" "$DATA_DIR"
+            }
+            proc_start() { echo "Fri Dec 25 02:00:00 2026"; }
+            pid_alive() { return 0; }
+            same_proc_strict() { return 1; }
+            stop_instance_shims
+          `,
+          "sh",
+          libraryOfRepo(),
+        ],
+        { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+      );
+      assert.match(res, /Stopping 1 terminal from instance default\.\.\./, `failed for HOME dirName=${dirName}`);
     }
+
+    // Mangled non-ASCII HOME under LC_ALL=C warns instead of silently skipping
+    const home = mkdtempSync(join(root, "nonascii-"));
+    const res = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT=""
+          list_procs() {
+            printf '92345 1 %s 92345 /home/???/.local/share/remote-hand/bin/remote-hand-server pty-shim --socket /tmp/y.sock --exit-file /home/???/.local/share/remote-hand/instances/default/pty-shims/b.exit -- /bin/sh\\n' "${uid}"
+          }
+          stop_instance_shims 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, LC_ALL: "C" }, encoding: "utf8" },
+    );
+    assert.match(res, /left unverified terminal process pid 92345 running \(could not verify full path\)/);
+  });
+
+  test("install-service.test.mjs fails loudly on missing env vars and refuses to delete pre-existing data", () => {
+    const serviceTest = fileURLToPath(new URL("./install-service.test.mjs", import.meta.url));
+    // Missing env vars -> non-zero exit (never skips!)
+    assert.throws(() => {
+      execFileSync("node", ["--test", serviceTest], {
+        env: { PATH: process.env.PATH, HOME: join(root, "home") },
+        stdio: "pipe",
+      });
+    }, "must fail when DROPPEN_REAL_SERVICE / DROPPEN_TEST_BIN are missing");
+
+    // Pre-existing data dir -> fails AND keeps the data untouched!
+    const existingHome = mkdtempSync(join(root, "existing-data-guard-"));
+    const sentinel = join(existingHome, ".local/share/remote-hand/keep-me");
+    mkdirSync(join(existingHome, ".local/share/remote-hand"), { recursive: true });
+    writeFileSync(sentinel, "precious user data");
+    const fakeBin = join(existingHome, "fake-droppen-server");
+    writeFileSync(fakeBin, "#!/bin/sh\n");
+    chmodSync(fakeBin, 0o755);
+    const mode = process.platform === "darwin" ? "launchd" : "systemd-user";
+    assert.throws(() => {
+      execFileSync("node", ["--test", serviceTest], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: existingHome,
+          DROPPEN_REAL_SERVICE: mode,
+          DROPPEN_TEST_BIN: fakeBin,
+        },
+        stdio: "pipe",
+      });
+    }, "must refuse to run when data dir already exists");
+    assert.equal(readFileSync(sentinel, "utf8"), "precious user data", "pre-existing user data must remain untouched");
   });
 });

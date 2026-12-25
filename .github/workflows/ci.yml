@@ -309,8 +309,10 @@ jobs:
       # the log instead of only in the step's total (issue #671).
       - run: cargo nextest run --profile ci --workspace --status-level slow
         timeout-minutes: 20
-      - name: Real systemd install and uninstall smoke test
+      - name: Real systemd install and uninstall smoke tests (user and --system)
         run: |
+          # Build droppen-server without dev-dependencies: `cargo nextest` unifies
+          # `[dev-dependencies]` and turns on `test-support` across workspace crates.
           cargo build --locked -p droppen-server
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -322,7 +324,8 @@ jobs:
             done
           fi
           systemctl --user show-environment >/dev/null
-          DROPPEN_SYSTEMD_TEST_BIN="$PWD/target/debug/droppen-server" node --test --test-name-pattern "real systemd" scripts/install.test.mjs
+          DROPPEN_REAL_SERVICE=systemd-user DROPPEN_TEST_BIN="$PWD/target/debug/droppen-server" node --test scripts/install-service.test.mjs
+          DROPPEN_REAL_SERVICE=systemd-system DROPPEN_TEST_BIN="$PWD/target/debug/droppen-server" node --test scripts/install-service.test.mjs
         timeout-minutes: 5
       - run: scripts/check-sdk-crate-deps.sh
       # serde_json's `preserve_order` on for every member that reaches it
