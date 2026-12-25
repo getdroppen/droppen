@@ -72,7 +72,9 @@ export type PreviewScenarioId =
   | "cloud-account"
   | "cloud-pairing"
   | "cloud-pairing-failed"
-  | "cloud-hub-offline";
+  | "cloud-hub-offline"
+  | "cloud-second-computer"
+  | "cloud-second-computer-offline";
 
 export type PreviewScenarioGroup = "sessions" | "workspace" | "settings" | "states" | "cloud";
 
@@ -654,6 +656,22 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "cloud",
     description: "Hub unreachable after hydration: CloudBar reconnecting status, OfflineNotice, and read-only cached transcript",
     defaultRoute: "/sessions/claude/sess-cloud-rate-limit",
+    cloud: true,
+  },
+  {
+    id: "cloud-second-computer",
+    label: "Cloud · Second computer (main disconnected)",
+    group: "cloud",
+    description: "Viewing Linux Workstation while the main device Studio Mac is online but not yet connected",
+    defaultRoute: "/m/m-workstation-linux/sessions/codex/sess-cloud-node-bump",
+    cloud: true,
+  },
+  {
+    id: "cloud-second-computer-offline",
+    label: "Cloud · Second computer (main offline)",
+    group: "cloud",
+    description: "Viewing Linux Workstation while the main device Studio Mac is offline",
+    defaultRoute: "/m/m-workstation-linux/sessions/codex/sess-cloud-node-bump",
     cloud: true,
   },
 ];
