@@ -302,3 +302,165 @@ async fn a_timed_out_usage_probe_exits_gracefully_with_sigterm() {
     assert!(result.windows.is_empty());
     assert_eq!(std::fs::read_to_string(&flushed).expect("SIGTERM flush marker").trim(), "saved");
 }
+
+/// What `/usage` prints when it has no window to show, whatever the reason. It
+/// exits 0.
+const NO_WINDOWS: &str = r#"{"type":"result","is_error":false,"result":"Total cost:            $0.0000\nTotal duration (API):  0s"}"#;
+
+/// A `claude` that answers `/usage` with `usage` and runs `status`, a line of
+/// shell, for `auth status`. It keeps a list of its calls, and what each was
+/// started with.
+struct FakeCli {
+    home: tempfile::TempDir,
+    program: std::path::PathBuf,
+}
+
+impl FakeCli {
+    fn new(usage: &str, status: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("tempdir");
+        let program = home.path().join("fake-claude.sh");
+        let script = format!(
+            r#"#!/bin/sh
+notes='{notes}'
+printf '%s\n' "$*" >> "$notes/calls"
+{{ pwd -P; env | grep -v '^_=' | sort; }} > "$notes/started-$1"
+if [ "$1" != auth ]; then
+  printf '%s\n' '{usage}'
+  exit 0
+fi
+{status}
+"#,
+            notes = home.path().display(),
+        );
+        std::fs::write(&program, script).expect("write script");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        Self { home, program }
+    }
+
+    /// Probe it with a time limit that a loaded machine keeps too.
+    async fn probe(&self, config_dir: Option<&Path>) -> UsageProbe {
+        self.probe_within(config_dir, Duration::from_secs(20)).await
+    }
+
+    async fn probe_within(&self, config_dir: Option<&Path>, timeout: Duration) -> UsageProbe {
+        let roots = ProbeRoots::of(&droppen_instance::paths::Paths::new(self.home.path().to_path_buf()));
+        claude_usage_with(&roots, &self.program, config_dir, timeout).await
+    }
+
+    fn note(&self, name: &str) -> String {
+        std::fs::read_to_string(self.home.path().join(name)).unwrap_or_default()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.note("calls").lines().map(str::to_owned).collect()
+    }
+}
+
+/// `/usage` says the same for a login that is gone and for one that has no plan
+/// to report on. The CLI's own word on who is signed in tells them apart, and
+/// only its "nobody" is a missing login.
+#[tokio::test]
+async fn a_login_without_windows_is_signed_out_only_when_the_cli_says_so() {
+    let gone = QuotaProbeError::NotLoggedIn;
+    let unknown = QuotaProbeError::ProbeFailed;
+    for (status, expected, why) in [
+        (
+            r#"echo '{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}'; exit 1"#,
+            gone,
+            "nobody is signed in",
+        ),
+        (
+            r#"echo '{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty"}'"#,
+            unknown,
+            "a gateway or an API key, or a subscription whose usage endpoint did not answer",
+        ),
+        (
+            r#"echo '{"loggedIn": true, "authMethod": "third_party", "apiProvider": "bedrock"}'"#,
+            unknown,
+            "Bedrock",
+        ),
+        (
+            "echo \"error: unknown command 'auth'\" >&2; exit 1",
+            unknown,
+            "a CLI too old to know the command",
+        ),
+        ("exit 1", unknown, "exit code 1 without a word"),
+        (r#"echo '{"loggedIn": fal'; exit 1"#, unknown, "JSON cut short"),
+        (r#"echo '{"authMethod": "none"}'; exit 1"#, unknown, "JSON that does not say"),
+        (r#"echo '{"loggedIn": "false"}'; exit 1"#, unknown, "a word where the answer should be"),
+    ] {
+        let cli = FakeCli::new(NO_WINDOWS, status);
+        let probe = cli.probe(None).await;
+        assert_eq!(probe.error, Some(expected), "{why}");
+        assert!(probe.windows.is_empty(), "{why}: no quota is made up");
+        assert!(!probe.rate_limited, "{why}");
+        assert_eq!(
+            cli.calls(),
+            [USAGE_ARGS.join(" ").as_str(), "auth status --json"],
+            "{why}: one more process"
+        );
+    }
+}
+
+/// The second question is about the login the first one was: the same directory,
+/// home, config dir and environment, for the user's own login and for an
+/// account's probe directory.
+#[tokio::test]
+async fn both_questions_are_asked_of_the_same_login() {
+    for own_config_dir in [false, true] {
+        let cli = FakeCli::new(NO_WINDOWS, r#"echo '{"loggedIn": true}'"#);
+        let account = cli.home.path().join("account");
+        std::fs::create_dir(&account).expect("config dir");
+        cli.probe(own_config_dir.then_some(account.as_path())).await;
+
+        let (usage, status) = (cli.note("started--p"), cli.note("started-auth"));
+        // Compared without printing: this is the environment the tests run in.
+        assert!(!usage.is_empty() && usage == status, "started alike (own config dir: {own_config_dir})");
+        let config_dir = format!("CLAUDE_CONFIG_DIR={}", account.display());
+        assert_eq!(status.lines().any(|line| line == config_dir), own_config_dir);
+    }
+}
+
+/// A login that `/usage` answers for costs one process, as it always did, and so
+/// does one the usage endpoint is limiting.
+#[tokio::test]
+async fn a_reading_or_a_rate_limit_asks_nothing_more() {
+    let windows = FakeCli::new(r#"{"result":"Current session: 12% used"}"#, "exit 1");
+    let probe = windows.probe(None).await;
+    assert_eq!((probe.windows.len(), probe.error), (1, None));
+    assert_eq!(windows.calls(), [USAGE_ARGS.join(" ")]);
+
+    let limited = FakeCli::new(r#"{"result":"API Error: 429 Too Many Requests"}"#, "exit 1");
+    let probe = limited.probe(None).await;
+    assert_eq!((probe.error, probe.rate_limited), (Some(QuotaProbeError::ProbeFailed), true));
+    assert_eq!(limited.calls(), [USAGE_ARGS.join(" ")]);
+}
+
+/// A CLI that never says who is signed in does not hold up the probe, leaves no
+/// process behind, and has not said that nobody is.
+#[tokio::test]
+async fn a_status_that_never_comes_is_ended_and_says_nothing() {
+    let cli = FakeCli::new(NO_WINDOWS, r#"echo "$$" > "$notes/pid"; exec sleep 60"#);
+    let started = std::time::Instant::now();
+    let probe = cli.probe_within(None, Duration::from_secs(2)).await;
+    assert_eq!(probe.error, Some(QuotaProbeError::ProbeFailed));
+    assert!(started.elapsed() < Duration::from_secs(30), "took {:?}", started.elapsed());
+
+    let pid: libc::pid_t = cli.note("pid").trim().parse().expect("the status command ran");
+    // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
+    let gone = unsafe { libc::kill(pid, 0) } == -1;
+    assert!(gone, "the process was ended and reaped");
+}
+
+/// The CLI names the person and their organization beside the answer. None of
+/// it leaves this function.
+#[tokio::test]
+async fn who_is_signed_in_stays_out_of_the_reading() {
+    for (logged_in, exit) in [(true, 0), (false, 1)] {
+        let status = format!(r#"echo '{{"loggedIn": {logged_in}, "email": "someone@example.com", "orgName": "Example Org"}}'; exit {exit}"#);
+        let cli = FakeCli::new(NO_WINDOWS, &status);
+        let probe = format!("{:?}", cli.probe(None).await);
+        assert!(!probe.contains("example.com") && !probe.contains("Example Org"), "{probe}");
+    }
+}

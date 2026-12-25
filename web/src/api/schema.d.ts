@@ -5827,8 +5827,8 @@ export interface components {
         /**
          * @description Why an account has no windows.
          *
-         *     `not_logged_in` is a verdict — the CLI ran and reported nothing — while
-         *     `probe_failed` only says the reading did not happen, so the UI must not send
+         *     `not_logged_in` is a verdict — the CLI ran and said that nobody is signed in —
+         *     while `probe_failed` only says there is no reading, so the UI must not send
          *     the user back through `claude auth login` for it.
          * @enum {string}
          */

@@ -683,6 +683,7 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
             subtype: "success".into(),
             detail: Some("hi".into()),
             api_status: None,
+            answered: false,
         }
     );
     assert_eq!(
@@ -692,9 +693,28 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
             subtype: "an error".into(),
             detail: None,
             api_status: None,
+            answered: false,
         },
         "a result stripped of every field is still the end of the turn"
     );
+}
+
+/// A turn the model spoke in and a command the CLI ran by itself both end in a
+/// `success`. The words the model wrote tell them apart: `/usage`, `/cost` and
+/// `/model` send no request, and their `result` counts none.
+#[test]
+fn only_a_result_with_output_tokens_says_that_the_model_answered() {
+    let answered = |usage: &str| match classify(&format!(r#"{{"type":"result","subtype":"success","is_error":false{usage}}}"#)) {
+        Event::Result { answered, .. } => answered,
+        other => panic!("a result, got {other:?}"),
+    };
+    assert!(answered(r#","usage":{"input_tokens":3,"output_tokens":12}"#));
+    assert!(
+        !answered(r#","usage":{"input_tokens":0,"output_tokens":0}"#),
+        "a command the CLI ran by itself"
+    );
+    assert!(!answered(r#","usage":{}"#));
+    assert!(!answered(""), "a result that does not say is not taken for an answer");
 }
 
 /// The limit log's two claude inputs, as claude 2.1.266 writes them.
@@ -714,6 +734,7 @@ fn a_limit_result_and_a_refused_rate_limit_event_are_read_for_the_log() {
             subtype: "success".into(),
             detail: Some("You've hit your session limit · resets 2:30am (Asia/Tokyo)".into()),
             api_status: Some(429),
+            answered: false,
         }
     );
 

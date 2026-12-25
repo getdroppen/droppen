@@ -13,7 +13,7 @@
 //!   credential rests [`LOCAL_CLAUDE`] with class
 //!   `auth`, indefinitely ([`super::rest`]);
 //! * **the `/usage` fallback probe**, which runs against the local login too and
-//!   files `not_logged_in` when the CLI answers with nothing
+//!   files `not_logged_in` when the CLI then says that nobody is signed in
 //!   ([`super::quota::readings`]);
 //! * **a reading.** Every window a session or a probe read for the local login
 //!   was read by a login that worked at that instant.

@@ -1,6 +1,7 @@
 //! Account rotation and ahead-of-limit tests.
 
 use super::*;
+use droppen_accounts::quota::{readings, UsageLogin, UsageProbe};
 
 // ------------------------------------------------------ account rotation
 
@@ -534,6 +535,128 @@ fn rest_on(registry: &RunHost, account: &str, class: LimitClass, scope: &str, un
             rest::now_ms(),
         )
         .expect("rest");
+}
+
+/// Rest `account` on a refused credential, as a session that got a 401 does.
+/// Such a rest has no end of its own.
+fn refuse_credential(host: &RunHost, account: &str) {
+    host.accounts
+        .limit_log()
+        .record(
+            &Observation {
+                account_id: account.to_string(),
+                session_id: Some("elsewhere".into()),
+                source: "claude:result",
+                model: None,
+                verdict: Verdict {
+                    class: LimitClass::Auth,
+                    scope: limits::SCOPE_ALL.to_string(),
+                    until_ms: None,
+                },
+                raw: "Failed to authenticate".into(),
+                reason: "Failed to authenticate".into(),
+                may_rest: true,
+            },
+            rest::now_ms(),
+        )
+        .expect("rest");
+}
+
+/// What marks a login signed out: whether `account` rests on a refused
+/// credential, and whether the last probe of `login` found nobody signed in.
+fn signed_out_marks(host: &RunHost, account: &str, login: &UsageLogin) -> (bool, bool) {
+    let refused = host.accounts.limit_log().active_observed_ms(account, LimitClass::Auth, rest::now_ms());
+    (refused.is_some(), host.quota.is_unhealed_not_logged_in(login))
+}
+
+/// A claude whose first message is a command it runs by itself, such as
+/// `/usage`, and whose later ones the model answers, each when `$GO` lets it.
+/// Every `result` is as claude 2.1.354 writes it, less the fields nothing here
+/// reads.
+const COMMAND_THEN_ANSWERS: &str = r#"
+turns=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in *control_request*) continue ;; esac
+  turns=$((turns + 1))
+  await_go
+  rm -f "$GO"
+  if [ "$turns" = 1 ]; then tokens=0; else tokens=12; fi
+  printf '{"type":"result","subtype":"success","is_error":false,"usage":{"output_tokens":%s}}\n' "$tokens"
+done
+"#;
+
+/// Mark a login signed out both ways, and run a local command, a turn the model
+/// answers and one more in a session on it: `account`, or the user's own
+/// `~/.claude` for none. [`signed_out_marks`] after the command, and after the
+/// answer.
+async fn marks_after_a_command_and_an_answer(home: tempfile::TempDir, account: Option<&str>) -> [(bool, bool); 2] {
+    let live = Fingerprint {
+        account: account.map(str::to_owned),
+        ..Default::default()
+    };
+    let harness = Harness::rotating(home, COMMAND_THEN_ANSWERS, live.clone()).await;
+    let host = &harness.registry.host;
+    let id = account.unwrap_or(rest::LOCAL_CLAUDE);
+    let login = account.map_or(UsageLogin::Local, |id| UsageLogin::Account(id.to_owned()));
+    refuse_credential(host, id);
+    let reading = login.reading_file(&host.paths).expect("a place for its reading");
+    readings::update(&reading, |shared| shared.record_probe(UsageProbe::not_logged_in(), rest::now_ms())).expect("a verdict");
+    assert_eq!(signed_out_marks(host, id, &login), (true, true));
+    until("the init", || harness.state().phase == Phase::Idle).await;
+
+    let mut marks = Vec::new();
+    for (turn, text) in ["/usage", "hello", "again"].into_iter().enumerate() {
+        harness.send_with(text, harness.recipe(live.clone()));
+        // A message reaches claude only when the driver is done with the turn
+        // before it, so what that turn did to the marks is there to be read.
+        until("the message to reach claude", || harness.seen().len() == turn + 1).await;
+        marks.push(signed_out_marks(host, id, &login));
+        harness.release();
+        until("the turn to end", || harness.state().phase == Phase::Idle).await;
+    }
+    [marks[1], marks[2]]
+}
+
+/// The user's own login was refused, and then they signed in again, or mended a
+/// key in `~/.claude/settings.json`. This server sees neither. The next turn the
+/// model answers is the proof, for the account that stands for that login and
+/// for a session with no account at all; a command the CLI runs by itself is
+/// none, because it succeeds signed out too.
+#[tokio::test]
+async fn an_answered_turn_ends_the_signed_out_marks_of_the_users_own_login() {
+    use droppen_accounts::store::{AccountsStore, Credential};
+    let home = tempfile::tempdir().expect("tempdir");
+    let store = AccountsStore::new(Arc::new(Paths::new(home.path().to_path_buf())), logins());
+    let local = store
+        .create("Local login", AccountProvider::Claude, Credential::Local)
+        .await
+        .expect("account");
+    let still_marked_then_not = [(true, true), (false, false)];
+    assert_eq!(
+        marks_after_a_command_and_an_answer(home, Some(&local.id)).await,
+        still_marked_then_not,
+        "the local account"
+    );
+
+    let home = tempfile::tempdir().expect("tempdir");
+    assert_eq!(marks_after_a_command_and_an_answer(home, None).await, still_marked_then_not, "no account");
+}
+
+/// A stored credential is replaced through this server, which ends its marks
+/// then. A turn on a process that still holds the old one does not, and an
+/// OAuth account's probe reads another login than its sessions run on.
+#[tokio::test]
+async fn an_answered_turn_does_not_end_the_marks_of_a_stored_credential() {
+    for oauth in [true, false] {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (accounts, _) = accounts_in(home.path(), &[("a@work", oauth)], None).await;
+        assert_eq!(
+            marks_after_a_command_and_an_answer(home, Some(&accounts[0].id)).await,
+            [(true, true); 2],
+            "oauth: {oauth}"
+        );
+    }
 }
 
 /// A message as the journal keeps it.

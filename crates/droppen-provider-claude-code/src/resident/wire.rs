@@ -262,6 +262,10 @@ pub(super) enum Event {
         /// `api_error_status`: the HTTP status behind a failed turn, when the
         /// CLI says — 429 beside "You've hit your session limit".
         api_status: Option<u16>,
+        /// Whether the model said anything this turn: `usage.output_tokens`
+        /// above zero. A command the CLI runs by itself (`/usage`, `/model`) is
+        /// a success too, without a request to the API.
+        answered: bool,
     },
     /// A `rate_limit_event` that is a refusal rather than a reading.
     ///
@@ -474,6 +478,10 @@ pub(super) fn classify_value(value: &Value) -> Event {
                 .get("api_error_status")
                 .and_then(Value::as_u64)
                 .and_then(|status| u16::try_from(status).ok()),
+            answered: value
+                .pointer("/usage/output_tokens")
+                .and_then(Value::as_u64)
+                .is_some_and(|tokens| tokens > 0),
         },
         // `allowed` and `allowed_warning` are readings, and a line with no
         // status is not a refusal either; either one is worth something only

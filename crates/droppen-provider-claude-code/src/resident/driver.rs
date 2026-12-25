@@ -179,7 +179,8 @@ impl Driver {
                 subtype,
                 detail,
                 api_status,
-            } => self.on_result(is_error, &subtype, detail.as_deref(), api_status).await,
+                answered,
+            } => self.on_result(is_error, &subtype, detail.as_deref(), api_status, answered).await,
             // Recorded and nothing else: the turn it precedes runs, or fails,
             // exactly as it would have. The refusal's windows are a reading
             // like any other.

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use droppen_accounts::parse_auth_status;
 use droppen_accounts::quota::{CliTextExt, ProbeRoots, QuotaWindow, UsageLogin, UsageProbe};
 use droppen_accounts::rest::iso_ms;
 use droppen_sessions::util::try_parse;
@@ -20,6 +21,9 @@ use droppen_instance::paths::ClaudeRoot;
 /// probe out of the session list.
 const USAGE_ARGS: [&str; 5] = ["-p", "/usage", "--output-format", "json", "--no-session-persistence"];
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Who is signed in, as the CLI itself sees it. Read off the disk and the
+/// environment in about a tenth of a second.
+const STATUS_ARGS: [&str; 3] = ["auth", "status", "--json"];
 /// The most of a probe's stdout, or stderr, that is judged; excess bytes are
 /// drained so the child never blocks on a full pipe.
 const MAX_PROBE_OUTPUT: usize = 1024 * 1024;
@@ -252,11 +256,6 @@ impl ClaudeUsageProbeExt for ProbeRoots {
 /// `program` and `timeout` so unit tests can exercise timeout graceful shutdown
 /// without spawning the real CLI.
 async fn claude_usage_with(roots: &ProbeRoots, program: &Path, config_dir: Option<&Path>, timeout: Duration) -> UsageProbe {
-    let mut command = tokio::process::Command::new(program);
-    command
-        .args(USAGE_ARGS)
-        .current_dir(config_dir.map(Path::to_path_buf).unwrap_or_else(|| roots.home().to_path_buf()));
-
     let env = match config_dir {
         Some(dir) => claude_env([
             ("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()),
@@ -264,13 +263,20 @@ async fn claude_usage_with(roots: &ProbeRoots, program: &Path, config_dir: Optio
         ]),
         None => claude_env([("TZ", "UTC")]),
     };
-    apply_env(&mut command, &env);
+    // One way to start the CLI for both questions below, so that the second is
+    // asked of the login the first was.
+    let command = |args: &[&str]| {
+        let mut command = tokio::process::Command::new(program);
+        command.args(args).current_dir(config_dir.unwrap_or_else(|| roots.home()));
+        apply_env(&mut command, &env);
+        command
+    };
 
     // Non-zero exit, timeout, or no CLI at all: the login may be perfectly fine,
     // so this must not read as "you need to log in again". A timeout runs
     // SIGTERM → grace → SIGKILL so a CLI that was mid-refresh can finish
     // writing back its credentials before exiting.
-    let Ok(Some(output)) = crate::probe_proc::run_output_graceful(&mut command, timeout, MAX_PROBE_OUTPUT).await else {
+    let Ok(Some(output)) = crate::probe_proc::run_output_graceful(&mut command(&USAGE_ARGS), timeout, MAX_PROBE_OUTPUT).await else {
         return UsageProbe::failed(false);
     };
 
@@ -293,14 +299,30 @@ async fn claude_usage_with(roots: &ProbeRoots, program: &Path, config_dir: Optio
         // config dir answered, so there is nothing to back off from.
         return UsageProbe::ok(windows);
     }
-    // A 429 says the reading did not happen; only silence with no such
-    // marker says there is nobody logged in. Getting this the wrong way
-    // round would send a perfectly good account back through `auth login`.
+    // A 429 says the reading did not happen. Taking it for a missing login
+    // would send a perfectly good account back through `auth login`.
     if rate_limited {
-        UsageProbe::failed(true)
-    } else {
-        UsageProbe::not_logged_in()
+        return UsageProbe::failed(true);
     }
+    // No window and no reason. `/usage` says exactly the same, and exits 0, when
+    // nobody is signed in, when the login has no plan to report on (a gateway,
+    // an API key, Bedrock, Vertex), and when the usage endpoint did not answer a
+    // subscription. So the CLI is asked who is signed in. It has just tried the
+    // login, and forgets one that was refused, so this answer is not the stale
+    // one a file on disk would give.
+    let status = crate::probe_proc::run_output_graceful(&mut command(&STATUS_ARGS), timeout, MAX_PROBE_OUTPUT).await;
+    match status {
+        Ok(Some(status)) if says_signed_out(&String::from_utf8_lossy(&status.stdout)) => UsageProbe::not_logged_in(),
+        _ => UsageProbe::failed(false),
+    }
+}
+
+/// Whether `claude auth status --json` says that nobody is signed in.
+///
+/// Only the words `"loggedIn": false` do. The exit code does not: it is 1 for
+/// that answer, but also for a CLI too old to know the command.
+fn says_signed_out(stdout: &str) -> bool {
+    parse_auth_status(stdout).is_some_and(|status| status.get("loggedIn").and_then(Value::as_bool) == Some(false))
 }
 
 #[cfg(test)]

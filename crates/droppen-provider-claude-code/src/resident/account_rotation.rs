@@ -136,7 +136,7 @@ impl Driver {
     /// is nobody's to file under. The root is read off the recipe's environment
     /// when this server started the process, and off where the transcript lives
     /// when it inherited one.
-    async fn usage_login(&self) -> Option<droppen_accounts::quota::UsageLogin> {
+    pub(super) async fn usage_login(&self) -> Option<droppen_accounts::quota::UsageLogin> {
         let account = match &self.live {
             Some(live) => live.account.clone(),
             None => self.runs.host.accounts.session_account_id_for(&self.id, AccountProvider::Claude).await,
@@ -211,7 +211,9 @@ impl Driver {
     }
 
     /// `result`: the turn is over, whatever else the process goes on to do.
-    pub(super) async fn on_result(&mut self, is_error: bool, subtype: &str, detail: Option<&str>, api_status: Option<u16>) {
+    ///
+    /// `answered` is whether the model said anything in it.
+    pub(super) async fn on_result(&mut self, is_error: bool, subtype: &str, detail: Option<&str>, api_status: Option<u16>, answered: bool) {
         // Whether or not a turn is in flight here: a `result` is claude saying
         // nothing more is coming, which is what closes the draft — no think is
         // in flight after it. See `drafts`.
@@ -275,6 +277,9 @@ impl Driver {
         let ended_normally = limit.is_none() && turn.ladder.is_none() && !is_error;
         let slash_model = self.pending_slash_model.take();
         self.close_turn(&turn, outcome, error);
+        if ended_normally && answered {
+            self.note_local_login_works().await;
+        }
         if ended_normally {
             if let Some(pending) = slash_model {
                 if !pending.awaiting_init {
