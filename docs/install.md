@@ -97,12 +97,42 @@ device that runs AI* if it asks), then *show a one-time code*:
 curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
 ```
 
-The local program listens on loopback only. Reach it from other devices
-through Droppen, or through an SSH tunnel or Tailscale. Do not expose its port
-to the Internet: whoever reaches it can run commands as you. It answers to IP
-addresses, `localhost` and local-network names (`mymac`, `*.local`, `*.lan`,
-`*.home.arpa`, `*.internal`, a tailnet's `*.ts.net`); a reverse proxy or
-tunnel that passes another name on (Caddy, a Cloudflare Tunnel) needs that
+### Install without trusting Droppen Hub
+
+`droppen.app/install.sh` comes from Droppen Hub, and the key it checks downloads
+with is written inside that script. To take the Hub out of it, get the script
+from the GitHub release, check who built it, and run that copy. You need the
+[GitHub CLI](https://cli.github.com); with `--bundle` it needs no login. Set
+`tag` to the release you want:
+
+```sh
+tag=v0.2.161
+base=https://github.com/getdroppen/droppen/releases/download/$tag
+curl -fsSLO "$base/install.sh"
+curl -fsSLO "$base/droppen-$tag.sigstore.json"
+gh attestation verify install.sh --repo getdroppen/droppen \
+  --bundle "droppen-$tag.sigstore.json" \
+  --signer-workflow getdroppen/droppen/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag" &&
+  DROPPEN_VERSION="$tag" sh install.sh
+```
+
+This trusts GitHub and this repository's release workflow instead. Upgrade the
+same way, with the new tag: the one-line command the installer prints for
+upgrades goes to droppen.app again.
+
+### Where it listens
+
+The local page listens on 127.0.0.1 only (TCP 8700, or the next free port).
+Once the device has joined an account, a direct connection opens short-lived UDP
+ports on its network address, admitted by the same end-to-end handshake; set
+`DROPPEN_AGENT_DIRECT=0` in the server's environment to open none.
+
+Reach the local page from other devices through Droppen, or through an SSH
+tunnel or Tailscale. Do not expose its port to the Internet: whoever reaches it
+can run commands as you. It answers to IP addresses, `localhost` and
+local-network names (`mymac`, `*.local`, `*.lan`, `*.home.arpa`, `*.internal`,
+a tailnet's `*.ts.net`); a reverse proxy or tunnel that passes another name on (Caddy, a Cloudflare Tunnel) needs that
 name in `DROPPEN_ALLOWED_HOSTS` (comma-separated). Local-network names are
 whatever the network's own name resolution says, so a device on the same
 network that controls it can still reach the routes that answer without a
@@ -131,7 +161,7 @@ code-server is missing and links to the guide.
 ## Verify a download
 
 Every file of a release from v0.2.127 on has a build provenance attestation.
-With the [GitHub CLI](https://cli.github.com), check that this repository's
+With the [GitHub CLI](https://cli.github.com) (logged in), check that this repository's
 release workflow built a file for that very tag:
 
 ```sh

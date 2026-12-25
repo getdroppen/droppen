@@ -24,10 +24,13 @@ three computers and your phone. Start with the
   <img src="docs/readme/phone-en-light.webp" width="380" align="right" alt="Droppen on a phone: what needs you across every device, and a session's question">
 </picture>
 
-- **See every computer in one list.** Sessions that are waiting for you, have
-  unread replies or are still running stand out.
-- **Answer from your phone.** Approve or deny a command, answer the agent's
-  question, add a message while it works, or stop it. Notifications tell you
+- **See what needs you, across computers.** Sessions that are asking you
+  something, have unread replies or are still running come together in one list.
+  Open a computer to see all of its sessions.
+- **Step in from your phone.** Add a message while an agent works, or stop it.
+  Claude Code can ask you questions and ask before it runs commands.
+  [What each agent asks](docs/quickstart.md#what-each-agent-asks-you) differs:
+  Codex mostly works in its own sandbox without asking. Notifications tell you
   when a session needs you, finishes or fails.
 - **Use your own API key or gateway.** Give Claude Code or Codex a set of
   environment variables, and choose which sessions run with them.
@@ -110,12 +113,18 @@ another one without permission checks if it asks for that explicitly. The
 
 ## Security
 
-- **Your agents and files stay on your computer.** On one computer, Droppen
-  needs no account and talks to no Droppen service.
+- **Your agents run on your computer, on the files there.** On one computer,
+  Droppen needs no account and talks to no Droppen service.
 - **Connected devices use end-to-end encryption.** When you sign in, **Droppen
-  Hub**, our hosted service, handles your account and stores encrypted copies
-  for offline reading. **Relays** are servers that pass encrypted traffic
-  between your devices. Neither holds a key that can decrypt it.
+  Hub**, our hosted service, handles your account. **Relays** are servers that
+  pass encrypted traffic between your devices. Neither holds a key that can
+  decrypt it.
+- **Signing in uploads encrypted copies of your sessions,** so that your phone
+  can read them while the computer is off. A copy holds your prompts, the
+  agent's replies, command output, and any file contents that appear in the
+  session. Your repository itself is not uploaded. Only sessions started through
+  Droppen are copied, and the free account keeps the last 7 days. There is no
+  setting in the app to turn this off yet.
 - **Only devices you approve can join.** A new phone or browser needs approval
   from a device you already have, or your recovery words.
 - **The Hub and relays do see metadata.** The Hub sees your email and IP
@@ -141,6 +150,8 @@ Read the [security model](docs/security-model.md), or
   app. On an iPhone, notifications need Droppen on the Home Screen.
 - Droppen shows the changes an agent makes, but does not create Git worktrees
   or review pull requests.
+- The desktop app can list sessions from your other computers, but you can only
+  read them there. To use them, open that computer on my.droppen.app.
 - Sessions can work together only on the same computer.
 - The free account has [limits](https://www.droppen.app/pricing) on devices,
   offline history and relay traffic. A paid plan with higher limits is not on

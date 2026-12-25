@@ -82,8 +82,21 @@ port 8700 to the Internet: anyone who gets in can run commands as you.
 2. Select **+** at the top of the session list to open *new session*.
 3. Choose an agent and a folder, type what you want done, and send it.
 
-When the agent asks a question or needs permission to do something, the session
-is marked in the list and waits for your answer.
+When an agent asks you something, the session is marked in the list and waits
+for your answer.
+
+### What each agent asks you
+
+| Agent | Asks for permission | Asks questions |
+|---|---|---|
+| Claude Code | Before most commands. By default (`acceptEdits`), it edits files in your project and runs simple file commands such as `mv` without asking. | Yes |
+| Codex | Only for some calls to MCP tools. It runs commands and edits files in its own sandbox without asking. | No |
+| Antigravity and ACP agents | When the agent itself sends a permission request. What it asks about depends on the agent and its mode. | No |
+
+To approve Claude Code's file edits as well, choose the `default` permission mode
+when you start the session. Modes that skip permission checks, such as
+`bypassPermissions` for Claude Code or `full-access` for Codex, do not ask you
+for permission.
 
 At this point Droppen works on this computer with no account. It does not
 contact any Droppen service until you sign in. The desktop app does check
@@ -127,7 +140,10 @@ upgrades find your data.)
 ## 4. Optional: use it from your phone
 
 This step needs a free Droppen account. It lets your devices find each other;
-what they send is end-to-end encrypted.
+what they send is end-to-end encrypted. Once a computer is signed in, it also
+uploads encrypted copies of the sessions you start through Droppen, so your phone
+can read them while the computer is off. Your repository is not uploaded. The
+[README](../README.md#security) says what a copy holds.
 
 **Connect the computer.** In the desktop app or the local page, open
 **Settings → access → Droppen** and select **Sign in to Droppen**. In the window
@@ -158,9 +174,9 @@ browser or phone** and scan or enter that code.
 
 **Turn on notifications.** On the phone, open the computer you want to hear from
 in **my devices**. Then go to **Settings → general → notifications** and turn on
-**push notifications**. You are told when an agent asks a question or needs
-permission, finishes a reply you haven't read, or fails. Each browser gets
-notifications from one computer at a time.
+**push notifications**. You are told when an agent asks you something, finishes a
+reply you haven't read, or fails. Each browser gets notifications from one
+computer at a time.
 
 ## 5. Let sessions work together
 
