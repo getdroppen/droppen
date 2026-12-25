@@ -53,15 +53,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::{mpsc, RwLock, Semaphore};
 use tokio::task::JoinSet;
 
 use droppen_base::process_env::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_base::text::clip;
 
-use crate::mcp_io::{is_event_stream, read_bounded_line, StdinLine};
+use crate::mcp_io::{is_event_stream, read_bounded_line, RpcResponse, StdinLine};
 
+use super::check::initialized_notification;
 use super::proxy::UPSTREAM_STATUS_HEADER;
 
 mod config;
@@ -241,6 +243,7 @@ struct BridgeSession<W: Write + Send + 'static> {
     session_id: RwLock<Option<String>>,
     protocol_version: RwLock<Option<String>>,
     /// The client's last `initialize`, sent again to recover an expired session.
+    // Open passthrough JSON-RPC schema from the client; replayed verbatim with only `id` replaced.
     last_initialize: RwLock<Option<Value>>,
     /// Held while one request recovers the session, so others hitting the same
     /// `404` wait for it and use the new session instead of starting their own.
@@ -273,7 +276,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         text
     }
 
-    fn write_json_line(&self, value: &Value) -> Result<(), String> {
+    fn write_json_line(&self, value: &impl Serialize) -> Result<(), String> {
         let serialized = self.scrub(&serde_json::to_string(value).map_err(|e| format!("serialize failed: {e}"))?);
         let mut lock = self.writer.lock().map_err(|_| "stdout mutex poisoned".to_string())?;
         lock.write_all(serialized.as_bytes())
@@ -487,8 +490,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             Ok(sid) => {
                 *recovery = Recovery::default();
                 *self.session_id.write().await = sid.clone();
-                let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-                if let Ok(body) = serde_json::to_vec(&initialized) {
+                if let Ok(body) = serde_json::to_vec(&initialized_notification()) {
                     let _ = self.post(&body, sid.as_deref(), self.config.idle_timeout).await;
                 }
                 Ok(())
@@ -512,7 +514,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         let Some(mut initialize) = self.last_initialize.read().await.clone() else {
             return Err("no initialize from the client to send again".to_string());
         };
-        initialize["id"] = json!(REINITIALIZE_ID);
+        initialize["id"] = Value::from(REINITIALIZE_ID);
         let body = serde_json::to_vec(&initialize).map_err(|error| format!("cannot encode initialize: {error}"))?;
         let patience = self.config.initialize_timeout.min(self.config.idle_timeout);
         let response = self.post(&body, None, patience).await?;
@@ -536,7 +538,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
     /// as JSON or as an event stream, and never written to `stdout`.
     async fn initialize_answered(&self, mut response: reqwest::Response) -> bool {
         let is_answer = |value: &Value| {
-            let answers = |item: &Value| item.get("id") == Some(&json!(REINITIALIZE_ID)) && item.get("result").is_some();
+            let answers = |item: &Value| item.get("id").and_then(Value::as_str) == Some(REINITIALIZE_ID) && item.get("result").is_some();
             match value {
                 Value::Array(items) => items.iter().any(answers),
                 item => answers(item),
@@ -693,14 +695,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
     fn emit_errors(&self, request_ids: &[Value], code: i64, message: &str) {
         let safe_message = self.scrub(message);
         for id in request_ids {
-            let _ = self.write_json_line(&json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {
-                    "code": code,
-                    "message": safe_message,
-                }
-            }));
+            let _ = self.write_json_line(&RpcResponse::error(id.clone(), code, safe_message.as_str()));
         }
     }
 
@@ -851,19 +846,11 @@ async fn serve_lines<W: Write + Send + 'static>(
                 break;
             }
             Ok(StdinLine::TooLong) => {
-                let _ = session.write_json_line(&json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": { "code": -32700, "message": format!("request exceeds {MAX_LINE_BYTES} byte limit") }
-                }));
+                let _ = session.write_json_line(&RpcResponse::parse_error(format!("request exceeds {MAX_LINE_BYTES} byte limit")));
                 continue;
             }
             Ok(StdinLine::InvalidUtf8) => {
-                let _ = session.write_json_line(&json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": { "code": -32700, "message": "request is not valid UTF-8" }
-                }));
+                let _ = session.write_json_line(&RpcResponse::parse_error("request is not valid UTF-8"));
                 continue;
             }
         };
@@ -876,11 +863,7 @@ async fn serve_lines<W: Write + Send + 'static>(
         let message: Value = match serde_json::from_str(trimmed) {
             Ok(val) => val,
             Err(error) => {
-                let _ = session.write_json_line(&json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": { "code": -32700, "message": format!("invalid JSON: {error}") }
-                }));
+                let _ = session.write_json_line(&RpcResponse::parse_error(format!("invalid JSON: {error}")));
                 continue;
             }
         };

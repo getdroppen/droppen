@@ -78,7 +78,7 @@ pub async fn check_server(
 /// An outbound MCP JSON-RPC 2.0 message: a request when `id` is set, a
 /// notification when not.
 #[derive(Serialize)]
-struct JsonRpc {
+pub(super) struct JsonRpc {
     jsonrpc: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<u64>,
@@ -149,7 +149,7 @@ fn initialize_request() -> JsonRpc {
 }
 
 /// Build the MCP `notifications/initialized` notification.
-fn initialized_notification() -> JsonRpc {
+pub(super) fn initialized_notification() -> JsonRpc {
     JsonRpc::notification("notifications/initialized")
 }
 

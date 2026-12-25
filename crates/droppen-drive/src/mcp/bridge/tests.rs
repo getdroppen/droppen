@@ -1,12 +1,15 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod wire;
+
 use futures_util::stream;
 use gotcha::axum::body::{Body, Bytes};
 use gotcha::axum::http::{HeaderMap, StatusCode};
 use gotcha::axum::response::Response;
 use gotcha::axum::routing::any;
 use gotcha::axum::Router;
+use serde_json::json;
 
 /// r1 M2, L4 of the hosted servers: the bridge waits past a hosted
 /// process's grace when it closes its session, and past the proxy's own
