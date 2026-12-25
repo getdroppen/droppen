@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { steadyBoxes } from "./voice-boxes";
 
 // The line that says voice input was cancelled by the window crossing the
 // phone breakpoint (768px), over the preview's synthetic microphone: at the
@@ -81,8 +82,7 @@ for (const [way, start, end] of [
     await expect(field(page)).toHaveValue(DRAFT);
     await expect(field(page)).not.toBeFocused();
 
-    const box = (await field(page).boundingBox())!;
-    const line = (await notice(page).boundingBox())!;
+    const [box, line] = await steadyBoxes(page, ["[data-composer] textarea", "[data-voice-cancelled]"]);
     expect.soft(line.y + line.height, "above the field, not over it").toBeLessThanOrEqual(box.y + 0.5);
     // Where the first line of text is, by the field's own padding, line height and font.
     const metrics = await field(page).evaluate((area, text) => {

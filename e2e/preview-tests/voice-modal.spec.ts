@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { steadyBoxes } from "./voice-boxes";
 
 // The recording modal (`web/src/features/voice-input/voice-modal.tsx`) over
 // the preview's synthetic microphone (`web/preview/fake-microphone.ts`, which
@@ -194,7 +195,7 @@ test("the waveform is thin bars: a dot where it was quiet, tall for a stressed w
 test("a centred dialog on a desktop, a sheet along the bottom on a phone", async ({ page, isMobile }) => {
   await open(page);
   await startRecording(page);
-  const box = (await modal(page).boundingBox())!;
+  const [box] = await steadyBoxes(page, ["[data-voice-dialog]"]);
   const view = page.viewportSize()!;
   if (isMobile) {
     expect(Math.round(box.width)).toBe(view.width);
@@ -209,8 +210,7 @@ test("in the preview's framed phone, the sheet stays inside the frame", async ({
   test.skip(isMobile, "the frame is a desktop window's view of a phone");
   await page.goto("/?scenario=voice-recording&viewport=mobile&theme=light&lang=en&chrome=0");
   await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
-  const frame = (await page.locator(".dp-preview-frame").boundingBox())!;
-  const sheet = (await modal(page).boundingBox())!;
+  const [frame, sheet] = await steadyBoxes(page, [".dp-preview-frame", "[data-voice-dialog]"]);
   expect(sheet.x).toBeGreaterThanOrEqual(frame.x);
   expect(sheet.x + sheet.width).toBeLessThanOrEqual(frame.x + frame.width);
   expect(Math.abs(sheet.y + sheet.height - (frame.y + frame.height))).toBeLessThanOrEqual(2);
