@@ -69,7 +69,7 @@ pub mod link_handoff;
 
 pub use access::remote_viewer;
 pub use file::LinkFile;
-pub use link::{post_cancel, post_finish, post_link, post_return, web_origin, ATTEMPT_TTL_MS, DEFAULT_HUB};
+pub use link::{post_cancel, post_finish, post_link, post_return, web_origin, ATTEMPT_TTL_MS, DEFAULT_HUB, DEFAULT_HUB_WEB};
 
 use access::*;
 use control::{Control, ControlError};
@@ -93,6 +93,8 @@ pub struct Cloud {
     changed: tokio::sync::watch::Sender<u64>,
     /// Where a browser signs in to each hub ([`hub_web`]).
     pub hub_webs: HubWebs,
+    #[cfg(test)]
+    default_hub_override: Mutex<Option<String>>,
 }
 
 impl Cloud {
@@ -106,7 +108,26 @@ impl Cloud {
             file: Mutex::new(()),
             changed: tokio::sync::watch::channel(0).0,
             hub_webs: HubWebs::default(),
+            #[cfg(test)]
+            default_hub_override: Mutex::new(None),
         })
+    }
+
+    /// The default hub for this server (`DROPPEN_HUB_DEFAULT`, else [`DEFAULT_HUB`]).
+    pub(super) fn default_hub(&self) -> Result<String, ApiError> {
+        #[cfg(test)]
+        {
+            let override_hub = self.default_hub_override.lock().expect("default hub").clone();
+            if let Some(hub) = override_hub {
+                return resolve_hub(Some(&hub));
+            }
+        }
+        resolve_hub(None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_default_hub(&self, hub: Option<String>) {
+        *self.default_hub_override.lock().expect("default hub") = hub;
     }
 
     /// Hear whenever `cloud.json` changes (remote access, the aggregator, a
@@ -598,15 +619,20 @@ async fn status_for(state: &CloudState, user: Option<&str>) -> CloudStatus {
     } else {
         Vec::new()
     };
-    let hub = match (&agent.hub, &attempt) {
-        (Some(hub), _) => hub.clone(),
-        (None, Some(a)) => a.hub.clone(),
-        (None, None) => resolve_hub(None).unwrap_or_else(|_| "wss://api.droppen.app".into()),
-    };
-    let hub_web = match &attempt {
-        // The attempt's own: the page that opened it follows that one.
-        Some(a) if a.hub == hub => a.hub_web.clone(),
-        _ => cloud.hub_webs.for_status(&hub).await,
+    let (hub, hub_web) = match (&agent.hub, &attempt) {
+        (Some(hub), Some(a)) if a.hub == *hub => (hub.clone(), a.hub_web.clone()),
+        (Some(hub), _) => {
+            let hub_web = cloud.hub_webs.for_status(hub).await;
+            (hub.clone(), hub_web)
+        }
+        (None, Some(a)) => (a.hub.clone(), a.hub_web.clone()),
+        (None, None) => {
+            // Without an account or an in-flight sign-in, never contact the hub:
+            // report the known browser origin until `POST /api/cloud/link` asks.
+            let hub = cloud.default_hub().unwrap_or_else(|_| "wss://api.droppen.app".into());
+            let hub_web = known_web_origin(&hub);
+            (hub, hub_web)
+        }
     };
     // The fingerprint only when the key exists already: a status is never
     // what makes one.

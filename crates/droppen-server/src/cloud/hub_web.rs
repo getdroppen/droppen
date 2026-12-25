@@ -23,10 +23,11 @@
 //! it stays `wss://<hub>`.
 //!
 //! An answer is kept for [`ANSWER_TTL`], a failure for [`FAILURE_TTL`], per
-//! hub. `GET /api/cloud` waits for a first look at most [`STATUS_WAIT`] (the
-//! page opens the popup from it, in the click) and never for a refresh;
-//! `POST /api/cloud/link` waits for a stale or missing answer as long as the
-//! lookup may take ([`LOOKUP_TIMEOUT`]), and otherwise uses what it had.
+//! hub. For an enrolled hub, `GET /api/cloud` waits for a first look at most
+//! [`STATUS_WAIT`] and never for a refresh (an unlinked instance with no
+//! sign-in in flight never looks up any hub); `POST /api/cloud/link` waits for
+//! a stale or missing answer as long as the lookup may take ([`LOOKUP_TIMEOUT`]),
+//! and otherwise uses what it had.
 
 use std::collections::HashMap;
 use std::future::Future;

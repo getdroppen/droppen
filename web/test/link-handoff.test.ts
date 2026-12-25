@@ -225,6 +225,119 @@ test("a blocked popup leaves a link to open it, and a failed finish tells the po
   failing.close();
 });
 
+test("when POST /api/cloud/link resolves another hubWeb than status assumed, the opener replaces the popup and completes the handshake there", async (t) => {
+  const listeners = new Set<(e: MessageEvent) => void>();
+  type FakePopup = {
+    url: string;
+    closed: boolean;
+    sent: { message: unknown; origin: string }[];
+    postMessage(message: unknown, origin: string): void;
+    close(): void;
+    focus(): void;
+  };
+  const popups: FakePopup[] = [];
+  let blockNext = false;
+  const win: OpenerWindow = {
+    open(url) {
+      if (blockNext) {
+        blockNext = false;
+        return null;
+      }
+      const p: FakePopup = {
+        url,
+        closed: false,
+        sent: [],
+        postMessage(message, origin) {
+          this.sent.push({ message, origin });
+        },
+        close() {
+          this.closed = true;
+        },
+        focus() {},
+      };
+      popups.push(p);
+      return p as unknown as Window;
+    },
+    addEventListener: (_t, l) => void listeners.add(l),
+    removeEventListener: (_t, l) => void listeners.delete(l),
+  };
+  const deliver = (data: unknown, origin: string, source: unknown) => {
+    for (const l of listeners) l({ data, origin, source } as MessageEvent);
+  };
+
+  let resolveStart!: (attempt: typeof ATTEMPT) => void;
+  const finished: unknown[] = [];
+  const opener = new LinkOpener({
+    win,
+    start: () =>
+      new Promise((resolve) => {
+        resolveStart = resolve;
+      }),
+    finish: async (body) => {
+      finished.push(body);
+      return { machine: "m-2", account: "a-1" };
+    },
+    cancel: async () => {},
+    onState: () => {},
+    pollMs: 10_000,
+  });
+  t.after(() => opener.close());
+
+  // Status gave the hub's own origin without looking it up; popup opens there synchronously.
+  opener.open("https://hub.example");
+  assert.equal(popups.length, 1);
+  assert.equal(popups[0]!.url, "https://hub.example/link?v=1");
+  // Even if the initial popup sends ready before POST /api/cloud/link answers,
+  // replacing the popup must not send a request before the new popup is ready.
+  deliver({ t: "rh-link/ready", v: 1 }, "https://hub.example", popups[0]);
+
+  resolveStart({ ...ATTEMPT, hubWeb: "https://app.hub.example" });
+  await tick();
+
+  assert.equal(popups.length, 2, "opened a replacement popup at the resolved hubWeb");
+  assert.equal(popups[0]!.closed, true, "closed the assumed-origin popup");
+  assert.equal(popups[1]!.url, "https://app.hub.example/link?v=1", "replacement popup opens at the hub-discovered origin");
+  assert.equal(popups[1]!.sent.length, 0, "does not post the request before the replacement popup sends ready");
+  assert.equal(opener.current.kind, "waiting");
+
+  // Messages from the old popup or old origin are ignored.
+  deliver({ t: "rh-link/ready", v: 1 }, "https://hub.example", popups[0]);
+  deliver({ t: "rh-link/ready", v: 1 }, "https://hub.example", popups[1]);
+  assert.equal(popups[1]!.sent.length, 0);
+
+  // Handshake completes on the replacement popup and its origin.
+  deliver({ t: "rh-link/ready", v: 1 }, "https://app.hub.example", popups[1]);
+  assert.equal(popups[1]!.sent.length, 1);
+  assert.equal(popups[1]!.sent[0]!.origin, "https://app.hub.example");
+  deliver({ t: "rh-link/code", v: 1, nonce: NONCE, code: "DR1-AAAA-BBBB", email: "me@example.com" }, "https://app.hub.example", popups[1]);
+  await tick();
+  assert.deepEqual(finished, [{ attempt: "att-1", nonce: NONCE, code: "DR1-AAAA-BBBB", email: "me@example.com" }]);
+  assert.equal(opener.current.kind, "enrolling");
+  deliver({ t: "rh-link/done", v: 1, nonce: NONCE, account: "a-1", email: "me@example.com", machine: "m-2" }, "https://app.hub.example", popups[1]);
+  assert.equal(opener.current.kind, "done");
+  opener.close();
+
+  // If the browser blocks the replacement popup (async after start resolves),
+  // opener enters `blocked` and reopen() opens the resolved hubWeb.
+  const openerBlocked = new LinkOpener({
+    win,
+    start: async () => ({ ...ATTEMPT, hubWeb: "https://app.hub.example" }),
+    finish: async () => ({ machine: "m-2", account: "a-1" }),
+    cancel: async () => {},
+    onState: () => {},
+    pollMs: 10_000,
+  });
+  t.after(() => openerBlocked.close());
+  openerBlocked.open("https://hub.example");
+  blockNext = true;
+  await tick();
+  assert.equal(openerBlocked.current.kind, "blocked");
+  openerBlocked.reopen();
+  assert.equal(popups.at(-1)!.url, "https://app.hub.example/link?v=1");
+  assert.equal(openerBlocked.current.kind, "waiting");
+  openerBlocked.close();
+});
+
 test("every string of the Droppen settings, the /link popup and the browser hand-off is translated into zh-CN, zh-TW and ja", () => {
   const files = ["link-settings.tsx", "link-popup.tsx", "first-run.tsx", "browser-sign-in.tsx", "link-return.tsx"].map((f) => readFileSync(new URL(`../src/features/link/${f}`, import.meta.url), "utf8"));
   const keys = new Set<string>();

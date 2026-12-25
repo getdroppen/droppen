@@ -169,6 +169,7 @@ export class LinkOpener {
           // The server resolved another hub than the page assumed: the popup
           // must be that hub's, so open it there (still within this flow).
           this.hubWeb = attempt.hubWeb;
+          this.readyBeforeAttempt = false;
           this.popup?.close();
           this.popup = this.openWindow();
         }

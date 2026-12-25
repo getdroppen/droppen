@@ -14,6 +14,8 @@ use super::*;
 pub const ATTEMPT_TTL_MS: u64 = 15 * 60 * 1000;
 /// The hub a new sign-in uses unless the request (or `DROPPEN_HUB_DEFAULT`) says otherwise.
 pub const DEFAULT_HUB: &str = "https://api.droppen.app";
+/// Where a browser signs in to [`DEFAULT_HUB`] before a sign-in asks the hub itself.
+pub const DEFAULT_HUB_WEB: &str = "https://my.droppen.app";
 
 /// A sign-in in flight.
 #[derive(Debug, Clone)]
@@ -130,6 +132,17 @@ pub fn web_origin(ws_origin: &str) -> String {
     ws_origin.http_base()
 }
 
+/// Known browser sign-in origin for `ws_origin` without contacting the hub:
+/// [`DEFAULT_HUB_WEB`] for [`DEFAULT_HUB`], otherwise its own HTTP(S) origin.
+pub(super) fn known_web_origin(ws_origin: &str) -> String {
+    let own = web_origin(ws_origin);
+    if own == DEFAULT_HUB {
+        DEFAULT_HUB_WEB.to_string()
+    } else {
+        own
+    }
+}
+
 /// Open a sign-in attempt: a nonce, and the keys the popup checks — and,
 /// for a page that said its origin, the droppen.app address that answers it
 /// through the browser instead (§4.9).
@@ -186,7 +199,10 @@ pub async fn post_link(
     let hub = match (&enrolled, &agent.hub) {
         // An enrolled computer stays with its hub.
         (Some(_), Some(hub)) => hub.clone(),
-        _ => resolve_hub(body.hub.as_deref())?,
+        _ => match body.hub.as_deref().filter(|h| !h.trim().is_empty()) {
+            Some(requested) => resolve_hub(Some(requested))?,
+            None => cloud.default_hub()?,
+        },
     };
     // Where the browser signs in: the hub's app origin, when its discovery
     // document names one (my.droppen.app), else its own (`crate::cloud::hub_web`).
