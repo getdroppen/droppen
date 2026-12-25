@@ -1,3 +1,11 @@
+//! Allowlisted browser/phone label parsing, device-name trust checks, and
+//! refreshing cached non-host device labels from `/v1/me`.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use droppen_proto::chain::{Action, ChainState, DeviceStatus, Signer};
+
 const UA_DEVICES: &[&str] = &["iPhone", "iPad", "Mac", "Windows", "Android", "Linux", "ChromeOS"];
 const UA_BROWSERS: &[&str] = &["Safari", "Chrome", "Firefox", "Edge", "Opera", "Samsung Internet"];
 const UA_SEPARATOR: &str = " · ";

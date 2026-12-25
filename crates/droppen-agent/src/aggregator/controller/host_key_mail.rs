@@ -1,3 +1,15 @@
+//! Judging incoming host-key mail against the verified chain, computing
+//! missing host-key epochs, and scheduling key requests to admins.
+
+use std::time::Duration;
+
+use droppen_proto::chain::{ChainError, ChainState};
+use droppen_proto::wrap::{self, HostKeyContext, WrapError};
+
+use super::Timing;
+use crate::aggregator::hub::Mail;
+use crate::aggregator::keys::HostKeys;
+
 /// What to do with one mail. Its `Debug` never prints a key (security
 /// review of S1-4, N5).
 #[derive(Clone, PartialEq, Eq)]

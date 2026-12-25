@@ -38,19 +38,32 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gotcha_core::Schematic;
-use droppen_proto::chain::{Action, ChainError, ChainState, DeviceStatus, Signer};
 use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock};
 use droppen_proto::identity::MachineIdentity;
-use droppen_proto::wrap::{self, HostKeyContext, WrapError};
+use droppen_proto::wrap;
+use gotcha_core::Schematic;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::hub::{DeviceClient, HubError, Mail};
+use super::hub::{DeviceClient, HubError};
 use super::keys::HostKeys;
 use super::{Enrollment, Switch, View};
 use droppen_instance::paths::Paths;
+
+mod device_names;
+mod host_key_mail;
+
+pub(crate) use device_names::refresh_me_device_names;
+pub use device_names::{device_may_be_named, ua_label_of};
+pub use host_key_mail::{ask_due, gap_name, gaps, judge, Verdict};
+
+#[cfg(test)]
+use super::hub::Mail;
+#[cfg(test)]
+use droppen_proto::chain::{ChainState, DeviceStatus};
+#[cfg(test)]
+use droppen_proto::wrap::HostKeyContext;
 
 /// A round while a key is missing.
 pub const GAP_EVERY: Duration = Duration::from_secs(5);
