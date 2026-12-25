@@ -66,6 +66,7 @@ expect "the web app" "web/src/main.tsx" web web_tests ui_audit web_reproducible
 expect "the voice upload both sides pin" "crates/droppen-server/src/api/voice_transcribe/contract-request.multipart" web_tests server
 expect "the server's side of it" "crates/droppen-server/src/api/voice_transcribe/contract_tests.rs" server
 expect "prose the jobs never read" "README.md" ""
+expect "the static host's rules the cloud build is tested by" "e2e/server/static.mjs" web_tests
 expect "a doc the security page cites" "docs/ci-security.md" web_tests
 expect "prose and the lock file" "README.md
 Cargo.lock" server
