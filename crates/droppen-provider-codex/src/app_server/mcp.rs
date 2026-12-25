@@ -36,13 +36,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use droppen_accounts::store::AccountProvider;
-use droppen_base::process_env::{
-    clean_env, clean_env_bare, Env, AGENTS_CONFIG_ENV, AGENTS_SCHEDULES_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
-    MCP_TOKEN_ENV, MCP_URL_ENV,
-};
+use droppen_base::process_env::{clean_env, clean_env_bare, Env, AGENTS_CONFIG_ENV, AGENTS_SCHEDULES_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV};
 use droppen_base::procs;
 use droppen_base::time::iso8601;
 use droppen_provider::children::{self, ChildProcess, McpSpec};
@@ -56,12 +53,15 @@ use super::driver::Driver;
 use super::handshake::HandshakeOutcome;
 use super::{claim_refusal, Cmd, CodexAccount, CodexRun, CodexRuns};
 
+mod credentials;
+
+#[cfg(test)]
+pub(super) use credentials::{read_codex_mcp_tokens, write_codex_mcp_config, write_codex_mcp_file, write_codex_mcp_file_with_keys};
+#[cfg(not(test))]
+use credentials::{read_codex_mcp_tokens, write_codex_mcp_file_with_keys};
+
 /// Agent identifier used in MCP `agents` filters for Codex sessions.
 pub(super) const CODEX_AGENT_ID: &str = "codex";
-
-/// Maximum bytes read from `codex-<shim>.json` when rehydrating leases after a
-/// server restart (256 KiB).
-const MAX_REHYDRATE_BYTES: u64 = 256 * 1024;
 
 /// Maximum bytes read from a failed Codex child's stderr when classifying a
 /// pre-initialize `mcp_servers.<key>` config load failure (16 KiB).
@@ -236,11 +236,6 @@ pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec
     ]
 }
 
-#[cfg(test)]
-pub(super) fn write_codex_mcp_config(path: &Path, server: &StdioMcpServer) -> Result<(), String> {
-    write_codex_mcp_file(path, Some(server), &[])
-}
-
 /// Whether `id` is a safe canonical TOML bare key slug (`^[a-z0-9][a-z0-9-]{0,63}$`).
 pub(crate) fn is_valid_codex_extra_key(id: &str) -> bool {
     is_valid_codex_slug(id, MAX_SERVER_KEY_LEN)
@@ -284,88 +279,6 @@ pub(crate) fn codex_extra_mcp_args_as(server: &StdioMcpServer, mount_key: &str, 
 #[cfg(test)]
 pub(crate) fn codex_extra_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec<String> {
     codex_extra_mcp_args_as(server, &server.name, config_path)
-}
-
-/// Atomically write the private (`0600`) `codex-<shim>.json` credentials file
-/// carrying optional `droppen-agents` (`url`, `token`) and optional extra MCP
-/// server entries keyed by `(mount_key, server)`.
-pub(crate) fn write_codex_mcp_file_with_keys(
-    path: &Path,
-    agents: Option<&StdioMcpServer>,
-    extra: &[(String, &StdioMcpServer)],
-) -> Result<(), String> {
-    let mut root = Map::new();
-    if let Some(server) = agents {
-        let url = server
-            .env
-            .iter()
-            .find(|(k, _)| k == AGENTS_URL_ENV)
-            .map(|(_, v)| v.as_str())
-            .ok_or_else(|| format!("missing {AGENTS_URL_ENV}"))?;
-        let token = server
-            .env
-            .iter()
-            .find(|(k, _)| k == AGENTS_TOKEN_ENV)
-            .map(|(_, v)| v.as_str())
-            .ok_or_else(|| format!("missing {AGENTS_TOKEN_ENV}"))?;
-        root.insert("url".to_string(), Value::String(url.to_string()));
-        root.insert("token".to_string(), Value::String(token.to_string()));
-    }
-    if !extra.is_empty() {
-        let mut servers = Map::new();
-        for (mount_key, server) in extra {
-            let Some(url) = server.env.iter().find(|(k, _)| k == MCP_URL_ENV).map(|(_, v)| v.as_str()) else {
-                continue;
-            };
-            let Some(token) = server.env.iter().find(|(k, _)| k == MCP_TOKEN_ENV).map(|(_, v)| v.as_str()) else {
-                continue;
-            };
-            servers.insert(mount_key.clone(), json!({ "url": url, "token": token }));
-        }
-        if !servers.is_empty() {
-            root.insert("servers".to_string(), Value::Object(servers));
-        }
-    }
-    if root.is_empty() {
-        return Err("no Codex MCP credentials to write".to_string());
-    }
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        droppen_base::fsutil::ensure_private_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    let payload = serde_json::to_vec(&Value::Object(root)).map_err(|error| error.to_string())?;
-    droppen_base::fsutil::write_private_reporting_path(path, &payload)
-}
-
-/// Convenience wrapper for tests writing unaliased extra MCP server entries.
-#[cfg(test)]
-pub(crate) fn write_codex_mcp_file(path: &Path, agents: Option<&StdioMcpServer>, extra: &[StdioMcpServer]) -> Result<(), String> {
-    let entries: Vec<(String, &StdioMcpServer)> = extra.iter().map(|s| (s.name.clone(), s)).collect();
-    write_codex_mcp_file_with_keys(path, agents, &entries)
-}
-
-/// Extract extra MCP `rhm1` tokens from a private (`0600`) `codex-<shim>.json`
-/// file for post-restart lease rehydration.
-pub(crate) fn read_codex_mcp_tokens(path: &Path) -> Vec<String> {
-    let Ok(buf) = droppen_base::fsutil::read_private_file_bounded(path, MAX_REHYDRATE_BYTES) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_slice::<Value>(&buf) else {
-        return Vec::new();
-    };
-    let Some(servers) = parsed.get("servers").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    servers
-        .values()
-        .filter_map(|entry| {
-            entry
-                .get("token")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|token| !token.is_empty())
-                .map(str::to_string)
-        })
-        .collect()
 }
 
 /// Read up to [`MAX_STDERR_CLASSIFY_BYTES`] from a failed child's stderr solely
