@@ -386,3 +386,110 @@ done
     assert_eq!(deco.live_leases(), 0);
     assert!(mcp_config_files(&mcp_dir).is_empty(), "{:?}", mcp_config_files(&mcp_dir));
 }
+
+fn claude_mcp_config_bytes(servers: &[droppen_provider::StdioMcpServer]) -> Vec<u8> {
+    serde_json::to_vec(&super::mcp::ClaudeMcpConfig::new(servers)).expect("serialize claude mcp config")
+}
+
+#[test]
+fn claude_mcp_config_serializes_empty_list_and_empty_args_and_env() {
+    assert_eq!(claude_mcp_config_bytes(&[]), br#"{"mcpServers":{}}"#);
+
+    let servers = vec![droppen_provider::StdioMcpServer {
+        name: "plain".to_string(),
+        command: PathBuf::from("/usr/bin/mcp"),
+        args: Vec::new(),
+        env: Vec::new(),
+    }];
+    assert_eq!(
+        claude_mcp_config_bytes(&servers),
+        br#"{"mcpServers":{"plain":{"command":"/usr/bin/mcp","args":[],"env":{}}}}"#,
+    );
+}
+
+#[test]
+fn claude_mcp_config_preserves_insertion_order_and_escapes_values() {
+    let servers = vec![
+        droppen_provider::StdioMcpServer {
+            name: "zeta-server".to_string(),
+            command: PathBuf::from("/opt/tools/bridge"),
+            args: vec!["--label".to_string(), r#"say "hi" \ 中文"#.to_string()],
+            env: vec![
+                ("Z_KEY".to_string(), r#"val "quoted" \ 中文"#.to_string()),
+                ("A_KEY".to_string(), "test-token".to_string()),
+                ("M_KEY".to_string(), r#"path\to\文件"#.to_string()),
+            ],
+        },
+        droppen_provider::StdioMcpServer {
+            name: "alpha-server".to_string(),
+            command: PathBuf::from("/usr/local/bin/helper"),
+            args: vec!["serve".to_string()],
+            env: vec![
+                ("TOKEN_B".to_string(), "test-token-2".to_string()),
+                ("TOKEN_A".to_string(), r#"中文"引号"\反斜杠"#.to_string()),
+            ],
+        },
+    ];
+    let expected = concat!(
+        r#"{"mcpServers":{"#,
+        r#""zeta-server":{"command":"/opt/tools/bridge","args":["--label","say \"hi\" \\ 中文"],"env":{"Z_KEY":"val \"quoted\" \\ 中文","A_KEY":"test-token","M_KEY":"path\\to\\文件"}},"#,
+        r#""alpha-server":{"command":"/usr/local/bin/helper","args":["serve"],"env":{"TOKEN_B":"test-token-2","TOKEN_A":"中文\"引号\"\\反斜杠"}}"#,
+        r#"}}"#,
+    );
+    assert_eq!(claude_mcp_config_bytes(&servers), expected.as_bytes());
+}
+
+#[test]
+fn claude_mcp_config_duplicate_keys_keep_first_position_with_last_value() {
+    let servers = vec![
+        droppen_provider::StdioMcpServer {
+            name: "first".to_string(),
+            command: PathBuf::from("/bin/old"),
+            args: vec!["--old".to_string()],
+            env: vec![("OLD_KEY".to_string(), "old-value".to_string())],
+        },
+        droppen_provider::StdioMcpServer {
+            name: "middle".to_string(),
+            command: PathBuf::from("/bin/mid"),
+            args: Vec::new(),
+            env: vec![
+                ("DUP_ENV".to_string(), "first-val".to_string()),
+                ("BETWEEN".to_string(), "stay".to_string()),
+                ("DUP_ENV".to_string(), "last-val".to_string()),
+            ],
+        },
+        droppen_provider::StdioMcpServer {
+            name: "first".to_string(),
+            command: PathBuf::from("/bin/new"),
+            args: vec!["--new".to_string()],
+            env: vec![
+                ("ENV_B".to_string(), "initial".to_string()),
+                ("ENV_A".to_string(), "middle".to_string()),
+                ("ENV_B".to_string(), "test-token".to_string()),
+            ],
+        },
+    ];
+    let expected = concat!(
+        r#"{"mcpServers":{"#,
+        r#""first":{"command":"/bin/new","args":["--new"],"env":{"ENV_B":"test-token","ENV_A":"middle"}},"#,
+        r#""middle":{"command":"/bin/mid","args":[],"env":{"DUP_ENV":"last-val","BETWEEN":"stay"}}"#,
+        r#"}}"#,
+    );
+    assert_eq!(claude_mcp_config_bytes(&servers), expected.as_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_mcp_config_replaces_non_utf8_command_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let servers = vec![droppen_provider::StdioMcpServer {
+        name: "non-utf8".to_string(),
+        command: PathBuf::from(OsStr::from_bytes(b"/bin/mcp-\xff-tool")),
+        args: Vec::new(),
+        env: Vec::new(),
+    }];
+    let expected = "{\"mcpServers\":{\"non-utf8\":{\"command\":\"/bin/mcp-\u{FFFD}-tool\",\"args\":[],\"env\":{}}}}";
+    assert_eq!(claude_mcp_config_bytes(&servers), expected.as_bytes());
+}

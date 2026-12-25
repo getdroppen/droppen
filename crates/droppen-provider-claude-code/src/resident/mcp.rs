@@ -8,16 +8,18 @@
 //! project MCP servers remain intact while enabled Droppen entries take
 //! precedence on name collisions).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use droppen_base::process_env::MCP_TOKEN_ENV;
 use droppen_provider::gate::SessionClaim;
-use droppen_provider::McpLease;
+use droppen_provider::{McpLease, StdioMcpServer};
 use droppen_sessions::Source;
 
 use super::{ClaudeCodeRuns, Cmd, Driver, Pending, Phase, RetireReason};
@@ -63,7 +65,7 @@ impl ClaudeCodeRuns {
             tracing::warn!(session = %id, %error, "cannot secure MCP config directory; skipping Claude MCP config");
             return ClaudeMcpSetup::default();
         }
-        let Ok(payload) = serde_json::to_vec(&super::spawn::claude_mcp_config_json(&servers)) else {
+        let Ok(payload) = serde_json::to_vec(&ClaudeMcpConfig::new(&servers)) else {
             return ClaudeMcpSetup::default();
         };
         let path = self.mcp_configs_dir.join(format!("claude-{shim_id}.json"));
@@ -116,6 +118,67 @@ impl ClaudeCodeRuns {
         for handle in residents.values() {
             let _ = handle.tx.send(Cmd::RefreshMcp);
         }
+    }
+}
+
+// No `Debug` derive on these serialization types: `env` entries carry capability tokens.
+
+/// Insertion-ordered JSON object whose duplicate keys replace the first entry
+/// in place.
+struct OrderedEntries<'a, V>(Vec<(&'a str, V)>);
+
+impl<'a, V> OrderedEntries<'a, V> {
+    fn with_capacity(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+
+    fn insert(&mut self, key: &'a str, value: V) {
+        if let Some((_, slot)) = self.0.iter_mut().find(|(existing, _)| *existing == key) {
+            *slot = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+}
+
+impl<V: Serialize> Serialize for OrderedEntries<'_, V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(key, value)| (*key, value)))
+    }
+}
+
+/// Typed payload written to Claude Code's `0600` `--mcp-config` JSON file.
+#[derive(Serialize)]
+pub(super) struct ClaudeMcpConfig<'a> {
+    #[serde(rename = "mcpServers")]
+    mcp_servers: OrderedEntries<'a, ClaudeMcpServer<'a>>,
+}
+
+#[derive(Serialize)]
+struct ClaudeMcpServer<'a> {
+    command: Cow<'a, str>,
+    args: &'a [String],
+    env: OrderedEntries<'a, &'a str>,
+}
+
+impl<'a> ClaudeMcpConfig<'a> {
+    pub(super) fn new(servers: &'a [StdioMcpServer]) -> Self {
+        let mut mcp_servers = OrderedEntries::with_capacity(servers.len());
+        for server in servers {
+            let mut env = OrderedEntries::with_capacity(server.env.len());
+            for (key, value) in &server.env {
+                env.insert(key.as_str(), value.as_str());
+            }
+            mcp_servers.insert(
+                server.name.as_str(),
+                ClaudeMcpServer {
+                    command: server.command.to_string_lossy(),
+                    args: &server.args,
+                    env,
+                },
+            );
+        }
+        Self { mcp_servers }
     }
 }
 
