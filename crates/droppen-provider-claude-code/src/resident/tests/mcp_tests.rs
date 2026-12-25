@@ -388,7 +388,7 @@ done
 }
 
 fn claude_mcp_config_bytes(servers: &[droppen_provider::StdioMcpServer]) -> Vec<u8> {
-    serde_json::to_vec(&super::mcp::claude_mcp_config_json(servers)).expect("serialize claude mcp config")
+    serde_json::to_vec(&super::mcp::ClaudeMcpConfig::new(servers)).expect("serialize claude mcp config")
 }
 
 #[test]
