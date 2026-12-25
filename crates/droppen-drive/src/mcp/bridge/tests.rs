@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod wire;
+
 use futures_util::stream;
 use gotcha::axum::body::{Body, Bytes};
 use gotcha::axum::http::{HeaderMap, StatusCode};
