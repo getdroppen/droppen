@@ -14,6 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoDir = resolve(webDir, "..");
@@ -29,33 +30,26 @@ const BADGE_TEXT = "OPEN-SOURCE CLIENT · E2E ENCRYPTED";
 const CHIPS = ["API Keys & Gateways", "Headless Linux", "Sessions work together"];
 const DOMAIN = "droppen.app";
 
-const argv = process.argv.slice(2);
-const flag = (name, fallback) => {
-  const i = argv.indexOf(`--${name}`);
-  return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") ? argv[i + 1] : fallback;
-};
+const { values } = parseArgs({
+  options: {
+    headline: { type: "string" },
+    subtitle: { type: "string" },
+    out: { type: "string" },
+  },
+  strict: true,
+});
 
-const headline = flag("headline", DEFAULT_HEADLINE).replace(/\\n/g, "\n");
-const subtitle = flag("subtitle", DEFAULT_SUBTITLE);
-const customOut = flag("out", null);
+for (const [name, val] of Object.entries(values)) {
+  if (val !== undefined && !val.trim()) throw new Error(`--${name} must not be empty`);
+}
+
+const headline = (values.headline ?? DEFAULT_HEADLINE).replace(/\\n/g, "\n");
+const subtitle = values.subtitle ?? DEFAULT_SUBTITLE;
+const customOut = values.out ?? null;
 const outPath = customOut ? resolve(process.cwd(), customOut) : join(webDir, "public", "og.png");
 
 const esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 const dataUri = (p, mime) => `data:${mime};base64,${readFileSync(p).toString("base64")}`;
-
-function loadChromium() {
-  for (const load of [
-    () => createRequire(join(repoDir, "e2e", "package.json"))("@playwright/test"),
-    () => createRequire(join(webDir, "package.json"))("playwright"),
-    () => createRequire(import.meta.url)("playwright"),
-  ]) {
-    try {
-      const mod = load();
-      if (mod?.chromium) return mod.chromium;
-    } catch {}
-  }
-  throw new Error("Playwright not found. Run `pnpm install` or run inside the Playwright container.");
-}
 
 function buildHtml() {
   const fontsDir = join(webDir, "src", "fonts");
@@ -166,7 +160,8 @@ h1 { font-family: "Inter", sans-serif; font-size: 54px; font-weight: 600; line-h
 }
 
 async function main() {
-  const browser = await loadChromium().launch({ headless: true });
+  const { chromium } = createRequire(join(repoDir, "e2e", "package.json"))("@playwright/test");
+  const browser = await chromium.launch({ headless: true });
   let png;
   try {
     const context = await browser.newContext({
@@ -188,6 +183,7 @@ async function main() {
   const w = png.readUInt32BE(16);
   const h = png.readUInt32BE(20);
   if (w !== WIDTH * DPR || h !== HEIGHT * DPR) throw new Error(`expected ${WIDTH * DPR}x${HEIGHT * DPR}, got ${w}x${h}`);
+  if (png.length > MAX_BYTES) throw new Error(`${png.length} bytes exceeds ${MAX_BYTES} byte budget (1 MiB)`);
 
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, png);
@@ -204,10 +200,6 @@ async function main() {
   }
 
   console.log(`${outPath}: ${w}x${h}, ${(png.length / 1024).toFixed(1)} KiB (${png.length} bytes), sha256=${hash}`);
-  if (png.length > MAX_BYTES) {
-    console.warn(`WARNING: ${png.length} bytes exceeds ${MAX_BYTES} byte budget (1 MiB)`);
-    process.exitCode = 1;
-  }
 }
 
 await main();

@@ -408,7 +408,7 @@ test("a shared link shows English metadata by default: the share image is commit
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const head = /<head>[\s\S]*?<\/head>/.exec(html)?.[0] ?? "";
   assert.ok(head.length > 0, "index.html has a <head>");
-  assert.doesNotMatch(head, /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/, "<head> contains no CJK characters");
+  assert.doesNotMatch(head, /[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]/, "<head> contains no CJK, kana, or hangul characters");
   assert.match(head, /<title>Droppen<\/title>/);
   assert.match(head, /<meta\s+name="description"\s+content="[^"]+"\s*\/>/);
   assert.match(head, /<meta property="og:type" content="website" \/>/);
