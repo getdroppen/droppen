@@ -9,7 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { RETIRING_WORKER, cloudConfig, contentSecurityPolicy, headersFile, hubDocument, markShell, writeCloudBuild } from "../build/cloud-mode.js";
+import { PLUGIN_FRAME_CSP } from "../build/plugin-frame.js";
 import { fillServiceWorker } from "../build/service-worker.js";
+// @ts-expect-error -- plain .mjs without types; runs under tsx.
+import { headersFor, parseHeaders } from "../../e2e/server/static.mjs";
 
 const SHELL = '<!doctype html><html><head><meta charset="UTF-8" /><script>boot()</script></head><body><div id="root"></div></body></html>';
 const HASH = `'sha256-${createHash("sha256").update("boot()").digest("base64")}'`;
@@ -97,8 +100,32 @@ test("`_headers` carries CSP, Permissions-Policy, Referrer-Policy and HSTS for e
   assert.ok(headers.includes("  Permissions-Policy: publickey-credentials-get=(self), publickey-credentials-create=(self)\n"));
   assert.ok(headers.includes("  Referrer-Policy: no-referrer\n"));
   assert.ok(headers.includes("  Strict-Transport-Security: max-age=31536000; includeSubDomains\n"));
-  assert.ok(headers.includes("/plugin-frame.html\n  Content-Security-Policy: sandbox allow-scripts;"));
   assert.ok(headers.includes("/.well-known/droppen-hub\n  Content-Type: application/json"));
+});
+
+test("the plugin frame is sent its own policy and no other, under either name; every other address the app's", () => {
+  for (const role of ["app", "site"]) {
+    const own = cloudConfig({ DROPPEN_WEB_MODE: "cloud", DROPPEN_WEB_ROLE: role })!;
+    const rules = parseHeaders(headersFile(SHELL, own));
+    const policy = (path: string) => headersFor(rules, path)["content-security-policy"];
+    for (const path of ["/plugin-frame.html", "/plugin-frame"]) {
+      assert.equal(policy(path), PLUGIN_FRAME_CSP, `${role} ${path}`);
+      const { "content-security-policy": _, ...rest } = headersFor(rules, path);
+      const { "content-security-policy": __, ...page } = headersFor(rules, "/");
+      assert.deepEqual(rest, page, `${role} ${path}: the other headers are every page's`);
+    }
+    for (const path of ["/", "/index.html", "/sessions/x", "/plugin-frame/x", "/assets/plugin-frame-runtime-0.js"]) assert.equal(policy(path), contentSecurityPolicy(SHELL, own), `${role} ${path}`);
+  }
+  // The app asks for the page by its file's name, and gets it there: no redirect in between.
+  const app = readFileSync(new URL("../wrangler.my.jsonc", import.meta.url), "utf8");
+  assert.match(app, /^\s*"html_handling": "none",$/m);
+});
+
+test("the rules of `_headers` add up as they do on Cloudflare: a second value joins the first, `!` takes it off", () => {
+  const rules = parseHeaders("/*\n  X-A: 1\n  X-B: 1\n\n/both\n  x-a: 2\n\n/own\n  ! X-A\n  X-A: 2\n\n/none\n  ! x-a\n");
+  assert.deepEqual(headersFor(rules, "/both"), { "x-a": "1, 2", "x-b": "1" });
+  assert.deepEqual(headersFor(rules, "/own"), { "x-a": "2", "x-b": "1" });
+  assert.deepEqual(headersFor(rules, "/none"), { "x-b": "1" });
 });
 
 test("the site role allows no WebAuthn, frames nothing and calls only itself and the HTTP API", () => {

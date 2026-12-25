@@ -7,8 +7,8 @@ import { MIME_TYPES } from "../../scripts/lib/static-server.mjs";
 
 /**
  * A Cloudflare `_headers` file: a path pattern on a line of its own, then its
- * headers indented. Blank lines end a rule. Patterns here are `/*`, an exact
- * path, or `/<dir>/*`.
+ * headers indented, `! <name>` for one to take off again. Blank lines end a
+ * rule. Patterns here are `/*`, an exact path, or `/<dir>/*`.
  */
 export function parseHeaders(text) {
   const rules = [];
@@ -19,11 +19,13 @@ export function parseHeaders(text) {
       continue;
     }
     if (/^\s/.test(line)) {
+      const off = /^\s+!\s*(\S+)\s*$/.exec(line);
       const match = /^\s+([^:]+):\s*(.*)$/.exec(line);
-      if (match && current) current.headers[match[1].trim()] = match[2].trim();
+      if (off && current) current.off.push(off[1]);
+      else if (match && current) current.headers[match[1].trim()] = match[2].trim();
       continue;
     }
-    current = { pattern: line.trim(), headers: {} };
+    current = { pattern: line.trim(), headers: {}, off: [] };
     rules.push(current);
   }
   return rules;
@@ -38,10 +40,21 @@ export function patternMatches(pattern, pathname) {
   return pathname === pattern;
 }
 
-/** Every header whose rule matches `pathname`; later rules win. */
+/**
+ * Every header `pathname` is sent, by lowercase name. As Cloudflare does it,
+ * each rule that matches adds its own: a name set twice carries both values,
+ * unless the later rule takes the earlier one off first.
+ */
 export function headersFor(rules, pathname) {
   const headers = {};
-  for (const rule of rules) if (patternMatches(rule.pattern, pathname)) Object.assign(headers, rule.headers);
+  for (const rule of rules) {
+    if (!patternMatches(rule.pattern, pathname)) continue;
+    for (const name of rule.off) delete headers[name.toLowerCase()];
+    for (const [name, value] of Object.entries(rule.headers)) {
+      const key = name.toLowerCase();
+      headers[key] = key in headers ? `${headers[key]}, ${value}` : value;
+    }
+  }
   return headers;
 }
 
@@ -78,12 +91,11 @@ export function createStatic(root) {
       }
     }
     const type = MIME_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
-    // One header per name: `_headers` keys arrive capitalized (`Content-Type`)
-    // and must replace the extension guess, not sit beside it (a duplicate
-    // content-type makes `res.headers.get("content-type")` useless to the page,
-    // which then ignores `/.well-known/droppen-hub` and runs in single mode).
-    const out = { "content-type": type, "cache-control": "no-store" };
-    for (const [name, value] of Object.entries(headers)) out[name.toLowerCase()] = value;
+    // One header per name: a rule's `Content-Type` must replace the extension
+    // guess, not sit beside it (a duplicate content-type makes
+    // `res.headers.get("content-type")` useless to the page, which then ignores
+    // `/.well-known/droppen-hub` and runs in single mode).
+    const out = { "content-type": type, "cache-control": "no-store", ...headers };
     let body;
     try {
       body = readFileSync(file);

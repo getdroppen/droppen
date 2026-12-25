@@ -38,6 +38,27 @@ test.describe("app on my.", () => {
     expect(cspSources(csp, "connect-src")).toEqual(expect.arrayContaining([API, HUB_WS]));
   });
 
+  test("the page can open the plugin frame, which runs in an origin of its own", async ({ page }) => {
+    await page.goto(`${APP}/signin`);
+    const origin = await page.evaluate(
+      () =>
+        new Promise((done) => {
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "allow-scripts");
+          frame.src = "/plugin-frame.html";
+          frame.onload = () => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = (event) => done(event.data);
+            const runtimeCode = "export const bootFrame = (port) => port.postMessage(self.origin);";
+            frame.contentWindow!.postMessage({ type: "droppen-plugin-init", runtimeCode }, "*", [port2]);
+          };
+          document.body.append(frame);
+          setTimeout(() => done("the frame did not answer"), 10_000);
+        }),
+    );
+    expect(origin).toBe("null");
+  });
+
   test("a device session and /v1/me succeed from my.", async ({ page }) => {
     await page.goto(`${APP}/signin`);
     const result = await page.evaluate(async (api) => {
