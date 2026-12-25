@@ -111,6 +111,8 @@ const BUILD_INFO = "/.well-known/droppen-build";
 const BUNDLE_ASSET = "web-manifest.sigstore.json";
 /** The site host of {@link DEFAULT_SITES}: the public pages, each a file of its own. */
 const SITE_HOST = "https://www.droppen.app";
+/** The app's: never a site host, whatever it serves. */
+const APP_HOST = "https://my.droppen.app";
 /** The sites checked when none is named: droppen.app's app, site and apex hosts. */
 const DEFAULT_SITES = ["https://my.droppen.app", "https://www.droppen.app", "https://droppen.app"];
 /**
@@ -218,6 +220,8 @@ async function get(url, { json = false, optional = false, headers = {}, status =
     const where = res.headers.get("location");
     throw Object.assign(new Error(`${url}: HTTP ${res.status}${where ? ` → ${where}` : ""}`), { status: res.status, location: where });
   }
+  // A browser leaves the page for the address this header names, whatever the page is.
+  if (res.headers.has("refresh")) throw new Error(`${url}: a Refresh header (${res.headers.get("refresh")}) sends the browser on`);
   const body = Buffer.from(await res.arrayBuffer());
   if (!json) return { body, headers: res.headers };
   try {
@@ -478,7 +482,7 @@ function siteChecks(manifest) {
     ...files.filter((f) => f.path === "sw.js").map((f) => ask("/sw.js", f, { asWorker: true })),
     ...files.filter((f) => f.path.endsWith(".html")).map((f) => ask(pageAddress(`/${f.path}`), f, { page: true })),
     ask(`/no-such-page-${randomBytes(8).toString("hex")}`, own.get("404.html"), { missing: true }),
-    ...APP_ROUTES.map((url) => ({ url, route: true, elsewhere: true })),
+    ...APP_ROUTES.map((url) => ({ url, elsewhere: true })),
   ];
 }
 
@@ -831,20 +835,18 @@ async function main(argv) {
 }
 
 /**
- * Whether `site` is to be held to the manifest's site host files: what `/`
- * serves is the site's own page; or, where it serves neither that nor the
- * attested shell, it is the host that should.
+ * Whether `site` is to be held to the manifest's site host files. droppen.app's
+ * own hosts do not get to choose; any other is one when `/` serves the site's
+ * front page.
  */
 async function isSiteHost(site, manifest) {
-  if (!manifest.site) return false;
+  if (!manifest.site || site === APP_HOST) return false;
+  if (site === SITE_HOST) return true;
   const sent = await get(`${site}/`).catch((error) => {
     if (error instanceof Unchecked) throw error;
     return null;
   });
-  const hash = sent && sha256(unmark(sent.body).body);
-  const index = ({ files }) => files.find((f) => f.path === "index.html").sha256;
-  if (hash === index(manifest.site)) return true;
-  return site === SITE_HOST && hash !== index(manifest);
+  return sent !== null && sha256(unmark(sent.body).body) === manifest.site.files.find((f) => f.path === "index.html").sha256;
 }
 
 /** Check one site: 0 pass, 1 fail; throws `Unchecked` when it cannot be checked. */
@@ -958,12 +960,22 @@ async function checkSite(opts, site, memo) {
       }
       if (c.missing && error.status === 200) return `${label}: HTTP 200 for an address that is none (it must be a 404)`;
       // Sent on to the same path on another site of this run: checked there.
-      const to = followed(error) ? checkedRedirect(error.location, site, c.url, opts.sites) : null;
+      // A site host sends on the app's routes only: what else it has is its own to serve, and no other site is asked for it.
+      const to = followed(error) && (!asSite || c.elsewhere) ? checkedRedirect(error.location, site, c.url, opts.sites) : null;
       if (to) {
+        if (c.elsewhere) {
+          // An answer there that is not the app's own page (sent on once more, or back; not there at all) is one no check reads.
+          try {
+            await get(`${to}${c.url}`);
+          } catch (there) {
+            if (there instanceof Unchecked) return `unreachable ${label}: ${there.message}`;
+            return `${label}: sent on to ${to}, which does not answer it itself: ${there.message}`;
+          }
+        }
         redirects.set(to, (redirects.get(to) ?? 0) + 1);
         return null;
       }
-      const why = followed(error) ? " (not the same path on another site this run checks)" : error.status >= 300 && error.status < 400 ? " (a status browsers do not follow: they show its own body)" : "";
+      const why = followed(error) ? (asSite && !c.elsewhere ? " (this host's own to serve)" : " (not the same path on another site this run checks)") : error.status >= 300 && error.status < 400 ? " (a status browsers do not follow: they show its own body)" : "";
       return `${label}: ${error.message}${why}`;
     }
     if (c.elsewhere) return `${label}: served here (a site host sends the app's routes on to the app's)`;

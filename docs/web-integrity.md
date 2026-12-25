@@ -49,12 +49,13 @@ node scripts/verify-web.mjs --site https://a.example --site https://b.example   
 5. 检查每个主机上每个页面（各路由的外壳和清单里的每个 `.html`）响应头里的 CSP。没有 CSP 响应头的页面算失败。`script-src`、`script-src-elem`、`script-src-attr`（以及兜底的 `default-src`）只许 `'self'`、`'none'` 和这些页面自己内联脚本的哈希；`frame-ancestors` 必须有，且只许 `'none'` 或 `'self'`（别的网站不能把页面框进去）；`object-src`（没有时看 `default-src`）只许 `'none'` 或 `'self'`。一个响应头里有几条策略时，每条都生效，所以每一项有一条策略够严就行。各主机的 CSP 各不相同（`connect-src` 写的是自己的主机），所以每个主机单独检查。
 6. 读清单里那份 `sw.js` 的完整性表（[下文](#service-worker-的缓存)），它必须与清单逐项一致：`assets/` 下的每个文件和它的 sha256，不多不少，外壳是 `index.html` 的 sha256，离线外壳允许的内联脚本正是 `index.html` 自己的。没有这张表的 `sw.js`（早于这项检查的构建）也算失败：它的缓存不经核对就交给页面。`/sw.js` 还按浏览器检查更新时的样子（带 `Service-Worker: script`）再取一次。不放应用的主机（应用搬到 `my.` 之后的 droppen.app，以及 `www`）在 `/sw.js` 给的是「退役 Worker」：清空这个源的缓存、注销自己，别的什么都不碰（[下文](#service-worker-的缓存)）。脚本只接受与它内置的那段代码逐字节相同的退役 Worker，别的都算失败。
 
-**站点主机（`www.droppen.app`）没有外壳。** 它的每个公开页面是一个单独的文件，构建时就画好（§3「站点主机的页面」），清单把这些文件列在 `site` 里。脚本取一次 `/`：给出的是 `site` 里的首页，就按站点主机检查；`www.droppen.app` 的 `/` 既不是它、也不是证过的外壳时，同样按站点主机检查（于是失败）。检查的东西换成这些，同样逐字节比较，标记和 CSP 的规则（第 4、5 步）对每一页都一样：
+**站点主机（`www.droppen.app`）没有外壳。** 它的每个公开页面是一个单独的文件，构建时就画好（§3「站点主机的页面」），清单把这些文件列在 `site` 里。清单有 `site` 时，`www.droppen.app` 总按站点主机检查，`my.droppen.app` 总按应用的主机检查，不看它们自己给出什么；别的主机先取一次 `/`，给出的是 `site` 里的首页才按站点主机检查。检查的东西换成这些，同样逐字节比较，标记和 CSP 的规则（第 4、5 步）对每一页都一样：
 
 - 清单里的每个文件，`site` 里有同名的用 `site` 的那份；`/sw.js` 必须是退役 Worker；
 - 每个页面在它自己的地址上（`/`、`/download`、`/pricing` 等，页面名单就是清单里的 `.html`）。页面的文件名（`/download.html`）只许给出这一页，或者重定向到**同一主机**上它自己的地址，而那里给出的正是证过的这一页；
 - 一个当场随机生成、不可能存在的地址，必须是状态码 `404`，内容是证过的 `404.html`：给 `200`、给别的内容都算失败；
-- 应用的路由 `/link`、`/signin`、`/sessions`、`/move` 必须重定向到这次也在检查的另一个主机上的同一路径，自己给出内容就算失败。所以 `www` 要和 `my` 在同一次运行里检查。
+- 应用的路由 `/link`、`/signin`、`/sessions`、`/move` 必须重定向到这次也在检查的另一个主机上的同一路径，而且那个主机要自己给出它（`200`）：自己给出内容、给 `404`，或者那边不存在、又转走、又转回来，都算失败。所以 `www` 要和 `my` 在同一次运行里检查；
+- 只有这几条路由可以送去别的主机。页面、文件和不存在的地址都是站点主机自己的，重定向到哪个主机都算失败。
 
 清单里没有 `site` 的发版（有这几页之前的）对不上这样的主机，判失败。
 
@@ -75,7 +76,7 @@ node scripts/web-manifest.mjs web/dist --site /tmp/droppen-site --out main.json
 node scripts/verify-web.mjs --site https://my.droppen.app --site https://www.droppen.app --manifest main.json
 ```
 
-- **用干净的检出（下一节）。`web/dist` 是普通构建，不设 `DROPPEN_WEB_*`；`www` 自己的页面另做一次站点构建，用 `--site` 交给同一份清单。** `my` 的文件与普通构建的逐字节相同，只多了外壳上的标记（脚本剥掉它）和不在清单里的 `_headers`、`.well-known/droppen-hub`（§3）；`www` 在此之外多出和换掉的文件都列在清单的 `site` 里，所以一份清单对照两个主机。`www` 的 `/sw.js` 是退役 Worker，脚本按它内置的那段代码核对。
+- **用干净的检出（下一节）。`web/dist` 是普通构建，不设 `DROPPEN_WEB_*`；`www` 自己的页面另做一次站点构建，用 `--site` 交给同一份清单。** `my` 的文件与普通构建的逐字节相同，只多了外壳上的标记（脚本剥掉它）和不在清单 `files` 里的 `_headers`、`.well-known/droppen-hub`（§3）；`www` 与普通构建不同和多出的文件（页面、`assets/site-*`、`.well-known/droppen-hub` 等）都列在清单的 `site` 里，只有托管自己读的 `_headers`、`_redirects` 和退役的 `sw.js` 不列，所以一份清单对照两个主机。`www` 的 `/sw.js` 是退役 Worker，脚本按它内置的那段代码核对。
 - **要的是 Cloudflare 构建的那个提交。** 两个主机不说是哪个，通常是 `main` 的最新提交。对不上时，可能是刚合并了新提交、部署还没换完（两个主机可能一个已换、一个还没换）：过几分钟用新的 `main` 再查，或用前一个提交查。
 - **这份清单没有证明。** `PASS` 说明两个主机给出的正是你从这个提交构建的字节；可信程度来自你自己的检出和构建，不来自 GitHub Actions。
 
@@ -111,7 +112,7 @@ cd web/dist && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum
 
 画的时候不读构建机器的时间、语言和时区，所以同一份源码给出同样的字节，`site` 的文件与别的文件一样可以逐字节核对。
 
-CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同，站点构建也是。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上构建一次，必须与 Linux 的清单相同；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版时 `stage` 任务还核对：写清单的那次构建（macOS 上）与二进制内嵌的那份网页（`web` 任务在 Linux 上构建）逐字节相同。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
+CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同，站点构建也是。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上把普通构建和站点构建各做一次，必须与 Linux 的清单相同（站点构建只在这里查 macOS，发版不查）；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版时 `stage` 任务还核对：写清单的那次构建（macOS 上）与二进制内嵌的那份网页（`web` 任务在 Linux 上构建）逐字节相同。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
 
 **清单。** 每次发版，`release.yml` 的 `web` 任务按 Hub 镜像构建网页时同样的命令构建，作为构建产物交给构建二进制的任务；`stage` 任务里的 `scripts/release-public.sh` 用同样的命令再构建一次，用 `scripts/web-manifest.mjs` 写出 `web-manifest.json`（[`docs/releasing.md`](releasing.md)）：
 
