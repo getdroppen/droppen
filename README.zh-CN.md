@@ -35,14 +35,14 @@
 
 如果你只用一家的订阅，官方的远程功能可能就够了。Droppen 适合官方功能之外的用法：API Key 和网关、Linux 服务器，或者同时使用几种 agent。
 
-| | Claude Code [Remote Control](https://code.claude.com/docs/en/remote-control) | Codex [remote connections](https://learn.chatgpt.com/docs/remote-connections) | Droppen |
+| | Droppen | Claude Code [Remote Control](https://code.claude.com/docs/en/remote-control) | Codex [remote connections](https://learn.chatgpt.com/docs/remote-connections) |
 |---|---|---|---|
-| **支持的 agent** | Claude Code | Codex | Claude Code、Codex、Antigravity 和 ACP agent |
-| **agent 用什么登录** | Claude Pro、Max、Ultra、Team 或 Enterprise 套餐 | 能使用 Codex 的 ChatGPT 账户 | agent 自己的登录、API Key 或网关 |
-| **运行在哪里** | 运行 Claude Code 的电脑 | 运行 ChatGPT 桌面应用的 Mac 或 Windows 电脑，也可以通过 SSH 打开项目 | Mac、Linux 桌面，或没有屏幕的 Linux 服务器 |
-| **从哪里操作** | claude.ai/code，或 iOS、Android 上的 Claude 应用 | iOS、Android 上的 ChatGPT 应用，或另一台 Mac、Windows 电脑 | 任意浏览器，或 Mac、Linux 上的 Droppen 应用 |
+| **支持的 agent** | Claude Code、Codex、Antigravity 和 ACP agent | Claude Code | Codex |
+| **agent 用什么登录** | agent 自己的登录、API Key 或网关 | Claude Pro、Max、Ultra、Team 或 Enterprise 套餐 | 能使用 Codex 的 ChatGPT 账户 |
+| **运行在哪里** | Mac、Linux 桌面，或没有屏幕的 Linux 服务器 | 运行 Claude Code 的电脑 | 运行 ChatGPT 桌面应用的 Mac 或 Windows 电脑，也可以通过 SSH 打开项目 |
+| **从哪里操作** | 任意浏览器，或 Mac、Linux 上的 Droppen 应用 | claude.ai/code，或 iOS、Android 上的 Claude 应用 | iOS、Android 上的 ChatGPT 应用，或另一台 Mac、Windows 电脑 |
 
-前两列的内容来自表头链接的官方文档，查看日期为 2026 年 12 月 25 日。
+后两列的内容来自表头链接的官方文档，查看日期为 2026 年 12 月 25 日。
 
 ## 安装
 

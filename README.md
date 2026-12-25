@@ -53,12 +53,12 @@ If one vendor's subscription covers all your work, its own remote app may be
 all you need. Droppen is for setups that go beyond that: API keys and gateways,
 Linux servers, or several agents in one place.
 
-| | Claude Code [Remote Control](https://code.claude.com/docs/en/remote-control) | Codex [remote connections](https://learn.chatgpt.com/docs/remote-connections) | Droppen |
+| | Droppen | Claude Code [Remote Control](https://code.claude.com/docs/en/remote-control) | Codex [remote connections](https://learn.chatgpt.com/docs/remote-connections) |
 |---|---|---|---|
-| **Agents** | Claude Code | Codex | Claude Code, Codex, Antigravity and ACP agents |
-| **The agent signs in with** | A Claude Pro, Max, Ultra, Team or Enterprise plan | A ChatGPT account with Codex access | Its own login, an API key or a gateway |
-| **Runs on** | A machine running Claude Code | A Mac or Windows PC running the ChatGPT desktop app, which can also open projects over SSH | A Mac, a Linux desktop, or a Linux server with no screen |
-| **You use it from** | claude.ai/code or the Claude app for iOS and Android | The ChatGPT app for iOS and Android, or another Mac or Windows PC | Any browser, or the Droppen app for Mac and Linux |
+| **Agents** | Claude Code, Codex, Antigravity and ACP agents | Claude Code | Codex |
+| **The agent signs in with** | Its own login, an API key or a gateway | A Claude Pro, Max, Ultra, Team or Enterprise plan | A ChatGPT account with Codex access |
+| **Runs on** | A Mac, a Linux desktop, or a Linux server with no screen | A machine running Claude Code | A Mac or Windows PC running the ChatGPT desktop app, which can also open projects over SSH |
+| **You use it from** | Any browser, or the Droppen app for Mac and Linux | claude.ai/code or the Claude app for iOS and Android | The ChatGPT app for iOS and Android, or another Mac or Windows PC |
 
 The two vendor columns come from the documentation linked in the header, as
 read on 25 December 2026.
