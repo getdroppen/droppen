@@ -166,11 +166,20 @@ export class LinkOpener {
       .then((attempt) => {
         if (this.state.kind !== "starting") return;
         if (attempt.hubWeb !== this.hubWeb) {
-          // The server resolved another hub than the page assumed: the popup
-          // must be that hub's, so open it there (still within this flow).
+          // The server resolved another hub than the page assumed: navigate the
+          // already-opened popup in place instead of closing and calling
+          // `window.open` again (the click's user activation is already spent,
+          // so a second popup would be blocked).
           this.hubWeb = attempt.hubWeb;
-          this.popup?.close();
-          this.popup = this.openWindow();
+          this.readyBeforeAttempt = false;
+          if (this.popup && !this.popup.closed) {
+            try {
+              this.popup.location.replace(this.linkUrl());
+            } catch {
+              this.popup.close();
+              this.popup = null;
+            }
+          }
         }
         this.attempt = attempt;
         this.watchClosed();
@@ -274,8 +283,12 @@ export class LinkOpener {
     this.viaBrowser = false;
   }
 
+  private linkUrl(): string {
+    return `${this.hubWeb}${LINK_PATH}?v=${LINK_VERSION}`;
+  }
+
   private openWindow(): Window | null {
-    return this.win.open(`${this.hubWeb}${LINK_PATH}?v=${LINK_VERSION}`, LINK_WINDOW, LINK_FEATURES);
+    return this.win.open(this.linkUrl(), LINK_WINDOW, LINK_FEATURES);
   }
 
   private watchClosed(): void {
