@@ -4,6 +4,7 @@
 use futures_util::future::BoxFuture;
 
 use droppen_accounts::login::{local_state_from_reading, LocalPlan, Login};
+use droppen_accounts::parse_auth_status;
 use droppen_accounts::local_login::LocalLoginState;
 use droppen_accounts::quota::readings::SharedReading;
 use crate::quota::ClaudeUsageProbeExt;
@@ -13,15 +14,19 @@ use droppen_accounts::quota::{CliTextExt, ProbeRoots, UsageProbe};
 use droppen_accounts::quota::QuotaProbeError;
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider};
 use droppen_base::env_block::EnvVar;
-use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT};
+use droppen_accounts::verify::{with_inherited_proxies, CliOutput, NoAnswer, Scratch, Verdict, PROBE_PROMPT, PROBE_RETRIES};
 use crate::claude_roots::ClaudeRoots;
 use droppen_base::process_env::{claude_env, clean_env_bare, resolve_on_path};
 use droppen_instance::paths::Paths;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::path::Path;
 
 /// What `ANTHROPIC_BASE_URL` is called, for a claude account that names one.
 pub const CLAUDE_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
+
+/// How often the CLI retries a failed API request; ten times unless told
+/// otherwise. A CLI too old to know the variable ignores it.
+const MAX_RETRIES_ENV: &str = "CLAUDE_CODE_MAX_RETRIES";
 
 /// `--no-session-persistence` keeps the probe out of the session list, exactly
 /// as the quota probe does.
@@ -42,11 +47,22 @@ const PROBE_ARGS: [&str; 5] = ["-p", PROBE_PROMPT, "--output-format", "json", "-
 /// are still the evidence.
 const CLAUDE_BASE_URL_HINT: &str = "ANTHROPIC_BASE_URL ends with /v1 — claude appends /v1/messages itself, so drop the trailing /v1. ";
 
+/// Said after a failure of a launch that names its own API address: a wrong
+/// one is the usual cause, and the CLI's words never mention the variable.
+const CLAUDE_BASE_URL_ADVICE: &str = "Check ANTHROPIC_BASE_URL in the environment block.";
+
 /// The hint, as what a launch can say about its own `ANTHROPIC_BASE_URL`.
 ///
 /// An extension trait rather than inherent methods: the launch is the
 /// accounts' type, and the hint is Claude Code's.
 trait BaseUrlHintExt {
+    /// This launch's `ANTHROPIC_BASE_URL`, unless it names none or a blank one.
+    fn base_url(&self) -> Option<&str>;
+
+    /// Put [`CLAUDE_BASE_URL_ADVICE`] after a verdict the address may explain.
+    /// Left out for a `/v1` root, whose own hint already names the variable.
+    fn with_base_url_advice(&self, verdict: Verdict) -> Verdict;
+
     /// Whether this launch's `ANTHROPIC_BASE_URL` is a root with `/v1` already on it.
     ///
     /// The scheme is stripped first so that `https://v1` — a host called `v1`, which
@@ -64,11 +80,23 @@ trait BaseUrlHintExt {
 }
 
 impl BaseUrlHintExt for AccountLaunch {
+    fn base_url(&self) -> Option<&str> {
+        let (_, value) = self.env.iter().find(|(key, _)| key == CLAUDE_BASE_URL_ENV)?;
+        Some(value.trim()).filter(|url| !url.is_empty())
+    }
+
+    fn with_base_url_advice(&self, verdict: Verdict) -> Verdict {
+        if self.base_url().is_none() || self.base_url_has_v1() {
+            return verdict;
+        }
+        verdict.with_advice(CLAUDE_BASE_URL_ADVICE)
+    }
+
     fn base_url_has_v1(&self) -> bool {
-        let Some((_, value)) = self.env.iter().find(|(key, _)| key == CLAUDE_BASE_URL_ENV) else {
+        let Some(url) = self.base_url() else {
             return false;
         };
-        let url = value.trim().trim_end_matches('/');
+        let url = url.trim_end_matches('/');
         let path = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
         path.ends_with("/v1")
     }
@@ -92,21 +120,171 @@ impl BaseUrlHintExt for AccountLaunch {
 /// says so, while a false positive refuses a working token with no way around it.
 fn is_credential_refusal(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    const MARKERS: [&str; 12] = [
-        "authentication",
-        "authenticate",
+    const MARKERS: [&str; 5] = ["authentication", "authenticate", "oauth", "/login", "not logged in"];
+    // A certificate runs out too. That is the gateway's trouble, in whichever
+    // words it comes: "certificate has expired", `CERT_HAS_EXPIRED`.
+    let is_about_a_certificate = lower.contains("certificate") || lower.contains("cert_");
+    is_refused_request(&lower) || MARKERS.iter().any(|marker| lower.contains(marker)) || (lower.contains("expired") && !is_about_a_certificate)
+}
+
+/// Whether `lower`, already in lower case, is a server's answer to a credential
+/// it does not take, which leaves out what the CLI says about a login of its own.
+fn is_refused_request(lower: &str) -> bool {
+    const MARKERS: [&str; 6] = [
         "unauthorized",
         "forbidden",
         "invalid api key",
         "invalid bearer",
         "invalid token",
         "invalid_api_key",
-        "expired",
-        "oauth",
-        "/login",
-        "not logged in",
     ];
     MARKERS.iter().any(|marker| lower.contains(marker)) || lower.mentions_status("401", None) || lower.mentions_status("403", None)
+}
+
+/// The part of `claude -p --output-format json` a failed check is read for.
+///
+/// The JSON around the CLI's words is not evidence: a `"duration_ms":401` would
+/// read as a status code, and the words come so late in the line that a quote
+/// of its start never reached them.
+struct CliResult {
+    /// What the CLI would have shown a person. Empty when it gave no reason.
+    words: String,
+    /// The HTTP status behind a failure, when a server answered at all.
+    status: Option<u64>,
+}
+
+impl CliResult {
+    /// The result in what the CLI printed, which is one line and the last one,
+    /// whatever was printed around it.
+    fn read(stdout: &str) -> Option<Self> {
+        stdout
+            .lines()
+            .rev()
+            .chain([stdout])
+            .filter_map(parse_auth_status)
+            .find_map(|object| Self::from_object(&object))
+    }
+
+    /// Field by field rather than into a type of its own, so that a field that is
+    /// not what it used to be costs that field and not the words beside it.
+    fn from_object(object: &Map<String, Value>) -> Option<Self> {
+        let words = object.get("result");
+        if words.is_none() && object.get("type").and_then(Value::as_str) != Some("result") {
+            return None;
+        }
+        // A CLI that failed before it asked anything leaves `result` out and
+        // lists what went wrong in `errors`.
+        let errors = || {
+            object
+                .get("errors")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        };
+        let words = words.and_then(Value::as_str).unwrap_or_default().trim();
+        Some(Self {
+            words: if words.is_empty() { errors().collect::<Vec<_>>().join("\n") } else { words.to_owned() },
+            status: object
+                .get("api_error_status")
+                .and_then(|status| status.as_u64().or_else(|| status.as_str()?.trim().parse().ok())),
+        })
+    }
+}
+
+/// What stopped a check that failed.
+enum Cause {
+    /// The account is over its request limit, so it is a working account.
+    RateLimited,
+    /// The credential was turned down.
+    Refused,
+    /// Something that says nothing about the credential.
+    Other,
+}
+
+/// A failed `claude -p ping`: what stopped it, and the words that say so.
+struct Failure {
+    cause: Cause,
+    words: String,
+    /// The HTTP status in its result, when a server answered.
+    status: Option<u64>,
+}
+
+impl Failure {
+    /// What the CLI says about its failure, judged by the first of these that is there:
+    ///
+    /// 1. the HTTP status in its result, which needs no words, since a gateway
+    ///    words its answers as it likes and in any language;
+    /// 2. the words of its result;
+    /// 3. a line on stderr that is a server's refusal ([`is_refused_request`]),
+    ///    unless it is a warning or an MCP server's. Nothing else on stderr counts
+    ///    beside a result: most of it is about something else, such as an old
+    ///    login that has expired;
+    /// 4. without a result, everything the CLI printed.
+    fn read(output: CliOutput<'_>) -> Self {
+        let Some(CliResult { words, status }) = CliResult::read(output.stdout) else {
+            return Self::without_a_result(output);
+        };
+        let refusal = || {
+            output.stderr.lines().map(str::trim).find(|line| {
+                let lower = line.to_ascii_lowercase();
+                let is_about_another = ["warn", "mcp"].iter().any(|word| lower.contains(word));
+                !is_about_another && !lower.is_rate_limited() && is_refused_request(&lower)
+            })
+        };
+        let (cause, words) = match status {
+            Some(429) => (Cause::RateLimited, words),
+            Some(401 | 403) => (Cause::Refused, words),
+            // A server that broke down, whose name the CLI quotes: a host called
+            // `oauth.example.com` would read as a complaint about the login.
+            Some(500..) => (Cause::Other, words),
+            _ if words.is_rate_limited() => (Cause::RateLimited, words),
+            _ if is_credential_refusal(&words) => (Cause::Refused, words),
+            Some(_) => (Cause::Other, words),
+            None => match refusal() {
+                Some(line) => (Cause::Refused, line.to_owned()),
+                None => (Cause::Other, words),
+            },
+        };
+        let words = match status {
+            _ if !words.trim().is_empty() => words,
+            _ if !output.stderr.trim().is_empty() => output.stderr.to_owned(),
+            Some(status) => format!("HTTP status {status}"),
+            None => "claude gave no reason".to_owned(),
+        };
+        Self { cause, words, status }
+    }
+
+    /// The failure of a CLI that printed no result: one from before there was
+    /// one, or one that fell over first. Its words may come on either stream.
+    fn without_a_result(output: CliOutput<'_>) -> Self {
+        // The numbers in JSON are durations and counts, not a status: those behind
+        // a line's `{`, and those of a member that has a line to itself.
+        let without_json_numbers = |text: &str| {
+            text.lines()
+                .map(|line| {
+                    let is_member = line.trim_start().starts_with('"');
+                    let (words, json) = line.split_at(if is_member { 0 } else { line.find('{').unwrap_or(line.len()) });
+                    words.to_owned() + &json.replace(|c: char| c.is_ascii_digit(), "")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let printed = [output.stdout, output.stderr].map(without_json_numbers);
+        let cause = if printed.iter().any(|text| text.is_rate_limited()) {
+            Cause::RateLimited
+        } else if printed.iter().any(|text| is_credential_refusal(text)) {
+            Cause::Refused
+        } else {
+            Cause::Other
+        };
+        let words = if output.stderr.trim().is_empty() { output.stdout } else { output.stderr };
+        Self {
+            cause,
+            words: words.to_owned(),
+            status: None,
+        }
+    }
 }
 
 /// Claude Code's [`Login`].
@@ -126,35 +304,43 @@ impl ClaudeCodeLogin {
         let env = claude_env(
             [("CLAUDE_CONFIG_DIR".to_string(), scratch.config_dir().to_string_lossy().into_owned())]
                 .into_iter()
-                .chain(launch.env.iter().cloned()),
+                .chain(launch.env.iter().cloned())
+                // Last, so that a block written for long unattended sessions does
+                // not set how long this one request may take.
+                .chain([(MAX_RETRIES_ENV.to_string(), PROBE_RETRIES.to_string())]),
         );
         match droppen_accounts::verify::run_cli_probe("claude", PROBE_ARGS, &scratch.cwd(), &env).await {
-            Ok((success, stdout, stderr)) => self.verdict(success, &stdout, &stderr, secrets),
-            Err(verdict) => verdict,
+            Ok((success, stdout, stderr)) => {
+                let output = CliOutput {
+                    stdout: &stdout,
+                    stderr: &stderr,
+                };
+                self.verdict(launch, success, output, &with_inherited_proxies(secrets, &env))
+            }
+            Err(NoAnswer::TimedOut) => launch.with_base_url_advice(NoAnswer::TimedOut.into()),
+            Err(not_started) => not_started.into(),
         }
     }
 
-    /// What one finished `claude -p ping` says about the credential it ran
-    /// with: a clean exit is a request that went through, and a failure is
+    /// What one finished `claude -p ping` says about the credential `launch` ran
+    /// it with: a clean exit is a request that went through, and a failure is
     /// read for what the CLI says about it.
-    fn verdict(&self, success: bool, stdout: &str, stderr: &str, secrets: &[&str]) -> Verdict {
+    fn verdict(&self, launch: &AccountLaunch, success: bool, output: CliOutput<'_>, secrets: &[&str]) -> Verdict {
         if success {
             return Verdict::Valid;
         }
-        // An account over its request limit is a working account, and a refusal here
-        // would send the user back through a wizard that cannot help.
-        if stdout.is_rate_limited() || stderr.is_rate_limited() {
-            return Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string());
-        }
-        let quoted = CliOutput { stdout, stderr }.reason(secrets);
-        // A non-zero exit is not a verdict on the credential unless the CLI said so.
-        // An older CLI that does not know one of these flags, a DNS failure behind a
-        // proxy, a crash — all exit non-zero, and turning any of them into a refusal
-        // would lock the user out of adding an account at all.
-        if is_credential_refusal(stdout) || is_credential_refusal(stderr) {
-            return Verdict::Invalid(format!("the token was refused: {quoted}"));
-        }
-        Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {quoted}"))
+        let failure = Failure::read(output);
+        let quoted = || output.reason(&failure.words, failure.status, secrets);
+        launch.with_base_url_advice(match failure.cause {
+            // A refusal here would send the user back through a wizard that cannot help.
+            Cause::RateLimited => return Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string()),
+            Cause::Refused => Verdict::Invalid(format!("the token was refused: {}", quoted())),
+            // A non-zero exit is not a verdict on the credential unless the CLI said so.
+            // An older CLI that does not know one of these flags, a DNS failure behind a
+            // proxy, a crash — all exit non-zero, and turning any of them into a refusal
+            // would lock the user out of adding an account at all.
+            Cause::Other => Verdict::Unverifiable(format!("the check itself failed, so the token was not tested: {}", quoted())),
+        })
     }
 }
 
@@ -262,293 +448,5 @@ impl Login for ClaudeCodeLogin {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use droppen_base::env_block::parse_env_block;
-    use droppen_accounts::verify::StubCli;
-    use droppen_base::process_env::set_child_path;
-    use droppen_accounts::quota::{QuotaReadingSource, QuotaWindow};
-
-    #[test]
-    fn model_ids_and_aliases_name_their_family() {
-        let family = |model| ClaudeCodeLogin.model_family(model);
-        assert_eq!(family(Some("claude-fable-5-1")), Some("fable"));
-        assert_eq!(family(Some("fable")), Some("fable"));
-        assert_eq!(family(Some("opus[1m]")), Some("opus"));
-        assert_eq!(family(Some("claude-sonnet-4-5-20250929")), Some("sonnet"));
-        assert_eq!(family(Some("Claude-Haiku-4-5")), Some("haiku"));
-        assert_eq!(family(Some("glm-4.6")), None, "a gateway's model is nobody's family");
-        assert_eq!(family(None), None);
-    }
-
-    /// A CLI that fell over is not a CLI that turned the credential down.
-    ///
-    /// The failure mode being kept out: an older `claude` that does not know one
-    /// of the probe's flags exits non-zero on *every* token, and reading that as
-    /// a refusal would lock the user out of adding an account at all.
-    #[test]
-    fn only_the_cli_talking_about_credentials_counts_as_a_refusal() {
-        assert!(is_credential_refusal("Invalid bearer token"));
-        assert!(is_credential_refusal("API Error: 401 {\"type\":\"error\"}"));
-        assert!(is_credential_refusal("Authentication failed"));
-        assert!(is_credential_refusal("OAuth token has expired · please run /login"));
-        assert!(is_credential_refusal("403 Forbidden"));
-
-        assert!(!is_credential_refusal("error: unknown option '--no-session-persistence'"));
-        assert!(!is_credential_refusal("getaddrinfo ENOTFOUND api.anthropic.com"));
-        assert!(!is_credential_refusal("Killed: 9"));
-        assert!(
-            !is_credential_refusal("wrote 2401 tokens to the transcript"),
-            "a status code is three digits standing on their own, not any three digits"
-        );
-    }
-
-    /// Each marker is enough on its own: every line here is matched by exactly
-    /// one of them, so a marker that goes missing turns its line into a miss.
-    #[test]
-    fn each_refusal_marker_counts_on_its_own() {
-        for text in [
-            "authentication_error",
-            "could not authenticate",
-            "Request failed: Unauthorized",
-            "Forbidden",
-            "Invalid API key",
-            "invalid bearer",
-            "Invalid token",
-            "invalid_api_key",
-            "Session expired",
-            "OAuth error",
-            "Please run /login",
-            "Not logged in",
-            "API Error: 401",
-            "API Error: 403",
-        ] {
-            assert!(is_credential_refusal(text), "{text}");
-        }
-    }
-
-    /// A finished check is judged by its exit status first, then, on a
-    /// failure, by its words: over its limit is a working account, a refusal
-    /// is quoted without the credential, and anything else proves nothing.
-    #[test]
-    fn a_finished_check_is_judged_by_its_exit_and_then_its_words() {
-        let login = ClaudeCodeLogin;
-        assert_eq!(login.verdict(true, "{\"result\":\"pong\"}", "", &[]), Verdict::Valid);
-        assert_eq!(
-            login.verdict(true, "", "unauthorized", &[]),
-            Verdict::Valid,
-            "a clean exit is a request that went through, whatever was printed beside it"
-        );
-
-        let refused = login.verdict(false, "", "API Error: 401 Unauthorized for not-a-real-token", &["not-a-real-token"]);
-        let Verdict::Invalid(why) = refused else { panic!("a refusal: {refused:?}") };
-        assert!(why.starts_with("the token was refused: "), "{why}");
-        assert!(!why.contains("not-a-real-token"), "the credential is taken out: {why}");
-
-        assert_eq!(
-            login.verdict(false, "", "HTTP 429 Too Many Requests: unauthorized", &[]),
-            Verdict::Unverifiable("the account is rate-limited, so the token could not be checked".to_string()),
-            "a rate limit outranks words that would otherwise be a refusal"
-        );
-        let failed = login.verdict(false, "", "getaddrinfo ENOTFOUND api.anthropic.com", &[]);
-        let Verdict::Unverifiable(why) = failed else { panic!("no verdict: {failed:?}") };
-        assert!(why.starts_with("the check itself failed, so the token was not tested: getaddrinfo ENOTFOUND"), "{why}");
-    }
-
-    /// The hint goes in front of whatever the check concludes, including the
-    /// verdicts it reaches without running the CLI, and only for a `/v1` root.
-    #[tokio::test]
-    async fn a_check_that_cannot_run_proves_nothing_and_still_carries_the_hint() {
-        // An empty `PATH`, whatever this machine has installed, so the words
-        // can only be claude's own check stopping. The override is this test
-        // thread's own (`process_env`).
-        let empty = tempfile::tempdir().expect("a PATH directory with nothing in it");
-        set_child_path(Some(empty.path().to_string_lossy().into_owned()));
-        let home = tempfile::tempdir().expect("tempdir");
-        let paths = droppen_accounts::verify::paths_where_no_scratch_can_be_made(home.path());
-        let not_on_path = "the `claude` CLI is not on PATH, so the token cannot be checked";
-
-        let verdict = ClaudeCodeLogin.verify(&paths, &launch("https://gw.example.com/v1"), &[]).await;
-        assert_eq!(verdict, Verdict::Unverifiable(format!("{CLAUDE_BASE_URL_HINT}{not_on_path}")), "the hint goes first");
-
-        let verdict = ClaudeCodeLogin.verify(&paths, &launch("https://gw.example.com"), &[]).await;
-        assert_eq!(verdict, Verdict::Unverifiable(not_on_path.to_string()), "a root gets no hint");
-    }
-
-    /// The check is one `claude -p ping` with the probe's own arguments, in a
-    /// fresh config directory and an empty working directory under the
-    /// instance's data, both gone once it answers, with the credential in its
-    /// environment — and a refusal is quoted back without that credential.
-    #[tokio::test]
-    async fn the_check_runs_claude_in_a_scratch_of_its_own() {
-        let claude = StubCli::new(
-            "claude",
-            &["CLAUDE_CONFIG_DIR", "ANTHROPIC_AUTH_TOKEN"],
-            "printf 'API Error: 401 Unauthorized for %s\\n' \"$ANTHROPIC_AUTH_TOKEN\" >&2\nexit 1\n",
-        );
-        set_child_path(Some(claude.path()));
-        let home = tempfile::tempdir().expect("tempdir");
-        // Canonical, because the stub reports its working directory physically.
-        let paths = Paths::new(home.path().canonicalize().expect("canonical home"));
-        let token = "not-a-real-gateway-token";
-        let block = parse_env_block(&format!("ANTHROPIC_AUTH_TOKEN={token}\nANTHROPIC_BASE_URL=https://gw.example.com")).expect("block");
-        let launch = ClaudeCodeLogin.spawn_env(AccountKind::Env, "", &block).expect("a launch");
-
-        let verdict = ClaudeCodeLogin.verify(&paths, &launch, &[token]).await;
-        assert_eq!(
-            verdict,
-            Verdict::Invalid("the token was refused: API Error: 401 Unauthorized for [redacted]".to_string())
-        );
-        assert_eq!(
-            claude.recorded("argv").lines().collect::<Vec<_>>(),
-            ["-p", "ping", "--output-format", "json", "--no-session-persistence"]
-        );
-        assert!(claude.recorded("ANTHROPIC_AUTH_TOKEN") == token, "the credential reached the CLI");
-        let config = std::path::PathBuf::from(claude.recorded("CLAUDE_CONFIG_DIR"));
-        let scratch = config.parent().expect("the scratch");
-        assert_eq!(scratch.parent(), Some(paths.data_dir().join("verify").as_path()));
-        assert_eq!(config, scratch.join("claude"));
-        assert_eq!(std::path::PathBuf::from(claude.recorded("cwd").trim_end()), scratch.join("cwd"));
-        assert!(!scratch.exists(), "the scratch goes once the check has answered");
-    }
-
-    /// A block whose base URL already carries the path claude appends.
-    fn launch(base_url: &str) -> AccountLaunch {
-        AccountLaunch {
-            provider: AccountProvider::Claude,
-            env: vec![
-                ("ANTHROPIC_AUTH_TOKEN".to_string(), "hunter2-gateway-issued-value".to_string()),
-                (CLAUDE_BASE_URL_ENV.to_string(), base_url.to_string()),
-            ],
-            extra_args: Vec::new(),
-        }
-    }
-
-    /// The 404 that reads as a model problem: `<base>/v1` + `/v1/messages`.
-    #[test]
-    fn a_base_url_that_already_ends_in_v1_is_pointed_out_before_the_clis_own_words() {
-        for url in [
-            "https://gw.example.com/v1",
-            "https://gw.example.com/v1/",
-            " https://gw.example.com/api/v1 ",
-            "http://10.0.0.2:8000/v1",
-        ] {
-            assert!(launch(url).base_url_has_v1(), "{url} needs the hint");
-        }
-        let refused = launch("https://gw/v1").with_base_url_hint(Verdict::Invalid("the token was refused: 401".to_string()));
-        assert_eq!(
-            refused,
-            Verdict::Invalid(format!("{CLAUDE_BASE_URL_HINT}the token was refused: 401")),
-            "a prefix, not a replacement: the CLI's own words are still the evidence"
-        );
-        let unchecked = launch("https://gw/v1/").with_base_url_hint(Verdict::Unverifiable("the check itself failed".to_string()));
-        assert_eq!(unchecked, Verdict::Unverifiable(format!("{CLAUDE_BASE_URL_HINT}the check itself failed")));
-        // And it is a hint, never a refusal: a relay is free to serve
-        // /v1/v1/messages, and one that works is one that works.
-        assert_eq!(launch("https://gw/v1").with_base_url_hint(Verdict::Valid), Verdict::Valid);
-    }
-
-    #[test]
-    fn a_base_url_that_is_already_a_root_is_left_to_speak_for_itself() {
-        for url in [
-            "https://gw.example.com",
-            "https://gw.example.com/",
-            "https://gw.example.com/anthropic",
-            "https://gw.example.com/v1/messages",
-            "https://v1",
-            "https://v2",
-        ] {
-            assert!(!launch(url).base_url_has_v1(), "{url} must not be second-guessed");
-        }
-        // An OAuth account names no base URL at all.
-        let oauth = AccountLaunch {
-            provider: AccountProvider::Claude,
-            env: vec![("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "sk-ant-oat01-whatever".to_string())],
-            extra_args: Vec::new(),
-        };
-        assert!(!oauth.base_url_has_v1());
-        let verdict = Verdict::Invalid("the token was refused".to_string());
-        assert_eq!(oauth.with_base_url_hint(verdict.clone()), verdict);
-    }
-
-    #[test]
-    fn the_plan_label_joins_the_subscription_and_the_multiplier() {
-        let label = |subscription, tier| ClaudeCodeLogin.plan_label(subscription, tier);
-        assert_eq!(label(Some("max"), Some("default_max_20x")).as_deref(), Some("Max 20x"));
-        assert_eq!(label(Some("pro"), None).as_deref(), Some("Pro"));
-        assert_eq!(label(None, Some("tier_5x")).as_deref(), Some("Claude 5x"));
-        assert_eq!(label(None, None).as_deref(), Some("Claude"));
-    }
-
-    const MINUTE: i64 = 60_000;
-
-    fn window(label: &str) -> QuotaWindow {
-        QuotaWindow {
-            label: label.to_string(),
-            used_percent: 10.0,
-            remaining_percent: 90.0,
-            resets_at: droppen_http::openapi_ext::Nullable(None),
-            window_minutes: 300,
-            updated_at: droppen_http::openapi_ext::Optional(None),
-        }
-    }
-
-    fn read_at(at: i64) -> SharedReading {
-        let mut reading = SharedReading::default();
-        reading.merge(vec![window("5h")], at, QuotaReadingSource::Session);
-        reading
-    }
-
-    fn not_logged_in_at(mut reading: SharedReading, at: i64) -> SharedReading {
-        reading.probe_error = Some(QuotaProbeError::NotLoggedIn);
-        reading.probe_error_at_ms = Some(at);
-        reading
-    }
-
-    #[test]
-    fn nothing_known_is_unknown_and_a_reading_is_signed_in() {
-        assert_eq!(ClaudeCodeLogin.local_state(None, &SharedReading::default()), LocalLoginState::Unknown);
-        assert_eq!(ClaudeCodeLogin.local_state(None, &read_at(5 * MINUTE)), LocalLoginState::SignedIn);
-    }
-
-    /// A login whose OAuth token expired weeks ago: the probe found nobody
-    /// signed in, a turn on it was refused, and nothing has worked since.
-    #[test]
-    fn a_refused_credential_or_an_empty_probe_is_signed_out() {
-        let old_reading = read_at(MINUTE);
-        assert_eq!(ClaudeCodeLogin.local_state(Some(10 * MINUTE), &old_reading), LocalLoginState::SignedOut);
-        assert_eq!(
-            ClaudeCodeLogin.local_state(None, &not_logged_in_at(old_reading.clone(), 10 * MINUTE)),
-            LocalLoginState::SignedOut,
-            "the probe's verdict alone is enough"
-        );
-        assert_eq!(ClaudeCodeLogin.local_state(Some(10 * MINUTE), &SharedReading::default()), LocalLoginState::SignedOut);
-        assert_eq!(
-            ClaudeCodeLogin.local_state(Some(10 * MINUTE), &read_at(10 * MINUTE)),
-            LocalLoginState::SignedOut,
-            "a tie goes to the refusal"
-        );
-    }
-
-    /// Signing in again and running one turn is the whole fix: the reading that
-    /// turn makes is newer than the rest, and nobody has to clear anything.
-    #[test]
-    fn a_reading_newer_than_the_refusal_heals_it() {
-        assert_eq!(ClaudeCodeLogin.local_state(Some(MINUTE), &read_at(10 * MINUTE)), LocalLoginState::SignedIn);
-        assert_eq!(
-            ClaudeCodeLogin.local_state(None, &not_logged_in_at(read_at(10 * MINUTE), MINUTE)),
-            LocalLoginState::SignedIn
-        );
-    }
-
-    /// A probe that failed to run says nothing about the login.
-    #[test]
-    fn a_probe_that_failed_to_run_is_not_a_verdict() {
-        let reading = SharedReading {
-            probe_error: Some(QuotaProbeError::ProbeFailed),
-            probe_error_at_ms: Some(MINUTE),
-            ..Default::default()
-        };
-        assert_eq!(ClaudeCodeLogin.local_state(None, &reading), LocalLoginState::Unknown);
-    }
-}
+#[path = "login_tests.rs"]
+mod tests;
