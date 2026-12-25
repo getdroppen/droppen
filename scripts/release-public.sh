@@ -9,7 +9,7 @@
 #
 #   scripts/release-public.sh <version> [--ref <git-ref>] [--out <dir>] [--snapshot] [--no-linux] [--keep-work]
 #                             [--prebuilt <dir>] [--no-linux-smoke]
-#                             [--web-dist <dir>] [--notices <file>]
+#                             [--web-dist <dir> --site-dist <dir>] [--notices <file>]
 #
 #   <version>   the release tag, e.g. v0.2.119. It must match the server
 #               crate's version at the ref.
@@ -34,6 +34,9 @@
 #   --web-dist  the web app as built elsewhere, from the same ref (the one
 #               the --prebuilt binaries embed): its manifest is written from
 #               it, and it is not built again
+#   --site-dist the site host's build of the same ref (docs/web-deploy.md,
+#               DROPPEN_WEB_ROLE=site), which goes with --web-dist: the
+#               manifest lists its pages too (docs/web-integrity.md)
 #   --notices   THIRD_PARTY_NOTICES as scripts/third-party-notices.sh wrote it
 #               for this version elsewhere (release.yml: a job of its own)
 #
@@ -47,8 +50,8 @@
 #
 #   1. exports the ref to a scratch directory under /tmp;
 #   2. builds the web app (which ships no plugin code: plugins are installed
-#      per instance at runtime, docs/plugins/runtime.md) and writes its
-#      web-manifest.json;
+#      per instance at runtime, docs/plugins/runtime.md), and the site host's
+#      build of it, and writes their web-manifest.json;
 #   3. builds aarch64-apple-darwin and x86_64-apple-darwin (adding the rustup
 #      targets if missing), with the builder's paths remapped out of the binary,
 #      and meanwhile x86_64 and aarch64 Linux (glibc 2.28) in a throwaway pod
@@ -134,6 +137,7 @@ LINUX=1
 PREBUILT=""
 LINUX_SMOKE=1
 WEB_DIST=""
+SITE_DIST=""
 NOTICES_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -145,6 +149,7 @@ while [ $# -gt 0 ]; do
     --prebuilt) PREBUILT=${2:?--prebuilt needs a directory}; shift 2 ;;
     --no-linux-smoke) LINUX_SMOKE=0; shift ;;
     --web-dist) WEB_DIST=${2:?--web-dist needs a directory}; shift 2 ;;
+    --site-dist) SITE_DIST=${2:?--site-dist needs a directory}; shift 2 ;;
     --notices) NOTICES_FROM=${2:?--notices needs a file}; shift 2 ;;
     -h|--help) usage ;;
     -*) echo "unknown option: $1" >&2; usage ;;
@@ -193,6 +198,11 @@ fi
 if [ -n "$WEB_DIST" ]; then
   [ -f "$WEB_DIST/index.html" ] || die "--web-dist: $WEB_DIST holds no built web app"
   WEB_DIST=$(cd "$WEB_DIST" && pwd -P)
+fi
+[ -n "$WEB_DIST" ] || [ -z "$SITE_DIST" ] || die "--site-dist goes with --web-dist"
+if [ -n "$WEB_DIST" ]; then
+  [ -f "$SITE_DIST/404.html" ] || die "--web-dist needs --site-dist, the site host's build: ${SITE_DIST:-none given} is not one"
+  SITE_DIST=$(cd "$SITE_DIST" && pwd -P)
 fi
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -280,6 +290,8 @@ if [ -n "$WEB_DIST" ]; then
 else
   run_watched "${web_env[@]}" pnpm -C "$SRC" install --frozen-lockfile --filter "@droppen/web..."
   run_watched "${web_env[@]}" pnpm -C "$SRC" --filter @droppen/web build
+  SITE_DIST=$WORK/web-site
+  run_watched "${web_env[@]}" DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site pnpm -C "$SRC" --filter @droppen/web build --outDir "$SITE_DIST"
 fi
 # No fact only the owner can supply left unfilled on droppen.app's pages: the
 # placeholders show marked there and main's tests pass with them, but a
@@ -288,7 +300,7 @@ placeholders=$(release_text_owner_placeholders "$SRC/web/dist" "$SRC/web/owner-p
 [ -z "$placeholders" ] || die "web/dist still holds owner placeholders: fill them in first (web/owner-placeholders.txt lists them)
 $placeholders"
 echo "ok: no owner placeholder left in web/dist"
-node "$SRC/scripts/web-manifest.mjs" "$SRC/web/dist" --commit "$SHA" --ref "refs/tags/$VERSION" --out "$STAGE/web-manifest.json"
+node "$SRC/scripts/web-manifest.mjs" "$SRC/web/dist" --site "$SITE_DIST" --commit "$SHA" --ref "refs/tags/$VERSION" --out "$STAGE/web-manifest.json"
 
 if [ "$LINUX" = 1 ] && [ -z "$PREBUILT" ]; then
   say "server: Linux ${LINUX_ARCHES[*]}, in a pod, alongside the macOS builds"

@@ -69,7 +69,17 @@
 //      pages' own inline scripts, lets no other site frame the page
 //      (`frame-ancestors` 'none' or 'self') and loads no plugin content
 //      (`object-src`, or `default-src`, 'none' or 'self'). A page without one
-//      fails;
+//      fails.
+//      A site host built ahead of time (www.droppen.app; docs/web-deploy.md) has
+//      no shell: each public page is a file of its own, which the manifest
+//      lists under `site`. There this fetches the build's files with the
+//      site's own in their place; every page at its address (`/download`; its
+//      file's name, `/download.html`, may redirect there and nowhere else); an
+//      address made up for this run, which must be a 404 with the attested
+//      `404.html`; and the app's routes, which must redirect to the same path
+//      on another site this run checks. Every page is compared and held to its
+//      policy as the shell is. A host is taken for one by what `/` serves, and
+//      www.droppen.app always, unless `/` there is the attested shell;
 //   4. reads the integrity table in the attested `sw.js` — the sha256 of every
 //      asset and of the shell, which the service worker checks the browser's
 //      cache against, and the shell's inline scripts its offline shell is
@@ -90,7 +100,7 @@
 // the site serves anyone else, or later; see docs/web-integrity.md.
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +109,8 @@ import { fileURLToPath } from "node:url";
 const FORMAT = "droppen-web-manifest/1";
 const BUILD_INFO = "/.well-known/droppen-build";
 const BUNDLE_ASSET = "web-manifest.sigstore.json";
+/** The site host of {@link DEFAULT_SITES}: the public pages, each a file of its own. */
+const SITE_HOST = "https://www.droppen.app";
 /** The sites checked when none is named: droppen.app's app, site and apex hosts. */
 const DEFAULT_SITES = ["https://my.droppen.app", "https://www.droppen.app", "https://droppen.app"];
 /**
@@ -107,6 +119,13 @@ const DEFAULT_SITES = ["https://my.droppen.app", "https://www.droppen.app", "htt
  * redirect to the same path on another site this run checks.
  */
 const SHELL_ROUTES = ["/", "/link", "/signin", "/sessions", "/move", "/security", "/download"];
+/** Of {@link SHELL_ROUTES}, the app's, which a site host sends on to the app's host. */
+const APP_ROUTES = ["/link", "/signin", "/sessions", "/move"];
+/**
+ * The files of a site host's build that say how it is served, and that no
+ * address serves: what they do is checked (the pages' policies, the redirects).
+ */
+export const SITE_HOST_FILES = ["_headers", "_redirects"];
 /**
  * What a host that holds no app (droppen.app once the app moved, www) serves
  * at `/sw.js`, and every host for a worker fetched from anywhere else: a
@@ -186,7 +205,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-async function get(url, { json = false, optional = false, headers = {} } = {}) {
+async function get(url, { json = false, optional = false, headers = {}, status = 200 } = {}) {
   let res;
   try {
     // Never follow a redirect: what is checked is what this origin serves.
@@ -195,7 +214,7 @@ async function get(url, { json = false, optional = false, headers = {} } = {}) {
     throw new Unchecked(`${url}: ${error.cause?.message ?? error.message}`);
   }
   if (optional && res.status === 404) return null;
-  if (res.status !== 200) {
+  if (res.status !== status) {
     const where = res.headers.get("location");
     throw Object.assign(new Error(`${url}: HTTP ${res.status}${where ? ` → ${where}` : ""}`), { status: res.status, location: where });
   }
@@ -221,14 +240,18 @@ function checkManifest(manifest, where) {
     throw new Unchecked(`${where}: ${why}`);
   };
   if (manifest?.format !== FORMAT) fail(`not a ${FORMAT} manifest`);
-  if (!Array.isArray(manifest.files) || !manifest.files.length) fail("no files");
-  for (const f of manifest.files) {
-    if (typeof f.path !== "string" || !/^[A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*$/.test(f.path) || f.path.split("/").some((s) => s === "." || s === ".."))
-      fail(`bad path ${JSON.stringify(f.path)}`);
-    if (typeof f.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(f.sha256)) fail(`bad sha256 for ${f.path}`);
-  }
-  if (!manifest.files.some((f) => f.path === "index.html")) fail("no index.html");
-  if (digestOf(manifest.files) !== manifest.digest) fail("its digest does not match its own file list");
+  const list = ({ digest, files }, needed, which = "") => {
+    if (!Array.isArray(files) || !files.length) fail(`no files${which}`);
+    for (const f of files) {
+      if (typeof f.path !== "string" || !/^[A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*$/.test(f.path) || f.path.split("/").some((s) => s === "." || s === ".."))
+        fail(`bad path ${JSON.stringify(f.path)}${which}`);
+      if (typeof f.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(f.sha256)) fail(`bad sha256 for ${f.path}${which}`);
+    }
+    for (const name of needed) if (!files.some((f) => f.path === name)) fail(`no ${name}${which}`);
+    if (digestOf(files) !== digest) fail(`its digest does not match its own file list${which}`);
+  };
+  list(manifest, ["index.html"]);
+  if (manifest.site !== undefined) list(manifest.site ?? {}, ["index.html", "404.html"], " (the site host's)");
   return manifest;
 }
 
@@ -417,6 +440,46 @@ export function indexToRoot(location, site, path) {
   }
   // The whole URL: an empty `?` or a user name would have the browser ask for another one.
   return to.href === `${new URL(site).origin}/`;
+}
+
+/**
+ * The page a static host redirects a page's file name to: `/download` for
+ * `/download.html`, `/` for `/index.html`, on the same site, with no query or
+ * fragment; `null` for any other redirect. As with {@link indexToRoot}, the
+ * file counts as served only when the page there is the attested one.
+ */
+export function fileToPage(location, site, path) {
+  if (!path.endsWith(".html") || !location) return null;
+  const page = pageAddress(path);
+  let to;
+  try {
+    to = new URL(location, `${site}${path}`);
+  } catch {
+    return null;
+  }
+  return to.href === `${new URL(site).origin}${page}` ? page : null;
+}
+
+/** Where a static host serves a page's file (`/download.html`): `/download`, and `/index.html` at `/`. */
+const pageAddress = (path) => (path === "/index.html" ? "/" : path.slice(0, -".html".length));
+
+/**
+ * What to ask a site host for, by the manifest: the build's files with the
+ * site's own in their place, the worker a host without the app serves, every
+ * page at its address, the page of an address that is none, and the app's
+ * routes.
+ */
+function siteChecks(manifest) {
+  const own = new Map(manifest.site.files.map((f) => [f.path, f]));
+  const files = [...manifest.files.filter((f) => !own.has(f.path)), ...own.values()].map((f) => (f.path === "sw.js" ? { ...f, sha256: sha256(RETIRING_WORKER) } : f));
+  const ask = (url, want, more = {}) => ({ url, want, isShell: own.has(want.path) && want.path.endsWith(".html"), ...more });
+  return [
+    ...files.map((f) => ask(`/${f.path}`, f)),
+    ...files.filter((f) => f.path === "sw.js").map((f) => ask("/sw.js", f, { asWorker: true })),
+    ...files.filter((f) => f.path.endsWith(".html")).map((f) => ask(pageAddress(`/${f.path}`), f, { page: true })),
+    ask(`/no-such-page-${randomBytes(8).toString("hex")}`, own.get("404.html"), { missing: true }),
+    ...APP_ROUTES.map((url) => ({ url, route: true, elsewhere: true })),
+  ];
 }
 
 /**
@@ -767,6 +830,23 @@ async function main(argv) {
   return codes.includes(1) ? 1 : codes.includes(2) ? 2 : 0;
 }
 
+/**
+ * Whether `site` is to be held to the manifest's site host files: what `/`
+ * serves is the site's own page; or, where it serves neither that nor the
+ * attested shell, it is the host that should.
+ */
+async function isSiteHost(site, manifest) {
+  if (!manifest.site) return false;
+  const sent = await get(`${site}/`).catch((error) => {
+    if (error instanceof Unchecked) throw error;
+    return null;
+  });
+  const hash = sent && sha256(unmark(sent.body).body);
+  const index = ({ files }) => files.find((f) => f.path === "index.html").sha256;
+  if (hash === index(manifest.site)) return true;
+  return site === SITE_HOST && hash !== index(manifest);
+}
+
 /** Check one site: 0 pass, 1 fail; throws `Unchecked` when it cannot be checked. */
 async function checkSite(opts, site, memo) {
   const failures = [];
@@ -828,7 +908,9 @@ async function checkSite(opts, site, memo) {
   // check fetches it, and the shell at every route a host serves it on.
   const shell = manifest.files.find((f) => f.path === "index.html");
   const swFile = manifest.files.find((f) => f.path === "sw.js");
-  const checks = [
+  const asSite = await isSiteHost(site, manifest);
+  if (asSite) console.log(`  role:        a site host: every public page is a file of its own (${manifest.site.digest})`);
+  const checks = asSite ? siteChecks(manifest) : [
     ...manifest.files.map((f) => ({ url: `/${f.path.split("/").map(encodeURIComponent).join("/")}`, want: f, isShell: f.path === "index.html" })),
     ...(swFile ? [{ url: "/sw.js", want: swFile, isShell: false, asWorker: true }] : []),
     ...SHELL_ROUTES.map((route) => ({ url: route, want: shell, isShell: true, route: true })),
@@ -849,11 +931,14 @@ async function checkSite(opts, site, memo) {
   // `/` served here when it is the attested one: settled once every check is in.
   let indexRedirected = false;
   let rootShell;
+  // The same on a site host, for every page's file: the page each was sent to, and the pages served as attested.
+  const sentToPage = new Map();
+  const pagesServed = new Set();
   const results = await pool(checks, 6, async (c) => {
     const label = c.asWorker ? `${c.url} (Service-Worker: script)` : c.url;
     let got;
     try {
-      got = await get(`${site}${c.url}`, c.asWorker ? { headers: { "service-worker": "script" } } : {});
+      got = await get(`${site}${c.url}`, { status: c.missing ? 404 : 200, headers: c.asWorker ? { "service-worker": "script" } : {} });
     } catch (error) {
       if (error instanceof Unchecked) return `unreachable ${label}: ${error.message}`;
       // A route a static server does not answer is not a different shell.
@@ -862,10 +947,16 @@ async function checkSite(opts, site, memo) {
         return null;
       }
       // The shell's file name sent to `/` on this site: checked as that route, below.
-      if (!c.route && followed(error) && indexToRoot(error.location, site, c.url)) {
+      if (!asSite && !c.route && followed(error) && indexToRoot(error.location, site, c.url)) {
         indexRedirected = true;
         return null;
       }
+      const at = asSite && !c.page && followed(error) ? fileToPage(error.location, site, c.url) : null;
+      if (at) {
+        sentToPage.set(c.url, at);
+        return null;
+      }
+      if (c.missing && error.status === 200) return `${label}: HTTP 200 for an address that is none (it must be a 404)`;
       // Sent on to the same path on another site of this run: checked there.
       const to = followed(error) ? checkedRedirect(error.location, site, c.url, opts.sites) : null;
       if (to) {
@@ -875,9 +966,10 @@ async function checkSite(opts, site, memo) {
       const why = followed(error) ? " (not the same path on another site this run checks)" : error.status >= 300 && error.status < 400 ? " (a status browsers do not follow: they show its own body)" : "";
       return `${label}: ${error.message}${why}`;
     }
+    if (c.elsewhere) return `${label}: served here (a site host sends the app's routes on to the app's)`;
     let body = got.body;
     const page = c.isShell || c.want.path.endsWith(".html");
-    if (page) policies.push({ url: c.url, header: got.headers.get("content-security-policy") });
+    if (page) policies.push({ url: c.url, frame: c.want.path === "plugin-frame.html", header: got.headers.get("content-security-policy") });
     let wrongHub = null;
     if (c.isShell) {
       const unmarked = unmark(body);
@@ -889,8 +981,15 @@ async function checkSite(opts, site, memo) {
       wrongHub = markerProblem(unmarked.origin, accepted);
     }
     const hash = sha256(body);
+    // A host that holds no app retires the worker instead: that one, exactly.
+    if (c.want.path === "sw.js" && hash === retiring) {
+      workers.add("the retiring");
+      matched++;
+      return null;
+    }
     const same = hash === c.want.sha256;
-    if (same && page && c.url !== "/plugin-frame.html") attestedPages.push(body);
+    if (same && page && c.want.path !== "plugin-frame.html") attestedPages.push(body);
+    if (same && !wrongHub && c.page) pagesServed.add(c.url);
     if (same && c.want.path === "sw.js") {
       worker = body;
       workers.add("the app's");
@@ -898,12 +997,6 @@ async function checkSite(opts, site, memo) {
     if (same && c.want.path === "index.html" && !c.route) attestedShell = body;
     if (same && !wrongHub && c.route && c.url === "/") rootShell = body;
     if (wrongHub) markerFailures.push(`${c.url}: ${wrongHub}`);
-    // A host that holds no app retires the worker instead: that one, exactly.
-    if (!same && c.want.path === "sw.js" && hash === retiring) {
-      workers.add("the retiring");
-      matched++;
-      return null;
-    }
     if (same) matched++;
     return same ? null : `${label}: sha256 ${hash}, attested ${c.want.sha256}${c.isShell ? " (after removing the hub marker)" : ""}`;
   });
@@ -915,11 +1008,19 @@ async function checkSite(opts, site, memo) {
       notes.push("/index.html redirects to / on this site, which serves the attested shell");
     } else differing.push("/index.html: redirects to / on this site, which does not serve the attested shell");
   }
+  for (const [file, page] of sentToPage) {
+    if (pagesServed.has(page)) matched++;
+    else differing.push(`${file}: redirects to ${page} on this site, which does not serve the attested page`);
+  }
+  if (sentToPage.size) notes.push(`${sentToPage.size} pages' file names redirect to the pages' addresses on this site, checked there`);
   failures.push(...differing, ...markerFailures.sort());
   const sent = [...redirects.values()].reduce((a, b) => a + b, 0);
+  const what = asSite
+    ? `${checks.filter((c) => !c.page && !c.asWorker && !c.missing && !c.elsewhere).length} files, ${checks.filter((c) => c.page).length} pages at their addresses, the 404 page, the worker as a browser updates it, ${APP_ROUTES.length} routes of the app`
+    : `${manifest.files.length} files, the worker as a browser updates it, ${SHELL_ROUTES.length} shell routes`;
   const elsewhere = sent ? `${sent} redirect to ${[...redirects.keys()].join(", ")}, checked there` : "";
   console.log(
-    `  files:       ${matched} of ${checks.length} match${elsewhere ? `, ${elsewhere}` : ""} (${manifest.files.length} files, the worker as a browser updates it, ${SHELL_ROUTES.length} shell routes)`,
+    `  files:       ${matched} of ${checks.length} match${elsewhere ? `, ${elsewhere}` : ""} (${what})`,
   );
   if (origins.size) {
     const found = new Map();
@@ -954,7 +1055,7 @@ async function checkSite(opts, site, memo) {
       .sort((a, b) => a.url.localeCompare(b.url))
       .map((p) => ({
         ...p,
-        ...(p.url === "/plugin-frame.html" ? pluginFramePolicy(p.header) : pagePolicy(p.header, hashes)),
+        ...(p.frame ? pluginFramePolicy(p.header) : pagePolicy(p.header, hashes)),
       }));
     for (const v of verdicts.filter((v) => !v.ok)) failures.push(`${v.url}: Content-Security-Policy: ${v.note}`);
     const good = verdicts.filter((v) => v.ok);
