@@ -86,11 +86,15 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+/**
+ * The pages the site build draws ahead of time (`src/site`) are drawn at their
+ * own path, and taken over at it: only that build has a page to match.
+ */
 export function usePathname(): string {
   return useSyncExternalStore(
     subscribe,
     () => location.pathname,
-    () => "/",
+    () => (import.meta.env?.MODE === "site" ? location.pathname : "/"),
   );
 }
 

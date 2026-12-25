@@ -16,6 +16,7 @@ import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { appHost, appOrigin, appUrl } from "@/lib/hub/hosts";
 import { APP_PATH, DOWNLOAD_PATH, publicLink, PRICING_PATH, PRIVACY_PATH, SECURITY_PATH, SIGN_IN_PATH, SIGN_UP_PATH, TERMS_PATH, usePathname } from "./route";
+import { drawnMeta, movedBefore } from "./site-hooks";
 
 /** A body link: ink and underlined, or quieter when it sits inside a sentence. */
 export function TextLink({
@@ -244,6 +245,7 @@ export function CommandLine({ command, testId, primaryCopy = false }: { command:
 
 export function usePageMeta(title: string, description?: string) {
   const { i18n: active } = useTranslation();
+  if (import.meta.env?.SSR) Object.assign(drawnMeta, { title, description });
   // Set the title directly rather than through usehooks-ts's useDocumentTitle: that
   // hook restores the title it found on mount when this page unmounts, and on a
   // client-side move to the next public page that restore lands after the new
@@ -298,7 +300,7 @@ function useHashScroll(fallback?: (hash: string) => string): void {
   }, []);
 
   useEffect(() => {
-    start();
+    if (import.meta.env?.MODE !== "site" || !movedBefore()) start();
     return () => {
       live.current = false;
       cancelAnimationFrame(frame.current);

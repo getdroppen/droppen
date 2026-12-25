@@ -30,8 +30,10 @@ import { CANONICAL_HUB, inlineScriptSources } from "./service-worker";
  *   waitlist and the apex's move notice (`/v1/me`, `/v1/logout`): no socket,
  *   no relay. The site role
  *   also replaces `dist/sw.js` with the retiring worker, so a site host never
- *   installs the app's worker; `_headers` and `sw.js` are the only differences
- *   between the two roles' dists.
+ *   installs the app's worker;
+ * - for the site role, the public pages, each drawn into an HTML file of its
+ *   own, and what serves them (`site-build.ts`). Everything else is the same
+ *   file in both roles' dists.
  *
  * Every value is configuration: the defaults are droppen.app's, and an
  * operator may point a cloud build at another set of hosts. Nothing here is
@@ -63,8 +65,8 @@ export interface CloudConfig {
    * Which host this dist is deployed as: `app` (`my.`, WebAuthn and the
    * Turnstile frame, cross-origin API and its socket) or `site` (`www.`/apex:
    * no WebAuthn, no frame, and only the HTTP API — the latest release and the
-   * waitlist — never its socket or a relay). Everything but `_headers` is the
-   * same in both.
+   * waitlist — never its socket or a relay; its pages are files of their own,
+   * `site-build.ts`).
    */
   role: "app" | "site";
 }
@@ -202,6 +204,8 @@ export function headersFile(html: string, config: CloudConfig): string {
     "/plugin-frame.html",
     `  Content-Security-Policy: ${PLUGIN_FRAME_CSP}`,
     "  Referrer-Policy: no-referrer",
+    // Where the site's static host answers for that file, after a redirect from its name.
+    ...(config.role === "site" ? ["", "/plugin-frame", `  Content-Security-Policy: ${PLUGIN_FRAME_CSP}`, "  Referrer-Policy: no-referrer"] : []),
     "",
     "# The hosts document is JSON: a static host has no extension to guess it from.",
     "/.well-known/droppen-hub",
@@ -246,8 +250,10 @@ export function cloudBuild(config: CloudConfig | null): Plugin {
     configResolved(resolved: ResolvedConfig) {
       outDir = resolve(resolved.root, resolved.build.outDir);
     },
-    closeBundle() {
-      if (config) writeCloudBuild(outDir, config);
+    async closeBundle() {
+      if (!config) return;
+      writeCloudBuild(outDir, config);
+      if (config.role === "site") await (await import("./site-build")).writeSite(outDir, config);
     },
   };
 }
