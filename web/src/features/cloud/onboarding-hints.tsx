@@ -15,7 +15,7 @@
  * dials anything: they read the shell's machine list.
  */
 import { useTranslation } from "react-i18next";
-import { ColumnsIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
+import { CircleNotchIcon, ColumnsIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/cn";
 import { hubShell, useShellMachines } from "@/features/machines/shells";
 import { dismissHint, type Hint, openAddDevice, useHint } from "./onboarding";
@@ -107,7 +107,13 @@ export function AddDeviceHint({ variant, onAdd, className }: { variant: "row" | 
  * makes a screen (and puts the tip away). Screens are made from the desktop
  * rail, so phones do not get it.
  */
-export function SideBySideTip({ onScreen }: { onScreen: () => void }) {
+export function SideBySideTip({
+  onScreen,
+  creating = false,
+}: {
+  onScreen: () => void | Promise<boolean | void>;
+  creating?: boolean;
+}) {
   const { t } = useTranslation();
   const { shown, dismiss } = useSideBySideTip();
   if (!shown) return null;
@@ -122,13 +128,22 @@ export function SideBySideTip({ onScreen }: { onScreen: () => void }) {
       <button
         type="button"
         data-testid="side-by-side-tip-screen"
+        disabled={creating}
+        aria-busy={creating || undefined}
         onClick={() => {
-          dismiss();
-          onScreen();
+          if (creating) return;
+          const result = onScreen();
+          if (result && typeof (result as Promise<unknown>).then === "function") {
+            void (result as Promise<boolean | void>).then((ok) => {
+              if (ok !== false) dismiss();
+            });
+          } else {
+            dismiss();
+          }
         }}
-        className="flex h-6 shrink-0 items-center gap-1 rounded-sm border border-border-strong bg-bg px-2 font-mono text-2xs text-fg hover:bg-hover"
+        className="flex h-6 shrink-0 items-center gap-1 rounded-sm border border-border-strong bg-bg px-2 font-mono text-2xs text-fg hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
       >
-        <PlusIcon className="size-3" />
+        {creating ? <CircleNotchIcon className="size-3 animate-spin" /> : <PlusIcon className="size-3" />}
         {t("new screen")}
       </button>
       <Dismiss onClick={dismiss} />

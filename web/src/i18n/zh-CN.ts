@@ -1830,4 +1830,8 @@ export const zhCN: Record<string, string> = {
   "Still applying — check session status for the latest state.": "还在应用，以会话状态为准",
   "Could not save permission, reverted to {{mode}}: {{reason}}": "保存权限选择失败，已改回 {{mode}}：{{reason}}",
   "Could not save permission: {{reason}}": "保存权限选择失败：{{reason}}",
+  "{{name}} keeps your screens and does not accept changes from this device.": "屏幕保存在 {{name}} 上，它不接受这台设备的更改。",
+  "{{name}} keeps your screens and is waiting for this device to be confirmed.": "屏幕保存在 {{name}} 上，它正在等待确认这台设备。",
+  "The screen could not be deleted: {{message}}": "屏幕没能删除：{{message}}",
+  "The screen could not be updated: {{message}}": "屏幕没能更新：{{message}}",
 };

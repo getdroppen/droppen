@@ -16,6 +16,8 @@ import {
   createCloudOutdatedPreset,
   createCloudPairingFailedPreset,
   createCloudPairingPreset,
+  createCloudSecondComputerOfflinePreset,
+  createCloudSecondComputerPreset,
   createCloudSecurityAlertsPreset,
 } from "../fixtures/datasets/cloud-rich.js";
 import { createMockCloud } from "../fixtures/mock-cloud.js";
@@ -560,6 +562,62 @@ test("contract (M3 + L3): real HubLink stays open >=90s via binary PING/PONG und
 
   assert.equal(socketCreateCount, 1, "HubLink must never reconnect over 100s of heartbeat traffic");
   assert.deepEqual(states, ["connecting", "open"]);
-  assert.ok(sentPings.length >= 9, `expected >= 9 binary PING frames over 100s, got ${sentPings.length}`);
+  assert.equal(sentPings.length >= 9, true, `expected >= 9 binary PING frames over 100s, got ${sentPings.length}`);
   assert.deepEqual(receivedPongs, sentPings, "every binary PING must receive a matching binary PONG");
+});
+
+test("cloud-second-computer presets model viewing a second computer with main disconnected or offline", async () => {
+  // Main online & disconnected -> holding brings it live so screen writes succeed.
+  {
+    const cloud = await createMockCloud(createCloudSecondComputerPreset(), makeClient());
+    try {
+      assert.ok(cloud.shell);
+      assert.equal(cloud.shell.focus.get(), CLOUD_LINUX_HOST_ID);
+      const mainRuntime = cloud.shell.runtime(CLOUD_STUDIO_HOST_ID);
+      assert.equal(mainRuntime.info().get().state, "online");
+      assert.equal(mainRuntime.info().get().live, "copy");
+
+      const offlinePost = await mainRuntime.transport.fetch(
+        new Request("http://preview.invalid/api/screens", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        }),
+      );
+      assert.equal(offlinePost.status, 503, "before holding, main device rejects writes with 503");
+
+      const release = mainRuntime.hold();
+      assert.equal(mainRuntime.info().get().live, "connecting");
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      assert.equal(mainRuntime.info().get().live, "live");
+
+      const livePost = await mainRuntime.transport.fetch(
+        new Request("http://preview.invalid/api/screens", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        }),
+      );
+      assert.equal(livePost.status, 200);
+      const made = (await livePost.json()) as { id?: string };
+      assert.ok(made.id);
+      release();
+    } finally {
+      cloud.dispose();
+    }
+  }
+
+  // Main offline -> stays offline even when held.
+  {
+    const cloud = await createMockCloud(createCloudSecondComputerOfflinePreset(), makeClient());
+    try {
+      assert.ok(cloud.shell);
+      assert.equal(cloud.shell.focus.get(), CLOUD_LINUX_HOST_ID);
+      const mainRuntime = cloud.shell.runtime(CLOUD_STUDIO_HOST_ID);
+      assert.equal(mainRuntime.info().get().state, "offline");
+      assert.equal(mainRuntime.info().get().live, "copy");
+    } finally {
+      cloud.dispose();
+    }
+  }
 });

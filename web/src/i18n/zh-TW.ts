@@ -1830,4 +1830,8 @@ export const zhTW: Record<string, string> = {
   "Still applying — check session status for the latest state.": "仍在套用，以工作階段狀態為準",
   "Could not save permission, reverted to {{mode}}: {{reason}}": "儲存權限選擇失敗，已改回 {{mode}}：{{reason}}",
   "Could not save permission: {{reason}}": "儲存權限選擇失敗：{{reason}}",
+  "{{name}} keeps your screens and does not accept changes from this device.": "畫面保存在 {{name}} 上，它不接受這台裝置的變更。",
+  "{{name}} keeps your screens and is waiting for this device to be confirmed.": "畫面保存在 {{name}} 上，它正在等待確認這台裝置。",
+  "The screen could not be deleted: {{message}}": "畫面沒能刪除：{{message}}",
+  "The screen could not be updated: {{message}}": "畫面沒能更新：{{message}}",
 };

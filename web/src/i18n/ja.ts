@@ -1835,4 +1835,8 @@ export const ja: Record<string, string> = {
   "Still applying — check session status for the latest state.": "適用を継続中です。最新の状態はセッション状態を確認してください。",
   "Could not save permission, reverted to {{mode}}: {{reason}}": "権限設定の保存に失敗したため {{mode}} に戻しました：{{reason}}",
   "Could not save permission: {{reason}}": "権限設定の保存に失敗しました：{{reason}}",
+  "{{name}} keeps your screens and does not accept changes from this device.": "画面は {{name}} に保存されますが、このデバイスからの変更は許可されていません。",
+  "{{name}} keeps your screens and is waiting for this device to be confirmed.": "画面は {{name}} に保存されますが、このデバイスの確認を待っています。",
+  "The screen could not be deleted: {{message}}": "画面を削除できませんでした：{{message}}",
+  "The screen could not be updated: {{message}}": "画面を更新できませんでした：{{message}}",
 };

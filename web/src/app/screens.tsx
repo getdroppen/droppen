@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
+import type { TFunction } from "i18next";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { useFeedConnected, useGlobalFeedStore } from "./global-feed";
 import { namesMachines, paneTreeApi, reducePaneTree, type PaneTreeApi, type PaneTreeState } from "./pane-tree";
@@ -25,10 +28,42 @@ import {
 } from "./screen-sync";
 import { authHeader } from "@/lib/auth";
 import { useUnsavedState } from "@/lib/unsaved-state";
-import { useApi, useMachine } from "@/lib/machines/context";
+import { useApi, useMachine, useMachineRuntime } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
+import { acquireMachineLive, MachineLiveError } from "@/lib/machines/live";
 import { mq } from "@/lib/machines/query";
 import { transportFor } from "@/lib/machines/registry";
+
+export type ScreenActionKind = "create" | "update" | "delete";
+
+/** Turn a screen mutation or main-device connection failure into a clear localized message. */
+export function screenActionErrorText(action: ScreenActionKind, err: unknown, t: TFunction): string {
+  if (err instanceof MachineLiveError) {
+    switch (err.kind) {
+      case "offline":
+      case "timeout":
+        return t("{{name}} keeps your screens and cannot be reached right now. Try again once it is online.", {
+          name: err.machineName,
+        });
+      case "refused":
+        return t("{{name}} keeps your screens and does not accept changes from this device.", {
+          name: err.machineName,
+        });
+      case "stale":
+        return t("{{name}} keeps your screens and is waiting for this device to be confirmed.", {
+          name: err.machineName,
+        });
+    }
+  }
+  const message = errorText(err);
+  if (action === "create") return t("The screen could not be made: {{message}}", { message });
+  if (action === "delete") return t("The screen could not be deleted: {{message}}", { message });
+  return t("The screen could not be updated: {{message}}", { message });
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
 
 export type ScreenInfo = components["schemas"]["Screen"];
 type ScreenList = components["schemas"]["ScreenList"];
@@ -55,21 +90,27 @@ export interface ScreensApi {
    */
   machinesDropped: (id: string) => boolean;
   dismissMachinesDropped: (id: string) => void;
-  createScreen: () => void;
+  createScreen: () => Promise<boolean>;
   creating: boolean;
   renameScreen: (id: string, title: string) => Promise<void>;
   setScreenEmoji: (id: string, emoji: string) => Promise<void>;
-  removeScreen: (id: string) => void;
+  removeScreen: (id: string) => Promise<boolean>;
+  isRemovingScreen: (id: string) => boolean;
+  actionError: string | null;
+  dismissActionError: () => void;
 }
 
 interface ScreenActionsApi {
   dismissConflictNotice: (id: string) => void;
   dismissMachinesDropped: (id: string) => void;
-  createScreen: () => void;
+  createScreen: () => Promise<boolean>;
   creating: boolean;
   renameScreen: (id: string, title: string) => Promise<void>;
   setScreenEmoji: (id: string, emoji: string) => Promise<void>;
-  removeScreen: (id: string) => void;
+  removeScreen: (id: string) => Promise<boolean>;
+  isRemovingScreen: (id: string) => boolean;
+  actionError: string | null;
+  dismissActionError: () => void;
   /** Latest active screen's tree API (read on demand by hotkeys without subscribing to drag updates). */
   getActiveTreeApi: () => PaneTreeApi | null;
 }
@@ -109,12 +150,21 @@ const NOTICE_MS = 8_000;
  * 15-second poll as the fallback for a feed that is down.
  */
 export function ScreensProvider({ children }: { children: React.ReactNode }) {
+  const { t } = useTranslation();
   const machine = useMachine();
+  const runtime = useMachineRuntime();
   const api = useApi();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const feed = useGlobalFeedStore();
   const feedConnected = useFeedConnected();
+  const unmountRef = useRef<AbortController | null>(null);
+  if (!unmountRef.current) unmountRef.current = new AbortController();
+  useEffect(() => {
+    const controller = new AbortController();
+    unmountRef.current = controller;
+    return () => controller.abort();
+  }, []);
   const activeScreenId = useRouterState({
     select: (s) => /^\/screens\/([\w-]+)/.exec(s.location.pathname)?.[1] ?? null,
   });
@@ -308,28 +358,38 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
      */
     function writeMetadata(id: string, patch: { title?: string; emoji?: string }): Promise<void> {
       return enqueue(id, async () => {
-        for (let attempt = 0; ; attempt++) {
-          const res = await api.PATCH("/api/screens/{id}", {
-            params: { path: { id } },
-            body: { ...patch, baseRevision: copyRef.current.syncs[id]?.revision ?? 1 },
-          });
-          if (res.data) {
-            commit(withSync(copyRef.current, id, { type: "rebased", revision: res.data.revision, layout: res.data.layout }));
-            putInCache(res.data);
-            return;
+        let release: (() => void) | null = null;
+        try {
+          release = await acquireMachineLive(runtime, { signal: unmountRef.current?.signal });
+          for (let attempt = 0; ; attempt++) {
+            const res = await api.PATCH("/api/screens/{id}", {
+              params: { path: { id } },
+              body: { ...patch, baseRevision: copyRef.current.syncs[id]?.revision ?? 1 },
+            });
+            if (res.data) {
+              commit(withSync(copyRef.current, id, { type: "rebased", revision: res.data.revision, layout: res.data.layout }));
+              putInCache(res.data);
+              return;
+            }
+            const error = res.error as { error?: string; screen?: ScreenInfo } | undefined;
+            if (res.response.status === 409 && error?.screen && attempt === 0) {
+              const resolved = resolveConflict(copyRef.current, error.screen);
+              commit(resolved.copy);
+              putInCache(error.screen);
+              if (resolved.notice) raiseNotice(id);
+              const after = copyRef.current.syncs[id];
+              if (after && hasPendingEdit(after) && !timers.has(id)) schedule(id, PERSIST_DELAY_MS);
+              if (metadataLanded(error.screen, patch)) return;
+              continue;
+            }
+            const status = res.response.status;
+            throw new ApiError(res.error ?? { error: `HTTP ${status}` });
           }
-          const error = res.error as { error?: string; screen?: ScreenInfo } | undefined;
-          if (res.response.status === 409 && error?.screen && attempt === 0) {
-            const resolved = resolveConflict(copyRef.current, error.screen);
-            commit(resolved.copy);
-            putInCache(error.screen);
-            if (resolved.notice) raiseNotice(id);
-            const after = copyRef.current.syncs[id];
-            if (after && hasPendingEdit(after) && !timers.has(id)) schedule(id, PERSIST_DELAY_MS);
-            if (metadataLanded(error.screen, patch)) return;
-            continue;
-          }
-          throw new Error(error?.error ?? "failed to update screen");
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          throw new Error(screenActionErrorText("update", err, t));
+        } finally {
+          release?.();
         }
       });
     }
@@ -368,7 +428,7 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
     }
 
     return { edited, retryFailedNow, writeMetadata, flushOnPageHide, forget };
-  }, [api, machine, commit, putInCache, queryClient, raiseNotice, noteDropped]);
+  }, [api, machine, runtime, commit, putInCache, queryClient, raiseNotice, noteDropped, t]);
 
   useEffect(() => {
     window.addEventListener("pagehide", engine.flushOnPageHide);
@@ -436,13 +496,27 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
   const screenSaveError = useCallback((id: string) => saveError(copy.syncs[id]), [copy.syncs]);
   const conflictNoticeAt = useCallback((id: string) => notices[id] ?? null, [notices]);
 
+  const [actionError, setActionError] = useState<string | null>(null);
+  const dismissActionError = useCallback(() => setActionError(null), []);
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const removingRef = useRef<Set<string>>(new Set());
+
   const create = useMutation({
     mutationFn: async () => {
-      const res = await api.POST("/api/screens", { body: {} });
-      if (!res.data) throw new Error("failed to create screen");
-      return res.data;
+      const release = await acquireMachineLive(runtime, { signal: unmountRef.current?.signal });
+      try {
+        const res = await api.POST("/api/screens", { body: {} });
+        if (!res.data) {
+          const status = res.response.status;
+          throw new ApiError(res.error ?? { error: `HTTP ${status}` });
+        }
+        return res.data;
+      } finally {
+        release();
+      }
     },
     onSuccess: (screen) => {
+      setActionError(null);
       // Write-through so the rail entry and layout exist before the refetch.
       queryClient.setQueryData<ScreenList>(screensKey(machine), (old) => ({
         listRevision: old?.listRevision ?? 0,
@@ -452,35 +526,76 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       void queryClient.invalidateQueries({ queryKey: screensKey(machine) });
       void navigate({ to: "/screens/$id", params: { id: screen.id } });
     },
+    onError: (err) => {
+      if (!isAbortError(err)) setActionError(screenActionErrorText("create", err, t));
+    },
   });
 
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const res = await api.DELETE("/api/screens/{id}", { params: { path: { id } } });
-      // Already gone is what was asked for.
-      if (res.error && res.response.status !== 404) throw new Error(res.error.error);
-      return id;
+      const release = await acquireMachineLive(runtime, { signal: unmountRef.current?.signal });
+      try {
+        const res = await api.DELETE("/api/screens/{id}", { params: { path: { id } } });
+        // Already gone is what was asked for.
+        if (res.error && res.response.status !== 404) {
+          throw new ApiError(res.error);
+        }
+        return id;
+      } finally {
+        release();
+      }
     },
     onSuccess: (id) => {
+      setActionError(null);
       queryClient.setQueryData<ScreenList>(screensKey(machine), (old) =>
         old ? { ...old, screens: old.screens.filter((s) => s.id !== id) } : old,
       );
       engine.forget(id);
       void queryClient.invalidateQueries({ queryKey: screensKey(machine) });
-      if (activeScreenId === id) void navigate({ to: "/sessions" });
+      if (activeScreenIdRef.current === id) void navigate({ to: "/sessions" });
+    },
+    onError: (err) => {
+      if (!isAbortError(err)) setActionError(screenActionErrorText("delete", err, t));
     },
   });
 
-  const createPendingRef = useRef(create.isPending);
-  createPendingRef.current = create.isPending;
-  const createMutate = create.mutate;
-  const removeMutate = remove.mutate;
-  const createScreen = useCallback(() => {
-    if (!createPendingRef.current) createMutate();
-  }, [createMutate]);
+  const createPendingRef = useRef(false);
+  const createMutateAsync = create.mutateAsync;
+  const removeMutateAsync = remove.mutateAsync;
+  const createScreen = useCallback(async (): Promise<boolean> => {
+    if (createPendingRef.current) return false;
+    createPendingRef.current = true;
+    setActionError(null);
+    try {
+      await createMutateAsync();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      createPendingRef.current = false;
+    }
+  }, [createMutateAsync]);
   const renameScreen = useCallback((id: string, title: string) => engine.writeMetadata(id, { title }), [engine]);
   const setScreenEmoji = useCallback((id: string, emoji: string) => engine.writeMetadata(id, { emoji }), [engine]);
-  const removeScreen = useCallback((id: string) => removeMutate(id), [removeMutate]);
+  const removeScreen = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (removingRef.current.has(id)) return false;
+      removingRef.current.add(id);
+      setRemovingIds(new Set(removingRef.current));
+      setActionError(null);
+      try {
+        await removeMutateAsync(id);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        removingRef.current.delete(id);
+        setRemovingIds(new Set(removingRef.current));
+      }
+    },
+    [removeMutateAsync],
+  );
+  const isRemovingScreen = useCallback((id: string) => removingIds.has(id), [removingIds]);
 
   const screens = list?.screens;
   const value = useMemo<ScreensApi>(
@@ -499,6 +614,9 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       renameScreen,
       setScreenEmoji,
       removeScreen,
+      isRemovingScreen,
+      actionError,
+      dismissActionError,
     }),
     [
       screens,
@@ -515,6 +633,9 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       renameScreen,
       setScreenEmoji,
       removeScreen,
+      isRemovingScreen,
+      actionError,
+      dismissActionError,
     ],
   );
 
@@ -527,6 +648,9 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       renameScreen,
       setScreenEmoji,
       removeScreen,
+      isRemovingScreen,
+      actionError,
+      dismissActionError,
       getActiveTreeApi,
     }),
     [
@@ -537,6 +661,9 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       renameScreen,
       setScreenEmoji,
       removeScreen,
+      isRemovingScreen,
+      actionError,
+      dismissActionError,
       getActiveTreeApi,
     ],
   );
