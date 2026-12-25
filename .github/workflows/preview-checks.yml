@@ -6,7 +6,8 @@ name: preview-checks
 #   failing on any console error, page error, external request, or mock-transport
 #   diagnostic, and uploads the screenshots as an artifact.
 # - `preview-specs`: runs Playwright behavioral specs under `e2e/preview-tests/`
-#   (including `mobile-open-scroll.spec.ts` on WebKit mobile and Chromium desktop).
+#   across 3 parallel shards (`--shard=1/3` .. `3/3`, `fail-fast: false`) on
+#   WebKit mobile and Chromium desktop.
 #
 # Security boundaries:
 # - Triggered exclusively by `pull_request` (never `pull_request_target`).
@@ -76,11 +77,16 @@ jobs:
 
   preview-specs:
     runs-on: ubuntu-latest
-    # Both engines, one worker: past 14 minutes with voice input and stale-view specs.
+    # Measured 2026-12-25 across 3 shards (both engines, one worker per shard):
+    # shard 1 = 6m36s, shard 2 = 8m10s, shard 3 = 10m59s (max ~11m; 18m is ~1.64x).
     # A hung spec is still cut off by Playwright's own 45 s per test.
-    timeout-minutes: 25
+    timeout-minutes: 18
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,13 +105,13 @@ jobs:
           key: playwright-chromium-webkit-${{ runner.os }}-${{ hashFiles('e2e/package.json', 'pnpm-lock.yaml') }}
       - name: Install Playwright Chromium and WebKit
         run: pnpm --filter @droppen/e2e exec playwright install --with-deps chromium webkit
-      - name: Run preview Playwright specs
-        run: pnpm --filter @droppen/e2e exec playwright test --config preview-tests/playwright.config.ts
+      - name: Run preview Playwright specs (shard ${{ matrix.shard }}/3)
+        run: pnpm --filter @droppen/e2e exec playwright test --config preview-tests/playwright.config.ts --shard=${{ matrix.shard }}/3
       - name: Upload Playwright traces on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: preview-specs-failure-artifacts
+          name: preview-specs-failure-artifacts-shard-${{ matrix.shard }}
           path: e2e/test-results
           include-hidden-files: false
           if-no-files-found: ignore
