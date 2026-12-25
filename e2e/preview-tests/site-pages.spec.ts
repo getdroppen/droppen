@@ -7,17 +7,17 @@
 // - the theme and the system of the reader are right in the first frame
 // - an address that is none is a 404 with a page of its own
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, type BrowserContextOptions, expect, type Page, test } from "@playwright/test";
+import { createStatic } from "../server/static.mjs";
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../web");
 const PAGES = ["/", "/download", "/pricing", "/security", "/privacy", "/terms"];
-const MIME: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2", ".webmanifest": "application/manifest+json", ".txt": "text/plain" };
 /** The script that takes a page over. */
 const ENTRY = /\/assets\/site-index-[\w-]+\.js$/;
 
@@ -33,15 +33,8 @@ test.beforeAll(async () => {
     env: { ...process.env, DROPPEN_WEB_MODE: "cloud", DROPPEN_WEB_ROLE: "site" },
     stdio: "pipe",
   });
-  const policy = /^ {2}Content-Security-Policy: (.+)$/m.exec(readFileSync(join(dist, "_headers"), "utf8"))![1]!;
-  // As the static host serves it (docs/web-deploy.md), as far as these pages need.
-  server = http.createServer((req, res) => {
-    const path = new URL(req.url!, "http://x").pathname;
-    const name = path === "/" ? "/index.html" : existsSync(join(dist, `${path}.html`)) ? `${path}.html` : path;
-    const found = /^\/[\w./-]+$/.test(name) && !name.includes("..") && existsSync(join(dist, name));
-    res.writeHead(found ? 200 : 404, { "content-type": MIME[found ? extname(name) : ".html"] ?? "application/octet-stream", "content-security-policy": policy });
-    res.end(readFileSync(join(dist, found ? name : "404.html")));
-  });
+  const serve = createStatic(dist);
+  server = http.createServer((req, res) => serve(req, res, new URL(req.url!, "http://x").pathname));
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });

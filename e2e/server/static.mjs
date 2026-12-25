@@ -1,6 +1,7 @@
-// The static hosts: `dist` + the `_headers` file the build wrote, applied the
-// way a static host (Cloudflare Pages) applies it. The specs assert on these
-// headers, so the server must serve the file rather than a hardcoded policy.
+// The static hosts: `dist` + the `_headers` and `_redirects` files the build
+// wrote, applied the way a static host (Cloudflare) applies them. The specs
+// assert on these headers, so the server must serve the file rather than a
+// hardcoded policy.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { MIME_TYPES } from "../../scripts/lib/static-server.mjs";
@@ -45,10 +46,31 @@ export function headersFor(rules, pathname) {
   return headers;
 }
 
+/**
+ * What a Cloudflare `_redirects` file says of `pathname`: the first line that
+ * names it. `/<dir>/*` is everything under it, `:splat` in the target is what
+ * the `*` stood for; status 200 serves the target in the path's place.
+ */
+export function redirectFor(text, pathname) {
+  for (const line of String(text).split("\n")) {
+    const [from, to, status = "302"] = line.trim().split(/\s+/);
+    if (!to || !patternMatches(from, pathname)) continue;
+    return { to: to.replace(":splat", pathname.slice(from.length - 1)), status: Number(status) };
+  }
+  return null;
+}
+
+/**
+ * `root` as its host serves it. A dist with a `404.html` is the site role's:
+ * every page is a file of its own, asked for without its `.html`, and any
+ * other path is a 404 with that page. One without is a single-page app.
+ */
 export function createStatic(root) {
   const rootPath = resolve(root);
-  const headersPath = join(rootPath, "_headers");
-  const rules = existsSync(headersPath) ? parseHeaders(readFileSync(headersPath, "utf8")) : [];
+  const own = (name) => (existsSync(join(rootPath, name)) ? readFileSync(join(rootPath, name), "utf8") : "");
+  const rules = parseHeaders(own("_headers"));
+  const redirects = own("_redirects");
+  const notFound = join(rootPath, "404.html");
 
   return function serve(req, res, pathname) {
     let decoded;
@@ -59,12 +81,23 @@ export function createStatic(root) {
       return res.end("bad path");
     }
     const headers = headersFor(rules, decoded);
+    const redirect = redirectFor(redirects, pathname);
+    if (redirect && redirect.status !== 200) {
+      res.writeHead(redirect.status, { location: `${redirect.to}${new URL(req.url, "http://x").search}` });
+      return res.end();
+    }
+    if (redirect) decoded = redirect.to;
     let file = normalize(join(rootPath, decoded));
     if (!file.startsWith(rootPath + sep) && file !== rootPath) {
       res.writeHead(403);
       return res.end("outside the root");
     }
     if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
+    let status = 200;
+    if (!existsSync(file) && existsSync(notFound)) {
+      status = existsSync(`${file}.html`) ? 200 : 404;
+      file = status === 200 ? `${file}.html` : notFound;
+    }
     if (!existsSync(file)) {
       // SPA navigations get the shell; a missing asset is a 404.
       if (extname(decoded)) {
@@ -91,7 +124,7 @@ export function createStatic(root) {
       res.writeHead(500);
       return res.end("unreadable");
     }
-    res.writeHead(200, out);
+    res.writeHead(status, out);
     if (req.method === "HEAD") return res.end();
     res.end(body);
   };
