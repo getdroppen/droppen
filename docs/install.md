@@ -89,9 +89,9 @@ called Droppen; every install, service and older version finds its data there),
 and the config folder, `~/.config/remote-hand`, keep those names, so an upgrade
 and a rollback both see the same files.
 
-To join the computer to your Droppen account in the same step, pass the
-one-time code droppen.app shows under
-*my devices → add a device that runs AI → show a one-time code*:
+To join the computer to your Droppen account in the same step, pass a one-time
+code. On my.droppen.app, go to *my devices*, select *add a device* (choose *a
+device that runs AI* if it asks), then *show a one-time code*:
 
 ```sh
 curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh

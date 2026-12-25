@@ -40,7 +40,7 @@
 | **支持的 agent** | Claude Code、Codex、Antigravity 和 ACP agent | Claude Code | Codex |
 | **agent 用什么登录** | agent 自己的登录、API Key 或网关 | Claude Pro、Max、Ultra、Team 或 Enterprise 套餐 | 能使用 Codex 的 ChatGPT 账户 |
 | **运行在哪里** | Mac、Linux 桌面，或没有屏幕的 Linux 服务器 | 运行 Claude Code 的电脑 | 运行 ChatGPT 桌面应用的 Mac 或 Windows 电脑，也可以通过 SSH 打开项目 |
-| **从哪里操作** | 任意浏览器，或 Mac、Linux 上的 Droppen 应用 | claude.ai/code，或 iOS、Android 上的 Claude 应用 | iOS、Android 上的 ChatGPT 应用，或另一台 Mac、Windows 电脑 |
+| **从哪里操作** | 任意浏览器，或 Mac、Linux 上的 Droppen 应用 | claude.ai/code，或 iOS、Android 上的 Claude 应用 | iOS、Android 上的 ChatGPT 应用，或另一台 Mac、Windows 电脑上的 ChatGPT 桌面应用 |
 
 后两列的内容来自表头链接的官方文档，查看日期为 2026 年 12 月 25 日。
 
@@ -77,7 +77,7 @@ Droppen 启动的每个会话都自带一组工具，可以和同一台电脑上
 - **agent 和文件都留在你的电脑上。** 只在一台电脑上使用时，不需要 Droppen 账户，也不连接任何 Droppen 服务。
 - **设备之间端到端加密。** 登录之后，由我们运营的服务 **Droppen Hub** 管理你的账户，并保存供离线查看的加密副本；**中继**服务器在你的设备之间转发加密数据。两者都没有解密所需的密钥。
 - **只有你批准的设备才能加入。** 新手机或新浏览器要经你已有的设备批准，或者使用你的恢复词。
-- **Hub 能看到元数据：** 你的邮箱和 IP 地址、有哪些设备、设备何时在线，以及加密数据的大小和时间。它看不到对话、终端内容，也看不到文件名和文件内容。[完整清单](docs/security-model.md#what-holds)（英文）
+- **Hub 和中继能看到元数据。** Hub 能看到你的邮箱和 IP 地址、设备和浏览器的类型、设备何时在线、哪台设备读取了哪台电脑的数据，以及它保存的加密数据的大小和时间。中继能看到经它转发的每条实时连接的大小和时间。两者都看不到对话、终端内容，也看不到文件名和文件内容。[完整清单](docs/security-model.md#what-holds)（英文）
 - **Droppen Hub 不开源。** 本机程序、桌面应用、网页应用和中继都在本仓库开源。droppen.app 目前只使用自己运营的中继。
 - **Droppen 目前是测试版。** 加密设计经过内部安全评审，尚未进行外部审计。
 - **在浏览器中使用时，你需要信任当次加载的网页。** 如果要求更高，请使用桌面应用或本机页面。

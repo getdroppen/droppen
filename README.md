@@ -58,7 +58,7 @@ Linux servers, or several agents in one place.
 | **Agents** | Claude Code, Codex, Antigravity and ACP agents | Claude Code | Codex |
 | **The agent signs in with** | Its own login, an API key or a gateway | A Claude Pro, Max, Ultra, Team or Enterprise plan | A ChatGPT account with Codex access |
 | **Runs on** | A Mac, a Linux desktop, or a Linux server with no screen | A machine running Claude Code | A Mac or Windows PC running the ChatGPT desktop app, which can also open projects over SSH |
-| **You use it from** | Any browser, or the Droppen app for Mac and Linux | claude.ai/code or the Claude app for iOS and Android | The ChatGPT app for iOS and Android, or another Mac or Windows PC |
+| **You use it from** | Any browser, or the Droppen app for Mac and Linux | claude.ai/code or the Claude app for iOS and Android | The ChatGPT app for iOS and Android, or the ChatGPT desktop app on another Mac or Windows PC |
 
 The two vendor columns come from the documentation linked in the header, as
 read on 25 December 2026.
@@ -118,10 +118,12 @@ another one without permission checks if it asks for that explicitly. The
   between your devices. Neither holds a key that can decrypt it.
 - **Only devices you approve can join.** A new phone or browser needs approval
   from a device you already have, or your recovery words.
-- **The Hub does see metadata:** your email and IP address, your devices and
-  when they are online, and the size and timing of encrypted data. It does not
-  see your conversations, terminals, or file names and contents.
-  [The full list](docs/security-model.md#what-holds)
+- **The Hub and relays do see metadata.** The Hub sees your email and IP
+  address, what kind of device and browser you use, when your devices are
+  online, which device reads which computer's data, and the size and timing of
+  the encrypted data it stores. A relay sees the size and timing of each live
+  connection it carries. Neither sees your conversations, terminals, or file
+  names and contents. [The full list](docs/security-model.md#what-holds)
 - **Droppen Hub is closed source.** The local program, the desktop and web apps
   and the relay are open source in this repository. droppen.app currently uses
   only the relays it runs itself.

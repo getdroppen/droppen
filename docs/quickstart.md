@@ -130,13 +130,14 @@ This step needs a free Droppen account. It lets your devices find each other;
 what they send is end-to-end encrypted.
 
 **Connect the computer.** In the desktop app or the local page, open
-**Settings → Access → Droppen** and select **Sign in to Droppen**. In the window
+**Settings → access → Droppen** and select **Sign in to Droppen**. In the window
 that opens, sign in or create an account. Check that the fingerprint matches
 the one in Settings, then add the device.
 
 **For a server without a browser,** open [my.droppen.app](https://my.droppen.app)
-on another device. Go to **my devices → add a device that runs AI → show a
-one-time code**, and run this on the server:
+on another device. Go to **my devices** and select **add a device**. If it asks
+what to add, choose **a device that runs AI**. Then select **show a one-time
+code**, and run this on the server:
 
 ```sh
 curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
@@ -146,15 +147,20 @@ The code works once, for 10 minutes. Keep the page that shows it open until the
 server appears.
 
 **Connect the phone.** Open [my.droppen.app](https://my.droppen.app) on the
-phone and sign in. It shows a QR code, or a number code if you prefer. In a
-browser that is already in your account, go to **my devices → add a browser or
-phone** and scan or enter that code.
+phone. On an iPhone, use Safari's Share menu to add it to the Home Screen and
+open it from there before you sign in. Notifications need this, and Safari and
+the Home Screen app do not share a sign-in, so you would otherwise connect the
+phone twice.
 
-**Turn on notifications.** On an iPhone, first use Safari's Share menu to add
-Droppen to the Home Screen, and open it from there. Then open **Settings →
-general → notifications** and turn on **push notifications**. You are told when
-an agent asks a question or needs permission, finishes a reply you haven't
-read, or fails. Each browser gets notifications from one computer at a time.
+Sign in on the phone. It shows a QR code, or a number code if you prefer. In a
+browser that is already in your account, go to **my devices → add a device → a
+browser or phone** and scan or enter that code.
+
+**Turn on notifications.** On the phone, open the computer you want to hear from
+in **my devices**. Then go to **Settings → general → notifications** and turn on
+**push notifications**. You are told when an agent asks a question or needs
+permission, finishes a reply you haven't read, or fails. Each browser gets
+notifications from one computer at a time.
 
 ## 5. Let sessions work together
 
@@ -179,6 +185,7 @@ sessions on the same computer. They come from an MCP server named
 - Ten sessions started an hour, and 15 active at once, for each session that
   starts them.
 - 20 answers a minute from each session.
+- 60 sessions started an hour by all schedules together.
 - 120 scheduled messages an hour to any one session.
 
 **What needs your approval.** If a session creates a schedule that would start
