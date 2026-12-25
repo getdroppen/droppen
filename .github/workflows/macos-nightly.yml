@@ -15,8 +15,11 @@ name: macos-nightly
 #   ACP file guard or the hosted MCP servers' process handling. Here it runs
 #   whatever changed, so a dependency bump that breaks either on macOS shows
 #   within a day.
+# - `install-launchd-macos` runs the real launchd install -> open terminal ->
+#   uninstall smoke test for scripts/install.sh (kept out of ci.yml so macOS
+#   runner queues do not block pull requests).
 #
-# Neither is a required check.
+# None of these is a required check.
 on:
   schedule:
     # 02:37 UTC, off the top of the hour. That is the hour asked for, not the

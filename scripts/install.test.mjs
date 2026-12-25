@@ -711,6 +711,8 @@ describe("install.sh uninstall shim cleanup", () => {
         check_platform() { :; }
         service_stop() { :; }
         list_procs() { cat "$PS_FILE"; }
+        proc_ppid_pgid() { awk -v p="$1" '$1 == p { print $2, $4; exit }' "$PS_FILE"; }
+        proc_pgid() { awk -v p="$1" '$1 == p { print $4; exit }' "$PS_FILE"; }
         proc_exe() {
           case "$1" in
             ${unverifiedProcExe.pid}) printf '%s\\n' "/usr/bin/droppen-server" ;;
@@ -851,7 +853,7 @@ describe("install.sh POSIX shell compatibility", () => {
 });
 
 describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, staging cleanup, help, special HOME)", () => {
-  test("never signals a reused pid or group leader during TERM/KILL escalation, and signals only verified group members", () => {
+  test("never signals a reused pid or group leader during TERM/KILL escalation, avoids double TERM on group members, and re-verifies identity after recording start time", () => {
     const work = mkdtempSync(join(root, "pid-reuse-"));
     const src = readFileSync(INSTALL, "utf8");
     const startIdx = src.indexOf("# Canonical directory path");
@@ -867,8 +869,8 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
     const libPath = join(work, "stub-lib.sh");
     writeFileSync(libPath, `${section}\n`);
 
-    const runSim = (scenario) => {
-      const simDir = mkdtempSync(join(work, `run-${scenario}-`));
+    const runSim = (scenario, osName = "linux") => {
+      const simDir = mkdtempSync(join(work, `run-${scenario}-${osName}-`));
       const logFile = join(simDir, "log");
       const tickFile = join(simDir, "tick");
       writeFileSync(logFile, "");
@@ -877,10 +879,9 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
       const script = `
         set -eu
         . "$1"
-        W=$2; SC=$3; LOG=$W/log
+        W=$2; SC=$3; OS=$4; LOG=$W/log
         say() { printf '%s\\n' "$*"; }
         warn() { printf 'warning: %s\\n' "$*" >&2; }
-        OS=linux
         DATA_DIR=/home/u/.local/share/remote-hand
         BIN_DIR=$DATA_DIR/bin
         BIN_NAME=remote-hand-server
@@ -890,31 +891,58 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
         INSTANCE=default
         CONFLICT=""
         E=$DATA_DIR/instances/default
-        proc_exe() { printf '%s\\n' "$BIN"; }
+        proc_stat_file() { printf '%s/no-proc-%s' "$W" "$1"; }
+        proc_exe() {
+          w=$(who "$1")
+          case "$w" in "" | *STRANGER*) return 1 ;; *) printf '%s\\n' "$BIN" ;; esac
+        }
         list_procs() {
           echo "5000 1 ${uid} 5000 $BIN pty-shim --socket /tmp/a.sock --exit-file $E/pty-shims/a.exit -- /bin/bash"
           echo "5001 5000 ${uid} 5001 -bash"
           echo "5002 5001 ${uid} 5001 sleeper-in-group"
           echo "6000 1 ${uid} 6000 $BIN session-shim --socket /tmp/b.sock --stderr-file $E/session-shims/b.stderr --exit-file $E/session-shims/b.exit -- claude"
           echo "6001 6000 ${uid} 6001 claude"
+          printf '' >"$W/snapshot"
         }
         who() {
           t=$(cat "$W/tick")
+          if [ "$SC" = early ] && [ -f "$W/snapshot" ]; then
+            if [ "$1" = 5001 ] || [ "$1" = 5002 ] || { [ "$1" = 5000 ] && [ "$OS" = macos ]; }; then
+              echo "Sat Dec 26 02:00:00 2026 STRANGER-$1"
+              return 0
+            fi
+          fi
           taken=0
           if [ "$SC" = reuse ] && [ "$t" -ge 3 ]; then taken=1; fi
           case "$1" in
             5000) if [ ! -f "$W/t5000" ]; then echo "Fri Dec 25 01:00:00 2026"; elif [ "$taken" = 1 ]; then echo "Fri Dec 25 01:00:05 2026 STRANGER-vim"; fi ;;
             5001) if [ ! -f "$W/t5001" ]; then echo "Fri Dec 25 01:00:01 2026"; elif [ "$taken" = 1 ]; then echo "Fri Dec 25 01:00:06 2026 STRANGER-cargo"; fi ;;
-            5002) if [ "$SC" = member_only ]; then [ -f "$W/k5002" ] || echo "Fri Dec 25 01:00:02 2026"; fi ;;
+            5002) if [ "$SC" = member_only ]; then [ -f "$W/k5002" ] || echo "Fri Dec 25 01:00:02 2026"; elif [ "$SC" = once ]; then [ -f "$W/t5002" ] || echo "Fri Dec 25 01:00:02 2026"; fi ;;
             6000) [ -f "$W/t6000" ] || echo "Fri Dec 25 01:00:03 2026" ;;
-            6001) if [ "$SC" = stubborn_child ]; then echo "Fri Dec 25 01:00:04 2026"; else [ -f "$W/k6001" ] || echo "Fri Dec 25 01:00:04 2026"; fi ;;
+            6001) if [ "$SC" = stubborn_child ]; then echo "Fri Dec 25 01:00:04 2026"; elif [ "$SC" = once ]; then [ -f "$W/t6001" ] || echo "Fri Dec 25 01:00:04 2026"; else [ -f "$W/k6001" ] || echo "Fri Dec 25 01:00:04 2026"; fi ;;
           esac
         }
         fake_ps() {
           case "$2" in
             pgid=) echo 999 ;;
             stat=) [ -z "$(who "$4")" ] || echo S ;;
-            lstart=) who "$4" ;;
+            lstart=)
+              if [ "$SC" = unreadable ] && [ -f "$W/rec$4" ]; then return 1; fi
+              w=$(who "$4")
+              [ -z "$w" ] || { echo "$w"; printf '' >"$W/rec$4"; } ;;
+            ppid=*|pgid=,ppid=*|args=)
+              w=$(who "$4")
+              case "$w" in
+                "" | *STRANGER*) echo "1 1 stranger" ;;
+                *)
+                  case "$4" in
+                    5000) [ "$2" = "args=" ] && echo "$BIN pty-shim --socket /tmp/a.sock --exit-file $E/pty-shims/a.exit -- /bin/bash" || { [ "$2" = "pgid=,ppid=" ] && echo "5000 1" || echo "1 5000"; } ;;
+                    5001) [ "$2" = "args=" ] && echo "-bash" || { [ "$2" = "pgid=,ppid=" ] && echo "5001 5000" || echo "5000 5001"; } ;;
+                    5002) [ "$2" = "args=" ] && echo "sleeper-in-group" || { [ "$2" = "pgid=,ppid=" ] && echo "5001 5001" || echo "5001 5001"; } ;;
+                    6000) [ "$2" = "args=" ] && echo "$BIN session-shim --socket /tmp/b.sock --stderr-file $E/session-shims/b.stderr --exit-file $E/session-shims/b.exit -- claude" || { [ "$2" = "pgid=,ppid=" ] && echo "6000 1" || echo "1 6000"; } ;;
+                    6001) [ "$2" = "args=" ] && echo "claude" || { [ "$2" = "pgid=,ppid=" ] && echo "6001 6000" || echo "6000 6001"; } ;;
+                  esac ;;
+              esac ;;
           esac
         }
         fake_sleep() { echo $(($(cat "$W/tick") + 1)) >"$W/tick"; }
@@ -924,37 +952,87 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
           [ -n "$w" ] || return 1
           [ "$1" != -0 ] || return 0
           echo "tick=$(cat "$W/tick") $1 $2 -> $w" >>"$LOG"
+          if [ "$2" = "-5001" ]; then
+            echo "tick=$(cat "$W/tick") $1 5002 (via -5001) -> $(who 5002)" >>"$LOG"
+            [ "$SC" = once ] && printf '' >"$W/t5002"
+          fi
           case "$1" in
-            -TERM) : >"$W/t$p" ;;
-            -KILL) : >"$W/k$p" ;;
+            -TERM) printf '' >"$W/t$p" ;;
+            -KILL) printf '' >"$W/k$p" ;;
           esac
         }
         stop_instance_shims
       `;
-      const res = spawnSync("sh", ["-c", script, "sh", libPath, simDir, scenario], {
+      const res = spawnSync("sh", ["-c", script, "sh", libPath, simDir, scenario, osName], {
         env: { PATH: process.env.PATH, HOME: join(root, "home") },
         encoding: "utf8",
       });
       return { code: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "", log: readFileSync(logFile, "utf8") };
     };
 
-    const reused = runSim("reuse");
+    const reused = runSim("reuse", "linux");
     assert.equal(reused.code, 0, reused.stderr);
     assert.doesNotMatch(reused.log, /STRANGER/, `reused pids must never be signalled:\n${reused.log}`);
     assert.match(reused.log, /tick=20 -KILL -6001/, "stubborn original child still receives SIGKILL");
     assert.match(reused.stdout, /Stopped 1 terminal and 1 agent session from instance default/);
     assert.doesNotMatch(reused.stderr, /5000/, "reused pid must not be reported as still alive");
 
-    const memberOnly = runSim("member_only");
+    // Early PID reuse between snapshot and recording start time (both Linux and macOS)
+    for (const osName of ["linux", "macos"]) {
+      const early = runSim("early", osName);
+      assert.equal(early.code, 0, early.stderr);
+      assert.doesNotMatch(early.log, /STRANGER/, `early-reused pids on ${osName} must never be signalled:\n${early.log}`);
+      assert.doesNotMatch(early.log, /-5001/, `early-reused child 5001 on ${osName} must not be signalled:\n${early.log}`);
+      assert.doesNotMatch(early.log, /5002/, `early-reused member 5002 on ${osName} must not be signalled:\n${early.log}`);
+      if (osName === "macos") {
+        assert.doesNotMatch(early.log, / 5000 /, `early-reused shim 5000 on macOS must not be signalled:\n${early.log}`);
+      }
+    }
+
+    // Group member receives TERM only once (via -5001), never a second direct TERM
+    const once = runSim("once", "linux");
+    assert.equal(once.code, 0, once.stderr);
+    const termHits5002 = once.log.split("\n").filter((l) => l.includes("-TERM") && l.includes("5002"));
+    assert.equal(termHits5002.length, 1, `member 5002 must receive TERM exactly once:\n${once.log}`);
+    assert.doesNotMatch(once.log, /-TERM 5002 ->/, `member 5002 must not also get direct -TERM:\n${once.log}`);
+
+    const memberOnly = runSim("member_only", "linux");
     assert.equal(memberOnly.code, 0, memberOnly.stderr);
     assert.doesNotMatch(memberOnly.log, /tick=20 -KILL -5001/, "dead group leader's pgid must not receive SIGKILL");
     assert.match(memberOnly.log, /tick=20 -KILL 5002/, "surviving verified group member is signalled individually");
 
     // When a child survives SIGKILL after its shim died, warn instead of printing "Stopped ..."
-    const stubborn = runSim("stubborn_child");
+    const stubborn = runSim("stubborn_child", "linux");
     assert.equal(stubborn.code, 0, stubborn.stderr);
     assert.doesNotMatch(stubborn.stdout, /Stopped 1 terminal and 1 agent session/);
     assert.match(stubborn.stderr, /some processes from instance default did not exit \(pids: 6001\)/);
+
+    // When start times become unreadable before any signal is sent, warn instead of printing "Stopped ..."
+    const unreadable = runSim("unreadable", "linux");
+    assert.equal(unreadable.code, 0, unreadable.stderr);
+    assert.equal(unreadable.log.trim(), "", "no signals sent when start times are unreadable");
+    assert.doesNotMatch(unreadable.stdout, /Stopped 1 terminal/);
+    assert.match(unreadable.stderr, /could not verify or signal any of the/);
+  });
+
+  test("parses Linux /proc/<pid>/stat field 22 even when comm contains spaces and parentheses", () => {
+    const statDir = mkdtempSync(join(root, "proc-stat-"));
+    const statFile = join(statDir, "stat");
+    // Field 1: pid, Field 2: (comm with (parens) and spaces), Fields 3..21 (19 tokens), Field 22: 987654321
+    const fields3to21 = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18";
+    writeFileSync(statFile, `4242 (my (weird) cmd) ${fields3to21} 987654321 0 0\n`);
+    const out = execFileSync(
+      "sh",
+      [
+        "-c",
+        '. "$1"; OS=linux; STAT_PATH=$2; proc_stat_file() { printf "%s" "$STAT_PATH"; }; proc_start 4242',
+        "sh",
+        libraryOfRepo(),
+        statFile,
+      ],
+      { env: { PATH: process.env.PATH, HOME: join(root, "home") }, encoding: "utf8" },
+    ).trim();
+    assert.equal(out, "987654321");
   });
 
   test("uninstall still removes the binary and marker when TMPDIR is unusable", () => {
@@ -1071,6 +1149,10 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
             list_procs() {
               printf '%s 1 %s %s %s pty-shim --socket /tmp/x.sock --exit-file %s/instances/default/pty-shims/a.exit -- /bin/sh\\n' \
                 "91234" "${uid}" "91234" "$BIN" "$DATA_DIR"
+            }
+            proc_args() {
+              printf '%s pty-shim --socket /tmp/x.sock --exit-file %s/instances/default/pty-shims/a.exit -- /bin/sh\\n' \
+                "$BIN" "$DATA_DIR"
             }
             proc_start() { echo "Fri Dec 25 02:00:00 2026"; }
             pid_alive() { return 0; }

@@ -1350,10 +1350,55 @@ proc_exe() { # pid
   readlink "/proc/$1/exe" 2>/dev/null
 }
 
-# Process start-time token under C locale (queried separately from `list_procs`
-# so lstart formatting stays locale-independent without escaping args paths).
+# Path to Linux /proc/<pid>/stat (separated so unit tests can feed synthetic stat lines).
+proc_stat_file() { # pid
+  printf '/proc/%s/stat' "$1"
+}
+
+# Process start-time token:
+# - Linux: field 22 of /proc/<pid>/stat (ticks since boot, immune to wall-clock
+#   steps, matching droppen-base's procs::start_token), parsed after the last
+#   ')' so process names containing spaces or parentheses do not shift fields.
+#   Falls back to `LC_ALL=C ps -o lstart=` when /proc/<pid>/stat is absent.
+# - macOS: `LC_ALL=C ps -o lstart=` (queried separately from `list_procs` so
+#   lstart formatting stays locale-independent without escaping args paths).
 proc_start() { # pid
+  if [ "$OS" = linux ]; then
+    ps_stat=$(proc_stat_file "$1")
+    if [ -r "$ps_stat" ]; then
+      awk '
+        {
+          s = $0
+          last = 0
+          for (i = length(s); i >= 1; i--) {
+            if (substr(s, i, 1) == ")") { last = i; break }
+          }
+          if (last == 0) exit 1
+          rest = substr(s, last + 1)
+          sub(/^[ \t]+/, "", rest)
+          n = split(rest, f, /[ \t]+/)
+          if (n >= 20 && f[20] ~ /^[0-9]+$/) print f[20]
+        }
+      ' "$ps_stat" 2>/dev/null
+      return 0
+    fi
+  fi
   LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# Live ppid and pgid of `pid`, as "<ppid> <pgid>".
+proc_ppid_pgid() { # pid
+  ps -o ppid=,pgid= -p "$1" 2>/dev/null | awk 'NR == 1 { print $1, $2 }'
+}
+
+# Live pgid of `pid`.
+proc_pgid() { # pid
+  ps -o pgid=,ppid= -p "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'
+}
+
+# Live args of `pid` (trimmed).
+proc_args() { # pid
+  ps -o args= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
 # Whether `path` names the executable this installer's server runs (including
@@ -1407,14 +1452,19 @@ same_proc_strict() { # pid, recorded_start
 
 # Signal a verified child (its process group ONLY while the recorded group
 # leader itself still passes same_proc_strict; never signal -pgid once the
-# leader is gone or its pid has been reused).
+# leader is gone or its pid has been reused). Appends to SIGNALED_GROUPS when
+# a process group was signalled so same-group members are not signalled twice,
+# and increments SIGNALS_SENT whenever a signal is issued.
 signal_verified_child() { # signal, cpid, cpgid, cstart, my_pgid
   sv_sig=$1; sv_pid=$2; sv_pgid=$3; sv_start=$4; sv_my_pg=$5
   same_proc_strict "$sv_pid" "$sv_start" || return 0
   if [ -n "$sv_pgid" ] && [ "$sv_pgid" = "$sv_pid" ] && [ "$sv_pgid" -gt 1 ] && [ "$sv_pgid" != "$sv_my_pg" ]; then
     kill "-$sv_sig" "-$sv_pgid" 2>/dev/null || true
+    SIGNALED_GROUPS="${SIGNALED_GROUPS} ${sv_pgid} "
+    SIGNALS_SENT=$((SIGNALS_SENT + 1))
   else
     kill "-$sv_sig" "$sv_pid" 2>/dev/null || true
+    SIGNALS_SENT=$((SIGNALS_SENT + 1))
   fi
 }
 
@@ -1422,6 +1472,7 @@ signal_verified_child() { # signal, cpid, cpgid, cstart, my_pgid
 signal_verified_pid() { # signal, pid, recorded_start
   same_proc_strict "$2" "$3" || return 0
   kill "-$1" "$2" 2>/dev/null || true
+  SIGNALS_SENT=$((SIGNALS_SENT + 1))
 }
 
 # Whether any confirmed shim, child, or recorded group member is still alive
@@ -1436,7 +1487,7 @@ any_verified_alive() { # shims_file, children_file, members_file
     [ -n "$ava_pid" ] || continue
     same_proc_strict "$ava_pid" "$ava_start" && return 0
   done <"$2"
-  while IFS="$ava_tab" read -r ava_pid ava_start; do
+  while IFS="$ava_tab" read -r ava_pid ava_pgid ava_start; do
     [ -n "$ava_pid" ] || continue
     same_proc_strict "$ava_pid" "$ava_start" && return 0
   done <"$3"
@@ -1473,11 +1524,13 @@ stop_instance_shims() {
   members_file=$UNINSTALL_TMP/members
   uncertain_tmp=$UNINSTALL_TMP/uncertain
   self_tmp=$UNINSTALL_TMP/self
-  : >"$shims_file"
-  : >"$children_file"
-  : >"$members_file"
-  : >"$uncertain_tmp"
-  : >"$self_tmp"
+  # Use `printf ''` rather than `:` (a POSIX special built-in whose redirection
+  # error aborts dash immediately even inside `if` / `||`).
+  if ! (printf '' >"$shims_file" && printf '' >"$children_file" && printf '' >"$members_file" && printf '' >"$uncertain_tmp" && printf '' >"$self_tmp") 2>/dev/null; then
+    warn "could not create temporary files to check running terminals/sessions; continuing uninstall"
+    cleanup_uninstall_tmp
+    return 0
+  fi
 
   # Pass paths via ENVIRON rather than `awk -v` so backslashes in HOME stay literal.
   if ! list_procs | \
@@ -1662,12 +1715,18 @@ stop_instance_shims() {
               is_self = 1
               continue
             }
-            members = (members == "") ? mpid : (members "," mpid)
+            mentry = mpid ":" all_pgid[mpid]
+            members = (members == "") ? mentry : (members "," mentry)
           }
           if (is_self) {
             printf "SELF\t%s\t%s\n", kind, pid
           } else {
-            printf "MATCH\t%s\t%s\t%s\t%s\n", kind, pid, children, members
+            clean_snap = args
+            sub(/^[ \t]+/, "", clean_snap)
+            sub(/[ \t]+$/, "", clean_snap)
+            c_out = (children == "") ? "-" : children
+            m_out = (members == "") ? "-" : members
+            printf "MATCH\t%s\t%s\t%s\t%s\t%s\n", kind, pid, c_out, m_out, clean_snap
           }
         } else if (exe_ok && inst_ok && conflict != "") {
           printf "UNCERTAIN\t%s\t%s\t%s\n", kind, pid, conflict
@@ -1698,10 +1757,22 @@ stop_instance_shims() {
   pty_count=0
   ses_count=0
   TAB=$(printf '\t')
-  while IFS="$TAB" read -r tag kind pid children_spec members_spec; do
+  while IFS="$TAB" read -r tag kind pid children_spec members_spec snap_args; do
     [ -n "$tag" ] || continue
     case "$tag" in
       MATCH)
+        [ "$children_spec" != - ] || children_spec=""
+        [ "$members_spec" != - ] || members_spec=""
+        # Record start time FIRST, then re-verify identity against the live
+        # process so a pid reused between the snapshot and here is never
+        # recorded under its new owner's start time.
+        sstart=$(proc_start "$pid" || true)
+        if [ -z "$sstart" ]; then
+          if pid_alive "$pid"; then
+            printf '%s\t%s\tcould not read start time\n' "$kind" "$pid" >>"$uncertain_tmp"
+          fi
+          continue
+        fi
         if [ "$OS" = linux ]; then
           exe=$(proc_exe "$pid" || true)
           if [ -z "$exe" ]; then
@@ -1714,13 +1785,11 @@ stop_instance_shims() {
             printf '%s\t%s\texecutable %s does not match %s\n' "$kind" "$pid" "$exe" "$BIN" >>"$uncertain_tmp"
             continue
           fi
-        fi
-        sstart=$(proc_start "$pid" || true)
-        if [ -z "$sstart" ]; then
-          if pid_alive "$pid"; then
-            printf '%s\t%s\tcould not read start time\n' "$kind" "$pid" >>"$uncertain_tmp"
+        else
+          cur_args=$(proc_args "$pid" || true)
+          if [ -z "$cur_args" ] || [ "$cur_args" != "$snap_args" ]; then
+            continue
           fi
-          continue
         fi
         printf '%s\t%s\n' "$pid" "$sstart" >>"$shims_file"
         if [ -n "$children_spec" ]; then
@@ -1731,7 +1800,10 @@ stop_instance_shims() {
             cpid=${spec%%:*}
             cpgid=${spec#*:}
             cstart=$(proc_start "$cpid" || true)
-            if [ -n "$cstart" ]; then
+            [ -n "$cstart" ] || continue
+            # Re-verify parent and process group AFTER reading start time.
+            cur_pair=$(proc_ppid_pgid "$cpid" || true)
+            if [ "$cur_pair" = "$pid $cpgid" ]; then
               printf '%s\t%s\t%s\n' "$cpid" "$cpgid" "$cstart" >>"$children_file"
             fi
           done
@@ -1740,11 +1812,16 @@ stop_instance_shims() {
         if [ -n "$members_spec" ]; then
           old_ifs=$IFS
           IFS=,
-          for mpid in $members_spec; do
-            [ -n "$mpid" ] || continue
+          for mspec in $members_spec; do
+            [ -n "$mspec" ] || continue
+            mpid=${mspec%%:*}
+            mpgid=${mspec#*:}
             mstart=$(proc_start "$mpid" || true)
-            if [ -n "$mstart" ]; then
-              printf '%s\t%s\n' "$mpid" "$mstart" >>"$members_file"
+            [ -n "$mstart" ] || continue
+            # Re-verify process group AFTER reading start time.
+            cur_mpgid=$(proc_pgid "$mpid" || true)
+            if [ "$cur_mpgid" = "$mpgid" ]; then
+              printf '%s\t%s\t%s\n' "$mpid" "$mpgid" "$mstart" >>"$members_file"
             fi
           done
           IFS=$old_ifs
@@ -1764,16 +1841,20 @@ stop_instance_shims() {
   if [ -s "$shims_file" ]; then
     desc=$(shim_count_label "$pty_count" "$ses_count")
     say "Stopping $desc from instance $INSTANCE..."
+    SIGNALS_SENT=0
 
     # Signal verified children first (while shims are still alive and before any
-    # reparenting), then recorded group members, then the shims themselves so
-    # they do not linger 15s. Re-check start-time identity before every signal.
+    # reparenting), then recorded group members ONLY when their group leader was
+    # not signalled as a group (avoiding double TERM), then the shims themselves
+    # so they do not linger 15s. Re-check start-time identity before every signal.
+    SIGNALED_GROUPS=""
     while IFS="$TAB" read -r cpid cpgid cstart; do
       [ -n "$cpid" ] || continue
       signal_verified_child TERM "$cpid" "$cpgid" "$cstart" "$MY_PGID"
     done <"$children_file"
-    while IFS="$TAB" read -r mpid mstart; do
+    while IFS="$TAB" read -r mpid mpgid mstart; do
       [ -n "$mpid" ] || continue
+      case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
       signal_verified_pid TERM "$mpid" "$mstart"
     done <"$members_file"
     while IFS="$TAB" read -r spid sstart; do
@@ -1792,12 +1873,14 @@ stop_instance_shims() {
     done
 
     if any_verified_alive "$shims_file" "$children_file" "$members_file"; then
+      SIGNALED_GROUPS=""
       while IFS="$TAB" read -r cpid cpgid cstart; do
         [ -n "$cpid" ] || continue
         signal_verified_child KILL "$cpid" "$cpgid" "$cstart" "$MY_PGID"
       done <"$children_file"
-      while IFS="$TAB" read -r mpid mstart; do
+      while IFS="$TAB" read -r mpid mpgid mstart; do
         [ -n "$mpid" ] || continue
+        case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
         signal_verified_pid KILL "$mpid" "$mstart"
       done <"$members_file"
       while IFS="$TAB" read -r spid sstart; do
@@ -1821,12 +1904,14 @@ stop_instance_shims() {
       [ -n "$cpid" ] || continue
       if same_proc_strict "$cpid" "$cstart"; then still_alive="${still_alive:+$still_alive }$cpid"; fi
     done <"$children_file"
-    while IFS="$TAB" read -r mpid mstart; do
+    while IFS="$TAB" read -r mpid mpgid mstart; do
       [ -n "$mpid" ] || continue
       if same_proc_strict "$mpid" "$mstart"; then still_alive="${still_alive:+$still_alive }$mpid"; fi
     done <"$members_file"
     if [ -n "$still_alive" ]; then
       warn "some processes from instance $INSTANCE did not exit (pids: $still_alive)"
+    elif [ "$SIGNALS_SENT" -eq 0 ]; then
+      warn "could not verify or signal any of the $desc from instance $INSTANCE (they may have already exited or changed identity)"
     else
       say "Stopped $desc from instance $INSTANCE"
     fi

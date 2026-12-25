@@ -299,7 +299,7 @@ test(`real ${MODE} install, open terminal, and uninstall with zero leftover shim
   } finally {
     server.close();
     for (const p of [sesShim, otherShim]) {
-      if (p?.pid) {
+      if (p?.pid && p.exitCode === null && p.signalCode === null) {
         const kids = findChildren([p.pid]);
         for (const k of kids) {
           try { process.kill(-k, "SIGKILL"); } catch {}
