@@ -1,7 +1,10 @@
-//! Framing both stdio MCP bridges share: the agent bus's (`mcp-agents`) and
-//! the extra MCP servers' (`mcp-bridge`).
+//! Framing and JSON-RPC 2.0 responses both stdio MCP bridges share: the agent
+//! bus's (`mcp-agents`) and the extra MCP servers' (`mcp-bridge`).
 
 use std::io::BufRead;
+
+use serde::Serialize;
+use serde_json::Value;
 
 /// One `\n`-framed line read from a bridge's `stdin`.
 #[derive(Debug, PartialEq, Eq)]
@@ -139,6 +142,61 @@ pub(crate) async fn read_bounded_body(
         }
     }
     Ok((buf, truncated))
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct RpcResponse {
+    jsonrpc: &'static str,
+    id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<RpcError>,
+}
+
+#[derive(Debug, Serialize)]
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+impl RpcResponse {
+    pub(crate) fn ok(id: Value, result: impl Serialize) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id,
+            result: Some(serde_json::to_value(result).expect("serializable RPC result")),
+            error: None,
+        }
+    }
+
+    pub(crate) fn error(id: Value, code: i64, message: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id,
+            result: None,
+            error: Some(RpcError {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+
+    pub(crate) fn parse_error(message: impl Into<String>) -> Self {
+        Self::error(Value::Null, -32700, message)
+    }
+
+    pub(crate) fn invalid_request(message: impl Into<String>) -> Self {
+        Self::error(Value::Null, -32600, message)
+    }
+
+    pub(crate) fn method_not_found(id: Value, method: &str) -> Self {
+        Self::error(id, -32601, format!("method not found: {method}"))
+    }
+
+    pub(crate) fn invalid_params(id: Value, message: impl Into<String>) -> Self {
+        Self::error(id, -32602, message)
+    }
 }
 
 #[cfg(test)]

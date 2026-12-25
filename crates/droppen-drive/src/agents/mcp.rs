@@ -24,7 +24,7 @@ use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_
 
 use droppen_http::config::AgentSchedules;
 
-use crate::mcp_io::{read_bounded_line, StdinLine};
+use crate::mcp_io::{read_bounded_line, RpcResponse, StdinLine};
 
 use super::routes::{
     AnswerAgentPermissionBody, AnswerAgentQuestionBody, ArchiveAgentSessionBody, CancelQueuedMessageBody,
@@ -74,61 +74,6 @@ struct RpcRequest {
     method: String,
     #[serde(default)]
     params: Value,
-}
-
-#[derive(Debug, Serialize)]
-struct RpcResponse {
-    jsonrpc: &'static str,
-    id: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<RpcError>,
-}
-
-#[derive(Debug, Serialize)]
-struct RpcError {
-    code: i64,
-    message: String,
-}
-
-impl RpcResponse {
-    fn ok(id: Value, result: impl Serialize) -> Self {
-        Self {
-            jsonrpc: "2.0",
-            id,
-            result: Some(serde_json::to_value(result).expect("serializable RPC result")),
-            error: None,
-        }
-    }
-
-    fn error(id: Value, code: i64, message: impl Into<String>) -> Self {
-        Self {
-            jsonrpc: "2.0",
-            id,
-            result: None,
-            error: Some(RpcError {
-                code,
-                message: message.into(),
-            }),
-        }
-    }
-
-    fn parse_error(message: impl Into<String>) -> Self {
-        Self::error(Value::Null, -32700, message)
-    }
-
-    fn invalid_request(message: impl Into<String>) -> Self {
-        Self::error(Value::Null, -32600, message)
-    }
-
-    fn method_not_found(id: Value, method: &str) -> Self {
-        Self::error(id, -32601, format!("method not found: {method}"))
-    }
-
-    fn invalid_params(id: Value, message: impl Into<String>) -> Self {
-        Self::error(id, -32602, message)
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
