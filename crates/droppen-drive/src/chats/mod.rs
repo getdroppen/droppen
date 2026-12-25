@@ -20,7 +20,7 @@
 //! cannot describe, and the TypeScript leaves it out of the spec for the same
 //! reason (the former TypeScript server's `app.ts`, "Server-sent events rather
 //! than an OpenAPI route"). Its frames are therefore a contract of their own,
-//! pinned by `tests/chats.rs`.
+//! pinned by `crates/droppen-server/tests/integration/chats.rs`.
 
 pub mod provider;
 pub mod store;

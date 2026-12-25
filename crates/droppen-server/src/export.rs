@@ -4,7 +4,7 @@
 //! ([`crate::app::routes`]), and gotcha's [`into_openapi`] runs the same
 //! transforms the documentation endpoint does. No listener and no request are
 //! involved, so the export cannot be captured by a proxy, cannot be refused by
-//! the authentication guard, and needs no instance. `tests/probe.rs` pins the
+//! the authentication guard, and needs no instance. `crates/droppen-server/tests/integration/probe.rs` pins the
 //! served document against `openapi/openapi.json`, and a test below pins the
 //! served document against this export.
 //!

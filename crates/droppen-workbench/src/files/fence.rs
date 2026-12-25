@@ -485,7 +485,7 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 /// paths, not against a home directory whose owner has linked something in.
 /// A device reaching this computer through Droppen is judged on the real path
 /// too, but only against the server's own directories ([`FileRoots::fence`]).
-/// `tests/files.rs` pins it.
+/// `crates/droppen-server/tests/integration/files.rs` pins it.
 pub(super) fn resolve(requested: &Path) -> PathBuf {
     let absolute = if requested.is_absolute() {
         requested.to_path_buf()
