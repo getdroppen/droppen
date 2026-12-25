@@ -100,6 +100,17 @@ export const NO_RUNNING_CALLS: ReadonlySet<string> = new Set<string>();
 export const RunningCallsContext = createContext<ReadonlySet<string>>(NO_RUNNING_CALLS);
 
 /**
+ * Tool call ids whose interactive permission prompt was rejected or cancelled.
+ *
+ * Read in [`ItemBlock`] and [`StepGroup`], and held by identity via
+ * {@link useStableIdSet} so state frames whose rejected ids did not change
+ * skip re-rendering every memoized row.
+ */
+export const NO_REJECTED_TOOL_CALLS: ReadonlySet<string> = new Set<string>();
+
+export const RejectedToolCallsContext = createContext<ReadonlySet<string>>(NO_REJECTED_TOOL_CALLS);
+
+/**
  * Separator for {@link useStableIdSet}: NUL cannot appear in a `tool_use` id.
  */
 const ID_SET_SEP = "\u0000";

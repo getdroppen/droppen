@@ -55,7 +55,7 @@ impl Driver {
                 // must not open a turn in the replay.
                 self.note_cli_permission(Some(mode));
             }
-            Event::Result { .. } => {
+            Event::Result(_) => {
                 self.replay_open = false;
                 self.replay_marked = false;
                 // A turn cannot end with a question open — it blocks until it is
@@ -241,6 +241,7 @@ impl Driver {
                 ladder: None,
                 provisional: false,
                 rotation_attempt: 0,
+                asked_at_ms: None,
             });
             self.set_phase(Phase::Working);
         } else {
