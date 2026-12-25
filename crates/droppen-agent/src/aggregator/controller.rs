@@ -38,19 +38,32 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gotcha_core::Schematic;
-use droppen_proto::chain::{Action, ChainError, ChainState, DeviceStatus, Signer};
 use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock};
 use droppen_proto::identity::MachineIdentity;
-use droppen_proto::wrap::{self, HostKeyContext, WrapError};
+use droppen_proto::wrap;
+use gotcha_core::Schematic;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::hub::{DeviceClient, HubError, Mail};
+use super::hub::{DeviceClient, HubError};
 use super::keys::HostKeys;
 use super::{Enrollment, Switch, View};
 use droppen_instance::paths::Paths;
+
+mod device_names;
+mod host_key_mail;
+
+pub(crate) use device_names::refresh_me_device_names;
+pub use device_names::{device_may_be_named, ua_label_of};
+pub use host_key_mail::{ask_due, gap_name, gaps, judge, Verdict};
+
+#[cfg(test)]
+use super::hub::Mail;
+#[cfg(test)]
+use droppen_proto::chain::{ChainState, DeviceStatus};
+#[cfg(test)]
+use droppen_proto::wrap::HostKeyContext;
 
 /// A round while a key is missing.
 pub const GAP_EVERY: Duration = Duration::from_secs(5);
@@ -152,119 +165,6 @@ impl Default for Timing {
     }
 }
 
-const UA_DEVICES: &[&str] = &["iPhone", "iPad", "Mac", "Windows", "Android", "Linux", "ChromeOS"];
-const UA_BROWSERS: &[&str] = &["Safari", "Chrome", "Firefox", "Edge", "Opera", "Samsung Internet"];
-const UA_SEPARATOR: &str = " · ";
-const MAX_DEVICE_NAMES: usize = 256;
-
-/// `label` when it is one a hub may send for a browser or phone — a device,
-/// a browser, or both, of the fixed allowlist — else `None`.
-pub fn ua_label_of(label: &str) -> Option<&str> {
-    let mut parts = label.split(UA_SEPARATOR);
-    let first = parts.next()?;
-    match (parts.next(), parts.next()) {
-        (None, _) if UA_DEVICES.contains(&first) || UA_BROWSERS.contains(&first) => Some(label),
-        (Some(second), None) if UA_DEVICES.contains(&first) && UA_BROWSERS.contains(&second) => Some(label),
-        _ => None,
-    }
-}
-
-/// Whether `id` is a chain-verified, transitively trusted device that may show
-/// a display name or allowlisted UA label in security notices.
-///
-/// Traces the approval / addition chain back to the genesis device
-/// (`added_seq == 0`):
-/// - off-chain and `Pending` devices return `false`;
-/// - recovery/passkey joiners require a device-signed [`Action::ApproveDevice`]
-///   entry whose signer is itself trusted (never self-activated or unapproved);
-/// - normally added devices (`added_seq > 0`) require the adding device
-///   (`AddDevice` / `AddDevice3` / `AddMachine`) to itself be trusted.
-pub fn device_may_be_named(chain: &ChainState, id: &str) -> bool {
-    let mut visiting = Vec::new();
-    device_is_trusted(chain, id, &mut visiting)
-}
-
-fn device_is_trusted<'a>(chain: &'a ChainState, id: &'a str, visiting: &mut Vec<&'a str>) -> bool {
-    if visiting.contains(&id) {
-        return false;
-    }
-    let Some(rec) = chain.device_record(id) else {
-        return false;
-    };
-    if matches!(rec.status, DeviceStatus::Pending { .. }) {
-        return false;
-    }
-    visiting.push(id);
-    if rec.via_recovery || rec.via_passkey.is_some() {
-        let Some(seq) = rec.activated_seq.and_then(|s| usize::try_from(s).ok()) else {
-            return false;
-        };
-        let Some(entry) = chain.entries().get(seq) else {
-            return false;
-        };
-        let Signer::Device(approver) = &entry.draft.signer else {
-            return false;
-        };
-        if !matches!(&entry.draft.action, Action::ApproveDevice(target) if target == id) {
-            return false;
-        }
-        return device_is_trusted(chain, approver, visiting);
-    }
-    if rec.added_seq == 0 {
-        return true;
-    }
-    let Some(seq) = usize::try_from(rec.added_seq).ok() else {
-        return false;
-    };
-    let Some(entry) = chain.entries().get(seq) else {
-        return false;
-    };
-    let Signer::Device(adder) = &entry.draft.signer else {
-        return false;
-    };
-    let adds_this = match &entry.draft.action {
-        Action::AddDevice(d) => d.id == id,
-        Action::AddMachine(m) => m.id == id,
-        Action::AddDevice3(d) => d.id == id,
-        _ => false,
-    };
-    if !adds_this {
-        return false;
-    }
-    device_is_trusted(chain, adder, visiting)
-}
-
-/// Rebuild the non-host (`d-…`) slice of `store` from the latest `/v1/me`
-/// `devices` array while keeping cached host (`m-…`) names intact (including
-/// hosts whose AI role was stopped via `SetHost { host: false }`, tracked by
-/// `ran_ai`).
-///
-/// Off-chain, `Pending`, and untrusted recovery/passkey devices are skipped.
-/// Active browsers are inserted before removed ones so the cap
-/// (`MAX_DEVICE_NAMES`) never wedges on stale removed rows.
-pub(crate) fn refresh_me_device_names(store: &Mutex<BTreeMap<String, String>>, chain: &ChainState, devices: &[serde_json::Value]) {
-    let mut active = Vec::new();
-    let mut removed = Vec::new();
-    for d in devices {
-        let Some(id) = d["id"].as_str() else { continue };
-        let Some(label) = d["ua_label"].as_str().and_then(ua_label_of) else { continue };
-        let Some(rec) = chain.device_record(id) else { continue };
-        if rec.host || rec.ran_ai || !device_may_be_named(chain, id) {
-            continue;
-        }
-        if rec.is_active() {
-            active.push((id.to_string(), label.to_string()));
-        } else {
-            removed.push((id.to_string(), label.to_string()));
-        }
-    }
-    let mut names = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    names.retain(|id, _| chain.device_record(id).is_some_and(|r| r.host || r.ran_ai));
-    for (id, label) in active.into_iter().chain(removed).take(MAX_DEVICE_NAMES) {
-        names.insert(id, label);
-    }
-}
-
 /// What the controller needs from the link it runs in.
 pub struct Env {
     /// The instance's paths.
@@ -294,123 +194,6 @@ pub struct Env {
     /// Optional shared cache where validated `/v1/me` browser/phone labels
     /// (`devices[].ua_label`) are recorded for account-change notifications.
     pub device_names: Option<Arc<Mutex<BTreeMap<String, String>>>>,
-}
-
-/// What to do with one mail. Its `Debug` never prints a key (security
-/// review of S1-4, N5).
-#[derive(Clone, PartialEq, Eq)]
-pub enum Verdict {
-    /// A host key, opened and checked: keep it, then acknowledge.
-    Keep {
-        /// The host whose key it is.
-        host: String,
-        /// Its epoch.
-        epoch: u32,
-        /// The key.
-        key: zeroize::Zeroizing<Vec<u8>>,
-    },
-    /// Acknowledge it unread (or refused for good).
-    Drop(&'static str),
-    /// The chain may be behind it: leave it for now.
-    Later,
-}
-
-impl std::fmt::Debug for Verdict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Verdict::Keep { host, epoch, .. } => f
-                .debug_struct("Keep")
-                .field("host", host)
-                .field("epoch", epoch)
-                .field("key", &"[redacted]")
-                .finish(),
-            Verdict::Drop(why) => f.debug_tuple("Drop").field(why).finish(),
-            Verdict::Later => f.write_str("Later"),
-        }
-    }
-}
-
-/// Judge one mail against the chain (pure, for tests): a host key (purpose 5)
-/// from a current admin, to `me`, of a host that accepts `me`'s control,
-/// exactly as the chain committed it — else dropped, or left for later when
-/// the chain may simply be behind it.
-pub fn judge(chain: &ChainState, account: &str, me: &str, recipient: &droppen_proto::keys::DhKeypair, mail: &Mail) -> Verdict {
-    if mail.purpose != wrap::MAIL_HOST_KEY {
-        return Verdict::Drop("not a host key: this device manages nothing");
-    }
-    let Ok((host, sealed)) = wrap::decode_host_key_mail(&mail.sealed) else {
-        return Verdict::Drop("a host key that does not decode");
-    };
-    if chain.may_control(me, &host).is_err() {
-        // Not (or no longer) a host that accepts this device: none of its business (D2).
-        if chain.device_record(&host).is_none() {
-            return Verdict::Later;
-        }
-        return Verdict::Drop("a host that does not accept this device's control");
-    }
-    let ctx = HostKeyContext {
-        account: account.to_string(),
-        sender: mail.sender.clone(),
-        recipient: me.to_string(),
-        host: host.clone(),
-        epoch: mail.epoch,
-    };
-    match wrap::open_host_key(recipient, me, chain, &ctx, &sealed) {
-        Ok(key) => Verdict::Keep {
-            host,
-            epoch: mail.epoch,
-            key,
-        },
-        // An epoch the chain has not committed yet, or a sender it does not
-        // know yet: the hub delivers mail before the chain catches up.
-        Err(WrapError::Uncommitted(ChainError::UncommittedKey { .. })) if mail.epoch >= chain.machine_key_epochs(&host) => Verdict::Later,
-        Err(WrapError::UnknownSender(_)) if chain.device_record(&mail.sender).is_none() => Verdict::Later,
-        Err(_) => Verdict::Drop("a host key that does not open as the chain committed it"),
-    }
-}
-
-/// The hosts that accept `me`'s control, and the newest committed epoch of
-/// each that `keys` lacks.
-pub fn gaps(chain: &ChainState, me: &str, keys: &HostKeys) -> Vec<(String, u32)> {
-    chain
-        .hosts_admitting(me)
-        .filter_map(|h| {
-            let latest = chain.latest_machine_epoch(&h.info.id)?;
-            (!keys.has(&h.info.id, latest)).then(|| (h.info.id.clone(), latest))
-        })
-        .collect()
-}
-
-/// The name of a gap (`host/epoch,…`, in host order): a request backs off
-/// for as long as it is the same.
-pub fn gap_name(gaps: &[(String, u32)]) -> String {
-    gaps.iter().map(|(h, e)| format!("{h}/{e}")).collect::<Vec<_>>().join(",")
-}
-
-/// Whether to ask the admins about `gap` now (`Some(n)`: the n-th request in
-/// a row about it), given since when (ms) a key has been missing and the last
-/// request `(at, gap, tries)`. Pure, for tests: missing for
-/// [`Timing::ask_after`] first (the admin's own delivery comes first); then
-/// at once for a gap never asked about — but never sooner than the first
-/// backoff step after any request — and for the same gap only after the step
-/// its count says.
-pub fn ask_due(now: u64, since: u64, last: (Option<u64>, &str, u32), gap: &str, timing: &Timing) -> Option<u32> {
-    let ms = |d: Duration| d.as_millis() as u64;
-    if now.saturating_sub(since) < ms(timing.ask_after) {
-        return None;
-    }
-    let (at, asked_gap, tries) = last;
-    let tries = if asked_gap == gap { tries } else { 0 };
-    let wait = match tries {
-        0 => ms(timing.ask_backoff[0]),
-        n => ms(timing.ask_backoff[(n as usize - 1).min(timing.ask_backoff.len() - 1)]),
-    };
-    // A clock that went back counts as long ago.
-    let elapsed = at.map(|a| now.checked_sub(a).unwrap_or(u64::MAX));
-    if elapsed.is_some_and(|e| e < wait) {
-        return None;
-    }
-    Some(tries + 1)
 }
 
 /// The controller's state across rounds.
