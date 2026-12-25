@@ -179,8 +179,6 @@ export class LinkOpener {
               this.popup.close();
               this.popup = null;
             }
-          } else {
-            this.popup = null;
           }
         }
         this.attempt = attempt;

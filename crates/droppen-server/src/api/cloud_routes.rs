@@ -542,8 +542,9 @@ fn linked(state: &AppState) {
     linked_to(state, "wss://hub.example");
 }
 
-/// [`linked`], enrolled with `hub`.
-pub(super) fn linked_to(state: &AppState, hub: &str) {
+/// Save a verified test chain enrolling this device at `hub`, optionally
+/// followed by a `RemoveMachine` entry (`Standing::Removed`).
+pub(super) fn save_test_chain(state: &AppState, hub: &str, removed: bool) {
     use droppen_proto::chain::{genesis_draft, Action, ChainClock, ChainState, DeviceInfo, Signer};
     use droppen_proto::identity::{fingerprint, MachineIdentity};
     let ak = MachineIdentity::from_seed(&[1; 32]);
@@ -561,10 +562,24 @@ pub(super) fn linked_to(state: &AppState, hub: &str) {
         .draft(Signer::Device("d-1".into()), Action::AddMachine(machine.info("m-1")), 2_000)
         .sign(device.signing_key());
     chain.apply(&add, &mut ChainClock::history()).unwrap();
+    let mut entries = vec![genesis, add];
+    if removed {
+        let remove = chain
+            .draft(Signer::Device("d-1".into()), Action::RemoveMachine("m-1".into()), 3_000)
+            .sign(device.signing_key());
+        chain.apply(&remove, &mut ChainClock::history()).unwrap();
+        entries.push(remove);
+    }
     let mut st = droppen_agent::state::AgentState::enrolling(hub, "a-1", "m-1", fingerprint(&ak.sign_public()), 5_000);
-    assert_eq!(st.absorb(&[genesis, add], 5_000).error, None);
+    assert_eq!(st.absorb(&entries, 5_000).error, None);
     st.save(&droppen_agent::AgentFiles::of(state.cloud.paths())).unwrap();
-    assert_eq!(state.cloud.control.status().state, Standing::Linked);
+    let expected = if removed { Standing::Removed } else { Standing::Linked };
+    assert_eq!(state.cloud.control.status().state, expected);
+}
+
+/// [`linked`], enrolled with `hub`.
+pub(super) fn linked_to(state: &AppState, hub: &str) {
+    save_test_chain(state, hub, false);
 }
 
 /// The sign-in opens where the hub says its app is

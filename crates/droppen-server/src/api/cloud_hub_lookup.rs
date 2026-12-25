@@ -10,11 +10,10 @@ use std::sync::atomic::Ordering;
 use gotcha::axum::extract::FromRef;
 use gotcha::{Json, State};
 
-use droppen_agent::status::Standing;
 use droppen_auth::MaybeIdentity;
 use droppen_http::extract::ApiJson;
 
-use crate::api::cloud_routes::{attach_link, linked_to};
+use crate::api::cloud_routes::{attach_link, linked_to, save_test_chain};
 use crate::api::AppState;
 use crate::cloud::hub_web::{hub_answering, port};
 use crate::cloud::link_handoff::PageOrigin;
@@ -30,31 +29,7 @@ fn signed_in(user: &str) -> MaybeIdentity {
 /// Pretend this device was enrolled at `hub` and then removed by another device
 /// (`Standing::Removed`), with `agent/state.json` still on disk.
 fn removed_from(state: &AppState, hub: &str) {
-    use droppen_proto::chain::{genesis_draft, Action, ChainClock, ChainState, DeviceInfo, Signer};
-    use droppen_proto::identity::{fingerprint, MachineIdentity};
-    let ak = MachineIdentity::from_seed(&[1; 32]);
-    let device = MachineIdentity::from_seed(&[2; 32]);
-    let machine = MachineIdentity::from_seed(&[3; 32]);
-    let info = DeviceInfo {
-        id: "d-1".into(),
-        sign_key: device.sign_public(),
-        dh_key: device.dh_public(),
-        full: true,
-    };
-    let genesis = genesis_draft("a-1", ak.sign_public(), info, None, 1_000).sign(ak.signing_key());
-    let mut chain = ChainState::verify(std::slice::from_ref(&genesis), None, &mut ChainClock::history()).unwrap();
-    let add = chain
-        .draft(Signer::Device("d-1".into()), Action::AddMachine(machine.info("m-1")), 2_000)
-        .sign(device.signing_key());
-    chain.apply(&add, &mut ChainClock::history()).unwrap();
-    let remove = chain
-        .draft(Signer::Device("d-1".into()), Action::RemoveMachine("m-1".into()), 3_000)
-        .sign(device.signing_key());
-    chain.apply(&remove, &mut ChainClock::history()).unwrap();
-    let mut st = droppen_agent::state::AgentState::enrolling(hub, "a-1", "m-1", fingerprint(&ak.sign_public()), 5_000);
-    assert_eq!(st.absorb(&[genesis, add, remove], 5_000).error, None);
-    st.save(&droppen_agent::AgentFiles::of(state.cloud.paths())).unwrap();
-    assert_eq!(state.cloud.control.status().state, Standing::Removed);
+    save_test_chain(state, hub, true);
 }
 
 /// Without an account or an in-flight sign-in, neither `attach` +

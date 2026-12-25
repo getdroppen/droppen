@@ -201,8 +201,8 @@ pub async fn post_link(
         (Some(_), Some(hub)) => hub.clone(),
         _ => resolve_hub(body.hub.as_deref())?,
     };
-    // Where the browser signs in: the hub's app origin, when its discovery
-    // document names one (my.droppen.app), else its own (`crate::cloud::hub_web`).
+    // Where the browser signs in: the hub's app origin when its discovery
+    // document names one, falling back to `known_web_origin` (`crate::cloud::hub_web`).
     let hub_web = cloud.hub_webs.for_sign_in(&hub).await;
     let identity = cloud.control.identity().map_err(ApiError::internal)?;
     let aggregate = body.aggregate.unwrap_or(true);

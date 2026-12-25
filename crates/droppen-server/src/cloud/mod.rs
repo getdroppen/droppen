@@ -353,9 +353,11 @@ pub struct CloudStatus {
     /// Where a browser signs in to the hub, which the sign-in popup and the
     /// browser hand-off open: when not in an active account membership and no
     /// sign-in is in flight, the known app origin (`https://my.droppen.app`)
-    /// for the default hub or the hub's own origin without contacting any hub;
-    /// during sign-in or while enrolled, the app origin the hub's
-    /// `/.well-known/droppen-hub` names, falling back to that same known origin.
+    /// for the default hub or the hub's own origin without contacting any hub
+    /// (while `removed`, `hub` stays the hub it was on and `hub_web` is the
+    /// default hub's, where signing in again starts); during sign-in or while
+    /// enrolled, the app origin the hub's `/.well-known/droppen-hub` names,
+    /// falling back to that same known origin.
     pub hub_web: String,
     /// The account, once known.
     pub account: Option<CloudAccount>,
@@ -446,8 +448,10 @@ pub struct LinkAttempt {
     /// The nonce the popup's messages must carry (32 hex digits). Only ever
     /// between this page and the popup — never in a URL.
     pub nonce: String,
-    /// The popup's origin, where the browser signs in: the hub's app origin
-    /// (`https://my.droppen.app`), else its own (`https://droppen.app`).
+    /// The popup's origin, where the browser signs in: the app origin the hub's
+    /// `/.well-known/droppen-hub` names (`https://my.droppen.app`), falling
+    /// back to `https://my.droppen.app` for the default hub or the hub's own
+    /// origin otherwise.
     pub hub_web: String,
     /// When the attempt expires (ms).
     pub expires_ms: u64,

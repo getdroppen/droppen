@@ -118,9 +118,11 @@ leaves it on one host, exactly as before.
 The local server reads it to know where the sign-in popup and the browser
 hand-off open ([link](link.md#which-host-the-popup-and-the-hand-off-open)): it
 takes `app` only when it is a plain `https` origin (`http` only for a loopback
-test hub) whose host is the hub's own or a subdomain of it, and `origin`,
-when given, is the hub it dialled; it does not follow a redirect. It keeps an
-answer for ten minutes.
+test hub) whose host is the hub's own, a subdomain of it, or — when the hub
+host is not an IP address and its parent domain has at least two labels ending
+in a label longer than two letters — that parent domain itself or any name
+under it, and `origin`, when given, is the hub it dialled; it does not follow a
+redirect. It keeps an answer for ten minutes (a failure for 30 seconds).
 
 ### A service worker fetched from any path but `/sw.js` — only when the hub serves the web app
 A `GET` carrying `Service-Worker: script` (the browser fetching or updating a

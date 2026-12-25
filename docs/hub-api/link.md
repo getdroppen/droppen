@@ -106,14 +106,20 @@ in `GET /api/cloud` and `POST /api/cloud/link`:
   or `broken`) and has no sign-in attempt in flight, `GET /api/cloud` does not
   contact any hub: it returns the known app origin (`https://my.droppen.app`)
   for the default hub (`api.droppen.app`), and the hub's own `https://`
-  (`http://` on loopback) origin for any other hub.
+  (`http://` on loopback) origin for any other hub. While `removed`, `hub`
+  stays the hub this computer was enrolled on, and `hubWeb` is the default
+  hub's known origin (where signing in again starts).
 - `POST /api/cloud/link` — and `GET /api/cloud` while the computer is enrolling
   or enrolled (`enrolling`, `linked`, `not_hosting`) — asks the hub for
   `GET /.well-known/droppen-hub` (`http.md`) and takes its `app`
   (`https://my.droppen.app` for `api.droppen.app`) when it is a plain `https`
   origin (`http` only for a loopback test hub) whose host is the hub's own, a
-  subdomain of it, or a sibling under the hub's parent domain, and the
-  document's `origin`, when it has one, is the hub the computer dialled.
+  subdomain of it, or — when the hub host is not an IP address and its parent
+  domain has at least two labels ending in a label longer than two letters —
+  that parent domain itself or any name under it (for `api.droppen.app`,
+  `droppen.app`, `my.droppen.app`, or deeper names under `droppen.app`; a hub
+  on `api.example.io` or `api.example.co.uk` cannot name `my.*` siblings), and
+  the document's `origin`, when it has one, is the hub the computer dialled.
 - Anything else — no document (a hub that serves one host), a redirect, an
   answer it does not take, or the hub out of reach — falls back to the known
   app origin (`https://my.droppen.app`) for the default hub, and to the hub's

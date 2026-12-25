@@ -254,13 +254,13 @@ async fn fetch(hub: &str) -> Found {
             let app = doc.as_ref().and_then(|doc| app_origin(doc, hub));
             match (&app, doc.is_some()) {
                 (Some(app), _) => tracing::info!(%hub, %app, "the hub's sign-in page is at its app origin"),
-                (None, true) => tracing::warn!(%hub, "the hub's discovery document names no app origin this device takes; signing in on the hub's own origin"),
-                (None, false) => tracing::debug!(%hub, %status, "the hub has no discovery document; signing in on its own origin"),
+                (None, true) => tracing::warn!(%hub, fallback = %known_web_origin(hub), "the hub's discovery document names no app origin this device takes; falling back to known web origin"),
+                (None, false) => tracing::debug!(%hub, %status, fallback = %known_web_origin(hub), "the hub has no discovery document; falling back to known web origin"),
             }
             Found { app, answered: true }
         }
         _ => {
-            tracing::debug!(%hub, "the hub's discovery document did not come; signing in on its own origin for now");
+            tracing::debug!(%hub, fallback = %known_web_origin(hub), "the hub's discovery document did not come; falling back to known web origin for now");
             NOTHING
         }
     }

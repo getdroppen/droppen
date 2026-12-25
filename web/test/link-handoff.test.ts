@@ -326,8 +326,10 @@ test("when POST /api/cloud/link resolves another hubWeb than status assumed, the
   opener.close();
 
   // If the user already closed the popup before start() resolves with a different hubWeb,
-  // opener falls back to `blocked` and reopen() opens the resolved hubWeb.
+  // opener must not claim the browser blocked it: it transitions to `closed`, and
+  // reopen() opens the resolved hubWeb.
   let resolveClosed!: (attempt: typeof ATTEMPT) => void;
+  const closedStates: string[] = [];
   const openerClosed = new LinkOpener({
     win,
     start: () =>
@@ -336,8 +338,10 @@ test("when POST /api/cloud/link resolves another hubWeb than status assumed, the
       }),
     finish: async () => ({ machine: "m-2", account: "a-1" }),
     cancel: async () => {},
-    onState: () => {},
-    pollMs: 10_000,
+    onState: (s) => {
+      closedStates.push(s.kind);
+    },
+    pollMs: 5,
   });
   t.after(() => openerClosed.close());
   openerClosed.open("https://hub.example");
@@ -345,8 +349,10 @@ test("when POST /api/cloud/link resolves another hubWeb than status assumed, the
   closedPopup.closed = true;
   resolveClosed({ ...ATTEMPT, hubWeb: "https://app.hub.example" });
   await tick();
+  await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual(closedPopup.replacedUrls, [], "does not navigate an already-closed popup");
-  assert.equal(openerClosed.current.kind, "blocked");
+  assert.ok(!closedStates.includes("blocked"), `closed popup must not report blocked: ${closedStates}`);
+  assert.equal(openerClosed.current.kind, "closed");
   openerClosed.reopen();
   assert.equal(popups.at(-1)!.url, "https://app.hub.example/link?v=1");
   assert.equal(openerClosed.current.kind, "waiting");
