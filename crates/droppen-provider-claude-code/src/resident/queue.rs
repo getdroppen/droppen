@@ -465,6 +465,7 @@ impl Driver {
                 ladder: Some(0),
                 provisional: false,
                 rotation_attempt: 0,
+                asked_at_ms: None,
             });
             self.set_phase(Phase::Working);
             self.arm(seq, 1, false);

@@ -297,7 +297,16 @@ async fn a_timed_out_usage_probe_exits_gracefully_with_sigterm() {
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
     let roots = ProbeRoots::of(&droppen_instance::paths::Paths::new(home.path().to_path_buf()));
-    let result = claude_usage_with(&roots, &fake, None, Duration::from_millis(250)).await;
+    let result = claude_usage_with(
+        &roots,
+        &fake,
+        None,
+        ProbeTimeouts {
+            usage: Duration::from_millis(250),
+            status: Duration::from_millis(250),
+        },
+    )
+    .await;
     assert_eq!(result.error, Some(QuotaProbeError::ProbeFailed));
     assert!(result.windows.is_empty());
     assert_eq!(std::fs::read_to_string(&flushed).expect("SIGTERM flush marker").trim(), "saved");
@@ -308,8 +317,7 @@ async fn a_timed_out_usage_probe_exits_gracefully_with_sigterm() {
 const NO_WINDOWS: &str = r#"{"type":"result","is_error":false,"result":"Total cost:            $0.0000\nTotal duration (API):  0s"}"#;
 
 /// A `claude` that answers `/usage` with `usage` and runs `status`, a line of
-/// shell, for `auth status`. It keeps a list of its calls, and what each was
-/// started with.
+/// shell, for `auth status`. It keeps a list of its calls.
 struct FakeCli {
     home: tempfile::TempDir,
     program: std::path::PathBuf,
@@ -317,6 +325,11 @@ struct FakeCli {
 
 impl FakeCli {
     fn new(usage: &str, status: &str) -> Self {
+        Self::noting("", usage, status)
+    }
+
+    /// One that also runs `note`, a line of shell, at the start of every call.
+    fn noting(note: &str, usage: &str, status: &str) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().expect("tempdir");
         let program = home.path().join("fake-claude.sh");
@@ -324,7 +337,7 @@ impl FakeCli {
             r#"#!/bin/sh
 notes='{notes}'
 printf '%s\n' "$*" >> "$notes/calls"
-{{ pwd -P; env | grep -v '^_=' | sort; }} > "$notes/started-$1"
+{note}
 if [ "$1" != auth ]; then
   printf '%s\n' '{usage}'
   exit 0
@@ -333,19 +346,27 @@ fi
 "#,
             notes = home.path().display(),
         );
-        std::fs::write(&program, script).expect("write script");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // Copied into place by another process: executing a file this one wrote
+        // can fail with ETXTBSY while another test's fork still holds a copy of
+        // its write descriptor.
+        let draft = home.path().join("draft");
+        std::fs::write(&draft, script).expect("write script");
+        std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let copied = std::process::Command::new("cp").arg(&draft).arg(&program).status();
+        assert!(copied.expect("cp runs").success());
         Self { home, program }
     }
 
-    /// Probe it with a time limit that a loaded machine keeps too.
+    /// Probe it with time limits that a loaded machine keeps too.
     async fn probe(&self, config_dir: Option<&Path>) -> UsageProbe {
-        self.probe_within(config_dir, Duration::from_secs(20)).await
+        self.probe_within(config_dir, Duration::from_secs(60)).await
     }
 
-    async fn probe_within(&self, config_dir: Option<&Path>, timeout: Duration) -> UsageProbe {
+    /// Probe it with a time limit on `auth status`.
+    async fn probe_within(&self, config_dir: Option<&Path>, status: Duration) -> UsageProbe {
         let roots = ProbeRoots::of(&droppen_instance::paths::Paths::new(self.home.path().to_path_buf()));
-        claude_usage_with(&roots, &self.program, config_dir, timeout).await
+        let usage = Duration::from_secs(60);
+        claude_usage_with(&roots, &self.program, config_dir, ProbeTimeouts { usage, status }).await
     }
 
     fn note(&self, name: &str) -> String {
@@ -409,7 +430,8 @@ async fn a_login_without_windows_is_signed_out_only_when_the_cli_says_so() {
 #[tokio::test]
 async fn both_questions_are_asked_of_the_same_login() {
     for own_config_dir in [false, true] {
-        let cli = FakeCli::new(NO_WINDOWS, r#"echo '{"loggedIn": true}'"#);
+        let started = r#"{ pwd -P; env | grep -v '^_=' | sort; } > "$notes/started-$1""#;
+        let cli = FakeCli::noting(started, NO_WINDOWS, r#"echo '{"loggedIn": true}'"#);
         let account = cli.home.path().join("account");
         std::fs::create_dir(&account).expect("config dir");
         cli.probe(own_config_dir.then_some(account.as_path())).await;
@@ -437,20 +459,25 @@ async fn a_reading_or_a_rate_limit_asks_nothing_more() {
     assert_eq!(limited.calls(), [USAGE_ARGS.join(" ")]);
 }
 
-/// A CLI that never says who is signed in does not hold up the probe, leaves no
-/// process behind, and has not said that nobody is.
+/// A CLI that never says who is signed in does not hold up the probe for as long
+/// as `/usage` may take, leaves no process behind, and has not said that nobody
+/// is.
 #[tokio::test]
 async fn a_status_that_never_comes_is_ended_and_says_nothing() {
-    let cli = FakeCli::new(NO_WINDOWS, r#"echo "$$" > "$notes/pid"; exec sleep 60"#);
+    let cli = FakeCli::new(
+        NO_WINDOWS,
+        r#"echo "$$" > "$notes/pid.tmp"; mv "$notes/pid.tmp" "$notes/pid"; exec sleep 120"#,
+    );
     let started = std::time::Instant::now();
-    let probe = cli.probe_within(None, Duration::from_secs(2)).await;
+    let probe = cli.probe_within(None, STATUS_TIMEOUT).await;
     assert_eq!(probe.error, Some(QuotaProbeError::ProbeFailed));
     assert!(started.elapsed() < Duration::from_secs(30), "took {:?}", started.elapsed());
 
     let pid: libc::pid_t = cli.note("pid").trim().parse().expect("the status command ran");
     // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
-    let gone = unsafe { libc::kill(pid, 0) } == -1;
-    assert!(gone, "the process was ended and reaped");
+    let sent = unsafe { libc::kill(pid, 0) };
+    let errno = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!((sent, errno), (-1, Some(libc::ESRCH)), "the process was ended and reaped");
 }
 
 /// The CLI names the person and their organization beside the answer. None of

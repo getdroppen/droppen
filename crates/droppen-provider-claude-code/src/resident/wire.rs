@@ -236,6 +236,32 @@ pub(super) enum Wake {
     Deadline(DeadlineKind),
 }
 
+/// How a turn ended: claude's `result` line.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ResultEvent {
+    pub(super) is_error: bool,
+    pub(super) subtype: String,
+    pub(super) detail: Option<String>,
+    /// `api_error_status`: the HTTP status behind a failed turn, when the
+    /// CLI says — 429 beside "You've hit your session limit".
+    pub(super) api_status: Option<u16>,
+    /// Whether the model wrote anything this turn: `usage.output_tokens` above
+    /// zero.
+    pub(super) has_output: bool,
+}
+
+impl ResultEvent {
+    /// Whether the model answered this turn to its end.
+    ///
+    /// Each field alone says too little. A command the CLI runs by itself
+    /// (`/usage`, `/model`) is a success without a request to the API. A turn
+    /// that broke off has output from the steps before, and says so in its
+    /// subtype, not always in `is_error`.
+    pub(super) fn is_answer(&self) -> bool {
+        !self.is_error && self.subtype == "success" && self.has_output
+    }
+}
+
 /// The handful of things the driver acts on, out of everything claude writes.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Event {
@@ -255,18 +281,7 @@ pub(super) enum Event {
     /// [`Event::Housekeeping`].
     PermissionMode { mode: String },
     /// The turn is over.
-    Result {
-        is_error: bool,
-        subtype: String,
-        detail: Option<String>,
-        /// `api_error_status`: the HTTP status behind a failed turn, when the
-        /// CLI says — 429 beside "You've hit your session limit".
-        api_status: Option<u16>,
-        /// Whether the model said anything this turn: `usage.output_tokens`
-        /// above zero. A command the CLI runs by itself (`/usage`, `/model`) is
-        /// a success too, without a request to the API.
-        answered: bool,
-    },
+    Result(ResultEvent),
     /// A `rate_limit_event` that is a refusal rather than a reading.
     ///
     /// claude writes one before nearly every turn, almost always saying
@@ -470,7 +485,7 @@ pub(super) fn classify_value(value: &Value) -> Event {
         // replay may read one as the main thread doing something.
         Some("system") => Event::Housekeeping,
         Some("assistant") | Some("user") if value.get("parent_tool_use_id").is_none_or(Value::is_null) => Event::Speech,
-        Some("result") => Event::Result {
+        Some("result") => Event::Result(ResultEvent {
             is_error: value.get("is_error").and_then(Value::as_bool).unwrap_or(false),
             subtype: value.get("subtype").and_then(Value::as_str).unwrap_or("an error").to_string(),
             detail: value.get("result").and_then(Value::as_str).map(str::to_owned),
@@ -478,11 +493,11 @@ pub(super) fn classify_value(value: &Value) -> Event {
                 .get("api_error_status")
                 .and_then(Value::as_u64)
                 .and_then(|status| u16::try_from(status).ok()),
-            answered: value
+            has_output: value
                 .pointer("/usage/output_tokens")
                 .and_then(Value::as_u64)
                 .is_some_and(|tokens| tokens > 0),
-        },
+        }),
         // `allowed` and `allowed_warning` are readings, and a line with no
         // status is not a refusal either; either one is worth something only
         // for the windows it carries.

@@ -678,43 +678,53 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
     );
     assert_eq!(
         classify(r#"{"type":"result","subtype":"success","is_error":false,"result":"hi"}"#),
-        Event::Result {
+        Event::Result(ResultEvent {
             is_error: false,
             subtype: "success".into(),
             detail: Some("hi".into()),
             api_status: None,
-            answered: false,
-        }
+            has_output: false,
+        })
     );
     assert_eq!(
         classify(r#"{"type":"result"}"#),
-        Event::Result {
+        Event::Result(ResultEvent {
             is_error: false,
             subtype: "an error".into(),
             detail: None,
             api_status: None,
-            answered: false,
-        },
+            has_output: false,
+        }),
         "a result stripped of every field is still the end of the turn"
     );
 }
 
-/// A turn the model spoke in and a command the CLI ran by itself both end in a
-/// `success`. The words the model wrote tell them apart: `/usage`, `/cost` and
-/// `/model` send no request, and their `result` counts none.
+/// Three ways to end a turn look alike in part: the model answered, the CLI ran
+/// a command by itself, and the turn broke off. `/usage`, `/cost` and `/model`
+/// send no request, and their `result` counts no words of the model.
 #[test]
-fn only_a_result_with_output_tokens_says_that_the_model_answered() {
-    let answered = |usage: &str| match classify(&format!(r#"{{"type":"result","subtype":"success","is_error":false{usage}}}"#)) {
-        Event::Result { answered, .. } => answered,
+fn only_a_finished_result_with_output_is_an_answer() {
+    let is_answer = |fields: &str| match classify(&format!(r#"{{"type":"result"{fields}}}"#)) {
+        Event::Result(result) => result.is_answer(),
         other => panic!("a result, got {other:?}"),
     };
-    assert!(answered(r#","usage":{"input_tokens":3,"output_tokens":12}"#));
-    assert!(
-        !answered(r#","usage":{"input_tokens":0,"output_tokens":0}"#),
-        "a command the CLI ran by itself"
-    );
-    assert!(!answered(r#","usage":{}"#));
-    assert!(!answered(""), "a result that does not say is not taken for an answer");
+    let words = r#","usage":{"input_tokens":3,"output_tokens":12}"#;
+    let success = r#","subtype":"success","is_error":false"#;
+    assert!(is_answer(&format!("{success}{words}")));
+    for no_words in [r#","usage":{"input_tokens":0,"output_tokens":0}"#, r#","usage":{}"#, ""] {
+        assert!(
+            !is_answer(&format!("{success}{no_words}")),
+            "a command, or one that does not say: {no_words}"
+        );
+    }
+    for broken_off in [
+        r#","subtype":"success","is_error":true"#,
+        r#","subtype":"error_during_execution","is_error":false"#,
+        r#","subtype":"error_max_turns""#,
+        "",
+    ] {
+        assert!(!is_answer(&format!("{broken_off}{words}")), "output, and then an end like {broken_off}");
+    }
 }
 
 /// The limit log's two claude inputs, as claude 2.1.266 writes them.
@@ -729,13 +739,13 @@ fn a_limit_result_and_a_refused_rate_limit_event_are_read_for_the_log() {
         classify(
             r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"You've hit your session limit · resets 2:30am (Asia/Tokyo)"}"#
         ),
-        Event::Result {
+        Event::Result(ResultEvent {
             is_error: true,
             subtype: "success".into(),
             detail: Some("You've hit your session limit · resets 2:30am (Asia/Tokyo)".into()),
             api_status: Some(429),
-            answered: false,
-        }
+            has_output: false,
+        })
     );
 
     let rejected = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1789534200,"rateLimitType":"five_hour"},"uuid":"u","session_id":"s"}"#;

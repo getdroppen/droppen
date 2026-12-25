@@ -537,9 +537,9 @@ fn rest_on(registry: &RunHost, account: &str, class: LimitClass, scope: &str, un
         .expect("rest");
 }
 
-/// Rest `account` on a refused credential, as a session that got a 401 does.
-/// Such a rest has no end of its own.
-fn refuse_credential(host: &RunHost, account: &str) {
+/// Rest `account` on a refused credential, as a session that got a 401 at
+/// `at_ms` does. Such a rest has no end of its own.
+fn refuse_credential(host: &RunHost, account: &str, at_ms: i64) {
     host.accounts
         .limit_log()
         .record(
@@ -557,7 +557,7 @@ fn refuse_credential(host: &RunHost, account: &str) {
                 reason: "Failed to authenticate".into(),
                 may_rest: true,
             },
-            rest::now_ms(),
+            at_ms,
         )
         .expect("rest");
 }
@@ -569,60 +569,104 @@ fn signed_out_marks(host: &RunHost, account: &str, login: &UsageLogin) -> (bool,
     (refused.is_some(), host.quota.is_unhealed_not_logged_in(login))
 }
 
-/// A claude whose first message is a command it runs by itself, such as
-/// `/usage`, and whose later ones the model answers, each when `$GO` lets it.
-/// Every `result` is as claude 2.1.354 writes it, less the fields nothing here
-/// reads.
-const COMMAND_THEN_ANSWERS: &str = r#"
-turns=0
+/// Mark a login signed out both ways, as of `at_ms` and no other time.
+fn mark_signed_out(host: &RunHost, account: &str, login: &UsageLogin, at_ms: i64) {
+    host.accounts.limit_log().clear(account, None).expect("clear");
+    refuse_credential(host, account, at_ms);
+    let reading = login.reading_file(&host.paths).expect("a place for its reading");
+    readings::update(&reading, |shared| shared.record_probe(UsageProbe::not_logged_in(), at_ms)).expect("a verdict");
+    assert_eq!(signed_out_marks(host, account, login), (true, true));
+}
+
+const HOUR_MS: i64 = 3600 * 1000;
+
+/// A claude that ends each turn when `$GO` lets it, as its message says: with a
+/// command it runs by itself, by breaking off after some output, or with an
+/// answer. Every `result` is as claude 2.1.354 writes it, less the fields
+/// nothing here reads.
+const COMMANDS_AND_ANSWERS: &str = r#"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
-  case "$line" in *control_request*) continue ;; esac
-  turns=$((turns + 1))
+  case "$line" in
+    *control_request*) continue ;;
+    */usage*) subtype=success tokens=0 ;;
+    *break-off*) subtype=error_during_execution tokens=12 ;;
+    *) subtype=success tokens=12 ;;
+  esac
   await_go
   rm -f "$GO"
-  if [ "$turns" = 1 ]; then tokens=0; else tokens=12; fi
-  printf '{"type":"result","subtype":"success","is_error":false,"usage":{"output_tokens":%s}}\n' "$tokens"
+  printf '{"type":"result","subtype":"%s","is_error":false,"usage":{"output_tokens":%s}}\n' "$subtype" "$tokens"
 done
 "#;
 
-/// Mark a login signed out both ways, and run a local command, a turn the model
-/// answers and one more in a session on it: `account`, or the user's own
-/// `~/.claude` for none. [`signed_out_marks`] after the command, and after the
-/// answer.
-async fn marks_after_a_command_and_an_answer(home: tempfile::TempDir, account: Option<&str>) -> [(bool, bool); 2] {
-    let live = Fingerprint {
-        account: account.map(str::to_owned),
-        ..Default::default()
-    };
-    let harness = Harness::rotating(home, COMMAND_THEN_ANSWERS, live.clone()).await;
-    let host = &harness.registry.host;
-    let id = account.unwrap_or(rest::LOCAL_CLAUDE);
-    let login = account.map_or(UsageLogin::Local, |id| UsageLogin::Account(id.to_owned()));
-    refuse_credential(host, id);
-    let reading = login.reading_file(&host.paths).expect("a place for its reading");
-    readings::update(&reading, |shared| shared.record_probe(UsageProbe::not_logged_in(), rest::now_ms())).expect("a verdict");
-    assert_eq!(signed_out_marks(host, id, &login), (true, true));
-    until("the init", || harness.state().phase == Phase::Idle).await;
+/// A session under [`COMMANDS_AND_ANSWERS`], on `account` or on the user's own
+/// `~/.claude` for none.
+struct MarkedLogin {
+    harness: Harness,
+    live: Fingerprint,
+    account: String,
+    login: UsageLogin,
+    sent: usize,
+}
 
-    let mut marks = Vec::new();
-    for (turn, text) in ["/usage", "hello", "again"].into_iter().enumerate() {
-        harness.send_with(text, harness.recipe(live.clone()));
-        // A message reaches claude only when the driver is done with the turn
-        // before it, so what that turn did to the marks is there to be read.
-        until("the message to reach claude", || harness.seen().len() == turn + 1).await;
-        marks.push(signed_out_marks(host, id, &login));
-        harness.release();
-        until("the turn to end", || harness.state().phase == Phase::Idle).await;
+impl MarkedLogin {
+    async fn new(home: tempfile::TempDir, account: Option<&str>, claude: &str) -> Self {
+        let live = Fingerprint {
+            account: account.map(str::to_owned),
+            ..Default::default()
+        };
+        let harness = Harness::rotating(home, claude, live.clone()).await;
+        until("the init", || harness.state().phase == Phase::Idle).await;
+        Self {
+            harness,
+            live,
+            account: account.unwrap_or(rest::LOCAL_CLAUDE).to_owned(),
+            login: account.map_or(UsageLogin::Local, |id| UsageLogin::Account(id.to_owned())),
+            sent: 0,
+        }
     }
-    [marks[1], marks[2]]
+
+    fn mark(&self, at_ms: i64) {
+        mark_signed_out(&self.harness.registry.host, &self.account, &self.login, at_ms);
+    }
+
+    /// Send a message and wait until claude has it. A message reaches claude only
+    /// when the driver is done with the turn before it, so what that turn did to
+    /// the marks is there to be read: they are what comes back.
+    async fn ask(&mut self, text: &str) -> (bool, bool) {
+        self.sent += 1;
+        self.harness.send_with(text, self.harness.recipe(self.live.clone()));
+        until("the message to reach claude", || self.harness.seen().len() == self.sent).await;
+        signed_out_marks(&self.harness.registry.host, &self.account, &self.login)
+    }
+
+    /// Let claude end the turn it is in.
+    async fn finish(&self) {
+        self.harness.release();
+        until("the turn to end", || self.harness.state().phase == Phase::Idle).await;
+    }
+}
+
+/// The marks an hour old, after a local command, after a turn that broke off,
+/// and after one the model answered.
+async fn marks_after_each_kind_of_turn(home: tempfile::TempDir, account: Option<&str>) -> [(bool, bool); 3] {
+    let mut session = MarkedLogin::new(home, account, COMMANDS_AND_ANSWERS).await;
+    session.mark(rest::now_ms() - HOUR_MS);
+    session.ask("/usage").await;
+    let mut marks = [(false, false); 3];
+    for (slot, next) in marks.iter_mut().zip(["break-off", "hello", "again"]) {
+        session.finish().await;
+        *slot = session.ask(next).await;
+    }
+    session.finish().await;
+    marks
 }
 
 /// The user's own login was refused, and then they signed in again, or mended a
 /// key in `~/.claude/settings.json`. This server sees neither. The next turn the
 /// model answers is the proof, for the account that stands for that login and
-/// for a session with no account at all; a command the CLI runs by itself is
-/// none, because it succeeds signed out too.
+/// for a session with no account at all. A command the CLI runs by itself is
+/// none, because it succeeds signed out too, and nor is a turn that broke off.
 #[tokio::test]
 async fn an_answered_turn_ends_the_signed_out_marks_of_the_users_own_login() {
     use droppen_accounts::store::{AccountsStore, Credential};
@@ -632,15 +676,55 @@ async fn an_answered_turn_ends_the_signed_out_marks_of_the_users_own_login() {
         .create("Local login", AccountProvider::Claude, Credential::Local)
         .await
         .expect("account");
-    let still_marked_then_not = [(true, true), (false, false)];
+    let only_the_answer_ends_them = [(true, true), (true, true), (false, false)];
     assert_eq!(
-        marks_after_a_command_and_an_answer(home, Some(&local.id)).await,
-        still_marked_then_not,
+        marks_after_each_kind_of_turn(home, Some(&local.id)).await,
+        only_the_answer_ends_them,
         "the local account"
     );
 
     let home = tempfile::tempdir().expect("tempdir");
-    assert_eq!(marks_after_a_command_and_an_answer(home, None).await, still_marked_then_not, "no account");
+    assert_eq!(marks_after_each_kind_of_turn(home, None).await, only_the_answer_ends_them, "no account");
+}
+
+/// The login is lost while a long turn runs, and another session or a probe
+/// finds out. That turn's end is no news about the login; the next turn's is.
+#[tokio::test]
+async fn an_answered_turn_keeps_the_marks_made_while_it_ran() {
+    let mut session = MarkedLogin::new(tempfile::tempdir().expect("tempdir"), None, COMMANDS_AND_ANSWERS).await;
+    session.ask("a long one").await;
+    session.mark(rest::now_ms());
+    session.finish().await;
+    assert_eq!(session.ask("the next one").await, (true, true), "after the turn they were made in");
+
+    // As if the message had come an hour after the marks, not at once.
+    session.mark(rest::now_ms() - HOUR_MS);
+    session.finish().await;
+    assert_eq!(session.ask("and another").await, (false, false), "after a turn begun later");
+    session.finish().await;
+}
+
+/// Nothing tells when claude began a turn of its own, so its answer cannot be
+/// told to be newer than a mark.
+#[tokio::test]
+async fn a_turn_claude_opened_by_itself_keeps_the_marks() {
+    let wakes_first = format!(
+        r#"
+await_go
+rm -f "$GO"
+printf '%s\n' '{{"type":"assistant","message":{{}}}}'
+await_file end
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"usage":{{"output_tokens":12}}}}'
+{COMMANDS_AND_ANSWERS}"#
+    );
+    let mut session = MarkedLogin::new(tempfile::tempdir().expect("tempdir"), None, &wakes_first).await;
+    session.mark(rest::now_ms() - HOUR_MS);
+    session.harness.release();
+    until("claude's own turn", || session.harness.state().phase == Phase::Working).await;
+    session.harness.nudge("end");
+    until("its end", || session.harness.state().phase == Phase::Idle).await;
+    assert_eq!(session.ask("hello").await, (true, true));
+    session.finish().await;
 }
 
 /// A stored credential is replaced through this server, which ends its marks
@@ -652,8 +736,8 @@ async fn an_answered_turn_does_not_end_the_marks_of_a_stored_credential() {
         let home = tempfile::tempdir().expect("tempdir");
         let (accounts, _) = accounts_in(home.path(), &[("a@work", oauth)], None).await;
         assert_eq!(
-            marks_after_a_command_and_an_answer(home, Some(&accounts[0].id)).await,
-            [(true, true); 2],
+            marks_after_each_kind_of_turn(home, Some(&accounts[0].id)).await,
+            [(true, true); 3],
             "oauth: {oauth}"
         );
     }

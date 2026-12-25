@@ -174,13 +174,7 @@ impl Driver {
                 self.note_cli_permission(Some(mode.clone()));
                 self.on_mode_report(&mode).await;
             }
-            Event::Result {
-                is_error,
-                subtype,
-                detail,
-                api_status,
-                answered,
-            } => self.on_result(is_error, &subtype, detail.as_deref(), api_status, answered).await,
+            Event::Result(result) => self.on_result(result).await,
             // Recorded and nothing else: the turn it precedes runs, or fails,
             // exactly as it would have. The refusal's windows are a reading
             // like any other.
@@ -652,6 +646,7 @@ impl Driver {
                         ladder: None,
                         provisional: false,
                         rotation_attempt: 0,
+                        asked_at_ms: None,
                     };
                     self.close_turn(&turn, InjectionRunState::Failed, Some(detailed.clone()));
                 } else if gave_up {
@@ -666,6 +661,7 @@ impl Driver {
                         ladder: None,
                         provisional: false,
                         rotation_attempt: 0,
+                        asked_at_ms: None,
                     };
                     self.close_turn(&turn, InjectionRunState::Failed, Some(detailed.clone()));
                 }
@@ -692,6 +688,7 @@ impl Driver {
                 ladder: None,
                 provisional: false,
                 rotation_attempt: 0,
+                asked_at_ms: None,
             };
             self.close_turn(
                 &turn,
