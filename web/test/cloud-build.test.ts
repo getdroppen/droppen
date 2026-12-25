@@ -9,13 +9,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { RETIRING_WORKER, cloudConfig, contentSecurityPolicy, headersFile, hubDocument, markShell, writeCloudBuild } from "../build/cloud-mode.js";
-import { PLUGIN_FRAME_CSP, PLUGIN_FRAME_HTML } from "../build/plugin-frame.js";
+import { PLUGIN_FRAME_HTML } from "../build/plugin-frame.js";
 import { fillServiceWorker } from "../build/service-worker.js";
 // @ts-expect-error -- plain .mjs without types; runs under tsx.
 import { createStatic, headersFor, parseHeaders } from "../../e2e/server/static.mjs";
 
 const SHELL = '<!doctype html><html><head><meta charset="UTF-8" /><script>boot()</script></head><body><div id="root"></div></body></html>';
 const HASH = `'sha256-${createHash("sha256").update("boot()").digest("base64")}'`;
+/**
+ * The plugin frame's policy (docs/plugins/cloud.md §2), written out rather than
+ * read from the build: whoever loosens any part of it there has to do it here too.
+ */
+const FRAME_POLICY =
+  "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:; connect-src 'none'; frame-ancestors 'self'";
 /** The hub's documented hosts route (docs/hub-api/http.md). */
 const HOSTS_PATH = "/.well-known/droppen-hub";
 const config = cloudConfig({ DROPPEN_WEB_MODE: "cloud" });
@@ -124,7 +130,7 @@ test("on the app host each page goes with its own policy: the plugin frame's wit
     const answer = answers(dir);
     const { "content-security-policy": app, ...rest } = answer("/").headers;
     assert.equal(app, contentSecurityPolicy(page, config!));
-    assert.deepEqual(answer("/plugin-frame.html"), { body: PLUGIN_FRAME_HTML, headers: { ...rest, "content-security-policy": PLUGIN_FRAME_CSP } });
+    assert.deepEqual(answer("/plugin-frame.html"), { body: PLUGIN_FRAME_HTML, headers: { ...rest, "content-security-policy": FRAME_POLICY } });
     // No file has these names, the frame's without `.html` among them: they are the app.
     for (const path of ["/index.html", "/sessions/x", "/plugin-frame", "/plugin-frame/", "/plugin-frame/x"]) assert.deepEqual(answer(path), answer("/"), path);
   } finally {
@@ -139,7 +145,7 @@ test("on the site host, which moves the plugin frame to its name without `.html`
   const rules = parseHeaders(headersFile(SHELL, site));
   const { "content-security-policy": policy, ...rest } = headersFor(rules, "/");
   assert.equal(policy, contentSecurityPolicy(SHELL, site));
-  for (const path of ["/plugin-frame.html", "/plugin-frame"]) assert.deepEqual(headersFor(rules, path), { ...rest, "content-security-policy": PLUGIN_FRAME_CSP }, path);
+  for (const path of ["/plugin-frame.html", "/plugin-frame"]) assert.deepEqual(headersFor(rules, path), { ...rest, "content-security-policy": FRAME_POLICY }, path);
   for (const path of ["/index.html", "/download", "/plugin-frame/x"]) assert.deepEqual(headersFor(rules, path), headersFor(rules, "/"), path);
   assert.doesNotMatch(readFileSync(new URL("../wrangler.www.jsonc", import.meta.url), "utf8"), /html_handling/);
 });

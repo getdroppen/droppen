@@ -42,30 +42,35 @@ test.describe("app on my.", () => {
   test("the page can open the plugin frame, which gets the frame's policy: an origin of its own, and no network", async ({ page }) => {
     await page.goto(`${APP}/signin`);
     const answered = page.waitForResponse(`${APP}/plugin-frame.html`);
-    const inside = await page.evaluate(
-      () =>
-        new Promise((done) => {
-          const frame = document.createElement("iframe");
-          frame.setAttribute("sandbox", "allow-scripts");
-          frame.src = "/plugin-frame.html";
-          frame.onload = () => {
-            const { port1, port2 } = new MessageChannel();
-            port1.onmessage = (event) => done(event.data);
-            // `no-cors`: only the policy refuses that request, not the origin it comes from.
-            const runtimeCode = `export async function bootFrame(port) {
-              const network = await fetch("/", { mode: "no-cors" }).then(() => "answered", () => "refused");
-              port.postMessage({ origin: self.origin, network });
-            }`;
-            frame.contentWindow!.postMessage({ type: "droppen-plugin-init", runtimeCode }, "*", [port2]);
-          };
-          document.body.append(frame);
-          setTimeout(() => done("the frame did not answer"), 10_000);
-        }),
-    );
-    // The policy must be the answer's own: the element's `sandbox` alone already makes the origin `null`.
+    const open = (sandbox: string | null) =>
+      page.evaluate(
+        (sandbox) =>
+          new Promise((done) => {
+            const frame = document.createElement("iframe");
+            if (sandbox !== null) frame.setAttribute("sandbox", sandbox);
+            frame.src = "/plugin-frame.html";
+            frame.onload = () => {
+              const { port1, port2 } = new MessageChannel();
+              port1.onmessage = (event) => done(event.data);
+              // `no-cors`: only the policy refuses that request, not the origin it comes from.
+              const runtimeCode = `export async function bootFrame(port) {
+                const network = await fetch("/", { mode: "no-cors" }).then(() => "answered", () => "refused");
+                port.postMessage({ origin: self.origin, network });
+              }`;
+              frame.contentWindow!.postMessage({ type: "droppen-plugin-init", runtimeCode }, "*", [port2]);
+            };
+            document.body.append(frame);
+            setTimeout(() => done("the frame did not answer"), 10_000);
+          }),
+        sandbox,
+      );
+    const alone = { origin: "null", network: "refused" };
+    // As the app opens it.
+    expect(await open("allow-scripts")).toEqual(alone);
     const response = await answered;
-    const sent = { status: response.status(), policy: await response.headerValue("content-security-policy") };
-    expect({ ...sent, inside }).toEqual({ status: 200, policy: PLUGIN_FRAME_CSP, inside: { origin: "null", network: "refused" } });
+    expect({ status: response.status(), policy: await response.headerValue("content-security-policy") }).toEqual({ status: 200, policy: PLUGIN_FRAME_CSP });
+    // Without the element's own `sandbox`: the answer's policy does it by itself.
+    expect(await open(null)).toEqual(alone);
   });
 
   test("the plugin frame's address without `.html` is the app, with the app's policy", async ({ page }) => {
