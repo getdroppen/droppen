@@ -8,16 +8,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { components } from "../src/api/schema.js";
 import {
+  classifyModelTransition,
   commitCustomModel,
   CUSTOM_MODEL,
   defaultEffortOf,
+  displayedModelId,
   effortsOf,
   EFFORT_FALLBACK,
+  isModelSetByAccount,
   judgeableRequest,
   MODEL_FALLBACK,
   modelDrift,
   modelOptions,
   resolveModel,
+  type ModelSnapshot,
 } from "../src/features/sessions/composer-controls.js";
 
 type ModelInfo = components["schemas"]["ModelInfo"];
@@ -43,6 +47,143 @@ test("a listed model is the active one, and the list is left alone", () => {
 test("a concrete claude id falls back to its tier alias", () => {
   assert.equal(resolveModel(claudeModels, "claude-opus-5", "claude").active.id, "opus");
   assert.equal(resolveModel(claudeModels, "claude-haiku-4-5-20251001", "claude").active.id, "haiku");
+});
+
+test("preserveExact keeps a concrete claude id verbatim on a fallback list and inherits its tier alias effort ladder", () => {
+  const { active, custom, options } = resolveModel(MODEL_FALLBACK.claude, "claude-opus-5-6", "claude", {
+    preserveExact: true,
+  });
+  assert.equal(active.id, "claude-opus-5-6");
+  assert.equal(custom, true);
+  assert.deepEqual(active.efforts, EFFORT_FALLBACK.claude);
+  assert.equal(active.defaultEffort, "medium");
+  assert.ok(options.some((m) => m.id === "claude-opus-5-6"));
+
+  // Haiku keeps its empty effort ladder even when preserved verbatim on a fallback list (no `--effort medium`).
+  const haiku = resolveModel(MODEL_FALLBACK.claude, "claude-haiku-4-5", "claude", { preserveExact: true });
+  assert.equal(haiku.active.id, "claude-haiku-4-5");
+  assert.deepEqual(effortsOf(haiku.active, "claude"), []);
+  assert.equal(defaultEffortOf(haiku.active, effortsOf(haiku.active, "claude")), null);
+
+  assert.equal(displayedModelId({ id: "opus", label: "claude-opus-5-6", efforts: null, defaultEffort: null }), "claude-opus-5-6");
+  assert.equal(displayedModelId({ id: "opus", label: "opus → glm-5-max", efforts: null, defaultEffort: null }), "opus");
+  assert.equal(displayedModelId({ id: "fable", label: "fable (latest)", efforts: null, defaultEffort: null }), "fable");
+});
+
+test("isModelSetByAccount distinguishes account-configured entries from unmapped fallback aliases", () => {
+  const namedEnv: ModelInfo[] = [
+    model("glm-5", { label: "glm-5" }),
+    model("fable"),
+    model("opus"),
+    model("sonnet", { label: "sonnet → glm-5-fast" }),
+    model("haiku", { efforts: [], defaultEffort: null }),
+  ];
+  assert.equal(isModelSetByAccount(namedEnv[0]!, namedEnv, "account_env"), true, "named ANTHROPIC_MODEL at head");
+  assert.equal(isModelSetByAccount(namedEnv[2]!, namedEnv, "account_env"), false, "unmapped opus (latest) is not set by account");
+  assert.equal(isModelSetByAccount(namedEnv[3]!, namedEnv, "account_env"), true, "remapped alias with arrow is set by account");
+  assert.equal(isModelSetByAccount(namedEnv[0]!, namedEnv, "cache"), false, "cache source is never account_env");
+  assert.equal(isModelSetByAccount(namedEnv[0]!, namedEnv, "fallback"), false, "fallback source is never account_env");
+});
+
+test("classifyModelTransition table covers every cause and model-pair combination", () => {
+  const snap = (over: Partial<ModelSnapshot> = {}): ModelSnapshot => ({
+    source: "claude",
+    agentKey: "claude",
+    accountKey: "acct-a",
+    modelId: "opus",
+    display: "claude-opus-5-6",
+    label: "claude-opus-5-6",
+    setByAccount: false,
+    ...over,
+  });
+
+  const cases: {
+    name: string;
+    prev: ModelSnapshot | null;
+    next: ModelSnapshot;
+    userPicked?: boolean;
+    currentNotice?: { from: string; to: string; reason: "account_sets" | "not_in_list" } | null;
+    wantNotice: { from: string; to: string; reason: "account_sets" | "not_in_list" } | null;
+  }[] = [
+    {
+      name: "initial mount emits no notice",
+      prev: null,
+      next: snap(),
+      wantNotice: null,
+    },
+    {
+      name: "user pick moving accounts via auto-rotation emits no notice",
+      prev: snap(),
+      next: snap({ accountKey: "acct-b", modelId: "sonnet", display: "claude-sonnet-5", label: "claude-sonnet-5" }),
+      userPicked: true,
+      wantNotice: null,
+    },
+    {
+      name: "switching ACP agent emits no notice",
+      prev: snap({ source: "acp", agentKey: "acp:alpha", accountKey: "", modelId: "alpha-m1", display: "alpha-m1", label: null }),
+      next: snap({ source: "acp", agentKey: "acp:beta", accountKey: "", modelId: "beta-m1", display: "beta-m1", label: null }),
+      wantNotice: null,
+    },
+    {
+      name: "switching CLI source emits no notice",
+      prev: snap(),
+      next: snap({ source: "codex", agentKey: "codex", accountKey: "__local__", modelId: "gpt-5.5", display: "gpt-5.5", label: null }),
+      wantNotice: null,
+    },
+    {
+      name: "late catalog update on same account preserves existing notice without creating a new one",
+      prev: snap({ modelId: "fable", display: "fable (latest)", label: "fable (latest)" }),
+      next: snap({ modelId: "opus", display: "claude-opus-5-6", label: "claude-opus-5-6" }),
+      wantNotice: null,
+    },
+    {
+      name: "account switch to account_env named model reports account_sets",
+      prev: snap(),
+      next: snap({ accountKey: "acct-env", modelId: "glm-5", display: "glm-5", label: "glm-5", setByAccount: true }),
+      wantNotice: { from: "claude-opus-5-6", to: "glm-5", reason: "account_sets" },
+    },
+    {
+      name: "account switch to account_env unmapped alias reports not_in_list, not account_sets",
+      prev: snap(),
+      next: snap({ accountKey: "acct-env", modelId: "opus", display: "opus (latest)", label: "opus (latest)", setByAccount: false }),
+      wantNotice: { from: "claude-opus-5-6", to: "opus (latest)", reason: "not_in_list" },
+    },
+    {
+      name: "account switch from fallback opus (latest) to cached opus claude-opus-5-6 suppresses notice",
+      prev: snap({ accountKey: "acct-gw", modelId: "opus", display: "opus (latest)", label: "opus (latest)" }),
+      next: snap({ accountKey: "acct-a", modelId: "opus", display: "claude-opus-5-6", label: "claude-opus-5-6", setByAccount: false }),
+      wantNotice: null,
+    },
+    {
+      name: "account switch from fallback opus (latest) to remapped opus -> glm-5-max still announces account_sets",
+      prev: snap({ accountKey: "acct-gw", modelId: "opus", display: "opus (latest)", label: "opus (latest)" }),
+      next: snap({ accountKey: "acct-env", modelId: "opus", display: "opus → glm-5-max", label: "opus → glm-5-max", setByAccount: true }),
+      wantNotice: { from: "opus (latest)", to: "opus → glm-5-max", reason: "account_sets" },
+    },
+    {
+      name: "account switch to cache list missing previous model reports not_in_list",
+      prev: snap(),
+      next: snap({ accountKey: "acct-team", modelId: "sonnet", display: "claude-sonnet-5", label: "claude-sonnet-5", setByAccount: false }),
+      wantNotice: { from: "claude-opus-5-6", to: "claude-sonnet-5", reason: "not_in_list" },
+    },
+    {
+      name: "switching back to the original model clears an active notice",
+      prev: snap({ accountKey: "acct-env", modelId: "glm-5", display: "glm-5", label: "glm-5", setByAccount: true }),
+      next: snap(),
+      currentNotice: { from: "claude-opus-5-6", to: "glm-5", reason: "account_sets" },
+      wantNotice: null,
+    },
+  ];
+
+  for (const c of cases) {
+    const got = classifyModelTransition({
+      prev: c.prev,
+      next: c.next,
+      userPicked: c.userPicked ?? false,
+      currentNotice: c.currentNotice ?? null,
+    });
+    assert.deepEqual(got, c.wantNotice, `${c.name}: notice`);
+  }
 });
 
 /**

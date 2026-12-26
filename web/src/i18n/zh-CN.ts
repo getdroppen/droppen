@@ -1872,4 +1872,11 @@ export const zhCN: Record<string, string> = {
   "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell?": "这台设备上你自己的 codex 登录已失效：在这台设备的终端里运行 `codex login`。API key 或自定义端点写在 shell 里？",
   "Add a Claude Code · env account": "添加 Claude Code · env 账号",
   "Add a Codex · env account": "添加 Codex · env 账号",
+  "Model list unavailable: check the model before you send": "无法读取模型列表：发送前请核对模型",
+  "This account does not publish a model list, so the options here are a fallback list. Confirm the model ID is supported by your account or gateway before sending, or choose custom to enter one.":
+    "此账号未提供模型列表，这里仅展示后备列表。发送前请确认该模型 ID 受你的账号或网关支持，或选「自定义…」手动输入。",
+  "Model changed from {{from}} to {{to}} — {{from}} is not in this account's list.":
+    "模型已从 {{from}} 变为 {{to}}——此账号的列表里没有 {{from}}。",
+  "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
+    "模型已从 {{from}} 变为 {{to}}——此账号指定了 {{to}}。",
 };

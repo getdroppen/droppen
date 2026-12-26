@@ -51,13 +51,14 @@ pub enum ModelListSource {
     Cache,
     /// The static list, because that cache was missing or unusable.
     Fallback,
-    /// The account's own environment block said which model it runs.
+    /// The account's own environment block said which model(s) it runs.
     ///
     /// Not a guess, and that is the whole reason it is not [`Self::Fallback`]:
     /// an env account pointed at somebody's own endpoint carries
-    /// `ANTHROPIC_MODEL`, and that variable *is* the model every session under
-    /// that account will run. Badging it as a fallback would tell the user the
-    /// one concrete id on the list is the least trustworthy thing on it.
+    /// `ANTHROPIC_MODEL` and/or `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`,
+    /// which name the exact model(s) sessions under that account will run.
+    /// Badging it as a fallback would tell the user the account's own
+    /// configuration is a static guess.
     AccountEnv,
 }
 

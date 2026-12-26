@@ -17,6 +17,7 @@ import {
   useLocalAccountSupport,
   useQuota,
   useStartRecheck,
+  useWatchEmptyAccounts,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import { errorText } from "@/api/errors";
@@ -32,6 +33,7 @@ import { AttachmentNotices, usePressedStart } from "@/features/sessions/use-pres
 import {
   ComposerChoiceChips,
   ComposerSelect,
+  ModelChangeNotice,
   useComposerChoice,
   useComposerStart,
 } from "@/features/sessions/composer-controls";
@@ -77,6 +79,7 @@ export function ChatHome() {
   });
   const legacyMode = localSupportReady && !localAccountsSupported;
   const noAccounts = backend !== "api" && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;
+  useWatchEmptyAccounts(noAccounts);
   const [accountChoice, setAccountChoice] = useState<string | null>(null);
   const pickedLegacyLocal = legacyMode && accountChoice === "__legacy_local__";
   const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
@@ -86,12 +89,17 @@ export function ChatHome() {
   const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
   const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
   const legacyLocal = legacyMode ? localLoginOf(accountList, cliSource) : null;
+  const accountReady = backend === "api" || (accountList !== undefined && (picked !== null || pickedLegacyLocal || startReady || accounts.length === 0));
   const choice = useComposerChoice(
     cliSource,
     undefined,
     null,
     effectiveAccountId,
     picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null,
+    undefined,
+    undefined,
+    undefined,
+    accountReady,
   );
   // Running on a stored `local` account (or legacy local login) known to be
   // signed out: allowed, and explained with how to sign in again.
@@ -149,14 +157,14 @@ export function ChatHome() {
   // Left to the server, a chat waits for its answer to what is asked now: the
   // login and model shown are that answer's.
   const leftToServer = backend !== "api" && picked === null && !pickedLegacyLocal;
-  const canStart = start.canStart && (!leftToServer || startReady);
+  const canStart = !noAccounts && start.canStart && (!leftToServer || startReady);
   const { sendQueued, noRoom, press: send, drop: dropPressed, putBack } = usePressedStart({
     text,
     attachments,
     recheck,
     needsRecheck: leftToServer,
     canPress: canStart,
-    canProceed: start.canStart,
+    canProceed: !noAccounts && start.canStart,
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const request = {
         ...chatInput,
@@ -287,6 +295,9 @@ export function ChatHome() {
                 suffix={accounts.length > 1 ? t("or pick an account below") : undefined}
               />
             </Notice>
+          )}
+          {backend !== "api" && (
+            <ModelChangeNotice change={choice.modelChange} onDismiss={choice.dismissModelChange} />
           )}
           {backend === "api" && !providerReady && (
             <Notice signal="warn">
