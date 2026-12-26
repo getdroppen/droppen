@@ -61,7 +61,7 @@ function useSourceRev(): string {
 export function RepoLink({ path, children }: { path: string; children?: ReactNode }) {
   const rev = useSourceRev();
   return (
-    <TextLink href={repoHref(path, rev)} nowrap>
+    <TextLink href={repoHref(path, rev)} nowrap={!path.includes("#")}>
       {children ?? path}
     </TextLink>
   );
