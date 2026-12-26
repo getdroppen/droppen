@@ -49,7 +49,7 @@ import {
   withSendHint,
   type ComposerAttachment,
 } from "./composer-box";
-import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice, useComposerStart } from "./composer-controls";
+import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice, useComposerChoice, useComposerStart } from "./composer-controls";
 import { ComposerTrayTop } from "./composer-tray";
 import { DeliveryPreviews, seedDeliveryPreview } from "./delivery-preview-view";
 import { nextDeliveryId, type DeliveryPreview } from "./delivery-preview";
@@ -143,7 +143,7 @@ export function NewSessionView({
   const manage = useMachineNavigate();
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
-  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker } = useAccountChoice({
+  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker, accountReady } = useAccountChoice({
     source,
     value: accountChoice,
     onChange: setAccountChoice,
@@ -153,7 +153,17 @@ export function NewSessionView({
   const startCheck = useStartRecheck(startQuery);
   // The models on offer follow the account picked here: this is the one
   // surface where the credentials are chosen before the session exists.
-  const choice = useComposerChoice(source, undefined, null, effectiveAccountId, picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null, acpAgent);
+  const choice = useComposerChoice(
+    source,
+    undefined,
+    null,
+    effectiveAccountId,
+    picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null,
+    acpAgent,
+    undefined,
+    undefined,
+    accountReady,
+  );
 
   // The draft, kept as it changes — except while a start is in flight, when
   // the composer is empty only because the message is on its way: a reload
@@ -253,8 +263,8 @@ export function NewSessionView({
     attachments,
     recheck: startCheck,
     needsRecheck: picked === null && !pickedLegacyLocal,
-    canPress: !busy && !empty && !!cwd.trim() && canStart,
-    canProceed: !empty && !!cwd.trim() && canStart,
+    canPress: !busy && !empty && !!cwd.trim() && canStart && !noAccounts,
+    canProceed: !empty && !!cwd.trim() && canStart && !noAccounts,
     paused: busy,
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const message = pressedText.trim() || t("Please look at the attached file(s).");
@@ -271,7 +281,8 @@ export function NewSessionView({
         attachments: attachments.attachments.filter((a) => !keys.includes(a.key)),
       };
       const request = input(message, images, files);
-      start.mutate(unplaced ? withoutAccount(request) : request, {
+      const payload = unplaced ? withoutAccount(request) : { ...request, fallbackCacheAccountId: acp ? null : effectiveAccountId };
+      start.mutate(payload, {
         // Refused: nothing started, so the message goes back where it was typed,
         // in front of anything written since.
         onError: () => {
@@ -368,7 +379,10 @@ export function NewSessionView({
             </div>
           )}
           {!starting && (
-            <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={accounts.length > 1} failing={failing} />
+            <>
+              <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={accounts.length > 1} failing={failing} />
+              <ModelChangeNotice change={choice.modelChange} onDismiss={choice.dismissModelChange} />
+            </>
           )}
           <ComposerBox
             tray={(() => {
@@ -407,7 +421,7 @@ export function NewSessionView({
             </>}
             rightChips={<ComposerPermissionChip source={source} choice={choice} />}
             send={{
-              disabled: busy || empty || !cwd.trim() || !canStart || attachments.anyFailed,
+              disabled: busy || empty || !cwd.trim() || !canStart || noAccounts || attachments.anyFailed,
               label: t("start session"),
               busy: busy || sendQueued,
             }}

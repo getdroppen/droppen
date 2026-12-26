@@ -90,7 +90,10 @@ function pane(
       rows: 24,
       reset: () => void painted.push("reset"),
       write: (data: string) => void painted.push(`write ${data}`),
-      writeReplay: (data: string) => void painted.push(`replay ${data}`),
+      writeReplay: (data: string, onDone?: () => void) => {
+        painted.push(`replay ${data}`);
+        onDone?.();
+      },
     },
     setLink: (state: LinkState) => void states.push(state),
     failed: (streak: number) => void failures.push(streak),
@@ -188,18 +191,19 @@ test("a socket let go of is deaf for good: its handlers, kept and called again, 
   assert.deepEqual(fresh.keys(), ["z"]);
 });
 
-test("keys go out only once the server has painted the attach, and the ones typed before are never sent", async (t) => {
+test("initial-connect keys wait for the first frame and then flush, while keys typed during a re-attach are never sent", async (t) => {
   const p = pane(t);
   await settle();
   const first = p.sockets[0]!;
   first.open();
   p.link.input("x");
-  assert.deepEqual(first.keys(), [], "open is not attached: nothing has said the shell hears it");
+  assert.deepEqual(first.keys(), [], "open is not attached: nothing goes out before the first frame");
   assert.notEqual(p.states.at(-1), "attached");
   first.frame("$ ");
   assert.equal(p.states.at(-1), "attached");
+  assert.deepEqual(first.keys(), ["x"], "initial-connect keys flush once the first attach completes");
   p.link.input("y");
-  assert.deepEqual(first.keys(), ["y"]);
+  assert.deepEqual(first.keys(), ["x", "y"]);
 
   p.resume();
   p.link.input("into the old socket");
@@ -209,9 +213,13 @@ test("keys go out only once the server has painted the attach, and the ones type
   fresh.open();
   p.link.input("before the replay");
   fresh.frame("$ ");
+  // Continuing to type right after attach still drops the partial tail until Enter / Ctrl-C or a 1 s pause.
+  p.link.input("tail");
+  p.link.input("\r");
+  assert.deepEqual(fresh.keys(), [], "tail of a command started during re-attach is not sent");
   p.link.input("z");
-  assert.deepEqual(fresh.keys(), ["z"], "nothing typed during the re-attach is replayed into the shell");
-  assert.deepEqual(first.keys(), ["y"]);
+  assert.deepEqual(fresh.keys(), ["z"], "a fresh command after Enter goes out normally");
+  assert.deepEqual(first.keys(), ["x", "y"]);
 });
 
 test("a re-attach with nothing buffered is attached by its empty replay, which clears the rows of the one before", async (t) => {
@@ -236,7 +244,9 @@ test("through the machine's channel too, keys wait for the first frame, and its 
   await settle();
   assert.equal(p.sockets.length, 1, "left to the channel, however long");
   assert.equal(ws.closed, false);
+  assert.deepEqual(ws.keys(), [], "still held until the first frame arrives");
   ws.frame("$ ");
+  // Early input expired well before 10 * ATTACH_MS, and the long pause cleared the partial-command guard.
   p.link.input("y");
   assert.deepEqual(ws.keys(), ["y"]);
 });
@@ -816,8 +826,11 @@ test("the page's own watcher and the pane: a return, its first frame at 80 ms, t
     next.open();
     p.link.input("before the replay");
     next.frame("$ ");
+    p.link.input("tail");
+    p.link.input("\r");
+    assert.deepEqual(next.keys(), [], `${asleep}: partial tail after re-attach stays dropped`);
     p.link.input("z");
-    assert.deepEqual(next.keys(), ["z"], `${asleep}: nothing typed before its first frame, and nothing replayed`);
+    assert.deepEqual(next.keys(), ["z"], `${asleep}: fresh command after Enter goes out`);
     assert.deepEqual(fresh.keys(), [], asleep);
     p.link.dispose();
   }

@@ -711,3 +711,8 @@ test("kind 20 exists in v3 only, and its assurance is 0 or 1", async () => {
   assert.equal(draft.version, 3);
   await assert.rejects(base.clone().apply(await signDraft({ ...draft, version: CHAIN_VERSION }, (await dev0()).key), hist()), kind("version"));
 });
+
+test("deviceFingerprint matches Rust's device_fingerprint_text on a fixed key pair", async () => {
+  // `device_fingerprint_text(&[1; 32], &[2; 32])` in crates/droppen-proto/src/identity.rs.
+  assert.equal(await deviceFingerprint(new Uint8Array(32).fill(1), new Uint8Array(32).fill(2)), "A7KS-GO2O-76QL-QIOS");
+});

@@ -355,13 +355,13 @@ const OWN_WORDS: readonly RegExp[] = [
   // The hub's link.
   /^(?:the hub went silent|the wake-up ping went unanswered|bye|bad challenge|the hub is not reachable|the connection to the hub was lost)$/,
   // A relay's link and the pool.
-  /^(?:the relay went silent|the relay did not answer the wake-up ping|done|timeout|silent|no ticket|socket error|the relay did not let this device in in time|the connection to the relay was lost)$/,
+  /^(?:the relay went silent|the relay did not answer the wake-up ping|done|timeout|silent|no ticket|socket error|the relay did not let this device in in time|the connection to the relay was lost|the relay connection is not open|the relay did not confirm the renewed ticket in time|waiting before asking for another relay ticket)$/,
   /^the relay closed the connection \((?:\d{1,4}|\?)\)$/,
   /^closed \((?:\d{1,4}|\?)\)$/,
   /^no ticket for [\w.-]{1,40}: [\w.-]{1,40}$/,
   /^the manual choice gave way to automatic: (?:gone|failed)$/,
   // What the relay itself closes with.
-  /^(?:no heartbeat|signed in again elsewhere|not reading fast enough|one whole frame per binary message|not on a relay|a malformed or unknown critical frame|a malformed frame)$/,
+  /^(?:no heartbeat|signed in again elsewhere|not reading fast enough|one whole frame per binary message|not on a relay|a malformed or unknown critical frame|a malformed frame|the ticket does not name that device|a device does not open a channel to itself)$/,
   // A device's channel.
   /^(?:the relay path stopped answering|moved|the device renewed its key|a renewed key|the device did not answer|the device is not on this relay|the device could not save its record of who connects to it|the device is offline|the device refused the channel|this device has no account chain|waiting for the hub to say where the device is|no relay available|the device's agent is too old to be reached|the device is no longer open on this page|the relay refused the channel|the hub refused the channel)$/,
   /^#[0-9a-f]{6} is isolated: renew its identity key on the device first$/,

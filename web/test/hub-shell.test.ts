@@ -1579,3 +1579,28 @@ test("CountedPipe forwards optional ack and drain only when inner defines them, 
   assert.equal(flowDone, 1);
   assert.equal(closeCode, 0);
 });
+
+test("HubShell notifies relays.onHostAdded when a new active host joins after start, not during initial start or removal", (t) => {
+  const { account, shell } = world([{ id: "m-a" }]);
+  let hostAddedCalls = 0;
+  (shell.relays as unknown as { onHostAdded?: () => void }).onHostAdded = () => {
+    hostAddedCalls += 1;
+  };
+  shell.start();
+  t.after(() => shell.stop());
+  assert.equal(hostAddedCalls, 0, "initial start does not trigger onHostAdded");
+
+  // Unrelated chain change (no new host): does not trigger.
+  account.changed();
+  assert.equal(hostAddedCalls, 0);
+
+  // New host joins: triggers once.
+  account.hosts.push({ id: "m-b" });
+  account.changed();
+  assert.equal(hostAddedCalls, 1);
+
+  // Host removed: does not trigger.
+  account.hosts = [{ id: "m-a" }];
+  account.changed();
+  assert.equal(hostAddedCalls, 1);
+});

@@ -321,6 +321,9 @@ export const cloudDevicesZhTW: Record<string, string> = {
     "在帳號裡的另一台裝置上開啟一次 Droppen：由它為這台裝置確認帳號裡的裝置清單，之後這個瀏覽器會自動連上。",
   "This browser is a limited device of the account. On another of your devices, open my devices and make it a full device.":
     "這個瀏覽器是帳號裡的受限裝置。請在你的另一台裝置上開啟「我的裝置」，把它設為完整裝置。",
+  "This device does not accept this browser yet. Try again; if it keeps happening, check my devices.":
+    "這台裝置尚未接受這個瀏覽器。請重試；如果一直這樣，請查看「我的裝置」。",
+  "Trying again soon…": "稍後自動重試…",
   "The hub would not connect this browser to the device: {{why}}":
     "Hub 沒有讓這個瀏覽器連線這台裝置：{{why}}",
   "The hub would not connect this browser to the device. Reload the page; if it keeps happening, check my devices.":

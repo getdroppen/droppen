@@ -1,5 +1,86 @@
-import { deltaOf } from "@/lib/connection-log";
-import type { ChannelDriver, Frame } from "@/lib/e2e";
+import { type ConnFields, deltaOf } from "@/lib/connection-log";
+import type { ChannelDriver, Frame, PathStats } from "@/lib/e2e";
+import type { PathEvent } from "@/lib/e2e/channel";
+import { DIRECT_TIMEOUT_MS, relayPathGone, UNACKED_TIMEOUT_MS } from "@/lib/e2e/path";
+
+/** Why a channel whose hub path is gone was closed ({@link watchRelayPath}). */
+export const RELAY_PATH_GONE = 4000;
+
+/**
+ * The page's watch on a channel's carrier path, as its driver's `onpaths`:
+ * once the path is gone (`relayPathGone`) — not merely slow — the channel is
+ * closed ({@link RELAY_PATH_GONE}) and the carrier (`carrier`, a relay link)
+ * woken with its short deadline, once: a dead relay link must be replaced
+ * before the next channel tries to use it. Rather than stall until the relay
+ * link's own 60 s silence, a dead path is replaced within 15 s of the last
+ * thing it brought. A probe answered late while data keeps coming is a slow
+ * link, not a dead one — its answer waits behind what the channel's window
+ * let the agent send first — and replacing that channel only had the page
+ * ask for the same data again, over and over. Nor is the channel closed while
+ * a direct path carries it ({@link relayGone}).
+ */
+export function watchRelayPath(driver: ChannelDriver, carrier: { wake(): void } | null, onGone?: (stats: PathStats) => void): (stats: PathStats) => void {
+  let fired = false;
+  return (stats) => {
+    if (fired || driver.isClosed || !relayGone(driver, stats)) return;
+    fired = true;
+    // Told first (the connection log), and never in the way of what follows.
+    try {
+      onGone?.(stats);
+    } catch {
+      // the close goes on all the same
+    }
+    carrier?.wake();
+    driver.close(RELAY_PATH_GONE, "the relay path stopped answering");
+  };
+}
+
+/**
+ * The relay rule (`relayPathGone`) for `driver`'s paths as `stats` gives them:
+ * while a direct path is attached, with how long since anything came in on
+ * the channel either way (`lastRxAgoMs`) — a relay path whose probes go
+ * unanswered behind a direct path's traffic is not gone while that path
+ * carries, and the channel is not closed under it.
+ */
+export function relayGone(driver: ChannelDriver, stats: PathStats): boolean {
+  return relayPathGone(stats.relayProbeAgeMs, stats.relayQuietMs, stats.direct ? channelQuietMs(driver) : null);
+}
+
+/** How long since anything came in on `driver`'s channel, over either path (ms); never anything: as long as it can be. */
+function channelQuietMs(driver: ChannelDriver): number {
+  return driver.diagnostics().lastRxAgoMs ?? Number.POSITIVE_INFINITY;
+}
+
+/**
+ * The connection log's `timeout` for a direct path given up on a deadline
+ * (`null` for any other way it went): which, after how long, and what the
+ * deadline was made of — the limit it came to, its floor and what the load
+ * added, the bytes that stood ahead and the rate they were timed at (whole
+ * bytes a second; `rateMeasured`: false while the path had shown none and
+ * `ASSUMED_BYTES_PER_MS` stood in), the round trip, and which bulk was
+ * reckoned with. Numbers and flags only.
+ */
+export function directTimeoutFields(on: string, event: Extract<PathEvent, { type: "directDown" }>): ConnFields | null {
+  if (!event.timer) return null;
+  const d = event.deadline;
+  const load = event.load;
+  return {
+    timer: event.timer,
+    limitMs: d?.limitMs ?? (event.timer === "DIRECT_TIMEOUT_MS" ? DIRECT_TIMEOUT_MS : UNACKED_TIMEOUT_MS),
+    elapsedMs: event.elapsedMs,
+    floorMs: d?.floorMs,
+    loadMs: d?.loadMs,
+    aheadBytes: d?.aheadBytes,
+    rateBytesPerSec: d ? Math.round(d.bytesPerMs * 1000) : undefined,
+    rateMeasured: load ? load.bytesPerMs !== null : undefined,
+    unackedBytes: load?.unackedBytes ?? event.unackedBytes,
+    rttMs: load?.rttMs,
+    relayBulkSent: load?.relayBulkSent,
+    relayBulkReceived: load?.relayBulkReceived,
+    directBulkReceived: load?.directBulkReceived,
+    on: `${on}.direct`,
+  };
+}
 
 /** What the connection log samples of a running channel once a second (`pipes`: those open on it). */
 export function channelSampler(driver: ChannelDriver, pipes: () => number) {

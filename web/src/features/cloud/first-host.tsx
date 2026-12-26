@@ -31,8 +31,9 @@ import { CopyButton, primary, quiet, secondary } from "./ui";
  *   link to open there (the download page, which opens on that device's way),
  *   shared or copied.
  *
- * Every one says first what that device needs: Claude Code or Codex,
- * installed and signed in. Another kind of device is a click away, and the
+ * Every one says first what that device needs: Claude Code or Codex
+ * installed on that device, with a sign-in, an API key or a gateway.
+ * Another kind of device is a click away, and the
  * full guide (「添加可运行 AI 的设备」, `add-computer.tsx`) behind it. Nothing
  * here watches for the device: the page's list does, and the card goes once
  * the account has one.
@@ -280,7 +281,7 @@ export function FirstHostCard({
           <h2 className="text-[20px] leading-7 font-semibold tracking-[-0.02em] text-fg max-md:text-[18px]">{t("Connect the device your AI runs on")}</h2>
           <p className="max-w-[44rem] text-xs leading-5 text-muted">{t("Install Droppen on the Mac or Linux device where you use Claude Code or Codex. Then you can watch and answer your AI from here, and from your phone.")}</p>
           <p data-testid="first-host-needs" className="text-xs leading-5 text-fg">
-            <span className="font-medium">{t("You need:")}</span> {t("Claude Code or Codex, installed and signed in on that device.")}
+            <span className="font-medium">{t("You need:")}</span> {t("Claude Code or Codex installed on that device, and a sign-in, an API key or a gateway to use with it.")}
           </p>
         </div>
         {way === "mac" && <MacWay availability={availability} release={latest} />}

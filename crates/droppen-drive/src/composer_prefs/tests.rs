@@ -682,3 +682,87 @@ async fn clear_permission_clears_only_dangerous_permission_and_preserves_safe_pi
         "source defaults untouched"
     );
 }
+
+#[tokio::test]
+async fn last_model_for_account_picks_newest_model_across_active_archived_chat_rebind_and_ignores_invalid() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = paths_on(&dir, droppen_instance::instance::DEFAULT_INSTANCE);
+    let store = ComposerPrefsStore::new(paths.clone());
+    let db = droppen_instance::db::at(paths.config_db());
+
+    let bind = |session_id: &str, account_id: &str| {
+        db.commit("bind", |tx| {
+            tx.execute(
+                "INSERT INTO session_accounts (session_id, account_id) VALUES (?1, ?2)
+                 ON CONFLICT (session_id) DO UPDATE SET account_id = excluded.account_id",
+                (session_id, account_id),
+            )?;
+            Ok(())
+        });
+    };
+    let put_row = |key: &str, json: &str| {
+        db.kv_set(scope::COMPOSER, key, json);
+    };
+
+    // Gateway A: older session (claude-sonnet-5), newer session (claude-opus-5-6),
+    // and an even newer session with only permission (no model) -> claude-opus-5-6 wins.
+    bind("s-a-old", "gw-a");
+    bind("s-a-new", "gw-a");
+    bind("s-a-perm-only", "gw-a");
+    put_row("claude/s-a-old", r#"{"model":"claude-sonnet-5","updatedAt":"2026-12-26T10:00:00.000Z"}"#);
+    put_row("claude/s-a-new", r#"{"model":"claude-opus-5-6","updatedAt":"2026-12-26T11:00:00.000Z"}"#);
+    put_row("claude/s-a-perm-only", r#"{"permission":"auto","updatedAt":"2026-12-26T12:00:00.000Z"}"#);
+
+    // Gateway B: separate model; Codex row on gw-a must not leak into Claude; unbound session must not leak.
+    bind("s-b-1", "gw-b");
+    put_row("claude/s-b-1", r#"{"model":"glm-5.3","updatedAt":"2026-12-26T11:30:00.000Z"}"#);
+    put_row("codex/s-a-old", r#"{"model":"gpt-5.5","updatedAt":"2026-12-26T23:00:00.000Z"}"#);
+    put_row("claude/s-unbound", r#"{"model":"claude-haiku-4-5","updatedAt":"2026-12-26T23:59:00.000Z"}"#);
+
+    assert_eq!(
+        store.last_model_for_account(Source::Claude, "gw-a").expect("gw-a"),
+        Some("claude-opus-5-6".to_string())
+    );
+    assert_eq!(
+        store.last_model_for_account(Source::Claude, "gw-b").expect("gw-b"),
+        Some("glm-5.3".to_string())
+    );
+    assert_eq!(store.last_model_for_account(Source::Claude, "gw-never").expect("gw-never"), None);
+
+    // Archived sessions still count (archiving writes to scope::ARCHIVED without unbinding).
+    db.kv_set(scope::ARCHIVED, "claude/s-a-new", "1");
+    assert_eq!(
+        store.last_model_for_account(Source::Claude, "gw-a").expect("archived counts"),
+        Some("claude-opus-5-6".to_string())
+    );
+
+    // Chat session bound to gw-a with newer updatedAt wins too.
+    bind("chat-a-1", "gw-a");
+    put_row("claude/chat-a-1", r#"{"model":"claude-haiku-4-5","updatedAt":"2026-12-26T13:00:00.000Z"}"#);
+    assert_eq!(
+        store.last_model_for_account(Source::Claude, "gw-a").expect("chat counts"),
+        Some("claude-haiku-4-5".to_string())
+    );
+
+    // Rebinding chat-a-1 from gw-a to gw-b attributes its model to gw-b and restores gw-a to claude-opus-5-6.
+    bind("chat-a-1", "gw-b");
+    assert_eq!(
+        store.last_model_for_account(Source::Claude, "gw-b").expect("rebound to gw-b"),
+        Some("claude-haiku-4-5".to_string())
+    );
+    assert_eq!(
+        store.last_model_for_account(Source::Claude, "gw-a").expect("gw-a after rebind"),
+        Some("claude-opus-5-6".to_string())
+    );
+
+    // Unsendable model stored directly in kv is ignored.
+    bind("s-bad", "gw-a");
+    put_row("claude/s-bad", r#"{"model":"--dangerously-skip-permissions","updatedAt":"2026-12-26T20:00:00.000Z"}"#);
+    assert_eq!(
+        store.last_model_for_account(Source::Claude, "gw-a").expect("bad model ignored"),
+        Some("claude-opus-5-6".to_string())
+    );
+    bind("s-only-bad", "gw-bad-only");
+    put_row("claude/s-only-bad", r#"{"model":"<synthetic>","updatedAt":"2026-12-26T20:00:00.000Z"}"#);
+    assert_eq!(store.last_model_for_account(Source::Claude, "gw-bad-only").expect("only bad"), None);
+}

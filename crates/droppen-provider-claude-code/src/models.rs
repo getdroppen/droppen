@@ -14,10 +14,13 @@ use futures_util::future::BoxFuture;
 use droppen_accounts::store::{Account, AccountKind, AccountsStore};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery, StartedOn};
+use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, ModelRule, Models, ModelsQuery, StartedOn};
 use droppen_provider::RunHost;
 
 pub mod probe;
+
+#[cfg(test)]
+mod fallback_tests;
 
 pub use probe::ClaudeModelCache;
 
@@ -132,50 +135,67 @@ fn claude_fallback() -> Vec<ModelInfo> {
 /// Anthropic, and nothing this machine can ask will list that endpoint's
 /// models: there is no cache to read and no CLI login to probe. The block
 /// itself is the only authority there is, and it is a good one — `ANTHROPIC_MODEL`
-/// is not a hint about what is available, it is the model every session under
-/// this account will run.
+/// is the model every session under this account will run, and
+/// `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` map the tier aliases to the
+/// gateway's own model ids.
 ///
-/// So the named model goes first, and the four aliases follow it. The aliases
-/// stay because they still work: `--model sonnet` under a block that remaps
-/// sonnet reaches whatever the block remapped it to, which is exactly what the
-/// label says. One remapped alias is a different way of asking for the same
-/// endpoint, not a second model.
+/// When `ANTHROPIC_MODEL` is set, the named model goes first and the four
+/// aliases follow it (with remapped tiers showing `alias → target`). When only
+/// tier overrides (`ANTHROPIC_DEFAULT_*_MODEL`) are set, those mapped tiers
+/// become the account's list directly so unmapped tiers do not appear ahead of
+/// them and `--model <alias>` routes through the block's mapping.
 ///
-/// The whole ladder, whatever the id looks like. [`claude_efforts`] reads
-/// Anthropic's own naming — a `-4-5` predates a rung, a haiku takes none — and
-/// that reading says nothing about a model somebody else named: a gateway is
-/// free to call its model `glm-haiku-fast`, and silently hiding every effort
-/// from it would be the module's own stated worse mistake. The account's
-/// `CLAUDE_CODE_EFFORT_LEVEL` is the default when it names a rung that exists,
-/// because that is the rung this account's sessions run at.
+/// The whole ladder, whatever the id looks like for `ANTHROPIC_MODEL`.
+/// [`claude_efforts`] reads Anthropic's own naming — a `-4-5` predates a rung,
+/// a haiku takes none — and that reading says nothing about a model somebody
+/// else named: a gateway is free to call its model `glm-haiku-fast`, and
+/// silently hiding every effort from it would be the module's own stated worse
+/// mistake. The account's `CLAUDE_CODE_EFFORT_LEVEL` is the default when it
+/// names a rung that exists, because that is the rung this account's sessions
+/// run at.
 fn claude_env_models(vars: &BTreeMap<String, String>) -> Option<Vec<ModelInfo>> {
-    let named = vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty())?;
     let effort = vars
         .get(CLAUDE_EFFORT_VAR)
         .and_then(|effort| named_effort(effort))
         .unwrap_or_else(|| CLAUDE_DEFAULT_EFFORT.to_string());
-    let mut models = vec![ModelInfo {
-        id: named.to_string(),
-        label: Nullable(Some(named.to_string())),
-        efforts: Nullable(Some(CLAUDE_EFFORTS.iter().map(|effort| (*effort).to_string()).collect())),
-        default_effort: Nullable(Some(effort)),
-    }];
-    models.extend(claude_fallback().into_iter().map(|mut alias| {
-        let mapped = CLAUDE_ALIAS_VARS
+    let mapped_alias = |id: &str| {
+        CLAUDE_ALIAS_VARS
             .iter()
-            .find(|(name, _)| *name == alias.id)
+            .find(|(name, _)| *name == id)
             .and_then(|(_, var)| vars.get(*var))
             .map(|model| model.trim())
-            .filter(|model| !model.is_empty());
-        if let Some(mapped) = mapped {
-            // The arrow rather than `(latest)`: this alias is not a guess at
-            // Anthropic's newest model of a tier, it is a name the block has
-            // already answered.
-            alias.label = Nullable(Some(format!("{} → {mapped}", alias.id)));
-        }
-        alias
-    }));
-    Some(models)
+            .filter(|model| !model.is_empty())
+    };
+    if let Some(named) = vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty()) {
+        let mut models = vec![ModelInfo {
+            id: named.to_string(),
+            label: Nullable(Some(named.to_string())),
+            efforts: Nullable(Some(CLAUDE_EFFORTS.iter().map(|effort| (*effort).to_string()).collect())),
+            default_effort: Nullable(Some(effort)),
+        }];
+        models.extend(claude_fallback().into_iter().map(|mut alias| {
+            if let Some(mapped) = mapped_alias(&alias.id) {
+                // The arrow rather than `(latest)`: this alias is not a guess at
+                // Anthropic's newest model of a tier, it is a name the block has
+                // already answered.
+                alias.label = Nullable(Some(format!("{} → {mapped}", alias.id)));
+            }
+            alias
+        }));
+        return Some(models);
+    }
+    let mapped: Vec<ModelInfo> = CLAUDE_ALIAS_VARS
+        .iter()
+        .filter_map(|(alias, var)| {
+            let target = vars.get(*var).map(|model| model.trim()).filter(|model| !model.is_empty())?;
+            let mut info = claude_model((*alias).to_string(), Some(format!("{alias} → {target}")));
+            if info.efforts.0.as_ref().is_some_and(|ladder| !ladder.is_empty()) {
+                info.default_effort = Nullable(Some(effort.clone()));
+            }
+            Some(info)
+        })
+        .collect();
+    (!mapped.is_empty()).then_some(mapped)
 }
 
 /// The directory an account's list can be asked of, when there is one.
@@ -231,6 +251,48 @@ pub(crate) struct ClaudeModels {
 const NAMED_WAIT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const NAMED_WAIT: Duration = Duration::from_millis(500);
+
+/// How long a fallback account lookup waits for an already in-flight local
+/// model probe before giving up and returning the default fallback order.
+#[cfg(not(test))]
+const LOCAL_CACHE_WAIT: Duration = Duration::from_millis(500);
+#[cfg(test)]
+const LOCAL_CACHE_WAIT: Duration = Duration::from_millis(100);
+
+/// Concrete sendable model id for a cached list entry: its resolved `label`
+/// when that label is itself a valid model id, otherwise its `id`.
+fn concrete_model_id(model: &ModelInfo) -> Option<&str> {
+    model
+        .label
+        .0
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| ModelRule::NAMED.admits(id))
+        .or_else(|| {
+            let id = model.id.trim();
+            ModelRule::NAMED.admits(id).then_some(id)
+        })
+}
+
+/// Put `model` first in a Claude fallback list without duplicating aliases:
+/// an existing alias entry moves to index 0, while a concrete id is prepended
+/// with `label: None` and the effort ladder from [`claude_efforts`]. Invalid
+/// model ids are ignored.
+fn promote_fallback_model(mut models: Vec<ModelInfo>, model: &str) -> Vec<ModelInfo> {
+    let model = model.trim();
+    if !ModelRule::NAMED.admits(model) {
+        return models;
+    }
+    if let Some(pos) = models.iter().position(|entry| entry.id == model) {
+        if pos > 0 {
+            let chosen = models.remove(pos);
+            models.insert(0, chosen);
+        }
+        return models;
+    }
+    models.insert(0, claude_model(model.to_string(), None));
+    models
+}
 
 impl ClaudeModels {
     /// The models of the logins in `accounts`, asked of Claude Code under `paths`.
@@ -303,6 +365,33 @@ impl ClaudeModels {
         };
         self.cache.models(Some(&dir)).await
     }
+
+    /// Reorder a named account's fallback list so the model it was most
+    /// recently started with or picked for (or, if never started on this
+    /// machine, the first concrete model from an already-cached local list)
+    /// leads at index 0. Never spawns a new CLI probe and leaves the original
+    /// fallback order untouched on lookup errors.
+    async fn fallback_models_for_account(&self, models: Vec<ModelInfo>, account_id: &str) -> Vec<ModelInfo> {
+        let last = match self.host.as_ref().and_then(|host| host.picks.get()) {
+            Some(picks) => match picks.last_model(droppen_sessions::Source::Claude, account_id) {
+                Ok(model) => model,
+                Err(_) => {
+                    tracing::warn!("cannot read last model for fallback list; keeping default order");
+                    return models;
+                }
+            },
+            None => None,
+        };
+        if let Some(model) = last.as_deref().map(str::trim).filter(|m| ModelRule::NAMED.admits(m)) {
+            return promote_fallback_model(models, model);
+        }
+        if let Some(local) = self.cache.cached_models(None, LOCAL_CACHE_WAIT).await {
+            if let Some(first) = local.first().and_then(concrete_model_id) {
+                return promote_fallback_model(models, first);
+            }
+        }
+        models
+    }
 }
 
 impl Models for ClaudeModels {
@@ -310,7 +399,12 @@ impl Models for ClaudeModels {
     // use; absent is the user's own `~/.claude`.
     fn list<'a>(&'a self, query: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
         Box::pin(async move {
-            let (models, source) = self.login_models(query.account_id.as_deref()).await;
+            let (mut models, source) = self.login_models(query.account_id.as_deref()).await;
+            if source == ModelListSource::Fallback {
+                if let Some(account_id) = query.account_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                    models = self.fallback_models_for_account(models, account_id).await;
+                }
+            }
             Ok(ModelList {
                 models,
                 source,
@@ -561,6 +655,32 @@ mod tests {
         // still the tier the CLI refuses an --effort for.
         let haiku = models.iter().find(|model| model.id == "haiku").expect("haiku");
         assert_eq!(haiku.efforts, Nullable(Some(Vec::new())));
+    }
+
+    /// A gateway block that sets only `ANTHROPIC_DEFAULT_*_MODEL` (no
+    /// `ANTHROPIC_MODEL`) still publishes those mapped tiers as the account's
+    /// list, so selecting a tier sends the alias and routes through the block's
+    /// mapping rather than falling back to an unmapped list.
+    #[test]
+    fn tier_override_vars_alone_publish_the_mapped_tiers() {
+        let models = claude_env_models(&block(&[
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "glm-5-max"),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", "glm-5"),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "glm-5-air"),
+            ("CLAUDE_CODE_EFFORT_LEVEL", "high"),
+        ]))
+        .expect("tier overrides produce an account_env model list");
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["opus", "sonnet", "haiku"]);
+        assert_eq!(models[0].label, Nullable(Some("opus \u{2192} glm-5-max".to_string())));
+        assert_eq!(models[0].default_effort, Nullable(Some("high".to_string())));
+        assert_eq!(models[1].label, Nullable(Some("sonnet \u{2192} glm-5".to_string())));
+        assert_eq!(models[2].label, Nullable(Some("haiku \u{2192} glm-5-air".to_string())));
+        assert_eq!(models[2].efforts, Nullable(Some(Vec::new())));
+        assert_eq!(models[2].default_effort, Nullable(None));
+
+        // Blank overrides alone still answer nothing (fallback).
+        assert!(claude_env_models(&block(&[("ANTHROPIC_DEFAULT_OPUS_MODEL", "   ")])).is_none());
     }
 
     /// What a start reports when its CLI has named nothing (or cannot be

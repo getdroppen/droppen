@@ -324,7 +324,61 @@ mod tests {
         let said = rotation_lines(&foreign, 0).join("\n");
         assert!(said.contains("replaced elsewhere") && said.contains("backup") && said.contains("new identity"), "{said}");
         assert!(!said.to_lowercase().contains("impersonat") && !said.to_lowercase().contains("hijack"));
+        let renewed = rotation::Status {
+            state: "renewed".into(),
+            previous_fingerprint: Some("d4c7 841d 009c f90b 2395 fcd4 4a5a 52fd".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            rotation_lines(&renewed, 0),
+            vec!["renewal      identity key renewed (its local print was d4c7 841d 009c f90b 2395 fcd4 4a5a 52fd)"]
+        );
         assert!(rotation_lines(&rotation::Status::default(), 0).is_empty());
+    }
+
+    #[test]
+    fn describe_and_status_print_the_my_devices_device_fingerprint() {
+        use droppen_proto::identity::{device_fingerprint_text, fingerprint_text};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::for_instance(dir.path().to_path_buf(), "fpcheck");
+        let (identity, _) = load_or_create(&paths).unwrap();
+        let expected_fp = device_fingerprint_text(&identity.sign_public(), &identity.dh_public());
+        let expected_sign = fingerprint_text(&identity.sign_public());
+        let expected_dh = fingerprint_text(&identity.dh_public());
+        let expected_local = fingerprint::machine_fingerprint(&identity);
+
+        let desc = describe_lines(&paths, &identity, true);
+        let fp_idx = desc
+            .iter()
+            .position(|l| l.contains(&format!("  device fingerprint  {expected_fp}  (")) && l.contains("my devices"))
+            .expect("describe must include device fingerprint with my devices hint");
+        let sign_idx = desc
+            .iter()
+            .position(|l| l.contains(&format!("  signing key    {expected_sign}")))
+            .expect("describe must keep signing key");
+        let dh_idx = desc
+            .iter()
+            .position(|l| l.contains(&format!("  channel key    {expected_dh}")))
+            .expect("describe must keep channel key");
+        assert!(fp_idx < sign_idx && sign_idx < dh_idx, "{desc:?}");
+
+        let files = AgentFiles::of(&paths);
+        let st = state::AgentState::enrolling("wss://hub.example", "a-1", "m-1", [0x11; 16], 1_000);
+        st.save_new_enrollment(&files).unwrap();
+        let status = status_lines(&paths, 1_000);
+        assert!(
+            status
+                .iter()
+                .any(|l| l == &format!("  fingerprint  {expected_fp}  (compare with this device's fingerprint in my devices)")),
+            "{status:?}"
+        );
+        assert!(
+            status
+                .iter()
+                .any(|l| l == &format!("  local print  {expected_local}  (local page and sign-in confirmation)")),
+            "{status:?}"
+        );
     }
 
     #[test]
