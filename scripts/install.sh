@@ -2398,164 +2398,31 @@ stop_instance_code_servers() {
   cleanup_uninstall_tmp
 }
 
-# Before service_stop disconnects the browser page, warn when --uninstall is
-# running inside a VS Code (code-server) or terminal (pty-shim) opened from
-# this Droppen instance. Read-only: never signals anything; silent if neither
-# matches or if ps is unavailable.
+# Warn before service_stop disconnects the page when --uninstall runs inside
+# this instance's VS Code or terminal. Read-only; silent otherwise or on ps error.
 warn_if_inside_droppen() {
   command -v ps >/dev/null 2>&1 || return 0
-  wi_snap=$(list_procs 2>/dev/null || true)
-  [ -n "$wi_snap" ] || return 0
-  wi_uid=$(id -u)
   wi_inst1=$DATA_DIR/instances/$INSTANCE
-  wi_real_data=$(real_dir "$DATA_DIR" || printf '%s' "$DATA_DIR")
-  wi_inst2=$wi_real_data/instances/$INSTANCE
-  wi_real_bin_dir=$(real_dir "$BIN_DIR" || printf '%s' "$BIN_DIR")
-  wi_real_bin=$wi_real_bin_dir/$BIN_NAME
-  wi_real_cmd=$wi_real_bin_dir/$CMD_NAME
-  wi_home1=${HOME:-}
-  wi_home2=$(real_dir "$wi_home1" 2>/dev/null || true)
-  wi_home3=""
-  case "$DATA_DIR" in
-    */.local/share/remote-hand) wi_home3=${DATA_DIR%/.local/share/remote-hand} ;;
-  esac
-
-  wi_hit=$(printf '%s\n' "$wi_snap" | \
-    WI_MY_UID="$wi_uid" \
-    WI_MY_PID="$$" \
-    WI_BIN1="$BIN" \
-    WI_BIN2="$CMD" \
-    WI_BIN3="$wi_real_bin" \
-    WI_BIN4="$wi_real_cmd" \
-    WI_INST1="$wi_inst1" \
-    WI_INST2="$wi_inst2" \
-    WI_HOME1="$wi_home1" \
-    WI_HOME2="$wi_home2" \
-    WI_HOME3="$wi_home3" \
-    awk '
-    function valid_tail(after, pref,    t) {
-      if (pref == "" || substr(after, 1, length(pref)) != pref) return 0
-      t = substr(after, length(pref) + 1); sub(/[ \t].*$/, "", t)
-      return (t != "" && t != "." && t != ".." && index(t, "/") == 0)
-    }
-    function replace_prefix(str, pref,    pos, p, out) {
-      if (pref == "" || pref == "/") return str
-      p = pref; sub(/\/+$/, "", p)
-      if (p == "") return str
-      p = p "/"
-      out = ""
-      while ((pos = index(str, p)) > 0) {
-        out = out substr(str, 1, pos - 1) "/H/"
-        str = substr(str, pos + length(p))
-      }
-      return out str
-    }
-    function strip_known(str, p1, p2,    pos) {
-      if (p1 != "") { while ((pos = index(str, p1)) > 0) str = substr(str, 1, pos - 1) substr(str, pos + length(p1)) }
-      if (p2 != "" && p2 != p1) { while ((pos = index(str, p2)) > 0) str = substr(str, 1, pos - 1) substr(str, pos + length(p2)) }
-      return str
-    }
-    function is_inst_cs(args,    padded, udd_pos, udd_len, after, norm_args, norm_padded, opt_pos, head, n_head, htok, base) {
-      padded = " " args " "
-      udd_pos = index(padded, " --user-data-dir "); udd_len = 17
-      if (udd_pos == 0) { udd_pos = index(padded, " --user-data-dir="); udd_len = 17 }
-      if (udd_pos == 0) return 0
-      after = substr(padded, udd_pos + udd_len)
-      if (!valid_tail(after, cs_pref1) && !valid_tail(after, cs_pref2)) return 0
-      if (index(padded, " --auth none ") == 0 && index(padded, " --auth=none ") == 0) return 0
-      if (padded !~ /[ \t]--bind-addr([ \t]+|=)127\.0\.0\.1:[0-9]+[ \t]/) return 0
-      norm_args = replace_prefix(replace_prefix(replace_prefix(args, home1), home2), home3)
-      norm_padded = " " norm_args " "
-      opt_pos = index(norm_padded, " --")
-      head = (opt_pos > 0) ? substr(norm_padded, 1, opt_pos - 1) : norm_padded
-      sub(/^[ \t]+/, "", head); sub(/[ \t]+$/, "", head)
-      n_head = split(head, htok, /[ \t]+/)
-      if (n_head != 1 && n_head != 2) return 0
-      base = htok[1]; sub(/^.*\//, "", base)
-      if (n_head == 1) return (base == "code-server")
-      return (base ~ /^(node|nodejs|code-server|sh|bash|dash)$/ && htok[2] ~ /(^|[\/._-])code-server([\/._-]|$)/)
-    }
-    function is_inst_pty(args,    b, p_pty, rest, padded, ef_pos, ef_len, before_ef, after) {
-      rest = ""
-      for (b in bins) {
-        if (b == "") continue
-        p_pty = b " pty-shim"
-        if (args == p_pty || substr(args, 1, length(p_pty) + 1) == p_pty " ") {
-          rest = substr(args, length(p_pty) + 2); break
-        }
-      }
-      if (rest == "") return 0
-      padded = " " rest
-      ef_pos = index(padded, " --exit-file "); ef_len = 13
-      if (ef_pos == 0) { ef_pos = index(padded, " --exit-file="); ef_len = 13 }
-      if (ef_pos == 0) return 0
-      before_ef = strip_known(substr(padded, 1, ef_pos - 1), inst1, inst2)
-      if (index(before_ef, " -- ") > 0) return 0
-      after = substr(padded, ef_pos + ef_len)
-      return (valid_tail(after, pty_pref1) || valid_tail(after, pty_pref2))
-    }
-    BEGIN {
-      my_uid = ENVIRON["WI_MY_UID"]; my_pid = ENVIRON["WI_MY_PID"]
-      inst1 = ENVIRON["WI_INST1"]; inst2 = ENVIRON["WI_INST2"]
-      home1 = ENVIRON["WI_HOME1"]; home2 = ENVIRON["WI_HOME2"]; home3 = ENVIRON["WI_HOME3"]
-      cs_pref1 = inst1 "/apps/"; cs_pref2 = (inst2 != "" && inst2 != inst1) ? (inst2 "/apps/") : ""
-      pty_pref1 = inst1 "/pty-shims/"; pty_pref2 = (inst2 != "" && inst2 != inst1) ? (inst2 "/pty-shims/") : ""
-      for (i = 1; i <= 4; i++) {
-        b = ENVIRON["WI_BIN" i]
-        if (b != "") { bins[b] = 1; if (i == 1 || i == 3) { bins[b ".prev"] = 1; bins[b ".bad"] = 1 } }
-      }
-    }
-    {
-      if (NF < 5) next
-      pid = $1; ppid = $2; uid = $3; pgid = $4
-      if (pid !~ /^[0-9]+$/ || ppid !~ /^[0-9]+$/ || uid !~ /^[0-9]+$/ || pgid !~ /^[0-9]+$/) next
-      all_ppid[pid] = ppid
-      if (uid != my_uid) next
-      args = $0
-      sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+/, "", args)
-      mine_args[pid] = args
-    }
-    END {
-      cur = all_ppid[my_pid]
-      hops = 0
-      cs_pid = ""; pty_pid = ""
-      while (cur != "" && cur != "0" && cur != "1" && hops < 32) {
-        if (cur in seen) break
-        seen[cur] = 1
-        if (cur in mine_args) {
-          if (is_inst_cs(mine_args[cur])) cs_pid = cur
-          if (is_inst_pty(mine_args[cur])) pty_pid = cur
-        }
-        cur = all_ppid[cur]
-        hops++
-      }
-      if (cs_pid != "") printf "vscode\t%s\n", cs_pid
-      else if (pty_pid != "") printf "terminal\t%s\n", pty_pid
-    }
-  ' 2>/dev/null || true)
-  [ -n "$wi_hit" ] || return 0
-  wi_tab=$(printf '\t')
-  wi_kind=${wi_hit%%"$wi_tab"*}
-  wi_pid=${wi_hit#*"$wi_tab"}
-  [ -n "$wi_pid" ] || return 0
-
-  if [ "$wi_kind" = vscode ]; then
-    if [ "$OS" = linux ]; then
-      wi_cmd=$(proc_cmdline_file "$wi_pid")
-      if [ -r "$wi_cmd" ] && ! verify_cs_cmdline "$wi_cmd" "$wi_inst1" "$wi_inst2"; then
-        return 0
-      fi
-    fi
-    warn "This is running in a VS Code opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This VS Code (pid $wi_pid) stays open and has no password. When the uninstall is done, stop it from another terminal: kill $wi_pid"
-  elif [ "$wi_kind" = terminal ]; then
-    if [ "$OS" = linux ]; then
-      wi_exe=$(proc_exe "$wi_pid" || true)
-      if [ -n "$wi_exe" ]; then
-        REAL_BIN=$wi_real_bin; REAL_CMD=$wi_real_cmd
-        is_our_shim_exe "$wi_exe" || return 0
-      fi
-    fi
-    warn "This is running in a terminal opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This terminal (pid $wi_pid) stays open; when the uninstall is done, stop it from another terminal: kill $wi_pid"
+  wi_inst2=$(real_dir "$DATA_DIR" || printf '%s' "$DATA_DIR")/instances/$INSTANCE
+  wi_cur=$$; wi_hops=0; wi_cs=""; wi_pty=""
+  while [ "$wi_hops" -lt 32 ]; do
+    wi_cur=$(ps -o ppid= -p "$wi_cur" 2>/dev/null | tr -dc '0-9' || true)
+    [ -n "$wi_cur" ] && [ "$wi_cur" -gt 1 ] || break
+    wi_hops=$((wi_hops + 1))
+    wi_args=$(ps -ww -o args= -p "$wi_cur" 2>/dev/null || ps -o args= -p "$wi_cur" 2>/dev/null || true)
+    case "$wi_args" in
+      *code-server*)
+        case "$wi_args" in *"$wi_inst1/apps/"* | *"$wi_inst2/apps/"*) wi_cs=$wi_cur ;; esac ;;
+    esac
+    case "$wi_args" in
+      *" pty-shim "*)
+        case "$wi_args" in *"$wi_inst1/"* | *"$wi_inst2/"*) wi_pty=$wi_cur ;; esac ;;
+    esac
+  done
+  if [ -n "$wi_cs" ]; then
+    warn "This is running in a VS Code opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This VS Code (pid $wi_cs) stays open and has no password. When the uninstall is done, stop it from another terminal: kill $wi_cs"
+  elif [ -n "$wi_pty" ]; then
+    warn "This is running in a terminal opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This terminal (pid $wi_pty) stays open; when the uninstall is done, stop it from another terminal: kill $wi_pty"
   else
     return 0
   fi

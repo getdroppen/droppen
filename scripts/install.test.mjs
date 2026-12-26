@@ -1911,10 +1911,10 @@ describe("install.sh uninstall code-server cleanup", () => {
     assert.doesNotMatch(g4Out, /\bkill\b/, "unverified leader warning must not suggest kill");
   });
 
-  test("do_uninstall warns before service_stop when running inside Droppen VS Code or terminal, and keeps output unchanged otherwise or when ps fails", () => {
-    const uid = process.getuid();
+  test("do_uninstall warns before service_stop when running inside Droppen VS Code or terminal (including paths with spaces), and keeps output unchanged otherwise or when ps fails", () => {
     const runUninstallCase = (mode) => {
-      const home = mkdtempSync(join(root, `pre-stop-${mode}-`));
+      const prefix = mode === "spaces" ? "pre stop spaces " : `pre-stop-${mode}-`;
+      const home = mkdtempSync(join(root, prefix));
       const dataDir = join(home, ".local/share/remote-hand");
       const binDir = join(dataDir, "bin");
       const appDir = join(dataDir, "instances/default/apps/v1");
@@ -1925,28 +1925,51 @@ describe("install.sh uninstall code-server cleanup", () => {
       const bin = join(binDir, "remote-hand-server");
       writeFileSync(bin, "#!/bin/sh\n");
       chmodSync(bin, 0o755);
-      const noProc = join(home, "no-proc");
       const csArgs = `/usr/lib/code-server/lib/node /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir ${appDir} ${home}`;
       const ptyArgs = `${bin} pty-shim --socket /tmp/t.sock --exit-file ${ptyDir}/t1.exit -- /bin/sh`;
 
-      let listBody = `printf '58900 1 ${uid} 58900 /bin/bash\\n'`;
-      let extraSetup = "";
-      if (mode === "vscode") {
-        listBody = [
-          `printf '58000 1 ${uid} 58000 %s\\n' "$CS_ARGS"`,
-          `printf '58001 58000 ${uid} 58000 /usr/lib/code-server/lib/node /usr/lib/code-server/out/node/entry\\n'`,
-          `printf '58002 58001 ${uid} 58002 /bin/bash\\n'`,
-          `printf '%s 58002 ${uid} 58002 sh -s -- --uninstall\\n' "$$"`,
-        ].join("\n");
+      // Stub `ps` directly for the per-ancestor `ps -o ppid= -p` and `ps -ww -o args= -p` lookups.
+      let psBody = `return 1;`;
+      if (mode === "vscode" || mode === "spaces") {
+        // Two matched code-server ancestors (58000 top leader -> 58001 child with same flags -> 58002 shell -> $$):
+        // must pick the topmost pid (58000).
+        psBody = `
+          case "$*" in
+            *"ppid="*)
+              case "$4" in
+                "$$") echo 58002 ;; 58002) echo 58001 ;; 58001) echo 58000 ;; *) echo 1 ;;
+              esac ;;
+            *"args="*)
+              p=$4; [ "$1" = -ww ] && p=$5
+              case "$p" in
+                58000|58001) printf '%s\\n' "$CS_ARGS" ;;
+                58002) echo "/bin/bash" ;;
+              esac ;;
+          esac
+        `;
       } else if (mode === "terminal") {
-        listBody = [
-          `printf '58100 1 ${uid} 58100 %s\\n' "$PTY_ARGS"`,
-          `printf '58101 58100 ${uid} 58101 -bash\\n'`,
-          `printf '%s 58101 ${uid} 58101 sh -s -- --uninstall\\n' "$$"`,
-        ].join("\n");
-      } else if (mode === "broken_ps") {
-        listBody = `return 1`;
-        extraSetup = `ps() { return 1; }`;
+        psBody = `
+          case "$*" in
+            *"ppid="*)
+              case "$4" in
+                "$$") echo 58101 ;; 58101) echo 58100 ;; *) echo 1 ;;
+              esac ;;
+            *"args="*)
+              p=$4; [ "$1" = -ww ] && p=$5
+              case "$p" in
+                58100) printf '%s\\n' "$PTY_ARGS" ;;
+                58101) echo "-bash" ;;
+              esac ;;
+          esac
+        `;
+      } else if (mode === "neither") {
+        psBody = `
+          case "$*" in
+            *"ppid="*)
+              case "$4" in "$$") echo 58900 ;; *) echo 1 ;; esac ;;
+            *"args="*) echo "/bin/bash" ;;
+          esac
+        `;
       }
 
       const raw = execFileSync(
@@ -1968,12 +1991,7 @@ describe("install.sh uninstall code-server cleanup", () => {
             write_marker() { :; }
             marker_get() { echo ""; }
             log_paths_note() { echo "$LOG_DIR"; }
-            proc_cmdline_file() { printf '%s' "$NO_PROC"; }
-            proc_exe() { return 1; }
-            ${extraSetup}
-            list_procs() {
-              ${listBody}
-            }
+            ps() { ${psBody} }
             sleep() { printf 'SLEEP %s\\n' "$*"; }
             service_stop() { printf 'SERVICE_STOP\\n'; }
             stop_instance_shims() { :; }
@@ -1984,18 +2002,20 @@ describe("install.sh uninstall code-server cleanup", () => {
           libraryOfRepo(),
         ],
         {
-          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", CS_ARGS: csArgs, PTY_ARGS: ptyArgs, NO_PROC: noProc },
+          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", CS_ARGS: csArgs, PTY_ARGS: ptyArgs },
           encoding: "utf8",
         },
       );
       return raw.replaceAll(home, "<HOME>");
     };
 
-    const vsOut = runUninstallCase("vscode");
     const vsMsg = "This is running in a VS Code opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This VS Code (pid 58000) stays open and has no password. When the uninstall is done, stop it from another terminal: kill 58000";
-    assert.ok(vsOut.includes(vsMsg), `expected VS Code pre-stop warning:\n${vsOut}`);
-    assert.ok(vsOut.indexOf(vsMsg) < vsOut.indexOf("SLEEP 1"), "VS Code warning must precede sleep 1");
-    assert.ok(vsOut.indexOf("SLEEP 1") < vsOut.indexOf("SERVICE_STOP"), "sleep 1 must precede service_stop");
+    for (const mode of ["vscode", "spaces"]) {
+      const out = runUninstallCase(mode);
+      assert.ok(out.includes(vsMsg), `expected VS Code pre-stop warning for ${mode}:\n${out}`);
+      assert.ok(out.indexOf(vsMsg) < out.indexOf("SLEEP 1"), `${mode} warning must precede sleep 1`);
+      assert.ok(out.indexOf("SLEEP 1") < out.indexOf("SERVICE_STOP"), `${mode} sleep 1 must precede service_stop`);
+    }
 
     const termOut = runUninstallCase("terminal");
     const termMsg = "This is running in a terminal opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This terminal (pid 58100) stays open; when the uninstall is done, stop it from another terminal: kill 58100";
