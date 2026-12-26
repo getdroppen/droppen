@@ -27,7 +27,7 @@ import {
 import { cn } from "@/lib/cn";
 import { formatRelative, formatResetAt } from "@/lib/format";
 import { MachineLink } from "@/app/machine-route";
-import { agentsSearch } from "@/features/settings/agents/agents-tabs";
+import { addEnvSearch, agentsSearch } from "@/features/settings/agents/agents-tabs";
 
 /**
  * Which login to run under, with how much fuel each one has left.
@@ -212,8 +212,8 @@ export type AccountRowsProps = {
   tray?: boolean;
 };
 
-/** How to sign the local login back in, said where a `local` account is signed out. */
-export function localLoginHint(provider: AccountProvider, t: (key: string) => string): string {
+/** Base signed-out instruction for a provider's local login (without the shell-env follow-up). */
+function localLoginSignInStep(provider: AccountProvider, t: (key: string) => string): string {
   if (provider === "codex") {
     return t("your own codex login on this device is signed out: run `codex login` in a terminal on this device");
   }
@@ -221,6 +221,73 @@ export function localLoginHint(provider: AccountProvider, t: (key: string) => st
     return t("your own Antigravity login on this device is signed out: run `agy acp --login` in a terminal on this device");
   }
   return t("your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`");
+}
+
+/** How to sign the local login back in, said where a `local` account is signed out. */
+export function localLoginHint(provider: AccountProvider, t: (key: string) => string): string {
+  const base = localLoginSignInStep(provider, t);
+  if (provider === "codex") {
+    return `${base}. ${t("API key or custom endpoint in your shell? Add a Codex · env account.")}`;
+  }
+  if (provider === "claude") {
+    return `${base}. ${t("API key or gateway in your shell? Add a Claude Code · env account.")}`;
+  }
+  return base;
+}
+
+/**
+ * Rich signed-out notice for a local login, with a direct link/button to the
+ * provider's `env` account flow for users whose API key or gateway is exported
+ * in their shell profile (which Droppen does not read).
+ */
+export function LocalLoginHint({
+  provider,
+  onAddEnv,
+  onNavigate,
+}: {
+  provider: AccountProvider;
+  /** Open the add-account modal directly on the provider's `env` step when already in Settings. */
+  onAddEnv?: () => void;
+  /** Called before navigating away to Settings (e.g. to close an open popover). */
+  onNavigate?: () => void;
+}) {
+  const { t } = useTranslation();
+  const base = localLoginSignInStep(provider, t);
+  if (provider === "agy") return <>{base}</>;
+
+  const question =
+    provider === "codex"
+      ? t("API key or custom endpoint in your shell?")
+      : t("API key or gateway in your shell?");
+  const actionLabel =
+    provider === "codex" ? t("Add a Codex · env account") : t("Add a Claude Code · env account");
+  const actionClass =
+    "inline-flex cursor-pointer items-center underline underline-offset-2 hover:text-fg max-md:min-h-11";
+
+  return (
+    <>
+      {base}
+      {". "}
+      {question}{" "}
+      <span className="inline max-md:block">
+        {onAddEnv ? (
+          <button type="button" data-add-env-link={provider} onClick={onAddEnv} className={actionClass}>
+            {actionLabel}
+          </button>
+        ) : (
+          <MachineLink
+            to="/settings"
+            search={addEnvSearch(provider)}
+            data-add-env-link={provider}
+            onClick={onNavigate}
+            className={actionClass}
+          >
+            {actionLabel}
+          </MachineLink>
+        )}
+      </span>
+    </>
+  );
 }
 
 /**
