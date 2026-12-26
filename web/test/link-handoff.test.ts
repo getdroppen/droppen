@@ -394,6 +394,39 @@ test("every string of the Droppen settings, the /link popup and the browser hand
   }
 });
 
+test("after rh-link/done, the opener stays done whether the user leaves the popup open or closes it later", async () => {
+  const f = fakes();
+  const states: OpenerState["kind"][] = [];
+  const opener = new LinkOpener({
+    win: f.win,
+    start: async () => ATTEMPT,
+    finish: async () => ({ machine: "m-1", account: "a-1" }),
+    cancel: async () => {},
+    onState: (s) => void states.push(s.kind),
+    pollMs: 5,
+  });
+  try {
+    opener.open("https://droppen.app");
+    await tick();
+    f.deliver({ t: "rh-link/ready", v: 1 }, "https://droppen.app");
+    f.deliver({ t: "rh-link/code", v: 1, nonce: ATTEMPT.nonce, code: "DR1-AAAA-BBBB" }, "https://droppen.app");
+    await tick();
+    f.deliver({ t: "rh-link/done", v: 1, nonce: ATTEMPT.nonce, account: "a-1", email: "me@example.com", machine: "m-1", aggregator: null }, "https://droppen.app");
+    assert.equal(opener.current.kind, "done");
+    assert.equal(f.popup.closed, false, "popup stays open on the next-step screen");
+    // Leaving the popup open never flips back to waiting/enrolling/expired.
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(opener.current.kind, "done");
+    // Closing the popup manually afterwards never flips to closed.
+    f.popup.closed = true;
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(opener.current.kind, "done");
+    assert.ok(!states.includes("closed"), `must never enter closed after done: ${states}`);
+  } finally {
+    opener.close();
+  }
+});
+
 test("an attempt that runs out while the popup waits (a recovered browser awaiting approval) says so", async () => {
   const f = fakes();
   let now = 1_000;

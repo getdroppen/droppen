@@ -155,3 +155,73 @@ test("cancelled while the code is issued: the code goes nowhere and the tab clos
   assert.deepEqual(tabs[0].sentTo, [], "nothing handed over after the cancel");
   assert.equal(tabs[0].closed, true);
 });
+
+test("popup finish posts rh-link/done immediately and stays open without scheduling window.close", async (t) => {
+  const posted: { message: { t: string }; origin: string }[] = [];
+  let closed = 0;
+  const savedOpener = Object.getOwnPropertyDescriptor(window, "opener");
+  const savedClose = window.close;
+  const savedSetTimeout = globalThis.setTimeout;
+  const scheduledDelays: number[] = [];
+  Object.defineProperty(window, "opener", {
+    configurable: true,
+    value: { postMessage: (message: { t: string }, origin: string) => void posted.push({ message, origin }) },
+  });
+  window.close = () => {
+    closed++;
+  };
+  const fp = new Uint8Array(16).fill(0xaa);
+  const signKey = new Uint8Array(32).fill(0x11);
+  const dhKey = new Uint8Array(32).fill(0x22);
+  const enrolledAccount = {
+    account: "a-1",
+    api: { me: async () => ({ account: "a-1", email: { address: "me@example.com", verified: true }, plan: plan(0, 3), chainSeq: 1, chainV3: null, machines: [], devices: [] }) },
+    session: { token: "t" },
+    chain: null,
+    fingerprint: async () => fp,
+    machine: (id: string) => (id === "m-1" ? { signKey, dhKey } : undefined),
+    passkeySlots: () => [],
+  } as unknown as CloudAccount;
+  setHandshakeForTest({
+    state: "ready",
+    handoff: null,
+    cb: "http://127.0.0.1:51234",
+    request: {
+      t: "rh-link/request",
+      v: 1,
+      nonce: "f".repeat(32),
+      machine: {
+        hostname: "laptop",
+        signKey: "11".repeat(32),
+        dhKey: "22".repeat(32),
+        enrolled: { accountFp: "aa".repeat(16), id: "m-1" },
+      },
+      aggregator: null,
+      aggregate: false,
+    },
+    opener: null,
+  });
+  const root = createRoot(container as never);
+  t.after(() => {
+    globalThis.setTimeout = savedSetTimeout;
+    root.unmount();
+    window.close = savedClose;
+    if (savedOpener) Object.defineProperty(window, "opener", savedOpener);
+    else delete (window as unknown as Record<string, unknown>).opener;
+  });
+  root.render(<LinkFlow account={enrolledAccount} link={null as unknown as HubLink} />);
+  await until("the confirm button", () => !!byTestId("link-confirm"));
+  // Spy on setTimeout only around the finish click to confirm no auto-close timer is armed.
+  globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (typeof delay === "number" && delay >= 1000) scheduledDelays.push(delay);
+    return savedSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  click("link-confirm");
+  await until("done screen", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
+  globalThis.setTimeout = savedSetTimeout;
+  assert.ok(posted.some((p) => p.message.t === "rh-link/done" && p.origin === "http://127.0.0.1:51234"), "posts rh-link/done to opener");
+  assert.deepEqual(scheduledDelays, [], "no auto-close timeout scheduled");
+  assert.equal(closed, 0, "popup stays open until user clicks open my devices or close");
+  assert.ok(byTestId("link-open-devices"));
+  assert.ok(byTestId("link-close"));
+});

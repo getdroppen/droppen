@@ -305,11 +305,30 @@ export function appHost(): string {
   const app = state.hosts?.app ?? (state.hosts ? webOf(state.hosts.origin) : null);
   if (app) return new URL(app).host;
   try {
-    if (hubOrigin() && globalThis.location?.host) return globalThis.location.host;
+    if (hubOrigin()) {
+      if (globalThis.location?.host) return globalThis.location.host;
+      if (globalThis.location?.origin && globalThis.location.origin !== "null") return new URL(globalThis.location.origin).host;
+    }
   } catch {
     // no document
   }
   return "droppen.app";
+}
+
+/**
+ * The app's full origin (`https://my.droppen.app`), for links and QR codes:
+ * the hub's app host, else its own origin in web form, else this page's
+ * origin in cloud mode, else `https://droppen.app`.
+ */
+export function appWebOrigin(): string {
+  const app = state.hosts?.app ?? (state.hosts ? webOf(state.hosts.origin) : null);
+  if (app) return app;
+  try {
+    if (hubOrigin() && globalThis.location?.origin && globalThis.location.origin !== "null") return globalThis.location.origin;
+  } catch {
+    // no document
+  }
+  return `https://${appHost()}`;
 }
 
 /**

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckIcon, CircleNotchIcon } from "@phosphor-icons/react";
+import { CapsLabel } from "@/components/ui/caps-label";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { cn } from "@/lib/cn";
 import { base32, formatEnrollCode, fromHex, hex, sealLinkReturn, utf8 } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
 import { chainV3Writable } from "@/lib/hub/api";
@@ -13,9 +15,11 @@ import type { HubLink } from "@/lib/hub/link";
 import { HOSTS_KEY, limitOf, type LimitHit } from "@/lib/hub/plan";
 import { hubShell } from "@/features/machines/shells";
 import { DOWNLOAD_PATH, publicHref } from "@/features/landing/route";
-import { hubHosts } from "@/lib/hub/hosts";
+import { appHost, appUrl, appWebOrigin, hubHosts } from "@/lib/hub/hosts";
+import { DEVICES_PATH } from "@/features/cloud/devices-route";
 import { LimitNote, useMe } from "@/features/cloud/plan";
-import { Centered, ErrorLine, errorText, field, Note, Panel, primary, quiet } from "@/features/cloud/ui";
+import { QrCode } from "@/features/cloud/qr";
+import { Centered, ErrorLine, errorText, field, Note, Panel, primary, quiet, secondary } from "@/features/cloud/ui";
 import { callbackTier, confirmsHost, type HandoffRequest, hostToType, LINK_PATH, type LinkMessage, machineFingerprintHex, parseLinkMessage, returnAddress } from "./handoff";
 import { browserEnv, forgetHandoff, pendingHandoff } from "./fragment-boot";
 
@@ -216,6 +220,100 @@ function primeHandoffTab(tab: Window | null, text: string): void {
   }
 }
 
+/** What the popup shows once the device has joined the account: stays open with the next step on the phone. */
+export function LinkDoneView({
+  machine,
+  already,
+  handoff = false,
+  needsApproval = true,
+  onClose = () => window.close(),
+  onOpenDevices,
+}: {
+  machine: string;
+  already: boolean;
+  handoff?: boolean;
+  needsApproval?: boolean;
+  onClose?: () => void;
+  onOpenDevices?: () => void;
+}) {
+  const { t } = useTranslation();
+  const app = appHost();
+  const appHref = appWebOrigin();
+  const devicesHref = appUrl(DEVICES_PATH);
+  const openDevices = () => {
+    if (onOpenDevices) {
+      onOpenDevices();
+      return;
+    }
+    const tab = window.open(devicesHref, "_blank");
+    if (tab) {
+      try {
+        tab.opener = null;
+      } catch {
+        // detached or cross-origin
+      }
+      window.close();
+    } else {
+      location.assign(devicesHref);
+    }
+  };
+  return (
+    <Centered>
+      <Panel title={already ? t("already in your account") : t("device added")}>
+        <Note tone="ok">
+          <span data-signal="ok" className="flex items-center gap-2 font-mono text-xs text-ok" data-testid="link-done">
+            <CheckIcon className="size-3.5 shrink-0" />
+            {already
+              ? t("This device is already in your account.")
+              : handoff
+                ? t("Added {{id}}. Go back to Droppen on that device: it comes online in a moment. You can close this tab.", { id: machine })
+                : t("This device has joined your account ({{id}}). It comes online in a moment.", { id: machine })}
+          </span>
+        </Note>
+        <div className="flex flex-col gap-2.5 rounded-md border border-border p-3" data-testid="link-next-step">
+          <CapsLabel>{t("next step")}</CapsLabel>
+          <p className="text-sm leading-5 text-fg">
+            {t("On your phone, open {{app}} and sign in with the same account.", { app })}
+            {needsApproval && <> {t("Then approve your phone in my devices on this device.")}</>}
+          </p>
+          <div className="flex flex-col items-center gap-1.5">
+            <QrCode text={appHref} label={t("QR code for {{app}}", { app })} testId="link-next-qr" className="max-w-36" />
+            <code data-testid="link-next-url" className="font-mono text-xs text-fg select-all">
+              {app}
+            </code>
+          </div>
+        </div>
+        <div className="flex flex-col gap-2 pt-1 min-[420px]:flex-row">
+          <a
+            href={devicesHref}
+            data-variant="primary"
+            data-testid="link-open-devices"
+            className={cn(primary, "h-11 shrink-0 px-5 text-sm min-[420px]:flex-1")}
+            onClick={(event) => {
+              if (handoff) return;
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+              event.preventDefault();
+              openDevices();
+            }}
+          >
+            {t("open my devices")}
+          </a>
+          {!handoff && (
+            <button
+              type="button"
+              data-testid="link-close"
+              className={cn(secondary, "h-11 shrink-0 min-[420px]:min-w-24")}
+              onClick={onClose}
+            >
+              {t("close")}
+            </button>
+          )}
+        </div>
+      </Panel>
+    </Centered>
+  );
+}
+
 /** The consent page and what follows it, once this browser is a device of the account. */
 export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLink }) {
   const { t } = useTranslation();
@@ -302,8 +400,6 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
       // The system browser's tab: not this page's to close.
       if (env) forgetHandoff(env);
       setManual(null);
-    } else {
-      setTimeout(() => window.close(), 2000);
     }
   };
   /**
@@ -420,22 +516,8 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
   }
 
   if (step.kind === "done") {
-    return (
-      <Centered>
-        <Panel title={t("add a device")}>
-          <Note tone="ok">
-            <span data-signal="ok" className="flex items-center gap-2 font-mono text-xs text-ok" data-testid="link-done">
-              <CheckIcon className="size-3" />
-              {step.already
-                ? t("This device is already in your account.")
-                : handoff
-                  ? t("Added {{id}}. Go back to Droppen on that device: it comes online in a moment. You can close this tab.", { id: step.machine })
-                  : t("Added {{id}}. It comes online in a moment; this window closes.", { id: step.machine })}
-            </span>
-          </Note>
-        </Panel>
-      </Centered>
-    );
+    const needsApproval = !(account.passkeySlots?.().some((s) => s.slot.selfActivate) ?? false);
+    return <LinkDoneView machine={step.machine} already={step.already} handoff={handoff !== null} needsApproval={needsApproval} />;
   }
 
   // Expired only stops a consent not given yet: an adding under way finishes.

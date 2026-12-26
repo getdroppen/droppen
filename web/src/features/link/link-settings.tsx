@@ -70,7 +70,7 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
   // Linked while the flow waited (the popup's `done` may never come if it was
   // closed; a browser hand-off's answer may be missed between two looks): the flow is over.
   useEffect(() => {
-    if (status?.state === "linked" && (flow.kind === "enrolling" || flow.kind === "closed" || flow.kind === "browser" || flow.kind === "finishing" || flow.kind === "expired"))
+    if (status?.state === "linked" && (flow.kind === "enrolling" || flow.kind === "done" || flow.kind === "closed" || flow.kind === "browser" || flow.kind === "finishing" || flow.kind === "expired"))
       setFlow({ kind: "idle" });
   }, [status?.state, flow.kind, setFlow]);
 
@@ -503,9 +503,22 @@ function InProgress({
   );
 }
 
+function hubWebDisplay(hubWeb: string): { host: string; href: string } | null {
+  const text = hubWeb.trim();
+  if (!text) return null;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return { host: url.host, href: url.origin };
+  } catch {
+    return null;
+  }
+}
+
 function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus; onAggregator: (enabled: boolean) => void; aggregatorBusy: boolean }) {
   const { t } = useTranslation();
   const link = status.link;
+  const hubTarget = useMemo(() => hubWebDisplay(status.hubWeb || hubWebOrigin(status.hub) || ""), [status.hub, status.hubWeb]);
   const hubClockSkew = link?.refusalCode === "clock_skew";
   const hubSkewMs = typeof link?.clockSkewMs === "number" && Number.isFinite(link.clockSkewMs) ? link.clockSkewMs : null;
   const relaySkewMs =
@@ -541,8 +554,31 @@ function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus;
       ? t("Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} ahead (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.", { span })
       : t("Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} behind (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.", { span });
   }, [relaySkewMs, t]);
+  const showPhoneHint = status.state === "linked" && hubTarget !== null && (link?.devices ?? 0) <= 1;
+  const phoneHintParts = useMemo(() => {
+    if (!showPhoneHint) return null;
+    const parts = t("On your phone, open {{app}} and sign in with the same account.", { app: "\0" }).split("\0");
+    return { before: parts[0] ?? "", after: parts[1] ?? "" };
+  }, [showPhoneHint, t]);
   return (
     <>
+      {showPhoneHint && phoneHintParts && hubTarget && (
+        <div data-testid="droppen-next-step" className="px-3 py-3 md:px-4">
+          <p className="text-xs leading-[18px] text-muted">
+            {phoneHintParts.before}
+            <a
+              href={hubTarget.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="droppen-next-step-link"
+              className="inline-block py-3.5 -my-3.5 font-mono text-fg underline underline-offset-2 hover:no-underline md:inline md:m-0 md:p-0"
+            >
+              {hubTarget.host}
+            </a>
+            {phoneHintParts.after}
+          </p>
+        </div>
+      )}
       <SettingsTable data-testid="droppen-linked">
           <SettingsTableRow label={t("account")}>
             {status.account?.email ?? status.account?.id ?? "—"}

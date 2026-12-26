@@ -189,7 +189,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的密钥校验未通过，不会使用",
   "pairing stopped": "配对已中止",
   "start again": "重新开始",
-  "On a device already in this account, open my devices → add a browser or phone → enter a code, and type:": "在已加入此账号的设备上，打开「我的设备 → 添加浏览器或手机 → 输入数字码」，输入：",
+  "On a device already in this account, open {{app}} → my devices → add a browser or phone → enter a code, and type:": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加浏览器或手机 → 输入数字码，输入：",
   "code entered on the other device; waiting for it to confirm…": "另一台设备已输入数字码，等待它确认…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待输入数字码：还剩 {{time}}，仅限一次",
@@ -231,7 +231,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen 没有接受这个邮箱地址：请检查后再试",
   "Droppen did not accept what was typed: check it and try again": "Droppen 没有接受这次输入：请检查后再试",
   "the other device said the code was wrong? start again": "另一台设备提示数字码错误？重新开始",
-  "On a device already in this account, open my devices → add a browser or phone, and scan this code — or paste its text there.": "在已加入此账号的设备上，打开「我的设备 → 添加浏览器或手机」，扫描这个二维码，或粘贴它的文本。",
+  "On a device already in this account, open {{app}} → my devices → add a browser or phone, and scan this code — or paste its text there.": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加浏览器或手机，扫描这个二维码，或粘贴它的文本。",
   "pairing code for this device": "这台设备的配对二维码",
   "copy the text": "复制文本",
   "waiting for the other device…": "等待另一台设备…",
