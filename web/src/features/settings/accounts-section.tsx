@@ -6,7 +6,7 @@ import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
 import { List, ListState } from "@/components/ui/list";
 import { SelectField } from "@/components/ui/select";
-import { localLoginHint } from "@/features/accounts/account-picker";
+import { LocalLoginHint } from "@/features/accounts/account-picker";
 import { useAccountOrder } from "@/features/accounts/account-order";
 import { CLI_PROVIDERS, PROVIDER_SPEC } from "@/features/accounts/providers";
 import {
@@ -33,7 +33,7 @@ import {
 import { AccountAdvancedDialog } from "@/features/settings/account-advanced-dialog";
 import { AccountRow } from "@/features/settings/account-row";
 import { ReauthDialog, UsageLoginDialog } from "@/features/settings/account-wizards";
-import { AddAccountModal } from "@/features/settings/add-account-modal";
+import { AddAccountModal, type AddAccountStep } from "@/features/settings/add-account-modal";
 import { SETTINGS_GROUP_BOX_CLASS, SETTING_LABEL_CLASS, SettingsHeading, SettingsNote } from "@/features/settings/layout";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { useSortableList } from "@/features/settings/use-sortable-list";
@@ -67,6 +67,7 @@ function DefaultProviderRow({
   highlighted,
   onMakeDefault,
   onAddAccount,
+  onAddEnv,
 }: {
   provider: AccountProvider;
   accounts: Account[];
@@ -77,6 +78,7 @@ function DefaultProviderRow({
   highlighted: boolean;
   onMakeDefault: (accountId: string | null, automatic?: boolean) => void;
   onAddAccount: () => void;
+  onAddEnv?: () => void;
 }) {
   const { t } = useTranslation();
   const legacySignedOut = legacy && localLoginSignedOut(local);
@@ -165,7 +167,9 @@ function DefaultProviderRow({
           className="flex items-start gap-2 border-t border-border border-l-2 border-l-warn px-3 py-2 text-xs leading-5 text-warn-fg"
         >
           <WarningIcon className="mt-0.5 size-3.5 shrink-0" />
-          <p className="min-w-0 flex-1">{localLoginHint(provider, t)}</p>
+          <p className="min-w-0 flex-1">
+            <LocalLoginHint provider={provider} onAddEnv={onAddEnv} />
+          </p>
         </div>
       )}
     </div>
@@ -183,6 +187,7 @@ export function AccountsSection({
   showLimitLog = true,
   highlightedProvider = null,
   addModalOpen: controlledAddOpen,
+  addModalInitialStep,
   onAddModalOpenChange,
   onSelectAcp,
 }: {
@@ -194,6 +199,8 @@ export function AccountsSection({
   highlightedProvider?: AccountProvider | null;
   /** Controlled open state for the two-step `+ add` modal when triggered from the page header. */
   addModalOpen?: boolean;
+  /** Optional initial step when opened from a deep link or direct action. */
+  addModalInitialStep?: AddAccountStep;
   onAddModalOpenChange?: (open: boolean) => void;
   /** Hand off to ACP's add-agent flow when "ACP agent" is chosen in the modal. */
   onSelectAcp?: () => void;
@@ -213,11 +220,19 @@ export function AccountsSection({
   const { data: quota } = useQuota();
 
   const [localAddOpen, setLocalAddOpen] = useState(false);
+  const [localAddStep, setLocalAddStep] = useState<AddAccountStep | null>(null);
   const addOpen = controlledAddOpen ?? localAddOpen;
   const setAddOpen = (next: boolean) => {
+    if (!next) setLocalAddStep(null);
     if (onAddModalOpenChange) onAddModalOpenChange(next);
     else setLocalAddOpen(next);
   };
+  const openAddStep = (step: AddAccountStep) => {
+    setLocalAddStep(step);
+    if (onAddModalOpenChange) onAddModalOpenChange(true);
+    else setLocalAddOpen(true);
+  };
+  const addStep: AddAccountStep = localAddStep ?? addModalInitialStep ?? "pick";
   const [recentAddedId, setRecentAddedId] = useState<string | null>(null);
   const [usageFor, setUsageFor] = useState<Account | null>(null);
   const [reauthFor, setReauthFor] = useState<Account | null>(null);
@@ -310,7 +325,12 @@ export function AccountsSection({
                 supportReady={localSupportReady}
                 highlighted={highlightedProvider === provider}
                 onMakeDefault={(accountId, automatic) => setDefault.mutate({ accountId, provider, automatic })}
-                onAddAccount={() => setAddOpen(true)}
+                onAddAccount={() => openAddStep("pick")}
+                onAddEnv={
+                  provider === "claude" || provider === "codex"
+                    ? () => openAddStep(provider === "codex" ? "codex-env" : "claude-env")
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -394,6 +414,11 @@ export function AccountsSection({
                     onMakeDefault={() => setDefault.mutate({ accountId: account.id, provider })}
                     onEnableUsage={() => setUsageFor(account)}
                     onReauth={() => setReauthFor(account)}
+                    onAddEnv={
+                      provider === "claude" || provider === "codex"
+                        ? () => openAddStep(provider === "codex" ? "codex-env" : "claude-env")
+                        : undefined
+                    }
                     onOpenAdvanced={compactWindowShown(account) ? () => setAdvancedForId(account.id) : undefined}
                     sortable
                     index={index}
@@ -423,6 +448,8 @@ export function AccountsSection({
       <AddAccountModal
         open={addOpen}
         onOpenChange={setAddOpen}
+        initialStep={addStep}
+        allowBack
         onSelectAcp={onSelectAcp}
         supportsLocalAccounts={localSupportReady ? localAccountsSupported : undefined}
         onAdded={(id) => {

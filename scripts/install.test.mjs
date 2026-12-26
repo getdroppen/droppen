@@ -1911,3 +1911,215 @@ describe("install.sh uninstall code-server cleanup", () => {
     assert.doesNotMatch(g4Out, /\bkill\b/, "unverified leader warning must not suggest kill");
   });
 });
+
+describe("install.sh post-install login URL and url_encode", () => {
+  test("url_encode percent-encodes spaces, +, %, &, =, /, angle brackets, and UTF-8 bytes under LC_ALL=C", () => {
+    const cases = [
+      ["alice", "alice"],
+      ["a.b_c-1~", "a.b_c-1~"],
+      ["a b", "a%20b"],
+      ["a+b%c&d=e/f", "a%2Bb%25c%26d%3De%2Ff"],
+      ["<script>", "%3Cscript%3E"],
+      ["中文", "%E4%B8%AD%E6%96%87"],
+      ["a b+c%d&e=f/中文", "a%20b%2Bc%25d%26e%3Df%2F%E4%B8%AD%E6%96%87"],
+    ];
+    for (const [input, expected] of cases) {
+      const out = execFileSync(
+        "sh",
+        ["-c", '. "$1"; url_encode "$2"', "sh", libraryOfRepo(), input],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home"), LANG: "en_US.UTF-8" }, encoding: "utf8" },
+      );
+      assert.equal(out, expected, `url_encode(${JSON.stringify(input)})`);
+    }
+  });
+
+  test("open_url appends /login?user=%22<encoded>%22 only when a new account was created and no code/enrolment applies", () => {
+    const evalOpenUrl = (vars) =>
+      execFileSync(
+        "sh",
+        ["-c", `. "$1"; URL=http://127.0.0.1:8700; ${vars}; open_url`, "sh", libraryOfRepo()],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home") }, encoding: "utf8" },
+      );
+
+    assert.equal(evalOpenUrl("CREATED_USER=alice; CODE=; ENROLLED="), "http://127.0.0.1:8700/login?user=%22alice%22");
+    assert.equal(evalOpenUrl("CREATED_USER=1e5; CODE=; ENROLLED="), "http://127.0.0.1:8700/login?user=%221e5%22");
+    assert.equal(evalOpenUrl("CREATED_USER=1.0; CODE=; ENROLLED="), "http://127.0.0.1:8700/login?user=%221.0%22");
+    assert.equal(
+      evalOpenUrl("CREATED_USER=123456789012345678; CODE=; ENROLLED="),
+      "http://127.0.0.1:8700/login?user=%22123456789012345678%22",
+    );
+    assert.equal(evalOpenUrl("CREATED_USER=null; CODE=; ENROLLED="), "http://127.0.0.1:8700/login?user=%22null%22");
+    assert.equal(evalOpenUrl("CREATED_USER=true; CODE=; ENROLLED="), "http://127.0.0.1:8700/login?user=%22true%22");
+    assert.equal(
+      evalOpenUrl("CREATED_USER='a b+c%d&中文'; CODE=; ENROLLED="),
+      "http://127.0.0.1:8700/login?user=%22a%20b%2Bc%25d%26%E4%B8%AD%E6%96%87%22",
+    );
+    assert.equal(evalOpenUrl("CREATED_USER=; CODE=; ENROLLED="), "http://127.0.0.1:8700/", "upgrade with existing account omits ?user=");
+    assert.equal(evalOpenUrl("CREATED_USER=alice; CODE=ABC-123; ENROLLED="), "http://127.0.0.1:8700/", "--code omits ?user=");
+    assert.equal(evalOpenUrl("CREATED_USER=alice; CODE=; ENROLLED=1"), "http://127.0.0.1:8700/", "enrolled device omits ?user=");
+  });
+
+  test("ensure_account sets CREATED_USER on both interactive and unattended fresh installs without touching /dev/tty, and clears it on upgrade", () => {
+    const home = mkdtempSync(join(root, "ensure-account-"));
+
+    // 1. Interactive TTY path (human chooses password; controlled via has_tty + run_user_add_tty so it never blocks even inside a real terminal)
+    const interactive = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          URL=http://127.0.0.1:8700
+          CODE=""
+          ENROLLED=""
+          DROPPEN_USER=alex
+          has_tty() { return 0; }
+          run_user_add_tty() { return 0; }
+          run_bin() {
+            case "$1 $2" in
+              "user list") printf 'no accounts\\n' ;;
+              *) return 1 ;;
+            esac
+          }
+          ensure_account >/dev/null
+          printf '%s|%s|%s' "$CREATED_USER" "$ACCOUNT_NOTE" "$(open_url)"
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" },
+    );
+    assert.equal(
+      interactive,
+      "alex|alex, with the password you just chose|http://127.0.0.1:8700/login?user=%22alex%22",
+    );
+
+    // 2. Unattended non-TTY path (installer generates password; controlled via has_tty returning 1)
+    const unattended = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          URL=http://127.0.0.1:8700
+          CODE=""
+          ENROLLED=""
+          DROPPEN_USER=1e5
+          has_tty() { return 1; }
+          run_bin() {
+            case "$1 $2" in
+              "user list") printf 'no accounts\\n' ;;
+              "user add") IFS= read -r _pw; [ -n "$_pw" ] ;;
+              *) return 1 ;;
+            esac
+          }
+          ensure_account >/dev/null
+          printf '%s|%s' "$CREATED_USER" "$(open_url)"
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" },
+    );
+    assert.equal(unattended, "1e5|http://127.0.0.1:8700/login?user=%221e5%22");
+
+    // 3. Upgrade (existing account -> CREATED_USER stays empty, open_url is plain `$URL/`)
+    const upgrade = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          URL=http://127.0.0.1:8700
+          CODE=""
+          ENROLLED=""
+          has_tty() { return 0; }
+          run_bin() {
+            case "$1 $2" in
+              "user list") printf 'username\\tcreated\\nalex\\t2026-01-01\\n' ;;
+              *) return 1 ;;
+            esac
+          }
+          ensure_account >/dev/null
+          printf '%s|%s' "$CREATED_USER" "$(open_url)"
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" },
+    );
+    assert.equal(upgrade, "|http://127.0.0.1:8700/");
+  });
+
+  test("do_install passes the prefilled URL to open (macOS) and xdg-open (Linux) on fresh install, plain URL on upgrade, and skips opening when suppressed", () => {
+    const runDoInstall = ({ os, fresh, code = "", noOpen = "" }) => {
+      const home = mkdtempSync(join(root, `open-browser-${os}-`));
+      const fakeBin = join(home, "fakebin");
+      mkdirSync(fakeBin, { recursive: true });
+      const openedFile = join(home, "opened.txt");
+      for (const tool of ["open", "xdg-open"]) {
+        const p = join(fakeBin, tool);
+        writeFileSync(p, `#!/bin/sh\nprintf '%s:%s\\n' "${tool}" "$1" >> "${openedFile}"\n`);
+        chmodSync(p, 0o755);
+      }
+      execFileSync(
+        "sh",
+        [
+          "-c",
+          `
+            . "$1"
+            set_paths
+            OS="${os}"
+            SERVICE=systemd-user
+            VERSION=v9.9.9
+            CODE="${code}"
+            SYSTEM=0
+            DROPPEN_USER=alex
+            DROPPEN_NO_OPEN="${noOpen}"
+            DISPLAY=:0
+            check_platform() { :; }
+            choose_service() { :; }
+            find_others() { OTHERS=""; CONFLICT=""; }
+            resolve_version() { :; }
+            download_and_verify() { NEW="$BIN"; }
+            choose_port() { PORT=8700; }
+            write_marker() { :; }
+            has_tty() { return 0; }
+            run_user_add_tty() { return 0; }
+            run_bin() {
+              case "$1 $2" in
+                "user list")
+                  if [ "${fresh ? 1 : 0}" = 1 ]; then printf 'no accounts\\n'; else printf 'username\\tcreated\\nalex\\t2026-01-01\\n'; fi ;;
+                "agent status") printf 'instance default: not enrolled\\n' ;;
+                *) return 0 ;;
+              esac
+            }
+            enroll() { ENROLLED=""; ENROLLED_NOW=""; }
+            install_binary() { :; }
+            link_command() { :; }
+            service_write() { :; }
+            service_start() { :; }
+            wait_healthy() { :; }
+            linger_note() { :; }
+            report_others() { :; }
+            do_install >/dev/null
+          `,
+          "sh",
+          libraryOfRepo(),
+        ],
+        { env: { PATH: `${fakeBin}:${process.env.PATH}`, HOME: home }, encoding: "utf8" },
+      );
+      return existsSync(openedFile) ? readFileSync(openedFile, "utf8").trim() : "";
+    };
+
+    assert.equal(runDoInstall({ os: "macos", fresh: true }), "open:http://127.0.0.1:8700/login?user=%22alex%22");
+    assert.equal(runDoInstall({ os: "linux", fresh: true }), "xdg-open:http://127.0.0.1:8700/login?user=%22alex%22");
+    assert.equal(runDoInstall({ os: "macos", fresh: false }), "open:http://127.0.0.1:8700/");
+    assert.equal(runDoInstall({ os: "linux", fresh: false }), "xdg-open:http://127.0.0.1:8700/");
+    assert.equal(runDoInstall({ os: "linux", fresh: true, noOpen: "1" }), "", "DROPPEN_NO_OPEN=1 skips browser");
+    assert.equal(runDoInstall({ os: "macos", fresh: true, code: "ABC-123" }), "", "--code skips browser");
+  });
+});

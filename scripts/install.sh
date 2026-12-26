@@ -607,11 +607,20 @@ nothing_changed() {
   fi
 }
 
+has_tty() {
+  (: </dev/tty) 2>/dev/null
+}
+
+run_user_add_tty() { # username
+  run_bin user add "$1" --instance "$INSTANCE" </dev/tty
+}
+
 # The local page has its own login (accounts of this server, kept in its
 # instance). Enrolling refuses an instance without one, and the page would
 # otherwise wait in its setup state, so the first one is made before the
 # server is ever started.
 ensure_account() {
+  CREATED_USER=""
   step "Local login"
   listing=$(run_bin user list --instance "$INSTANCE") || die "could not read this server's accounts. $(nothing_changed)"
   case "$listing" in
@@ -623,11 +632,11 @@ ensure_account() {
       return 0 ;;
   esac
   USER_NAME=$(default_user)
-  if (: </dev/tty) 2>/dev/null; then
+  if has_tty; then
     say "Choose a password for this server's local page (user: $USER_NAME, at least 12 characters)."
     say_zh "为这台设备上的 Droppen 本地页面设置密码（用户名 ${USER_NAME}，至少 12 个字符）。"
     tries=0
-    until run_bin user add "$USER_NAME" --instance "$INSTANCE" </dev/tty; do
+    until run_user_add_tty "$USER_NAME"; do
       tries=$((tries + 1))
       [ "$tries" -lt 3 ] || die "no account was created (the page would wait in its setup state, and adding this device to Droppen needs one). $(nothing_changed) Run the installer again."
       if is_zh_locale; then
@@ -636,6 +645,7 @@ ensure_account() {
         say "Try again."
       fi
     done
+    CREATED_USER=$USER_NAME
     ACCOUNT_NOTE="$USER_NAME, with the password you just chose"
     return 0
   fi
@@ -644,6 +654,7 @@ ensure_account() {
   [ "${#password}" -eq 24 ] || die "could not generate a password"
   printf '%s\n' "$password" | run_bin user add "$USER_NAME" --instance "$INSTANCE" >/dev/null \
     || die "could not create the first account. $(nothing_changed)"
+  CREATED_USER=$USER_NAME
   if [ -t 1 ]; then
     say "No terminal to ask for a password on, so one was generated. It is shown only this once:"
     say ""
@@ -1212,6 +1223,51 @@ wait_healthy() {
   esac
 }
 
+# RFC 3986 percent-encoding for a query parameter value (bytes outside
+# unreserved `[A-Za-z0-9._~-]`). Passed via ENVIRON so `=` or `\` stays literal.
+url_encode() {
+  URL_ENC_IN="$1" LC_ALL=C awk '
+    BEGIN {
+      for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
+      s = ENVIRON["URL_ENC_IN"]
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c ~ /^[A-Za-z0-9._~-]$/) out = out c
+        else out = out sprintf("%%%02X", ord[c])
+      }
+      printf "%s", out
+      exit
+    }
+  '
+}
+
+# Wrap a string as a JSON string literal so TanStack Router's default
+# JSON-based query parser keeps numeric-looking usernames (`1e5`, `1.0`,
+# 18-digit numbers, `null`, `true`) verbatim as strings.
+json_string() {
+  JSON_STR_IN="$1" LC_ALL=C awk '
+    BEGIN {
+      s = ENVIRON["JSON_STR_IN"]
+      gsub(/\\/, "\\\\", s)
+      gsub(/"/, "\\\"", s)
+      printf "\"%s\"", s
+      exit
+    }
+  '
+}
+
+# The local page URL to open after install: prefill the newly created account
+# on `/login?user=%22<name>%22` when this run created one and did not enrol via code.
+open_url() {
+  if [ -n "${CREATED_USER:-}" ] && [ -z "${CODE:-}" ] && [ -z "${ENROLLED:-}" ]; then
+    printf '%s/login?user=%s' "$URL" "$(url_encode "$(json_string "$CREATED_USER")")"
+  else
+    printf '%s/' "$URL"
+  fi
+}
+
 # Leaving, however it ends: a server stopped for a new code is started again
 # (after a Ctrl-C, a kill or a failed step before the new one starts), and the
 # download is removed.
@@ -1269,10 +1325,11 @@ do_install() {
   [ "$OS" != linux ] || linger_note
   # The local page, opened only where there is a screen and nothing to enrol.
   if [ "$SERVICE" != none ] && has_display && [ -z "$CODE" ] && [ -z "$ENROLLED" ] && [ "${DROPPEN_NO_OPEN:-}" != 1 ]; then
+    target_url=$(open_url)
     if [ "$OS" = macos ]; then
-      open "$URL/" >/dev/null 2>&1 || true
+      open "$target_url" >/dev/null 2>&1 || true
     elif command -v xdg-open >/dev/null 2>&1; then
-      xdg-open "$URL/" >/dev/null 2>&1 || true
+      xdg-open "$target_url" >/dev/null 2>&1 || true
     fi
   fi
   report_others

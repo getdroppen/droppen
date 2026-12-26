@@ -30,6 +30,7 @@ import { ACP_GLYPH } from "@/features/sessions/acp-agent-icons";
 import { SettingsHeader } from "@/features/settings/layout";
 import { SectionSignals } from "@/features/settings/section-signals";
 import { AccountsSection } from "@/features/settings/accounts-section";
+import type { AddAccountStep } from "@/features/settings/add-account-modal";
 import { ChatProviderSection } from "@/features/settings/chat-provider-section";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { cn } from "@/lib/cn";
@@ -167,12 +168,15 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
 
 export function AgentsSection() {
   const { t } = useTranslation();
-  const search = useSearch({ strict: false }) as { provider?: string; tab?: string; agent?: string };
+  const search = useSearch({ strict: false }) as { provider?: string; tab?: string; agent?: string; add?: string };
   const navigate = useMachineNavigate();
   const target = targetProvider(search);
   const openAgent = search.agent ?? null;
+  const requestedAdd: AddAccountStep | null =
+    search.add === "claude-env" || search.add === "codex-env" ? search.add : null;
 
-  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(requestedAdd !== null);
+  const [addModalInitialStep, setAddModalInitialStep] = useState<AddAccountStep>(requestedAdd ?? "pick");
   const [acpAddRequest, setAcpAddRequest] = useState(0);
   const [highlightedProvider, setHighlightedProvider] = useState<AccountProvider | null>(
     isCliProvider(target) ? target : null,
@@ -331,6 +335,16 @@ export function AgentsSection() {
     recordAlignedScrollTop,
   ]);
 
+  // Honor deep links (`?add=claude-env` / `?add=codex-env`) that jump directly
+  // from a signed-out local login notice into the matching `env` account form.
+  useEffect(() => {
+    if (!requestedAdd) return;
+    setAddModalInitialStep(requestedAdd);
+    setAddModalOpen(true);
+    const provider = requestedAdd === "codex-env" ? "codex" : "claude";
+    void navigate({ to: "/settings", search: agentsSearch(target ?? provider), replace: true });
+  }, [requestedAdd, target, navigate]);
+
   // Clear deep-link highlight after a brief moment so it does not linger forever.
   useEffect(() => {
     if (!highlightedProvider) return;
@@ -426,7 +440,10 @@ export function AgentsSection() {
         <AgentsPageHeader
           countText={totalAccountsText}
           signal={totalSignal}
-          onAdd={() => setAddModalOpen(true)}
+          onAdd={() => {
+            setAddModalInitialStep("pick");
+            setAddModalOpen(true);
+          }}
         />
         <section
           id="provider-accounts"
@@ -438,7 +455,11 @@ export function AgentsSection() {
             showLimitLog={false}
             highlightedProvider={highlightedProvider}
             addModalOpen={addModalOpen}
-            onAddModalOpenChange={setAddModalOpen}
+            addModalInitialStep={addModalInitialStep}
+            onAddModalOpenChange={(open) => {
+              setAddModalOpen(open);
+              if (!open) setAddModalInitialStep("pick");
+            }}
             onSelectAcp={() => setAcpAddRequest((n) => n + 1)}
           />
         </section>

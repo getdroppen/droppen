@@ -1431,7 +1431,13 @@ export interface components {
         /** @description `GET /v1/relays`: the relays the hub knows, the account's set and limits. */
         RelayList: {
             account_set: components["schemas"]["AccountRelay"][];
-            /** @description Machine id → relay id → round trip (ms), the agents' own reports. */
+            /**
+             * @description Machine id → relay id → round trip (ms): the agents' latest reports plus
+             *     relays omitted within [`RTT_GRACE_MS`], limited to `attached` relays
+             *     when the latest report is non-empty (an empty `rtts` exposes all
+             *     carried-over values; Hub set selection uses [`Relays::rtts_for_machine`],
+             *     which always carries over unattached relays too).
+             */
             agents: unknown;
             /** @description Relays granted to the account in an emergency. */
             emergency: string[];
