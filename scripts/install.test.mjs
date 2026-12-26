@@ -1911,27 +1911,34 @@ describe("install.sh uninstall code-server cleanup", () => {
     assert.doesNotMatch(g4Out, /\bkill\b/, "unverified leader warning must not suggest kill");
   });
 
-  test("do_uninstall warns before service_stop when running inside Droppen VS Code or terminal (including paths with spaces), and keeps output unchanged otherwise or when ps fails", () => {
+  test("do_uninstall warns before service_stop when running inside this instance's VS Code or terminal, and stays silent for other instances, AI parents, spaced code-server binary paths, neither, or broken ps", () => {
     const runUninstallCase = (mode) => {
-      const prefix = mode === "spaces" ? "pre stop spaces " : `pre-stop-${mode}-`;
+      const prefix = mode === "spaces_home" ? "pre stop spaces " : `pre-stop-${mode}-`;
       const home = mkdtempSync(join(root, prefix));
       const dataDir = join(home, ".local/share/remote-hand");
       const binDir = join(dataDir, "bin");
       const appDir = join(dataDir, "instances/default/apps/v1");
+      const otherAppDir = join(dataDir, "instances/other/apps/v1");
       const ptyDir = join(dataDir, "instances/default/pty-shims");
       mkdirSync(binDir, { recursive: true });
       mkdirSync(appDir, { recursive: true });
+      mkdirSync(otherAppDir, { recursive: true });
       mkdirSync(ptyDir, { recursive: true });
       const bin = join(binDir, "remote-hand-server");
       writeFileSync(bin, "#!/bin/sh\n");
       chmodSync(bin, 0o755);
       const csArgs = `/usr/lib/code-server/lib/node /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir ${appDir} ${home}`;
       const ptyArgs = `${bin} pty-shim --socket /tmp/t.sock --exit-file ${ptyDir}/t1.exit -- /bin/sh`;
+      const otherInstArgs = `/usr/lib/code-server/lib/node /usr/lib/code-server --bind-addr 127.0.0.1:41001 --auth none --user-data-dir ${otherAppDir} ${home}`;
+      const spacedBinArgs = `/opt/my apps/code-server/lib/node /opt/my apps/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir ${appDir} ${home}`;
+      const aiCsArgs = `codex exec why is ${csArgs} running? uninstall Droppen`;
+      const aiPtyArgs = `codex exec why is ${ptyArgs} running? uninstall Droppen`;
 
       // Stub `ps` directly for the per-ancestor `ps -o ppid= -p` and `ps -ww -o args= -p` lookups.
       let psBody = `return 1;`;
-      if (mode === "vscode" || mode === "spaces") {
-        // Two matched code-server ancestors (58000 top leader -> 58001 child with same flags -> 58002 shell -> $$):
+      let parentArgs = "/bin/bash";
+      if (mode === "vscode" || mode === "spaces_home") {
+        // Two matched code-server ancestors (58000 top leader -> 58001 child -> 58002 shell -> $$):
         // must pick the topmost pid (58000).
         psBody = `
           case "$*" in
@@ -1962,12 +1969,16 @@ describe("install.sh uninstall code-server cleanup", () => {
               esac ;;
           esac
         `;
-      } else if (mode === "neither") {
+      } else if (mode !== "broken_ps") {
+        if (mode === "other_instance") parentArgs = otherInstArgs;
+        else if (mode === "spaces_cs_bin") parentArgs = spacedBinArgs;
+        else if (mode === "ai_parent_cs") parentArgs = aiCsArgs;
+        else if (mode === "ai_parent_pty") parentArgs = aiPtyArgs;
         psBody = `
           case "$*" in
             *"ppid="*)
               case "$4" in "$$") echo 58900 ;; *) echo 1 ;; esac ;;
-            *"args="*) echo "/bin/bash" ;;
+            *"args="*) printf '%s\\n' "$PARENT_ARGS" ;;
           esac
         `;
       }
@@ -2002,7 +2013,7 @@ describe("install.sh uninstall code-server cleanup", () => {
           libraryOfRepo(),
         ],
         {
-          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", CS_ARGS: csArgs, PTY_ARGS: ptyArgs },
+          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", CS_ARGS: csArgs, PTY_ARGS: ptyArgs, PARENT_ARGS: parentArgs },
           encoding: "utf8",
         },
       );
@@ -2010,7 +2021,7 @@ describe("install.sh uninstall code-server cleanup", () => {
     };
 
     const vsMsg = "This is running in a VS Code opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This VS Code (pid 58000) stays open and has no password. When the uninstall is done, stop it from another terminal: kill 58000";
-    for (const mode of ["vscode", "spaces"]) {
+    for (const mode of ["vscode", "spaces_home"]) {
       const out = runUninstallCase(mode);
       assert.ok(out.includes(vsMsg), `expected VS Code pre-stop warning for ${mode}:\n${out}`);
       assert.ok(out.indexOf(vsMsg) < out.indexOf("SLEEP 1"), `${mode} warning must precede sleep 1`);
@@ -2024,10 +2035,11 @@ describe("install.sh uninstall code-server cleanup", () => {
     assert.ok(termOut.indexOf("SLEEP 1") < termOut.indexOf("SERVICE_STOP"), "sleep 1 must precede service_stop");
 
     const neitherOut = runUninstallCase("neither");
-    const brokenPsOut = runUninstallCase("broken_ps");
     assert.doesNotMatch(neitherOut, /This is running in a/);
     assert.doesNotMatch(neitherOut, /SLEEP 1/);
-    assert.equal(brokenPsOut, neitherOut, "broken ps output must be byte-for-byte identical to neither");
+    for (const silentMode of ["broken_ps", "other_instance", "spaces_cs_bin", "ai_parent_cs", "ai_parent_pty"]) {
+      assert.equal(runUninstallCase(silentMode), neitherOut, `${silentMode} output must be byte-for-byte identical to neither`);
+    }
   });
 });
 

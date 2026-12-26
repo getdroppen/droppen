@@ -2399,24 +2399,35 @@ stop_instance_code_servers() {
 }
 
 # Warn before service_stop disconnects the page when --uninstall runs inside
-# this instance's VS Code or terminal. Read-only; silent otherwise or on ps error.
+# this instance's VS Code or terminal. Read-only; silent otherwise or on ps
+# error. Skips code-server installed under a path with spaces (the end warning
+# still reports it).
 warn_if_inside_droppen() {
   command -v ps >/dev/null 2>&1 || return 0
   wi_inst1=$DATA_DIR/instances/$INSTANCE
   wi_inst2=$(real_dir "$DATA_DIR" || printf '%s' "$DATA_DIR")/instances/$INSTANCE
+  wi_real_bin_dir=$(real_dir "$BIN_DIR" || printf '%s' "$BIN_DIR")
+  REAL_BIN=$wi_real_bin_dir/$BIN_NAME; REAL_CMD=$wi_real_bin_dir/$CMD_NAME
   wi_cur=$$; wi_hops=0; wi_cs=""; wi_pty=""
   while [ "$wi_hops" -lt 32 ]; do
     wi_cur=$(ps -o ppid= -p "$wi_cur" 2>/dev/null | tr -dc '0-9' || true)
     [ -n "$wi_cur" ] && [ "$wi_cur" -gt 1 ] || break
     wi_hops=$((wi_hops + 1))
     wi_args=$(ps -ww -o args= -p "$wi_cur" 2>/dev/null || ps -o args= -p "$wi_cur" 2>/dev/null || true)
-    case "$wi_args" in
+    wi_head=${wi_args%% --*}
+    case "$wi_head" in
       *code-server*)
-        case "$wi_args" in *"$wi_inst1/apps/"* | *"$wi_inst2/apps/"*) wi_cs=$wi_cur ;; esac ;;
+        set -f; set -- $wi_head; set +f
+        if [ "$wi_head" != "$wi_args" ] && [ "$#" -le 2 ]; then
+          case "$wi_args" in *"$wi_inst1/apps/"* | *"$wi_inst2/apps/"*) wi_cs=$wi_cur ;; esac
+        fi ;;
     esac
     case "$wi_args" in
       *" pty-shim "*)
-        case "$wi_args" in *"$wi_inst1/"* | *"$wi_inst2/"*) wi_pty=$wi_cur ;; esac ;;
+        wi_exe=${wi_args%% pty-shim *}; wi_exe=${wi_exe#"${wi_exe%%[![:space:]]*}"}
+        if is_our_shim_exe "$wi_exe"; then
+          case "$wi_args" in *"$wi_inst1/"* | *"$wi_inst2/"*) wi_pty=$wi_cur ;; esac
+        fi ;;
     esac
   done
   if [ -n "$wi_cs" ]; then
