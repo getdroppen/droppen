@@ -213,12 +213,16 @@ test("initial-connect keys wait for the first frame and then flush, while keys t
   fresh.open();
   p.link.input("before the replay");
   fresh.frame("$ ");
-  // Continuing to type right after attach still drops the partial tail until Enter / Ctrl-C or a 1 s pause.
+  // Continuing to type right after attach drops the tail; because "xy" stopped mid-line
+  // before the disconnect, Enter does not clear residual-line suppression, while post-attach
+  // Ctrl-C passes through to clear the residual line and resumes normal input.
   p.link.input("tail");
   p.link.input("\r");
-  assert.deepEqual(fresh.keys(), [], "tail of a command started during re-attach is not sent");
+  p.link.input("spliced");
+  assert.deepEqual(fresh.keys(), [], "tail and follow-up after a mid-line disconnect are not sent");
+  p.link.input("\x03");
   p.link.input("z");
-  assert.deepEqual(fresh.keys(), ["z"], "a fresh command after Enter goes out normally");
+  assert.deepEqual(fresh.keys(), ["\x03", "z"], "post-attach Ctrl-C clears residual-line suppression and resumes input");
   assert.deepEqual(first.keys(), ["x", "y"]);
 });
 
@@ -246,7 +250,8 @@ test("through the machine's channel too, keys wait for the first frame, and its 
   assert.equal(ws.closed, false);
   assert.deepEqual(ws.keys(), [], "still held until the first frame arrives");
   ws.frame("$ ");
-  // Early input expired well before 10 * ATTACH_MS, and the long pause cleared the partial-command guard.
+  // Early input expired before attach; the 1 s idle window starts once attach replay finishes.
+  p.wait(1_000);
   p.link.input("y");
   assert.deepEqual(ws.keys(), ["y"]);
 });
