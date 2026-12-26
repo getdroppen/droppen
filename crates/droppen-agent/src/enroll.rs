@@ -268,7 +268,7 @@ impl AgentFiles {
                 }
                 () = tokio::time::sleep_until(deadline) => {
                     return Err(EnrollFailure::Failed(
-                        "the droppen.app page did not add this device in time, and the code has expired. Get a new one (my devices → add a device that runs AI → show a one-time code) and enroll again.".into(),
+                        "the droppen.app page did not add this device in time, and the code has expired. Get a new one (my devices → add a device, choose a device that runs AI if it asks, then show a one-time code) and enroll again.".into(),
                     ));
                 }
             };
