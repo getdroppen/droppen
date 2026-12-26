@@ -23,6 +23,7 @@ import {
 import { MachineRoute } from "./machine-route";
 import { RootLayout } from "./root-layout";
 import { prefetchViews } from "./view-prefetch";
+import { authRedirectRoute, validateLoginSearch } from "@/features/auth/login-search";
 import type { FilesSearch } from "@/features/files/files-view";
 import { validateNewSessionSearch } from "@/features/sessions/new-session-open";
 import { SessionsIndex, SessionsLayout } from "@/features/sessions/sessions-layout";
@@ -30,7 +31,7 @@ import type { TerminalsSearch } from "@/features/terminals/terminals-view";
 import { firstRunRedirect } from "@/features/setup/auto-open";
 import { validateWelcomeSearch } from "@/features/setup/model";
 import { loadLanguageBundle, targetLanguage } from "@/i18n";
-import { authRedirect, authStatus, clearToken, isDesktopApp, LOGIN_PATH, primeDownloadTicket } from "@/lib/auth";
+import { authRedirect, authStatus, clearToken, isDesktopApp, primeDownloadTicket } from "@/lib/auth";
 
 const ChatLayout = lazyView(() => import("@/features/chat/chat-layout"), "ChatLayout");
 const PluginRoute = lazyView(() => import("@/plugins/plugin-route"), "PluginRoute");
@@ -82,8 +83,7 @@ const rootRoute = createRootRoute({
       clearToken();
     }
     const go = authRedirect(status, location.pathname, location.href);
-    if (go?.to === LOGIN_PATH) throw redirect({ to: LOGIN_PATH, search: go.next ? { next: go.next } : {} });
-    if (go) throw redirect({ to: go.to });
+    if (go) throw redirect(authRedirectRoute(go));
     // The Droppen app's first-run guide opens by itself on the page load's
     // first route, when that is the home and the guide never started
     // (`features/setup/auto-open.ts`); asked here, so the list never flashes.
@@ -95,18 +95,11 @@ const rootRoute = createRootRoute({
   },
 });
 
-interface LoginSearch {
-  /** Where to go once the password is accepted. */
-  next?: string;
-}
-
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "login",
   component: LoginView,
-  validateSearch: (search: Record<string, unknown>): LoginSearch => ({
-    next: typeof search.next === "string" ? search.next : undefined,
-  }),
+  validateSearch: validateLoginSearch,
 });
 
 /** The first account of a server with none yet, made with its one-time setup code. */

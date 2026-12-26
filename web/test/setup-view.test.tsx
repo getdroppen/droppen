@@ -99,15 +99,16 @@ test("nobody signed in: how to open the page signed in from this device, and the
   assert.match(html, /data-owner="false"/);
   assert.match(html, /set up this device/);
   assert.match(html, /This device has no account yet\./);
-  assert.match(html, /On this device: open Droppen from the app, or run `remote-hand-server open` in a terminal — it opens this page signed in\./);
+  assert.match(html, /On this device: open Droppen from the app, or run <code[^>]*>remote-hand-server open<\/code> in a terminal — it opens this page signed in\./);
   assert.match(html, /<pre[^>]*>remote-hand-server open<\/pre>/);
   // The way in from the device itself comes first; the code is folded, and closed.
   const fold = foldOf(html);
   assert.ok(fold, "the code form is folded into a <details>");
   assert.doesNotMatch(fold, /\sopen/, "closed until asked for");
   assert.ok(html.indexOf("setup-local-open") < html.indexOf("setup-with-code"));
-  assert.match(html, /Or create the first account with the one-time setup code this device&#x27;s server keeps \(`remote-hand-server setup-code` on this device shows it\)/);
+  assert.match(html, /Or create the first account with the one-time setup code this device&#x27;s server keeps \(<code[^>]*>remote-hand-server setup-code<\/code> on this device shows it\)/);
   assert.match(html, /remote-hand-server user add &lt;name&gt;/);
+  assert.doesNotMatch(html, /`/);
   assert.doesNotMatch(html, /setup-owner|setup-local-open-error|setup-error/);
 });
 
@@ -181,13 +182,15 @@ test("the commands are said the way this device's server reports itself", async 
     await authStatus();
     const html = renderToStaticMarkup(<SetupPage owner={false} />);
     assert.match(html, /<pre[^>]*>~\/\.local\/share\/remote-hand\/bin\/droppen open<\/pre>/);
-    assert.match(html, /run `~\/\.local\/share\/remote-hand\/bin\/droppen open` in a terminal/);
-    assert.match(html, /\(`~\/\.local\/share\/remote-hand\/bin\/droppen setup-code` on this device shows it\)/);
+    assert.match(html, /run <code[^>]*>~\/\.local\/share\/remote-hand\/bin\/droppen open<\/code> in a terminal/);
+    assert.match(html, /\(<code[^>]*>~\/\.local\/share\/remote-hand\/bin\/droppen setup-code<\/code> on this device shows it\)/);
     assert.match(html, /~\/\.local\/share\/remote-hand\/bin\/droppen user add &lt;name&gt;/);
     assert.doesNotMatch(html, /remote-hand-server/);
+    assert.doesNotMatch(html, /`/);
     const zh = await inLanguage("zh-CN", () => renderToStaticMarkup(<SetupPage owner={false} />));
-    assert.match(zh, /在终端里运行 `~\/\.local\/share\/remote-hand\/bin\/droppen open`/);
+    assert.match(zh, /在终端里运行 <code[^>]*>~\/\.local\/share\/remote-hand\/bin\/droppen open<\/code>/);
     assert.doesNotMatch(zh, /remote-hand-server/);
+    assert.doesNotMatch(zh, /`/);
     assert.deepEqual(localOpenRefusal(new ApiError({ error: "invalid_local_open" })), {
       key: "That link was already used or has expired. Run `{{command}} open` on this device again.",
       values: { command: installed },
@@ -200,7 +203,7 @@ test("the commands are said the way this device's server reports itself", async 
     await authStatus();
     const app = renderToStaticMarkup(<SetupPage owner={false} />);
     assert.match(app, /<pre[^>]*>APP_INSTANCE=droppen-app ~\/\.local\/share\/remote-hand\/bin\/droppen open<\/pre>/);
-    assert.match(app, /\(`APP_INSTANCE=droppen-app ~\/\.local\/share\/remote-hand\/bin\/droppen setup-code` on this device shows it\)/);
+    assert.match(app, /\(<code[^>]*>APP_INSTANCE=droppen-app ~\/\.local\/share\/remote-hand\/bin\/droppen setup-code<\/code> on this device shows it\)/);
     assert.match(app, /APP_INSTANCE=droppen-app ~\/\.local\/share\/remote-hand\/bin\/droppen user add &lt;name&gt;/);
   } finally {
     forgetAuthStatus();

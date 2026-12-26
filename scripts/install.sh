@@ -611,6 +611,7 @@ nothing_changed() {
 # otherwise wait in its setup state, so the first one is made before the
 # server is ever started.
 ensure_account() {
+  CREATED_USER=""
   step "Local login"
   listing=$(run_bin user list --instance "$INSTANCE") || die "could not read this server's accounts. $(nothing_changed)"
   case "$listing" in
@@ -635,6 +636,7 @@ ensure_account() {
         say "Try again."
       fi
     done
+    CREATED_USER=$USER_NAME
     ACCOUNT_NOTE="$USER_NAME, with the password you just chose"
     return 0
   fi
@@ -643,6 +645,7 @@ ensure_account() {
   [ "${#password}" -eq 24 ] || die "could not generate a password"
   printf '%s\n' "$password" | run_bin user add "$USER_NAME" --instance "$INSTANCE" >/dev/null \
     || die "could not create the first account. $(nothing_changed)"
+  CREATED_USER=$USER_NAME
   if [ -t 1 ]; then
     say "No terminal to ask for a password on, so one was generated. It is shown only this once:"
     say ""
@@ -1211,6 +1214,36 @@ wait_healthy() {
   esac
 }
 
+# RFC 3986 percent-encoding for a query parameter value (bytes outside
+# unreserved `[A-Za-z0-9._~-]`). Passed via ENVIRON so `=` or `\` stays literal.
+url_encode() {
+  URL_ENC_IN="$1" LC_ALL=C awk '
+    BEGIN {
+      for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
+      s = ENVIRON["URL_ENC_IN"]
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c ~ /^[A-Za-z0-9._~-]$/) out = out c
+        else out = out sprintf("%%%02X", ord[c])
+      }
+      printf "%s", out
+      exit
+    }
+  '
+}
+
+# The local page URL to open after install: prefill the newly created account
+# on `/login?user=<name>` when this run created one and did not enrol via code.
+open_url() {
+  if [ -n "${CREATED_USER:-}" ] && [ -z "${CODE:-}" ] && [ -z "${ENROLLED:-}" ]; then
+    printf '%s/login?user=%s' "$URL" "$(url_encode "$CREATED_USER")"
+  else
+    printf '%s/' "$URL"
+  fi
+}
+
 # Leaving, however it ends: a server stopped for a new code is started again
 # (after a Ctrl-C, a kill or a failed step before the new one starts), and the
 # download is removed.
@@ -1268,10 +1301,11 @@ do_install() {
   [ "$OS" != linux ] || linger_note
   # The local page, opened only where there is a screen and nothing to enrol.
   if [ "$SERVICE" != none ] && has_display && [ -z "$CODE" ] && [ -z "$ENROLLED" ] && [ "${DROPPEN_NO_OPEN:-}" != 1 ]; then
+    target_url=$(open_url)
     if [ "$OS" = macos ]; then
-      open "$URL/" >/dev/null 2>&1 || true
+      open "$target_url" >/dev/null 2>&1 || true
     elif command -v xdg-open >/dev/null 2>&1; then
-      xdg-open "$URL/" >/dev/null 2>&1 || true
+      xdg-open "$target_url" >/dev/null 2>&1 || true
     fi
   fi
   report_others

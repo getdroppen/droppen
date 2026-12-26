@@ -1315,3 +1315,99 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
     assert.equal(readFileSync(sentinel, "utf8"), "precious user data", "pre-existing user data must remain untouched");
   });
 });
+
+describe("install.sh post-install login URL and url_encode", () => {
+  test("url_encode percent-encodes spaces, +, %, &, =, /, angle brackets, and UTF-8 bytes under LC_ALL=C", () => {
+    const cases = [
+      ["alice", "alice"],
+      ["a.b_c-1~", "a.b_c-1~"],
+      ["a b", "a%20b"],
+      ["a+b%c&d=e/f", "a%2Bb%25c%26d%3De%2Ff"],
+      ["<script>", "%3Cscript%3E"],
+      ["中文", "%E4%B8%AD%E6%96%87"],
+      ["a b+c%d&e=f/中文", "a%20b%2Bc%25d%26e%3Df%2F%E4%B8%AD%E6%96%87"],
+    ];
+    for (const [input, expected] of cases) {
+      const out = execFileSync(
+        "sh",
+        ["-c", '. "$1"; url_encode "$2"', "sh", libraryOfRepo(), input],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home"), LANG: "en_US.UTF-8" }, encoding: "utf8" },
+      );
+      assert.equal(out, expected, `url_encode(${JSON.stringify(input)})`);
+    }
+  });
+
+  test("open_url appends /login?user=<encoded> only when a new account was created and no code/enrolment applies", () => {
+    const evalOpenUrl = (vars) =>
+      execFileSync(
+        "sh",
+        ["-c", `. "$1"; URL=http://127.0.0.1:8700; ${vars}; open_url`, "sh", libraryOfRepo()],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home") }, encoding: "utf8" },
+      );
+
+    assert.equal(evalOpenUrl("CREATED_USER=alice; CODE=; ENROLLED="), "http://127.0.0.1:8700/login?user=alice");
+    assert.equal(evalOpenUrl("CREATED_USER='a b+c%d&中文'; CODE=; ENROLLED="), "http://127.0.0.1:8700/login?user=a%20b%2Bc%25d%26%E4%B8%AD%E6%96%87");
+    assert.equal(evalOpenUrl("CREATED_USER=; CODE=; ENROLLED="), "http://127.0.0.1:8700/", "upgrade with existing account omits ?user=");
+    assert.equal(evalOpenUrl("CREATED_USER=alice; CODE=ABC-123; ENROLLED="), "http://127.0.0.1:8700/", "--code omits ?user=");
+    assert.equal(evalOpenUrl("CREATED_USER=alice; CODE=; ENROLLED=1"), "http://127.0.0.1:8700/", "enrolled device omits ?user=");
+  });
+
+  test("ensure_account sets CREATED_USER on fresh install and leaves it empty on upgrade", () => {
+    const home = mkdtempSync(join(root, "ensure-account-"));
+    // Fresh install (no existing accounts, unattended -> generates password and sets CREATED_USER)
+    const fresh = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          URL=http://127.0.0.1:8700
+          CODE=""
+          ENROLLED=""
+          DROPPEN_USER=alex
+          run_bin() {
+            case "$1 $2" in
+              "user list") printf 'no accounts\\n' ;;
+              "user add") cat >/dev/null ;;
+              *) return 1 ;;
+            esac
+          }
+          ensure_account >/dev/null
+          printf '%s|%s' "$CREATED_USER" "$(open_url)"
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" },
+    );
+    assert.equal(fresh, "alex|http://127.0.0.1:8700/login?user=alex");
+
+    // Upgrade (existing account -> CREATED_USER stays empty, open_url is plain `$URL/`)
+    const upgrade = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          URL=http://127.0.0.1:8700
+          CODE=""
+          ENROLLED=""
+          run_bin() {
+            case "$1 $2" in
+              "user list") printf 'username\\tcreated\\nalex\\t2026-01-01\\n' ;;
+              *) return 1 ;;
+            esac
+          }
+          ensure_account >/dev/null
+          printf '%s|%s' "$CREATED_USER" "$(open_url)"
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" },
+    );
+    assert.equal(upgrade, "|http://127.0.0.1:8700/");
+  });
+});

@@ -4,6 +4,7 @@ import { CaretRightIcon, CheckIcon, CircleNotchIcon, CopyIcon } from "@phosphor-
 import { BrandMark } from "@/components/brand-mark";
 import { PrefsControls } from "@/components/prefs-controls";
 import { ApiError } from "@/api/errors";
+import { INLINE_COMMAND_TOKEN, renderInlineCommands } from "./inline-code";
 import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { useKeyboardFocusMode } from "@/lib/keyboard-focus";
@@ -404,21 +405,27 @@ export function SetupPage({ owner, localOpenError = null }: { owner: boolean; lo
             ) : (
               <>
                 <div className="flex flex-col gap-1.5 text-2xs text-faint" data-testid="setup-local-open">
-                  <p>
-                    {t("On this device: open Droppen from the app, or run `{{command}} open` in a terminal — it opens this page signed in.", {
-                      command: pageDroppenCommand(),
-                    })}
+                  <p className="leading-relaxed">
+                    {renderInlineCommands(
+                      t("On this device: open Droppen from the app, or run `{{command}} open` in a terminal — it opens this page signed in.", {
+                        command: INLINE_COMMAND_TOKEN,
+                      }),
+                      pageDroppenCommand(),
+                    )}
                   </p>
                   <CommandBox text={`${pageDroppenCommand()} open`} />
                 </div>
                 {/* Collapsed: the code is the way in from another device, and the way of last resort on this one. */}
                 <details className="group border-t border-border pt-3" data-testid="setup-with-code">
-                  <summary className="flex cursor-pointer list-none items-start gap-1 text-2xs text-muted hover:text-fg [&::-webkit-details-marker]:hidden">
+                  <summary className="flex cursor-pointer list-none items-start gap-1 text-2xs leading-relaxed text-muted hover:text-fg [&::-webkit-details-marker]:hidden">
                     <CaretRightIcon className="mt-0.5 size-3 shrink-0 transition-transform group-open:rotate-90" />
                     <span>
-                      {t(
-                        "Or create the first account with the one-time setup code this device's server keeps (`{{command}} setup-code` on this device shows it)",
-                        { command: pageDroppenCommand() },
+                      {renderInlineCommands(
+                        t(
+                          "Or create the first account with the one-time setup code this device's server keeps (`{{command}} setup-code` on this device shows it)",
+                          { command: INLINE_COMMAND_TOKEN },
+                        ),
+                        pageDroppenCommand(),
                       )}
                     </span>
                   </summary>
