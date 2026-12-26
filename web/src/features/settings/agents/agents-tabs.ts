@@ -59,6 +59,17 @@ export function agentsSearch(
   return { section: "accounts", provider, ...(agent ? { agent } : {}) };
 }
 
+/** Deep link that opens Settings › Agents & accounts directly on the provider's `env` add form. */
+export function addEnvSearch(
+  provider: "claude" | "codex",
+): { section: "accounts"; provider: "claude" | "codex"; add: "claude-env" | "codex-env" } {
+  return {
+    section: "accounts",
+    provider,
+    add: provider === "codex" ? "codex-env" : "claude-env",
+  };
+}
+
 /** What a provider header says: how many things need the person, and how many cannot run. */
 export interface TabSignal {
   /** Amber: a signed-out local login, a usage login that expired behind old numbers. */
