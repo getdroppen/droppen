@@ -105,6 +105,7 @@ export function ComposerModelChip({
   customId,
   onChange,
   allowCustom = true,
+  loading = false,
   hideIcon = false,
 }: {
   source: Source;
@@ -113,6 +114,7 @@ export function ComposerModelChip({
   customId: string | null;
   onChange: (id: string) => void;
   allowCustom?: boolean;
+  loading?: boolean;
   /** Hide the leading CLI/CPU icon when an adjacent agent selector already shows it. */
   hideIcon?: boolean;
 }) {
@@ -125,6 +127,7 @@ export function ComposerModelChip({
       customId={customId}
       onChange={onChange}
       allowCustom={allowCustom}
+      loading={loading}
       icon={icon}
       className="h-7.5 min-w-0 max-w-full shrink gap-1.5 rounded-sm px-2.5 font-sans font-medium text-fg max-md:gap-1 max-md:px-1.5"
     />

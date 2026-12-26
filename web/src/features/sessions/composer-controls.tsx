@@ -503,6 +503,7 @@ export function useComposerChoice(
   residentPhase?: components["schemas"]["ResidentPhase"] | null,
   /** False while the initial account resolution is still loading, so mount does not look like an account switch. */
   accountReady = true,
+  accountMeta?: { kind?: components["schemas"]["AccountKind"] | null; waiting?: boolean; remember?: boolean },
 ) {
   const api = useApi();
   const machine = useMachine();
@@ -515,7 +516,7 @@ export function useComposerChoice(
   const dynamic = isDynamicCatalogSource(source);
   const cli: StaticCliSource = isDynamicCatalogSource(source) ? "codex" : source;
 
-  const { data: prefs, isPending: prefsPending, refetch: refetchPrefs } = useQuery({
+  const { data: prefs, isPending: prefsPending, isError: prefsFailed, refetch: refetchPrefs } = useQuery({
     queryKey: mq(machine, "composer-prefs"),
     queryFn: async () => (await api.GET("/api/composer-prefs")).data,
     // Written through this cache by the one control that changes it. The other
@@ -662,6 +663,7 @@ export function useComposerChoice(
     activeModel,
     modelIsCustom,
     modelIsCarried,
+    modelLoading,
     modelsAreFallback,
     modelChange,
     dismissModelChange,
@@ -670,12 +672,14 @@ export function useComposerChoice(
     source,
     agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
+    accountId: modelAccount, accountKind: accountMeta?.kind ?? null, waitingForAccount: accountMeta?.waiting ?? false,
     accountReady,
     catalog,
     modelSource,
     wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
     dynamic,
     cli,
+    rememberAccountModel: accountMeta?.remember ?? !scope, prefs, prefsPending, prefsFailed,
     resolve: resolveModel,
   });
   const effortOptions = effortsOf(activeModel, source);
@@ -729,7 +733,7 @@ export function useComposerChoice(
       effortOptions: models.length ? effortOptions : [],
       activeEffort: models.length ? activeEffort : null,
       modelsAreFallback: false,
-      modelsHidden: modelData?.hidden ?? 0,
+      modelsHidden: modelData?.hidden ?? 0, modelLoading: false,
       modelChange,
       dismissModelChange,
       pickModel: models.length ? pickModel : () => {},
@@ -761,7 +765,7 @@ export function useComposerChoice(
     effortOptions,
     activeEffort,
     modelsAreFallback,
-    modelsHidden: 0,
+    modelsHidden: 0, modelLoading,
     modelChange,
     dismissModelChange,
     pickModel,
@@ -797,7 +801,7 @@ export function ModelSelect({
   ghost = false,
   className,
   leading,
-  allowCustom = true,
+  allowCustom = true, loading = false,
   icon = ghost ? CpuIcon : undefined,
 }: {
   models: ModelInfo[];
@@ -812,7 +816,7 @@ export function ModelSelect({
   /** An entry before the models, e.g. a form's "CLI default". */
   leading?: { value: string; label: string };
   /** Offer the box a model id can be typed into; off for an agent that takes only what it lists. */
-  allowCustom?: boolean;
+  allowCustom?: boolean; loading?: boolean;
   /** Optional leading icon on the closed trigger; defaults to `CpuIcon` in ghost toolbar mode (`null` hides it). */
   icon?: IconComponent | null;
 }) {
@@ -878,6 +882,7 @@ export function ModelSelect({
       className={cn(className, ghost && "min-w-11 overflow-hidden")}
       label={t("model")}
       icon={icon ?? undefined}
+      placeholder={loading ? t("loading…") : undefined}
       value={value}
       options={leading ? [leading, ...options] : options}
       onChange={(next) => {
@@ -919,10 +924,11 @@ export function ComposerChoiceChips({
           customId={choice.customModel}
           onChange={choice.pickModel}
           allowCustom={!dynamic}
+          loading={choice.modelLoading}
           hideIcon={hideModelIcon}
         />
       )}
-      <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} />
+      <ModelSourceHint fallback={choice.modelsAreFallback && !choice.modelLoading} hidden={choice.modelsHidden} />
       {choice.activeEffort !== null && choice.effortOptions.length > 0 && (
         <ComposerEffortChip value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
       )}
@@ -1207,6 +1213,7 @@ type ComposerSelectProps = {
   icon?: IconComponent;
   /** Optional status dot rendered after the value on the closed trigger. */
   indicator?: ReactNode;
+  placeholder?: string;
 };
 
 export function ComposerSelect({ options, onChange, ...rest }: ComposerSelectProps) {
@@ -1233,7 +1240,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
   listClassName,
   wrapHints = false,
   icon: Icon,
-  indicator,
+  indicator, placeholder,
 }: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
   const active = items.find((o) => o.value === value);
   const activeAbout = note ?? active?.about ?? active?.hint;
@@ -1272,7 +1279,9 @@ const ComposerSelectView = memo(function ComposerSelectView({
             the model chip truncates before the right group wraps as a unit,
             while unwrapped toolbars (new sessions, or `< 18rem` panes) wrap
             instead of scrolling. */}
-        <SelectValue className={cn(ghost && "max-w-48", valueClassName)}>{glyphValue(items)}</SelectValue>
+        <SelectValue className={cn(ghost && "max-w-48", valueClassName)} placeholder={placeholder}>
+          {placeholder && !value ? () => placeholder : glyphValue(items)}
+        </SelectValue>
         {indicator}
       </SelectTrigger>
       {/* Anchored to the chip like every select: a chip at the bottom of the

@@ -143,7 +143,19 @@ export function NewSessionView({
   const manage = useMachineNavigate();
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
-  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker, accountReady } = useAccountChoice({
+  const {
+    accounts,
+    quota,
+    picked,
+    pickedLegacyLocal,
+    effectiveAccountId,
+    effectiveAccountKind,
+    waitingForAccount,
+    noAccounts,
+    localSignedOut,
+    picker,
+    accountReady,
+  } = useAccountChoice({
     source,
     value: accountChoice,
     onChange: setAccountChoice,
@@ -163,6 +175,7 @@ export function NewSessionView({
     undefined,
     undefined,
     accountReady,
+    { kind: effectiveAccountKind, waiting: waitingForAccount },
   );
 
   // The draft, kept as it changes — except while a start is in flight, when
@@ -263,8 +276,8 @@ export function NewSessionView({
     attachments,
     recheck: startCheck,
     needsRecheck: picked === null && !pickedLegacyLocal,
-    canPress: !busy && !empty && !!cwd.trim() && canStart && !noAccounts,
-    canProceed: !empty && !!cwd.trim() && canStart && !noAccounts,
+    canPress: !busy && !empty && !!cwd.trim() && canStart && !noAccounts && !choice.modelLoading,
+    canProceed: !empty && !!cwd.trim() && canStart && !noAccounts && !choice.modelLoading,
     paused: busy,
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const message = pressedText.trim() || t("Please look at the attached file(s).");
@@ -420,7 +433,7 @@ export function NewSessionView({
             </>}
             rightChips={<ComposerPermissionChip source={source} choice={choice} />}
             send={{
-              disabled: busy || empty || !cwd.trim() || !canStart || noAccounts || attachments.anyFailed,
+              disabled: busy || empty || !cwd.trim() || !canStart || noAccounts || choice.modelLoading || attachments.anyFailed,
               label: t("start session"),
               busy: busy || sendQueued,
             }}

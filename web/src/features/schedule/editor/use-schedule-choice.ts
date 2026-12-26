@@ -61,6 +61,8 @@ export function useScheduleChoice({
   source,
   acpAgent,
   accountId,
+  accountKind = null,
+  waitingForAccount = false,
   accountReady = true,
   startModel,
   picks,
@@ -71,6 +73,8 @@ export function useScheduleChoice({
   acpAgent: string | null;
   /** Whose models are offered. */
   accountId: string | null;
+  accountKind?: components["schemas"]["AccountKind"] | null;
+  waitingForAccount?: boolean;
   /** False while initial account resolution is still loading. */
   accountReady?: boolean;
   /** The model the device pairs with the login a new task starts on. */
@@ -87,7 +91,7 @@ export function useScheduleChoice({
   const cli = isDynamicCatalogSource(source) ? "codex" : source;
 
   // The composer's own caches: the same questions, asked the same way.
-  const { data: prefs } = useQuery({
+  const { data: prefs, isPending: prefsPending, isError: prefsFailed } = useQuery({
     queryKey: mq(machine, "composer-prefs"),
     queryFn: async () => (await api.GET("/api/composer-prefs")).data,
     staleTime: 5 * 60_000,
@@ -127,6 +131,9 @@ export function useScheduleChoice({
     source,
     agentKey: acp ? `acp:${acpAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
+    accountId: modelAccount,
+    accountKind,
+    waitingForAccount,
     accountReady,
     catalog,
     modelSource,
@@ -134,11 +141,15 @@ export function useScheduleChoice({
     dynamic: dynamic && !kept?.model,
     cli,
     atDefault,
+    rememberAccountModel: true,
+    prefs,
+    prefsPending,
+    prefsFailed,
     resolve: resolveModel,
   });
   const active: ModelInfo = atDefault
     ? unset
-    : continuity.activeModel.id
+    : continuity.activeModel.id || continuity.modelLoading
       ? continuity.activeModel
       : { ...unset, id: wantedModel ?? "", label: null };
   const custom = !atDefault && continuity.modelIsCustom && !continuity.modelIsCarried;
@@ -147,7 +158,7 @@ export function useScheduleChoice({
 
   const ownEffort = t("default");
   const followsEffort = kept !== null && kept.effort === null;
-  const rungs = effortsOf(active.id ? active : undefined, source);
+  const rungs = effortsOf(continuity.modelLoading ? continuity.activeModel : active.id ? active : undefined, source);
   const wantedEffort = picks.effort ?? (kept ? (kept.effort ?? "") : last?.effort);
   const effort =
     followsEffort && !wantedEffort ? null : wantedEffort && rungs.includes(wantedEffort) ? wantedEffort : defaultEffortOf(active, rungs);
@@ -199,6 +210,7 @@ export function useScheduleChoice({
       activeEffort: effort ?? (effortOptions.includes(ownEffort) ? ownEffort : null),
       modelsAreFallback: continuity.modelsAreFallback,
       modelsHidden: dynamic ? (modelData?.hidden ?? 0) : 0,
+      modelLoading: continuity.modelLoading,
       modelChange: continuity.modelChange,
       dismissModelChange: continuity.dismissModelChange,
       pickModel,

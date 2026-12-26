@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Notice } from "@/components/notice";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useAccountLastModel } from "./account-last-model";
 
+type AccountKind = components["schemas"]["AccountKind"];
+type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 type ModelInfo = components["schemas"]["ModelInfo"];
 type ModelListSource = components["schemas"]["ModelListSource"];
 type Source = components["schemas"]["Source"];
@@ -130,6 +133,9 @@ export function useAccountModelContinuity({
   source,
   agentKey,
   accountKey,
+  accountId = null,
+  accountKind = null,
+  waitingForAccount = false,
   accountReady,
   catalog,
   modelSource,
@@ -137,12 +143,22 @@ export function useAccountModelContinuity({
   dynamic,
   cli,
   atDefault = false,
+  rememberAccountModel = false,
+  prefs,
+  prefsPending = false,
+  prefsFailed = false,
   resolve,
 }: {
   source: Source;
   /** Identifies the agent (`source`, or `acp:<acpAgent>` for ACP). */
   agentKey: string;
   accountKey: string;
+  /** Effective account UUID for this start surface, or `null` for local login. */
+  accountId?: string | null;
+  /** Account kind when known (`local` / `env` / `oauth_token`), to avoid flashing fallback before an env account's list answers. */
+  accountKind?: AccountKind | null;
+  /** True while an explicitly picked draft account is waiting for `/api/accounts` to resolve. */
+  waitingForAccount?: boolean;
   accountReady: boolean;
   catalog: ModelInfo[];
   modelSource: ModelListSource | "pending";
@@ -151,6 +167,11 @@ export function useAccountModelContinuity({
   cli: StaticCliSource;
   /** True for a schedule currently following "CLI default" / "agent default". */
   atDefault?: boolean;
+  /** Remember the last model this Claude account ran when its model list is fallback and no explicit/carried/server model exists. */
+  rememberAccountModel?: boolean;
+  prefs?: ComposerPrefs;
+  prefsPending?: boolean;
+  prefsFailed?: boolean;
   resolve: ResolveModelFn;
 }) {
   const modelsPending = modelSource === "pending";
@@ -174,7 +195,27 @@ export function useAccountModelContinuity({
     carried !== null &&
     carried.agentKey === agentKey &&
     matchesCarriedSourcePick;
-  const effectiveWanted = useCarried ? carried!.id : wanted;
+
+  // Only active when all three hold: fallback list, no stored/server model,
+  // and no in-page carried model (Claude start surfaces only).
+  const eligibleForRemembered =
+    rememberAccountModel && source === "claude" && !dynamic && !atDefault && !useCarried && !wanted;
+  const remembered = useAccountLastModel({
+    enabled: eligibleForRemembered && accountReady && modelsAreFallback,
+    accountId,
+    prefs,
+    prefsPending,
+    prefsFailed,
+  });
+  const modelLoading =
+    eligibleForRemembered &&
+    ((modelsAreFallback && (!accountReady || remembered.pending)) ||
+      (modelsPending && accountReady && accountKind === "env") ||
+      (!accountReady && waitingForAccount));
+  const useRemembered =
+    eligibleForRemembered && accountReady && modelsAreFallback && !modelLoading && remembered.model !== null;
+
+  const effectiveWanted = useCarried ? carried!.id : useRemembered ? remembered.model! : wanted;
   const preserveExact = !dynamic && (modelsAreFallback || modelsPending);
 
   const resolveEffective = useCallback(
@@ -188,10 +229,9 @@ export function useAccountModelContinuity({
     [catalog, cli, dynamic, preserveExact, resolve],
   );
 
-  const { options: models, active: activeModel, custom: modelIsCustom } = resolveEffective(
-    effectiveWanted,
-    useCarried ? carried!.model : null,
-  );
+  const { options: models, active: activeModel, custom: modelIsCustom } = modelLoading
+    ? { options: catalog, active: NO_MODEL, custom: false }
+    : resolveEffective(effectiveWanted, useCarried ? carried!.model : useRemembered ? remembered.template : null);
 
   const activeDisplay = activeModel.id ? modelDisplayName(activeModel) : "";
   const activeSendable = activeModel.id ? displayedModelId(activeModel) : null;
@@ -202,7 +242,7 @@ export function useAccountModelContinuity({
   const setByAccount = isModelSetByAccount(activeModel, catalog, modelSource);
 
   useEffect(() => {
-    if (!accountReady || modelsPending || atDefault || !activeId) return;
+    if (!accountReady || modelsPending || modelLoading || atDefault || !activeId) return;
     const next: ModelSnapshot = {
       source,
       agentKey,
@@ -237,6 +277,7 @@ export function useAccountModelContinuity({
   }, [
     accountReady,
     modelsPending,
+    modelLoading,
     modelsAreFallback,
     atDefault,
     source,
@@ -283,7 +324,8 @@ export function useAccountModelContinuity({
     models,
     activeModel,
     modelIsCustom,
-    modelIsCarried: useCarried && modelIsCustom,
+    modelIsCarried: (useCarried || useRemembered) && modelIsCustom,
+    modelLoading,
     modelsAreFallback,
     modelChange: noticeEntry?.agentKey === agentKey ? noticeEntry.change : null,
     dismissModelChange,

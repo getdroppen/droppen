@@ -100,6 +100,7 @@ export function ChatHome() {
     undefined,
     undefined,
     accountReady,
+    { kind: effectiveAccount?.kind ?? null, waiting: false, remember: backend !== "api" },
   );
   // Running on a stored `local` account (or legacy local login) known to be
   // signed out: allowed, and explained with how to sign in again.
@@ -157,14 +158,14 @@ export function ChatHome() {
   // Left to the server, a chat waits for its answer to what is asked now: the
   // login and model shown are that answer's.
   const leftToServer = backend !== "api" && picked === null && !pickedLegacyLocal;
-  const canStart = !noAccounts && start.canStart && (!leftToServer || startReady);
+  const canStart = !noAccounts && start.canStart && (!leftToServer || startReady) && (backend === "api" || !choice.modelLoading);
   const { sendQueued, noRoom, press: send, drop: dropPressed, putBack } = usePressedStart({
     text,
     attachments,
     recheck,
     needsRecheck: leftToServer,
     canPress: canStart,
-    canProceed: !noAccounts && start.canStart,
+    canProceed: !noAccounts && start.canStart && (backend === "api" || !choice.modelLoading),
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const request = {
         ...chatInput,

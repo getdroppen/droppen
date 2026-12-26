@@ -103,7 +103,19 @@ export function ScheduleEditor({
   const pickedAccount = accountOf(accountList?.accounts ?? [], source, form.account);
   const accountGone = !acp && form.account !== null && accountList !== undefined && pickedAccount === null;
   const startQuery = useScheduleStart(source, form.picks, kept);
-  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker, accountReady } = useAccountChoice({
+  const {
+    accounts,
+    quota,
+    picked,
+    pickedLegacyLocal,
+    effectiveAccountId,
+    effectiveAccountKind,
+    waitingForAccount,
+    noAccounts,
+    localSignedOut,
+    picker,
+    accountReady,
+  } = useAccountChoice({
     source,
     value: pickedAccount,
     onChange: (account) => change({ account: account === "__legacy_local__" ? "local" : account }),
@@ -113,6 +125,8 @@ export function ScheduleEditor({
     source,
     acpAgent,
     accountId: effectiveAccountId,
+    accountKind: effectiveAccountKind,
+    waitingForAccount,
     accountReady,
     startModel: picked === null && !pickedLegacyLocal ? (startQuery.start?.model ?? null) : null,
     picks: form.picks,
@@ -133,7 +147,7 @@ export function ScheduleEditor({
       ? t("pick a directory first")
       : wrongTime && t(wrongTime);
   // Saved already, but for what is left of the old one: once more would make a third.
-  const canSave = lacks === null && !saving.saving && !saving.stored;
+  const canSave = lacks === null && !saving.saving && !saving.stored && !choice.modelLoading;
 
   /** A mode that asks nobody is a person's to choose, and once is said out loud. `fresh`: for a new task. */
   const agreed = async (fresh: boolean) => {
