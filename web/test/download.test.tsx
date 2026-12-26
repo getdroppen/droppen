@@ -216,6 +216,9 @@ test("the Mac App: one download and its requirements; the other platforms are be
   assert.match(download, /data-variant="primary"/);
   assert.match(html, /data-testid="app-file-facts"[^>]*>v0\.2\.129 · 48 MB/);
   assert.ok(text(html).includes("macOS 13 or later · Apple silicon and Intel"));
+  assert.match(html, /data-testid="linux-desktop-release"/);
+  assert.ok(text(html).includes("Linux desktop (AppImage and .deb, x86_64 or aarch64, glibc 2.35+):"));
+  assert.equal(LINGER_COMMAND, 'sudo loginctl enable-linger "$USER"');
   assert.match(block(html, "app-download", "</a>"), /<svg/, "the Apple mark leads the button");
   // Without an answer: the release page, in a new tab, and no invented version.
   const asking = draw("en");
@@ -265,6 +268,11 @@ test("the server: three tabs, opening on the device's platform, with one set of 
       assert.doesNotMatch(html, /data-testid="linger-command"/, "macOS's launchd agent needs no lingering");
     } else {
       assert.match(items[2]!, /data-testid="linger-command"/, `${os}: lingering is step 3's action`);
+    }
+    if (tab === "linux") {
+      assert.match(html, /data-testid="linux-tab-desktop-release"/, "Linux tab links the desktop release");
+    } else {
+      assert.doesNotMatch(html, /data-testid="linux-tab-desktop-release"/, `${os}: no Linux desktop link on non-Linux tabs`);
     }
   }
   // WSL says how to turn systemd on.
@@ -326,6 +334,21 @@ test("maintenance is folded after both paths, and the old anchors open the part 
   assert.equal((steps.match(/<li/g) ?? []).length, 3);
   for (const line of ["Remove it from your account", "Disconnect it", "Remove the program"]) assert.ok(text(steps).includes(line), line);
   assert.ok(text(html).includes(UNINSTALL_COMMAND));
+  assert.ok(
+    text(html).includes(
+      "Mac app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then drag it from Applications to the Trash. Your data stays on this Mac.",
+    ),
+  );
+  assert.ok(
+    text(html).includes(
+      "Linux desktop app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then delete the AppImage, or run sudo apt remove droppen. Your data stays on this device.",
+    ),
+  );
+  assert.ok(
+    text(html).includes(
+      "The local page listens on 127.0.0.1 only: a command-line install uses TCP 8700 or the next free port, and the desktop app picks its own. Once the device has joined an account, a direct connection opens short-lived UDP ports on its network address, admitted by the same end-to-end handshake. For a command-line install, DROPPEN_AGENT_DIRECT=0 in the server's environment opens none; the desktop app has no such switch.",
+    ),
+  );
   assert.ok(text(html).includes(CHECKSUM_COMMAND));
   assert.ok(text(html).includes(ATTESTATION_COMMAND));
   assert.match(html, /data-testid="download-verify"/);
@@ -389,7 +412,7 @@ test("the one-time-code hint names the placeholder the command has, in every lan
     ["ja", downloadJa],
   ] as const) {
     assert.ok(
-      table["Replace <code> with the one-time code."].includes(table["<code>"]),
+      table["Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."].includes(table["<code>"]),
       `${lng}: the hint names ${table["<code>"]}`,
     );
   }

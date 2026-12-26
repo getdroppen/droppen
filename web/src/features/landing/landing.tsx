@@ -1,3 +1,4 @@
+import { Fragment, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowRightIcon, CalendarDotsIcon, ChatCircleDotsIcon, FolderOpenIcon, LaptopIcon, ListChecksIcon, PlusSquareIcon } from "@phosphor-icons/react";
 import { appHost } from "@/lib/hub/hosts";
@@ -7,9 +8,9 @@ import type { SignupMode } from "@/lib/hub/api";
 import type { LatestRelease } from "@/lib/hub/releases";
 import { browserHints, detectKind, type EnvironmentHints, type HeroOffer, heroOffer, useBrowserCpu } from "./detect";
 import { type Availability, AVAILABILITY, downloadHref, type DownloadOs, INSTALL_COMMAND, RELEASES_URL } from "./get-droppen";
-import { ArrowLink, ButtonLink, CommandLine, FaqAccordion, PublicLayout, RecommendedBadge, Section, SectionBody, SectionHead, SOURCE_URL, SUBHEAD, TextLink, usePageMeta } from "./page-kit";
+import { ArrowLink, ButtonLink, CommandLine, FaqAccordion, PublicLayout, Section, SectionBody, SectionHead, SOURCE_URL, SUBHEAD, TextLink, usePageMeta } from "./page-kit";
 import { PLAN_NUMBERS, PRO_PRICE, gb, yearlySaving } from "./pricing-plans";
-import { AgentBurst } from "./agent-marks";
+import { SupportedAgents } from "./agent-marks";
 import { ProductTour } from "./product-tour";
 import { DownloadButton, fileLink, LinuxTarballs, useLatestRelease } from "./release-files";
 import { AppleMark } from "./brand-marks";
@@ -103,8 +104,8 @@ export function HeroGet({
           <div className="flex max-w-[36rem] flex-col gap-2">
             <CommandLine command={INSTALL_COMMAND} testId="hero-install-command" primaryCopy />
             <p className={small}>
-              {t("Paste it into a terminal on this device. Droppen installs, starts, and opens its page.")}{" "}
-              <TabLink os="linux" label={t("A server with no browser?")} testId="hero-linux-tab" /> · <ReleaseLink release={release} />
+              {t("Installs Droppen with no account, starts it and opens its page. To join your account in the same step, use a one-time code:")}{" "}
+              <TabLink os="linux" label={t("how")} testId="hero-linux-tab" /> · <ReleaseLink release={release} />
             </p>
             <LinuxTarballs release={release} cpu={cpu} testId="hero-tarballs" />
           </div>
@@ -164,6 +165,17 @@ export function HeroGet({
   );
 }
 
+function keepPhraseTogether(text: string, phrase: string): ReactNode {
+  const parts = text.split(phrase);
+  if (parts.length === 1) return text;
+  return parts.map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <span className="whitespace-nowrap">{phrase}</span>}
+      {part}
+    </Fragment>
+  ));
+}
+
 function Hero({
   signedIn,
   signup,
@@ -182,32 +194,16 @@ function Hero({
   const { t } = useTranslation();
   const copy = SIGNUP_COPY[signup];
   return (
-    <div className="relative isolate mx-auto flex min-h-[40rem] w-full items-center overflow-hidden px-6 pt-10 pb-16 max-md:min-h-[calc(100svh-3.5rem)] max-md:px-4 max-md:pt-14 max-md:pb-14">
-      <AgentBurst />
-      <div
-        aria-hidden="true"
-        data-shape=""
-        className="pointer-events-none absolute top-1/2 left-1/2 hidden h-[40rem] w-[72rem] -translate-x-1/2 -translate-y-1/2 [background:radial-gradient(closest-side,color-mix(in_oklab,var(--color-fg)_7%,transparent),color-mix(in_oklab,var(--color-fg)_4%,transparent)_45%,transparent_85%)] dark:block"
-      />
-      <div
-        aria-hidden="true"
-        data-shape=""
-        className="pointer-events-none absolute top-1/2 left-1/2 h-[44rem] w-[76rem] -translate-x-1/2 -translate-y-1/2 [mask-image:radial-gradient(closest-side,black_0%,black_38%,rgb(0_0_0/0.94)_54%,rgb(0_0_0/0.55)_72%,rgb(0_0_0/0.16)_87%,transparent_100%)] bg-bg/88 max-md:h-[44rem] max-md:w-[190vw] max-md:bg-bg max-md:[mask-image:radial-gradient(closest-side,black_0%,black_80%,rgb(0_0_0/0.6)_90%,transparent_100%)]"
-        style={{
-          backgroundImage: `url("data:image/svg+xml,%3Csvg width='180' height='180' viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' opacity='.22' filter='url(%23n)'/%3E%3C/svg%3E")`,
-        }}
-      />
-      <div
-        aria-hidden="true"
-        data-shape=""
-        className="pointer-events-none absolute top-1/2 left-1/2 h-[46rem] w-[86rem] -translate-x-1/2 -translate-y-1/2 backdrop-blur-xl [mask-image:radial-gradient(closest-side,black_0%,rgb(0_0_0/0.85)_30%,rgb(0_0_0/0.4)_58%,rgb(0_0_0/0.1)_80%,transparent_100%)] max-md:h-[46rem] max-md:w-[190vw]"
-      />
-      <div className="relative z-10 mx-auto flex w-full max-w-[46rem] flex-col items-center text-center">
-        <h1 className="relative mb-6 max-w-[14em] text-6xl leading-display font-semibold tracking-tighter text-balance text-fg cjk-wrap cjk-keep max-md:mb-4 max-md:max-w-[11em] max-md:text-3xl max-md:leading-display">
-          {t("Your computer's Agent, on your phone.")}
+    <div className="relative mx-auto flex min-h-[40rem] w-full items-center px-6 py-16 max-md:min-h-0 max-md:px-4 max-md:py-14">
+      <div className="mx-auto flex w-full max-w-[46rem] flex-col items-center text-center">
+        <h1 className="mb-6 max-w-[16em] text-5xl leading-display font-semibold tracking-tighter text-balance text-fg cjk-wrap cjk-keep max-md:mb-4 max-md:max-w-[14em] max-md:text-3xl max-md:leading-display">
+          {keepPhraseTogether(t("Drive Claude Code, Codex, and other coding agents from your phone."), "Claude Code")}
         </h1>
-        <p className="relative max-w-[36em] leading-6 text-pretty text-muted [overflow-wrap:anywhere] cjk-wrap md:cjk-keep max-md:max-w-[24em] max-md:text-sm max-md:leading-6">
-          {t("Your Agent keeps running on your computer. From your phone or browser, approve permissions, read output, and send instructions. You do not have to stay at your desk.")}
+        <p className="max-w-[38em] leading-6 text-pretty text-muted [overflow-wrap:anywhere] cjk-wrap md:cjk-keep max-md:max-w-[26em] max-md:text-sm max-md:leading-6">
+          {keepPhraseTogether(
+            t("Your agents keep running on your own Mac or Linux machine, headless servers included. Works in any browser, with API keys and custom gateways. End-to-end encrypted."),
+            "End-to-end encrypted.",
+          )}
         </p>
         <div className="flex w-full items-center justify-center">
           <div className="flex w-full flex-col items-center text-center">
@@ -222,6 +218,7 @@ function Hero({
             )}
           </div>
         </div>
+        <SupportedAgents />
       </div>
     </div>
   );
@@ -237,8 +234,8 @@ function ProductShowcase() {
             screens={[
               {
                 value: "sessions",
-                title: t("All computers, one list."),
-                body: t("Connect Mac and Linux computers to one account. See all Claude Code and Codex sessions in real time. Tasks that need your input are marked."),
+                title: t("See what needs you, across computers."),
+                body: t("Connect Mac and Linux computers to one account. Sessions that are asking, unread, or still running appear together in one list. Open a computer to see all of its sessions."),
                 shot: "app-session",
                 alt: t("Droppen on a Mac: a list of Claude Code and Codex sessions, and a session waiting for an answer"),
                 device: "app",
@@ -271,14 +268,14 @@ function Features() {
   const { t } = useTranslation();
   const { free, pro } = PLAN_NUMBERS;
   const items = [
-    { icon: ListChecksIcon, title: t("Every session in one list"), body: t("See Claude Code, Codex, and ACP agent sessions from all computers in one list. Active, waiting, and unread tasks come first.") },
-    { icon: ChatCircleDotsIcon, title: t("Answer questions and approve actions"), body: t("Approve Bash commands and file edits, answer the agent's questions, add instructions while it works, or stop a task.") },
+    { icon: ListChecksIcon, title: t("One list of what needs you"), body: t("Sessions that are asking, unread or still running, from every computer, in one list. Open a computer to see all of its sessions.") },
+    { icon: ChatCircleDotsIcon, title: t("Answer questions and approve actions"), body: t("Add instructions while an agent works, or stop it. Claude Code asks before most commands, and can ask you questions; by default (acceptEdits), project file edits apply without asking — pick “default” to approve those too. Codex runs commands and edits in its workspace sandbox without asking, and only asks for some MCP tools. Other agents ask when they choose to.") },
     {
       icon: LaptopIcon,
       title: t("Read offline"),
       body: t("When your computer is online, an encrypted copy syncs to your phone. If the computer shuts down or goes offline, you can still read the last {{free}} days ({{pro}} on Pro).", { free: free.retentionDays, pro: pro.retentionDays }),
     },
-    { icon: PlusSquareIcon, title: t("Start a session from your phone"), body: t("Select Claude Code or Codex, choose a computer and a folder, attach screenshots, and start a task from your phone.") },
+    { icon: PlusSquareIcon, title: t("Start a session from your phone"), body: t("Pick an agent, choose a computer and a folder, attach screenshots, and start a task from your phone.") },
     { icon: FolderOpenIcon, title: t("Browse files and terminals"), body: t("Browse project folders on your computers, inspect code changes, and open a terminal on the computer, all from your phone's browser.") },
     { icon: CalendarDotsIcon, title: t("Scheduled tasks"), body: t("Set a schedule on a computer to run agent workflows, tests, or daily maintenance.") },
   ];
@@ -315,7 +312,7 @@ function Network() {
   return (
     <Section id="direct">
       <SectionBody>
-        <SectionHead compact title={t("Direct connection with automatic relay fallback.")} />
+        <SectionHead compact title={t("Connects through a relay at once, and switches to a direct path when your network allows.")} className="[&_h2]:cjk-keep" />
         <NetworkFigure />
       </SectionBody>
     </Section>
@@ -333,10 +330,13 @@ function Security() {
       href: SECURITY_PATH,
       testId: "landing-security",
     },
-    { title: t("Only devices you approve can join"), body: t("A new phone or browser can join only after a device you already trust approves it. If a device is lost, remove it from another device. A removed device cannot decrypt new data.") },
+    {
+      title: t("Only devices you approve can join"),
+      body: t("A new phone or browser joins only when a device you already trust approves it, or with your recovery words, which take effect after 24 hours unless a trusted device approves or blocks them. Remove a lost device from another one: the keys it held are replaced, and it cannot read anything written once your computers have seen the removal."),
+    },
     {
       title: t("Open-source client"),
-      body: t("The droppen command-line program, the Mac app and the web app are open source under AGPL-3.0. Droppen Hub is not open source."),
+      body: t("The droppen command-line program, the desktop app and the web app are open source under AGPL-3.0. Droppen Hub is not open source."),
       href: SOURCE_URL,
       external: true,
       testId: "landing-source",
@@ -363,6 +363,9 @@ function Security() {
             </li>
           ))}
         </ul>
+        <p className="mx-6 mt-10 border-t border-border pt-6 text-xs leading-5 text-pretty text-muted max-md:mx-4">
+          {t("Droppen is in beta. Its encryption design has had internal security reviews, not an external audit. In a browser you trust the page code as it was loaded that time: that code can use your private keys, and could copy them out.")}
+        </p>
       </SectionBody>
     </Section>
   );
@@ -370,17 +373,17 @@ function Security() {
 
 function Plan({
   name,
-  badge,
   price,
   unit,
+  note,
   points,
   cta,
   href,
 }: {
   name: string;
-  badge?: string;
   price: string;
   unit?: string;
+  note?: string;
   points: string[];
   cta: string;
   href: string;
@@ -389,12 +392,12 @@ function Plan({
     <div className="flex min-w-0 flex-col px-6 py-7 max-md:px-4">
       <div className="flex items-center gap-2 text-sm font-semibold text-fg">
         {name}
-        {badge && <RecommendedBadge>{badge}</RecommendedBadge>}
       </div>
       <div className="mt-4 font-mono text-3xl leading-none font-medium tracking-tight text-fg tabular-nums">
         {price}
         {unit && <small className="ml-1 text-xs font-normal tracking-normal text-muted">{unit}</small>}
       </div>
+      {note && <p className="mt-2 font-mono text-xs leading-5 text-muted">{note}</p>}
       <ul className="mt-5 flex flex-col gap-2">
         {points.map((point) => (
           <li key={point} className="flex gap-2 text-sm leading-6 text-muted">
@@ -439,20 +442,20 @@ function Pricing({ signedIn, signup }: { signedIn: boolean; signup: SignupMode }
           />
           <Plan
             name="Pro"
-            badge={t("Recommended")}
             price={`$${PRO_PRICE.monthly}`}
             unit={t("USD / month")}
+            note={t("Not on sale yet")}
             points={[
               t("{{pro}} devices that run AI · {{devices}} devices", { pro: pro.hosts, devices: pro.devices }),
               t("{{pro}} days of offline access · {{gb}} GB relay", { pro: pro.retentionDays, gb: gb(pro.transferBytes) }),
-              t("Extra usage is billed"),
+              t("Extra relay traffic billed by use once Pro opens"),
             ]}
-            cta={t("Choose Pro")}
-            href={PRICING_PATH}
+            cta={t("Join the Pro waitlist")}
+            href={WAITLIST_HREF}
           />
         </div>
         <p className="px-6 pt-4 font-mono text-xs text-muted max-md:px-4">
-          {t("${{yearly}} a year, about {{saving}}% off · prices in US dollars", { yearly: PRO_PRICE.yearly, saving: yearlySaving() })}
+          {t("Planned yearly rate: ${{yearly}} a year, about {{saving}}% off · prices in US dollars", { yearly: PRO_PRICE.yearly, saving: yearlySaving() })}
         </p>
       </SectionBody>
     </Section>
@@ -476,11 +479,14 @@ function Faq() {
     },
     {
       q: t("Will my code be uploaded?"),
-      a: t("Session content is encrypted on your computer before it is sent. In a browser, you trust the page code loaded in that session."),
+      a: t("Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub, so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is no setting in the app that turns this off. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.", {
+        free: free.retentionDays,
+        pro: pro.retentionDays,
+      }),
     },
     {
       q: t("Is the free plan enough?"),
-      a: t("If you have up to {{hosts}} computers that run AI and need {{free}} days of offline access, the free plan is sufficient. Upgrade to Pro for more devices, {{pro}} days of offline access, or additional relay bandwidth.", {
+      a: t("If you have up to {{hosts}} computers that run AI and need {{free}} days of offline access, the free plan covers it. Pro is not on sale yet — join the waitlist if you will need more devices, {{pro}} days of offline access, or more relay traffic.", {
         hosts: free.hosts,
         free: free.retentionDays,
         pro: pro.retentionDays,
@@ -541,8 +547,8 @@ export default function LandingPage({
 }) {
   const { t } = useTranslation();
   usePageMeta(
-    t("Droppen — your computer's Agent, on your phone"),
-    t("Your Agent keeps running on your computer. From your phone or browser, approve permissions, read output, and send instructions. You do not have to stay at your desk. End-to-end encrypted, with an open-source client."),
+    t("Droppen — Drive Claude Code, Codex, and other coding agents from your phone"),
+    t("Your agents keep running on your own Mac or Linux machine, headless servers included. Works in any browser, with API keys and custom gateways. End-to-end encrypted, with an open-source client."),
   );
   const kind = detectKind(hints ?? browserHints() ?? { userAgent: "" });
   const offer = heroOffer(kind, availability);

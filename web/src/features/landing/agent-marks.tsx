@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 
 /*
@@ -18,55 +19,21 @@ export type Agent = {
 };
 
 /**
- * The agents a terminal can run, and that Droppen's ACP settings can be
- * pointed at. Ordered so the two agents the headline names come first.
+ * The agents with direct provider or built-in ACP preset support in Droppen.
+ * Ordered so the two agents the headline names come first.
  */
 export const AGENTS: readonly Agent[] = [
   { name: "Claude Code", icon: { slug: "claudecode", tone: "brand" } },
   { name: "Codex", icon: { slug: "codex", tone: "ink" } },
-  { name: "Gemini CLI", icon: { slug: "geminicli", tone: "brand" } },
-  { name: "Google Antigravity", icon: { slug: "antigravity", tone: "brand" } },
-  { name: "Cursor", icon: { slug: "cursor", tone: "ink" } },
-  { name: "GitHub Copilot", icon: { slug: "copilot", tone: "brand" } },
-  { name: "Windsurf", icon: { slug: "windsurf", tone: "ink" } },
-  { name: "Cline", icon: { slug: "cline", tone: "ink" } },
-  { name: "Roo Code", icon: { slug: "roocode", tone: "ink" } },
-  { name: "Kilo Code", icon: { slug: "kilocode", tone: "ink" } },
+  { name: "Antigravity", icon: { slug: "antigravity", tone: "brand" } },
   { name: "OpenCode", icon: { slug: "opencode", tone: "ink" } },
-  { name: "Goose", icon: { slug: "goose", tone: "ink" } },
-  { name: "Junie", icon: { slug: "junie", tone: "brand" } },
-  { name: "Kiro", icon: { slug: "kiro", tone: "brand" } },
-  { name: "Qwen Code", icon: { slug: "qwen", tone: "brand" } },
-  { name: "Kimi CLI", icon: { slug: "kimi", tone: "brand" } },
-  { name: "MiniMax Code", icon: { slug: "minimax", tone: "brand" } },
-  { name: "Z.ai GLM Agent", icon: { slug: "zhipu", tone: "brand" } },
-  { name: "Qoder", icon: { slug: "qoder", tone: "brand" } },
-  { name: "Trae", icon: { slug: "trae", tone: "brand" } },
-  { name: "OpenHands", icon: { slug: "openhands", tone: "brand" } },
-  { name: "CodeBuddy", icon: { slug: "codebuddy", tone: "brand" } },
-  { name: "Amp", icon: { slug: "amp", tone: "brand" } },
-  { name: "Devin", icon: { slug: "devin", tone: "brand" } },
-  { name: "Poolside", icon: { slug: "poolside", tone: "brand" } },
-  { name: "Zencoder", icon: { slug: "zencoder", tone: "brand" } },
-  { name: "OpenClaw", icon: { slug: "openclaw", tone: "brand" } },
-  { name: "Mistral Vibe", icon: { slug: "mistral", tone: "brand" } },
-  { name: "Command Code", icon: { slug: "commandcode", tone: "ink" } },
-  { name: "CodeFlicker", icon: { slug: "codeflicker", tone: "brand" } },
-  { name: "CodeGeeX", icon: { slug: "codegeex", tone: "brand" } },
-  { name: "Pi", icon: { slug: "pi", tone: "ink" } },
-  { name: "Hermes Agent", icon: { slug: "hermesagent", tone: "ink" } },
-  { name: "WorkBuddy", icon: { slug: "workbuddy", tone: "brand" } },
-  { name: "Tiangong", icon: { slug: "tiangong", tone: "brand" } },
-  { name: "YouMind", icon: { slug: "youmind", tone: "ink" } },
-  { name: "Zero One", icon: { slug: "zeroone", tone: "brand" } },
 ];
 
 /**
- * The library files the ring draws, read at build time. The set is spelled out
+ * The library files the hero draws, read at build time. The set is spelled out
  * rather than globbed: a glob over the package would pull all ~1000 marks into
  * the landing chunk. Each entry names one file of `@lobehub/icons-static-svg`
- * and imports it raw, so Vite bundles exactly these. An agent added to `AGENTS`
- * needs its file here too, or the ring quietly leaves it out.
+ * and imports it raw, so Vite bundles exactly these.
  *
  * Vite replaces the call at build time; outside Vite (the render tests run the
  * sources directly) there is no such function and the field is empty. The map's
@@ -78,41 +45,8 @@ function bundledMarks(): Record<string, string> {
       [
         "../../../node_modules/@lobehub/icons-static-svg/icons/claudecode-color.svg",
         "../../../node_modules/@lobehub/icons-static-svg/icons/codex.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/cursor.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/windsurf.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/opencode.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/goose.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/cline.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/roocode.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/kilocode.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/geminicli-color.svg",
         "../../../node_modules/@lobehub/icons-static-svg/icons/antigravity-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/copilot-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/junie-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/kiro-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/qwen-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/kimi-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/minimax-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/zhipu-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/qoder-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/trae-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/openhands-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/codebuddy-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/amp-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/devin-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/poolside-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/zencoder-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/openclaw-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/mistral-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/codeflicker-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/codegeex-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/workbuddy-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/tiangong-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/zeroone-color.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/commandcode.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/pi.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/hermesagent.svg",
-        "../../../node_modules/@lobehub/icons-static-svg/icons/youmind.svg",
+        "../../../node_modules/@lobehub/icons-static-svg/icons/opencode.svg",
       ],
       { query: "?raw", import: "default", eager: true },
     );
@@ -149,46 +83,19 @@ function innerMarkup(svg: string): { viewBox: string; body: string } {
   return { viewBox, body };
 }
 
-/**
- * The wall's shape at each width, and what `index.css` gives its grid: a phone
- * four columns over five, six from 30rem, ten from 40rem. The rows stay five:
- * a wider window has more room across, so it adds columns rather than stretching
- * cells; past ten columns the cells are already near square on the 1360px sheet,
- * so the wall stops widening there. The marks shrink as the columns multiply.
- */
-const GRID = {
-  phone: { columns: 4, rows: 5 },
-  mid: { columns: 6, rows: 5 },
-  wide: { columns: 10, rows: 5 },
-} as const;
-
-/** The cell's display at the breakpoints: 4 columns below 30rem, 6 to 40rem, 10 above. */
-function cellClass(column: number): string {
-  if (column >= GRID.wide.columns) return "hidden";
-  if (column >= GRID.mid.columns) return "hidden sm:flex";
-  if (column >= GRID.phone.columns) return "hidden min-[30rem]:flex";
-  return "";
-}
-
-/** One drawn agent: its mark and whether it is one of the first eight the wall features. */
+/** One drawn agent: its mark alongside its name. */
 export type AgentPiece = {
   name: string;
   icon: AgentIcon;
-  index: number;
-  mainstream: boolean;
   mark: { viewBox: string; body: string };
 };
 
-/**
- * Every agent whose mark is bundled, in the wall's order. Exported for the
- * share card (`web/dev/og-card.tsx`), which draws the same marks at its own
- * fixed scale rather than the responsive wall below.
- */
+/** Every agent whose mark is bundled, in display order. */
 export function agentPieces(): AgentPiece[] {
   const files = markFiles(AGENTS.map((agent) => agent.icon));
-  return AGENTS.map((agent, index) => {
+  return AGENTS.map((agent) => {
     const svg = files.get(`${agent.icon.slug}:${agent.icon.tone}`);
-    return svg ? { ...agent, index, mainstream: index < 8, mark: innerMarkup(svg) } : null;
+    return svg ? { ...agent, mark: innerMarkup(svg) } : null;
   }).filter((piece) => piece !== null);
 }
 
@@ -208,47 +115,29 @@ export function AgentGlyph({ piece, className }: { piece: AgentPiece; className?
   );
 }
 
-/** The wall every width draws from, its columns closed by `index.css` at 30rem and 40rem. */
-export function AgentBurst() {
-  const pieces = agentPieces();
-  // Column-major over five rows: the phone's first twenty marks read as a wall, and
-  // the same order fills the ten-column rows above it.
-  const grid = pieces.length === 0 ? [] : Array.from({ length: GRID.wide.rows }, (_, row) => Array.from({ length: GRID.wide.columns }, (_, column) => pieces[(column * GRID.wide.rows + row) % pieces.length]!));
-
+/** Inline strip naming the supported coding agents and their marks under the hero action. */
+export function SupportedAgents() {
+  const { t } = useTranslation();
+  const byName = new Map(agentPieces().map((piece) => [piece.name, piece] as const));
   return (
-    <div aria-hidden="true" data-allow-color="" className="pointer-events-none absolute inset-0">
-      <div data-burst="" className="relative flex h-full flex-col overflow-hidden">
-        {grid.map((row, rowIndex) => (
-          <div
-            key={rowIndex}
-            className="grid min-h-0 flex-1 border-b border-border last:border-b-0"
-            style={{ gridTemplateRows: "1fr" }}
-          >
-            {row.map((piece, column) => (
-              <span
-                key={`${piece.name}-${column}`}
-                data-cell=""
-                className={cn(
-                  "flex items-center justify-center border-r border-border last:border-r-0",
-                  cellClass(column),
-                )}
-              >
-                <span
-                  className={cn(
-                    "block shrink-0",
-                    piece.mainstream
-                      ? "size-8 opacity-90 min-[30rem]:size-10 sm:size-8 md:size-10 lg:size-12 xl:size-16"
-                      : "size-5 opacity-55 min-[30rem]:size-6 sm:size-5 md:size-[26px] lg:size-8 xl:size-11 dark:opacity-65",
-                  )}
-                  style={{ transform: `rotate(${((piece.index * 7) % 13) - 6}deg)` }}
-                >
-                  <AgentGlyph piece={piece} />
-                </span>
+    <p
+      data-testid="hero-agents"
+      className="mt-8 flex max-w-[38rem] flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-border pt-5 text-xs leading-5 text-muted max-md:mt-7 max-md:pt-4"
+    >
+      {AGENTS.map((agent) => {
+        const piece = byName.get(agent.name);
+        return (
+          <span key={agent.name} className="inline-flex items-center gap-1.5 whitespace-nowrap text-fg">
+            {piece && (
+              <span data-allow-color="" className="block size-3.5 shrink-0">
+                <AgentGlyph piece={piece} />
               </span>
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
+            )}
+            <span>{agent.name}</span>
+          </span>
+        );
+      })}
+      <span className="whitespace-nowrap">{t("and agents that speak ACP")}</span>
+    </p>
   );
 }

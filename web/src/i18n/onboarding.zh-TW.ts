@@ -4,8 +4,9 @@
 export const onboardingZhTW: Record<string, string> = {
   // The App first, the server way second
   "01 · install the Droppen App on that device": "01 · 在那台裝置上安裝 Droppen App",
-  "On the device your AI runs on (a Mac, for now), download the Droppen App and open it: Droppen starts there by itself, with no login page.": "在執行 AI 的那台裝置上（目前支援 Mac）下載並打開 Droppen App：Droppen 會自己在那台裝置上啟動，不需要登入頁。",
+  "On the Mac or Linux desktop your AI runs on, download the Droppen App and open it: Droppen starts there by itself, with no login page.": "在執行 AI 的那台 Mac 或 Linux 桌面裝置上，下載並打開 Droppen App：Droppen 會自己在那台裝置上啟動，不需要登入頁。",
   "Download Droppen App (macOS)": "下載 Droppen App（macOS）",
+  "Linux desktop (AppImage / .deb)": "Linux 桌面版（AppImage / .deb）",
   "The Droppen App for Mac is coming soon; until then, Droppen runs in the background.": "Mac 版 Droppen App 即將推出，在那之前先讓 Droppen 在背景執行。",
   "The Droppen App cannot sign in to Droppen yet (that is coming in an update): to add a Mac now, run Droppen in the background.":
     "Droppen App 暫時還不能登入 Droppen（會在後續更新中推出）。現在要新增 Mac，請先讓 Droppen 在背景執行。",
@@ -17,7 +18,7 @@ export const onboardingZhTW: Record<string, string> = {
   "Linux server": "Linux 伺服器",
   "— no browser on it? Add it with a one-time code:": "沒有瀏覽器？用一次性註冊碼新增：",
   "01 · install Droppen on that device": "01 · 在那台裝置上安裝 Droppen",
-  "On the device your AI runs on (a Mac, for now), open Terminal and run:": "在執行 AI 的那台裝置上（目前支援 Mac），打開「終端機」執行：",
+  "On the Mac or Linux device your AI runs on, open a terminal and run:": "在執行 AI 的那台 Mac 或 Linux 裝置上，打開終端機執行：",
   "download page": "下載頁",
   "It starts Droppen there, makes a local login for it, and opens its page.": "它會在那台裝置上啟動 Droppen，建立本地登入，並打開它的頁面。",
   "02 · on its page, sign in to Droppen": "02 · 在它的頁面上登入 Droppen",
