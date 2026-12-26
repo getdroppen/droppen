@@ -51,6 +51,72 @@ async fn a_credential_checked_as_the_other_clis_gets_the_mismatch_body() {
     assert_eq!(error.body().to_string(), pinned.body().to_string(), "the hint included");
 }
 
+/// A check that failed is told to the user and written to the log in the same
+/// words, and no secret of the block is in them, however the CLI spelled it.
+#[tokio::test]
+async fn a_failed_check_keeps_the_secrets_out_of_the_answer_and_the_log() {
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    // A second dispatcher, so a call site another test thread reached first
+    // still asks this thread's subscriber instead of caching "never".
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _logging = tracing::subscriber::set_default(tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish());
+    tracing::callsite::rebuild_interest_cache();
+
+    let claude = droppen_accounts::verify::StubCli::new(
+        "claude",
+        &[],
+        concat!(
+            r#"printf '%s' '{"type":"result","is_error":true,"api_error_status":null,"result":"cannot ask "#,
+            r#"https://gw-user-01:hunter2-in-url@gw.example.com/v1/messages?key=hunter2-in-query as gateway-issued-0001"}'"#,
+            "\nexit 1\n"
+        ),
+    );
+    let _path = droppen_base::process_env::ChildPathGuard::take();
+    droppen_base::process_env::set_child_path(Some(claude.path()));
+    let home = tempfile::tempdir().expect("tempdir");
+    let app = crate::api::test_support::state(home.path()).await;
+    let body = AccountCreate {
+        label: "Gateway".into(),
+        kind: AccountKind::Env,
+        secret: Optional(None),
+        env: Optional(Some(
+            "ANTHROPIC_AUTH_TOKEN=Bearer gateway-issued-0001\nANTHROPIC_BASE_URL=https://gw-user-01:hunter2-in-url@gw.example.com/?key=hunter2-in-query"
+                .into(),
+        )),
+        provider: Optional(Some(AccountProvider::Claude)),
+        rotation: Optional(None),
+    };
+
+    let account = create_account(State(AccountsState::from_ref(&app)), ApiJson(body))
+        .await
+        .expect("stored all the same");
+    let answer = serde_json::to_string(&account.into_inner().0).expect("json");
+    let logged = String::from_utf8(log.0.lock().expect("log").clone()).expect("utf-8");
+    let words = "the CLI's own words are not shown, because a password or a key may be in them";
+    assert!(answer.contains(words), "{answer}");
+    let line = logged
+        .lines()
+        .find(|line| line.contains("storing a credential without checking it"))
+        .unwrap_or_else(|| panic!("no line about the check:\n{logged}"));
+    assert!(line.contains(words), "{line}");
+    for secret in ["gw-user-01", "hunter2", "gateway-issued"] {
+        assert!(!answer.contains(secret), "{answer}");
+        assert!(!logged.contains(secret), "{logged}");
+    }
+}
+
 const STUCK: &str = "11111111-1111-4111-8111-111111111111";
 
 /// A claude session this server started on the local login, in the user's

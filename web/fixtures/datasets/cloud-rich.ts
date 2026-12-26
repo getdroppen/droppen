@@ -71,6 +71,12 @@ export interface CloudScenarioPreset {
   readonly pairingError?: MockPairingErrorPreset;
   readonly hubOnline?: boolean;
   readonly initialFocusHost?: string | null;
+  /**
+   * When set, the main host starts disconnected (`copy` / `offline` transport)
+   * and transitions `copy -> connecting -> live` after this delay once held
+   * (when its presence is `online`), backed by an in-memory `MockServer`.
+   */
+  readonly mainLiveConnectMs?: number;
   readonly account: string;
   readonly email: string;
   readonly emailVerified: boolean;
@@ -539,5 +545,36 @@ export function createCloudHubOfflinePreset(): CloudScenarioPreset {
     browsers: [{ id: "d-phone-ios", uaLabel: "iPhone · Safari", admin: false, lastSeenAgoMs: 18 * MINUTE }],
     hasPassword: true,
     passkeys: defaultPasskeys(),
+  };
+}
+
+export function createCloudSecondComputerPreset(): CloudScenarioPreset {
+  return {
+    view: "shell",
+    hubOnline: true,
+    initialFocusHost: CLOUD_LINUX_HOST_ID,
+    mainLiveConnectMs: 250,
+    account: CLOUD_PREVIEW_ACCOUNT,
+    email: CLOUD_PREVIEW_EMAIL,
+    emailVerified: true,
+    planId: "pro",
+    thisDeviceId: CLOUD_THIS_DEVICE_ID,
+    thisDeviceUa: "Mac · Chrome",
+    hosts: createDefaultHosts(),
+    browsers: [{ id: "d-phone-ios", uaLabel: "iPhone · Safari", admin: false, lastSeenAgoMs: 12 * MINUTE }],
+    hasPassword: true,
+    passkeys: defaultPasskeys(),
+  };
+}
+
+export function createCloudSecondComputerOfflinePreset(): CloudScenarioPreset {
+  const hosts = createDefaultHosts().map((host) =>
+    host.id === CLOUD_STUDIO_HOST_ID
+      ? { ...host, presence: "offline" as const, relay: undefined, lastSeenAgoMs: 3 * HOUR }
+      : host,
+  );
+  return {
+    ...createCloudSecondComputerPreset(),
+    hosts,
   };
 }

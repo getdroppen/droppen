@@ -2266,7 +2266,7 @@
             "type": "string"
           },
           "hubWeb": {
-            "description": "Where a browser signs in to the hub, which the sign-in popup and the\nbrowser hand-off open: the app origin the hub's\n`/.well-known/droppen-hub` names (`https://my.droppen.app`), else the\nhub's own origin as `https://`.",
+            "description": "Where a browser signs in to the hub, which the sign-in popup and the\nbrowser hand-off open: when not in an active account membership and no\nsign-in is in flight, the known app origin (`https://my.droppen.app`)\nfor the default hub or the hub's own origin without contacting any hub\n(while `removed`, `hub` stays the hub it was on and `hub_web` is the\ndefault hub's, where signing in again starts); during sign-in or while\nenrolled, the app origin the hub's `/.well-known/droppen-hub` names,\nfalling back to that same known origin.",
             "type": "string"
           },
           "link": {
@@ -3049,7 +3049,7 @@
             "description": "The droppen.app address that answers this attempt through the browser\ninstead of the popup (§4.9: the desktop app's window, a blocked popup):\n`<hub>/link#droppen-link=…`. It carries the attempt's state in its\nfragment — never in a query, never logged. `null` when the request\nsaid no `Origin` to come back to."
           },
           "hubWeb": {
-            "description": "The popup's origin, where the browser signs in: the hub's app origin\n(`https://my.droppen.app`), else its own (`https://droppen.app`).",
+            "description": "The popup's origin, where the browser signs in: the app origin the hub's\n`/.well-known/droppen-hub` names (`https://my.droppen.app`), falling\nback to `https://my.droppen.app` for the default hub or the hub's own\norigin otherwise.",
             "type": "string"
           },
           "machine": {
@@ -5166,7 +5166,7 @@
         "type": "object"
       },
       "QuotaProbeError": {
-        "description": "Why an account has no windows.\n\n`not_logged_in` is a verdict — the CLI ran and reported nothing — while\n`probe_failed` only says the reading did not happen, so the UI must not send\nthe user back through `claude auth login` for it.",
+        "description": "Why an account has no windows.\n\n`not_logged_in` is a verdict — the CLI ran and said that nobody is signed in —\nwhile `probe_failed` only says there is no reading, so the UI must not send\nthe user back through `claude auth login` for it.",
         "enum": [
           "not_logged_in",
           "probe_failed"

@@ -70,6 +70,8 @@ pub mod link_handoff;
 pub use access::remote_viewer;
 pub use file::LinkFile;
 pub use link::{post_cancel, post_finish, post_link, post_return, web_origin, ATTEMPT_TTL_MS, DEFAULT_HUB};
+#[cfg(test)]
+pub(crate) use link::DEFAULT_HUB_WEB;
 
 use access::*;
 use control::{Control, ControlError};
@@ -349,9 +351,13 @@ pub struct CloudStatus {
     /// The hub, as the agent signs in to it (`wss://…`).
     pub hub: String,
     /// Where a browser signs in to the hub, which the sign-in popup and the
-    /// browser hand-off open: the app origin the hub's
-    /// `/.well-known/droppen-hub` names (`https://my.droppen.app`), else the
-    /// hub's own origin as `https://`.
+    /// browser hand-off open: when not in an active account membership and no
+    /// sign-in is in flight, the known app origin (`https://my.droppen.app`)
+    /// for the default hub or the hub's own origin without contacting any hub
+    /// (while `removed`, `hub` stays the hub it was on and `hub_web` is the
+    /// default hub's, where signing in again starts); during sign-in or while
+    /// enrolled, the app origin the hub's `/.well-known/droppen-hub` names,
+    /// falling back to that same known origin.
     pub hub_web: String,
     /// The account, once known.
     pub account: Option<CloudAccount>,
@@ -442,8 +448,10 @@ pub struct LinkAttempt {
     /// The nonce the popup's messages must carry (32 hex digits). Only ever
     /// between this page and the popup — never in a URL.
     pub nonce: String,
-    /// The popup's origin, where the browser signs in: the hub's app origin
-    /// (`https://my.droppen.app`), else its own (`https://droppen.app`).
+    /// The popup's origin, where the browser signs in: the app origin the hub's
+    /// `/.well-known/droppen-hub` names (`https://my.droppen.app`), falling
+    /// back to `https://my.droppen.app` for the default hub or the hub's own
+    /// origin otherwise.
     pub hub_web: String,
     /// When the attempt expires (ms).
     pub expires_ms: u64,
@@ -555,6 +563,11 @@ fn standing_name(state: Standing) -> &'static str {
 
 /// The status for `user` (`None`: nobody signed in, local authentication off).
 async fn status_for(state: &CloudState, user: Option<&str>) -> CloudStatus {
+    let default_hub = resolve_hub(None).unwrap_or_else(|_| "wss://api.droppen.app".into());
+    status_for_with_default_hub(state, user, &default_hub).await
+}
+
+async fn status_for_with_default_hub(state: &CloudState, user: Option<&str>, default_hub: &str) -> CloudStatus {
     let cloud = &state.cloud;
     let agent: AgentStatus = cloud.control.status();
     // Read once: the lenient view (for what the status shows of the owner)
@@ -598,16 +611,7 @@ async fn status_for(state: &CloudState, user: Option<&str>) -> CloudStatus {
     } else {
         Vec::new()
     };
-    let hub = match (&agent.hub, &attempt) {
-        (Some(hub), _) => hub.clone(),
-        (None, Some(a)) => a.hub.clone(),
-        (None, None) => resolve_hub(None).unwrap_or_else(|_| "wss://api.droppen.app".into()),
-    };
-    let hub_web = match &attempt {
-        // The attempt's own: the page that opened it follows that one.
-        Some(a) if a.hub == hub => a.hub_web.clone(),
-        _ => cloud.hub_webs.for_status(&hub).await,
-    };
+    let (hub, hub_web) = cloud.hub_webs.for_cloud_status(&agent, attempt.as_ref(), default_hub).await;
     // The fingerprint only when the key exists already: a status is never
     // what makes one.
     let fingerprint = droppen_agent::AgentFiles::of(&cloud.paths)
@@ -956,6 +960,11 @@ impl CloudState {
     #[cfg(test)]
     pub(crate) async fn status_for(&self, user: Option<&str>) -> CloudStatus {
         status_for(self, user).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn status_for_with_default_hub(&self, user: Option<&str>, default_hub: &str) -> CloudStatus {
+        status_for_with_default_hub(self, user, default_hub).await
     }
 
     #[cfg(test)]

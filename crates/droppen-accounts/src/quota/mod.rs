@@ -207,6 +207,25 @@ impl QuotaCache {
         }
     }
 
+    /// Forget that a probe of `login` started before `before_ms` found nobody
+    /// signed in. Any other failure stays, and so does a later verdict: the
+    /// file is judged again under the lock it is written under, because another
+    /// probe may finish in between.
+    pub fn clear_not_logged_in_before(&self, login: &UsageLogin, before_ms: i64) {
+        let Some(path) = login.reading_file(&self.paths) else { return };
+        if !readings::load(&path).is_not_logged_in_before(before_ms) {
+            return;
+        }
+        let cleared = readings::update(&path, |shared| {
+            if shared.is_not_logged_in_before(before_ms) {
+                shared.clear_probe_error();
+            }
+        });
+        if let Err(error) = cleared {
+            tracing::warn!(login = ?login, %error, "quota: cannot clear a probe error");
+        }
+    }
+
     // ------------------------------------------------------ session readings
 
     /// File the windows of one session's `rate_limit_event` under the login the

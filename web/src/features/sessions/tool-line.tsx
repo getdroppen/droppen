@@ -397,12 +397,15 @@ export const ToolLine = memo(function ToolLine({
   item,
   result,
   live = false,
+  permissionRejected = false,
   defaultOpen = false,
 }: {
   item: TranscriptItem;
   result?: TranscriptItem;
   /** Whether this call is currently in flight in the active turn. */
   live?: boolean;
+  /** Structured permission record confirms this call was rejected or cancelled. */
+  permissionRejected?: boolean;
   /** Initial disclosure state (collapsed by default so body DOM mounts lazily). */
   defaultOpen?: boolean;
 }) {
@@ -423,7 +426,7 @@ export const ToolLine = memo(function ToolLine({
   const rowClass = inStepGroup ? undefined : inBubble ? "py-0.5" : "px-4 py-0.5";
 
   const ack = result ? asyncLaunchAckOf(result) : null;
-  const status = classifyToolStatus(item, result, Boolean(live), ack);
+  const status = classifyToolStatus(item, result, Boolean(live), ack, permissionRejected);
   const isFailed = status.kind === "failed";
   const isRejected = status.kind === "rejected";
 

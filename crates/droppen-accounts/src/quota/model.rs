@@ -34,15 +34,16 @@ pub struct QuotaWindow {
 
 /// Why an account has no windows.
 ///
-/// `not_logged_in` is a verdict — the CLI ran and reported nothing — while
-/// `probe_failed` only says the reading did not happen, so the UI must not send
+/// `not_logged_in` is a verdict — the CLI ran and said that nobody is signed in —
+/// while `probe_failed` only says there is no reading, so the UI must not send
 /// the user back through `claude auth login` for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaProbeError {
-    /// The CLI ran and reported no windows.
+    /// The CLI ran and said that nobody is signed in.
     NotLoggedIn,
-    /// The reading did not happen.
+    /// There is no reading: the CLI did not answer, or answered without one for
+    /// a login that has none to give, such as a gateway's or an API key's.
     ProbeFailed,
 }
 

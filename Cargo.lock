@@ -1237,6 +1237,7 @@ dependencies = [
  "futures-util",
  "gotcha",
  "libc",
+ "percent-encoding",
  "regex",
  "rusqlite",
  "serde",
@@ -1729,7 +1730,7 @@ version = "0.1.0"
 
 [[package]]
 name = "droppen-server"
-version = "0.2.161"
+version = "0.2.162"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1782,6 +1783,7 @@ dependencies = [
  "tower-http",
  "tower-service",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "zeroize",
 ]

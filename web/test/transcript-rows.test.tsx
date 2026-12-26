@@ -24,6 +24,7 @@ import {
   InStepGroupContext,
   LiveContext,
   PairingContext,
+  RejectedToolCallsContext,
   RunningCallsContext,
   StateLiveContext,
 } from "../src/features/sessions/transcript-context.js";
@@ -156,20 +157,56 @@ test("a failed call without an exit code keeps a compact failure status", () => 
 });
 
 test("a user or policy rejection renders as rejected in amber instead of failed", () => {
-  const html = draw(
-    <ToolLine
-      item={call({ text: "Force-push tag", detail: "git push --force" })}
-      result={answer({
-        text: "The user doesn't want to proceed with this tool use. The tool use was not executed.",
-        isError: true,
-      })}
-    />,
+  for (const text of [
+    "The user doesn't want to proceed with this tool use. The tool use was not executed.",
+    "The user denied permission to use Bash.",
+    "Permission for Bash denied by agent chief (claude/boss): wait for human",
+  ]) {
+    const html = draw(
+      <ToolLine
+        item={call({ text: "Force-push tag", detail: "git push --force" })}
+        result={answer({ text, isError: true })}
+      />,
+    );
+    const summary = summaryOf(html);
+    assert.equal(visibleText(summary), "BashForce-push tagrejected", text);
+    assert.match(summary, /data-signal="rejected"/, text);
+    assert.match(summary, /text-warn-fg/, text);
+    assert.doesNotMatch(summary, /text-danger/, text);
+  }
+});
+
+test("RejectedToolCallsContext marks a custom-reason or empty-output denied call as rejected in ItemBlock and StepGroup", () => {
+  const customCall = call({ toolUseId: "tu-custom", text: "Delete cache", detail: "rm -rf .cache" });
+  const customRes = answer({ resultOf: "tu-custom", text: "Please check git status first", isError: true });
+  const acpCall = call({ toolName: "shell", toolUseId: "tu-acp-empty", text: "deploy" });
+  const acpRes = answer({ resultOf: "tu-acp-empty", text: "no output", isError: true });
+  const items = [customCall, customRes, acpCall, acpRes];
+  const pairing = pairToolResults(items);
+  const rejected = new Set(["tu-custom", "tu-acp-empty"]);
+
+  const rowHtml = draw(
+    <PairingContext.Provider value={pairing}>
+      <RejectedToolCallsContext.Provider value={rejected}>
+        <ItemBlock item={customCall} />
+      </RejectedToolCallsContext.Provider>
+    </PairingContext.Provider>,
   );
-  const summary = summaryOf(html);
-  assert.equal(visibleText(summary), "BashForce-push tagrejected");
-  assert.match(summary, /data-signal="rejected"/);
-  assert.match(summary, /text-warn-fg/);
-  assert.doesNotMatch(summary, /text-danger/);
+  const rowSummary = summaryOf(rowHtml);
+  assert.equal(visibleText(rowSummary), "BashDelete cacherejected");
+  assert.match(rowSummary, /data-signal="rejected"/);
+  assert.doesNotMatch(rowSummary, /text-danger/);
+
+  const groupHtml = draw(
+    <PairingContext.Provider value={pairing}>
+      <RejectedToolCallsContext.Provider value={rejected}>
+        <StepGroup items={items} base={0} />
+      </RejectedToolCallsContext.Provider>
+    </PairingContext.Provider>,
+  );
+  const groupSummary = summaryOf(groupHtml);
+  assert.match(groupSummary, /2 rejected/);
+  assert.doesNotMatch(groupSummary, /failed/);
 });
 
 test("without a description a command-only Bash call keeps its command visible on the row", () => {
@@ -393,6 +430,30 @@ test("AgentTranscriptBody marks its own active-turn call as running without inhe
     </StateLiveContext.Provider>,
   );
   assert.doesNotMatch(staleHtml, /data-live/, "disconnected StateLiveContext clears subagent running dots");
+});
+
+test("AgentTranscriptBody inherits RejectedToolCallsContext from the parent session", () => {
+  const deniedCall = call({ toolUseId: "sub-denied-1", text: "Remove stale build" });
+  const deniedRes = answer({ resultOf: "sub-denied-1", text: "Please leave build directory intact", isError: true });
+  const fakeQuery = {
+    data: {
+      items: [deniedCall, deniedRes],
+      omittedItems: 0,
+      totalItems: 2,
+    },
+    error: null,
+    isFetching: false,
+    refetch: async () => undefined,
+  } as unknown as Parameters<typeof AgentTranscriptBody>[0]["query"];
+  const html = draw(
+    <RejectedToolCallsContext.Provider value={new Set(["sub-denied-1"])}>
+      <AgentTranscriptBody query={fakeQuery} session={session} />
+    </RejectedToolCallsContext.Provider>,
+  );
+  const summary = summaryOf(html);
+  assert.equal(visibleText(summary), "BashRemove stale buildrejected");
+  assert.match(summary, /data-signal="rejected"/);
+  assert.doesNotMatch(summary, /text-danger/);
 });
 
 /* ── boilerplate results, in words ──────────────────────────────────────── */
