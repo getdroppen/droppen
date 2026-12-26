@@ -967,7 +967,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay holds no key to your data. The web server in front of the Guangzhou relay logs the IP address and User-Agent of each connection; the privacy notice has the details.",
     "Droppen 运行三台中继，分别位于 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载你当前通道的那一台。由哪台中继转发不会改变谁能读取内容：中继不持有能打开你数据的钥匙。广州中继前面的网页服务器会记录每次连接的 IP 地址和 User-Agent，详情见隐私说明。",
-    "Droppen 運行三台中繼，分別位於 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載你目前通道的那一台。由哪台中繼轉送不會改變誰能讀取內容：中繼不持有能打開你資料的金鑰。廣州中繼前面的網頁伺服器會記錄每次連線的 IP 位址和 User-Agent，詳情見隱私說明。",
+    "Droppen 運行三台中繼，分別位於 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載你目前通道的那一台。由哪台中繼轉送不會改變誰能讀取內容：中繼不持有能打開你資料的金鑰。廣州中繼前面的網頁伺服器會記錄每次連線的 IP 位址和 User-Agent，詳情見隱私權聲明。",
     "Droppen は Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）の 3 台の中継サーバーを運用しています。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはあなたのチャネルを運んでいる 1 台だけでなく 3 台すべてに届きます。どの中継を通っても、誰が読めるかは変わりません。中継はあなたのデータを開く鍵を持ちません。広州の中継の前段にあるウェブサーバーは各接続の IP アドレスと User-Agent を記録します。詳しくは「プライバシーについて」をご覧ください。",
   ],
   ["A relay sees", "中继能看到", "中繼能看到", "中継に見えるもの"],

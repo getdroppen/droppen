@@ -246,7 +246,7 @@ test("the web-delivery gap is said plainly: a modified page can do anything the 
   assert.ok(words.includes("Random account and device ids, both ends' IP addresses, and your browser's User-Agent."));
   assert.ok(text(draw("zh-CN")).includes("Droppen 运行三台中继，分别位于 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）"));
   assert.ok(text(draw("zh-CN")).includes("广州中继前面的网页服务器会记录每次连接的 IP 地址和 User-Agent，详情见隐私说明。"));
-  assert.ok(text(draw("zh-TW")).includes("廣州中繼前面的網頁伺服器會記錄每次連線的 IP 位址和 User-Agent，詳情見隱私說明。"));
+  assert.ok(text(draw("zh-TW")).includes("廣州中繼前面的網頁伺服器會記錄每次連線的 IP 位址和 User-Agent，詳情見隱私權聲明。"));
   assert.ok(text(draw("ja")).includes("広州の中継の前段にあるウェブサーバーは各接続の IP アドレスと User-Agent を記録します。詳しくは「プライバシーについて」をご覧ください。"));
 });
 
