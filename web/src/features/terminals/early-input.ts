@@ -3,7 +3,9 @@
  * terminal pane, kept apart from socket lifecycle so both can be reasoned
  * about independently.
  *
- * Core invariant: a command is either delivered whole or not at all.
+ * Core invariant: input typed before attach is either delivered whole or not
+ * at all (text already sent to the shell before a disconnect stays on the
+ * shell's line and is redrawn by the attach replay).
  *
  * - During a pane's very first dial (while visible, in the foreground, and
  *   before that dial fails, times out, is replaced, overflows, expires, sees a
@@ -34,6 +36,18 @@ export const PARTIAL_COMMAND_IDLE_MS = 1_000;
 
 const utf8Encoder = new TextEncoder();
 
+const SGR_MOUSE_BODY = /^\[<\d+;\d+;\d+[Mm]$/;
+
+function isMouseReport(data: string): boolean {
+  if (data.charCodeAt(0) !== 0x1b) return false;
+  // Legacy X10 / VT200 mouse report: ESC [ M + 3 payload characters.
+  if (data.length === 6 && data.charCodeAt(1) === 0x5b && data.charCodeAt(2) === 0x4d) {
+    return true;
+  }
+  // SGR mouse report: ESC [ < button ; col ; row M|m.
+  return SGR_MOUSE_BODY.test(data.slice(1));
+}
+
 function isMultiCharWithLineBreak(data: string): boolean {
   return data.length > 1 && (data.includes("\r") || data.includes("\n"));
 }
@@ -41,8 +55,13 @@ function isMultiCharWithLineBreak(data: string): boolean {
 function endsWithCommandTerminator(data: string): boolean {
   if (data.length === 0) return false;
   const last = data.charCodeAt(data.length - 1);
-  // CR (\r), LF (\n), or Ctrl-C (ETX, \x03).
-  return last === 0x0d || last === 0x0a || last === 0x03;
+  // Ctrl-C (ETX, \x03) always ends the line.
+  if (last === 0x03) return true;
+  // CR (\r) or LF (\n), except Alt+Enter (ESC \r / ESC \n) which inserts a newline without submitting.
+  if (last === 0x0d || last === 0x0a) {
+    return !(data.length >= 2 && data.charCodeAt(data.length - 2) === 0x1b);
+  }
+  return false;
 }
 
 export interface EarlyInputGateOptions {
@@ -144,13 +163,17 @@ export function createEarlyInputGate({
     lastDroppedWall = null;
   };
 
-  /** Discard buffered keys; if non-empty, anchor partial-command state to the last buffered keystroke. */
+  /**
+   * Discard buffered keys; if non-empty and not already ended by Enter or
+   * Ctrl-C, anchor partial-command state to the last buffered keystroke.
+   */
   const discardBuffered = () => {
     if (buffer.length === 0) return;
+    const ended = endsWithCommandTerminator(buffer[buffer.length - 1]!);
     const mono = lastBufferedMono ?? now();
     const w = lastBufferedWall ?? wall();
     clearBuffer();
-    markPartial(mono, w);
+    if (!ended) markPartial(mono, w);
   };
 
   const maybeExpire = (w: number) => {
@@ -164,8 +187,9 @@ export function createEarlyInputGate({
     receive(data, attached, isUserInput) {
       if (data.length === 0) return "drop";
 
-      // Terminal query answers never enter the early buffer or partial-command guard.
-      if (!isUserInput) {
+      // Terminal query answers and mouse reports never enter the early buffer or
+      // partial-command guard, and never reset the idle timer.
+      if (!isUserInput || isMouseReport(data)) {
         return attached ? "send" : "drop";
       }
 

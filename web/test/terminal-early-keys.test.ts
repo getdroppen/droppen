@@ -1,6 +1,6 @@
 // Early keystrokes typed into a newly opened terminal before its first attach
 // finishes parsing the server's replay:
-// - Core invariant: a command is delivered whole or not at all.
+// - Core invariant: input typed before attach is delivered whole or not at all.
 // - Kept in order during the initial dial (including while the initial replay
 //   is being parsed) and flushed once the replay finishes.
 // - Terminal query answers produced by parsing the replay stay dropped; live
@@ -819,4 +819,137 @@ test("without xterm user-input signal, early buffering stays disabled and partia
   dataListener?.("pwd");
   dataListener?.("\r");
   assert.deepEqual(ws.keys(), ["pwd", "\r"]);
+});
+
+test("mouse reports (SGR and legacy X10/VT200) never buffer before first attach or trigger partial-command suppression on reconnect", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  // Mouse reports before initial attach are dropped, never buffered alongside early keys.
+  ctx.term.input("\x1b[<35;1;1M");
+  ctx.term.input("echo ok");
+  ctx.term.input("\x1b[M !!");
+  ctx.term.input("\r");
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+  assert.deepEqual(first.keys(), ["echo ok\r"]);
+
+  // Reconnect while only mouse motion/click reports fire (no keystrokes dropped).
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("\x1b[<35;12;8M");
+  ctx.term.input("\x1b[<0;12;8m");
+  ctx.term.input("\x1b[M !!");
+  second.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Immediately typing after reconnect must go through intact.
+  ctx.term.input("iHello world");
+  assert.deepEqual(second.keys(), ["iHello world"]);
+});
+
+test("continuous mouse reports after attach do not reset the 1 s partial-command idle timer", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Drop one key during reconnect to enter partial-command state.
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("x");
+  second.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Mouse keeps moving every 400 ms past the 1 s threshold; reports pass through and do not reset the timer.
+  ctx.wait(400);
+  ctx.term.input("\x1b[<35;10;5M");
+  ctx.wait(400);
+  ctx.term.input("\x1b[M !!");
+  ctx.wait(400);
+  ctx.term.input("\x1b[<35;11;5M");
+
+  // 1200 ms since the dropped key "x": partial-command state clears and fresh typing goes through.
+  ctx.term.input("abc");
+  assert.deepEqual(second.keys(), ["\x1b[<35;10;5M", "\x1b[M !!", "\x1b[<35;11;5M", "abc"]);
+});
+
+test("discarding a buffered command that already ended with Enter or Ctrl-C does not suppress the next command", async (t) => {
+  // 1. Complete command ending with Enter discarded on immediate stale redial (< 1 s before next command).
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ ");
+    await ctx.flushTermWrites();
+    // Immediately (< 1 s) type a fresh command: must NOT be swallowed.
+    ctx.wait(100);
+    ctx.term.input("pwd");
+    ctx.term.input("\r");
+    assert.deepEqual(first.keys(), []);
+    assert.deepEqual(second.keys(), ["pwd", "\r"]);
+  }
+  // 2. Buffered command ending with Ctrl-C discarded on immediate stale redial.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    ctx.term.input("rm -rf /tmp");
+    ctx.term.input("\x03");
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ ");
+    await ctx.flushTermWrites();
+    ctx.wait(100);
+    ctx.term.input("pwd");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["pwd", "\r"]);
+  }
+});
+
+test("Alt+Enter (ESC+CR and ESC+LF) does not clear partial-command suppression", async (t) => {
+  for (const altEnter of ["\x1b\r", "\x1b\n"]) {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    ctx.term.input("line one");
+    second.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.wait(100);
+    ctx.term.input(altEnter);
+    ctx.wait(100);
+    ctx.term.input("line two");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), [], `Alt+Enter (${JSON.stringify(altEnter)}) must keep suppressing until real Enter`);
+
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["ls", "\r"]);
+  }
 });
