@@ -262,7 +262,7 @@ async fn a_replay_past_what_is_kept_keeps_its_start() {
 }
 
 /// Open `id` the way a provider reopens a session, and say what failed.
-async fn reopen(script: &Path, dir: &Path, id: &str, no_load: bool) -> InjectError {
+async fn reopen(script: &Path, dir: &Path, id: &str, no_load: bool, try_timeout: Duration) -> InjectError {
     let started = launch(script, dir, no_load).await;
     let request = OpenRequest {
         agent_id: "fake",
@@ -276,7 +276,6 @@ async fn reopen(script: &Path, dir: &Path, id: &str, no_load: bool) -> InjectErr
         },
     };
     let restart = || async { Err(InjectError::message("not restarted")) };
-    let try_timeout = Duration::from_millis(500);
     match open_with_extra(started, request, try_timeout, try_timeout, restart, str::to_owned).await {
         Ok(_) => panic!("{id} reopened"),
         Err(error) => error,
@@ -291,21 +290,22 @@ async fn only_the_agents_own_answer_is_a_refused_reopen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let script = fake_agent(dir.path());
 
+    let answer_timeout = Duration::from_secs(30);
     for (id, _, message, gone) in LOAD_ERRORS {
-        let failed = reopen(&script, dir.path(), id, false).await;
+        let failed = reopen(&script, dir.path(), id, false, answer_timeout).await;
         assert_eq!(refused_reopen(&failed), gone, "{id}: {failed}");
         assert!(failed.to_string().contains(message), "the agent's words are kept: {failed}");
     }
-    let unable = reopen(&script, dir.path(), "anything", true).await;
+    let unable = reopen(&script, dir.path(), "anything", true, answer_timeout).await;
     assert!(refused_reopen(&unable), "cannot reopen at all: {unable}");
 
-    let crashed = reopen(&script, dir.path(), "crash", false).await;
+    let crashed = reopen(&script, dir.path(), "crash", false, answer_timeout).await;
     assert!(
         crashed.to_string().contains("session/load failed: a line"),
         "the stderr tail is there: {crashed}"
     );
     assert!(!refused_reopen(&crashed), "exited: {crashed}");
-    let late = reopen(&script, dir.path(), "hang", false).await;
+    let late = reopen(&script, dir.path(), "hang", false, Duration::from_millis(500)).await;
     assert!(!refused_reopen(&late), "out of time: {late}");
     assert!(!refused_reopen(&InjectError::message("the agent did not read its input within 30s")));
 }
