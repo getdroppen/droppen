@@ -140,9 +140,10 @@ pub struct AgentsSettings {
     /// log. See [`AgentSchedules`].
     #[serde(default)]
     pub schedules: Option<String>,
-    /// Whether sessions may approve for a person: `on` (default) or `off`.
-    /// Anything else is `off`, and is said in the log. See [`AgentApprovals`].
-    #[serde(default)]
+    /// Whether sessions may approve for a person: `on` (default) or `off`, or
+    /// the boolean for it. Anything else is `off`, and is said in the log. See
+    /// [`AgentApprovals`].
+    #[serde(default, deserialize_with = "word_or_bool")]
     pub approvals: Option<String>,
 }
 
@@ -199,11 +200,14 @@ impl AgentApprovals {
         }
     }
 
-    /// What `word` says, or `None` when it is neither.
+    /// What `word` says, or `None` when it is neither. A boolean says it too:
+    /// that is how a switch is often written.
     pub fn parse(word: &str) -> Option<Self> {
-        [Self::On, Self::Off]
-            .into_iter()
-            .find(|approvals| word.trim().eq_ignore_ascii_case(approvals.as_str()))
+        match word.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" => Some(Self::On),
+            "off" | "false" => Some(Self::Off),
+            _ => None,
+        }
     }
 }
 
@@ -499,6 +503,22 @@ fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
             other => Err(serde::de::Error::custom(format!("auth.enabled is true or false, not {other:?}"))),
         },
     }
+}
+
+/// Accept a switch that is a word written as a boolean too, and keep that as
+/// the word it is spelled with. As a plain `String`, `approvals = false` would
+/// be a type error, and the server would not start.
+fn word_or_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum WordOrBool {
+        Bool(bool),
+        Word(String),
+    }
+    Ok(Option::<WordOrBool>::deserialize(deserializer)?.map(|value| match value {
+        WordOrBool::Bool(value) => value.to_string(),
+        WordOrBool::Word(word) => word,
+    }))
 }
 
 impl AppConfig {

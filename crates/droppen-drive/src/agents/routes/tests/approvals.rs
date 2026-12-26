@@ -157,6 +157,8 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
         (Source::Claude, None, Some("auto"), true),
         (Source::Claude, None, Some("acceptEdits"), true),
         (Source::Claude, None, Some("plan"), true),
+        (Source::Claude, None, Some("default"), true),
+        (Source::Claude, None, Some("Default"), false),
         (Source::Claude, None, Some("bypassPermissions"), false),
         (Source::Claude, None, Some("  bypassPermissions "), false),
         (Source::Claude, None, Some("BYPASSPERMISSIONS"), false),
@@ -166,6 +168,11 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
         (Source::Codex, None, Some("full-access"), false),
         (Source::Codex, None, Some("danger-full-access"), false),
         (Source::Codex, None, Some("bypass-all"), false),
+        (Source::Codex, None, Some("default"), false),
+        (Source::Agy, None, None, true),
+        (Source::Agy, None, Some("default"), true),
+        (Source::Agy, None, Some("accept-edits"), true),
+        (Source::Agy, None, Some("turbo"), false),
         // An ACP agent's modes are its own: only what naming none gives.
         (Source::Acp, Some("agy"), None, true),
         (Source::Acp, Some("agy"), Some("auto"), true),
@@ -263,6 +270,31 @@ async fn a_refused_start_leaves_the_quota_as_it_was() {
     }
     ask("auto").await.expect("the hour's one start is still there");
     refused(&ask("auto").await.expect_err("spent"), 429, "hourly limit");
+}
+
+/// A refused answer spends none of the minute's.
+#[tokio::test]
+async fn a_refused_answer_leaves_the_quota_as_it_was() {
+    let (_dir, state, _cfg) = waiting(AgentApprovals::Off);
+    let limits = state.drive.agents.limits();
+    let max_answers_per_minute = Some(1);
+    state.drive.agents.set_limits(crate::agents::AgentsLimits {
+        max_answers_per_minute,
+        ..limits
+    });
+    for _ in 0..3 {
+        refused(
+            &answer_prompt(&state, "boss", Some("allow"), None).await.expect_err("refused"),
+            403,
+            "approvals",
+        );
+        refused(&answer_ask(&state).await.expect_err("refused"), 403, "approvals");
+    }
+    set(&state.drive, AgentApprovals::On);
+    answer_prompt(&state, "boss", Some("allow"), None)
+        .await
+        .expect("the minute's one answer is still there");
+    assert_eq!(answer_ask(&state).await.expect_err("spent").status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 /// Schedules need nothing of their own: one with a dangerous mode waits for a

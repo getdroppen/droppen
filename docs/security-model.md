@@ -124,9 +124,9 @@ from the directory it starts in, which is your home directory with each of
 these, so it holds for every Droppen server you run from there.
 `APP_AGENTS__APPROVALS=off` in the server's environment does the same and wins
 over the file, but the desktop app hands no `APP_*` variable on to its server.
-A word other than `on` and `off` counts as `off`, with a warning in the log.
-Keep the quotes: with `approvals = off` or `approvals = false` the server does
-not start.
+The booleans `true` and `false` do as well. Any other word counts as `off`, with
+a warning in the log. Keep the quotes: `approvals = off` is not valid TOML, and
+the server does not start with it.
 
 While it is off:
 

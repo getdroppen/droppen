@@ -6,9 +6,9 @@
 //! * an answer to a permission prompt or a question of another session, to
 //!   allow as well as to deny ([`check_answer`]);
 //! * the start of a session with a permission mode that is not known to keep
-//!   its CLI's checks ([`check_start`]), by the rule that makes a session's
-//!   schedule wait for a person ([`permission_is_safe`]). A schedule needs no
-//!   check of its own here: with such a mode it waits whatever this says.
+//!   its CLI's checks ([`check_start`], [`keeps_checks`]). A schedule needs no
+//!   check of its own here: with such a mode it waits for a person whatever
+//!   this says ([`crate::schedule::approval`]).
 //!
 //! It is asked at every request, so it holds for a session that was open
 //! before the server started with it off. What a person answers or starts goes
@@ -26,6 +26,8 @@ use gotcha::axum::http::StatusCode;
 
 use droppen_http::config::AgentApprovals;
 use droppen_http::error::ApiError;
+use droppen_provider::ProviderRegistry;
+use droppen_sessions::Source;
 
 use super::super::bus::RefusalRecord;
 use super::super::store::{self, AuditAction};
@@ -87,6 +89,15 @@ pub(super) fn check_answer(drive: &Drive, prompt: Prompt, answer: &Answer<'_>) -
     ))
 }
 
+/// Whether a session that starts in `permission` is known to keep its CLI's
+/// checks: the modes a schedule may name without a person's approval, and
+/// Claude's `default`, which asks before every action. Its provider does not
+/// name that one, as a schedule would wait there with nobody to answer.
+pub(crate) fn keeps_checks(providers: &ProviderRegistry, source: Source, permission: &str) -> bool {
+    let asks_every_time = source == Source::Claude && permission == "default";
+    asks_every_time || permission_is_safe(providers, source, permission)
+}
+
 /// Refuse the start `checked` describes if its permission mode is not known to
 /// keep the CLI's checks, while sessions may not approve for a person. One
 /// that names no mode gets a safe default.
@@ -97,7 +108,7 @@ pub(super) async fn check_start(drive: &Drive, caller_ref: &str, checked: &Check
     let Some(permission) = checked.permission.as_deref() else {
         return Ok(());
     };
-    if permission_is_safe(&drive.providers, checked.source, permission) {
+    if keeps_checks(&drive.providers, checked.source, permission) {
         return Ok(());
     }
     // An ACP agent has modes of its own, none of which are known here. The one

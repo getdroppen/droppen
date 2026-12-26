@@ -70,3 +70,6 @@ pub(super) fn log(settings: &AgentsSettings) {
         tracing::info!("[agents] approvals is off: sessions cannot answer each other's prompts, nor start one that skips permission checks");
     }
 }
+
+#[cfg(test)]
+mod tests;

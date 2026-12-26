@@ -399,9 +399,16 @@ impl Models for MockProvider {
     fn accepted_efforts<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
         Box::pin(std::future::ready(None))
     }
-    // An ACP agent's modes are its own: nothing here knows them.
+    // As each CLI's own provider names them, so that a test here sees what a
+    // server does: Claude's without `default`, an ACP agent's not at all.
     fn permission_is_known(&self, permission: &str) -> bool {
-        self.source != Source::Acp && permission != "unheard-of"
+        let known: &[&str] = match self.source {
+            Source::Claude => &["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"],
+            Source::Codex => &["auto", "workspace-write", "read-only", "full-access", "danger-full-access", "bypass-all"],
+            Source::Agy => &["accept-edits", "auto", "plan", "default", "turbo"],
+            Source::Acp => &[],
+        };
+        known.contains(&permission)
     }
     fn account_model<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
@@ -757,7 +764,7 @@ fn register_mock(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegis
     let cfg = PENDING_CFG
         .with(|slot| slot.borrow_mut().take())
         .expect("test harness cfg installed before Drive::new");
-    for source in [Source::Claude, Source::Codex, Source::Acp] {
+    for source in [Source::Claude, Source::Codex, Source::Agy, Source::Acp] {
         providers.register(Arc::new(MockProvider {
             source,
             runs: Arc::new(MockRuns {
@@ -788,7 +795,7 @@ fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>)
     let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, LoopbackCredentials::none());
     let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
     let mut sources = TranscriptSources::default();
-    for source in [Source::Claude, Source::Codex, Source::Acp] {
+    for source in [Source::Claude, Source::Codex, Source::Agy, Source::Acp] {
         sources.register(Arc::new(MockReader { source, cfg: cfg.clone() }));
     }
     PENDING_CFG.with(|slot| *slot.borrow_mut() = Some(cfg.clone()));

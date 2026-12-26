@@ -601,8 +601,9 @@ fn an_unknown_word_for_the_schedules_switch_allows_nothing() {
     }
 }
 
-/// Whether sessions may approve for a person is one of two words, whatever
-/// their case; a word that is neither is `off` and can be told.
+/// Whether sessions may approve for a person is one of two words, or the
+/// boolean for it, whatever the case; a word that is neither is `off` and can
+/// be told.
 #[test]
 fn an_unknown_word_for_the_approvals_switch_turns_it_off() {
     let says = |word: Option<&str>| {
@@ -615,7 +616,9 @@ fn an_unknown_word_for_the_approvals_switch_turns_it_off() {
     assert_eq!(says(None), (AgentApprovals::On, None));
     assert_eq!(says(Some("on")), (AgentApprovals::On, None));
     assert_eq!(says(Some(" OFF ")), (AgentApprovals::Off, None));
-    for word in ["", "allow", "true", "false", "manage"] {
+    assert_eq!(says(Some("true")), (AgentApprovals::On, None));
+    assert_eq!(says(Some("False")), (AgentApprovals::Off, None));
+    for word in ["", "allow", "1", "0", "manage"] {
         assert_eq!(says(Some(word)), (AgentApprovals::Off, Some(word.to_string())), "{word:?}");
     }
 }
@@ -632,8 +635,20 @@ fn the_approvals_switch_loads_from_toml_and_env() {
     let approvals = || load(None).expect("loads").agents.approvals();
     assert_eq!(approvals(), AgentApprovals::On, "nothing set");
     std::fs::create_dir_all("configurations").expect("config dir");
+    std::fs::write("configurations/application.toml", "[agents]\n").expect("toml");
+    assert_eq!(approvals(), AgentApprovals::On, "a table that does not say");
     std::fs::write("configurations/application.toml", "[agents]\napprovals = \"off\"\n").expect("toml");
     assert_eq!(approvals(), AgentApprovals::Off, "the file");
+    for (written, means) in [("true", AgentApprovals::On), ("false", AgentApprovals::Off)] {
+        std::fs::write("configurations/application.toml", format!("[agents]\napprovals = {written}\n")).expect("toml");
+        let settings = load(None).expect("a boolean loads").agents;
+        assert_eq!((settings.approvals(), settings.unknown_approvals()), (means, None), "{written} in the file");
+    }
+    for (written, means) in [("true", AgentApprovals::On), ("false", AgentApprovals::Off)] {
+        std::env::set_var("APP_AGENTS__APPROVALS", written);
+        let settings = load(None).expect("a boolean loads").agents;
+        assert_eq!((settings.approvals(), settings.unknown_approvals()), (means, None), "{written} in the environment");
+    }
     std::env::set_var("APP_AGENTS__APPROVALS", "on");
     assert_eq!(approvals(), AgentApprovals::On, "the environment over the file");
     std::env::set_var("APP_AGENTS__APPROVALS", "nonsense");

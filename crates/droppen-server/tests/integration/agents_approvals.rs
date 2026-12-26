@@ -191,6 +191,8 @@ async fn sessions_from_before_a_restart_cannot_answer_once_approvals_is_off() {
             "{body}"
         );
     }
+    let (status, body) = after.start_in(&dir("asks"), "hello", Some("default")).await;
+    assert_eq!(status, 200, "the mode that asks every time: {body}");
     let empty = std::fs::read_dir(dir("refused")).expect("the directory").next().is_none();
     assert!(empty, "no CLI ran there");
     after.pending(2).await;
