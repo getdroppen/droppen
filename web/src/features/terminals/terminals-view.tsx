@@ -204,12 +204,12 @@ export function TerminalsView() {
   useEffect(() => {
     if (!paneTreeVisible || !activeId || missing) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isTerminalEscapeChord(event) || hasBlockingOverlay()) return;
+      if (event.defaultPrevented || !isTerminalEscapeChord(event) || hasBlockingOverlay()) return;
       const activeEl = document.activeElement;
       const termArea = terminalAreaRef.current;
       const panelAside = createButtonRef.current?.closest("aside") ?? null;
-      const prevEl = panelAside?.previousElementSibling;
-      const collapsedAside = prevEl instanceof HTMLElement && prevEl.tagName === "ASIDE" ? prevEl : null;
+      const collapsedAside =
+        panelAside?.parentElement?.querySelector<HTMLElement>('[data-panel-collapsed="terminals"]') ?? null;
 
       if (activeEl instanceof Node && termArea?.contains(activeEl)) {
         const narrow =
@@ -235,7 +235,8 @@ export function TerminalsView() {
       const inList =
         activeEl instanceof Node &&
         (panelAside?.contains(activeEl) || collapsedAside?.contains(activeEl) || activeEl === backButtonRef.current);
-      if (inList) {
+      const onPageRoot = !activeEl || activeEl === document.body || activeEl === document.documentElement;
+      if (inList || onPageRoot) {
         const textarea = termArea?.querySelector<HTMLElement>('[data-visible="true"] textarea');
         if (!textarea) return;
         event.preventDefault();
@@ -282,7 +283,6 @@ export function TerminalsView() {
               type="button"
               aria-label={tr("new terminal")}
               title={`${tr("new terminal")} · ${moveHint}`}
-              aria-keyshortcuts={escapeAriaShortcut}
               disabled={create.isPending}
               onClick={handleCreate}
               className="flex size-5 items-center justify-center text-muted hover:bg-hover hover:text-fg disabled:opacity-40"

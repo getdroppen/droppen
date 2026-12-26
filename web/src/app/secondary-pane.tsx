@@ -630,14 +630,12 @@ function PaneActions({
   onSwitch,
   onClose,
   switchTitle,
-  switchKeyShortcuts,
 }: {
   content: PaneContent;
   device?: ReactNode;
   onSwitch: () => void;
   onClose: () => void;
   switchTitle?: string;
-  switchKeyShortcuts?: string;
 }) {
   const { t: tr } = useTranslation();
   return (
@@ -648,7 +646,6 @@ function PaneActions({
           type="button"
           title={switchTitle ?? tr("change content")}
           aria-label={tr("change content")}
-          aria-keyshortcuts={switchKeyShortcuts}
           onClick={onSwitch}
           className="shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
         >
@@ -712,7 +709,6 @@ function PaneLeafBody({
       onSwitch={() => setContent({ kind: "picker" })}
       onClose={onClose}
       switchTitle={content.kind === "terminal" ? `${tr("change content")} · ${terminalMoveHint}` : undefined}
-      switchKeyShortcuts={content.kind === "terminal" ? escapeAriaShortcut : undefined}
     />
   );
 
@@ -722,16 +718,20 @@ function PaneLeafBody({
   useEffect(() => {
     if (content.kind !== "terminal" || terminalGone || !paneTreeVisible) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isTerminalEscapeChord(event) || hasBlockingOverlay()) return;
+      if (event.defaultPrevented || !isTerminalEscapeChord(event) || hasBlockingOverlay()) return;
       const active = document.activeElement;
-      if (!(active instanceof Node)) return;
-      if (terminalWrapRef.current?.contains(active)) {
+      if (active instanceof Node && terminalWrapRef.current?.contains(active)) {
         const target = headerRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
         if (!target) return;
         event.preventDefault();
         event.stopPropagation();
         target.focus();
-      } else if (headerRef.current?.contains(active)) {
+      } else if (
+        (active instanceof Node && headerRef.current?.contains(active)) ||
+        !active ||
+        active === document.body ||
+        active === document.documentElement
+      ) {
         const textarea = terminalWrapRef.current?.querySelector<HTMLElement>("textarea");
         if (!textarea) return;
         event.preventDefault();

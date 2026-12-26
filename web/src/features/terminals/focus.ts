@@ -1,14 +1,17 @@
 import { viewHeld } from "@/lib/view-hold";
 
 /**
- * Modal dialogs, alert dialogs, context/dropdown menus, and the voice modal:
- * whenever any of these is open, a terminal must never steal keyboard focus.
+ * Keyboard-owning overlays: modal dialogs, alert dialogs, menus, listboxes
+ * (select / combobox / search matches), and the voice modal. Hover tooltips
+ * (`RailHint` / `Tooltip`, which set `data-popup-open` on their trigger) and
+ * hover-opened info popovers are intentionally excluded so resting the pointer
+ * on a nav icon never blocks terminal focus or the escape chord.
  */
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"][aria-modal="true"]',
   '[role="alertdialog"][aria-modal="true"]',
   '[role="menu"]',
-  '[data-popup-open]',
+  '[role="listbox"]',
   '[data-voice-dialog]',
 ].join(", ");
 

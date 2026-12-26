@@ -865,14 +865,27 @@ test("split pane terminal creation and selection focus the terminal and guard du
   });
   const switchBtn = host.querySelector<HTMLButtonElement>('button[aria-label="change content"]')!;
   assert.equal(document.activeElement, switchBtn, "escape chord must move focus out of split-pane terminal to pane header");
-  assert.equal(switchBtn.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
+  assert.equal(switchBtn.getAttribute("aria-keyshortcuts"), null, "switch button must not claim aria-keyshortcuts");
   assert.match(switchBtn.title, /F6/);
+
+  // Focus on document.body -> pressing escape chord rescues focus into the split-pane terminal.
+  switchBtn.blur();
+  assert.equal(document.activeElement, document.body);
+  await act(async () => {
+    dispatchEscapeChord(document.body, currentIsMac());
+    await flush(20);
+  });
+  assert.equal(document.activeElement, splitTa, "escape chord from document.body must focus split-pane terminal");
 });
 
 test("bare F6 and Shift+F6 reach the terminal PTY while Cmd/Ctrl+Shift+F6 cycles focus and is discoverable", async (t) => {
-  // Unit-check platform chord matching and labels for both macOS and non-macOS.
+  // Unit-check platform chord matching (including IME composing / keyCode 229) and labels.
   assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true), true);
   assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true }, false), true);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true, isComposing: true }, true), false);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true, isComposing: true }, false), false);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true, keyCode: 229 }, true), false);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true, keyCode: 229 }, false), false);
   assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }, true), false);
   assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }, true), false);
   assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }, false), false);
@@ -920,15 +933,43 @@ test("bare F6 and Shift+F6 reach the terminal PTY while Cmd/Ctrl+Shift+F6 cycles
   assert.equal(document.activeElement, ta, "selecting row focuses terminal");
 
   // Discoverability: shortcut announced via button title and region aria-label/aria-keyshortcuts,
-  // with no hover title on the terminal container itself.
+  // with no hover title on the terminal container and no misleading aria-keyshortcuts on "+".
   const plusBtn = findPlusButton(app.host);
   const termRegion = ta.closest<HTMLElement>('[role="region"]');
   assert.ok(termRegion, "terminal wrapped in an accessible region");
   assert.equal(termRegion.getAttribute("title"), null, "terminal container must not have hover title");
   assert.equal(termRegion.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
   assert.match(termRegion.getAttribute("aria-label") ?? "", /F6/);
-  assert.equal(plusBtn.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
+  assert.equal(plusBtn.getAttribute("aria-keyshortcuts"), null, "+ button must not claim aria-keyshortcuts");
   assert.match(plusBtn.title, /F6/);
+
+  // IME composing / keyCode 229 must not trigger the escape chord.
+  await act(async () => {
+    const composing = new window.KeyboardEvent("keydown", {
+      key: "F6",
+      code: "F6",
+      shiftKey: true,
+      metaKey: currentIsMac(),
+      ctrlKey: !currentIsMac(),
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    ta.dispatchEvent(composing);
+    const ime229 = new window.KeyboardEvent("keydown", {
+      key: "F6",
+      code: "F6",
+      shiftKey: true,
+      metaKey: currentIsMac(),
+      ctrlKey: !currentIsMac(),
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(ime229, "keyCode", { value: 229 });
+    ta.dispatchEvent(ime229);
+    await flush(20);
+  });
+  assert.equal(document.activeElement, ta, "IME composing / keyCode 229 must not move focus out of terminal");
 
   // Bare F6 and Shift+F6 MUST reach the terminal PTY and keep focus in the terminal.
   await act(async () => {
@@ -966,6 +1007,15 @@ test("bare F6 and Shift+F6 reach the terminal PTY while Cmd/Ctrl+Shift+F6 cycles
     await flush(20);
   });
   assert.equal(document.activeElement, ta, "escape chord from list returns focus to the active terminal");
+
+  // Pressing the escape chord when focus is on document.body rescues focus into the active terminal.
+  ta.blur();
+  assert.equal(document.activeElement, document.body);
+  await act(async () => {
+    dispatchEscapeChord(document.body, currentIsMac());
+    await flush(20);
+  });
+  assert.equal(document.activeElement, ta, "escape chord from document.body must focus active terminal");
 });
 
 test("embedded XtermPane without focusToken never calls focus()", async (t) => {
@@ -1041,4 +1091,108 @@ test("moving focus to another control while a terminal is creating prevents focu
     Boolean(app.host.querySelector('[data-terminal-pane="term-late"] .xterm-helper-textarea')),
   );
   assert.equal(document.activeElement, otherInput, "terminal finishing creation must not steal focus from another control");
+});
+
+test("hover tooltip with data-popup-open does not block terminal focus or escape chord", async (t) => {
+  const list = [makeTerminalInfo("term-tip", "tip-shell")];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals") return Response.json({ terminals: list });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  // Simulate Base UI RailHint / Tooltip open while hovering a nav icon.
+  const navTrigger = document.body.appendChild(document.createElement("button"));
+  navTrigger.setAttribute("data-popup-open", "");
+  const tooltipPopup = document.body.appendChild(document.createElement("div"));
+  tooltipPopup.setAttribute("data-rail-hint", "");
+  tooltipPopup.textContent = "Sessions";
+  t.after(() => {
+    navTrigger.remove();
+    tooltipPopup.remove();
+  });
+
+  const app = await mountTerminalsApp(t, { transport });
+  await until("row rendered", () => (app.host.textContent ?? "").includes("tip-shell"));
+  const row = [...app.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("tip-shell"),
+  )!;
+
+  await act(async () => {
+    click(row);
+    await flush(60);
+  });
+  const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-tip"] .xterm-helper-textarea')!;
+  assert.equal(document.activeElement, ta, "hover tooltip must not block auto-focusing selected terminal");
+
+  await act(async () => {
+    dispatchEscapeChord(ta, currentIsMac());
+    await flush(20);
+  });
+  assert.equal(document.activeElement, row, "hover tooltip must not block leaving terminal with escape chord");
+});
+
+test("open menu, listbox, and modal dialog still block terminal focus stealing", async (t) => {
+  harness.openLocalMachine({
+    fetch: async () => Response.json({}),
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  });
+
+  const cases: Array<{ label: string; make: () => HTMLElement }> = [
+    {
+      label: "menu",
+      make: () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "menu");
+        return el;
+      },
+    },
+    {
+      label: "listbox",
+      make: () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "listbox");
+        return el;
+      },
+    },
+    {
+      label: "modal dialog",
+      make: () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "dialog");
+        el.setAttribute("aria-modal", "true");
+        return el;
+      },
+    },
+  ];
+
+  let token = 100;
+  for (const c of cases) {
+    const overlay = document.body.appendChild(c.make());
+    const paneHost = document.body.appendChild(document.createElement("div"));
+    const paneRoot = createRoot(paneHost);
+    try {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      await act(async () => {
+        paneRoot.render(
+          <MachineProvider machine={LOCAL}>
+            <XtermPane id={`term-blocked-${c.label}`} visible focusToken={++token} />
+          </MachineProvider>,
+        );
+        await flush(60);
+      });
+      const ta = paneHost.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
+      assert.ok(ta, `${c.label}: xterm mounted`);
+      assert.notEqual(document.activeElement, ta, `open ${c.label} must block terminal auto-focus`);
+    } finally {
+      await act(async () => paneRoot.unmount());
+      paneHost.remove();
+      overlay.remove();
+    }
+  }
 });
