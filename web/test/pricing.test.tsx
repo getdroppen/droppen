@@ -441,7 +441,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
     "Deleting removes it from our live systems at once, and you cannot undo it.",
     "Your address also leaves the waitlist, if it was on it.",
     "For 7 days we keep a keyed hash of your e-mail address (never the address itself), and your account's and devices' random ids and public signing keys (which open nothing), so the same inbox cannot sign up again straight away and a returning device learns the account is gone.",
-    `Copies in provider logs expire within ${PROVIDER_LOG_DAYS} days. Copies in database backups expire on our database provider's backup schedule.`,
+    `Copies in Railway's edge logs expire within ${PROVIDER_LOG_DAYS} days. Copies in database backups expire on our database provider's backup schedule.`,
     // A download: a count per download per day, and nothing about who.
     "If you download Droppen",
     "When you download Droppen from droppen.app, or run its install command, our servers add one to that day's count for that download: the macOS app, a Linux build or the install script.",
@@ -464,13 +464,13 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
 test("the privacy notice names the providers that run parts of the service, where, and how long each kind of data stays", () => {
   const words = text(drawPrivacy("en"));
   for (const line of [
-    "Like our servers, none of them can read what is end-to-end encrypted.",
-    `Railway, in Singapore, runs Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app and api.droppen.app, for up to ${PROVIDER_LOG_DAYS} days.`,
+    "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them can read what is end-to-end encrypted.",
+    `Railway, in Singapore, hosts Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app, api.droppen.app and the relay it hosts, for up to ${PROVIDER_LOG_DAYS} days.`,
     "PlanetScale runs our database (Postgres), in Sydney.",
-    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers periodically measure every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them.",
+    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses and User-Agents, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them.",
     "Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address).",
-    "GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent.",
-    "Notifications are sent by your own device straight to your browser's push service (Apple, Google or Mozilla), encrypted for that browser; they do not pass through our servers.",
+    "GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent. The Mac app and the AppImage also check GitHub for updates.",
+    "Browser notifications go from your own device straight to your browser's push service (Apple, Google, Microsoft or Mozilla), encrypted for that browser. If you set up Bark, they also go to Bark's server, which can read them. Neither passes through our servers.",
     // The retention of each public plan, as the hub's plans have it (`lib/hub/plan.ts`).
     `The encrypted copies of your sessions: the last ${PLAN_TABLE.free!.retentionDays} days on Free and ${PLAN_TABLE.pro!.retentionDays} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.`,
     `An account whose e-mail address was never verified, and that never added a device, is deleted after ${UNVERIFIED_ACCOUNT_DAYS} days.`,
@@ -482,5 +482,5 @@ test("the privacy notice names the providers that run parts of the service, wher
   const p2p = readFileSync(new URL("../src/lib/transport/p2p.ts", import.meta.url), "utf8");
   assert.match(p2p, /STUN_SERVERS[^\n]*stun\.cloudflare\.com[^\n]*stun\.l\.google\.com/);
   const cn = text(drawPrivacy("zh-CN"));
-  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
 });

@@ -165,10 +165,10 @@ const LINES: readonly CopyRow[] = [
   ["Plans, and how they may change", "方案，以及它们可能怎么变", "方案，以及它們可能怎麼變", "プランと、その変更"],
   ["Today", "现在的方案", "現在的方案", "現在のプラン"],
   [
-    "The Free plan includes {{hosts}} devices that run AI, {{devices}} devices in all, the last {{days}} days readable while a device is offline (up to {{storage}} GiB; once full, copies stop updating), and {{gb}} GB a month through our servers, then slower.",
-    "免费版包含：{{hosts}} 台可运行 AI 的设备，设备总共 {{devices}} 台，设备离线时能看最近 {{days}} 天的会话（加密副本上限 {{storage}} GiB，存满后副本停止更新），每月经我们服务器转发 {{gb}} GB，超出后限速。",
-    "免費版包含：{{hosts}} 台可執行 AI 的裝置，裝置總共 {{devices}} 台，裝置離線時能看最近 {{days}} 天的工作階段（加密副本上限 {{storage}} GiB，存滿後副本停止更新），每月經我們伺服器轉送 {{gb}} GB，超出後限速。",
-    "無料プランに含まれるのは、AI を実行できるデバイス {{hosts}} 台、デバイスは全部で {{devices}} 台、デバイスがオフラインでも直近 {{days}} 日分のセッションを読めること（暗号化コピーの上限は {{storage}} GiB、上限に達するとコピーの更新が止まります）、私たちのサーバー経由の転送は月 {{gb}} GB まで（超えると低速に）です。",
+    "The Free plan includes {{hosts}} devices that run AI, {{devices}} devices in all, the last {{days}} days and up to {{storage}} GiB of encrypted copies readable while a device is offline, and {{gb}} GB a month through our servers, then slower. Near the limit, the oldest copies are removed; when full, copies stop updating.",
+    "免费版包含：{{hosts}} 台可运行 AI 的设备，设备总共 {{devices}} 台，设备离线时能看最近 {{days}} 天、上限 {{storage}} GiB 的加密副本，每月经我们服务器转发 {{gb}} GB，超出后限速。接近上限时会先删除最旧的副本；存满后副本停止更新。",
+    "免費版包含：{{hosts}} 台可執行 AI 的裝置，裝置總共 {{devices}} 台，裝置離線時能看最近 {{days}} 天、上限 {{storage}} GiB 的加密副本，每月經我們伺服器轉送 {{gb}} GB，超出後限速。接近上限時會先刪除最舊的副本；存滿後副本停止更新。",
+    "無料プランに含まれるのは、AI を実行できるデバイス {{hosts}} 台、デバイスは全部で {{devices}} 台、デバイスがオフラインでも読める直近 {{days}} 日分・上限 {{storage}} GiB の暗号化コピー、私たちのサーバー経由の転送は月 {{gb}} GB まで（超えると低速に）です。上限に近づくと最も古いコピーから削除され、上限に達するとコピーの更新が止まります。",
   ],
   [
     "Pro (up to {{storage}} GiB of encrypted copies) is not on sale yet. Nothing is charged unless you choose to pay, and you see the price and how billing works before you do.",

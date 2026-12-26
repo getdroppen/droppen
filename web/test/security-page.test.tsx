@@ -214,12 +214,15 @@ test("the web-delivery gap is said plainly: a modified page can do anything the 
   assert.ok(words.includes("Served to you once, a modified page can do anything this browser can: read all history"));
   assert.ok(words.includes("export this browser's private keys and user keys"));
   // The Hub's own row says it serves the page, installer and download links, and its Cannot list holds only through the protocol.
+  assert.ok(words.includes("Cloudflare builds and hosts the web app at my.droppen.app and the public site at www.droppen.app from this repository's main branch on GitHub."));
   assert.ok(words.includes("Serve a modified page on droppen.app itself, or through our GitHub or Cloudflare accounts, which build and host my.droppen.app"));
   assert.ok(words.includes("Serve a modified installer (droppen.app/install.sh comes from the Hub"));
   assert.ok(words.includes("Point a download button at another file (the buttons go through droppen.app/dl/…"));
+  assert.ok(words.includes("Publish a signed release or update of their own, if they also control our GitHub account and its release keys"));
   assert.ok(words.includes("Through the protocol alone: decrypt content"));
-  assert.ok(words.includes("change an installed desktop app or its updates (the Mac app and the AppImage take updates from GitHub and check them against a key built into the app)"));
+  assert.ok(words.includes("change an installed desktop app or its updates from Droppen Hub (the Mac app and the AppImage take updates from GitHub and check them against a key built into the app)"));
   assert.ok(words.includes("Cloudflare builds my.droppen.app and www.droppen.app from this repository's main branch on GitHub and hosts them (docs/web-deploy.md, in Chinese)."));
+  assert.ok(words.includes("not from a page changed at Cloudflare, GitHub or Droppen Hub, by us or by anyone with access to our accounts there"));
   assert.ok(words.includes("api.droppen.app is the canonical address devices that run AI and relays connect to; droppen.app is the Hub's own address, still answers older installs"));
   assert.ok(words.includes("Installing without trusting Droppen Hub: droppen.app/install.sh comes from the Hub"));
   assert.ok(words.includes("This trusts GitHub, Sigstore and this repository's release workflow instead."));
@@ -365,7 +368,24 @@ test("every repository path on the page links to it on GitHub, at `main` until t
       assert.ok(kind && path, `${lng}: ${href}`);
       const [filePath, hash] = path.split("#");
       if (!hash) assert.ok(filePath!.endsWith(label), `${lng}: "${label}" links ${path}`);
-      assert.equal(kind, statSync(new URL(filePath!, root)).isDirectory() ? "tree" : "blob", path);
+      const target = new URL(filePath!, root);
+      assert.equal(kind, statSync(target).isDirectory() ? "tree" : "blob", path);
+      if (hash) {
+        const counts = new Map<string, number>();
+        const anchors = new Set(
+          [...readFileSync(target, "utf8").matchAll(/^#{1,6}\s+(.+?)\s*$/gm)].map(([, heading]) => {
+            const base = heading!
+              .toLowerCase()
+              .replace(/[^\p{L}\p{N}\s-]/gu, "")
+              .trim()
+              .replace(/\s+/g, "-");
+            const seen = counts.get(base) ?? 0;
+            counts.set(base, seen + 1);
+            return seen === 0 ? base : `${base}-${seen}`;
+          }),
+        );
+        assert.ok(anchors.has(hash), `${lng}: #${hash} in ${filePath}`);
+      }
     }
     // The repository's name, wherever the page gives it (the source in 8.3, its Security tab in 8.6).
     const repo = links.filter((l) => l.href === REPO);

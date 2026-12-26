@@ -181,7 +181,7 @@ test("the terms say what the product is: encrypted, the hosted service only, the
     "You are responsible for",
     "One account per person and per e-mail inbox",
     "An account still unverified after 14 days cannot add devices",
-    `The Free plan includes ${free.hosts} devices that run AI, ${free.devices} devices in all, the last ${free.retentionDays} days readable while a device is offline (up to ${gb(PLAN_TABLE.free!.storageBytes)} GiB; once full, copies stop updating), and ${gb(free.transferBytes)} GB a month through our servers, then slower.`,
+    `The Free plan includes ${free.hosts} devices that run AI, ${free.devices} devices in all, the last ${free.retentionDays} days and up to ${gb(PLAN_TABLE.free!.storageBytes)} GiB of encrypted copies readable while a device is offline, and ${gb(free.transferBytes)} GB a month through our servers, then slower. Near the limit, the oldest copies are removed; when full, copies stop updating.`,
     `Pro (up to ${gb(PLAN_TABLE.pro!.storageBytes)} GiB of encrypted copies) is not on sale yet.`,
     "We may change plans, their limits and their prices.",
     "Use our servers as a general-purpose tunnel, proxy or VPN, or as file storage",

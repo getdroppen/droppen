@@ -113,7 +113,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What we keep, and for how long"),
           items: [
             t("For {{days}} days we keep a keyed hash of your e-mail address (never the address itself), and your account's and devices' random ids and public signing keys (which open nothing), so the same inbox cannot sign up again straight away and a returning device learns the account is gone.", { days: DELETED_EMAIL_HOLD_DAYS }),
-            t("Copies in provider logs expire within {{days}} days. Copies in database backups expire on our database provider's backup schedule.", { days: PROVIDER_LOG_DAYS }),
+            t("Copies in Railway's edge logs expire within {{days}} days. Copies in database backups expire on our database provider's backup schedule.", { days: PROVIDER_LOG_DAYS }),
           ],
         }}
       />
@@ -121,16 +121,16 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         id="processing"
         label={t("Providers and retention")}
         title={t("Who else handles it, and for how long")}
-        lead={t("These services run parts of Droppen for us. Like our servers, none of them can read what is end-to-end encrypted.")}
+        lead={t("These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them can read what is end-to-end encrypted.")}
         left={{
           title: t("Our providers"),
           items: [
-            t("Railway, in Singapore, runs Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app and api.droppen.app, for up to {{days}} days.", { days: PROVIDER_LOG_DAYS }),
+            t("Railway, in Singapore, hosts Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app, api.droppen.app and the relay it hosts, for up to {{days}} days.", { days: PROVIDER_LOG_DAYS }),
             t("PlanetScale runs our database (Postgres), in Sydney."),
-            t("Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers periodically measure every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them."),
+            t("Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses and User-Agents, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them."),
             t("Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address)."),
-            t("GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent."),
-            t("Notifications are sent by your own device straight to your browser's push service (Apple, Google or Mozilla), encrypted for that browser; they do not pass through our servers."),
+            t("GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent. The Mac app and the AppImage also check GitHub for updates."),
+            t("Browser notifications go from your own device straight to your browser's push service (Apple, Google, Microsoft or Mozilla), encrypted for that browser. If you set up Bark, they also go to Bark's server, which can read them. Neither passes through our servers."),
           ],
         }}
         right={{

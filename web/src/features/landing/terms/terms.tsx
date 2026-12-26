@@ -117,7 +117,7 @@ export default function TermsPage({ signedIn = false }: { signedIn?: boolean }) 
         left={{
           title: t("Today"),
           items: [
-            t("The Free plan includes {{hosts}} devices that run AI, {{devices}} devices in all, the last {{days}} days readable while a device is offline (up to {{storage}} GiB; once full, copies stop updating), and {{gb}} GB a month through our servers, then slower.", {
+            t("The Free plan includes {{hosts}} devices that run AI, {{devices}} devices in all, the last {{days}} days and up to {{storage}} GiB of encrypted copies readable while a device is offline, and {{gb}} GB a month through our servers, then slower. Near the limit, the oldest copies are removed; when full, copies stop updating.", {
               hosts: free.hosts,
               devices: free.devices,
               days: free.retentionDays,
