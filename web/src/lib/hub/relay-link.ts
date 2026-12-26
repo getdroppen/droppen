@@ -89,8 +89,6 @@ export class RelayLink extends SocketLink<RelayLinkState> {
   ticketSeq = 0;
   /** Account chain sequence when this link's active ticket was requested (`-1` if unknown). */
   ticketChainSeq = -1;
-  /** Bumped on sign-in (`welcome`) and each confirmed ticket renewal (`ticket_ok`). */
-  ticketVersion = 0;
   readonly presence = new Map<string, PresenceState>();
 
   private nonce = 0;
@@ -341,7 +339,6 @@ export class RelayLink extends SocketLink<RelayLinkState> {
           this.ticketChainSeq = this.pendingLoginTicket.chainSeq;
           this.pendingLoginTicket = null;
         }
-        this.ticketVersion += 1;
         this.lastHeard = this.lastBeat = this.now();
         this.heartbeat = setInterval(() => this.beat(), this.opts.heartbeatMs ?? HEARTBEAT_MS);
         this.openedAt = this.now();
@@ -354,7 +351,6 @@ export class RelayLink extends SocketLink<RelayLinkState> {
         this.beat();
         return;
       case "ticket_ok": {
-        this.ticketVersion += 1;
         const waiter = this.renewWaiters.shift();
         if (waiter) {
           clearTimeout(waiter.timer);

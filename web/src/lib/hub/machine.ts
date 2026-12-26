@@ -88,7 +88,7 @@ import type { CloudAccount } from "./account";
 import { AccountStopped } from "./account/gate";
 import { type Carrier, ChannelOpening, channelSampler, directTimeoutFields, FrameQueue, RELAY_PATH_GONE, relayGone, watchRelayPath } from "./machine-helpers";
 import { AutoFailbackController } from "./relay-failback";
-import { recoverRelayForbidden, RelayForbiddenTracker } from "./relay-ticket";
+import { recoverRelayForbidden } from "./relay-ticket";
 import { INITIAL_MEASURE_WAIT_MS, type RelayChoice, type RelayEntry, type RelayPool, RelayRefused } from "./relays";
 import type { RelayLink } from "./relay-link";
 
@@ -463,8 +463,8 @@ export class MachineChannel implements PipeOpener {
   refusal: ChannelRefusal | null = null;
   /** Whether the try now running ended in a refusal ({@link refuse}): a try that failed some other way does not keep an older one. */
   private refusedThisTry = false;
-  /** Suppresses repeated Hub ticket refreshes across automatic retries while persistently refused. */
-  private readonly ticketRetry = new RelayForbiddenTracker();
+  /** User asked to retry with a fresh relay ticket ("Try again"); cleared once a refresh settles or the channel opens/closes. */
+  private forceTicket = false;
   /**
    * How the open channel reaches the machine — over a direct path or the hub,
    * and each path's latest round trip — when the agent sequences frames
@@ -876,13 +876,13 @@ export class MachineChannel implements PipeOpener {
     const refused = this.refusal !== null || this.lastRefusal !== null;
     this.refusal = null;
     this.lastRefusal = null;
-    this.ticketRetry.reset();
+    this.forceTicket = false;
     if (this.status === "open" || this.status === "connecting" || (refused && this.status === "error")) this.setStatus("idle");
   }
 
   /** Allow the next connect attempt to ask the Hub for one fresh relay ticket (the refusal banner's "Try again"). */
   retryWithFreshTicket(): void {
-    this.ticketRetry.forceRefresh();
+    this.forceTicket = true;
   }
 
   /**
@@ -1200,7 +1200,7 @@ export class MachineChannel implements PipeOpener {
     this.direct = opened.direct;
     this.carrierOff = opened.off;
     this.responder = opened.responder;
-    this.ticketRetry.reset();
+    this.forceTicket = false;
     if (route.kind === "relay") this.options.relays?.noteSuccess(route.relay.id);
     this.failback.onInstall(opened.unmeasured === true);
     this.watchKey();
@@ -1227,10 +1227,8 @@ export class MachineChannel implements PipeOpener {
     }
     // A handshake that failed other than by the agent's refusal has had the chain synced and been tried again.
     let resynced = false;
-    // Relay 4403 recovery: refuse only after an OPEN with an up-to-date ticket is still rejected.
-    let refreshTries = 0;
-    let requiredTicketSeq = 0;
-    const forceRefresh = !onlyRelay && this.ticketRetry.consumeForce();
+    // Relays whose ticket has already been refreshed during this connect attempt.
+    const reticketed = new Set<string>();
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       // A view that forked from what this browser verified opens nothing; nor does an account that stopped.
       this.account.assertNotForked();
@@ -1290,41 +1288,31 @@ export class MachineChannel implements PipeOpener {
               continue;
             }
             if (first.code === RELAY_FORBIDDEN) {
-              const chainSeq = this.account.chain?.seq ?? -1;
-              const testedFreshTicket = refreshTries > 0 && openTicketSeq >= requiredTicketSeq;
-              if (
-                !testedFreshTicket &&
-                refreshTries < 2 &&
-                relayLink &&
-                this.options.relays &&
-                (forceRefresh || this.ticketRetry.shouldRefresh(relay, chainSeq, onlyRelay))
-              ) {
-                refreshTries += 1;
+              if (!reticketed.has(relay) && this.options.relays) {
+                reticketed.add(relay);
+                const force = !onlyRelay && this.forceTicket;
                 const action = await recoverRelayForbidden({
                   pool: this.options.relays,
                   relay,
                   seenTicketSeq: openTicketSeq,
-                  chainSeq,
-                  force: forceRefresh && refreshTries === 1,
+                  chainSeq: this.account.chain?.seq ?? -1,
+                  force,
                   onlyRelay,
                   wasRefused: this.refusal?.kind === "notAccepted",
                   stale: () => this.epoch !== startEpoch,
                 });
-                if (action.kind === "retry") {
-                  requiredTicketSeq = Math.max(requiredTicketSeq, action.requiredTicketSeq);
+                if (force) this.forceTicket = false;
+                if (action === "retry") {
                   if (attempt === ATTEMPTS - 1) attempt -= 1;
                   continue;
                 }
-                if (action.kind === "skip") {
+                if (action === "skip") {
                   skip.add(relay);
                   continue;
                 }
-                if (action.kind === "blocked") throw new ChannelBlocked("noRelay");
+                if (action === "blocked") throw new ChannelBlocked("noRelay");
               }
-              if (!onlyRelay) {
-                if (testedFreshTicket || refreshTries > 0) this.ticketRetry.noteRefused(relay, chainSeq, onlyRelay);
-                this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
-              }
+              if (!onlyRelay) this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
               throw new ChannelRefused("relay", first.reason || null);
             }
             if (onlyRelay) throw new ChannelBlocked("noRelay");

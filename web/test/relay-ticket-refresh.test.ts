@@ -204,6 +204,8 @@ class EnforcingRelay {
   holdRenew: ((release: () => void) => void) | null = null;
   /** If true, refuse the next ticket renewal with `bad_ticket`. */
   rejectNextRenew = false;
+  /** If true, drop the relay socket on the next OPEN before answering it. */
+  dropNextOpen = false;
 
   constructor(readonly id = "r-1", readonly origin = RELAY1.origin) {}
 
@@ -266,6 +268,11 @@ class EnforcingRelay {
     const frame = decodeFrame(data);
     if (frame.type === "ping") return socket.frame({ type: "pong", nonce: frame.nonce });
     if (frame.type === "open") {
+      if (this.dropNextOpen) {
+        this.dropNextOpen = false;
+        queueMicrotask(() => socket.close(1006, "network blip"));
+        return;
+      }
       const allowed = socket.peers.has(frame.peer);
       this.opens.push({ machine: frame.peer, allowed });
       this.events.push(`open:${frame.peer}:${allowed ? "ok" : "4403"}`);
@@ -841,7 +848,7 @@ test("no leaks when channel closes or pool stops mid-refresh or mid-ticket_ok", 
   assert.equal(openLink.state, "closed");
 });
 
-test("r1-M1: relay disconnects mid-refresh and another device reconnects first -> refused device still connects with new ticket, no false refusal", async (t) => {
+test("relay disconnects mid-refresh and another device reconnects first -> refused device still connects with new ticket, no false refusal", async (t) => {
   const h = await setupHarness(t);
   const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
   t.after(() => ch1.close());
@@ -873,7 +880,7 @@ test("r1-M1: relay disconnects mid-refresh and another device reconnects first -
   assert.equal(ch1.status, "open");
 });
 
-test("r1-M2: Hub refuses ticket renewal -> cached ticket is dropped so reconnecting after drop must ask Hub again and fails", async (t) => {
+test("Hub refuses ticket renewal -> cached ticket is dropped so reconnecting after drop must ask Hub again and fails", async (t) => {
   const h = await setupHarness(t);
   const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
   t.after(() => ch1.close());
@@ -914,7 +921,7 @@ test("r1-M2: Hub refuses ticket renewal -> cached ticket is dropped so reconnect
   assert.equal(h2.ticketCalls, 3, "reconnect after failed renewOpen asked Hub again");
 });
 
-test("r1-L3/L5: bad_ticket and ticket_ok timeout do not report notAccepted, clean timers, and record only 1 relay failure across 3 coalesced waiters", async (t) => {
+test("bad_ticket and ticket_ok timeout do not report notAccepted, clean timers, and record only 1 relay failure across 3 coalesced waiters", async (t) => {
   const h = await setupHarness(t, { renewTimeoutMs: 50 });
   const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
   t.after(() => ch1.close());
@@ -954,7 +961,7 @@ test("r1-L3/L5: bad_ticket and ticket_ok timeout do not report notAccepted, clea
   assert.equal(h.pool.usable("r-1"), true, "one timed-out renewal counts as 1 failure, not 3 (relay not benched)");
 });
 
-test("r1-L1: per-relay hourly cap (20 forced refreshes per hour) stops Hub requests on the 21st attempt, while normal 10m renewOpen does not consume it", async (t) => {
+test("per-relay hourly cap (20 forced refreshes per hour) stops Hub requests on the 21st attempt, while normal 10m renewOpen does not consume it", async (t) => {
   let clock = 1_760_000_000_000;
   const h = await setupHarness(t, { now: () => clock, renewTimeoutMs: 25 });
   const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
@@ -1002,7 +1009,7 @@ test("r1-L1: per-relay hourly cap (20 forced refreshes per hour) stops Hub reque
   assert.equal(h.ticketCalls, startCalls + FORCED_TICKET_HOURLY_LIMIT, "21st forced refresh within 1 hour made 0 Hub requests");
 });
 
-test("r1-L2: four genuinely refused devices opened sequentially within 60 s all report notAccepted immediately", async (t) => {
+test("four genuinely refused devices opened sequentially within 60 s all report notAccepted immediately", async (t) => {
   let clock = 1_760_000_000_000;
   const h = await setupHarness(t, { now: () => clock });
   const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
@@ -1023,7 +1030,7 @@ test("r1-L2: four genuinely refused devices opened sequentially within 60 s all 
   assert.equal(h.ticketCalls, 2, "only 1 forced refresh for all 4 refused devices at the same chainSeq");
 });
 
-test("r1-L4: new device joins while a ticket renewal is already in flight -> does not settle for the stale in-flight ticket", async (t) => {
+test("new device joins while a ticket renewal is already in flight -> does not settle for the stale in-flight ticket", async (t) => {
   const h = await setupHarness(t);
   const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
   t.after(() => ch1.close());
@@ -1062,4 +1069,63 @@ test("r1-L4: new device joins while a ticket renewal is already in flight -> doe
   assert.equal(ch3.status, "open", "m-3 fetched a newer ticket after the stale in-flight one finished");
   assert.equal(ch3.refusal, null);
   assert.equal(h.ticketCalls, 3, "initial + first refresh (pre-m-3) + second refresh (post-m-3)");
+});
+
+test("Try again preserves its refresh request when the relay drops before answering OPEN", async (t) => {
+  const h = await setupHarness(t);
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+
+  await h.enrollHost("m-2");
+  h.setAllowedPeers(["m-1"]);
+  h.hub.announce();
+
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+  assert.equal(h.ticketCalls, 2);
+
+  // Permissions now allow m-2 (without advancing chainSeq), user clicks Try again,
+  // but the relay link drops before answering OPEN.
+  h.setAllowedPeers(["m-1", "m-2"]);
+  h.relay.dropNextOpen = true;
+  ch2.retryWithFreshTicket();
+  await assert.rejects(ch2.ensure());
+  assert.equal(h.ticketCalls, 2, "dropped attempt did not reach Hub yet");
+
+  // Next automatic retry still honors the Try again click, asks Hub, and connects.
+  await ch2.ensure();
+  assert.equal(ch2.status, "open", "automatic retry after drop refreshed ticket and connected");
+  assert.equal(ch2.refusal, null);
+  assert.equal(h.ticketCalls, 3);
+});
+
+test("Try again preserves its refresh request when the Hub answers 503 and connects on automatic retry after recovery", async (t) => {
+  const h = await setupHarness(t);
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+
+  await h.enrollHost("m-2");
+  h.setAllowedPeers(["m-1"]);
+  h.hub.announce();
+
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+  assert.equal(h.ticketCalls, 2);
+
+  // User clicks Try again while the Hub transiently answers 503.
+  h.setNextTicketError(() => { throw new HubApiError(503, "unavailable", "hub temporarily unavailable"); });
+  ch2.retryWithFreshTicket();
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof HubApiError && e.status === 503);
+  assert.equal(h.ticketCalls, 3);
+
+  // Hub recovers and now allows m-2 (same chainSeq): automatic retry asks Hub again and connects.
+  h.setAllowedPeers(["m-1", "m-2"]);
+  await ch2.ensure();
+  assert.equal(ch2.status, "open", "automatic retry after 503 refreshed ticket and connected");
+  assert.equal(ch2.refusal, null);
+  assert.equal(h.ticketCalls, 4);
 });

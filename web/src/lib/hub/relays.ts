@@ -776,7 +776,6 @@ export class RelayPool {
       this.tickets.delete(id);
     }
     const reqChainSeq = Math.max(wantChainSeq, this.chainSeq());
-    const entry = { chainSeq: reqChainSeq, promise: null as unknown as Promise<Ticket> };
     const run = (async (): Promise<Ticket> => {
       if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
       const asked = this.now();
@@ -808,10 +807,9 @@ export class RelayPool {
       const refusal = got.errors.find((e) => e.relay === id);
       throw new RelayRefused(id, refusal?.error ?? "unknown", refusal?.accountSet ?? []);
     })().finally(() => {
-      if (this.ticketRequests.get(id) === entry) this.ticketRequests.delete(id);
+      if (this.ticketRequests.get(id)?.promise === run) this.ticketRequests.delete(id);
     });
-    entry.promise = run;
-    this.ticketRequests.set(id, entry);
+    this.ticketRequests.set(id, { promise: run, chainSeq: reqChainSeq });
     return run;
   }
 
@@ -834,14 +832,13 @@ export class RelayPool {
     if (existing?.state === "open") {
       const chainCurrent = wantChainSeq < 0 || existing.ticketChainSeq >= wantChainSeq;
       if (opts.seenTicketSeq !== undefined && existing.ticketSeq > opts.seenTicketSeq && chainCurrent) {
-        return { status: "alreadyFresh", ticketSeq: existing.ticketSeq };
+        return { status: "alreadyFresh" };
       }
       if (!force && wantChainSeq >= 0 && existing.ticketChainSeq >= wantChainSeq) return { status: "upToDate" };
     }
     const throttled = this.forcedBudget.take(id, this.now());
     if (throttled) return { status: "throttled", ...throttled };
     const reqChainSeq = Math.max(wantChainSeq, this.chainSeq());
-    const entry = { chainSeq: reqChainSeq, promise: null as unknown as Promise<RefreshTicketResult> };
     const run = (async (): Promise<RefreshTicketResult> => {
       this.tickets.delete(id);
       const fresh = await this.fetchTicket(id, reqChainSeq);
@@ -857,11 +854,11 @@ export class RelayPool {
           if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
           current = this.links.get(id);
         }
-        if (!current || current.state !== "open") return { status: "renewed", ticketSeq: fresh.seq };
-        if (current.ticketSeq >= fresh.seq) return { status: "renewed", ticketSeq: current.ticketSeq };
+        if (!current || current.state !== "open") return { status: "renewed" };
+        if (current.ticketSeq >= fresh.seq) return { status: "renewed" };
         try {
           await current.renew(fresh.ticket, undefined, { seq: fresh.seq, chainSeq: fresh.chainSeq });
-          return { status: "renewed", ticketSeq: fresh.seq };
+          return { status: "renewed" };
         } catch (error) {
           if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
           if (error instanceof RelayTicketTimeout) {
@@ -873,12 +870,11 @@ export class RelayPool {
           throw error;
         }
       }
-      return { status: "renewed", ticketSeq: fresh.seq };
+      return { status: "renewed" };
     })().finally(() => {
-      if (this.linkRefreshes.get(id) === entry) this.linkRefreshes.delete(id);
+      if (this.linkRefreshes.get(id)?.promise === run) this.linkRefreshes.delete(id);
     });
-    entry.promise = run;
-    this.linkRefreshes.set(id, entry);
+    this.linkRefreshes.set(id, { promise: run, chainSeq: reqChainSeq });
     return run;
   }
 

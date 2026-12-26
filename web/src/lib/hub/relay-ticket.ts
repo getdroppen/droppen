@@ -19,8 +19,8 @@ export const FORCED_TICKET_HOURLY_WINDOW_MS = 60 * 60 * 1000;
 export const RATE_LIMIT_COOLDOWN_MS = 15_000;
 
 export type RefreshTicketResult =
-  | { status: "renewed"; ticketSeq: number }
-  | { status: "alreadyFresh"; ticketSeq: number }
+  | { status: "renewed" }
+  | { status: "alreadyFresh" }
   | { status: "upToDate" }
   | { status: "throttled"; reason: "rate_limit" | "cap" | "hourly_cap"; retryAfterMs: number };
 
@@ -77,11 +77,7 @@ export class ForcedTicketBudget {
   }
 }
 
-export type RelayForbiddenAction =
-  | { kind: "retry"; requiredTicketSeq: number }
-  | { kind: "skip" }
-  | { kind: "blocked" }
-  | { kind: "refused" };
+export type RelayForbiddenAction = "retry" | "skip" | "blocked" | "refused";
 
 export interface RelayForbiddenContext {
   pool: RelayPool;
@@ -94,46 +90,15 @@ export interface RelayForbiddenContext {
   stale: () => boolean;
 }
 
-/** Per-channel memory of a `RELAY_FORBIDDEN` that persisted even after an up-to-date ticket. */
-export class RelayForbiddenTracker {
-  private refused: { relay: string; chainSeq: number } | null = null;
-  private forceNext = false;
-
-  reset(): void {
-    this.refused = null;
-    this.forceNext = false;
-  }
-
-  /** Allow the next connect attempt to force one fresh Hub ticket even at the same chain seq. */
-  forceRefresh(): void {
-    this.refused = null;
-    this.forceNext = true;
-  }
-
-  consumeForce(): boolean {
-    const force = this.forceNext;
-    this.forceNext = false;
-    return force;
-  }
-
-  shouldRefresh(relay: string, chainSeq: number, onlyRelay: string | undefined): boolean {
-    return this.forceNext || onlyRelay !== undefined || this.refused?.relay !== relay || this.refused.chainSeq !== chainSeq;
-  }
-
-  noteRefused(relay: string, chainSeq: number, onlyRelay: string | undefined): void {
-    if (!onlyRelay) this.refused = { relay, chainSeq };
-  }
-}
-
 /**
  * Refresh the relay ticket after `RELAY_FORBIDDEN` and decide what
  * `MachineChannel.openChannel` does next:
- * - `{ kind: "retry", requiredTicketSeq }`: fresh ticket confirmed on the
- *   current link (or cached after it closed); retry `OPEN`.
- * - `{ kind: "skip" }`: Hub refused a ticket for this relay (`RelayRefused`).
- * - `{ kind: "blocked" }`: Hub refused a ticket for the target of `onlyRelay`.
- * - `{ kind: "refused" }`: link already holds a ticket at the current chain seq
- *   (or an already-refused channel hit a local cap); report the refusal.
+ * - `"retry"`: fresh ticket confirmed on the current link (or cached after it
+ *   closed); retry `OPEN`.
+ * - `"skip"`: Hub refused a ticket for this relay (`RelayRefused`).
+ * - `"blocked"`: Hub refused a ticket for the target of `onlyRelay`.
+ * - `"refused"`: link already holds a ticket at the current chain seq (or an
+ *   already-refused channel hit a local cap); report the refusal.
  * - throws on transient Hub errors (network, 429, 5xx, 401), local throttle
  *   ({@link RelayTicketThrottled}), `AccountStopped`, stale close, `bad_ticket`,
  *   or renewal timeout — never falsely reporting `notAccepted`.
@@ -143,18 +108,16 @@ export async function recoverRelayForbidden(ctx: RelayForbiddenContext): Promise
   try {
     const res = await pool.refreshLinkTicket(relay, { seenTicketSeq, force, chainSeq });
     if (stale()) throw new Error("the device is no longer open on this page");
-    if (res.status === "renewed" || res.status === "alreadyFresh") {
-      return { kind: "retry", requiredTicketSeq: res.ticketSeq };
-    }
-    if (res.status === "upToDate") return { kind: "refused" };
+    if (res.status === "renewed" || res.status === "alreadyFresh") return "retry";
+    if (res.status === "upToDate") return "refused";
     if (res.reason === "rate_limit" || !wasRefused) {
       throw new RelayTicketThrottled(relay, res.reason, res.retryAfterMs);
     }
-    return { kind: "refused" };
+    return "refused";
   } catch (error) {
     if (stale()) throw new Error("the device is no longer open on this page");
     if (error instanceof AccountStopped) throw error;
-    if (error instanceof RelayRefused) return { kind: onlyRelay ? "blocked" : "skip" };
+    if (error instanceof RelayRefused) return onlyRelay ? "blocked" : "skip";
     throw error;
   }
 }
