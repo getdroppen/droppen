@@ -721,6 +721,7 @@ export class MockTerminalSocket implements SocketLike {
     private readonly title: string,
     private readonly exists: boolean = true,
     private readonly holdGate?: (emit: () => void) => (() => void) | null,
+    private readonly onInput?: (data: string) => void,
   ) {
     queueMicrotask(() => {
       if (this.readyState !== CONNECTING) return;
@@ -778,6 +779,7 @@ export class MockTerminalSocket implements SocketLike {
     } catch {
       // plain terminal keystroke
     }
+    this.onInput?.(payload);
     let pendingEcho = "";
     const flushEcho = () => {
       if (!pendingEcho) return;
@@ -925,6 +927,28 @@ export function createMockServer(
   (
     globalThis as { __previewTerminalFirstFrame?: typeof terminalFirstFrameControl }
   ).__previewTerminalFirstFrame = terminalFirstFrameControl;
+  let holdTerminalCreate = false;
+  const heldTerminalCreates = new Set<() => void>();
+  const terminalReceivedInputs: string[] = [];
+  const terminalCreateControl = {
+    hold: () => {
+      holdTerminalCreate = true;
+    },
+    release: () => {
+      holdTerminalCreate = false;
+      const pending = [...heldTerminalCreates];
+      heldTerminalCreates.clear();
+      for (const resolve of pending) resolve();
+    },
+    waitingCount: () => heldTerminalCreates.size,
+    receivedInput: () => terminalReceivedInputs.join(""),
+    clearReceivedInput: () => {
+      terminalReceivedInputs.length = 0;
+    },
+  };
+  (
+    globalThis as { __previewTerminalCreate?: typeof terminalCreateControl }
+  ).__previewTerminalCreate = terminalCreateControl;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const replyDelayMs = options.replyDelayMs ?? 320;
   const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
@@ -2248,7 +2272,12 @@ export function createMockServer(
 
   router.on("get", "/api/terminals", () => state.terminals);
 
-  router.on("post", "/api/terminals", ({ body }) => {
+  router.on("post", "/api/terminals", async ({ body }) => {
+    if (holdTerminalCreate) {
+      await new Promise<void>((resolve) => {
+        heldTerminalCreates.add(resolve);
+      });
+    }
     const term: components["schemas"]["TerminalInfo"] = {
       id: `term-preview-${seq++}`,
       title: body?.title ?? "shell",
@@ -3147,6 +3176,9 @@ export function createMockServer(
             heldTerminalFirstFrames.add(emit);
             return () => void heldTerminalFirstFrames.delete(emit);
           },
+          (input) => {
+            terminalReceivedInputs.push(input);
+          },
         );
         termSockets.add(term);
         return term;
@@ -3180,9 +3212,16 @@ export function createMockServer(
     for (const ts of [...termSockets]) ts.close();
     termSockets.clear();
     heldTerminalFirstFrames.clear();
-    const g = globalThis as { __previewTerminalFirstFrame?: typeof terminalFirstFrameControl };
+    const g = globalThis as {
+      __previewTerminalFirstFrame?: typeof terminalFirstFrameControl;
+      __previewTerminalCreate?: typeof terminalCreateControl;
+    };
     if (g.__previewTerminalFirstFrame === terminalFirstFrameControl) {
       delete g.__previewTerminalFirstFrame;
+    }
+    heldTerminalCreates.clear();
+    if (g.__previewTerminalCreate === terminalCreateControl) {
+      delete g.__previewTerminalCreate;
     }
   };
 

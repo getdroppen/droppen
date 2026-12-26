@@ -9,6 +9,8 @@ import {
   EARLY_INPUT_MAX_AGE_MS,
   EARLY_INPUT_MAX_BYTES,
   PARTIAL_COMMAND_IDLE_MS,
+  type PreMountInputRecord,
+  type PreMountInputTracker,
 } from "@/features/terminals/early-input";
 import { isTerminalGoneFrame, RECONNECT_STABLE_MS, reconnectDelay, terminalInput } from "@/features/terminals/reconnect";
 import { useEnsureLive, useMachineRuntime } from "@/lib/machines/context";
@@ -224,6 +226,8 @@ export interface TerminalLink {
   input(data: string, isUserInput?: boolean): void;
   /** Update whether the pane is visible for early input (`visible && paneTreeVisible`). */
   setInputVisible(visible: boolean): void;
+  /** Seed partial-command suppression from keys typed on the page before mount. */
+  applyPreMountInput(record: PreMountInputRecord | null): void;
   resize(cols: number, rows: number): void;
   /** The pane is on screen again. */
   shown(): void;
@@ -522,6 +526,9 @@ export function linkTerminal({
     setInputVisible: (next) => {
       early.setVisible(next);
     },
+    applyPreMountInput: (record) => {
+      early.applyPreMount(record);
+    },
     resize: (cols, rows) => {
       if (visible()) send({ type: "resize", cols, rows });
     },
@@ -546,11 +553,13 @@ export type XtermPaneProps = {
   visible: boolean;
   /** Monotonic one-shot token requesting keyboard focus once the terminal is open and visible. */
   focusToken?: number;
+  /** Pre-mount page keystroke tracker handed off when `focusToken` claims focus. */
+  preMountInput?: PreMountInputTracker;
   /** Called once `focusToken` has been consumed (whether focused or declined). */
   onFocusHandled?: (token: number) => void;
 };
 
-function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPaneProps & { kit: XtermKit }) {
+function XtermCanvas({ id, visible, focusToken, preMountInput, onFocusHandled, kit }: XtermPaneProps & { kit: XtermKit }) {
   const { t: tr } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<InstanceType<XtermKit["Terminal"]> | null>(null);
@@ -571,6 +580,8 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
   paneTreeVisibleRef.current = paneTreeVisible;
   const wasHiddenRef = useRef(!visible);
   const handledFocusRef = useRef<{ term: InstanceType<XtermKit["Terminal"]>; token: number } | null>(null);
+  const preMountInputRef = useRef(preMountInput);
+  preMountInputRef.current = preMountInput;
   const onFocusHandledRef = useRef(onFocusHandled);
   onFocusHandledRef.current = onFocusHandled;
 
@@ -693,9 +704,11 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
     if (!term) return;
     if (handledFocusRef.current?.token === focusToken && handledFocusRef.current.term === term) return;
     handledFocusRef.current = { term, token: focusToken };
+    const preMountRecord = preMountInputRef.current?.take() ?? null;
     onFocusHandledRef.current?.(focusToken);
     if (!visible || !paneTreeVisible) return;
     if (!canClaimTerminalFocus(containerRef.current)) return;
+    linkRef.current?.applyPreMountInput(preMountRecord);
     term.focus();
   }, [id, runtime, kit, visible, paneTreeVisible, focusToken]);
 

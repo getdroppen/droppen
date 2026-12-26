@@ -14,6 +14,11 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
+import {
+  classifyPreMountKey,
+  createEarlyInputGate,
+  createPreMountInputTracker,
+} from "../src/features/terminals/early-input.js";
 import { terminalInput } from "../src/features/terminals/reconnect.js";
 import {
   ATTACH_MS,
@@ -952,4 +957,151 @@ test("Alt+Enter (ESC+CR and ESC+LF) does not clear partial-command suppression",
     ctx.term.input("\r");
     assert.deepEqual(second.keys(), ["ls", "\r"]);
   }
+});
+
+test("classifyPreMountKey distinguishes input keys, terminators, and ignored modifiers or shortcuts", () => {
+  const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; defaultPrevented: boolean; isComposing: boolean; keyCode: number }> = {}) =>
+    classifyPreMountKey({
+      key: k,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      ...mods,
+    });
+
+  assert.equal(key("a"), "input");
+  assert.equal(key(" "), "input");
+  assert.equal(key("中"), "input");
+  assert.equal(key("😀"), "input");
+  assert.equal(key("Backspace"), "input");
+  assert.equal(key("Delete"), "input");
+  assert.equal(key("Enter", { altKey: true }), "input");
+  assert.equal(key("@", { ctrlKey: true, altKey: true }), "input");
+  assert.equal(key("Dead"), "input");
+  assert.equal(key("Process"), "input");
+  assert.equal(key("Enter", { isComposing: true }), "input");
+
+  assert.equal(key("Enter"), "terminator");
+  assert.equal(key("c", { ctrlKey: true }), "terminator");
+  assert.equal(key("C", { ctrlKey: true }), "terminator");
+
+  assert.equal(key("Shift"), "none");
+  assert.equal(key("Control"), "none");
+  assert.equal(key("Alt"), "none");
+  assert.equal(key("Meta"), "none");
+  assert.equal(key("Tab"), "none");
+  assert.equal(key("Escape"), "none");
+  assert.equal(key("ArrowUp"), "none");
+  assert.equal(key("F6"), "none");
+  assert.equal(key("k", { metaKey: true }), "none");
+  assert.equal(key("d", { ctrlKey: true }), "none");
+  assert.equal(key("c", { ctrlKey: true, shiftKey: true }), "none");
+  assert.equal(key("F6", { ctrlKey: true, shiftKey: true }), "none");
+  assert.equal(key("ArrowLeft", { altKey: true }), "none");
+  assert.equal(key("a", { defaultPrevented: true }), "none");
+});
+
+test("pre-mount tracker detaches listeners on take/cancel, stores no text, and applyPreMount enforces the 1 s idle boundary", () => {
+  const winListeners = new Map<string, Set<(e: Event) => void>>();
+  const docListeners = new Map<string, Set<(e: Event) => void>>();
+  const body = { nodeType: 1, tagName: "BODY" } as unknown as HTMLElement;
+  const inputEl = { nodeType: 1, tagName: "INPUT" } as unknown as HTMLElement;
+  const clock = { mono: 100, wall: 10_000 };
+
+  const fakeWin = {
+    addEventListener(type: string, fn: (e: Event) => void) {
+      const set = winListeners.get(type) ?? new Set();
+      set.add(fn);
+      winListeners.set(type, set);
+    },
+    removeEventListener(type: string, fn: (e: Event) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+  const fakeDoc = {
+    body,
+    documentElement: { nodeType: 1, tagName: "HTML" } as unknown as HTMLElement,
+    activeElement: body as Element | null,
+    visibilityState: "visible" as DocumentVisibilityState,
+    querySelectorAll: () => [] as unknown as NodeListOf<Element>,
+    addEventListener(type: string, fn: (e: Event) => void) {
+      const set = docListeners.get(type) ?? new Set();
+      set.add(fn);
+      docListeners.set(type, set);
+    },
+    removeEventListener(type: string, fn: (e: Event) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+
+  const fireKey = (k: string, init: Record<string, unknown> = {}) => {
+    const ev = {
+      key: k,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      target: fakeDoc.activeElement,
+      ...init,
+    } as unknown as Event;
+    for (const fn of [...(winListeners.get("keydown") ?? [])]) fn(ev);
+  };
+  const fireFocusIn = (target: Element) => {
+    fakeDoc.activeElement = target;
+    const ev = { target } as unknown as Event;
+    for (const fn of [...(docListeners.get("focusin") ?? [])]) fn(ev);
+  };
+
+  // 1. Recording an unfinished keystroke: stores only timestamps + ended flag, detaches on take(), and is StrictMode-idempotent.
+  const tracker = createPreMountInputTracker({
+    window: fakeWin as unknown as Window,
+    document: fakeDoc as unknown as Document,
+    hasBlockingOverlay: () => false,
+    now: () => clock.mono,
+    wall: () => clock.wall,
+  });
+  assert.equal(winListeners.get("keydown")?.size, 1);
+  assert.equal(docListeners.get("focusin")?.size, 1);
+
+  fireKey("e");
+  clock.mono += 60;
+  clock.wall += 60;
+  fireKey("c");
+
+  const snap1 = tracker.take();
+  assert.equal(winListeners.get("keydown")?.size, 0, "keydown listener detached on take()");
+  assert.equal(docListeners.get("focusin")?.size, 0, "focusin listener detached on take()");
+  assert.deepEqual(snap1, { lastMono: 160, lastWall: 10_060, ended: false });
+  assert.deepEqual(Object.keys(snap1!), ["lastMono", "lastWall", "ended"], "no typed text is stored");
+  assert.deepEqual(tracker.take(), snap1, "second take() returns frozen snapshot for StrictMode remount");
+
+  // 2. applyPreMount at 999 ms suppresses; at 1000 ms clears.
+  const gate999 = createEarlyInputGate({ now: () => clock.mono, wall: () => clock.wall });
+  clock.mono = 160 + PARTIAL_COMMAND_IDLE_MS - 1;
+  clock.wall = 10_060 + PARTIAL_COMMAND_IDLE_MS - 1;
+  gate999.applyPreMount(snap1);
+  assert.equal(gate999.receive("tail", true, true), "drop", "999 ms after last pre-mount key stays suppressed");
+
+  const gate1000 = createEarlyInputGate({ now: () => clock.mono, wall: () => clock.wall });
+  clock.mono = 160 + PARTIAL_COMMAND_IDLE_MS;
+  clock.wall = 10_060 + PARTIAL_COMMAND_IDLE_MS;
+  gate1000.applyPreMount(snap1);
+  assert.equal(gate1000.receive("fresh", true, true), "send", "1000 ms after last pre-mount key starts clean");
+
+  // 3. Focusing an editable input cancels the tracker and detaches listeners immediately.
+  fakeDoc.activeElement = body;
+  const tracker2 = createPreMountInputTracker({
+    window: fakeWin as unknown as Window,
+    document: fakeDoc as unknown as Document,
+    hasBlockingOverlay: () => false,
+    now: () => clock.mono,
+    wall: () => clock.wall,
+  });
+  fireKey("x");
+  fireFocusIn(inputEl);
+  assert.equal(winListeners.get("keydown")?.size, 0, "keydown listener detached when focus moves to an input");
+  assert.equal(docListeners.get("focusin")?.size, 0, "focusin listener detached when focus moves to an input");
+  assert.equal(tracker2.take(), null, "record voided after focus moved to another input");
 });

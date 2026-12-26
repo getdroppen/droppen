@@ -25,6 +25,8 @@
  *   false`) bypass the partial-command guard once attached.
  */
 
+import { hasBlockingOverlay } from "@/features/terminals/focus";
+
 /** Maximum UTF-8 bytes held during the initial connect before discarding the whole buffer. */
 export const EARLY_INPUT_MAX_BYTES = 4_096;
 
@@ -62,6 +64,205 @@ function endsWithCommandTerminator(data: string): boolean {
     return !(data.length >= 2 && data.charCodeAt(data.length - 2) === 0x1b);
   }
   return false;
+}
+
+export interface PreMountInputRecord {
+  /** Monotonic timestamp (`performance.now`) of the last input-producing key. */
+  readonly lastMono: number;
+  /** Wall-clock timestamp (`Date.now`) of the last input-producing key. */
+  readonly lastWall: number;
+  /** Whether the last input-producing key ended the line (Enter or Ctrl-C). */
+  readonly ended: boolean;
+}
+
+export interface PreMountKeyEvent {
+  readonly key: string;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+  readonly defaultPrevented?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+}
+
+export type PreMountKeyKind = "none" | "input" | "terminator";
+
+/**
+ * Classify a page-level `keydown` event fired while a terminal is being
+ * created or lazily loaded.
+ *
+ * Only input-producing keys count (printable characters, Enter, Backspace,
+ * Delete, Ctrl-C, IME/dead keys); standalone modifiers, page/browser shortcuts,
+ * navigation keys, and already-handled (`defaultPrevented`) events return
+ * `"none"`. No typed text is stored.
+ */
+export function classifyPreMountKey(event: PreMountKeyEvent): PreMountKeyKind {
+  if (event.defaultPrevented || event.metaKey) return "none";
+
+  // Ctrl combinations (excluding AltGr, which sets both ctrlKey and altKey).
+  if (event.ctrlKey && !event.altKey) {
+    if (!event.shiftKey && (event.key === "c" || event.key === "C")) {
+      return "terminator";
+    }
+    return "none";
+  }
+
+  // Alt combinations (excluding AltGr).
+  if (event.altKey && !event.ctrlKey) {
+    // Alt+Enter inserts a newline without submitting (matching `endsWithCommandTerminator`).
+    return event.key === "Enter" ? "input" : "none";
+  }
+
+  // AltGr (ctrlKey && altKey on European layouts): single printable characters only.
+  if (event.ctrlKey && event.altKey) {
+    return [...event.key].length === 1 ? "input" : "none";
+  }
+
+  // IME composition / dead keys indicate active typing, never a completed line.
+  if (event.isComposing || event.key === "Process" || event.key === "Dead" || event.keyCode === 229) {
+    return "input";
+  }
+
+  if (event.key === "Enter") return "terminator";
+  if (event.key === "Backspace" || event.key === "Delete") return "input";
+  if ([...event.key].length === 1) return "input";
+
+  return "none";
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as {
+    nodeType?: number;
+    tagName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => unknown;
+  };
+  if (el.nodeType !== 1) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable === true) return true;
+  const role = el.getAttribute?.("role");
+  if (role === "textbox" || role === "searchbox" || role === "combobox") return true;
+  if (
+    typeof el.closest === "function" &&
+    el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isPageRoot(el: Element | null, doc: Pick<Document, "body" | "documentElement">): boolean {
+  return !el || el === doc.body || el === doc.documentElement;
+}
+
+export interface PreMountInputTracker {
+  /**
+   * Stop listening and return the frozen pre-mount record (if any).
+   * Idempotent so React StrictMode remounts see the same snapshot while
+   * listeners remain detached after the first call.
+   */
+  take(): PreMountInputRecord | null;
+  /** Stop listening and discard any recorded pre-mount state. */
+  cancel(): void;
+}
+
+export interface PreMountInputTrackerOptions {
+  window?: Pick<Window, "addEventListener" | "removeEventListener">;
+  document?: Pick<
+    Document,
+    | "activeElement"
+    | "body"
+    | "documentElement"
+    | "visibilityState"
+    | "addEventListener"
+    | "removeEventListener"
+    | "querySelectorAll"
+  >;
+  hasBlockingOverlay?: () => boolean;
+  now?: () => number;
+  wall?: () => number;
+}
+
+/**
+ * Watch for input-producing keystrokes typed on the page root between clicking
+ * "+" (or selecting a terminal) and the terminal pane taking focus.
+ *
+ * Records only the timestamp of the last input key and whether the line ended
+ * with Enter or Ctrl-C — never the key text — and never prevents default
+ * behavior or interferes with shortcuts. Automatically cancels if focus moves
+ * into another input control.
+ */
+export function createPreMountInputTracker(
+  options: PreMountInputTrackerOptions = {},
+): PreMountInputTracker {
+  const win = options.window ?? (typeof window !== "undefined" ? window : undefined);
+  const doc = options.document ?? (typeof document !== "undefined" ? document : undefined);
+  const now = options.now ?? (() => performance.now());
+  const wall = options.wall ?? Date.now;
+  const blocked = options.hasBlockingOverlay ?? (() => hasBlockingOverlay(doc as Document | undefined));
+
+  let record: PreMountInputRecord | null = null;
+  let active = Boolean(win && doc);
+
+  const detach = () => {
+    if (!active) return;
+    active = false;
+    win?.removeEventListener("keydown", onKeyDown);
+    doc?.removeEventListener("focusin", onFocusIn, true);
+  };
+
+  const cancel = () => {
+    record = null;
+    detach();
+  };
+
+  const onFocusIn = (event: Event) => {
+    if (!active) return;
+    if (isEditableTarget(event.target)) {
+      cancel();
+    }
+  };
+
+  const onKeyDown = (event: Event) => {
+    if (!active || !doc) return;
+    const keyEvent = event as KeyboardEvent;
+    if (isEditableTarget(keyEvent.target) || isEditableTarget(doc.activeElement)) {
+      cancel();
+      return;
+    }
+    if (doc.visibilityState === "hidden" || blocked()) return;
+    if (!isPageRoot(doc.activeElement, doc)) return;
+
+    const kind = classifyPreMountKey(keyEvent);
+    if (kind === "none") return;
+
+    record = {
+      lastMono: now(),
+      lastWall: wall(),
+      ended: kind === "terminator",
+    };
+  };
+
+  if (active && doc) {
+    if (isEditableTarget(doc.activeElement)) {
+      active = false;
+    } else {
+      win!.addEventListener("keydown", onKeyDown);
+      doc.addEventListener("focusin", onFocusIn, true);
+    }
+  }
+
+  return {
+    take() {
+      detach();
+      return record;
+    },
+    cancel,
+  };
 }
 
 export interface EarlyInputGateOptions {
@@ -108,6 +309,13 @@ export interface EarlyInputGate {
    * state if non-empty).
    */
   setForeground(next: boolean): void;
+  /**
+   * Seed partial-command state from keys typed on the page before the terminal
+   * pane took over: unfinished input within {@link PARTIAL_COMMAND_IDLE_MS}
+   * enters partial-command suppression anchored at `record.lastMono`/`lastWall`;
+   * ended input or input older than {@link PARTIAL_COMMAND_IDLE_MS} starts clean.
+   */
+  applyPreMount(record: PreMountInputRecord | null): void;
   /** Dispose / unmount: clear buffered keys without flushing. */
   dispose(): void;
 }
@@ -290,6 +498,20 @@ export function createEarlyInputGate({
       if (next === pageForeground) return;
       pageForeground = next;
       if (!next) discardBuffered();
+    },
+
+    applyPreMount(record) {
+      if (!record || record.ended) return;
+      const m = now();
+      const w = wall();
+      if (m - record.lastMono >= PARTIAL_COMMAND_IDLE_MS || w - record.lastWall >= PARTIAL_COMMAND_IDLE_MS) {
+        return;
+      }
+      if (partial && lastDroppedMono !== null && lastDroppedWall !== null) {
+        markPartial(Math.max(lastDroppedMono, record.lastMono), Math.max(lastDroppedWall, record.lastWall));
+      } else {
+        markPartial(record.lastMono, record.lastWall);
+      }
     },
 
     dispose() {

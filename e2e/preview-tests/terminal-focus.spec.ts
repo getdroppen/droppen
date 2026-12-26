@@ -7,6 +7,13 @@ declare global {
       release(): void;
       waitingCount(): number;
     };
+    __previewTerminalCreate?: {
+      hold(): void;
+      release(): void;
+      waitingCount(): number;
+      receivedInput(): string;
+      clearReceivedInput(): void;
+    };
   }
 }
 
@@ -89,6 +96,44 @@ test("typing a full command before the first frame is released executes whole on
     { timeout: 15_000 },
   );
   await expect(page.locator("[data-terminal-row]")).toHaveCount(1);
+});
+
+test("typing continuously while terminal creation is held delivers either the full command or nothing", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop auto-focus behavior");
+  await useDomTerminalRenderer(page);
+  await openTerminals(page, "empty-fresh");
+
+  await page.evaluate(() => {
+    window.__previewTerminalCreate?.clearReceivedInput();
+    window.__previewTerminalCreate?.hold();
+  });
+
+  await plusButton(page).click();
+  await expect.poll(() => page.evaluate(() => window.__previewTerminalCreate?.waitingCount() ?? 0)).toBe(1);
+
+  // Start typing while POST /api/terminals is still in flight, then release creation mid-command.
+  await page.keyboard.type("echo pause400 ", { delay: 15 });
+  await page.evaluate(() => window.__previewTerminalCreate?.release());
+  await page.keyboard.type("one two three", { delay: 15 });
+  await page.keyboard.press("Enter");
+
+  const pane = page.locator('[data-terminal-pane][data-visible="true"]');
+  await expect(pane.locator(".xterm-helper-textarea")).toBeFocused({ timeout: 15_000 });
+  await expect(pane.locator(".xterm-rows")).toContainText("$ ", { timeout: 15_000 });
+  await expect(page.locator("[data-terminal-row]")).toHaveCount(1);
+
+  const received = await page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? "");
+  expect(["", "echo pause400 one two three\r"]).toContain(received);
+  expect(received).toBe("");
+  await expect(pane.locator(".xterm-rows")).not.toContainText("preview-shell: echoed");
+
+  // Once the suppressed line ended with Enter, the next command runs whole.
+  await page.keyboard.type("echo next intact");
+  await page.keyboard.press("Enter");
+  await expect(pane.locator(".xterm-rows")).toContainText('preview-shell: echoed "echo next intact"', {
+    timeout: 15_000,
+  });
+  expect(await page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? "")).toBe("echo next intact\r");
 });
 
 test("slow lazy-loaded xterm ignores Space/Enter while loading and receives typed command once ready", async ({ page, isMobile }) => {
