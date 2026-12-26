@@ -24,8 +24,9 @@ const HEIGHT = 630;
 const DPR = 2;
 const MAX_BYTES = 1024 * 1024;
 
-const DEFAULT_HEADLINE = "Your coding agents,\nacross every Mac\nand Linux host.";
-const DEFAULT_SUBTITLE = "Claude Code, Codex and more, from your phone or browser.";
+const DEFAULT_HEADLINE = "Drive Claude Code, Codex, and other\ncoding agents from your phone.";
+const DEFAULT_SUBTITLE = "On your own Mac or Linux machine. Works with API keys and custom gateways.";
+const AGENTS = ["Claude Code", "Codex", "Antigravity", "any ACP agent"];
 const BADGE_TEXT = "OPEN-SOURCE CLIENT · E2E ENCRYPTED";
 const CHIPS = ["API Keys & Gateways", "Headless Linux", "Sessions work together"];
 const DOMAIN = "droppen.app";
@@ -62,6 +63,7 @@ function buildHtml() {
   const desktopShot = dataUri(join(tourDir, "app-session-en-dark.webp"), "image/webp");
   const phoneShot = dataUri(join(tourDir, "phone-needs-you-en-dark.webp"), "image/webp");
   const headlineHtml = headline.split("\n").map((l) => `<span>${esc(l)}</span>`).join("<br />");
+  const agentsHtml = AGENTS.map((a) => `<span>${esc(a)}</span>`).join(`<span class="sep">·</span>`);
   const chipsHtml = CHIPS.map((c) => `<span class="chip">${esc(c)}</span>`).join("");
   const reg = (x, y) =>
     `<svg class="reg" style="left:${x - 4.5}px;top:${y - 4.5}px" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true">` +
@@ -92,51 +94,57 @@ html, body {
 .guide-h { position: absolute; left: 0; right: 0; height: 1px; background: #1f242d; }
 .guide-v { position: absolute; top: 0; bottom: 0; width: 1px; background: #1f242d; }
 .reg { position: absolute; display: block; z-index: 20; }
-.left-backdrop { position: absolute; left: 0; top: 0; width: 636px; height: ${HEIGHT}px; background: #0f1115; opacity: 0.72; }
-.left { position: absolute; left: 64px; top: 64px; width: 556px; height: 502px; display: flex; flex-direction: column; z-index: 10; }
-.brand-row { display: flex; align-items: center; gap: 12px; height: 36px; }
-.logo-tile { width: 36px; height: 36px; flex-shrink: 0; display: block; }
-.wordmark { font-family: "JetBrains Mono", monospace; font-size: 23px; font-weight: 600; letter-spacing: -0.02em; color: #f5f5f5; line-height: 1; }
+.backdrop-top { position: absolute; left: 0; top: 0; width: ${WIDTH}px; height: 274px; background: #0f1115; opacity: 0.72; }
+.backdrop-left { position: absolute; left: 0; top: 274px; width: 492px; height: ${HEIGHT - 274}px; background: #0f1115; opacity: 0.72; }
+.header { position: absolute; left: 60px; top: 48px; width: 1080px; z-index: 12; }
+.brand-row { display: flex; align-items: center; gap: 12px; height: 34px; }
+.logo-tile { width: 34px; height: 34px; flex-shrink: 0; display: block; }
+.wordmark { font-family: "JetBrains Mono", monospace; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; color: #f5f5f5; line-height: 1; }
 .badge { margin-left: 6px; font-family: "JetBrains Mono", monospace; font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: #a1a7b3; background: #161920; border: 1px solid #2a303c; border-radius: 4px; padding: 5px 9px; line-height: 1; white-space: nowrap; }
-.copy-block { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 22px; padding-bottom: 10px; }
-h1 { font-family: "Inter", sans-serif; font-size: 54px; font-weight: 600; line-height: 1.08; letter-spacing: -0.03em; color: #f5f5f5; }
-.subtitle { font-family: "Inter", sans-serif; font-size: 18px; font-weight: 400; line-height: 1.45; color: #a1a7b3; max-width: 556px; text-wrap: balance; }
-.bottom { display: flex; flex-direction: column; gap: 24px; }
-.chips { display: flex; flex-wrap: nowrap; gap: 8px; }
+h1 { margin-top: 20px; font-family: "Inter", sans-serif; font-size: 52px; font-weight: 600; line-height: 1.08; letter-spacing: -0.03em; color: #f5f5f5; }
+.agents { margin-top: 16px; display: inline-flex; align-items: center; gap: 10px; font-family: "JetBrains Mono", monospace; font-size: 17px; font-weight: 500; letter-spacing: -0.01em; color: #e2e7f0; line-height: 1.2; white-space: nowrap; }
+.agents .sep { color: #6c7689; }
+.left { position: absolute; left: 60px; top: 300px; width: 416px; height: 274px; display: flex; flex-direction: column; justify-content: space-between; z-index: 10; }
+.subtitle { font-family: "Inter", sans-serif; font-size: 18px; font-weight: 400; line-height: 1.5; color: #a1a7b3; text-wrap: balance; }
+.bottom { display: flex; flex-direction: column; gap: 20px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { font-family: "JetBrains Mono", monospace; font-size: 12.5px; font-weight: 400; line-height: 1; color: #d5dae3; background: #161920; border: 1px solid #2a303c; border-radius: 4px; padding: 8px 10px; white-space: nowrap; }
 .domain { font-family: "JetBrains Mono", monospace; font-size: 14px; font-weight: 400; line-height: 1; letter-spacing: 0.02em; color: #7b8394; }
-.stage { position: absolute; left: 650px; top: 0; width: 550px; height: ${HEIGHT}px; overflow: hidden; z-index: 10; }
-.desktop-frame { position: absolute; left: 0; top: 64px; width: 594px; background: #111318; border: 1px solid #2a303c; border-radius: 6px; overflow: hidden; }
+.stage { position: absolute; left: 504px; top: 224px; width: 696px; height: ${HEIGHT - 224}px; overflow: hidden; z-index: 10; }
+.desktop-frame { position: absolute; left: 0; top: 64px; width: 572px; background: #111318; border: 1px solid #2a303c; border-radius: 6px; overflow: hidden; }
 .desktop-chrome { height: 24px; background: #161920; border-bottom: 1px solid #252b36; display: flex; align-items: center; padding: 0 10px; gap: 6px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid #3c4454; }
 .chrome-title { margin-left: 6px; font-family: "JetBrains Mono", monospace; font-size: 10px; color: #7b8394; }
 .desktop-img, .phone-img { display: block; width: 100%; height: auto; }
-.phone-frame { position: absolute; right: 40px; top: 170px; width: 192px; background: #0f1115; border: 1px solid #3a4252; border-radius: 10px; padding: 4px; z-index: 15; }
+.phone-frame { position: absolute; right: 38px; top: 6px; width: 178px; background: #0f1115; border: 1px solid #3a4252; border-radius: 10px; padding: 4px; z-index: 15; }
 .phone-screen { border-radius: 6px; overflow: hidden; border: 1px solid #252b36; background: #0f1115; }
 </style>
 </head>
 <body>
   <div class="canvas">
-    <div class="left-backdrop"></div>
-    <div class="guide-h" style="top: 36px"></div>
-    <div class="guide-h" style="top: 594px"></div>
-    <div class="guide-v" style="left: 36px"></div>
-    <div class="guide-v" style="left: 636px"></div>
-    <div class="guide-v" style="left: 1164px"></div>
-    ${reg(36, 36)}${reg(636, 36)}${reg(1164, 36)}${reg(36, 594)}${reg(636, 594)}${reg(1164, 594)}
-    <div class="left">
+    <div class="backdrop-top"></div>
+    <div class="backdrop-left"></div>
+    <div class="guide-h" style="top: 32px"></div>
+    <div class="guide-h" style="top: 274px"></div>
+    <div class="guide-h" style="top: 598px"></div>
+    <div class="guide-v" style="left: 32px"></div>
+    <div class="guide-v" style="left: 492px"></div>
+    <div class="guide-v" style="left: 1168px"></div>
+    ${reg(32, 32)}${reg(1168, 32)}${reg(32, 274)}${reg(492, 274)}${reg(32, 598)}${reg(492, 598)}${reg(1168, 598)}
+    <div class="header">
       <div class="brand-row">
-        <svg class="logo-tile" width="36" height="36" viewBox="0 0 100 100" aria-hidden="true">
+        <svg class="logo-tile" width="34" height="34" viewBox="0 0 100 100" aria-hidden="true">
           <rect width="100" height="100" rx="8" fill="#f5f5f5"/>
           <path d="M28.5 28.5H50A21.5 21.5 0 1 1 28.5 50Z" fill="#0a0a0a"/>
         </svg>
         <span class="wordmark">Droppen</span>
         <span class="badge">${esc(BADGE_TEXT)}</span>
       </div>
-      <div class="copy-block">
-        <h1>${headlineHtml}</h1>
-        <p class="subtitle">${esc(subtitle)}</p>
-      </div>
+      <h1>${headlineHtml}</h1>
+      <div class="agents">${agentsHtml}</div>
+    </div>
+    <div class="left">
+      <p class="subtitle">${esc(subtitle)}</p>
       <div class="bottom">
         <div class="chips">${chipsHtml}</div>
         <div class="domain">${esc(DOMAIN)}</div>

@@ -414,7 +414,7 @@ test("a shared link shows English metadata by default: the share image is commit
   assert.match(head, /<meta property="og:type" content="website" \/>/);
   assert.match(head, /<meta property="og:site_name" content="Droppen" \/>/);
   assert.match(head, /<meta property="og:url" content="https:\/\/www\.droppen\.app\/" \/>/);
-  assert.match(head, /<meta property="og:title" content="Droppen — Your coding agents, across every Mac and Linux host" \/>/);
+  assert.match(head, /<meta property="og:title" content="Droppen — Drive Claude Code, Codex, and other coding agents from your phone" \/>/);
   assert.match(head, /<meta\s+property="og:description"\s+content="[^"]+"\s*\/>/);
   const ogV = /<meta property="og:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})" \/>/.exec(head)?.[1];
   assert.equal(ogV, hash);
@@ -423,7 +423,7 @@ test("a shared link shows English metadata by default: the share image is commit
   assert.match(head, /<meta\s+property="og:image:alt"\s+content="[^"]+"\s*\/>/);
   assert.match(head, /<meta property="og:locale" content="en_US" \/>/);
   assert.match(head, /<meta name="twitter:card" content="summary_large_image" \/>/);
-  assert.match(head, /<meta name="twitter:title" content="Droppen — Your coding agents, across every Mac and Linux host" \/>/);
+  assert.match(head, /<meta name="twitter:title" content="Droppen — Drive Claude Code, Codex, and other coding agents from your phone" \/>/);
   assert.match(head, /<meta\s+name="twitter:description"\s+content="[^"]+"\s*\/>/);
   const twV = /<meta name="twitter:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})" \/>/.exec(head)?.[1];
   assert.equal(twV, hash);
