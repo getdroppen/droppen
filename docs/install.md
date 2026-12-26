@@ -75,11 +75,22 @@ checksums (`SHA256SUMS-server`), creates the first local account, installs the
 program to `~/.local/share/remote-hand/bin/` (the command is `droppen`) and
 runs it on `127.0.0.1:8700` (or the next free port) as a launchd user agent
 (`app.droppen.server`) on macOS, or a systemd user service (`droppen.service`)
-on Linux (x86_64 and aarch64, glibc 2.28 or later). Run it again to upgrade;
-`curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall` stops the
-service and any running terminals or agent sessions for this instance, removes
-the server, and keeps your data. `droppen.app/install.sh` serves the `install.sh` of the
-release Droppen Hub was built from, byte for byte that release's file
+on Linux (x86_64 and aarch64, glibc 2.28 or later). Run it again to upgrade.
+
+To uninstall:
+
+```sh
+curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall
+```
+
+This stops the service, removes the server and keeps your data. The script from
+v0.2.162 or later also ends the terminals and agent sessions this server was
+running; an older script leaves them running. A VS Code (`code-server`) opened
+from Droppen may keep running on 127.0.0.1 until you stop it yourself.
+
+`droppen.app/install.sh` serves the `install.sh` of the release Droppen Hub was
+built from, which can be older than the latest release. It is byte for byte that
+release's file
 (`https://github.com/getdroppen/droppen/releases/download/<tag>/install.sh`;
 its sha256 is `install_sh` in `https://droppen.app/.well-known/droppen-build`),
 never a redirect; the source is [`scripts/install.sh`](../scripts/install.sh),
@@ -107,7 +118,7 @@ from the GitHub release, check who built it, and run that copy. You need the
 `tag` to the release you want:
 
 ```sh
-tag=v0.2.161
+tag=v0.2.162
 base=https://github.com/getdroppen/droppen/releases/download/$tag
 curl -fsSLO "$base/install.sh"
 curl -fsSLO "$base/droppen-$tag.sigstore.json"
@@ -145,11 +156,13 @@ Droppen does not run on Windows yet. A browser on Windows can already use
 [my.droppen.app](https://my.droppen.app) to control your other computers, and
 the server runs in WSL with systemd turned on.
 
-## Optional: VS Code in the web app
+## Optional: VS Code
 
-The rail's `+` → `vscode` opens VS Code in the browser through
-[code-server](https://github.com/coder/code-server), which Droppen does not
-install. To use it, install code-server on the computer the server runs on
+In the desktop app or the local page, the rail's `+` → `vscode` opens VS Code
+through [code-server](https://github.com/coder/code-server), which Droppen does
+not install. It does not open on my.droppen.app yet.
+
+To use it, install code-server on the computer the server runs on
 (see [code-server's install guide](https://coder.com/docs/code-server/install)),
 somewhere on the server's `PATH`. The service the installer sets up (the
 launchd agent or the systemd user service) and the desktop app's server have

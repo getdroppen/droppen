@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-**让编程 agent 在你自己的 Mac 和 Linux 上运行，用手机或任意浏览器操作。** Droppen 支持 Claude Code、Codex 和其他命令行 agent，用 API Key、自定义网关，或装在没有屏幕的服务器上，都可以。
+**用手机操作 Claude Code、Codex 和其他编程 agent。** agent 在你自己的 Mac 和 Linux 上运行，也可以用任意浏览器操作。用 API Key、自定义网关，或装在没有屏幕的服务器上，都可以。
 
 只在一台电脑上用，免费，不用注册。注册免费账户后，最多可以连接三台电脑，再加上你的手机。从[快速上手](docs/quickstart.md)（英文）开始，或直接[下载应用](https://www.droppen.app/download)。
 
@@ -91,6 +91,7 @@ Droppen 启动的每个会话都自带一组工具，可以和同一台电脑上
 - Droppen 会显示 agent 改了什么，但不会创建 Git worktree，也不能评审 PR。
 - 桌面应用可以列出你其他电脑上的会话，但在那里只能查看。要操作它们，请在 my.droppen.app 中打开那台电脑。
 - 只有同一台电脑上的会话才能互相配合。
+- Droppen 里可以打开 VS Code，但要[自己安装 code-server](docs/install.md#optional-vs-code)（英文），而且在 my.droppen.app 上还打不开。
 - 免费账户在设备数、离线历史和中继流量上有[限额](https://www.droppen.app/pricing)。限额更高的付费套餐尚未开售。
 
 ## 文档

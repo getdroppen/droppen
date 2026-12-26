@@ -2,10 +2,10 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Run coding agents on your own Mac and Linux machines, and use them from your
-phone or any browser.** Droppen drives Claude Code, Codex and other
-command-line agents, including ones that use an API key, a custom gateway or a
-server with no screen.
+**Drive Claude Code, Codex, and other coding agents from your phone.** The
+agents run on your own Mac and Linux machines, and you can use them from any
+browser too. Droppen also works with an API key, a custom gateway or a server
+with no screen.
 
 It is free on one computer, with no account. A free account connects up to
 three computers and your phone. Start with the
@@ -153,6 +153,9 @@ Read the [security model](docs/security-model.md), or
 - The desktop app can list sessions from your other computers, but you can only
   read them there. To use them, open that computer on my.droppen.app.
 - Sessions can work together only on the same computer.
+- Droppen can open VS Code next to your sessions, but you
+  [install code-server for it yourself](docs/install.md#optional-vs-code), and it
+  does not open on my.droppen.app yet.
 - The free account has [limits](https://www.droppen.app/pricing) on devices,
   offline history and relay traffic. A paid plan with higher limits is not on
   sale yet.

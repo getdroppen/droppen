@@ -126,7 +126,9 @@ stays as it is.
    OPENAI_BASE_URL=https://gateway.example.com/v1
    ```
 
-4. Select **add account**, then choose this account when you start a session.
+4. Select **add account**. Droppen first tries it with one short request, billed
+   like any other, and does not save a key that the provider refuses.
+5. Choose this account when you start a session.
 
 To use Anthropic directly, set `ANTHROPIC_API_KEY` and leave out the base URL.
 `ANTHROPIC_BASE_URL` should not usually end in `/v1`, because Claude Code adds
