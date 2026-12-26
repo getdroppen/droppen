@@ -49,7 +49,7 @@ export const onboardingJa: Record<string, string> = {
   "Connect the device your AI runs on": "AI を動かすデバイスをつなぐ",
   "Install Droppen on the Mac or Linux device where you use Claude Code or Codex. Then you can watch and answer your AI from here, and from your phone.": "Claude Code や Codex を使っている Mac か Linux のデバイスに Droppen をインストールします。そのあとは、ここやスマートフォンから AI の作業を見て、質問に答えられます。",
   "You need:": "必要なもの：",
-  "Claude Code or Codex, installed and signed in on that device.": "そのデバイスに Claude Code か Codex がインストール済みで、サインインしていること。",
+  "Claude Code or Codex installed on that device, and a sign-in, an API key or a gateway to use with it.": "そのデバイスに Claude Code か Codex がインストール済みで、サインイン、API キー、またはゲートウェイが使えること。",
   "Download Droppen for Mac": "Mac 版 Droppen をダウンロード",
   "macOS 13 or later": "macOS 13 以降",
   "macOS 13 or later, Apple silicon or Intel": "macOS 13 以降、Apple シリコンまたは Intel",

@@ -120,10 +120,11 @@ curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
 with is written inside that script. To take the Hub out of it, get the script
 from the GitHub release, check who built it, and run that copy. You need the
 [GitHub CLI](https://cli.github.com); with `--bundle` it needs no login. Set
-`tag` to the release you want:
+`tag` to the release you want (find the latest tag on the
+[releases](https://github.com/getdroppen/droppen/releases) page):
 
 ```sh
-tag=v0.2.162
+tag=<version>  # latest tag from https://github.com/getdroppen/droppen/releases
 base=https://github.com/getdroppen/droppen/releases/download/$tag
 curl -fsSLO "$base/install.sh"
 curl -fsSLO "$base/droppen-$tag.sigstore.json"
