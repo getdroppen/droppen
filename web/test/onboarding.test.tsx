@@ -513,7 +513,7 @@ test("the local first-run card: only for a device never signed in to Droppen, wi
   storage.values.clear();
 });
 
-test("headless one-time code screen shows only the install command and explains it works while Droppen is already running", () => {
+test("headless one-time code screen shows only the install command and distinguishes script vs app installs", () => {
   const waiting = {
     kind: "waiting" as const,
     code: { accountFingerprint: new Uint8Array(16).fill(0x11), secret: new Uint8Array(16).fill(0x22) },
@@ -524,10 +524,12 @@ test("headless one-time code screen shows only the install command and explains 
   assert.match(enHtml, /data-testid="enroll-command"/);
   assert.doesNotMatch(enHtml, /data-testid="enroll-stdin-command"/, "no broken agent enroll fallback");
   assert.doesNotMatch(en, /agent enroll/, "must not tell headless users to run agent enroll while the server is running");
-  assert.ok(en.includes("Use the same command even if Droppen is already installed and running there"), en);
+  assert.ok(en.includes("Installed with this command before? Run it again: it updates Droppen, joins your account, keeps your data, and restarts the service."), en);
+  assert.ok(en.includes("Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead."), en);
 
   const zhHtml = draw(<CodeRoundView state={waiting} hubUrl="https://droppen.app" onNewCode={() => undefined} onCancel={() => undefined} now={0} />, "zh-CN");
   const zh = text(zhHtml);
   assert.doesNotMatch(zhHtml, /data-testid="enroll-stdin-command"/);
-  assert.ok(zh.includes("即使那台设备上已经安装并运行着 Droppen，也用这条命令"), zh);
+  assert.ok(zh.includes("之前是用这条命令安装的？再运行一次即可"), zh);
+  assert.ok(zh.includes("设置 → 访问 → Droppen → 登录 Droppen"), zh);
 });

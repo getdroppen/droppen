@@ -237,7 +237,10 @@ export function CodeRoundView({
           <CopyButton text={command} label={t("copy command")} />
         </div>
         <p className="text-2xs leading-4 text-muted">
-          {t("Use the same command even if Droppen is already installed and running there: it stops the service briefly, joins your account, keeps your data, and starts it again.")}
+          {t("Installed with this command before? Run it again: it updates Droppen, joins your account, keeps your data, and restarts the service.")}
+        </p>
+        <p className="text-2xs leading-4 text-muted">
+          {t("Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.")}
         </p>
       </div>
       <div className={cn(pad, "flex flex-col gap-3")}>

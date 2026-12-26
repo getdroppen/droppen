@@ -567,6 +567,66 @@ HALTED=""
       assert.match(r.stdout, /Joined\. This device is now in your Droppen account\./);
     }
   });
+
+  test("running with DROPPEN_CODE on a non-script installation refuses and changes nothing", async () => {
+    for (const kind of ["app-data", "other-bin"]) {
+      const home = mkdtempSync(join(root, `conflict-code-${kind}-`));
+      const dataDir = join(home, ".local/share/remote-hand");
+      const configDir = join(home, ".config/remote-hand");
+      const instDir = join(dataDir, "instances/default");
+      mkdirSync(join(instDir, "sessions"), { recursive: true });
+      const sentinel = join(instDir, "sessions/keep.jsonl");
+      writeFileSync(sentinel, '{"id":"keep-untouched"}\n');
+      let customBin = null;
+      if (kind === "other-bin") {
+        mkdirSync(join(dataDir, "bin"), { recursive: true });
+        customBin = join(dataDir, "bin/remote-hand-server");
+        writeFileSync(customBin, "#!/bin/sh\necho custom-binary\n");
+        chmodSync(customBin, 0o755);
+      }
+
+      const r = await new Promise((resolve) =>
+        execFile(
+          "sh",
+          [
+            "-c",
+            `
+              . "$1"
+              set_paths
+              OS=linux
+              ME=tester
+              USER_UNIT_DIR="$HOME/.config/systemd/user"
+              SYSTEM=0
+              CODE=DR1-AAAA-BBBB
+              check_platform() { :; }
+              resolve_version() { echo "MUST_NOT_DOWNLOAD" >&2; exit 99; }
+              do_install
+            `,
+            "sh",
+            libraryOfRepo(),
+          ],
+          {
+            env: {
+              PATH: process.env.PATH,
+              HOME: home,
+              LANG: "en_US.UTF-8",
+            },
+          },
+          (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }),
+        ),
+      );
+
+      assert.equal(r.code, 1, `${kind}: must refuse with exit 1`);
+      assert.match(r.stdout, /Found an existing install:/, `${kind}: explains conflict`);
+      assert.match(r.stdout, /Nothing was changed\./, `${kind}: states nothing changed`);
+      assert.equal(readFileSync(sentinel, "utf8"), '{"id":"keep-untouched"}\n', `${kind}: existing data untouched`);
+      assert.equal(existsSync(join(configDir, "droppen-install.env")), false, `${kind}: no installer marker created`);
+      assert.equal(existsSync(join(instDir, "agent/state.json")), false, `${kind}: no enrollment state created`);
+      if (customBin) {
+        assert.equal(readFileSync(customBin, "utf8"), "#!/bin/sh\necho custom-binary\n", `${kind}: custom binary untouched`);
+      }
+    }
+  });
 });
 
 const CJK = /[\u3000-\u9fff\uff00-\uffef]/;
