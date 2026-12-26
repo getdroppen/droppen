@@ -1,5 +1,9 @@
 # remote-hand 云化设计初稿：端到端加密的公共 SaaS + 本机受控端
 
+> **部分内容已过时。** 这是最早的设计讨论稿，后来只补过一些实现说明，留着是因为代码注释和其他文档还引用它的章节。现状以 [droppen.app/security](https://www.droppen.app/security) 和 [security-model.md](security-model.md) 为准。最明显的一处：本文写由 hub 转发端到端通道，现在通道走 Droppen 中继或直连，Hub 不承载通道（[relay-and-plans.md](relay-and-plans.md)）。
+>
+> **Partly out of date.** This is the first design draft, in Chinese. For how Droppen works now, read [droppen.app/security](https://www.droppen.app/security) and [security-model.md](security-model.md).
+
 > 讨论稿，2026-10-14。代码依据 v0.2.94。除注明 `web/` 外，路径均相对 `crates/droppen-server/src/`。
 
 ## 0. 已定前提与结论
