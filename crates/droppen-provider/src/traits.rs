@@ -71,7 +71,22 @@ pub trait PermissionPicks: Send + Sync {
     /// only while it is still the value `stale` names, the one the resume
     /// read: a pick made while the session was reopening is kept.
     fn clear_stale_picks(&self, _source: Source, _id: &str, _stale: &StalePicks) {}
+
+    /// The model `account_id` was most recently started with, or picked for,
+    /// under `source` on this machine, across sessions currently bound to
+    /// `account_id` ordered by newest `updatedAt` among rows that record a
+    /// model. Read-only; returns `Ok(None)` when no record exists or the store
+    /// does not implement this lookup.
+    fn last_model(&self, _source: Source, _account_id: &str) -> Result<Option<String>, LastModelLookupError> {
+        Ok(None)
+    }
 }
+
+/// Failure while reading the model most recently started with or picked for an
+/// account from the picks store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("cannot read last model")]
+pub struct LastModelLookupError;
 
 /// The stored picks a cold resume skipped as stale, each as it read it
 /// ([`PermissionPicks::clear_stale_picks`]); `None` for one it kept.

@@ -39,6 +39,8 @@ export type NewConversation = {
   text: string;
   model: string;
   effort?: string | null;
+  /** Client-only: resolved account UUID used to update the local `/api/models` fallback cache after send; never serialized on the wire. */
+  fallbackCacheAccountId?: string | null;
 } & (
   | {
       kind: "session"; source: SessionSource; cwd: string; permission: string; accountId?: string | null;

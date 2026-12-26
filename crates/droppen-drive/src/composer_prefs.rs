@@ -855,6 +855,48 @@ impl ComposerPrefsStore {
         let merged = merge(existing.as_ref(), patch, &stamp);
         write_row(&self.db(), key, &merged);
     }
+
+    /// The model `account_id` was most recently started with, or picked for,
+    /// under `source` on this machine, across all sessions currently bound to
+    /// `account_id` in `session_accounts` (active, archived, and chat alike),
+    /// ordered by newest `updatedAt` among rows carrying a valid model. One
+    /// read-only SQL query; no schema changes.
+    pub fn last_model_for_account(
+        &self,
+        source: Source,
+        account_id: &str,
+    ) -> Result<Option<String>, droppen_provider::LastModelLookupError> {
+        let rows = self
+            .db()
+            .read(|conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT kv.key, kv.value, kv.updated_at
+                       FROM session_accounts sa
+                       JOIN kv ON kv.scope = ?1 AND kv.key = (?2 || '/' || sa.session_id)
+                      WHERE sa.account_id = ?3",
+                )?;
+                let mapped = stmt.query_map((scope::COMPOSER, source.as_str(), account_id), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(|error| {
+                tracing::warn!(%error, "cannot query composer prefs for fallback model lookup");
+                droppen_provider::LastModelLookupError
+            })?;
+
+        let best = rows
+            .into_iter()
+            .filter_map(|(key, encoded, row_updated_at)| {
+                let choice = parse_row(Some(&encoded))?;
+                let model = choice.model.0.map(|m| m.trim().to_string()).filter(|m| ModelRule::NAMED.admits(m))?;
+                let updated_at = choice.updated_at.0.unwrap_or_default();
+                Some((updated_at, row_updated_at, key, model))
+            })
+            .max_by(|a, b| (a.0.as_str(), a.1, a.2.as_str()).cmp(&(b.0.as_str(), b.1, b.2.as_str())));
+
+        Ok(best.map(|(_, _, _, model)| model))
+    }
 }
 
 /// Put one JSON-encoded row in the store, saying nothing if it will not encode.
@@ -933,5 +975,9 @@ impl droppen_provider::PermissionPicks for ComposerPrefsStore {
 
     fn clear_stale_picks(&self, source: Source, id: &str, stale: &droppen_provider::StalePicks) {
         self.clear_stale_picks_sync(source, id, stale);
+    }
+
+    fn last_model(&self, source: Source, account_id: &str) -> Result<Option<String>, droppen_provider::LastModelLookupError> {
+        self.last_model_for_account(source, account_id)
     }
 }

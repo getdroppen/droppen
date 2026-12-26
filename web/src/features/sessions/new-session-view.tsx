@@ -281,7 +281,8 @@ export function NewSessionView({
         attachments: attachments.attachments.filter((a) => !keys.includes(a.key)),
       };
       const request = input(message, images, files);
-      start.mutate(unplaced ? withoutAccount(request) : request, {
+      const payload = unplaced ? withoutAccount(request) : { ...request, fallbackCacheAccountId: acp ? null : effectiveAccountId };
+      start.mutate(payload, {
         // Refused: nothing started, so the message goes back where it was typed,
         // in front of anything written since.
         onError: () => {
