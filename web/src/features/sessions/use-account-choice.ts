@@ -77,5 +77,6 @@ export function useAccountChoice({
           provider: source,
         }
       : undefined;
-  return { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker };
+  const accountReady = acp || (accountList !== undefined && (picked !== null || pickedLegacyLocal || startQuery.ready || accounts.length === 0));
+  return { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker, accountReady };
 }

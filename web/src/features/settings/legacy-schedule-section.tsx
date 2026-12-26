@@ -44,6 +44,7 @@ import {
   effortsOf,
   MODEL_FALLBACK,
   ModelSelect,
+  ModelSourceHint,
   PERMISSION_OPTIONS,
   type CliSource,
 } from "@/features/sessions/composer-controls";
@@ -264,7 +265,7 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
   const runsSignedOut = !legacyMode
     ? isLocalAccountSignedOut(startAccount, startQuota)
     : startAccountId === null && localLoginSignedOut(localLoginOf(accountList, source));
-  const { data: modelData } = useQuery({
+  const { data: modelData, isError: modelsFailed } = useQuery({
     // The composer's own cache: same route, same source, same account, so
     // opening this form costs nothing on a page that has already asked.
     queryKey: mq(machine, "models", source, modelAccount),
@@ -274,6 +275,7 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
       })).data,
     staleTime: 5 * 60_000,
   });
+  const modelsAreFallback = source === "agy" ? false : modelData ? modelData.source === "fallback" : modelsFailed;
   // Deliberately not `useComposerChoice`: that hook writes every pick back to
   // /api/composer-prefs, and a schedule is not the composer — choosing opus for
   // a nightly task must not change what the next chat window opens with.
@@ -602,6 +604,7 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
             className="cursor-pointer"
             leading={{ value: "", label: t("CLI default") }}
           />
+          <ModelSourceHint fallback={modelsAreFallback} />
         </SettingField>
         {efforts.length > 0 && (
           <SettingField label={t("effort")} className="min-w-24 flex-1">

@@ -49,7 +49,7 @@ import {
   withSendHint,
   type ComposerAttachment,
 } from "./composer-box";
-import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice, useComposerStart } from "./composer-controls";
+import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice, useComposerChoice, useComposerStart } from "./composer-controls";
 import { ComposerTrayTop } from "./composer-tray";
 import { DeliveryPreviews, seedDeliveryPreview } from "./delivery-preview-view";
 import { nextDeliveryId, type DeliveryPreview } from "./delivery-preview";
@@ -143,7 +143,7 @@ export function NewSessionView({
   const manage = useMachineNavigate();
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
-  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker } = useAccountChoice({
+  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker, accountReady } = useAccountChoice({
     source,
     value: accountChoice,
     onChange: setAccountChoice,
@@ -153,7 +153,17 @@ export function NewSessionView({
   const startCheck = useStartRecheck(startQuery);
   // The models on offer follow the account picked here: this is the one
   // surface where the credentials are chosen before the session exists.
-  const choice = useComposerChoice(source, undefined, null, effectiveAccountId, picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null, acpAgent);
+  const choice = useComposerChoice(
+    source,
+    undefined,
+    null,
+    effectiveAccountId,
+    picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null,
+    acpAgent,
+    undefined,
+    undefined,
+    accountReady,
+  );
 
   // The draft, kept as it changes — except while a start is in flight, when
   // the composer is empty only because the message is on its way: a reload
@@ -368,7 +378,10 @@ export function NewSessionView({
             </div>
           )}
           {!starting && (
-            <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={accounts.length > 1} failing={failing} />
+            <>
+              <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={accounts.length > 1} failing={failing} />
+              <ModelChangeNotice change={choice.modelChange} onDismiss={choice.dismissModelChange} />
+            </>
           )}
           <ComposerBox
             tray={(() => {

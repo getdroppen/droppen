@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
-import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice } from "@/features/sessions/composer-controls";
+import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice, useComposerChoice } from "@/features/sessions/composer-controls";
 import { collapsedDangerLabel } from "@/features/sessions/composer-collapse";
 import { effectiveActivityBanner, PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
 import { SessionComposerTray, SessionNarrowSummaryChip, SessionTrayStateProvider } from "@/features/sessions/composer-tray";
@@ -940,6 +940,7 @@ export const Composer = memo(function Composer({
       )}
       {stateIn && !chat && <PermissionPendingBar source={source} id={id} choice={unchecked && canSend ? { ...choice, permissionSaveError: null } : choice} resident={resident} hasPendingApproval={pendingPermissions.length > 0 || questionPending} turnRunning={injectionRunning} onChanged={onQueueChanged} />}
       <div className="px-4 pt-2 pb-3 max-md:px-2 max-md:pt-1.5 max-md:pb-2">
+        {stateIn && <ModelChangeNotice change={choice.modelChange} onDismiss={choice.dismissModelChange} />}
         {chat && (source === "claude" || source === "codex") && (
           <p data-attachment-hint="" className="mb-1.5 px-2.5 font-mono text-2xs text-faint">
             {t("instant chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused")}

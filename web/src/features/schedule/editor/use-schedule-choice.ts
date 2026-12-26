@@ -20,6 +20,7 @@ import {
   PERMISSION_OPTIONS,
   resolveModel,
   startingModel,
+  useAccountModelContinuity,
   useComposerDefaultModel,
   type useComposerChoice,
 } from "@/features/sessions/composer-controls";
@@ -60,6 +61,7 @@ export function useScheduleChoice({
   source,
   acpAgent,
   accountId,
+  accountReady = true,
   startModel,
   picks,
   onPick,
@@ -69,6 +71,8 @@ export function useScheduleChoice({
   acpAgent: string | null;
   /** Whose models are offered. */
   accountId: string | null;
+  /** False while initial account resolution is still loading. */
+  accountReady?: boolean;
   /** The model the device pairs with the login a new task starts on. */
   startModel: string | null;
   picks: ChoicePicks;
@@ -107,6 +111,11 @@ export function useScheduleChoice({
     enabled: !acp || acpAgent !== null,
   });
   const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
+  const modelSource: components["schemas"]["ModelListSource"] | "pending" = modelData
+    ? modelData.source
+    : modelsFailed
+      ? "fallback"
+      : "pending";
   const last = prefs?.defaults[source];
 
   // 「Follow the default」 is offered only where a task already does.
@@ -114,13 +123,25 @@ export function useScheduleChoice({
   const followsModel = kept !== null && kept.model === null;
   const wantedModel = picks.model ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
   const atDefault = followsModel && !wantedModel;
-  const found = catalog.length > 0 ? resolveModel(catalog, wantedModel, cli) : null;
-  // An agent that takes only what it lists starts on its first model when the
-  // one last used is gone; what a task was saved with is shown as it is.
-  const gone = dynamic && found?.custom === true && !kept?.model;
-  const active: ModelInfo = atDefault ? unset : gone ? catalog[0]! : (found?.active ?? { ...unset, id: wantedModel ?? "", label: null });
-  const custom = !atDefault && !gone && found?.custom === true;
-  const offered = found && !gone ? found.options : catalog;
+  const continuity = useAccountModelContinuity({
+    source,
+    accountKey: acp ? (acpAgent ?? "") : (modelAccount ?? "__local__"),
+    accountReady,
+    catalog,
+    modelSource,
+    wanted: wantedModel || undefined,
+    dynamic: dynamic && !kept?.model,
+    cli,
+    atDefault,
+    resolve: resolveModel,
+  });
+  const active: ModelInfo = atDefault
+    ? unset
+    : continuity.activeModel.id
+      ? continuity.activeModel
+      : { ...unset, id: wantedModel ?? "", label: null };
+  const custom = !atDefault && continuity.modelIsCustom && !continuity.modelIsCarried;
+  const offered = continuity.models.length > 0 ? continuity.models : catalog;
   const models = followsModel ? [unset, ...offered] : offered;
 
   const ownEffort = t("default");
@@ -160,6 +181,7 @@ export function useScheduleChoice({
 
   const effortOptions = rungs.length > 0 && followsEffort ? [ownEffort, ...rungs] : rungs;
   const pickModel = (id: string) => {
+    continuity.dismissModelChange();
     const next = models.find((m) => m.id === id);
     const nextRungs = effortsOf(id ? next : undefined, source);
     const keeps = effort === null ? followsEffort : nextRungs.includes(effort);
@@ -174,8 +196,10 @@ export function useScheduleChoice({
       customModel: custom ? active.id : null,
       effortOptions,
       activeEffort: effort ?? (effortOptions.includes(ownEffort) ? ownEffort : null),
-      modelsAreFallback: dynamic ? false : modelData ? modelData.source === "fallback" : modelsFailed,
+      modelsAreFallback: continuity.modelsAreFallback,
       modelsHidden: dynamic ? (modelData?.hidden ?? 0) : 0,
+      modelChange: continuity.modelChange,
+      dismissModelChange: continuity.dismissModelChange,
       pickModel,
       setEffort: (next) => onPick({ ...picks, effort: next === ownEffort ? "" : next }),
       permissionOptions,

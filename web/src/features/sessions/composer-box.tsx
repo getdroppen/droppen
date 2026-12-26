@@ -774,7 +774,7 @@ export function ComposerBox({
           );
           if (!shrinkLeft) return leftItems;
           return (
-            <div data-composer-bar-left="" className="flex min-w-[min(100%,14rem)] flex-1 items-center gap-1 max-md:gap-0.5 md:min-w-[min(100%,15rem)] @max-[18rem]/tray:flex-wrap">
+            <div data-composer-bar-left="" className="flex min-w-[min(100%,14rem)] flex-1 items-center gap-1 has-[[data-model-fallback-hint]]:flex-wrap max-md:gap-0.5 md:min-w-[min(100%,15rem)] @max-[18rem]/tray:flex-wrap">
               {leftItems}
             </div>
           );

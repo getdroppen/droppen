@@ -132,50 +132,67 @@ fn claude_fallback() -> Vec<ModelInfo> {
 /// Anthropic, and nothing this machine can ask will list that endpoint's
 /// models: there is no cache to read and no CLI login to probe. The block
 /// itself is the only authority there is, and it is a good one — `ANTHROPIC_MODEL`
-/// is not a hint about what is available, it is the model every session under
-/// this account will run.
+/// is the model every session under this account will run, and
+/// `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` map the tier aliases to the
+/// gateway's own model ids.
 ///
-/// So the named model goes first, and the four aliases follow it. The aliases
-/// stay because they still work: `--model sonnet` under a block that remaps
-/// sonnet reaches whatever the block remapped it to, which is exactly what the
-/// label says. One remapped alias is a different way of asking for the same
-/// endpoint, not a second model.
+/// When `ANTHROPIC_MODEL` is set, the named model goes first and the four
+/// aliases follow it (with remapped tiers showing `alias → target`). When only
+/// tier overrides (`ANTHROPIC_DEFAULT_*_MODEL`) are set, those mapped tiers
+/// become the account's list directly so unmapped tiers do not appear ahead of
+/// them and `--model <alias>` routes through the block's mapping.
 ///
-/// The whole ladder, whatever the id looks like. [`claude_efforts`] reads
-/// Anthropic's own naming — a `-4-5` predates a rung, a haiku takes none — and
-/// that reading says nothing about a model somebody else named: a gateway is
-/// free to call its model `glm-haiku-fast`, and silently hiding every effort
-/// from it would be the module's own stated worse mistake. The account's
-/// `CLAUDE_CODE_EFFORT_LEVEL` is the default when it names a rung that exists,
-/// because that is the rung this account's sessions run at.
+/// The whole ladder, whatever the id looks like for `ANTHROPIC_MODEL`.
+/// [`claude_efforts`] reads Anthropic's own naming — a `-4-5` predates a rung,
+/// a haiku takes none — and that reading says nothing about a model somebody
+/// else named: a gateway is free to call its model `glm-haiku-fast`, and
+/// silently hiding every effort from it would be the module's own stated worse
+/// mistake. The account's `CLAUDE_CODE_EFFORT_LEVEL` is the default when it
+/// names a rung that exists, because that is the rung this account's sessions
+/// run at.
 fn claude_env_models(vars: &BTreeMap<String, String>) -> Option<Vec<ModelInfo>> {
-    let named = vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty())?;
     let effort = vars
         .get(CLAUDE_EFFORT_VAR)
         .and_then(|effort| named_effort(effort))
         .unwrap_or_else(|| CLAUDE_DEFAULT_EFFORT.to_string());
-    let mut models = vec![ModelInfo {
-        id: named.to_string(),
-        label: Nullable(Some(named.to_string())),
-        efforts: Nullable(Some(CLAUDE_EFFORTS.iter().map(|effort| (*effort).to_string()).collect())),
-        default_effort: Nullable(Some(effort)),
-    }];
-    models.extend(claude_fallback().into_iter().map(|mut alias| {
-        let mapped = CLAUDE_ALIAS_VARS
+    let mapped_alias = |id: &str| {
+        CLAUDE_ALIAS_VARS
             .iter()
-            .find(|(name, _)| *name == alias.id)
+            .find(|(name, _)| *name == id)
             .and_then(|(_, var)| vars.get(*var))
             .map(|model| model.trim())
-            .filter(|model| !model.is_empty());
-        if let Some(mapped) = mapped {
-            // The arrow rather than `(latest)`: this alias is not a guess at
-            // Anthropic's newest model of a tier, it is a name the block has
-            // already answered.
-            alias.label = Nullable(Some(format!("{} → {mapped}", alias.id)));
-        }
-        alias
-    }));
-    Some(models)
+            .filter(|model| !model.is_empty())
+    };
+    if let Some(named) = vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty()) {
+        let mut models = vec![ModelInfo {
+            id: named.to_string(),
+            label: Nullable(Some(named.to_string())),
+            efforts: Nullable(Some(CLAUDE_EFFORTS.iter().map(|effort| (*effort).to_string()).collect())),
+            default_effort: Nullable(Some(effort)),
+        }];
+        models.extend(claude_fallback().into_iter().map(|mut alias| {
+            if let Some(mapped) = mapped_alias(&alias.id) {
+                // The arrow rather than `(latest)`: this alias is not a guess at
+                // Anthropic's newest model of a tier, it is a name the block has
+                // already answered.
+                alias.label = Nullable(Some(format!("{} → {mapped}", alias.id)));
+            }
+            alias
+        }));
+        return Some(models);
+    }
+    let mapped: Vec<ModelInfo> = CLAUDE_ALIAS_VARS
+        .iter()
+        .filter_map(|(alias, _)| {
+            let target = mapped_alias(alias)?;
+            let mut info = claude_model((*alias).to_string(), Some(format!("{alias} → {target}")));
+            if info.efforts.0.as_ref().is_some_and(|ladder| !ladder.is_empty()) {
+                info.default_effort = Nullable(Some(effort.clone()));
+            }
+            Some(info)
+        })
+        .collect();
+    (!mapped.is_empty()).then_some(mapped)
 }
 
 /// The directory an account's list can be asked of, when there is one.
@@ -561,6 +578,32 @@ mod tests {
         // still the tier the CLI refuses an --effort for.
         let haiku = models.iter().find(|model| model.id == "haiku").expect("haiku");
         assert_eq!(haiku.efforts, Nullable(Some(Vec::new())));
+    }
+
+    /// A gateway block that sets only `ANTHROPIC_DEFAULT_*_MODEL` (no
+    /// `ANTHROPIC_MODEL`) still publishes those mapped tiers as the account's
+    /// list, so selecting a tier sends the alias and routes through the block's
+    /// mapping rather than falling back to an unmapped list.
+    #[test]
+    fn tier_override_vars_alone_publish_the_mapped_tiers() {
+        let models = claude_env_models(&block(&[
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "glm-5-max"),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", "glm-5"),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "glm-5-air"),
+            ("CLAUDE_CODE_EFFORT_LEVEL", "high"),
+        ]))
+        .expect("tier overrides produce an account_env model list");
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["opus", "sonnet", "haiku"]);
+        assert_eq!(models[0].label, Nullable(Some("opus \u{2192} glm-5-max".to_string())));
+        assert_eq!(models[0].default_effort, Nullable(Some("high".to_string())));
+        assert_eq!(models[1].label, Nullable(Some("sonnet \u{2192} glm-5".to_string())));
+        assert_eq!(models[2].label, Nullable(Some("haiku \u{2192} glm-5-air".to_string())));
+        assert_eq!(models[2].efforts, Nullable(Some(Vec::new())));
+        assert_eq!(models[2].default_effort, Nullable(None));
+
+        // Blank overrides alone still answer nothing (fallback).
+        assert!(claude_env_models(&block(&[("ANTHROPIC_DEFAULT_OPUS_MODEL", "   ")])).is_none());
     }
 
     /// What a start reports when its CLI has named nothing (or cannot be

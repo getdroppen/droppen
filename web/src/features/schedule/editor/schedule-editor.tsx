@@ -21,7 +21,7 @@ import { AccountPicker } from "@/features/accounts/account-picker";
 import { accountsForProvider, useAccounts, type Account } from "@/features/accounts/use-accounts";
 import { AgentSelect } from "@/features/sessions/agent-select";
 import { ComposerBox, useComposerAttachments } from "@/features/sessions/composer-box";
-import { ComposerChoiceChips, ComposerPermissionChip } from "@/features/sessions/composer-controls";
+import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice } from "@/features/sessions/composer-controls";
 import { ComposerTrayTop } from "@/features/sessions/composer-tray";
 import { DirectoryChip, DirectoryList } from "@/features/sessions/directory-list";
 import { agentKey, parseAgentKey } from "@/features/sessions/new-session-flow";
@@ -103,7 +103,7 @@ export function ScheduleEditor({
   const pickedAccount = accountOf(accountList?.accounts ?? [], source, form.account);
   const accountGone = !acp && form.account !== null && accountList !== undefined && pickedAccount === null;
   const startQuery = useScheduleStart(source, form.picks, kept);
-  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker } = useAccountChoice({
+  const { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker, accountReady } = useAccountChoice({
     source,
     value: pickedAccount,
     onChange: (account) => change({ account: account === "__legacy_local__" ? "local" : account }),
@@ -113,6 +113,7 @@ export function ScheduleEditor({
     source,
     acpAgent,
     accountId: effectiveAccountId,
+    accountReady,
     startModel: picked === null && !pickedLegacyLocal ? (startQuery.start?.model ?? null) : null,
     picks: form.picks,
     onPick: (picks) => change({ picks }),
@@ -224,6 +225,7 @@ export function ScheduleEditor({
           <Notice signal="warn">{t("The account this task names is not on this device any more, so its runs fail: pick another.")}</Notice>
         )}
         <StartNotices source={source} noAccounts={noAccounts} localSignedOut={localSignedOut} others={!legacy && accounts.length > 1} failing={failing} />
+        <ModelChangeNotice change={choice.modelChange} onDismiss={choice.dismissModelChange} />
         <ComposerBox
           tray={
             <ComposerTrayTop

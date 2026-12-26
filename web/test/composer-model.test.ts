@@ -11,6 +11,7 @@ import {
   commitCustomModel,
   CUSTOM_MODEL,
   defaultEffortOf,
+  displayedModelId,
   effortsOf,
   EFFORT_FALLBACK,
   judgeableRequest,
@@ -43,6 +44,18 @@ test("a listed model is the active one, and the list is left alone", () => {
 test("a concrete claude id falls back to its tier alias", () => {
   assert.equal(resolveModel(claudeModels, "claude-opus-5", "claude").active.id, "opus");
   assert.equal(resolveModel(claudeModels, "claude-haiku-4-5-20251001", "claude").active.id, "haiku");
+});
+
+test("preserveExact keeps a concrete claude id verbatim on a fallback list instead of collapsing to a tier alias", () => {
+  const { active, custom, options } = resolveModel(MODEL_FALLBACK.claude, "claude-opus-5-6", "claude", {
+    preserveExact: true,
+  });
+  assert.equal(active.id, "claude-opus-5-6");
+  assert.equal(custom, true);
+  assert.ok(options.some((m) => m.id === "claude-opus-5-6"));
+  assert.equal(displayedModelId({ id: "opus", label: "claude-opus-5-6", efforts: null, defaultEffort: null }), "claude-opus-5-6");
+  assert.equal(displayedModelId({ id: "opus", label: "opus → glm-5-max", efforts: null, defaultEffort: null }), "opus");
+  assert.equal(displayedModelId({ id: "fable", label: "fable (latest)", efforts: null, defaultEffort: null }), "fable");
 });
 
 /**

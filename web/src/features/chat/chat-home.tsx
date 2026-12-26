@@ -33,6 +33,7 @@ import { AttachmentNotices, usePressedStart } from "@/features/sessions/use-pres
 import {
   ComposerChoiceChips,
   ComposerSelect,
+  ModelChangeNotice,
   useComposerChoice,
   useComposerStart,
 } from "@/features/sessions/composer-controls";
@@ -88,12 +89,17 @@ export function ChatHome() {
   const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
   const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
   const legacyLocal = legacyMode ? localLoginOf(accountList, cliSource) : null;
+  const accountReady = backend === "api" || (accountList !== undefined && (picked !== null || pickedLegacyLocal || startReady || accounts.length === 0));
   const choice = useComposerChoice(
     cliSource,
     undefined,
     null,
     effectiveAccountId,
     picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null,
+    undefined,
+    undefined,
+    undefined,
+    accountReady,
   );
   // Running on a stored `local` account (or legacy local login) known to be
   // signed out: allowed, and explained with how to sign in again.
@@ -289,6 +295,9 @@ export function ChatHome() {
                 suffix={accounts.length > 1 ? t("or pick an account below") : undefined}
               />
             </Notice>
+          )}
+          {backend !== "api" && (
+            <ModelChangeNotice change={choice.modelChange} onDismiss={choice.dismissModelChange} />
           )}
           {backend === "api" && !providerReady && (
             <Notice signal="warn">

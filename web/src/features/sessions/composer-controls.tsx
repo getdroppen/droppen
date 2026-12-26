@@ -4,6 +4,16 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ModelSourceHint, useAccountModelContinuity } from "./model-continuity";
+export {
+  displayedModelId,
+  modelDisplayName,
+  ModelChangeNotice,
+  ModelSourceHint,
+  useAccountModelContinuity,
+  type ModelAccountChange,
+  type ModelAccountChangeReason,
+} from "./model-continuity";
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
 import { ComposerEffortChip, ComposerModelChip } from "./composer-model-picker";
@@ -43,9 +53,6 @@ type Source = components["schemas"]["Source"];
  */
 export type CliSource = "claude" | "codex" | "agy";
 type StaticCliSource = "claude" | "codex";
-
-/** What the composer holds while an agent's model list is unknown: nothing to send. */
-const NO_MODEL: ModelInfo = { id: "", label: null, efforts: [], defaultEffort: null };
 
 /** Every effort each CLI accepts, for models that publish no list of their own. */
 export const EFFORT_FALLBACK: Record<"claude" | "codex", string[]> = {
@@ -243,16 +250,23 @@ export function resolveModel(
   models: ModelInfo[],
   wanted: string | undefined,
   source: "claude" | "codex",
+  options?: { preserveExact?: boolean; carriedModel?: ModelInfo | null },
 ): { options: ModelInfo[]; active: ModelInfo; custom: boolean } {
   const exact = wanted ? models.find((m) => m.id === wanted) : undefined;
   if (exact) return { options: models, active: exact, custom: false };
-  const alias = source === "claude" && wanted ? claudeAliasFor(models, wanted) : undefined;
+  const alias = !options?.preserveExact && source === "claude" && wanted ? claudeAliasFor(models, wanted) : undefined;
   if (alias) return { options: models, active: alias, custom: false };
   // Nothing is wanted yet (a brand new session): the freshest model leads. An
   // id the send routes would refuse resolves the same way — naming the list's
   // head is a smaller lie than offering a model that cannot be sent.
   if (!wanted || !isSendable(wanted)) return { options: models, active: models[0]!, custom: false };
-  const unknown: ModelInfo = { id: wanted, label: null, efforts: null, defaultEffort: null };
+  const template = options?.carriedModel;
+  const unknown: ModelInfo = {
+    id: wanted,
+    label: null,
+    efforts: template ? (template.efforts ?? null) : null,
+    defaultEffort: template ? (template.defaultEffort ?? null) : null,
+  };
   return { options: [...models, unknown], active: unknown, custom: true };
 }
 
@@ -481,6 +495,8 @@ export function useComposerChoice(
   liveTurbo?: TurboLive | null,
   /** Live process phase, so an idle Turbo toggle can show "restarting agent…" immediately. */
   residentPhase?: components["schemas"]["ResidentPhase"] | null,
+  /** False while the initial account resolution is still loading, so mount does not look like an account switch. */
+  accountReady = true,
 ) {
   const api = useApi();
   const machine = useMachine();
@@ -630,19 +646,30 @@ export function useComposerChoice(
   // An ACP/Antigravity agent's list is the agent's own (its `model` option);
   // there is no static guess to fall back on.
   const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
-  // Whether the list on offer describes this machine's CLI or is a static guess.
-  // A pending query answers "no": a warning that flashes on every mount is noise
-  // about a condition that has not been established yet.
-  // `account_env` is as real a list as the cache — it is the model the
-  // account's own env block names — so only the static guess is flagged.
-  const modelsAreFallback = modelData ? modelData.source === "fallback" : modelsFailed;
-  const resolved = catalog.length
-    ? resolveModel(catalog, dynamic ? pick("model") : startingModel(pick("model"), startModel), cli)
-    : { options: [], active: NO_MODEL, custom: false };
-  // An ACP/Antigravity agent takes only what it published: a stored pick it no
-  // longer offers falls back to its first model rather than becoming a typed-in one.
-  const { options: models, active: activeModel, custom: modelIsCustom } =
-    dynamic && resolved.custom ? { options: catalog, active: catalog[0]!, custom: false } : resolved;
+  const modelSource: components["schemas"]["ModelListSource"] | "pending" = modelData
+    ? modelData.source
+    : modelsFailed
+      ? "fallback"
+      : "pending";
+  const {
+    models,
+    activeModel,
+    modelIsCustom,
+    modelIsCarried,
+    modelsAreFallback,
+    modelChange,
+    dismissModelChange,
+  } = useAccountModelContinuity({
+    source,
+    accountKey: acp ? (modelAgent ?? "") : (modelAccount ?? "__local__"),
+    accountReady,
+    catalog,
+    modelSource,
+    wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
+    dynamic,
+    cli,
+    resolve: resolveModel,
+  });
   const effortOptions = effortsOf(activeModel, source);
   const storedEffort = pick("effort") ?? "";
   // Null for a model with no ladder, and for a stored rung the current model
@@ -652,6 +679,7 @@ export function useComposerChoice(
     : defaultEffortOf(activeModel, effortOptions);
   // The one field an existing session never inherits from the source default:
   const pickModel = (id: string) => {
+    dismissModelChange();
     const next = models.find((m) => m.id === id);
     const opts = effortsOf(next, source);
     const patch: ComposerChoice = { model: id };
@@ -694,6 +722,8 @@ export function useComposerChoice(
       activeEffort: models.length ? activeEffort : null,
       modelsAreFallback: false,
       modelsHidden: modelData?.hidden ?? 0,
+      modelChange,
+      dismissModelChange,
       pickModel: models.length ? pickModel : () => {},
       setEffort,
       permissionOptions: acpPermissionOptions,
@@ -719,11 +749,13 @@ export function useComposerChoice(
   return {
     models,
     activeModel,
-    customModel: modelIsCustom ? activeModel.id : null,
+    customModel: modelIsCustom && !modelIsCarried ? activeModel.id : null,
     effortOptions,
     activeEffort,
     modelsAreFallback,
     modelsHidden: 0,
+    modelChange,
+    dismissModelChange,
     pickModel,
     setEffort,
     permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
@@ -889,31 +921,6 @@ export function ComposerChoiceChips({
       {account}
       {showPermission && <ComposerPermissionChip source={source} choice={choice} />}
     </>
-  );
-}
-
-/**
- * A mark beside the model picker when the list it offers is the static guess,
- * or leaves out `hidden` of an ACP agent's models: ones whose ids look like a
- * credential, which the device does not show or send back.
- *
- * Nothing at all in the normal case: a list read from the CLI's own cache is
- * simply correct, and a badge saying so on every session is noise. The fallback
- * is the one worth knowing about, because picking a model off it is picking one
- * this machine may not have.
- */
-export function ModelSourceHint({ fallback, hidden = 0 }: { fallback: boolean; hidden?: number }) {
-  const { t } = useTranslation();
-  if (!fallback && hidden === 0) return null;
-  const said = hidden > 0
-    ? t("{{n}} of the agent's models are not shown: their ids look like credentials", { n: hidden })
-    : t("model list is a static fallback — the CLI's own list could not be read");
-  return (
-    // Native tooltip: the hint sits in a toolbar that already scrolls
-    // horizontally on a phone, where a popover would be a trap.
-    <span data-signal="warn" className="flex shrink-0 items-center text-warn-fg/70" title={said} aria-label={said}>
-      <WarningIcon className="size-3 shrink-0" />
-    </span>
   );
 }
 
