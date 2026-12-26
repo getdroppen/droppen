@@ -86,10 +86,12 @@ curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall
 This stops the service, removes the server and keeps your data. The script from
 v0.2.162 or later also ends the terminals and agent sessions this server was
 running; an older script leaves them running. A script newer than v0.2.162 also
-stops VS Code (`code-server`) opened from Droppen; if it cannot stop one, or if
-you uninstall from inside it, it tells you first that VS Code stays open with no
-password and prints the command to stop it. An older script leaves VS Code
-running on 127.0.0.1 until you stop it yourself.
+stops VS Code (`code-server`) opened from Droppen. If you uninstall from inside
+it, the script tells you first that this VS Code stays open with no password,
+and prints the command to stop it. If it leaves another one running, or is not
+sure, it says so and prints how to stop it or check it. The script from
+v0.2.162 or older leaves VS Code running on 127.0.0.1 until you stop it
+yourself.
 
 `droppen.app/install.sh` serves the `install.sh` of the release Droppen Hub was
 built from, which can be older than the latest release. It is byte for byte that
