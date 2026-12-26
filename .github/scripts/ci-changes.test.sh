@@ -68,6 +68,8 @@ expect "the server's side of it" "crates/droppen-server/src/api/voice_transcribe
 expect "prose the jobs never read" "README.md" ""
 expect "the static host's rules the cloud build is tested by" "e2e/server/static.mjs" web_tests
 expect "a doc the security page cites" "docs/ci-security.md" web_tests
+expect "the install guide read by install.test.mjs" "docs/install.md" web_tests web_reproducible
+expect "the enroll timeout message read by install.test.mjs" "crates/droppen-agent/src/enroll.rs" web web_reproducible server
 expect "prose and the lock file" "README.md
 Cargo.lock" server
 expect "the lock file and the file guard" "Cargo.lock
