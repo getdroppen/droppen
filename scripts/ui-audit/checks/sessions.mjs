@@ -1070,7 +1070,11 @@ async function auditAcpPermission(theme, view, context) {
       const readArrows = () => {
         if (!list) return [];
         const b = list.getBoundingClientRect();
-        return [...list.querySelectorAll(':scope > [aria-hidden="true"]')]
+        const candidates = [
+          ...list.querySelectorAll(':scope > [aria-hidden="true"]'),
+          ...(list.parentElement ? list.parentElement.querySelectorAll(':scope > [aria-hidden="true"]') : []),
+        ];
+        return candidates
           .map((el) => {
             const r = el.getBoundingClientRect();
             if (r.width === 0 || r.height === 0) return null;

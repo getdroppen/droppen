@@ -46,7 +46,7 @@ export function SelectTrigger({
 }
 
 const ARROW =
-  "z-10 flex h-6 w-full cursor-default items-center justify-center border-border bg-pop text-faint [&>svg]:size-3.5";
+  "z-10 flex h-6 cursor-default items-center justify-center border-border bg-pop text-faint [&>svg]:size-3.5";
 
 export function SelectContent({
   className,
@@ -77,6 +77,9 @@ export function SelectContent({
         className="z-50 outline-none"
         {...props}
       >
+        <BaseSelect.ScrollUpArrow className={cn(ARROW, "top-0.5 inset-x-0.5 rounded-t-sm border-b")}>
+          <CaretUpIcon />
+        </BaseSelect.ScrollUpArrow>
         <BaseSelect.Popup
           className={cn(
             "relative max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)]",
@@ -85,18 +88,15 @@ export function SelectContent({
             className,
           )}
         >
-          <BaseSelect.ScrollUpArrow style={{ position: "sticky" }} className={cn(ARROW, "top-0 rounded-t-sm border-b")}>
-            <CaretUpIcon />
-          </BaseSelect.ScrollUpArrow>
           {empty ? (
             <div className="px-[11px] py-2 text-[13px] text-muted">{emptyLabel ?? t("no options")}</div>
           ) : (
             children
           )}
-          <BaseSelect.ScrollDownArrow style={{ position: "sticky" }} className={cn(ARROW, "bottom-0 rounded-b-sm border-t")}>
-            <CaretDownIcon />
-          </BaseSelect.ScrollDownArrow>
         </BaseSelect.Popup>
+        <BaseSelect.ScrollDownArrow className={cn(ARROW, "bottom-0.5 inset-x-0.5 rounded-b-sm border-t")}>
+          <CaretDownIcon />
+        </BaseSelect.ScrollDownArrow>
       </BaseSelect.Positioner>
     </BaseSelect.Portal>
   );
