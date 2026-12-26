@@ -189,7 +189,9 @@ test("the numbers are the measured ones, and nothing claims more than the build 
   const words = text(draw("en"));
   for (const n of ["63–73 ms", "215–227 ms"]) assert.ok(words.includes(n), `missing: ${n}`);
   // What a phone can read while the computer is off: the plan's window (the agent syncs min(30 days, the plan's retention)).
-  assert.ok(words.includes(`the last ${PLAN_NUMBERS.free.retentionDays} days (${PLAN_NUMBERS.pro.retentionDays} on Pro)`));
+  assert.ok(words.includes(`When your computer is online, an encrypted copy of your recent sessions is kept on Droppen Hub, which has no key to open it. If the computer shuts down or goes offline, you can still read the last ${PLAN_NUMBERS.free.retentionDays} days (${PLAN_NUMBERS.pro.retentionDays} on Pro) on your phone.`));
+  assert.doesNotMatch(words, /syncs to your phone/);
+  assert.ok(text(draw("zh-CN")).includes("电脑在线时，最近会话的加密副本会存到 Droppen Hub，Hub 没有打开它的钥匙。电脑关机或离线后，你仍可在手机上阅读最近 7 天（Pro 为 30 天）的内容。"));
   for (const claim of [/unhackable/i, /zero risk/i, /\baudited\b/i, /military[- ]grade/i, /100% secure/i]) {
     assert.doesNotMatch(words, claim);
   }

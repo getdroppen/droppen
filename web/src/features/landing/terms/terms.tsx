@@ -36,7 +36,7 @@ export default function TermsPage({ signedIn = false }: { signedIn?: boolean }) 
           title: t("What Droppen is"),
           items: [
             t("Droppen lets you work with the AI coding tools on your own devices from anywhere: from your phone, or from a browser on another device."),
-            t("Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. We cannot read them, so we cannot check, restore or hand over what is in them."),
+            t("Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. Our servers cannot read them, so we cannot check, restore or hand over what is in the copies we keep. In a browser this also rests on the page code we serve: the security page explains the limits."),
           ],
         }}
         right={{
@@ -178,7 +178,7 @@ export default function TermsPage({ signedIn = false }: { signedIn?: boolean }) 
           title: t("If we suspend it"),
           items: [
             t("We may suspend or close an account that breaks these terms or puts the service or other people at risk. Where we can, we tell you first, say why, and give you a chance to put it right."),
-            t("We can't read your sessions, so we judge by what our servers can see: how much an account sends, when, and how."),
+            t("Our servers can't read your sessions, so we judge by what they can see: how much an account sends, when, and how."),
           ],
         }}
       />

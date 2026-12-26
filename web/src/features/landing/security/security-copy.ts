@@ -957,12 +957,7 @@ const LINES: readonly CopyRow[] = [
     "IK 交握的首包可以被重放；持有回應方（可執行 AI 的裝置）靜態私鑰的人，還能以任意裝置的名義偽造首包。因此首包只攜帶裝置的鏈視圖和最近的項目；任何改變狀態的請求都**等到第一則傳輸訊息**，而這則訊息需要裝置自己的私鑰。可執行 AI 的裝置先合併這些項目（出現衝突即觸發分叉警示），再檢查這台裝置是否目前有效、是否在它的接受名單上，以及它自己的鏈視圖是否符合新鮮度要求，最後才檢查重放窗口，即首包時間戳記與它自己時鐘的差距：**過去 10 分鐘、未來 60 秒**。它的回覆帶有自己的鏈視圖，以及這台裝置缺少的項目。",
     "IK の最初のメッセージはリプレイでき、応答側（AI を実行できるデバイス）の静的秘密鍵を持つ人なら、任意のデバイスの名前で偽造もできます。そのため最初のメッセージには、デバイスから見たチェーンと最新のエントリしか載せません。状態を変えるものはすべて、デバイス自身の秘密鍵が要る**最初のトランスポートメッセージまで待ちます**。AI を実行できるデバイスはまずエントリを取り込み（食い違えばフォーク警告）、次にそのデバイスが現在有効で受け入れリストに載っているか、自分のチェーンの見え方が十分に新しいかを確かめ、最後にリプレイの時間窓、つまり最初のメッセージのタイムスタンプを自分の時計と比べます（**過去 10 分、未来 60 秒**）。返信には自分のチェーンの見え方と、相手に足りないエントリが載ります。",
   ],
-  [
-    "Droppen relays",
-    "Droppen 中继",
-    "Droppen 中繼",
-    "Droppen 中継",
-  ],
+  ["Droppen relays", "Droppen 中继", "Droppen 中繼", "Droppen 中継"],
   [
     "A relay pairs a device's channel with the other end's, on tickets that Droppen Hub signs, valid for 15 minutes; the holder must also sign the relay's own challenge with the private half of the key the ticket names, so a stolen ticket is useless on its own, and the relay refuses a ticket that runs longer than 15 minutes or was issued more than 5 minutes ahead of its own clock. The relay:\n- copies frame payloads **without parsing them**\n- has **no database**\n- holds **no key to your data** (only its own signing key and Droppen Hub's public ticket keys)\n- keeps **nothing about your channels** across a restart\nA relay that misreports who is on the other end only gets a failed handshake. Each account is kept on one relay, with an optional standby, and moves at once when its relay becomes unavailable; on it, each account's devices that run AI are kept apart from every other account's. While its link to Droppen Hub is down, a relay keeps sessions already connected for up to 2 hours past their tickets: a new sign-in still needs a valid ticket, the revocations it missed are applied when the link is back, and all it ever sees is ciphertext.",
     "中继凭 Droppen Hub 签发、有效期 15 分钟的票据，把一台设备的通道与另一端的通道配对；持票方还必须用票据所列公钥对应的私钥，签署中继自己发出的挑战，因此仅窃得票据并无用处；有效期超过 15 分钟、或签发时间比中继自身时钟超前 5 分钟以上的票据，中继一律拒绝。中继本身：\n- 原样复制帧的载荷，**不作解析**\n- **没有数据库**\n- **不持有任何能打开你数据的钥匙**（只有它自己的签名钥和 Droppen Hub 的票据公钥）\n- 重启后**不保留任何与你的通道有关的数据**\n谎报通道另一端是谁的中继，只会导致握手失败。每个账户固定使用一个中继，可另设一个备用中继，当前中继不可用时立即迁移；在中继上，每个账户的可运行 AI 的设备都与其它账户的分开。中继与 Droppen Hub 的连接中断期间，已连接的会话最多可在票据过期后继续保持 2 小时：在中继上新登录仍需有效票据，错过的吊销会在连接恢复后补上，而中继始终只能看到密文。",
@@ -970,11 +965,12 @@ const LINES: readonly CopyRow[] = [
     "中継は、Droppen Hub が署名した 15 分有効のチケットに基づいて、デバイスのチャネルと相手側のチャネルを組み合わせます。チケットの持ち主は、チケットに記された公開鍵に対応する秘密鍵で中継自身のチャレンジにも署名する必要があるので、チケットだけを盗んでも役に立ちません。有効期間が 15 分を超えるチケットや、中継自身の時計より 5 分以上先に発行されたチケットも、中継は拒否します。中継は\n- フレームのペイロードを**解析せずに**コピーするだけで\n- **データベースを持たず**\n- **あなたのデータを開く鍵も持たず**（持つのは自分の署名鍵と Droppen Hub のチケット用の公開鍵だけ）\n- 再起動をまたいであなたのチャネルについて**何も残しません**\n相手側が誰かを偽る中継は、ハンドシェイクの失敗を招くだけです。各アカウントは 1 つの中継（任意で予備を 1 つ）に置かれ、中継が使えなくなればすぐに移ります。中継の上では、各アカウントの AI を実行できるデバイスはほかのアカウントのものと分けられています。中継と Droppen Hub の接続が切れている間、すでにつながっているセッションはチケットの期限から最大 2 時間まで保たれます。新しいサインインには引き続き有効なチケットが必要で、取りこぼした失効は接続が戻ったときに適用され、中継に見えるのは常に暗号文だけです。",
   ],
   [
-    "A relay sees",
-    "中继能看到",
-    "中繼能看到",
-    "中継に見えるもの",
+    "Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay has none of your keys.",
+    "Droppen 运行三台中继，分别位于 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载你当前通道的那一台。由哪台中继转发不会改变谁能读取内容：中继不持有你的任何钥匙。",
+    "Droppen 運行三台中繼，分別位於 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載你目前通道的那一台。由哪台中繼轉送不會改變誰能讀取內容：中繼不持有你的任何金鑰。",
+    "Droppen は Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）の 3 台の中継サーバーを運用しています。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはあなたのチャネルを運んでいる 1 台だけでなく 3 台すべてに届きます。どの中継を通っても、誰が読めるかは変わりません。中継はあなたの鍵を一切持ちません。",
   ],
+  ["A relay sees", "中继能看到", "中繼能看到", "中継に見えるもの"],
   [
     "Random account and device ids, and both ends' IP addresses.",
     "随机的账户 id 和设备 id，以及两端的 IP 地址。",

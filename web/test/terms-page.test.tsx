@@ -175,7 +175,7 @@ test("the terms say what the product is: encrypted, the hosted service only, the
   const words = text(html);
   const free = PLAN_NUMBERS.free;
   for (const line of [
-    "Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. We cannot read them",
+    "Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. Our servers cannot read them, so we cannot check, restore or hand over what is in the copies we keep. In a browser this also rests on the page code we serve: the security page explains the limits.",
     "These terms cover only the hosted service at droppen.app",
     "licensed under the AGPL-3.0 (some of their libraries under MIT or Apache-2.0), with their source code at github.com/getdroppen/droppen. Those licences, not these terms, govern the code.",
     "You are responsible for",
@@ -188,6 +188,7 @@ test("the terms say what the product is: encrypted, the hosted service only, the
     "it is provided “as is” and “as available”: there is no service-level agreement",
     "Features marked as in testing, such as renewing the identity key of a device that runs AI, may change or be withdrawn.",
     "We may suspend or close an account that breaks these terms",
+    "Our servers can't read your sessions, so we judge by what they can see: how much an account sends, when, and how.",
     "delete your account yourself, in its settings: it is removed from our live systems at once",
     "These terms are the agreement between you and Droppen (“we”), which operates droppen.app.",
     `You must be at least ${MINIMUM_AGE} years old to use droppen.app.`,
@@ -201,6 +202,7 @@ test("the terms say what the product is: encrypted, the hosted service only, the
     assert.ok(words.includes(line), `missing: ${line}`);
   }
   assert.equal(TERMS_UPDATED, "2026-12-26");
+  assert.doesNotMatch(words, /We cannot read them|We can't read your sessions/);
   assert.equal(MINIMUM_AGE, 16);
   assert.doesNotMatch(words, /Postal address/, "no postal address is published");
   assert.match(html, new RegExp(`<a href="mailto:${PRIVACY_EMAIL.replace(/[[\]]/g, "\\$&")}"[^>]*data-testid="terms-email"`));

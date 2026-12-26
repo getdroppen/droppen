@@ -35,10 +35,10 @@ const LINES: readonly CopyRow[] = [
   ],
 
   [
-    "End-to-end encrypted: we can't read your sessions, code or terminals",
-    "端到端加密：我们无法读取你的会话、代码和终端",
-    "端對端加密：我們無法讀取你的工作階段、程式碼和終端機",
-    "エンドツーエンド暗号化：セッション、コード、ターミナルは私たちにも読めません",
+    "End-to-end encrypted: our servers can't read your sessions, code or terminals",
+    "端到端加密：我们的服务器无法读取你的会话、代码和终端",
+    "端對端加密：我們的伺服器無法讀取你的工作階段、程式碼和終端機",
+    "エンドツーエンド暗号化：私たちのサーバーはあなたのセッション、コード、ターミナルを読めません",
   ],
   ["forever", "永久免费", "永久免費", "ずっと無料"],
   ["No account, nothing to sign up for", "无需注册账号，本地直接运行", "不需要帳號，也不用註冊", "アカウント不要、登録もいりません"],
@@ -199,10 +199,10 @@ const LINES: readonly CopyRow[] = [
   ],
   ["Is my code safer on Pro?", "Pro 会让代码更安全吗？", "Pro 會讓程式碼更安全嗎？", "Pro のほうがコードは安全ですか？"],
   [
-    "It is just as safe on every plan: all of them are end-to-end encrypted the same way, and we can't read your sessions, your code or your terminals on any. A plan only changes how much we keep and carry for you, never who can read it.",
-    "所有套餐的安全机制完全一致：均基于端到端加密架构，服务端无法读取你的任何会话、代码与终端通信。订阅套餐仅决定数据保存时长与转发配额，绝不影响数据机密性。",
-    "所有套餐的安全機制完全一致：均基於端對端加密架構，伺服端無法讀取你的任何工作階段、程式碼與終端機通訊。訂閱套餐僅決定資料保存時長與轉送配額，絕不影響資料機密性。",
-    "どのプランでも安全性は同じです。すべて同じ方式でエンドツーエンド暗号化され、どのプランでも私たちはあなたのセッション、コード、ターミナルを読めません。プランで変わるのは、私たちが保存・転送する量だけで、誰が読めるかは変わりません。",
+    "It is just as safe on every plan: all of them are end-to-end encrypted the same way, and our servers have no key to your sessions, your code or your terminals. In a browser you also trust the page code we serve; <security>the security page</security> says what that means. A plan only changes how much we keep and carry for you, never who can read it.",
+    "所有套餐的安全机制完全一致：都采用相同的端到端加密，我们的服务器不持有能打开你的会话、代码或终端的密钥。在浏览器里，你还需要信任我们下发的页面代码，<security>安全页</security>说明了这意味着什么。套餐只决定我们为你保存和转发多少数据，不改变谁能读取它。",
+    "所有套餐的安全機制完全一致：都採用相同的端對端加密，我們的伺服器不持有能打開你的工作階段、程式碼或終端機的金鑰。在瀏覽器裡，你還需要信任我們下發的頁面程式碼，<security>安全頁</security>說明了這代表什麼。套餐只決定我們為你保存和轉送多少資料，不改變誰能讀取它。",
+    "どのプランでも安全性は同じです。すべて同じ方式でエンドツーエンド暗号化され、私たちのサーバーはあなたのセッション、コード、ターミナルを開く鍵を持ちません。ブラウザでは、私たちが配信するページのコードも信頼することになります。その意味は<security>セキュリティページ</security>で説明しています。プランで変わるのは、私たちが保存・転送する量だけで、誰が読めるかは変わりません。",
   ],
 
   ["Privacy notice — Droppen", "隐私说明 — Droppen", "隱私權聲明 — Droppen", "プライバシーについて — Droppen"],

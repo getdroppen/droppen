@@ -83,7 +83,7 @@ test("the pricing page leads with what you get, in zh-CN first", () => {
   const words = text(draw("zh-CN"));
   for (const line of [
     "免费开始，需要更多时升级 Pro",
-    "端到端加密：我们无法读取你的会话、代码和终端",
+    "端到端加密：我们的服务器无法读取你的会话、代码和终端",
     "价格以美元计。Pro 尚未开放购买；在你决定付款之前，不会产生任何费用。",
     "仅本地",
     "免费版",
@@ -119,6 +119,7 @@ test("in English, and every number on the page is a plan's own", () => {
   const { free, pro } = PLAN_NUMBERS;
   for (const line of [
     "Start free. Go Pro when you need more.",
+    "End-to-end encrypted: our servers can't read your sessions, code or terminals",
     "Local only",
     "Devices that run AI",
     "All your devices",
@@ -177,9 +178,16 @@ test("the questions are one accordion: closed until asked, one panel at a time, 
     "What happens when I use up a month's transfer?",
     "Only what goes through our servers counts",
     "What does “local only” mean?",
-    "It is just as safe on every plan",
+    "It is just as safe on every plan: all of them are end-to-end encrypted the same way, and our servers have no key to your sessions, your code or your terminals. In a browser you also trust the page code we serve; the security page says what that means. A plan only changes how much we keep and carry for you, never who can read it.",
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
+  }
+  assert.doesNotMatch(words, /we can't read your sessions/i);
+  assert.match(faq, /<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>the security page<\/a>/);
+  for (const lng of ["zh-CN", "zh-TW", "ja"]) {
+    const localizedFaq = part(draw(lng), "faq");
+    assert.match(localizedFaq, /<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>/, lng);
+    assert.doesNotMatch(localizedFaq, /<security>|<\/security>/, lng);
   }
 });
 

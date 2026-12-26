@@ -187,10 +187,10 @@ const LINES: readonly CopyRow[] = [
   ["What you can do from your phone.", "在手机上能做什么", "在手機上能做什麼", "スマートフォンでできること"],
   ["Read offline", "离线也能读", "離線也能讀", "オフラインでも読めます"],
   [
-    "When your computer is online, an encrypted copy syncs to your phone. If the computer shuts down or goes offline, you can still read the last {{free}} days ({{pro}} on Pro).",
-    "电脑在线时，加密副本会同步到手机。电脑关机或离线后，仍可阅读最近 {{free}} 天（Pro 为 {{pro}} 天）的内容。",
-    "電腦在線時，加密副本會同步到手機。電腦關機或離線後，仍可閱讀最近 {{free}} 天（Pro 為 {{pro}} 天）的內容。",
-    "コンピュータがオンラインのとき、暗号化コピーがスマホに同期されます。コンピュータの電源が切れたりオフラインになっても、直近 {{free}} 日間（Pro は {{pro}} 日間）は読めます。",
+    "When your computer is online, an encrypted copy of your recent sessions is kept on Droppen Hub, which has no key to open it. If the computer shuts down or goes offline, you can still read the last {{free}} days ({{pro}} on Pro) on your phone.",
+    "电脑在线时，最近会话的加密副本会存到 Droppen Hub，Hub 没有打开它的钥匙。电脑关机或离线后，你仍可在手机上阅读最近 {{free}} 天（Pro 为 {{pro}} 天）的内容。",
+    "電腦在線時，最近工作階段的加密副本會存到 Droppen Hub，Hub 沒有打開它的金鑰。電腦關機或離線後，你仍可在手機上閱讀最近 {{free}} 天（Pro 為 {{pro}} 天）的內容。",
+    "コンピュータがオンラインのとき、最近のセッションの暗号化コピーが Droppen Hub に保管されます。Hub はそれを開く鍵を持ちません。コンピュータの電源が切れたりオフラインになっても、直近 {{free}} 日間（Pro は {{pro}} 日間）の内容をスマホで読めます。",
   ],
   [
     "Connects through a relay at once, and switches to a direct path when your network allows.",

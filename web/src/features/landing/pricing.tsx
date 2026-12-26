@@ -7,8 +7,9 @@ import { type SignupMode, type WaitlistPlan } from "@/lib/hub/api-views";
 import type { WaitlistApi } from "@/lib/hub/waitlist";
 import { cn } from "@/lib/cn";
 import "./copy";
-import { DocumentHead, FaqAccordion, PublicLayout, Section, SectionHead, SUBHEAD, usePageMeta } from "./page-kit";
+import { DocumentHead, FaqAccordion, PublicLayout, Section, SectionHead, SUBHEAD, TextLink, usePageMeta } from "./page-kit";
 import { gb, PLAN_NUMBERS, PRO_PRICE, THROTTLED_KB_PER_SEC, yearlySaving } from "./pricing-plans";
+import { publicLink, SECURITY_PATH } from "./route";
 import { SIGNUP_COPY } from "./signup-copy";
 import { type WaitlistState, WaitlistForm } from "./waitlist";
 
@@ -86,7 +87,7 @@ function Plans({ signup }: { signup: SignupMode }) {
         center
         className={cn("pt-0", SECTION_SPACING)}
         title={t("Start free. Go Pro when you need more.")}
-        lead={t("End-to-end encrypted: we can't read your sessions, code or terminals")}
+        lead={t("End-to-end encrypted: our servers can't read your sessions, code or terminals")}
         note={t("Prices in US dollars. Pro is not on sale yet, and nothing is charged before you choose to pay.")}
       />
       <div className="mx-auto max-w-[68rem] px-6 pb-20 max-md:px-4 max-md:pb-16">
@@ -183,6 +184,20 @@ function Waitlist({
   );
 }
 
+function linkSecurity(line: string): ReactNode {
+  const m = /^(.*?)<security>([^<]+)<\/security>(.*)$/.exec(line);
+  if (!m) return line;
+  return (
+    <>
+      {m[1]}
+      <TextLink {...publicLink(SECURITY_PATH)} data-testid="pricing-faq-security">
+        {m[2]}
+      </TextLink>
+      {m[3]}
+    </>
+  );
+}
+
 function Faq() {
   const { t } = useTranslation();
   const { free, pro } = PLAN_NUMBERS;
@@ -221,8 +236,10 @@ function Faq() {
     },
     {
       q: t("Is my code safer on Pro?"),
-      a: t(
-        "It is just as safe on every plan: all of them are end-to-end encrypted the same way, and we can't read your sessions, your code or your terminals on any. A plan only changes how much we keep and carry for you, never who can read it.",
+      a: linkSecurity(
+        t(
+          "It is just as safe on every plan: all of them are end-to-end encrypted the same way, and our servers have no key to your sessions, your code or your terminals. In a browser you also trust the page code we serve; <security>the security page</security> says what that means. A plan only changes how much we keep and carry for you, never who can read it.",
+        ),
       ),
     },
   ];

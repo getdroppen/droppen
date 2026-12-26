@@ -20,10 +20,10 @@ const LINES: readonly CopyRow[] = [
     "Droppen を使うと、自分のデバイスにある AI コーディングツールを、スマホや別のデバイスのブラウザから、どこからでも使えます。",
   ],
   [
-    "Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. We cannot read them, so we cannot check, restore or hand over what is in them.",
-    "你的会话和终端在你的设备上端到端加密，钥匙只在你的设备里。我们读不了它们，所以也无法检查、恢复或交出其中的内容。",
-    "你的工作階段和終端機在你的裝置上端對端加密，金鑰只在你的裝置裡。我們讀不了它們，所以也無法檢查、復原或交出其中的內容。",
-    "セッションとターミナルはあなたのデバイス上でエンドツーエンド暗号化され、鍵を持つのはあなたのデバイスだけです。私たちには読めないため、その中身を確認することも、復元することも、誰かに渡すこともできません。",
+    "Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. Our servers cannot read them, so we cannot check, restore or hand over what is in the copies we keep. In a browser this also rests on the page code we serve: the security page explains the limits.",
+    "你的会话和终端在你的设备上端到端加密，钥匙只在你的设备里。我们的服务器读不了它们，所以我们无法检查、恢复或交出我们保存的副本里的内容。在浏览器里，这也依赖于我们下发的页面代码：安全页说明了其中的局限。",
+    "你的工作階段和終端機在你的裝置上端對端加密，金鑰只在你的裝置裡。我們的伺服器讀不了它們，所以我們無法檢查、復原或交出我們保存的副本裡的內容。在瀏覽器裡，這也取決於我們下發的頁面程式碼：安全頁說明了其中的局限。",
+    "セッションとターミナルはあなたのデバイス上でエンドツーエンド暗号化され、鍵を持つのはあなたのデバイスだけです。私たちのサーバーには読めないため、保管しているコピーの中身を確認することも、復元することも、誰かに渡すこともできません。ブラウザでは、私たちが配信するページのコードにも依存します。その限界はセキュリティページで説明しています。",
   ],
   ["What they cover, and what they don't", "适用于什么，不适用于什么", "適用於什麼，不適用於什麼", "対象になるもの、ならないもの"],
   [
@@ -261,10 +261,10 @@ const LINES: readonly CopyRow[] = [
     "この規約に違反したアカウントや、サービスや他の人を危険にさらすアカウントは、停止または閉鎖することがあります。可能な限り、事前にお知らせして理由を説明し、改める機会を設けます。",
   ],
   [
-    "We can't read your sessions, so we judge by what our servers can see: how much an account sends, when, and how.",
-    "我们读不了你的会话，所以只能根据服务器看得到的东西来判断：一个账号传了多少、什么时候传、怎么传。",
-    "我們讀不了你的工作階段，所以只能根據伺服器看得到的東西來判斷：一個帳號傳了多少、什麼時候傳、怎麼傳。",
-    "私たちはセッションを読めないため、サーバーから見えるもの、つまりアカウントがどれだけ、いつ、どのように送っているかで判断します。",
+    "Our servers can't read your sessions, so we judge by what they can see: how much an account sends, when, and how.",
+    "我们的服务器读不了你的会话，所以我们只能根据它们看得到的东西来判断：一个账号传了多少、什么时候传、怎么传。",
+    "我們的伺服器讀不了你的工作階段，所以我們只能根據它們看得到的東西來判斷：一個帳號傳了多少、什麼時候傳、怎麼傳。",
+    "私たちのサーバーはセッションを読めないため、サーバーから見えるもの、つまりアカウントがどれだけ、いつ、どのように送っているかで判断します。",
   ],
 
   ["Changes, the law, and who we are", "条款变更、适用法律，以及我们是谁", "條款變更、準據法，以及我們是誰", "規約の変更、準拠法、運営者"],
