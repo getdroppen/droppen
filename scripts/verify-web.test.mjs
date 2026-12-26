@@ -17,7 +17,7 @@ import { digestOf, filesOf, FORMAT, siteOf, workerProblems as manifestWorkerProb
 
 const script = process.env.VERIFY_WEB_SCRIPT ?? fileURLToPath(new URL("./verify-web.mjs", import.meta.url));
 const manifestScript = fileURLToPath(new URL("./web-manifest.mjs", import.meta.url));
-const { CANONICAL_HUB, checkedRedirect, fileToPage, indexToRoot, markerProblem, pagePolicy, pluginFramePolicy, RETIRING_WORKER, scriptPolicy, siteApiOrigin, siteHubOrigin, unmark, workerProblems, workerTable } = await import(pathToFileURL(script).href);
+const { CANONICAL_HUB, checkedRedirect, externalScripts, fileToPage, formatExternalScripts, indexToRoot, markerProblem, PAGE_ACCEPT, pagePolicy, pluginFramePolicy, RETIRING_WORKER, scriptPolicy, siteApiOrigin, siteHubOrigin, unmark, workerProblems, workerTable } = await import(pathToFileURL(script).href);
 
 /** `text` as a regular expression that matches it literally: every special escaped. */
 const escapeRegExp = (text) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
@@ -288,6 +288,78 @@ describe("the service worker's integrity table", () => {
   });
 });
 
+describe("external scripts on a mismatched page", () => {
+  const PAGE = "https://www.droppen.app/download";
+
+  test("PAGE_ACCEPT asks for text/html as browsers do", () => {
+    assert.match(PAGE_ACCEPT, /^text\/html,application\/xhtml\+xml,/);
+  });
+
+  test("finds external script URLs across quoting styles, case, protocol-relative URLs, and trailing injections", () => {
+    const html = [
+      "<!doctype html><html><head>",
+      '<script type="module" src="/assets/app-1.js"></script>',
+      `<script defer src="https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe" integrity="sha512-abc" data-cf-beacon='{"token":"1"}' crossorigin="anonymous"></script>`,
+      `<SCRIPT SRC='https://cdn.example/one.js?a=1&amp;b=2'></SCRIPT>`,
+      `<script defer src=//cdn.example/two.js></script>`,
+      "</head><body></body></html>",
+      `<script src=https://trailing.example/three.js></script>`,
+    ].join("");
+    assert.deepEqual(externalScripts(html, PAGE), [
+      "https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe",
+      "https://cdn.example/one.js?a=1&b=2",
+      "https://cdn.example/two.js",
+      "https://trailing.example/three.js",
+    ]);
+  });
+
+  test("ignores same-origin scripts, data-src, and duplicates", () => {
+    const html = [
+      "<!doctype html><html><head>",
+      '<script src="/assets/app-1.js"></script>',
+      '<script src="assets/site-1.js"></script>',
+      '<script src="https://www.droppen.app/p2p-probe.js"></script>',
+      '<script data-src="https://data-attr.example/c.js">1</script>',
+      '<script src="https://cdn.example/dup.js"></script>',
+      '<script src="https://cdn.example/dup.js"></script>',
+      "</head><body></body></html>",
+    ].join("");
+    assert.deepEqual(externalScripts(html, PAGE), ["https://cdn.example/dup.js"]);
+  });
+
+  test("stays linear on ~512 KB adversarial inputs", () => {
+    const tail = '<script src="https://cdn.example/tail.js"></script>';
+    const cases = [
+      ["repeated <script>", "<script>".repeat(64 * 1024), []],
+      ["repeated </script", "<script>" + "</script".repeat(64 * 1024), []],
+      ["long whitespace after <script", "<script" + " ".repeat(512 * 1024) + ">" + tail, ["https://cdn.example/tail.js"]],
+    ];
+    for (const [name, html, want] of cases) {
+      const start = performance.now();
+      const got = externalScripts(html, PAGE);
+      const elapsed = performance.now() - start;
+      assert.deepEqual(got, want, name);
+      assert.ok(elapsed < 1000, `${name} took ${elapsed.toFixed(1)} ms`);
+    }
+  });
+
+  test("formatExternalScripts caps output at 3 scripts and truncates long URLs", () => {
+    assert.equal(formatExternalScripts([]), "");
+    const longUrl = `https://cdn.example/${"a".repeat(300)}.js`;
+    const formatted = formatExternalScripts([
+      longUrl,
+      "https://cdn.example/2.js",
+      "https://cdn.example/3.js",
+      "https://cdn.example/4.js",
+      "https://cdn.example/5.js",
+    ]);
+    assert.equal(
+      formatted,
+      `; unexpected external <script>: ${longUrl.slice(0, 199)}…, https://cdn.example/2.js, https://cdn.example/3.js (and 2 more)`,
+    );
+  });
+});
+
 // ------------------------------------------------------------- end to end
 
 const root = mkdtempSync(join(tmpdir(), "verify-web-test-"));
@@ -338,10 +410,11 @@ const { dist, files, manifest, manifestFile } = build;
  * another `/sw.js` (`null`: the build's); `buildInfo`: the body of
  * `/.well-known/droppen-build` (`null`: a 404; default: the build it serves).
  */
-function fakeHub({ marker = "self", markerName = "droppen-hub", csp = () => HUB_CSP, serves = build, redirect = () => null, redirectStatus = 308, page = () => null, worker = () => null, missing = () => false, buildInfo } = {}) {
+function fakeHub({ marker = "self", markerName = "droppen-hub", csp = () => HUB_CSP, serves = build, redirect = () => null, redirectStatus = 308, page = () => null, worker = () => null, missing = () => false, buildInfo, onRequest } = {}) {
   const server = createServer((req, res) => {
     const path = new URL(req.url, "http://x").pathname.slice(1);
-    if (missing(`/${path}`)) {
+    onRequest?.(`/${path}`, req);
+    if (missing(`/${path}`, req)) {
       res.statusCode = 404;
       return res.end("not found");
     }
@@ -350,7 +423,7 @@ function fakeHub({ marker = "self", markerName = "droppen-hub", csp = () => HUB_
       res.setHeader("content-type", "text/javascript");
       return res.end(sw);
     }
-    const location = redirect(`/${path}`);
+    const location = redirect(`/${path}`, req);
     if (location) {
       res.writeHead(redirectStatus, { location });
       return res.end();
@@ -367,13 +440,13 @@ function fakeHub({ marker = "self", markerName = "droppen-hub", csp = () => HUB_
     const policy = csp(`/${path}`);
     if (policy?.reportOnly) res.setHeader("content-security-policy-report-only", policy.reportOnly);
     else if (policy !== null) res.setHeader("content-security-policy", policy);
+    const other = page(`/${path}`, req);
+    if (other !== null) return res.end(other);
     if (file) return res.end(readFileSync(join(serves.dist, file.path)));
     if (path.startsWith("assets/")) {
       res.statusCode = 404;
       return res.end("not found");
     }
-    const other = page(`/${path}`);
-    if (other !== null) return res.end(other);
     const origin = marker === "self" ? `ws://${req.headers.host}` : marker;
     res.end(SHELL.replace("<head>", `<head><meta name="${markerName}" content="${origin}" />`));
   });
@@ -537,6 +610,38 @@ describe("verify-web.mjs against a hub", () => {
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /PASS/);
     assert.match(r.out, /worker: +sw\.js lists 1 assets and the shell, as the manifest has them/);
+  });
+
+  test("a host that injects a third-party script only when Accept names text/html fails, naming page and script URL; clean passes", async () => {
+    const BEACON = "https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe";
+    const TAG = `<script defer src="${BEACON}" data-cf-beacon='{"token":"x"}' crossorigin="anonymous"></script>`;
+    const seenAccept = new Map();
+    const record = (path, req) => seenAccept.set(path, String(req.headers.accept ?? ""));
+    const injected = await hub({
+      onRequest: record,
+      page: (path, req) => {
+        if (!String(req.headers.accept ?? "").includes("text/html")) return null;
+        if (path === "/p2p-probe.html") return `${readFileSync(join(dist, "p2p-probe.html"), "utf8")}${TAG}`;
+        if (path === "/" || path === "/signin") {
+          const origin = `ws://${req.headers.host}`;
+          return SHELL.replace("<head>", `<head><meta name="droppen-hub" content="${origin}" />`).replace("</body>", `${TAG}</body>`);
+        }
+        return null;
+      },
+    });
+    const fail = await verify(["--site", injected, "--manifest", manifestFile]);
+    assert.equal(fail.code, 1, fail.out);
+    for (const p of ["/", "/signin", "/p2p-probe.html"]) {
+      assert.match(fail.out, new RegExp(`- ${escapeRegExp(p)}: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`));
+    }
+    for (const p of ["/", "/index.html", "/signin", "/p2p-probe.html"]) {
+      assert.match(seenAccept.get(p) ?? "", /text\/html/, `${p} must be requested with browser Accept`);
+    }
+    for (const p of ["/.well-known/droppen-build", "/assets/app-1.js", "/p2p-probe.js", "/sw.js"]) {
+      assert.doesNotMatch(seenAccept.get(p) ?? "", /text\/html/, `${p} must not be requested as text/html`);
+    }
+    const clean = await verify(["--site", await hub(), "--manifest", manifestFile]);
+    assert.equal(clean.code, 0, clean.out);
   });
 
   test("an attested worker whose integrity table disagrees with the manifest fails", async () => {
@@ -974,7 +1079,7 @@ function fakeSite(dir, app, answer = () => ({})) {
       location: named ?? sent,
       body: named || sent ? "" : readFileSync(found ? names.get(file) : names.get("/404.html")),
       csp: `default-src 'self'; script-src 'self' ${INLINE_HASH}; frame-ancestors 'none'; object-src 'none'`,
-      ...answer(path),
+      ...answer(path, req),
     };
     if (own.refresh) res.setHeader("refresh", own.refresh);
     if (own.location) res.setHeader("location", own.location);
@@ -1016,6 +1121,28 @@ describe("verify-web.mjs against a site host", () => {
     assert.match(r.out, /worker: +\/sw\.js is the retiring worker/);
     assert.match(r.out, /policy: +5 of 5 pages/);
     assert.match(r.out, /4 pages' file names redirect to the pages' addresses on this site, checked there/);
+  });
+
+  test("a custom site host injecting a third-party script only when Accept names text/html keeps its site role and names the script on /, /download, and 404", async () => {
+    const BEACON = "https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe";
+    const TAG = `<script defer src="${BEACON}"></script>`;
+    const r = await check((path, req) => {
+      if (!String(req.headers.accept ?? "").includes("text/html")) return {};
+      if (path === "/") return { body: readFileSync(join(dir, "index.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+      if (path === "/download") return { body: readFileSync(join(dir, "download.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+      if (path.startsWith("/no-such-page-")) return { body: readFileSync(join(dir, "404.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+      return {};
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /role: +a site host: every public page is a file of its own/);
+    for (const re of [
+      new RegExp(`- /: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+      new RegExp(`- /download: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+      new RegExp(`- /no-such-page-[0-9a-f]{16}: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+    ]) {
+      assert.match(r.out, re);
+    }
+    assert.doesNotMatch(r.out, /\/p2p-probe\.html:.*not the same path/);
   });
 
   const changed = Buffer.from(SHELL.replace("<body>", "<body><h1>Download</h1><p>and more</p>"));
@@ -1160,6 +1287,58 @@ globalThis.fetch = (url, init) => {
       const r = await run({ "my.droppen.app": app, "www.droppen.app": app });
       assert.equal(r.code, 1, r.out);
       assert.match(r.out, /FAIL: https:\/\/www\.droppen\.app does not serve the attested build:[\s\S]*- \/download: sha256/);
+    });
+
+    test("a site host injecting a third-party script only when Accept names text/html fails on public pages and 404, and checks redirect targets with text/html", async () => {
+      const BEACON = "https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe";
+      const TAG = `<script defer src="${BEACON}"></script>`;
+      const siteAccept = new Map();
+      const appAccept = new Map();
+      const appWithProbe = await start(
+        fakeHub({
+          marker: "wss://hub.example",
+          onRequest: (path, req) => appAccept.set(path, String(req.headers.accept ?? "")),
+        }),
+      );
+      const injectedSite = await start(
+        fakeSite(dir, MY, (path, req) => {
+          siteAccept.set(path, String(req.headers.accept ?? ""));
+          if (!String(req.headers.accept ?? "").includes("text/html")) return {};
+          if (path === "/") return { body: readFileSync(join(dir, "index.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+          if (path === "/download") return { body: readFileSync(join(dir, "download.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+          if (path.startsWith("/no-such-page-")) return { body: readFileSync(join(dir, "404.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+          return {};
+        }),
+      );
+      const r = await run({ "my.droppen.app": appWithProbe, "www.droppen.app": injectedSite });
+      assert.equal(r.code, 1, r.out);
+      for (const re of [
+        new RegExp(`- /: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+        new RegExp(`- /download: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+        new RegExp(`- /no-such-page-[0-9a-f]{16}: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+      ]) {
+        assert.match(r.out, re);
+      }
+      for (const p of ["/", "/download", "/index.html", "/download.html", "/404", "/404.html", "/link", "/signin", "/sessions", "/move"]) {
+        assert.match(siteAccept.get(p) ?? "", /text\/html/, `site ${p} must be requested with browser Accept`);
+      }
+      for (const p of ["/assets/site-1.js", "/assets/app-1.js", "/p2p-probe.js", "/sw.js", "/sitemap.xml"]) {
+        assert.doesNotMatch(siteAccept.get(p) ?? "", /text\/html/, `site ${p} must not be requested as text/html`);
+      }
+      for (const p of ["/link", "/signin", "/sessions", "/move"]) {
+        assert.match(appAccept.get(p) ?? "", /text\/html/, `redirect target ${p} must be requested with browser Accept`);
+      }
+
+      // Redirect target failing only when Accept names text/html must fail the site host's redirect check too.
+      const pickyApp = await start(
+        fakeHub({
+          marker: "wss://hub.example",
+          missing: (path, req) => path === "/signin" && String(req.headers.accept ?? "").includes("text/html"),
+        }),
+      );
+      const badRedirect = await run({ "www.droppen.app": await start(fakeSite(dir, MY)), "my.droppen.app": pickyApp });
+      assert.equal(badRedirect.code, 1, badRedirect.out);
+      assert.match(badRedirect.out, /- \/signin: sent on to https:\/\/my\.droppen\.app, which does not answer it itself: .*HTTP 404/);
     });
   });
 

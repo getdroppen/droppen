@@ -49,6 +49,12 @@
 //   3. fetches every file the manifest lists, and the shell at the routes any
 //      host serves it on (the app's `/`, `/link`, `/signin`, `/sessions`,
 //      `/move`; the site's `/security`, `/download`), and compares sha256s.
+//      Pages (the shell, HTML files, public pages, the 404 page, and app
+//      routes) are fetched with a browser navigation `Accept` header
+//      (`text/html,application/xhtml+xml,…`) so host-side HTML injection
+//      triggered by `Accept: text/html` is seen; when a page differs and
+//      contains an external `<script src="…">`, the failure names the page
+//      and the script URL.
 //      Nothing is followed: an answer that redirects passes only when it
 //      sends the browser to the same path on another site this run checks,
 //      where that is checked in turn (droppen.app's `/` goes to www, www's
@@ -138,6 +144,12 @@ export const RETIRING_WORKER =
   'self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",e=>e.waitUntil((async()=>{for(const k of await caches.keys())await caches.delete(k);await self.registration.unregister();})()));\n';
 // Nothing about whoever runs this goes out: no cookies, no tokens, this header.
 const HEADERS = { "user-agent": "droppen-verify-web/1" };
+/**
+ * What a browser sends in `Accept` when opening a web page (the Fetch
+ * standard's navigation value). Hosting features such as analytics injection
+ * can alter HTML only when `Accept` names `text/html`.
+ */
+export const PAGE_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const GITHUB_API = process.env.DROPPEN_VERIFY_GITHUB_API || "https://api.github.com";
 const GITHUB = process.env.DROPPEN_VERIFY_GITHUB || "https://github.com";
 
@@ -549,6 +561,40 @@ export function inlineHashes(html) {
 }
 
 /**
+ * External `<script src="…">` URLs in `html` whose origin differs from
+ * `pageUrl`'s: none of the attested pages load scripts from another origin,
+ * so any found on a page that failed the byte check explain what was added.
+ * Diagnostic only (the sha256 check decides pass/fail): URLs inside HTML
+ * comments or inline script strings are also reported, and a `>` inside an
+ * attribute value before `src` can hide `src` here while sha256 still fails.
+ */
+export function externalScripts(html, pageUrl) {
+  const base = new URL(pageUrl);
+  const text = Buffer.isBuffer(html) ? html.toString("utf8") : String(html);
+  const found = new Set();
+  for (const m of text.matchAll(/<script\b[^<>]*?\ssrc\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)'|([^\s"'<>]+))/gi)) {
+    const raw = (m[1] ?? m[2] ?? m[3]).trim().replaceAll("&amp;", "&");
+    if (!raw || !URL.canParse(raw, base)) continue;
+    const resolved = new URL(raw, base);
+    if (resolved.origin !== base.origin) found.add(resolved.href);
+  }
+  return [...found];
+}
+
+const MAX_REPORTED_SCRIPTS = 3;
+const MAX_SCRIPT_URL_LENGTH = 200;
+
+/** Format external script URLs for a failure line: at most 3, each truncated if long. */
+export function formatExternalScripts(urls) {
+  if (!urls.length) return "";
+  const shown = urls
+    .slice(0, MAX_REPORTED_SCRIPTS)
+    .map((u) => (u.length > MAX_SCRIPT_URL_LENGTH ? `${u.slice(0, MAX_SCRIPT_URL_LENGTH - 1)}…` : u));
+  const more = urls.length > MAX_REPORTED_SCRIPTS ? ` (and ${urls.length - MAX_REPORTED_SCRIPTS} more)` : "";
+  return `; unexpected external <script>: ${shown.join(", ")}${more}`;
+}
+
+/**
  * The policies of a header (comma-separated, each enforced), each as its
  * directives: lowercase name → sources. A repeated directive is ignored: the
  * first one counts.
@@ -842,6 +888,8 @@ async function main(argv) {
 async function isSiteHost(site, manifest) {
   if (!manifest.site || site === APP_HOST) return false;
   if (site === SITE_HOST) return true;
+  // Probe without PAGE_ACCEPT: this only identifies the host's role; `/` is
+  // fetched again with PAGE_ACCEPT during the checks so any HTML injection is caught.
   const sent = await get(`${site}/`).catch((error) => {
     if (error instanceof Unchecked) throw error;
     return null;
@@ -938,9 +986,11 @@ async function checkSite(opts, site, memo) {
   const pagesServed = new Set();
   const results = await pool(checks, 6, async (c) => {
     const label = c.asWorker ? `${c.url} (Service-Worker: script)` : c.url;
+    const isPage = Boolean(c.isShell || c.elsewhere || c.want?.path.endsWith(".html"));
+    const headers = c.asWorker ? { "service-worker": "script" } : isPage ? { accept: PAGE_ACCEPT } : {};
     let got;
     try {
-      got = await get(`${site}${c.url}`, { status: c.missing ? 404 : 200, headers: c.asWorker ? { "service-worker": "script" } : {} });
+      got = await get(`${site}${c.url}`, { status: c.missing ? 404 : 200, headers });
     } catch (error) {
       if (error instanceof Unchecked) return `unreachable ${label}: ${error.message}`;
       // A route a static server does not answer is not a different shell.
@@ -966,7 +1016,7 @@ async function checkSite(opts, site, memo) {
         if (c.elsewhere) {
           // An answer there that is not the app's own page (sent on once more, or back; not there at all) is one no check reads.
           try {
-            await get(`${to}${c.url}`);
+            await get(`${to}${c.url}`, { headers: { accept: PAGE_ACCEPT } });
           } catch (there) {
             if (there instanceof Unchecked) return `unreachable ${label}: ${there.message}`;
             return `${label}: sent on to ${to}, which does not answer it itself: ${there.message}`;
@@ -1010,7 +1060,10 @@ async function checkSite(opts, site, memo) {
     if (same && !wrongHub && c.route && c.url === "/") rootShell = body;
     if (wrongHub) markerFailures.push(`${c.url}: ${wrongHub}`);
     if (same) matched++;
-    return same ? null : `${label}: sha256 ${hash}, attested ${c.want.sha256}${c.isShell ? " (after removing the hub marker)" : ""}`;
+    if (same) return null;
+    const injected = page ? externalScripts(body, `${site}${c.url}`) : [];
+    const extra = formatExternalScripts(injected);
+    return `${label}: sha256 ${hash}, attested ${c.want.sha256}${c.isShell ? " (after removing the hub marker)" : ""}${extra}`;
   });
   const differing = results.filter(Boolean);
   if (indexRedirected) {
