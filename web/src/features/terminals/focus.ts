@@ -1,11 +1,22 @@
 import { viewHeld } from "@/lib/view-hold";
 
 /**
- * Keyboard-owning overlays: modal dialogs, alert dialogs, menus, listboxes
- * (select / combobox / search matches), and the voice modal. Hover tooltips
- * (`RailHint` / `Tooltip`, which set `data-popup-open` on their trigger) and
- * hover-opened info popovers are intentionally excluded so resting the pointer
- * on a nav icon never blocks terminal focus or the escape chord.
+ * Keyboard-owning overlays matched by DOM query:
+ * - `[role="dialog"][aria-modal="true"]` / `[role="alertdialog"][aria-modal="true"]`
+ *   match hand-built modals such as the image lightbox and plugin frame dialogs.
+ *   Base UI `Dialog` and `Popover` do not set `aria-modal`; while open they move
+ *   focus inside the popup so `canClaimTerminalFocus` (and rename prompts via
+ *   `viewHeld()`) already avoid stealing focus from them.
+ * - `[role="menu"]`, `[role="listbox"]`, and `[data-voice-dialog]` match menus,
+ *   select/combobox/search listboxes, and the voice modal.
+ *
+ * Hover tooltips (`RailHint` / `Tooltip`, which set `data-popup-open` on their
+ * trigger) and hover-opened info popovers are intentionally excluded so resting
+ * the pointer on a nav icon never blocks terminal focus or the escape chord.
+ *
+ * Candidates inside a `hidden` or `inert` subtree (such as Base UI `Select` /
+ * `Combobox` listboxes kept mounted while closed) are ignored by
+ * {@link hasBlockingOverlay}.
  */
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"][aria-modal="true"]',
@@ -28,13 +39,16 @@ export function isTouchOrMobile(
   return win.matchMedia("(pointer: coarse)").matches || win.matchMedia("(max-width: 767.98px)").matches;
 }
 
-/** Whether a modal dialog, rename prompt, context menu, or held overlay is open. */
+/** Whether a blocking modal dialog, menu, listbox, or held overlay is open. */
 export function hasBlockingOverlay(
   doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
 ): boolean {
   if (viewHeld()) return true;
   if (!doc) return false;
-  return doc.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null;
+  for (const el of doc.querySelectorAll(BLOCKING_OVERLAY_SELECTOR)) {
+    if (!el.closest("[hidden], [inert]")) return true;
+  }
+  return false;
 }
 
 /**

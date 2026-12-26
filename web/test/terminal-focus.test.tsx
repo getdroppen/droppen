@@ -138,6 +138,8 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const router = await import("@tanstack/react-router");
 const { createRoot } = await import("react-dom/client");
 const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
+const { RailHint } = await import("../src/components/ui/rail-hint.js");
+const { SelectField } = await import("../src/components/ui/select.js");
 const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
@@ -1093,7 +1095,7 @@ test("moving focus to another control while a terminal is creating prevents focu
   assert.equal(document.activeElement, otherInput, "terminal finishing creation must not steal focus from another control");
 });
 
-test("hover tooltip with data-popup-open does not block terminal focus or escape chord", async (t) => {
+test("real RailHint hover tooltip does not block terminal focus or escape chord", async (t) => {
   const list = [makeTerminalInfo("term-tip", "tip-shell")];
   const transport: Transport = {
     fetch: async (request: Request) => {
@@ -1105,16 +1107,37 @@ test("hover tooltip with data-popup-open does not block terminal focus or escape
     openSocket: () => new FakeTerminalSocket(true),
   };
 
-  // Simulate Base UI RailHint / Tooltip open while hovering a nav icon.
-  const navTrigger = document.body.appendChild(document.createElement("button"));
-  navTrigger.setAttribute("data-popup-open", "");
-  const tooltipPopup = document.body.appendChild(document.createElement("div"));
-  tooltipPopup.setAttribute("data-rail-hint", "");
-  tooltipPopup.textContent = "Sessions";
-  t.after(() => {
-    navTrigger.remove();
-    tooltipPopup.remove();
+  const hintHost = document.body.appendChild(document.createElement("div"));
+  const hintRoot = createRoot(hintHost);
+  t.after(async () => {
+    await act(async () => hintRoot.unmount());
+    hintHost.remove();
+    document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
   });
+  await act(async () => {
+    hintRoot.render(
+      <RailHint label="Sessions" render={<button type="button" data-testid="rail-nav" />}>
+        S
+      </RailHint>,
+    );
+    await flush(20);
+  });
+
+  const navTrigger = hintHost.querySelector<HTMLButtonElement>('[data-testid="rail-nav"]')!;
+  assert.ok(navTrigger, "RailHint trigger rendered");
+  await act(async () => {
+    navTrigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    navTrigger.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
+    navTrigger.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    navTrigger.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: false }));
+    navTrigger.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true }));
+    await flush(450);
+  });
+  await until(
+    "real RailHint tooltip opened on hover",
+    () => navTrigger.hasAttribute("data-popup-open") && Boolean(document.querySelector("[data-rail-hint]")),
+    1500,
+  );
 
   const app = await mountTerminalsApp(t, { transport });
   await until("row rendered", () => (app.host.textContent ?? "").includes("tip-shell"));
@@ -1127,25 +1150,147 @@ test("hover tooltip with data-popup-open does not block terminal focus or escape
     await flush(60);
   });
   const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-tip"] .xterm-helper-textarea')!;
-  assert.equal(document.activeElement, ta, "hover tooltip must not block auto-focusing selected terminal");
+  assert.equal(document.activeElement, ta, "real RailHint hover tooltip must not block auto-focusing selected terminal");
 
   await act(async () => {
     dispatchEscapeChord(ta, currentIsMac());
     await flush(20);
   });
-  assert.equal(document.activeElement, row, "hover tooltip must not block leaving terminal with escape chord");
+  assert.equal(document.activeElement, row, "real RailHint hover tooltip must not block leaving terminal with escape chord");
 });
 
-test("open menu, listbox, and modal dialog still block terminal focus stealing", async (t) => {
+test("real SelectField does not block after focus+blur, and still blocks while open", async (t) => {
+  const list = [makeTerminalInfo("term-sel", "select-shell")];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals") return Response.json({ terminals: list });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  const selectHost = document.body.appendChild(document.createElement("div"));
+  const selectRoot = createRoot(selectHost);
+  t.after(async () => {
+    await act(async () => selectRoot.unmount());
+    selectHost.remove();
+    document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
+  });
+
+  function SelectHarness() {
+    const [val, setVal] = React.useState("high");
+    return (
+      <SelectField
+        aria-label="effort"
+        value={val}
+        options={[
+          { value: "low", label: "low" },
+          { value: "high", label: "high" },
+        ]}
+        onValueChange={setVal}
+      />
+    );
+  }
+
+  await act(async () => {
+    selectRoot.render(<SelectHarness />);
+    await flush(20);
+  });
+
+  // Focus the real Base UI Select trigger once, then leave it: Base UI force-mounts
+  // a closed listbox wrapped in a hidden/inert positioner.
+  const trigger = selectHost.querySelector<HTMLElement>('[role="combobox"]')!;
+  assert.ok(trigger, "SelectField trigger rendered");
+  await act(async () => {
+    trigger.focus();
+    await flush(30);
+    trigger.blur();
+    await flush(30);
+  });
+  const closedListbox = document.querySelector<HTMLElement>('[role="listbox"]');
+  assert.ok(closedListbox, "Base UI Select force-mounted its closed listbox after trigger focus");
+  assert.ok(closedListbox.closest("[hidden], [inert]"), "closed Select listbox lives inside hidden/inert wrapper");
+
+  // With the Select closed, auto-focus and escape chord must both still work.
+  const app = await mountTerminalsApp(t, { transport });
+  await until("row rendered", () => (app.host.textContent ?? "").includes("select-shell"));
+  const row = [...app.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("select-shell"),
+  )!;
+
+  await act(async () => {
+    click(row);
+    await flush(60);
+  });
+  const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-sel"] .xterm-helper-textarea')!;
+  assert.equal(document.activeElement, ta, "closed SelectField must not block terminal auto-focus");
+
+  await act(async () => {
+    dispatchEscapeChord(ta, currentIsMac());
+    await flush(20);
+  });
+  assert.equal(document.activeElement, row, "closed SelectField must not block escape chord out of terminal");
+
+  await act(async () => {
+    dispatchEscapeChord(row, currentIsMac());
+    await flush(20);
+  });
+  assert.equal(document.activeElement, ta, "closed SelectField must not block escape chord back into terminal");
+
+  // Now open the real SelectField: the open listbox must block both escape chord and auto-focus.
+  await act(async () => {
+    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", button: 0 }));
+    trigger.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await flush(20);
+    trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "mouse", button: 0 }));
+    trigger.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+    trigger.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    await flush(40);
+  });
+  await until("real SelectField listbox opened", () =>
+    [...document.querySelectorAll<HTMLElement>('[role="listbox"]')].some((el) => !el.closest("[hidden], [inert]")),
+  );
+
+  // Even if focus drops to body while the Select is open, neither escape chord nor a new focusToken may steal focus.
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  await act(async () => {
+    dispatchEscapeChord(document.body, currentIsMac());
+    await flush(20);
+  });
+  assert.notEqual(document.activeElement, ta, "open SelectField must block escape chord from focusing terminal");
+
+  const paneHost = document.body.appendChild(document.createElement("div"));
+  const paneRoot = createRoot(paneHost);
+  t.after(async () => {
+    await act(async () => paneRoot.unmount());
+    paneHost.remove();
+  });
+  await act(async () => {
+    paneRoot.render(
+      <MachineProvider machine={LOCAL}>
+        <XtermPane id="term-select-open" visible focusToken={201} />
+      </MachineProvider>,
+    );
+    await flush(60);
+  });
+  const openTa = paneHost.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
+  assert.ok(openTa, "xterm mounted while Select open");
+  assert.notEqual(document.activeElement, openTa, "open SelectField must block terminal auto-focus");
+});
+
+test("open menu and modal dialog block focus stealing, while hidden/inert wrappers do not", async (t) => {
   harness.openLocalMachine({
     fetch: async () => Response.json({}),
     socketUrl: async (p) => p,
     openSocket: () => new FakeTerminalSocket(true),
   });
 
-  const cases: Array<{ label: string; make: () => HTMLElement }> = [
+  const cases: Array<{ label: string; make: () => HTMLElement; shouldBlock: boolean }> = [
     {
-      label: "menu",
+      label: "open menu",
+      shouldBlock: true,
       make: () => {
         const el = document.createElement("div");
         el.setAttribute("role", "menu");
@@ -1153,20 +1298,38 @@ test("open menu, listbox, and modal dialog still block terminal focus stealing",
       },
     },
     {
-      label: "listbox",
-      make: () => {
-        const el = document.createElement("div");
-        el.setAttribute("role", "listbox");
-        return el;
-      },
-    },
-    {
-      label: "modal dialog",
+      label: "open modal dialog",
+      shouldBlock: true,
       make: () => {
         const el = document.createElement("div");
         el.setAttribute("role", "dialog");
         el.setAttribute("aria-modal", "true");
         return el;
+      },
+    },
+    {
+      label: "hidden menu wrapper",
+      shouldBlock: false,
+      make: () => {
+        const wrap = document.createElement("div");
+        wrap.setAttribute("hidden", "");
+        const el = document.createElement("div");
+        el.setAttribute("role", "menu");
+        wrap.appendChild(el);
+        return wrap;
+      },
+    },
+    {
+      label: "inert modal dialog wrapper",
+      shouldBlock: false,
+      make: () => {
+        const wrap = document.createElement("div");
+        wrap.setAttribute("inert", "");
+        const el = document.createElement("div");
+        el.setAttribute("role", "dialog");
+        el.setAttribute("aria-modal", "true");
+        wrap.appendChild(el);
+        return wrap;
       },
     },
   ];
@@ -1181,14 +1344,18 @@ test("open menu, listbox, and modal dialog still block terminal focus stealing",
       await act(async () => {
         paneRoot.render(
           <MachineProvider machine={LOCAL}>
-            <XtermPane id={`term-blocked-${c.label}`} visible focusToken={++token} />
+            <XtermPane id={`term-overlay-${token + 1}`} visible focusToken={++token} />
           </MachineProvider>,
         );
         await flush(60);
       });
       const ta = paneHost.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
       assert.ok(ta, `${c.label}: xterm mounted`);
-      assert.notEqual(document.activeElement, ta, `open ${c.label} must block terminal auto-focus`);
+      if (c.shouldBlock) {
+        assert.notEqual(document.activeElement, ta, `${c.label} must block terminal auto-focus`);
+      } else {
+        assert.equal(document.activeElement, ta, `${c.label} must not block terminal auto-focus`);
+      }
     } finally {
       await act(async () => paneRoot.unmount());
       paneHost.remove();
