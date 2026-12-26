@@ -24,6 +24,13 @@ const GONE_SESSION = "claude/sess-archived-notes";
 /** The session of the one run whose first turn is still going. */
 export const RUNNING_SESSION = "acp/sess-release-notes";
 
+/** The session of the task whose gateway leaves auto mode's checks unanswered. */
+export const UNCHECKED_SESSION = "claude/sess-gateway-changelog";
+
+/** What a device writes down for a turn that failed on that. */
+export const UNCHECKED_ERROR =
+  "Some actions did not run: auto mode's check was unavailable. The account or gateway may not support it. Use acceptEdits: commands wait for approval.";
+
 /** The next time `expr` names, on a clock `aheadMinutes` ahead of this browser's. */
 export function nextRunOf(expr: string, now: number, aheadMinutes = 0): string | null {
   const ahead = aheadMinutes * MINUTE;
@@ -181,6 +188,7 @@ export function createScheduleFixture(clock: DeviceClock = createClock()): Sched
   const gone = "sched-archived-target";
   const unread = "sched-report-lost";
   const build = "sched-build-runner";
+  const changelog = "sched-changelog-draft";
 
   const schedules: Schedule[] = [
     withRuns(
@@ -306,6 +314,28 @@ export function createScheduleFixture(clock: DeviceClock = createClock()): Sched
           error: "the working directory does not exist: /Users/alex/code/shop-api/packages/checkout/benchmarks/webhook-retry",
         }),
       ],
+    ),
+    withRuns(
+      schedule(clock, {
+        id: changelog,
+        name: "Changelog draft",
+        trigger: { cron: "0 7 * * *" },
+        action: start({
+          source: "claude",
+          cwd: SYNTHETIC_PROJECTS.docsSite,
+          prompt: "Collect yesterday's merged changes and draft the changelog entry.",
+          account: "acct-claude-team",
+          permission: "auto",
+        }),
+      }),
+      [2, 1].map((n) =>
+        run(clock, changelog, n, daily(2 - n) + 2 * 60 * MINUTE, {
+          sessionRef: UNCHECKED_SESSION,
+          outcome: "error",
+          error: UNCHECKED_ERROR,
+          durationMs: 21_000,
+        }),
+      ),
     ),
     schedule(clock, {
       id: "sched-once-cleanup",

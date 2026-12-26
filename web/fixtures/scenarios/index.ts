@@ -30,6 +30,7 @@ import {
   createStreamingSessions,
   createToolShowcaseSessions,
   createTurnRunningSessions,
+  createUncheckedSession,
   createWorkspaceSessions,
 } from "../datasets/sessions-rich";
 import {
@@ -139,7 +140,8 @@ function mcpSettings(clock: Clock, mode: McpMode) {
 
 /** The settings with the workspace's sessions behind them, so the tasks that name a session find it. */
 function schedulesSettings(clock: Clock): MockServerState {
-  const state = replaceSessions(populateRichSettings(createDefaultMockState(clock), clock), createWorkspaceSessions(clock));
+  const sessions = [createUncheckedSession(clock), ...createWorkspaceSessions(clock)];
+  const state = replaceSessions(populateRichSettings(createDefaultMockState(clock), clock), sessions);
   // One run's session is still in the turn the run started.
   const working = state.sessions.get(RUNNING_SESSION)!;
   working.summary = {
@@ -231,6 +233,8 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   },
 
   "session-schedules": schedulesSettings,
+
+  "session-auto-mode": schedulesSettings,
 
   "session-new": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 

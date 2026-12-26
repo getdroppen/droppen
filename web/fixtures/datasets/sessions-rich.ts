@@ -13,6 +13,7 @@ import {
   SYNTHETIC_HOST,
   SYNTHETIC_PROJECTS,
 } from "./common";
+import { UNCHECKED_ERROR, UNCHECKED_SESSION } from "./schedules";
 import {
   createCoreSessions,
   createResident,
@@ -1395,4 +1396,72 @@ export function createErrorSessions(clock: Clock = createClock()): SessionRecord
   });
 
   return [cliErrorRecord, offlineRecord, openingRecord, noCopyRecord];
+}
+
+/**
+ * A session a scheduled task started on a gateway that leaves auto mode's
+ * safety check unanswered: its one command was refused, and the turn failed.
+ */
+export function createUncheckedSession(clock: Clock = createClock()): SessionRecord {
+  const [, id] = UNCHECKED_SESSION.split("/") as [string, string];
+  const refused =
+    "Auto mode could not evaluate this action and is blocking it for safety — run with --debug for details. This is not a judgment that the action is unsafe.";
+  return createSessionRecord(
+    createSessionSummary(
+      {
+        id,
+        source: "claude",
+        title: "Changelog draft",
+        cwd: SYNTHETIC_PROJECTS.docsSite,
+        gitBranch: "main",
+        accountId: "acct-claude-team",
+        updatedAt: clock.minutesAgo(3),
+        createdAt: clock.minutesAgo(4),
+        sizeBytes: 9_600,
+      },
+      clock,
+    ),
+    [
+      createTranscriptItem({
+        role: "user",
+        kind: "text",
+        text: "Collect yesterday's merged changes and draft the changelog entry.",
+        timestamp: clock.minutesAgo(4),
+      }),
+      createTranscriptItem({
+        role: "assistant",
+        kind: "tool_use",
+        toolName: "Bash",
+        toolUseId: "tu-unchecked-bash",
+        text: "git log --since=yesterday --merges --oneline",
+        detail: "git log --since=yesterday --merges --oneline",
+        timestamp: clock.minutesAgo(4),
+      }),
+      createTranscriptItem({
+        role: "user",
+        kind: "tool_result",
+        toolName: "Bash",
+        resultOf: "tu-unchecked-bash",
+        isError: true,
+        text: refused,
+        detail: refused,
+        timestamp: clock.minutesAgo(4),
+      }),
+      createTranscriptItem({
+        role: "assistant",
+        kind: "text",
+        text: "I could not read the merge history, so there is no draft yet. Nothing was changed.",
+        timestamp: clock.minutesAgo(3),
+      }),
+    ],
+    {
+      injection: {
+        state: "failed",
+        interrupted: false,
+        error: UNCHECKED_ERROR,
+        startedAt: clock.minutesAgo(4),
+        finishedAt: clock.minutesAgo(3),
+      },
+    },
+  );
 }

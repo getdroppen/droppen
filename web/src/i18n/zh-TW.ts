@@ -940,6 +940,18 @@ export const zhTW: Record<string, string> = {
   "Once this is saved, the old one is switched off.": "儲存後，舊的那個會關掉。",
   "Every run of this task uses {{permission}}: nothing it does is asked about first.":
     "這個任務每次都會用 {{permission}} 執行，中間不會問你。",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "有些操作沒有執行：auto 模式的安全檢查無法使用，這個帳號或閘道可能不支援它。",
+  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
+    "acceptEdits 不需要這個檢查，但遇到要核准的指令會停下來等你：",
+  "use acceptEdits": "改用 acceptEdits",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "權限沒有改成，仍是 {{mode}}：{{reason}}",
+  "The permission is now {{mode}}. Ask it to try again.": "權限現在是 {{mode}}，可以讓它重試了。",
+  "A scheduled task started this session. Change the permission under the task's prompt too:":
+    "這個工作階段是排程任務開的。任務提示詞下方的權限也要改：",
+  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
+    "把任務提示詞下方的權限改成 acceptEdits。之後改檔案不用問，但遇到要核准的指令會停下來等你，你不在時可能跑不完。",
   "save all the same": "仍然儲存",
   "go back": "返回",
   "Leave without saving? What you changed here is lost.": "不儲存就離開？這裡改過的內容會丟掉。",
