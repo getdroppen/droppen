@@ -313,6 +313,22 @@ export function appHost(): string {
 }
 
 /**
+ * The app's full origin (`https://my.droppen.app`), for links and QR codes:
+ * the hub's app host, else its own origin in web form, else this page's
+ * origin in cloud mode, else `https://droppen.app`.
+ */
+export function appWebOrigin(): string {
+  const app = state.hosts?.app ?? (state.hosts ? webOf(state.hosts.origin) : null);
+  if (app) return app;
+  try {
+    if (hubOrigin() && globalThis.location?.origin && globalThis.location.origin !== "null") return globalThis.location.origin;
+  } catch {
+    // no document
+  }
+  return `https://${appHost()}`;
+}
+
+/**
  * The hub address a device that runs AI is given (`DROPPEN_HUB`, `--hub`):
  * the hub's origin when it names one, else the marker the page has
  * (`wss://…`), each in its web form.

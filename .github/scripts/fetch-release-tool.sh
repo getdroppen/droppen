@@ -21,8 +21,10 @@
 #                                 the head of every AppImage, which appimagetool
 #                                 would otherwise download from `continuous`
 # <platform>  the Rust target the program is for (aarch64-apple-darwin, the
-#             macOS runners', by default); the AppImage tools are for
-#             x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu only.
+#             macOS runners', by default); cargo-about also accepts
+#             x86_64-unknown-linux-musl (upstream's Linux archive), and the
+#             AppImage tools are for x86_64-unknown-linux-gnu and
+#             aarch64-unknown-linux-gnu only.
 #
 # The program goes in <dest>/bin under the name its user looks for:
 # cargo-about, cargo-tauri, and for the AppImage tools the names in the
@@ -49,7 +51,7 @@ die() { printf 'fetch-release-tool: %s: %s\n' "$TOOL" "$*" >&2; exit 1; }
 upstream_url() { # tool, version, platform
   local arch=${3%%-*}
   case "$1:$3" in
-    cargo-about:*) printf 'https://github.com/EmbarkStudios/cargo-about/releases/download/%s/cargo-about-%s-%s.tar.gz\n' "$2" "$2" "$3" ;;
+    cargo-about:aarch64-apple-darwin | cargo-about:x86_64-apple-darwin | cargo-about:x86_64-unknown-linux-musl) printf 'https://github.com/EmbarkStudios/cargo-about/releases/download/%s/cargo-about-%s-%s.tar.gz\n' "$2" "$2" "$3" ;;
     tauri-cli:*-apple-darwin) printf 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v%s/cargo-tauri-%s.zip\n' "$2" "$3" ;;
     tauri-cli:*-unknown-linux-gnu) printf 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v%s/cargo-tauri-%s.tgz\n' "$2" "$3" ;;
     linuxdeploy:*-unknown-linux-gnu) printf 'https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-%s/linuxdeploy-%s.AppImage\n' "$2" "$arch" ;;
@@ -67,7 +69,11 @@ case "$TOOL" in
   *) die "not a tool of .github/release-tools.lock" ;;
 esac
 [ -z "$PINNED" ] || [[ "$PINNED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "cannot read the version the source pins (got '$PINNED')"
-[[ "$PLATFORM" =~ ^(aarch64|x86_64)-(apple-darwin|unknown-linux-gnu)$ ]] || die "$PLATFORM is not a platform the release builds on"
+case "$TOOL:$PLATFORM" in
+  cargo-about:x86_64-unknown-linux-musl) ;;
+  *:aarch64-apple-darwin | *:x86_64-apple-darwin | *:aarch64-unknown-linux-gnu | *:x86_64-unknown-linux-gnu) ;;
+  *) die "$PLATFORM is not a platform the release builds on" ;;
+esac
 ARCH=${PLATFORM%%-*}
 LINE=$(awk -v tool="$TOOL" -v platform="$PLATFORM" '!/^#/ && $1 == tool && $3 == platform' "$LOCK")
 [ -n "$LINE" ] || die "no line for $PLATFORM in $LOCK"

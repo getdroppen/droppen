@@ -556,7 +556,7 @@ W 轮询到 `proved` 后检查两件事：证明成立；**并且**证明里的�
 1. 写钥环 `mk/A/0/<UK 轮>/<W>`；把 `MK_A` 交给 S 的 agent（与今天相同）。
 2. 若 A **非 admin**：把每台其它 host 的每一轮 `MK` 封给 A（信箱用途 2），A 才能控制它们、读它们的副本。若 A **是 admin**：改为把 `UK` 各轮封给 A（用途 1，与配对相同）。
 3. 为新链头签 `ATTEST`。
-4. 调用 `postMessage({t:"rh-link/done", v:1, nonce, account, email, device: "A"}, cb)`，2 秒后关窗。
+4. 调用 `postMessage({t:"rh-link/done", v:1, nonce, account, email, device: "A"}, cb)`，窗口留着，显示下一步，由用户关闭。
 
 **已注册的电脑（用命令行注册过的）**
 

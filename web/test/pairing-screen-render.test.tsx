@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { type FakeNode, find, installLiveDom, waitFor } from "./live-dom.js";
 
-Object.assign(globalThis, { location: { pathname: "/", search: "", hash: "", reload: () => undefined, replace: () => undefined } });
+Object.assign(globalThis, { location: { host: "droppen.app", pathname: "/", search: "", hash: "", reload: () => undefined, replace: () => undefined } });
 const container = installLiveDom();
 
 const { createRoot } = await import("react-dom/client");
@@ -21,6 +21,7 @@ const { renderToStaticMarkup } = await import("react-dom/server");
 const { I18nextProvider } = await import("react-i18next");
 const { default: i18n } = await import("./i18n-all.js");
 const { CodeShown, PairingScreen, PairingStopped, pairingActions } = await import("../src/features/cloud/pairing-screen.js");
+const { setHostMode } = await import("../src/lib/hub/hosts.js");
 const { formatCountdown } = await import("../src/lib/format.js");
 const { AuthScreen } = await import("../src/features/cloud/cloud-app.js");
 const { PAIRING_RESUME_KEY } = await import("../src/features/cloud/sign-out.js");
@@ -335,6 +336,27 @@ test("a device that manages the account has no window: its code tab opens a code
     assert.doesNotMatch(m.shown(), /fresh sign-in|sign in again/);
   } finally {
     m.root.unmount();
+  }
+});
+
+test("the pairing screen includes the configured app address on both QR and code tabs", async () => {
+  setHostMode({ origin: "wss://api.selfhosted.test", app: "https://my.selfhosted.test", site: null, apexMode: "app" }, "app");
+  try {
+    const codeEn = text(await draw(<CodeShown state={{ kind: "code", code: "12345678", fingerprint: "ABCD-EFGH", expiresMs: 0 }} again={false} codeLeftMs={5 * MIN} windowLeftMs={25 * MIN} onRestart={noop} />, "en"));
+    assert.ok(codeEn.includes("open my.selfhosted.test → my devices → add a device → add a browser or phone → enter a code"), codeEn);
+    const codeZh = text(await draw(<CodeShown state={{ kind: "code", code: "12345678", fingerprint: "ABCD-EFGH", expiresMs: 0 }} again={false} codeLeftMs={5 * MIN} windowLeftMs={25 * MIN} onRestart={noop} />, "zh-CN"));
+    assert.ok(codeZh.includes("打开 my.selfhosted.test → 我的设备 → 添加设备 → 添加浏览器或手机 → 输入数字码"), codeZh);
+
+    const { account } = browser({ registeredAgoMs: 2 * MIN });
+    const m = await mount(<PairingScreen account={account} onPaired={noop} onPending={noop} onSignOut={noop} />, "en");
+    try {
+      await waitFor(() => m.shown().includes("scan this code"));
+      assert.ok(m.shown().includes("open my.selfhosted.test → my devices → add a device → add a browser or phone"), m.shown());
+    } finally {
+      m.root.unmount();
+    }
+  } finally {
+    setHostMode(null);
   }
 });
 
