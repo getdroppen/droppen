@@ -228,15 +228,17 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
             {creating ? <CircleNotchIcon className="size-3.5 animate-spin text-muted" /> : <SquaresFourIcon className="size-3.5 text-muted" />}
             {t("screen")}
           </DropdownMenuItem>
-          {(Object.keys(APP_ICONS) as (keyof typeof APP_ICONS)[]).map((type) => {
-            const Icon = APP_ICONS[type];
-            return (
-              <DropdownMenuItem key={type} disabled={pending} onClick={() => create.mutate(type)} className="gap-2">
-                <Icon className="size-3.5 text-muted" />
-                {create.isPending ? t("starting…") : "vscode"}
-              </DropdownMenuItem>
-            );
-          })}
+          {/* Embedded app frames (`/embed/<id>/`) are not bridged through the cloud tunnel yet. */}
+          {!isCloud() &&
+            (Object.keys(APP_ICONS) as (keyof typeof APP_ICONS)[]).map((type) => {
+              const Icon = APP_ICONS[type];
+              return (
+                <DropdownMenuItem key={type} disabled={pending} onClick={() => create.mutate(type)} className="gap-2">
+                  <Icon className="size-3.5 text-muted" />
+                  {create.isPending ? t("starting…") : "vscode"}
+                </DropdownMenuItem>
+              );
+            })}
         </DropdownMenuContent>
       </DropdownMenu>
       <CodeServerMissingDialog open={codeServerMissing} onOpenChange={setCodeServerMissing} />
@@ -343,16 +345,17 @@ function UnreadTitle() {
 }
 
 /** Whether a keep-alive screen or app iframe overlays the routed main outlet. */
-export function isMainOutletCovered(pathname: string): boolean {
-  return /^\/(?:screens|apps)\/[\w-]+/.test(pathname);
+export function isMainOutletCovered(pathname: string, cloud = isCloud()): boolean {
+  return cloud ? /^\/screens\/[\w-]+/.test(pathname) : /^\/(?:screens|apps)\/[\w-]+/.test(pathname);
 }
 
 /** The routed view plus the keep-alive app iframes and screens layered over it. */
 function MainOutlet() {
+  const cloud = isCloud();
   // When an app iframe or persistent screen overlays the routed view, mark the
   // underlying route hidden so backgrounded transcripts pause timers and renders.
   const overlayActive = useRouterState({
-    select: (s) => isMainOutletCovered(s.location.pathname),
+    select: (s) => isMainOutletCovered(s.location.pathname, cloud),
   });
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -361,7 +364,8 @@ function MainOutlet() {
           <Outlet />
         </RoutedViewBoundary>
       </PaneVisibilityProvider>
-      <AppFrames />
+      {/* Embedded app frames (`/embed/<id>/`) are not bridged through the cloud tunnel yet. */}
+      {!cloud && <AppFrames />}
       <ScreenFrames />
     </div>
   );
@@ -576,7 +580,8 @@ function RootLayoutInner() {
               <GearIcon className="size-4" />
             </RailHint>
             <ScreensRail />
-            <AppsRail />
+            {/* Embedded app frames (`/embed/<id>/`) are not bridged through the cloud tunnel yet. */}
+            {!isCloud() && <AppsRail />}
             <RailNew routeMachine={routeMachine} />
           </div>
           <div className="flex items-center max-[480px]:gap-[4px] max-md:flex-row min-[480px]:max-md:gap-2 md:flex-col">
