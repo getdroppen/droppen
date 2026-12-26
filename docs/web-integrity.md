@@ -26,7 +26,9 @@ droppen.app 的网页由运营者下发：`droppen.app` 由闭源的 Hub 下发�
 
 ## 2. 怎么验证
 
-需要 Node 20 以上，核对证明还要装 GitHub CLI（`gh`）。不需要任何账号或令牌；脚本只访问被检查的站点和 GitHub 的公开发版（`gh` 还会取 Sigstore 的公开信任根），不发送 Cookie，User-Agent 是 `droppen-verify-web/1`。取页面（外壳、各公开页、404 页面和重定向检查里的应用路由）时，脚本带浏览器打开网页用的 `Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8` 请求头（JS、CSS、图片、`sw.js` 等非页面资源照旧）：托管方的自动功能有时只在请求声明接受 `text/html` 时才往 HTML 里插脚本，带这个头才能抓到浏览器实际收到的改动，页面对不上且多出别的来源的 `<script>` 时失败信息会直接点出页面和脚本地址。这仍只能证明站点此刻对脚本给出的响应，证明不了服务器对别人、别的请求头或别的时候给的是什么（§1）。
+需要 Node 20 以上，核对证明还要装 GitHub CLI（`gh`）。不需要任何账号或令牌；脚本只访问被检查的站点和 GitHub 的公开发版（`gh` 还会取 Sigstore 的公开信任根），不发送 Cookie，User-Agent 是 `droppen-verify-web/1`。
+
+取页面时，脚本带浏览器打开网页用的 `Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8` 请求头；包括外壳、各公开页、单独的 `.html` 文件（如 `p2p-probe.html`）、404 页面和重定向检查里的应用路由，JS、CSS、图片、`sw.js` 等非页面资源照旧。托管方的自动功能有时只在请求声明接受 `text/html` 时才往 HTML 里插脚本，带这个头才能看到浏览器实际收到的改动。页面对不上且多出别的来源的 `<script>` 时，失败信息会直接点出页面和脚本地址。这仍只能证明站点此刻对脚本给出的响应，证明不了服务器对别人、别的请求头或别的时候给的是什么（§1）。
 
 ```sh
 node scripts/verify-web.mjs                       # 检查 my.droppen.app、www.droppen.app、droppen.app，对照最新发版

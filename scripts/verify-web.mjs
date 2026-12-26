@@ -564,81 +564,34 @@ export function inlineHashes(html) {
  * External `<script src="…">` URLs in `html` whose origin differs from
  * `pageUrl`'s: none of the attested pages load scripts from another origin,
  * so any found on a page that failed the byte check explain what was added.
+ * Diagnostic only (the sha256 check decides pass/fail): URLs inside HTML
+ * comments or inline script strings are also reported, and a `>` inside an
+ * attribute value before `src` can hide `src` here while sha256 still fails.
  */
 export function externalScripts(html, pageUrl) {
   const base = new URL(pageUrl);
   const text = Buffer.isBuffer(html) ? html.toString("utf8") : String(html);
-  const found = [];
-  const seen = new Set();
-  let i = 0;
-  while (i < text.length) {
-    const lt = text.indexOf("<", i);
-    if (lt < 0) break;
-    if (text.startsWith("<!--", lt)) {
-      const end = text.indexOf("-->", lt + 4);
-      i = end < 0 ? text.length : end + 3;
-      continue;
-    }
-    if (!/^<script(?=[\s/>])/i.test(text.slice(lt, lt + 8))) {
-      i = lt + 1;
-      continue;
-    }
-    // Walk the opening tag's attributes, respecting quotes so `>` inside a value does not end the tag.
-    let pos = lt + 7;
-    let src = null;
-    while (pos < text.length) {
-      while (pos < text.length && /\s/.test(text[pos])) pos++;
-      if (pos >= text.length || text[pos] === ">") {
-        pos++;
-        break;
-      }
-      if (text[pos] === "/") {
-        pos++;
-        continue;
-      }
-      const nameStart = pos;
-      while (pos < text.length && !/[\s=/>]/.test(text[pos])) pos++;
-      const name = text.slice(nameStart, pos).toLowerCase();
-      while (pos < text.length && /\s/.test(text[pos])) pos++;
-      let value = null;
-      if (text[pos] === "=") {
-        pos++;
-        while (pos < text.length && /\s/.test(text[pos])) pos++;
-        const quote = text[pos];
-        if (quote === '"' || quote === "'") {
-          const end = text.indexOf(quote, pos + 1);
-          if (end < 0) {
-            value = text.slice(pos + 1);
-            pos = text.length;
-          } else {
-            value = text.slice(pos + 1, end);
-            pos = end + 1;
-          }
-        } else {
-          const valStart = pos;
-          while (pos < text.length && !/[\s>]/.test(text[pos])) pos++;
-          value = text.slice(valStart, pos);
-        }
-      }
-      if (name === "src" && src === null && value !== null) src = value.trim().replaceAll("&amp;", "&");
-    }
-    if (src) {
-      try {
-        const resolved = new URL(src, base);
-        if (resolved.origin !== base.origin && !seen.has(resolved.href)) {
-          seen.add(resolved.href);
-          found.push(resolved.href);
-        }
-      } catch {
-        // Ignore unparseable URLs; the sha256 mismatch still fails the page.
-      }
-    }
-    // Skip past the matching `</script>` so strings inside inline scripts are not scanned.
-    const rest = text.slice(pos);
-    const close = /<\/script\b[^>]*>/i.exec(rest);
-    i = close ? pos + close.index + close[0].length : pos;
+  const found = new Set();
+  for (const m of text.matchAll(/<script\b[^<>]*?\ssrc\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)'|([^\s"'<>]+))/gi)) {
+    const raw = (m[1] ?? m[2] ?? m[3]).trim().replaceAll("&amp;", "&");
+    if (!raw || !URL.canParse(raw, base)) continue;
+    const resolved = new URL(raw, base);
+    if (resolved.origin !== base.origin) found.add(resolved.href);
   }
-  return found;
+  return [...found];
+}
+
+const MAX_REPORTED_SCRIPTS = 3;
+const MAX_SCRIPT_URL_LENGTH = 200;
+
+/** Format external script URLs for a failure line: at most 3, each truncated if long. */
+export function formatExternalScripts(urls) {
+  if (!urls.length) return "";
+  const shown = urls
+    .slice(0, MAX_REPORTED_SCRIPTS)
+    .map((u) => (u.length > MAX_SCRIPT_URL_LENGTH ? `${u.slice(0, MAX_SCRIPT_URL_LENGTH - 1)}…` : u));
+  const more = urls.length > MAX_REPORTED_SCRIPTS ? ` (and ${urls.length - MAX_REPORTED_SCRIPTS} more)` : "";
+  return `; unexpected external <script>: ${shown.join(", ")}${more}`;
 }
 
 /**
@@ -935,7 +888,9 @@ async function main(argv) {
 async function isSiteHost(site, manifest) {
   if (!manifest.site || site === APP_HOST) return false;
   if (site === SITE_HOST) return true;
-  const sent = await get(`${site}/`, { headers: { accept: PAGE_ACCEPT } }).catch((error) => {
+  // Probe without PAGE_ACCEPT: this only identifies the host's role; `/` is
+  // fetched again with PAGE_ACCEPT during the checks so any HTML injection is caught.
+  const sent = await get(`${site}/`).catch((error) => {
     if (error instanceof Unchecked) throw error;
     return null;
   });
@@ -1107,7 +1062,7 @@ async function checkSite(opts, site, memo) {
     if (same) matched++;
     if (same) return null;
     const injected = page ? externalScripts(body, `${site}${c.url}`) : [];
-    const extra = injected.length ? `; unexpected external <script>: ${injected.join(", ")}` : "";
+    const extra = formatExternalScripts(injected);
     return `${label}: sha256 ${hash}, attested ${c.want.sha256}${c.isShell ? " (after removing the hub marker)" : ""}${extra}`;
   });
   const differing = results.filter(Boolean);

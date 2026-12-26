@@ -17,7 +17,7 @@ import { digestOf, filesOf, FORMAT, siteOf, workerProblems as manifestWorkerProb
 
 const script = process.env.VERIFY_WEB_SCRIPT ?? fileURLToPath(new URL("./verify-web.mjs", import.meta.url));
 const manifestScript = fileURLToPath(new URL("./web-manifest.mjs", import.meta.url));
-const { CANONICAL_HUB, checkedRedirect, externalScripts, fileToPage, indexToRoot, markerProblem, PAGE_ACCEPT, pagePolicy, pluginFramePolicy, RETIRING_WORKER, scriptPolicy, siteApiOrigin, siteHubOrigin, unmark, workerProblems, workerTable } = await import(pathToFileURL(script).href);
+const { CANONICAL_HUB, checkedRedirect, externalScripts, fileToPage, formatExternalScripts, indexToRoot, markerProblem, PAGE_ACCEPT, pagePolicy, pluginFramePolicy, RETIRING_WORKER, scriptPolicy, siteApiOrigin, siteHubOrigin, unmark, workerProblems, workerTable } = await import(pathToFileURL(script).href);
 
 /** `text` as a regular expression that matches it literally: every special escaped. */
 const escapeRegExp = (text) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
@@ -301,7 +301,7 @@ describe("external scripts on a mismatched page", () => {
       '<script type="module" src="/assets/app-1.js"></script>',
       `<script defer src="https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe" integrity="sha512-abc" data-cf-beacon='{"token":"1"}' crossorigin="anonymous"></script>`,
       `<SCRIPT SRC='https://cdn.example/one.js?a=1&amp;b=2'></SCRIPT>`,
-      `<script data-note="a>b" src=//cdn.example/two.js></script>`,
+      `<script defer src=//cdn.example/two.js></script>`,
       "</head><body></body></html>",
       `<script src=https://trailing.example/three.js></script>`,
     ].join("");
@@ -313,11 +313,9 @@ describe("external scripts on a mismatched page", () => {
     ]);
   });
 
-  test("ignores same-origin scripts, inline script contents, data-src, comments, and duplicates", () => {
+  test("ignores same-origin scripts, data-src, and duplicates", () => {
     const html = [
       "<!doctype html><html><head>",
-      "<!-- <script src=\"https://commented.example/a.js\"></script> -->",
-      `<script>const fake = '<script src="https://inside-inline.example/b.js">';</script>`,
       '<script src="/assets/app-1.js"></script>',
       '<script src="assets/site-1.js"></script>',
       '<script src="https://www.droppen.app/p2p-probe.js"></script>',
@@ -327,6 +325,38 @@ describe("external scripts on a mismatched page", () => {
       "</head><body></body></html>",
     ].join("");
     assert.deepEqual(externalScripts(html, PAGE), ["https://cdn.example/dup.js"]);
+  });
+
+  test("stays linear on ~512 KB adversarial inputs", () => {
+    const tail = '<script src="https://cdn.example/tail.js"></script>';
+    const cases = [
+      ["repeated <script>", "<script>".repeat(64 * 1024), []],
+      ["repeated </script", "<script>" + "</script".repeat(64 * 1024), []],
+      ["long whitespace after <script", "<script" + " ".repeat(512 * 1024) + ">" + tail, ["https://cdn.example/tail.js"]],
+    ];
+    for (const [name, html, want] of cases) {
+      const start = performance.now();
+      const got = externalScripts(html, PAGE);
+      const elapsed = performance.now() - start;
+      assert.deepEqual(got, want, name);
+      assert.ok(elapsed < 1000, `${name} took ${elapsed.toFixed(1)} ms`);
+    }
+  });
+
+  test("formatExternalScripts caps output at 3 scripts and truncates long URLs", () => {
+    assert.equal(formatExternalScripts([]), "");
+    const longUrl = `https://cdn.example/${"a".repeat(300)}.js`;
+    const formatted = formatExternalScripts([
+      longUrl,
+      "https://cdn.example/2.js",
+      "https://cdn.example/3.js",
+      "https://cdn.example/4.js",
+      "https://cdn.example/5.js",
+    ]);
+    assert.equal(
+      formatted,
+      `; unexpected external <script>: ${longUrl.slice(0, 199)}…, https://cdn.example/2.js, https://cdn.example/3.js (and 2 more)`,
+    );
   });
 });
 
@@ -1091,6 +1121,28 @@ describe("verify-web.mjs against a site host", () => {
     assert.match(r.out, /worker: +\/sw\.js is the retiring worker/);
     assert.match(r.out, /policy: +5 of 5 pages/);
     assert.match(r.out, /4 pages' file names redirect to the pages' addresses on this site, checked there/);
+  });
+
+  test("a custom site host injecting a third-party script only when Accept names text/html keeps its site role and names the script on /, /download, and 404", async () => {
+    const BEACON = "https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe";
+    const TAG = `<script defer src="${BEACON}"></script>`;
+    const r = await check((path, req) => {
+      if (!String(req.headers.accept ?? "").includes("text/html")) return {};
+      if (path === "/") return { body: readFileSync(join(dir, "index.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+      if (path === "/download") return { body: readFileSync(join(dir, "download.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+      if (path.startsWith("/no-such-page-")) return { body: readFileSync(join(dir, "404.html"), "utf8").replace("</body>", `${TAG}</body>`) };
+      return {};
+    });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /role: +a site host: every public page is a file of its own/);
+    for (const re of [
+      new RegExp(`- /: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+      new RegExp(`- /download: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+      new RegExp(`- /no-such-page-[0-9a-f]{16}: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[^\\n]*unexpected external <script>: ${escapeRegExp(BEACON)}`),
+    ]) {
+      assert.match(r.out, re);
+    }
+    assert.doesNotMatch(r.out, /\/p2p-probe\.html:.*not the same path/);
   });
 
   const changed = Buffer.from(SHELL.replace("<body>", "<body><h1>Download</h1><p>and more</p>"));
