@@ -31,18 +31,12 @@ export function codeInstallCommand(code: string, hub?: string): string {
   return `${FETCH_INSTALL} | ${where}DROPPEN_CODE=${code} sh`;
 }
 
-// Older installations only have this legacy path; updates do not create the newer bin/droppen link.
-const SERVER_BIN_PATH = "~/.local/share/remote-hand/bin/remote-hand-server";
-
-export function stdinEnrollCommand(code: string, hub: string): string {
-  return `printf '%s\\n' '${code}' | ${SERVER_BIN_PATH} agent enroll - --hub ${hub}`;
-}
-
 export const WSL_SYSTEMD_URL = "https://learn.microsoft.com/windows/wsl/systemd";
 export const UNINSTALL_COMMAND = `${FETCH_INSTALL} | sh -s -- --uninstall`;
 export const CHECKSUM_COMMAND = "shasum -a 256 <file>";
 export const ATTESTATION_COMMAND = "gh attestation verify <file> --repo getdroppen/droppen --signer-workflow getdroppen/droppen/.github/workflows/release.yml --source-ref refs/tags/<version>";
 export const VERIFY_DOWNLOAD_URL = "https://github.com/getdroppen/droppen/blob/main/docs/install.md#verify-a-download";
+export const MANUAL_JOIN_GUIDE_URL = "https://github.com/getdroppen/droppen/blob/main/docs/install.md#join-a-device-set-up-by-hand";
 export const LINGER_COMMAND = "sudo loginctl enable-linger";
 
 const DROPPEN_ORIGIN = "https://api.droppen.app";

@@ -538,3 +538,6 @@ async fn running_server_in_pending_confirmation_cannot_overwrite_newer_enrollmen
     assert!(status_text.contains("device id    m-2"), "{status_text}");
     restarted.stop();
 }
+
+#[cfg(target_os = "linux")]
+mod headless;
