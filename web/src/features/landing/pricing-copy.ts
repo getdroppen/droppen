@@ -292,10 +292,10 @@ const LINES: readonly CopyRow[] = [
     "どのデバイスがオンラインか、いつ、どの IP アドレスから接続したか",
   ],
   [
-    "What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; our servers do not keep the User-Agent itself, though our hosting provider's edge logs do, for up to {{days}} days (see below)",
-    "每台设备的类型和浏览器，只记一个简称，比如「iPhone · Chrome」，由它的 User-Agent 得出；我们的服务器不保存 User-Agent 本身，不过托管服务商的边缘日志会记录它，最长保留 {{days}} 天（见下文）",
-    "每台裝置的類型和瀏覽器，只記一個簡稱，例如「iPhone · Chrome」，由它的 User-Agent 得出；我們的伺服器不保存 User-Agent 本身，不過託管服務商的邊緣日誌會記錄它，最長保留 {{days}} 天（見下文）",
-    "各デバイスの種類とブラウザ（「iPhone · Chrome」のような短い名前。User-Agent から作り、User-Agent そのものは私たちのサーバーには保存しません。ホスティング事業者のエッジのログには最長 {{days}} 日間記録されます。下記参照）",
+    "What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to {{days}} days) and the web server in front of the Guangzhou relay do (see below)",
+    "每台设备的类型和浏览器，只记一个简称，比如「iPhone · Chrome」，由它的 User-Agent 得出；Droppen 本身不保存 User-Agent，不过托管服务商的边缘日志（最长保留 {{days}} 天）以及广州中继前面的网页服务器会记录它（见下文）",
+    "每台裝置的類型和瀏覽器，只記一個簡稱，例如「iPhone · Chrome」，由它的 User-Agent 得出；Droppen 本身不保存 User-Agent，不過託管服務商的邊緣日誌（最長保留 {{days}} 天）以及廣州中繼前面的網頁伺服器會記錄它（見下文）",
+    "各デバイスの種類とブラウザ（「iPhone · Chrome」のような短い名前。User-Agent から作り、Droppen 自体は User-Agent を保存しませんが、ホスティング事業者のエッジのログ（最長 {{days}} 日間）および広州の中継の前段にあるウェブサーバーには記録されます。下記参照）",
   ],
   [
     "How much data moves and when. What we store is padded to fixed sizes; live connections are not, so while our servers carry one they see its timing, its volume and the rhythm of typing in a terminal: roughly when you are working",
@@ -341,10 +341,10 @@ const LINES: readonly CopyRow[] = [
     "PlanetScale が、私たちのデータベース（Postgres）をシドニーで運用しています。",
   ],
   [
-    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them. The web servers in front of the Tokyo and Guangzhou relays keep no access log; when a connection fails, they may record its IP address in an error log, kept for about two weeks.",
-    "Droppen 中继运行在 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。中继看得到两端 IP 地址、你浏览器的 User-Agent、账号和设备的随机 ID 以及所转发流量的大小和时间，看不到内容。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载当前会话的那一台；未登录账号的设备不会联系中继。东京和广州中继前面的网页服务器不保留访问日志；连接失败时，可能会把这次连接的 IP 地址记进错误日志，保留约两周。",
-    "Droppen 中繼運行在 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。中繼看得到兩端 IP 位址、你瀏覽器的 User-Agent、帳號和裝置的隨機 ID 以及所轉送流量的大小和時間，看不到內容。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載目前工作階段的那一台；未登入帳號的裝置不會聯絡中繼。東京和廣州中繼前面的網頁伺服器不保留存取日誌；連線失敗時，可能會把這次連線的 IP 位址記進錯誤日誌，保留約兩週。",
-    "Droppen の中継サーバーは Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）で稼働しています。中継には双方の IP アドレス、ブラウザの User-Agent、アカウントとデバイスのランダムな ID、運ぶ通信のサイズとタイミングが見えますが、内容は見えません。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはセッションを運んでいる 1 台だけでなく 3 台すべてに届きます。アカウントにサインインしていないデバイスは中継に接続しません。東京と広州の中継の前段にあるウェブサーバーはアクセスログを残しません。接続に失敗したときは、その IP アドレスがエラーログに記録されることがあり、約 2 週間保管されます。",
+    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them. The web server in front of the Tokyo relay keeps no access log. The one in front of the Guangzhou relay does, with the IP address and User-Agent of each connection. When a connection fails, either may also record its IP address in an error log; Tokyo's is kept for about two weeks.",
+    "Droppen 中继运行在 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。中继看得到两端 IP 地址、你浏览器的 User-Agent、账号和设备的随机 ID 以及所转发流量的大小和时间，看不到内容。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载当前会话的那一台；未登录账号的设备不会联系中继。东京中继前面的网页服务器不保留访问日志。广州中继前面的网页服务器会保留访问日志，记录每次连接的 IP 地址和 User-Agent。连接失败时，两台都可能把这次连接的 IP 地址记进错误日志，其中东京这台的保留约两周。",
+    "Droppen 中繼運行在 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。中繼看得到兩端 IP 位址、你瀏覽器的 User-Agent、帳號和裝置的隨機 ID 以及所轉送流量的大小和時間，看不到內容。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載目前工作階段的那一台；未登入帳號的裝置不會聯絡中繼。東京中繼前面的網頁伺服器不保留存取日誌。廣州中繼前面的網頁伺服器會保留存取日誌，記錄每次連線的 IP 位址和 User-Agent。連線失敗時，兩台都可能把這次連線的 IP 位址記進錯誤日誌，其中東京這台的保留約兩週。",
+    "Droppen の中継サーバーは Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）で稼働しています。中継には双方の IP アドレス、ブラウザの User-Agent、アカウントとデバイスのランダムな ID、運ぶ通信のサイズとタイミングが見えますが、内容は見えません。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはセッションを運んでいる 1 台だけでなく 3 台すべてに届きます。アカウントにサインインしていないデバイスは中継に接続しません。東京の中継の前段にあるウェブサーバーはアクセスログを残しません。広州の中継の前段にあるウェブサーバーはアクセスログを残し、各接続の IP アドレスと User-Agent を記録します。接続に失敗したときは、いずれもその IP アドレスをエラーログに記録することがあり、東京のものは約 2 週間保管されます。",
   ],
   [
     "Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address).",
