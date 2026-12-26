@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { AccountRows, localLoginHint } from "@/features/accounts/account-picker";
+import { AccountRows, LocalLoginHint, localLoginHint } from "@/features/accounts/account-picker";
 import { restTitle, sessionRest } from "@/features/accounts/account-rest";
 import { RestChip } from "@/features/accounts/rest-chip";
 import { rotationMarkerShown, rotationMarkerTitle, type SessionRotation } from "@/features/accounts/session-rotation";
@@ -335,7 +335,7 @@ export function LocalLoginExplainer({
       </p>
       {signedOut && (
         <p data-signal="warn" className="text-2xs text-warn-fg">
-          {localLoginHint("claude", t)}
+          <LocalLoginHint provider="claude" onNavigate={onDone} />
         </p>
       )}
       {owned && onOpenSession ? (
