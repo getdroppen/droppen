@@ -82,6 +82,8 @@ export const DEVICE_KEYS = [
   "rh.cloud.signout-still-listed",
   // The pairing screen's tab to come back to after its "sign in again" (sessionStorage).
   "rh.cloud.pairing-resume",
+  // The finished /link popup's result (nonce, machine, already) across reloads (sessionStorage, `features/link/link-popup.tsx`).
+  "rh.cloud.link-done",
   // This tab's account was just deleted from its settings, for the sign-in screen to say once (sessionStorage).
   "rh.cloud.account-deleted",
   // This tab's connection log, kept for the next page of the tab after a reload (sessionStorage, `lib/connection-log.ts`).

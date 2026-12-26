@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
-import { LinkFlow, startHandshake } from "../src/features/link/link-popup.js";
+import { LinkDoneView, LinkFlow, startHandshake } from "../src/features/link/link-popup.js";
+import { setHostMode } from "../src/lib/hub/hosts.js";
 import type { CloudAccount } from "../src/lib/hub/account.js";
 import type { HubLink } from "../src/lib/hub/link.js";
 import { makeI18n } from "./render.js";
@@ -38,7 +39,7 @@ test("the consent page asks nothing about what the device may do, and adds it wi
   const g = globalThis as Record<string, unknown>;
   const saved = { window: g.window, location: g.location };
   g.window = win;
-  g.location = { origin: "https://droppen.app" };
+  g.location = { origin: "https://droppen.app", host: "droppen.app" };
   try {
     startHandshake(win);
     const request = { t: "rh-link/request", v: 1, nonce: "0".repeat(32), machine: { hostname: "studio", signKey: "ab".repeat(32), dhKey: "cd".repeat(32) }, aggregator: null, aggregate: false };
@@ -84,6 +85,104 @@ test("the consent page asks nothing about what the device may do, and adds it wi
     assert.deepEqual(enrollments[0]![4], { writable: false, admin: false });
     assert.ok(posted.some((m) => m.t === "rh-link/code"), "the code went to the computer's page");
   } finally {
+    g.window = saved.window;
+    g.location = saved.location;
+  }
+});
+
+test("after joining, the popup stays open with the phone next step, QR code, and open-in-tab action", () => {
+  const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } }, keySeparator: false, nsSeparator: false });
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, location: g.location };
+  setHostMode({ origin: "wss://api.example.test", app: "https://my.example.test", site: "https://www.example.test", apexMode: "move" }, "app");
+  try {
+    let opened: { url: string; target: string; tab: { opener: unknown } } | null = null;
+    let closed = 0;
+    let assigned: string | null = null;
+    const win = {
+      open: (url: string, target: string) => {
+        const tab = { opener: "self" as unknown };
+        opened = { url, target, tab };
+        return tab;
+      },
+      close: () => {
+        closed++;
+      },
+    };
+    g.window = win;
+    g.location = { origin: "https://my.example.test", host: "my.example.test", assign: (url: string) => void (assigned = url) };
+
+    let tree: El[] = [];
+    function Probe(props: Parameters<typeof LinkDoneView>[0]) {
+      const out = LinkDoneView(props);
+      tree = elements(out);
+      return out;
+    }
+
+    const html = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n}>
+        <Probe machine="m-studio" already={false} />
+      </I18nextProvider>,
+    );
+    assert.match(html, /data-testid="link-done"/);
+    assert.match(html, /This device has joined your account \(m-studio\)/);
+    assert.doesNotMatch(html, /this window closes/, "must not promise auto-close");
+    assert.match(html, /1\. On your phone, open my\.example\.test and sign in with the same account\./);
+    assert.match(html, /2\. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in\./);
+    assert.match(html, /data-testid="link-next-url"[^>]*>my\.example\.test</);
+    assert.match(html, /data-testid="link-open-devices"/);
+    assert.match(html, /data-testid="link-close"/);
+
+    // Clicking "open my devices" in a popup opens /devices in a normal tab, detaches opener, and closes the popup.
+    const openLink = tree.find((e) => e.type === "a" && e.props["data-testid"] === "link-open-devices");
+    assert.ok(openLink, "primary link to my devices");
+    assert.equal(openLink.props.href, "/devices");
+    let prevented = false;
+    (openLink.props.onClick as (e: Record<string, unknown>) => void)({
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      preventDefault: () => void (prevented = true),
+    });
+    assert.equal(prevented, true);
+    assert.equal(opened?.url, "/devices");
+    assert.equal(opened?.target, "_blank");
+    assert.equal(opened?.tab.opener, null, "detaches opener on the new tab");
+    assert.equal(closed, 1, "closes the popup after opening the tab");
+    assert.equal(assigned, null);
+
+    // When the browser blocks opening a new tab, fall back to navigating in place without closing.
+    win.open = () => null as never;
+    (openLink.props.onClick as (e: Record<string, unknown>) => void)({
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      preventDefault: () => undefined,
+    });
+    assert.equal(assigned, "/devices");
+    assert.equal(closed, 1, "does not close when tab was blocked");
+
+    // Clicking the secondary close button closes the popup.
+    const closeBtn = tree.find((e) => e.type === "button" && e.props["data-testid"] === "link-close");
+    assert.ok(closeBtn);
+    (closeBtn.props.onClick as () => void)();
+    assert.equal(closed, 2);
+
+    // Browser hand-off tab: keeps the tab-close copy and hides the close button (window.close cannot close user tabs).
+    const handoffHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n}>
+        <Probe machine="m-studio" already={false} handoff />
+      </I18nextProvider>,
+    );
+    assert.match(handoffHtml, /Go back to Droppen on that device: it comes online in a moment\. You can close this tab\./);
+    assert.doesNotMatch(handoffHtml, /data-testid="link-close"/);
+    assert.match(handoffHtml, /data-testid="link-open-devices"/);
+  } finally {
+    setHostMode(null);
     g.window = saved.window;
     g.location = saved.location;
   }

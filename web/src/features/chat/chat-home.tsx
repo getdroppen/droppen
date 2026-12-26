@@ -6,7 +6,7 @@ import { MachineLink } from "@/app/machine-route";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { Notice } from "@/components/notice";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
-import { AccountPicker, localLoginHint } from "@/features/accounts/account-picker";
+import { AccountPicker, LocalLoginHint } from "@/features/accounts/account-picker";
 import {
   accountsForProvider,
   isLocalAccountSignedOut,
@@ -282,13 +282,10 @@ export function ChatHome() {
           )}
           {localSignedOut && (
             <Notice signal="warn" local>
-              {localLoginHint(cliSource, t)}
-              {accounts.length > 1 && (
-                <>
-                  {" — "}
-                  {t("or pick an account below")}
-                </>
-              )}
+              <LocalLoginHint
+                provider={cliSource}
+                suffix={accounts.length > 1 ? t("or pick an account below") : undefined}
+              />
             </Notice>
           )}
           {backend === "api" && !providerReady && (
