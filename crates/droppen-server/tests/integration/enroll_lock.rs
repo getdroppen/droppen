@@ -538,3 +538,247 @@ async fn running_server_in_pending_confirmation_cannot_overwrite_newer_enrollmen
     assert!(status_text.contains("device id    m-2"), "{status_text}");
     restarted.stop();
 }
+
+/// End-to-end headless Linux test: re-running the one-time-code install command
+/// while Droppen is already installed and running halts the server, enrolls
+/// against the hub, preserves existing accounts and data, and restarts it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn rerun_install_script_with_code_enrolls_running_server_and_keeps_data() {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let hub = FakeHub::start(Duration::ZERO).await;
+    let rel_dir = tempfile::tempdir().expect("release dir");
+    let home = tempfile::tempdir().expect("home dir");
+    let repo_install = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh");
+    let install_bytes = std::fs::read(&repo_install).expect("read scripts/install.sh");
+
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "aarch64" => "aarch64",
+        other => panic!("unsupported test arch: {other}"),
+    };
+    let version = "v0.2.162";
+    let asset = format!("droppen-{version}-linux-{arch}.tar.gz");
+    let stage = rel_dir.path().join("stage");
+    std::fs::create_dir_all(&stage).expect("stage dir");
+    std::fs::copy(env!("CARGO_BIN_EXE_droppen-server"), stage.join("droppen")).expect("copy bin");
+    let tarball_path = rel_dir.path().join(&asset);
+    let tar_out = Command::new("tar")
+        .args(["-czf", tarball_path.to_str().unwrap(), "-C", stage.to_str().unwrap(), "droppen"])
+        .output()
+        .expect("tar");
+    assert!(tar_out.status.success(), "tar failed: {}", String::from_utf8_lossy(&tar_out.stderr));
+    let tarball_bytes = std::fs::read(&tarball_path).expect("read tarball");
+    let digest = hex(&Sha256::digest(&tarball_bytes));
+    let sums_bytes = format!("{digest}  {asset}\n").into_bytes();
+
+    // Serve install.sh, SHA256SUMS, and the tarball over loopback HTTP.
+    let http_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http");
+    let http_port = http_listener.local_addr().expect("http addr").port();
+    let asset_path = format!("/releases/download/{version}/{asset}");
+    let sums_path = format!("/releases/download/{version}/SHA256SUMS");
+    let http_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = http_listener.accept().await {
+            let install_bytes = install_bytes.clone();
+            let tarball_bytes = tarball_bytes.clone();
+            let sums_bytes = sums_bytes.clone();
+            let asset_path = asset_path.clone();
+            let sums_path = sums_path.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut buf).await else { return };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
+                let (status, body): (&str, &[u8]) = if path == "/install.sh" {
+                    ("200 OK", &install_bytes)
+                } else if path == sums_path {
+                    ("200 OK", &sums_bytes)
+                } else if path == asset_path {
+                    ("200 OK", &tarball_bytes)
+                } else {
+                    ("404 Not Found", b"not found")
+                };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+
+    // Reserve a free port for the installed Droppen server.
+    let free_port = {
+        let sock = std::net::TcpListener::bind("127.0.0.1:0").expect("pick free port");
+        sock.local_addr().expect("addr").port()
+    };
+
+    // Guard to terminate any spawned supervisor/server on test exit.
+    struct StopManual(PathBuf);
+    impl Drop for StopManual {
+        fn drop(&mut self) {
+            if let Ok(text) = std::fs::read_to_string(&self.0) {
+                let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(pid) = digits.parse::<u32>() {
+                    let _ = Command::new("sh")
+                        .args(["-c", &format!("ppid=$(ps -o ppid= -p {pid} 2>/dev/null | tr -dc 0-9); [ -n \"$ppid\" ] && kill -TERM \"$ppid\" 2>/dev/null || true; kill -TERM {pid} 2>/dev/null || true")])
+                        .status();
+                }
+            }
+        }
+    }
+    let data_dir = home.path().join(".local/share/remote-hand");
+    let lock_file = data_dir.join("instances/default/lock");
+    let _guard = StopManual(lock_file.clone());
+
+    let release_base = format!("http://127.0.0.1:{http_port}/releases");
+    let install_url = format!("http://127.0.0.1:{http_port}/install.sh");
+    let base_cmd = format!(
+        "curl -fsSL {install_url} | DROPPEN_RELEASE_BASE={release_base} DROPPEN_VERSION={version} DROPPEN_ALLOW_UNSIGNED=1 DROPPEN_PORT={free_port} DROPPEN_NO_OPEN=1 sh"
+    );
+
+    // Minimal CI/build containers sometimes run under a numeric UID absent from
+    // /etc/passwd, causing `id -un` to fail; shim only `-un`/`-gn` in that case.
+    let orig_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let path_env = if Command::new("id").arg("-un").output().is_ok_and(|o| o.status.success()) {
+        orig_path
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        let real_id = Command::new("sh")
+            .args(["-c", "command -v id"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/usr/bin/id".into());
+        let shim_dir = rel_dir.path().join("shim-bin");
+        std::fs::create_dir_all(&shim_dir).expect("shim dir");
+        let id_shim = shim_dir.join("id");
+        std::fs::write(
+            &id_shim,
+            format!("#!/bin/sh\ncase \"$1\" in\n  -un|-gn) echo tester ;;\n  *) exec \"{real_id}\" \"$@\" ;;\nesac\n"),
+        )
+        .expect("write id shim");
+        std::fs::set_permissions(&id_shim, std::fs::Permissions::from_mode(0o755)).expect("chmod id shim");
+        format!("{}:{orig_path}", shim_dir.display())
+    };
+
+    // 1. Fresh headless install (no code yet).
+    let home_path = home.path().to_path_buf();
+    let path_env1 = path_env.clone();
+    let step1 = tokio::task::spawn_blocking(move || {
+        Command::new("sh")
+            .args(["-c", &base_cmd])
+            .env("HOME", &home_path)
+            .env("PATH", &path_env1)
+            .env("USER", "tester")
+            .env("LANG", "en_US.UTF-8")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("DROPPEN_DATA_DIR")
+            .env_remove("DROPPEN_CONFIG_DIR")
+            .output()
+            .expect("step1 install")
+    })
+    .await
+    .expect("join step1");
+    assert!(
+        step1.status.success(),
+        "step1 failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&step1.stdout),
+        String::from_utf8_lossy(&step1.stderr)
+    );
+
+    // Write sentinel data in the instance directory and start the installed server running (`up -- serve`).
+    let sentinel = data_dir.join("instances/default/keep.txt");
+    std::fs::write(&sentinel, "existing-data-preserved").expect("write sentinel");
+    let installed_bin = data_dir.join("bin/remote-hand-server");
+    let log_file = home.path().join(".local/state/droppen/default.log");
+    std::fs::create_dir_all(log_file.parent().unwrap()).expect("log dir");
+    let start_cmd = format!(
+        "APP_SERVER__HOST=127.0.0.1 APP_SERVER__PORT={free_port} APP_INSTANCE=default nohup {} up -- serve >>{} 2>&1 </dev/null &",
+        installed_bin.display(),
+        log_file.display()
+    );
+    let started = Command::new("sh")
+        .args(["-c", &start_cmd])
+        .env("HOME", home.path())
+        .env("DROPPEN_AGENT_RELAYS", "0")
+        .env("DROPPEN_AGENT_DIRECT", "0")
+        .status()
+        .expect("start manual server");
+    assert!(started.success());
+
+    // Wait until the running server answers /api/auth/status and holds the instance lock.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let healthy = Command::new("curl")
+            .args(["-fsS", "-m", "1", &format!("http://127.0.0.1:{free_port}/api/auth/status")])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if healthy && lock_file.exists() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "server never became healthy on port {free_port}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Confirm direct `droppen agent enroll` refuses with exit 75 and headless instructions.
+    let direct = Command::new(data_dir.join("bin/droppen"))
+        .args(["agent", "enroll", "-", "--hub", &hub.url, "--instance", "default"])
+        .env("HOME", home.path())
+        .output()
+        .expect("direct enroll");
+    assert_eq!(direct.status.code(), Some(75));
+    let direct_err = String::from_utf8_lossy(&direct.stderr);
+    assert!(direct_err.contains("On a headless device"), "{direct_err}");
+
+    // 2. Re-run the one-time-code install command while Droppen is already installed and running.
+    let code_str = hub.code2.to_string();
+    let rerun_cmd = format!(
+        "curl -fsSL {install_url} | DROPPEN_RELEASE_BASE={release_base} DROPPEN_VERSION={version} DROPPEN_ALLOW_UNSIGNED=1 DROPPEN_PORT={free_port} DROPPEN_NO_OPEN=1 DROPPEN_HUB={} DROPPEN_CODE={code_str} sh",
+        hub.url
+    );
+    let home_path2 = home.path().to_path_buf();
+    let path_env2 = path_env.clone();
+    let step2 = tokio::task::spawn_blocking(move || {
+        Command::new("sh")
+            .args(["-c", &rerun_cmd])
+            .env("HOME", &home_path2)
+            .env("PATH", &path_env2)
+            .env("USER", "tester")
+            .env("LANG", "en_US.UTF-8")
+            .env("DROPPEN_AGENT_RELAYS", "0")
+            .env("DROPPEN_AGENT_DIRECT", "0")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("DROPPEN_DATA_DIR")
+            .env_remove("DROPPEN_CONFIG_DIR")
+            .output()
+            .expect("step2 rerun install")
+    })
+    .await
+    .expect("join step2");
+    let out2 = String::from_utf8_lossy(&step2.stdout).replace(&code_str, "<REDACTED>");
+    let err2 = String::from_utf8_lossy(&step2.stderr).replace(&code_str, "<REDACTED>");
+    assert!(step2.status.success(), "step2 failed:\nstdout={out2}\nstderr={err2}");
+    assert!(out2.contains("Sign in with your existing account:"), "{out2}");
+    assert!(out2.contains("Stopping the running server to enroll..."), "{out2}");
+    assert!(out2.contains("Joined. This device is now in your Droppen account."), "{out2}");
+    assert!(out2.contains("Started the server you had started by hand again."), "{out2}");
+    assert!(out2.contains("Healthy, and the local page asks for a login"), "{out2}");
+
+    // Existing data and enrollment state are intact.
+    assert_eq!(std::fs::read_to_string(&sentinel).expect("sentinel"), "existing-data-preserved");
+    let st = Command::new(data_dir.join("bin/droppen"))
+        .args(["agent", "status", "--instance", "default"])
+        .env("HOME", home.path())
+        .output()
+        .expect("agent status");
+    let st_out = String::from_utf8_lossy(&st.stdout);
+    assert!(st_out.contains("instance default: enrolled"), "{st_out}");
+    assert!(st_out.contains("device id    m-2"), "{st_out}");
+
+    http_task.abort();
+}

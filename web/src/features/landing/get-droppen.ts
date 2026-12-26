@@ -31,13 +31,6 @@ export function codeInstallCommand(code: string, hub?: string): string {
   return `${FETCH_INSTALL} | ${where}DROPPEN_CODE=${code} sh`;
 }
 
-// Older installations only have this legacy path; updates do not create the newer bin/droppen link.
-const SERVER_BIN_PATH = "~/.local/share/remote-hand/bin/remote-hand-server";
-
-export function stdinEnrollCommand(code: string, hub: string): string {
-  return `printf '%s\\n' '${code}' | ${SERVER_BIN_PATH} agent enroll - --hub ${hub}`;
-}
-
 export const WSL_SYSTEMD_URL = "https://learn.microsoft.com/windows/wsl/systemd";
 export const UNINSTALL_COMMAND = `${FETCH_INSTALL} | sh -s -- --uninstall`;
 export const CHECKSUM_COMMAND = "shasum -a 256 <file>";

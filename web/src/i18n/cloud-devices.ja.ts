@@ -133,8 +133,8 @@ export const cloudDevicesJa: Record<string, string> = {
   "Not available yet: update Droppen on {{hosts}} first.": "まだ使えません：先に {{hosts}} の Droppen を更新してください。",
   "Not available yet: Droppen turns this on once it is updated on every device of the account that runs AI.": "まだ使えません：アカウントの AI を実行できるすべてのデバイスの Droppen が更新されると使えるようになります。",
   "show a one-time code": "ワンタイムコードを表示",
-  "It installs or updates Droppen there and adds that device to your account with this code.": "そのデバイスに Droppen をインストール（または更新）し、このコードでデバイスをアカウントに追加します。",
-  "Droppen already running there, installed some other way? Give it the code on standard input instead:": "別の方法でインストールした Droppen がすでに動いていますか？代わりに標準入力でコードを渡してください：",
+  "Use the same command even if Droppen is already installed and running there: it stops the service briefly, joins your account, keeps your data, and starts it again.":
+    "そのデバイスにすでに Droppen がインストールされて動いている場合も同じコマンドを使えます。サービスを一時停止してアカウントに追加し、データを残したまま再起動します。",
   "The install command starts Droppen there by itself; a server started some other way connects once it restarts.": "インストールコマンドがそのデバイスで Droppen を自動的に起動します。別の方法で起動したサーバーは、再起動すると接続します。",
   "Limit reached for devices that can run AI ({{n}})": "AI を実行できるデバイスが上限（{{n}} 台）に達しています",
   "update Droppen on these devices first: {{hosts}}": "先にこれらのデバイスの Droppen を更新してください：{{hosts}}",

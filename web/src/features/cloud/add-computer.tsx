@@ -15,7 +15,7 @@ import { atLimit, HOSTS_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
 import { CapsLabel } from "@/components/ui/caps-label";
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
-import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, otherHub, stdinEnrollCommand } from "@/features/landing/get-droppen";
+import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, otherHub } from "@/features/landing/get-droppen";
 import { freshLimit } from "@/lib/hub/me";
 import { fileLink, useLatestRelease } from "@/features/landing/release-files";
 import { publicHref } from "@/features/landing/route";
@@ -225,7 +225,6 @@ export function CodeRoundView({
   // user of that device could read (`ps`); the installer hands it to the
   // server on standard input.
   const command = codeInstallCommand(code, hubUrl);
-  const stdinCommand = stdinEnrollCommand(code, hubUrl);
   return (
     <div data-testid="enroll-code" data-state={state.kind} className="grid md:grid-cols-2">
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
@@ -237,14 +236,9 @@ export function CodeRoundView({
         <div className="flex">
           <CopyButton text={command} label={t("copy command")} />
         </div>
-        <p className="text-2xs leading-4 text-muted">{t("It installs or updates Droppen there and adds that device to your account with this code.")}</p>
-        <p className="text-2xs leading-4 text-muted">{t("Droppen already running there, installed some other way? Give it the code on standard input instead:")}</p>
-        <code data-testid="enroll-stdin-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
-          {stdinCommand}
-        </code>
-        <div className="flex">
-          <CopyButton text={stdinCommand} label={t("copy command")} />
-        </div>
+        <p className="text-2xs leading-4 text-muted">
+          {t("Use the same command even if Droppen is already installed and running there: it stops the service briefly, joins your account, keeps your data, and starts it again.")}
+        </p>
       </div>
       <div className={cn(pad, "flex flex-col gap-3")}>
         <CapsLabel>{t("02 · waiting for it")}</CapsLabel>

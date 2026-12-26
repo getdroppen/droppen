@@ -474,6 +474,99 @@ HALTED=""
     assert.match(r.stderr, /with the same code/);
     assert.doesNotMatch(r.stderr, /Get a new code/);
   });
+
+  test("re-running the one-time-code install command on an already-installed running Linux service enrolls and preserves existing data", async () => {
+    for (const scope of ["systemd-user", "systemd-system"]) {
+      const home = mkdtempSync(join(root, `rerun-enroll-${scope}-`));
+      const dataDir = join(home, ".local/share/remote-hand");
+      const configDir = join(home, ".config/remote-hand");
+      const binDir = join(dataDir, "bin");
+      const instDir = join(dataDir, "instances/default");
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(configDir, { recursive: true });
+      mkdirSync(join(instDir, "sessions"), { recursive: true });
+      const sentinel = join(instDir, "sessions/keep.jsonl");
+      writeFileSync(sentinel, '{"id":"s-keep"}\n');
+      const marker = join(configDir, "droppen-install.env");
+      const label = scope === "systemd-system" ? "droppen-tester" : "droppen";
+      writeFileSync(marker, `service=${scope}\nlabel=${label}\nport=8700\ninstance=default\n`);
+      const bin = join(binDir, "remote-hand-server");
+      writeFileSync(bin, "#!/bin/sh\necho 0.2.162\n");
+      chmodSync(bin, 0o755);
+      const eventsFile = join(home, "events.log");
+
+      const r = await new Promise((resolve) =>
+        execFile(
+          "sh",
+          [
+            "-c",
+            `
+            . "$1"
+            set_paths
+            OS=linux
+            ME=tester
+            USER_UNIT_DIR="$HOME/.config/systemd/user"
+            SYSTEM=0
+            CODE=DR1-AAAA-BBBB
+            HUB=wss://api.droppen.app
+            LOG="$2"
+            RUNNING=1
+            command() {
+              if [ "$1" = "-v" ] && { [ "$2" = "systemctl" ] || [ "$2" = "sudo" ]; }; then return 0; fi
+              builtin command "$@"
+            }
+            user_bus() { return 0; }
+            service_running() { [ "$RUNNING" = "1" ]; }
+            service_halt() { echo "halt:$SERVICE:$LABEL" >>"$LOG"; RUNNING=0; }
+            service_resume() { echo "resume:$SERVICE:$LABEL" >>"$LOG"; RUNNING=1; }
+            service_write() { echo "write:$SERVICE:$LABEL" >>"$LOG"; SERVICE_CHANGED=0; }
+            service_start() { echo "start:$SERVICE:$LABEL:restart=$RESTART" >>"$LOG"; RUNNING=1; }
+            run_bin() {
+              echo "run_bin:$*" >>"$LOG"
+              case "$1 $2" in
+                "user list") printf 'NAME\\tCREATED\\nalex\\t2026-01-01\\n' ;;
+                "agent status") printf 'instance default: not enrolled (a server on its own)\\n' ;;
+                "agent enroll")
+                  [ "$RUNNING" = "0" ] || { echo "lock held" >&2; return 75; }
+                  read -r stdin_code
+                  echo "stdin:$stdin_code" >>"$LOG"
+                  return 0 ;;
+              esac
+            }
+            choose_service
+            ensure_account
+            ENROLLED_NOW=""
+            enroll
+            RESTART=0
+            if [ -n "$ENROLLED_NOW" ]; then RESTART=1; fi
+            service_write
+            service_start
+            HALTED=""
+          `,
+            "sh",
+            libraryOfRepo(),
+            eventsFile,
+          ],
+          { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" } },
+          (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }),
+        ),
+      );
+
+      assert.equal(r.code, 0, `${scope} failed: ${r.stderr}`);
+      const events = readFileSync(eventsFile, "utf8").trim().split("\n");
+      assert.ok(events.includes("run_bin:user list --instance default"), `${scope}: checked existing account`);
+      assert.ok(!events.some((e) => e.startsWith("run_bin:user add")), `${scope}: must preserve existing account`);
+      const haltIdx = events.indexOf(`halt:${scope}:${label}`);
+      const enrollIdx = events.findIndex((e) => e.startsWith("run_bin:agent enroll -"));
+      const startIdx = events.indexOf(`start:${scope}:${label}:restart=1`);
+      assert.ok(haltIdx >= 0 && enrollIdx > haltIdx && startIdx > enrollIdx, `${scope} order: ${events}`);
+      assert.ok(events.includes("stdin:DR1-AAAA-BBBB"), `${scope}: passed one-time code on stdin`);
+      assert.equal(readFileSync(sentinel, "utf8"), '{"id":"s-keep"}\n', `${scope}: preserved existing instance data`);
+      assert.match(r.stdout, /Sign in with your existing account: alex/);
+      assert.match(r.stdout, /Stopping the running server to enroll/);
+      assert.match(r.stdout, /Joined\. This device is now in your Droppen account\./);
+    }
+  });
 });
 
 const CJK = /[\u3000-\u9fff\uff00-\uffef]/;

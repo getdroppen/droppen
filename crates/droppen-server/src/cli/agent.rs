@@ -210,7 +210,7 @@ pub(crate) fn acquire_enroll_lock(paths: &Paths) -> Result<droppen_instance::ins
         .map_err(|e| EnrollLockError::Other(e.to_string()))?;
     droppen_instance::instance::InstanceLock::acquire(&dirs).map_err(|e| match e {
         droppen_instance::instance::InstanceError::Held { holder, name, path } => EnrollLockError::Held(format!(
-            "instance {name:?} is already in use by another process ({holder}, {}); if a server is running, enroll from web Settings (Settings → Access → Droppen → Sign in to Droppen), or stop that process first.",
+            "instance {name:?} is already in use by another process ({holder}, {}); if a server is running, enroll from web Settings (Settings → Access → Droppen → Sign in to Droppen). On a headless device, re-run the one-time-code install command (it stops the service, enrolls, and starts it again), or stop that process first, run `remote-hand-server agent enroll`, and start it again.",
             path.display()
         )),
         other => EnrollLockError::Other(other.to_string()),
