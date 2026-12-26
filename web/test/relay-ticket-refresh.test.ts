@@ -1129,3 +1129,46 @@ test("Try again preserves its refresh request when the Hub answers 503 and conne
   assert.equal(ch2.refusal, null);
   assert.equal(h.ticketCalls, 4);
 });
+
+test("4th Try again within 60 s marks refusal throttled with 0 Hub requests, then auto-retries and clears throttled once the window opens", async (t) => {
+  let clock = 1_760_000_000_000;
+  const h = await setupHarness(t, { now: () => clock });
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+
+  await h.enrollHost("m-2");
+  h.setAllowedPeers(["m-1"]);
+  h.hub.announce();
+
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+
+  // First 3 forced refreshes hit Hub and are NOT throttled.
+  for (let i = 0; i < FORCED_TICKET_LIMIT; i++) {
+    ch2.retryWithFreshTicket();
+    await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+    assert.equal(ch2.refusal?.kind, "notAccepted");
+    assert.equal(ch2.refusal?.kind === "notAccepted" ? ch2.refusal.throttled : undefined, undefined, `attempt ${i + 1} is not throttled`);
+  }
+  assert.equal(h.ticketCalls, 1 + FORCED_TICKET_LIMIT);
+
+  // 4th Try again within 60 s: 0 Hub requests, refusal carries throttled=true.
+  ch2.retryWithFreshTicket();
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+  assert.equal(h.ticketCalls, 1 + FORCED_TICKET_LIMIT, "4th click makes 0 Hub requests");
+  assert.equal(ch2.refusal?.kind === "notAccepted" && ch2.refusal.throttled === true, true, "refusal marked throttled");
+
+  // Automatic retry while still inside the 60 s window: still 0 Hub requests, still throttled.
+  clock += 10_000;
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+  assert.equal(h.ticketCalls, 1 + FORCED_TICKET_LIMIT, "automatic retry inside window makes 0 Hub requests");
+  assert.equal(ch2.refusal?.kind === "notAccepted" && ch2.refusal.throttled === true, true, "remains throttled inside window");
+
+  // Once 60 s elapses, automatic retry (without another Try again click) actually asks Hub and restores non-throttled refusal.
+  clock += FORCED_TICKET_WINDOW_MS;
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+  assert.equal(h.ticketCalls, 1 + FORCED_TICKET_LIMIT + 1, "automatic retry after 60 s asked Hub");
+  assert.equal(ch2.refusal?.kind, "notAccepted");
+  assert.equal(ch2.refusal?.kind === "notAccepted" ? ch2.refusal.throttled : undefined, undefined, "throttled cleared once a real try ran");
+});

@@ -323,6 +323,7 @@ export const cloudDevicesJa: Record<string, string> = {
     "このブラウザーはアカウントの制限付きデバイスです。別のデバイスで「マイデバイス」を開き、フルデバイスにしてください。",
   "This device does not accept this browser yet. Try again; if it keeps happening, check my devices.":
     "このデバイスはまだこのブラウザーを受け付けていません。再試行してください。続く場合は「マイデバイス」を確認してください。",
+  "Trying again soon…": "まもなく再試行します…",
   "The hub would not connect this browser to the device: {{why}}":
     "Hub はこのブラウザーをこのデバイスに接続しませんでした：{{why}}",
   "The hub would not connect this browser to the device. Reload the page; if it keeps happening, check my devices.":

@@ -404,6 +404,7 @@ const CLOUD_BAR_STATES: ReadonlyArray<
   ["offline", { label: "offline", notice: true }],
   ["refused", { label: "refused", refusal: { kind: "notAccepted", by: "hub", why: null }, limited: true }],
   ["refused-relay", { label: "refused", refusal: { kind: "notAccepted", by: "relay", why: "the ticket does not name that device" }, limited: false }],
+  ["refused-relay-throttled", { label: "refused", refusal: { kind: "notAccepted", by: "relay", why: "the ticket does not name that device", throttled: true }, limited: false }],
   ["unconfirmed", { label: "unconfirmed", refusal: { kind: "unconfirmed" }, others: BAR_OTHERS }],
   ["unsaved", { label: "unsaved", refusal: { kind: "unsaved" } }],
   ["live", { label: "e2e" }],

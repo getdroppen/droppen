@@ -323,6 +323,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
     "这个浏览器是账号里的受限设备。请在你的另一台设备上打开「我的设备」，把它设为完整设备。",
   "This device does not accept this browser yet. Try again; if it keeps happening, check my devices.":
     "这台设备暂未接受这个浏览器。请重试；如果一直这样，请查看「我的设备」。",
+  "Trying again soon…": "稍后自动重试…",
   "The hub would not connect this browser to the device: {{why}}":
     "Hub 没有让这个浏览器连接这台设备：{{why}}",
   "The hub would not connect this browser to the device. Reload the page; if it keeps happening, check my devices.":

@@ -77,7 +77,7 @@ export class ForcedTicketBudget {
   }
 }
 
-export type RelayForbiddenAction = "retry" | "skip" | "blocked" | "refused";
+export type RelayForbiddenAction = "retry" | "skip" | "blocked" | "refused" | "throttled";
 
 export interface RelayForbiddenContext {
   pool: RelayPool;
@@ -97,11 +97,15 @@ export interface RelayForbiddenContext {
  *   closed); retry `OPEN`.
  * - `"skip"`: Hub refused a ticket for this relay (`RelayRefused`).
  * - `"blocked"`: Hub refused a ticket for the target of `onlyRelay`.
- * - `"refused"`: link already holds a ticket at the current chain seq (or an
- *   already-refused channel hit a local cap); report the refusal.
+ * - `"refused"`: link already holds a ticket at the current chain seq; report
+ *   the refusal.
+ * - `"throttled"`: an already-refused channel hit a local throttle (3/60 s,
+ *   20/h, or Hub 429 cooldown); keep the refusal marked throttled until the
+ *   next real try runs.
  * - throws on transient Hub errors (network, 429, 5xx, 401), local throttle
- *   ({@link RelayTicketThrottled}), `AccountStopped`, stale close, `bad_ticket`,
- *   or renewal timeout — never falsely reporting `notAccepted`.
+ *   when not previously refused ({@link RelayTicketThrottled}),
+ *   `AccountStopped`, stale close, `bad_ticket`, or renewal timeout — never
+ *   falsely reporting `notAccepted`.
  */
 export async function recoverRelayForbidden(ctx: RelayForbiddenContext): Promise<RelayForbiddenAction> {
   const { pool, relay, seenTicketSeq, chainSeq, force, onlyRelay, wasRefused, stale } = ctx;
@@ -110,10 +114,8 @@ export async function recoverRelayForbidden(ctx: RelayForbiddenContext): Promise
     if (stale()) throw new Error("the device is no longer open on this page");
     if (res.status === "renewed" || res.status === "alreadyFresh") return "retry";
     if (res.status === "upToDate") return "refused";
-    if (res.reason === "rate_limit" || !wasRefused) {
-      throw new RelayTicketThrottled(relay, res.reason, res.retryAfterMs);
-    }
-    return "refused";
+    if (!wasRefused) throw new RelayTicketThrottled(relay, res.reason, res.retryAfterMs);
+    return "throttled";
   } catch (error) {
     if (stale()) throw new Error("the device is no longer open on this page");
     if (error instanceof AccountStopped) throw error;

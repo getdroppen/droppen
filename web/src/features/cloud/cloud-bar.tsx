@@ -178,6 +178,7 @@ function Bar({ shell, machine }: { shell: HubShell; machine: HubMachine }) {
           limited={shell.account.isAdmin === false}
           others={(shell.account.chain?.admins() ?? []).map((d) => d.info.id).filter((id) => id !== shell.account.deviceId)}
           names={names}
+          retrying={channel === "connecting"}
           onRetry={refusal.kind === "notAccepted" && refusal.by === "relay" ? () => machine.retryRefused() : undefined}
           onDevices={() => openMyDevices()}
         />
@@ -756,9 +757,10 @@ export function BlockedNotice({ kind }: { kind: "noRelay" | "agentTooOld" }) {
  * Each device is said as the alerts say it (`formatAlertDevice`): its name
  * from `names` (`useAccountDeviceNames`) before its id, or the bare id.
  */
-export function RefusalNotice({ refusal, limited, others, names = null, onRetry, onDevices }: { refusal: ChannelRefusal; limited: boolean; others: string[]; names?: ReadonlyMap<string, string> | null; onRetry?: () => void; onDevices: () => void }) {
+export function RefusalNotice({ refusal, limited, others, names = null, retrying = false, onRetry, onDevices }: { refusal: ChannelRefusal; limited: boolean; others: string[]; names?: ReadonlyMap<string, string> | null; retrying?: boolean; onRetry?: () => void; onDevices: () => void }) {
   const { t } = useTranslation();
   const relayRefused = refusal.kind === "notAccepted" && refusal.by === "relay";
+  const throttled = relayRefused && refusal.throttled === true;
   const text =
     refusal.kind === "unsaved"
       ? t("The device could not save its record of who connects to it, so it turned this browser away. Check that its disk is not full and that Droppen can write its data there; this browser connects by itself afterwards.")
@@ -787,11 +789,7 @@ export function RefusalNotice({ refusal, limited, others, names = null, onRetry,
       <span className="min-w-0 flex-1 text-xs text-muted" title={refusal.kind === "notAccepted" && (limited || relayRefused) ? (refusal.why ?? undefined) : undefined}>
         {text}
       </span>
-      {relayRefused && onRetry && (
-        <Button size="sm" variant="secondary" data-testid="channel-refused-retry" onClick={onRetry}>
-          {t("Try again")}
-        </Button>
-      )}
+      {relayRefused && onRetry && <Button size="sm" variant="secondary" data-testid="channel-refused-retry" disabled={retrying || throttled} onClick={onRetry}>{throttled ? t("Trying again soon…") : t("Try again")}</Button>}
       <button type="button" className="shrink-0 font-mono text-2xs text-muted underline-offset-2 hover:text-fg hover:underline" onClick={onDevices}>
         {t("my devices")}
       </button>

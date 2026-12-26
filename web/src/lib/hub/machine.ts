@@ -115,7 +115,7 @@ export type ConnectStep = { kind: "presence" } | { kind: "relay"; city: string |
  * `unsaved` — its agent could not save that this device connects
  * ({@link AGENT_UNSAVED}).
  */
-export type ChannelRefusal = { kind: "notAccepted"; by: "hub" | "relay"; why: string | null } | { kind: "unconfirmed" } | { kind: "unsaved" };
+export type ChannelRefusal = { kind: "notAccepted"; by: "hub" | "relay"; why: string | null; throttled?: boolean } | { kind: "unconfirmed" } | { kind: "unsaved" };
 
 /**
  * The agent's close for a handshake it took but could not save (`AGENT_UNSAVED`
@@ -1288,6 +1288,7 @@ export class MachineChannel implements PipeOpener {
               continue;
             }
             if (first.code === RELAY_FORBIDDEN) {
+              let throttled = false;
               if (!reticketed.has(relay) && this.options.relays) {
                 reticketed.add(relay);
                 const force = !onlyRelay && this.forceTicket;
@@ -1301,7 +1302,7 @@ export class MachineChannel implements PipeOpener {
                   wasRefused: this.refusal?.kind === "notAccepted",
                   stale: () => this.epoch !== startEpoch,
                 });
-                if (force) this.forceTicket = false;
+                if (force && action !== "throttled") this.forceTicket = false;
                 if (action === "retry") {
                   if (attempt === ATTEMPTS - 1) attempt -= 1;
                   continue;
@@ -1311,8 +1312,9 @@ export class MachineChannel implements PipeOpener {
                   continue;
                 }
                 if (action === "blocked") throw new ChannelBlocked("noRelay");
+                if (action === "throttled") throttled = true;
               }
-              if (!onlyRelay) this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
+              if (!onlyRelay) this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null, ...(throttled ? { throttled: true } : {}) });
               throw new ChannelRefused("relay", first.reason || null);
             }
             if (onlyRelay) throw new ChannelBlocked("noRelay");
