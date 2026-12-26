@@ -109,14 +109,15 @@ test("`_headers` carries CSP, Permissions-Policy, Referrer-Policy and HSTS for e
   assert.ok(headers.includes("/.well-known/droppen-hub\n  Content-Type: application/json"));
 });
 
-/** What a host with these files answers `path` with: the file's text, and the headers sent with it. */
-function answers(dir: string): (path: string) => { body: string; headers: Record<string, string> } {
+/** What a host with these files answers `path` with: the status, the file's text, and the headers sent with it. */
+function answers(dir: string): (path: string) => { status: number; body: string; headers: Record<string, string> } {
   const serve = createStatic(dir);
   return (path) => {
+    let status = 0;
     let headers = {};
     let body = "";
-    serve({ method: "GET" }, { writeHead: (_: number, sent: Record<string, string>) => (headers = sent), end: (sent: unknown) => (body = String(sent)) }, path);
-    return { body, headers };
+    serve({ method: "GET", url: path }, { writeHead: (code: number, sent: Record<string, string>) => ([status, headers] = [code, sent]), end: (sent: unknown = "") => (body = String(sent)) }, path);
+    return { status, body, headers };
   };
 }
 
@@ -130,7 +131,7 @@ test("on the app host each page goes with its own policy: the plugin frame's wit
     const answer = answers(dir);
     const { "content-security-policy": app, ...rest } = answer("/").headers;
     assert.equal(app, contentSecurityPolicy(page, config!));
-    assert.deepEqual(answer("/plugin-frame.html"), { body: PLUGIN_FRAME_HTML, headers: { ...rest, "content-security-policy": FRAME_POLICY } });
+    assert.deepEqual(answer("/plugin-frame.html"), { status: 200, body: PLUGIN_FRAME_HTML, headers: { ...rest, "content-security-policy": FRAME_POLICY } });
     // No file has these names, the frame's without `.html` among them: they are the app.
     for (const path of ["/index.html", "/sessions/x", "/plugin-frame", "/plugin-frame/", "/plugin-frame/x"]) assert.deepEqual(answer(path), answer("/"), path);
   } finally {
@@ -148,6 +149,22 @@ test("on the site host, which moves the plugin frame to its name without `.html`
   for (const path of ["/plugin-frame.html", "/plugin-frame"]) assert.deepEqual(headersFor(rules, path), { ...rest, "content-security-policy": FRAME_POLICY }, path);
   for (const path of ["/index.html", "/download", "/plugin-frame/x"]) assert.deepEqual(headersFor(rules, path), headersFor(rules, "/"), path);
   assert.doesNotMatch(readFileSync(new URL("../wrangler.www.jsonc", import.meta.url), "utf8"), /html_handling/);
+
+  const dir = mkdtempSync(join(tmpdir(), "droppen-headers-"));
+  try {
+    writeFileSync(join(dir, "index.html"), SHELL);
+    writeFileSync(join(dir, "404.html"), "none");
+    writeFileSync(join(dir, "plugin-frame.html"), PLUGIN_FRAME_HTML);
+    writeFileSync(join(dir, "_headers"), headersFile(SHELL, site));
+    const answer = answers(dir);
+    const page = answer("/");
+    assert.deepEqual(answer("/plugin-frame"), { ...page, body: PLUGIN_FRAME_HTML, headers: { ...page.headers, "content-security-policy": FRAME_POLICY } });
+    assert.deepEqual(answer("/plugin-frame.html"), { status: 307, body: "", headers: { location: "/plugin-frame" } });
+    assert.deepEqual(answer("/plugin-frame/x"), { ...page, status: 404, body: "none" });
+    assert.equal(answer("/..%2fplugin-frame.html").status, 403, "out of the site, before anything is said of a file in it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the harness applies `_headers` as Cloudflare does", () => {

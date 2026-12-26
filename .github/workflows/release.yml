@@ -453,6 +453,7 @@ jobs:
       contents: read
     outputs:
       sha: ${{ steps.pack.outputs.sha }}
+      site_sha: ${{ steps.pack.outputs.site_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -472,14 +473,25 @@ jobs:
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
           pnpm install --frozen-lockfile --filter "@droppen/web..."
           pnpm --filter @droppen/web build
+          # The site host's build of the same source (www.droppen.app), whose
+          # pages the manifest lists too. No binary embeds it.
+          DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site pnpm --filter @droppen/web build --outDir "$RUNNER_TEMP/web-site/dist"
           # Refuses anything but the public distribution.
-          node scripts/web-manifest.mjs web/dist --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/web-manifest.json"
+          node scripts/web-manifest.mjs web/dist --site "$RUNNER_TEMP/web-site/dist" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/web-manifest.json"
           tar -cf "$RUNNER_TEMP/web-dist.tar" -C web dist
+          tar -cf "$RUNNER_TEMP/web-site.tar" -C "$RUNNER_TEMP/web-site" dist
           echo "sha=$(shasum -a 256 "$RUNNER_TEMP/web-dist.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+          echo "site_sha=$(shasum -a 256 "$RUNNER_TEMP/web-site.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-dist
           path: ${{ runner.temp }}/web-dist.tar
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-site
+          path: ${{ runner.temp }}/web-site.tar
           if-no-files-found: error
           retention-days: 3
 
@@ -793,6 +805,10 @@ jobs:
           path: ${{ runner.temp }}/dl/web-dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: web-site
+          path: ${{ runner.temp }}/dl/web-site
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: notices
           path: ${{ runner.temp }}/dl/notices
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -814,6 +830,7 @@ jobs:
       - name: Unpack
         env:
           WEB_SHA: ${{ needs.web.outputs.sha }}
+          SITE_SHA: ${{ needs.web.outputs.site_sha }}
           NOTICES_SHA: ${{ needs.notices.outputs.sha }}
           MAC_AARCH64_SHA: ${{ needs.server-macos.outputs.sha_aarch64 }}
           MAC_X86_64_SHA: ${{ needs.server-macos.outputs.sha_x86_64 }}
@@ -825,6 +842,7 @@ jobs:
           a=$RUNNER_TEMP/a
           unpack=.github/scripts/unpack-artifact.sh
           $unpack "$dl/web-dist/web-dist.tar" "$WEB_SHA" "$a/web" "$ALLOW_WEB"
+          $unpack "$dl/web-site/web-site.tar" "$SITE_SHA" "$a/site" "$ALLOW_WEB"
           $unpack "$dl/notices/notices.tar" "$NOTICES_SHA" "$a/notices" "$ALLOW_NOTICES"
           $unpack "$dl/server-aarch64-apple-darwin/server-aarch64-apple-darwin.tar" "$MAC_AARCH64_SHA" "$a/mac-aarch64" '^aarch64-apple-darwin(/droppen-server)?$'
           $unpack "$dl/server-x86_64-apple-darwin/server-x86_64-apple-darwin.tar" "$MAC_X86_64_SHA" "$a/mac-x86_64" '^x86_64-apple-darwin(/droppen-server)?$'
@@ -849,14 +867,14 @@ jobs:
           # The binaries, the web app they embed and the notices are other
           # jobs' (checked by sha256 above); nothing is installed or built here.
           args=("$VERSION" --ref "$SHA" --out "$RUNNER_TEMP/release" --prebuilt "$RUNNER_TEMP/prebuilt" --no-linux-smoke
-            --web-dist "$RUNNER_TEMP/a/web/dist" --notices "$RUNNER_TEMP/a/notices/THIRD_PARTY_NOTICES")
+            --web-dist "$RUNNER_TEMP/a/web/dist" --site-dist "$RUNNER_TEMP/a/site/dist" --notices "$RUNNER_TEMP/a/notices/THIRD_PARTY_NOTICES")
           [ "$SNAPSHOT" = false ] || args+=(--snapshot)
           scripts/release-public.sh "${args[@]}"
       - name: The staged web manifest is the web app the binaries embed
         id: pack
         run: |
           set -euo pipefail
-          node scripts/web-manifest.mjs "$RUNNER_TEMP/a/web/dist" --check "$RUNNER_TEMP/release/web-manifest.json"
+          node scripts/web-manifest.mjs "$RUNNER_TEMP/a/web/dist" --site "$RUNNER_TEMP/a/site/dist" --check "$RUNNER_TEMP/release/web-manifest.json"
           COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/staged.tar" -C "$RUNNER_TEMP" release
           echo "sha=$(shasum -a 256 "$RUNNER_TEMP/staged.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
