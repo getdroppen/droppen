@@ -48,7 +48,6 @@ interface Allowed {
 }
 
 const ALLOWED: Allowed[] = [
-  { file: "features/landing/get-droppen.ts", text: "~/.local/share/remote-hand/bin/remote-hand-server", why: "where the installer puts the server, in the command for a device that already runs one; the data directory is never moved (docs/local-aggregator.md §7.2)" },
   { file: "lib/droppen-command.ts", text: "remote-hand-server", why: "the command for a server too old to report droppenPath, which answers to its old name only (docs/local-aggregator.md §7.4)" },
 ];
 

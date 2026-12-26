@@ -42,7 +42,7 @@ command line, which other users of this device can read; typed at the prompt
 it is not echoed. Keep the droppen.app page that showed the code open while
 this waits: it adds the device by itself.
 
-    ~/.local/share/remote-hand/bin/droppen agent enroll - --hub wss://droppen.app --instance default
+    ~/.local/share/remote-hand/bin/droppen agent enroll - --hub wss://api.droppen.app --instance default
 
 It exits 0 once the device is added. 76 means the hub took the code but the
 page has not added the device yet: the server finishes joining once it does.
