@@ -122,7 +122,9 @@ launchd agent or the systemd user service) and the desktop app's server have
 (`--method=standalone`) puts it; `DROPPEN_SERVICE_PATH` sets another `PATH`
 when you run the installer. The server looks for `code-server` each time an
 editor is opened, so it needs no restart. Without it, opening VS Code says that
-code-server is missing and links to the guide.
+code-server is missing and links to the guide. Embedded VS Code is not available
+on [my.droppen.app](https://my.droppen.app) yet — open it in the desktop app or
+at the device's local web address.
 
 ## Verify a download
 

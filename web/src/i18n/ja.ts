@@ -286,6 +286,7 @@ export const ja: Record<string, string> = {
   "VS Code runs in code-server, which Droppen does not install. It is not installed on this device, or it is not on the PATH of this device's server.": "VS Code は code-server の上で動きますが、Droppen は code-server をインストールしません。このデバイスにインストールされていないか、このデバイスのサーバーの PATH 上にありません。",
   "Install it, for example in ~/.local/bin: a server set up by the installer or the Droppen app has that on its PATH. Then open VS Code again; the server does not need a restart.": "インストールしてください。たとえば ~/.local/bin に置けば、インストーラーや Droppen App が設定したサーバーの PATH に含まれています。そのあと VS Code をもう一度開いてください。サーバーの再起動は不要です。",
   "How to install code-server": "code-server のインストール方法",
+  "VS Code opens only in Droppen on the device itself: in the desktop app or at its local address.": "VS Code はデバイス上の Droppen（デスクトップアプリまたはローカルアドレス）でのみ開けます。",
   "this chat is gone": "このチャットは存在しません",
   "tool": "ツール",
   "upload failed": "アップロード失敗",

@@ -286,6 +286,7 @@ export const zhTW: Record<string, string> = {
   "VS Code runs in code-server, which Droppen does not install. It is not installed on this device, or it is not on the PATH of this device's server.": "VS Code 在 code-server 裡執行，而 Droppen 不會替你安裝它。這台裝置上沒有安裝 code-server，或者它不在這台裝置的伺服器的 PATH 上。",
   "Install it, for example in ~/.local/bin: a server set up by the installer or the Droppen app has that on its PATH. Then open VS Code again; the server does not need a restart.": "請安裝它，例如裝到 ~/.local/bin：由安裝程式或 Droppen App 設定的伺服器，PATH 裡都有這個目錄。然後再開啟一次 VS Code，伺服器不需要重新啟動。",
   "How to install code-server": "如何安裝 code-server",
+  "VS Code opens only in Droppen on the device itself: in the desktop app or at its local address.": "VS Code 只能在裝置本地的 Droppen 中開啟：使用桌面應用程式或本地網址。",
   "this chat is gone": "該聊天已不存在",
   "tool": "工具",
   "upload failed": "上傳失敗",
