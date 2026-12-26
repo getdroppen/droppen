@@ -2,42 +2,58 @@
 //! and print from, this instance's agent files, which only this module names.
 //! The command line itself is the server's `cli::agent`.
 
-use droppen_proto::identity::{display_fingerprint, fingerprint_text, EnrollCode, MachineIdentity};
+use droppen_proto::identity::{device_fingerprint_text, display_fingerprint, fingerprint_text, EnrollCode, MachineIdentity};
 
 use super::seed::{load_or_create, FileSeedStore};
 use super::{enroll, fingerprint, rotation, state, status, AgentFiles};
 use droppen_instance::paths::Paths;
 use droppen_base::time::now_ms_u64;
 
+pub(super) fn describe_lines(paths: &Paths, identity: &MachineIdentity, created: bool) -> Vec<String> {
+    vec![
+        format!("Droppen agent — instance {}", paths.instance()),
+        format!(
+            "device identity {} {}",
+            if created { "created at" } else { "loaded from" },
+            AgentFiles::of(paths).machine_key().display()
+        ),
+        format!(
+            "  device fingerprint  {}  (must match this device's fingerprint in my devices)",
+            device_fingerprint_text(&identity.sign_public(), &identity.dh_public())
+        ),
+        format!(
+            "  signing key    {}  (Ed25519: hub sign-in, stream manifests, push payloads)",
+            fingerprint_text(&identity.sign_public())
+        ),
+        format!(
+            "  channel key    {}  (X25519: Noise static key; MK is sealed to it)",
+            fingerprint_text(&identity.dh_public())
+        ),
+    ]
+}
+
 pub(super) fn describe(paths: &Paths, identity: &MachineIdentity, created: bool) {
-    println!("Droppen agent — instance {}", paths.instance());
-    println!(
-        "device identity {} {}",
-        if created { "created at" } else { "loaded from" },
-        AgentFiles::of(paths).machine_key().display()
-    );
-    println!(
-        "  signing key    {}  (Ed25519: hub sign-in, stream manifests, push payloads)",
-        fingerprint_text(&identity.sign_public())
-    );
-    println!(
-        "  channel key    {}  (X25519: Noise static key; MK is sealed to it)",
-        fingerprint_text(&identity.dh_public())
-    );
+    for line in describe_lines(paths, identity, created) {
+        println!("{line}");
+    }
 }
 
 /// `agent status`: where this instance stands, from its files.
 pub fn print_status(paths: &Paths) {
+    for line in status_lines(paths, now_ms_u64()) {
+        println!("{line}");
+    }
+}
+
+pub(super) fn status_lines(paths: &Paths, now: u64) -> Vec<String> {
     let files = AgentFiles::of(paths);
     let status = match state::AgentState::load(&files) {
         Ok(Some(st)) => status::AgentStatus::of_instance(&files, &st),
         Ok(None) => {
-            println!("instance {}: not enrolled (a server on its own)", paths.instance());
-            return;
+            return vec![format!("instance {}: not enrolled (a server on its own)", paths.instance())];
         }
         Err(error) => {
-            println!("instance {}: the agent state does not load: {error}", paths.instance());
-            return;
+            return vec![format!("instance {}: the agent state does not load: {error}", paths.instance())];
         }
     };
     let state = match status.state {
@@ -49,10 +65,10 @@ pub fn print_status(paths: &Paths) {
         status::Standing::Removed => "removed from the account (the link does not run)",
         status::Standing::None | status::Standing::Broken => "unknown",
     };
-    println!("instance {}: {state}", paths.instance());
-    let show = |label: &str, value: Option<String>| {
+    let mut lines = vec![format!("instance {}: {state}", paths.instance())];
+    let mut show = |label: &str, value: Option<String>| {
         if let Some(value) = value {
-            println!("  {label:<12} {value}");
+            lines.push(format!("  {label:<12} {value}"));
         }
     };
     show("hub", status.hub);
@@ -64,17 +80,31 @@ pub fn print_status(paths: &Paths) {
     show("run AI", status.machines.map(|n| n.to_string()));
     show("machine key", status.mk_epoch.map(|e| format!("epoch {e}")));
     if let Ok((identity, _)) = load_or_create_existing(paths) {
-        show("fingerprint", Some(fingerprint::machine_fingerprint(&identity)));
+        show(
+            "fingerprint",
+            Some(format!(
+                "{}  (as my devices shows it)",
+                device_fingerprint_text(&identity.sign_public(), &identity.dh_public())
+            )),
+        );
+        show(
+            "local print",
+            Some(format!(
+                "{}  (local page and sign-in confirmation)",
+                fingerprint::machine_fingerprint(&identity)
+            )),
+        );
     }
-    for line in rotation_lines(&status.rotation, now_ms_u64()) {
-        println!("  {line}");
+    for line in rotation_lines(&status.rotation, now) {
+        lines.push(format!("  {line}"));
     }
     for alarm in &status.alarms {
-        println!("  ALARM        {}", alarm.what);
+        lines.push(format!("  ALARM        {}", alarm.what));
     }
     for change in &status.changes {
-        println!("  change       {}", change.what);
+        lines.push(format!("  change       {}", change.what));
     }
+    lines
 }
 
 /// What `agent status` says about renewing this device's identity key: on a

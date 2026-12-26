@@ -16,7 +16,7 @@ use droppen_base::text::{hex, unhex32};
 use droppen_instance::paths::Paths;
 use droppen_proto::chain::{genesis_draft, Action, ChainClock, ChainState, DeviceInfo, Entry, MachineInfo, Signer};
 use droppen_proto::frame::Frame;
-use droppen_proto::identity::{fingerprint, EnrollCode, MachineIdentity};
+use droppen_proto::identity::{device_fingerprint_text, fingerprint, fingerprint_text, EnrollCode, MachineIdentity};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -537,6 +537,102 @@ async fn running_server_in_pending_confirmation_cannot_overwrite_newer_enrollmen
     assert!(status_text.contains("instance enrollrace: enrolled"), "{status_text}");
     assert!(status_text.contains("device id    m-2"), "{status_text}");
     restarted.stop();
+}
+
+/// Regression test: `agent enroll` (both initial identity summary and the
+/// waiting-for-approval block) and `agent status` (both enrolling and
+/// enrolled) print the `my devices` base32 fingerprint (`device_fingerprint_text`),
+/// while preserving `signing key` / `channel key` in `enroll` and keeping the
+/// hex `machine_fingerprint` in `status` under a distinct label.
+#[tokio::test]
+async fn cli_enroll_and_status_print_the_my_devices_fingerprint() {
+    let hub = FakeHub::start(Duration::from_millis(50)).await;
+    let env = Env::new("enrollfp");
+    droppen_auth::users::UsersStore::new(&env.paths())
+        .add("tester", "correct horse battery")
+        .await
+        .expect("add user");
+
+    // 1. Pending enrollment (code 1 -> exit 76): prints fingerprint before keys and while waiting.
+    let pending = env
+        .run_cli(
+            &["agent", "enroll", "-", "--hub", &hub.url, "--instance", env.instance],
+            format!("{}\n", hub.code1).as_bytes(),
+        )
+        .await;
+    assert_eq!(pending.status.code(), Some(76), "stderr={}", String::from_utf8_lossy(&pending.stderr));
+    let (identity, created) = droppen_agent::load_or_create(&env.paths()).expect("identity created");
+    assert!(!created, "enroll must already have created the machine identity");
+
+    let expected_device_fp = device_fingerprint_text(&identity.sign_public(), &identity.dh_public());
+    let expected_sign_fp = fingerprint_text(&identity.sign_public());
+    let expected_dh_fp = fingerprint_text(&identity.dh_public());
+    let expected_local_fp = droppen_agent::fingerprint::machine_fingerprint(&identity);
+
+    let pending_out = String::from_utf8_lossy(&pending.stdout);
+    let expected_enroll_line = format!("  device fingerprint  {expected_device_fp}  (");
+    let fp_pos = pending_out
+        .find(&expected_enroll_line)
+        .unwrap_or_else(|| panic!("enroll must print device fingerprint line:\n{pending_out}"));
+    let sign_pos = pending_out
+        .find(&format!("  signing key    {expected_sign_fp}"))
+        .unwrap_or_else(|| panic!("enroll must keep signing key line:\n{pending_out}"));
+    let dh_pos = pending_out
+        .find(&format!("  channel key    {expected_dh_fp}"))
+        .unwrap_or_else(|| panic!("enroll must keep channel key line:\n{pending_out}"));
+    assert!(fp_pos < sign_pos && sign_pos < dh_pos, "device fingerprint must precede both keys:\n{pending_out}");
+    assert!(pending_out.contains("my devices"), "enroll must tell the user to compare with my devices:\n{pending_out}");
+    let waiting_pos = pending_out
+        .find("waiting for the droppen.app page")
+        .unwrap_or_else(|| panic!("enroll must print waiting line:\n{pending_out}"));
+    assert!(
+        pending_out[waiting_pos..].contains(&expected_device_fp),
+        "waiting-for-approval output must also show the device fingerprint:\n{pending_out}"
+    );
+
+    // `agent status` while enrolling shows both the my devices fingerprint and the local hex print.
+    let enrolling_status = env.run_cli(&["agent", "status", "--instance", env.instance], b"").await;
+    assert_eq!(enrolling_status.status.code(), Some(0));
+    let enrolling_status_out = String::from_utf8_lossy(&enrolling_status.stdout);
+    assert!(enrolling_status_out.contains("instance enrollfp: enrolling"), "{enrolling_status_out}");
+    assert!(
+        enrolling_status_out.contains(&format!("  fingerprint  {expected_device_fp}  (as my devices shows it)")),
+        "enrolling status must show my devices fingerprint:\n{enrolling_status_out}"
+    );
+    assert!(
+        enrolling_status_out.contains(&format!("  local print  {expected_local_fp}  (")),
+        "enrolling status must keep the hex local print under its own label:\n{enrolling_status_out}"
+    );
+
+    // 2. Confirmed enrollment (code 2 -> exit 0) and `agent status` while enrolled.
+    let enrolled = env
+        .run_cli(
+            &["agent", "enroll", "-", "--hub", &hub.url, "--instance", env.instance],
+            format!("{}\n", hub.code2).as_bytes(),
+        )
+        .await;
+    assert_eq!(enrolled.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&enrolled.stderr));
+    let enrolled_out = String::from_utf8_lossy(&enrolled.stdout);
+    assert!(enrolled_out.contains(&expected_enroll_line), "{enrolled_out}");
+    assert!(enrolled_out.contains(&format!("  signing key    {expected_sign_fp}")), "{enrolled_out}");
+    assert!(enrolled_out.contains(&format!("  channel key    {expected_dh_fp}")), "{enrolled_out}");
+
+    let status = env.run_cli(&["agent", "status", "--instance", env.instance], b"").await;
+    assert_eq!(status.status.code(), Some(0));
+    let status_out = String::from_utf8_lossy(&status.stdout);
+    assert!(status_out.contains("instance enrollfp: enrolled"), "{status_out}");
+    assert!(
+        status_out.contains(&format!("  fingerprint  {expected_device_fp}  (as my devices shows it)")),
+        "status must show my devices fingerprint on the fingerprint line:\n{status_out}"
+    );
+    assert!(
+        status_out.contains(&format!("  local print  {expected_local_fp}  (")),
+        "status must keep the hex local print under its own label:\n{status_out}"
+    );
+    assert!(
+        status_out.contains("local page") && status_out.contains("sign-in confirmation"),
+        "status must explain where local print is shown:\n{status_out}"
+    );
 }
 
 #[cfg(target_os = "linux")]

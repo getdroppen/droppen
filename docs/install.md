@@ -114,6 +114,11 @@ device that runs AI* if it asks), then *show a one-time code*:
 curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
 ```
 
+To verify that the device on my.droppen.app is this server, run
+`droppen agent status` on the server (at
+`~/.local/share/remote-hand/bin/droppen`) and check that its `fingerprint`
+matches the `fingerprint` shown when you expand that device in *my devices*.
+
 ### Install without trusting Droppen Hub
 
 `droppen.app/install.sh` comes from Droppen Hub, and the key it checks downloads

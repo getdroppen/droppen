@@ -24,7 +24,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use droppen_proto::chain::{Attestation, Entry};
 use droppen_proto::frame::Frame;
-use droppen_proto::identity::{display_fingerprint, EnrollCode, MachineIdentity};
+use droppen_proto::identity::{device_fingerprint_text, display_fingerprint, EnrollCode, MachineIdentity};
 use droppen_proto::wire::agent::AgentToHub;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -217,6 +217,10 @@ impl AgentFiles {
         println!(
             "waiting for the droppen.app page that showed the code to add this device (it checks this device's proof first; account key {})…",
             display_fingerprint(&code.account_fingerprint)
+        );
+        println!(
+            "  device fingerprint  {}  (must match this device's fingerprint in my devices)",
+            device_fingerprint_text(&identity.sign_public(), &identity.dh_public())
         );
         let origin = begun.origin.clone();
         let seq = self.wait_enrollment_confirmed(identity, begun, CONFIRM_TIMEOUT).await?;
