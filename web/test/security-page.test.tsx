@@ -230,10 +230,24 @@ test("the web-delivery gap is said plainly: a modified page can do anything the 
   // The 7-day control bound and its documented limit.
   assert.ok(words.includes("if the Hub also freezes every other full device on that same head, they keep vouching for it, and a removed device keeps control until one of them notices it is frozen"));
   assert.ok(words.includes("and longer if it also freezes every other full device on the same head until one of them notices"));
-  // §4.3 names the three relay locations and explains probing to all listed relays.
-  assert.ok(words.includes("Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay holds no key to your data."));
+  // Overview diagram states the relay forwards ciphertext only (not "keeps nothing").
+  for (const [lng, want] of [
+    ["en", "forwards ciphertext only"],
+    ["zh-CN", "只转发密文"],
+    ["zh-TW", "只轉送密文"],
+    ["ja", "暗号文を中継するだけ"],
+  ] as const) {
+    const rendered = text(draw(lng));
+    assert.ok(rendered.includes(want), `${lng}: overview relay card missing ${want}`);
+    assert.doesNotMatch(rendered, /copies frames, keeps nothing|只转发帧，不留存任何内容|只轉送幀，不留存任何內容|中継するだけ、何も残さない/, `${lng}: stale overview relay wording`);
+  }
+  // §4.3 names the three relay locations, explains probing to all listed relays, and notes Guangzhou access logs.
+  assert.ok(words.includes("Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay holds no key to your data. The web server in front of the Guangzhou relay logs the IP address and User-Agent of each connection; the privacy notice has the details."));
   assert.ok(words.includes("Random account and device ids, both ends' IP addresses, and your browser's User-Agent."));
   assert.ok(text(draw("zh-CN")).includes("Droppen 运行三台中继，分别位于 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）"));
+  assert.ok(text(draw("zh-CN")).includes("广州中继前面的网页服务器会记录每次连接的 IP 地址和 User-Agent，详情见隐私说明。"));
+  assert.ok(text(draw("zh-TW")).includes("廣州中繼前面的網頁伺服器會記錄每次連線的 IP 位址和 User-Agent，詳情見隱私說明。"));
+  assert.ok(text(draw("ja")).includes("広州の中継の前段にあるウェブサーバーは各接続の IP アドレスと User-Agent を記録します。詳しくは「プライバシーについて」をご覧ください。"));
 });
 
 test("the labels it quotes are the protocol's own, and it names no Hub setting or private path", () => {

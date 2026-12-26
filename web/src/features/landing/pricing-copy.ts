@@ -408,10 +408,10 @@ const LINES: readonly CopyRow[] = [
     "同じ受信箱ですぐに再登録できないようにするため、また戻ってきたデバイスにアカウントが削除されたと伝えるため、メールアドレスの鍵付きハッシュ（アドレスそのものではありません）と、アカウントおよび各デバイスのランダムな ID と署名用公開鍵（何も開けません）を {{days}} 日間保持します。",
   ],
   [
-    "Copies in Railway's edge logs expire within {{days}} days. Copies in database backups expire on our database provider's backup schedule.",
-    "Railway 边缘日志中的副本会在 {{days}} 天内过期。数据库备份中的副本按数据库服务商的备份周期过期。",
-    "Railway 邊緣日誌中的副本會在 {{days}} 天內過期。資料庫備份中的副本依資料庫服務商的備份週期過期。",
-    "Railway のエッジのログに残る写しは {{days}} 日以内に期限切れになります。データベースのバックアップに残る写しは、データベース事業者のバックアップ周期に従って期限切れになります。",
+    "Copies in Railway's edge logs expire within {{days}} days. Lines with your IP address in the logs of the web servers in front of the Tokyo and Guangzhou relays are not removed with your account (see below). Copies in database backups expire on our database provider's backup schedule.",
+    "Railway 边缘日志中的副本会在 {{days}} 天内过期。东京和广州中继前面的网页服务器日志里含你 IP 地址的记录不会随账号一并删除（见下文）。数据库备份中的副本按数据库服务商的备份周期过期。",
+    "Railway 邊緣日誌中的副本會在 {{days}} 天內過期。東京和廣州中繼前面的網頁伺服器日誌裡含你 IP 位址的紀錄不會隨帳號一併刪除（見下文）。資料庫備份中的副本依資料庫服務商的備份週期過期。",
+    "Railway のエッジのログに残る写しは {{days}} 日以内に期限切れになります。東京と広州の中継の前段にあるウェブサーバーのログに含まれるあなたの IP アドレスの記録は、アカウント削除と一緒には消えません（下記参照）。データベースのバックアップに残る写しは、データベース事業者のバックアップ周期に従って期限切れになります。",
   ],
 ];
 

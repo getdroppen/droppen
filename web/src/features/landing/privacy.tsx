@@ -113,7 +113,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What we keep, and for how long"),
           items: [
             t("For {{days}} days we keep a keyed hash of your e-mail address (never the address itself), and your account's and devices' random ids and public signing keys (which open nothing), so the same inbox cannot sign up again straight away and a returning device learns the account is gone.", { days: DELETED_EMAIL_HOLD_DAYS }),
-            t("Copies in Railway's edge logs expire within {{days}} days. Copies in database backups expire on our database provider's backup schedule.", { days: PROVIDER_LOG_DAYS }),
+            t("Copies in Railway's edge logs expire within {{days}} days. Lines with your IP address in the logs of the web servers in front of the Tokyo and Guangzhou relays are not removed with your account (see below). Copies in database backups expire on our database provider's backup schedule.", { days: PROVIDER_LOG_DAYS }),
           ],
         }}
       />

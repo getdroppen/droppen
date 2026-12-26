@@ -463,7 +463,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
     "Deleting removes it from our live systems at once, and you cannot undo it.",
     "Your address also leaves the waitlist, if it was on it.",
     "For 7 days we keep a keyed hash of your e-mail address (never the address itself), and your account's and devices' random ids and public signing keys (which open nothing), so the same inbox cannot sign up again straight away and a returning device learns the account is gone.",
-    `Copies in Railway's edge logs expire within ${PROVIDER_LOG_DAYS} days. Copies in database backups expire on our database provider's backup schedule.`,
+    `Copies in Railway's edge logs expire within ${PROVIDER_LOG_DAYS} days. Lines with your IP address in the logs of the web servers in front of the Tokyo and Guangzhou relays are not removed with your account (see below). Copies in database backups expire on our database provider's backup schedule.`,
     // A download: a count per download per day, and nothing about who.
     "If you download Droppen",
     "When you download Droppen from droppen.app, or run its install command, our servers add one to that day's count for that download: the macOS app, a Linux build or the install script.",
@@ -479,7 +479,31 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
   assert.match(html, new RegExp(`<a href="mailto:${PRIVACY_EMAIL}"`));
   assert.equal(primaries(html), 0, "nothing to do here but read");
   const cn = text(drawPrivacy("zh-CN"));
-  for (const line of ["我们保存什么，又看不到什么", "我们的服务器不会把你的 IP 地址写入数据库或自有日志", "最长不超过你最后一次加入后的 12 个月", "我们的服务器看得到", "看不到", "如果你删除了账号", "在 7 天内保留", "如果你下载了 Droppen", "每项下载每天一个计数", "用于下载计数时最多一小时", "删除会立即把它从我们的在线系统中移除，且无法撤销"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  for (const line of [
+    "我们保存什么，又看不到什么",
+    "我们的服务器不会把你的 IP 地址写入数据库或自有日志",
+    "最长不超过你最后一次加入后的 12 个月",
+    "我们的服务器看得到",
+    `Droppen 本身不保存 User-Agent，不过托管服务商的边缘日志（最长保留 ${PROVIDER_LOG_DAYS} 天）以及广州中继前面的网页服务器会记录它（见下文）`,
+    "看不到",
+    "如果你删除了账号",
+    "在 7 天内保留",
+    "东京和广州中继前面的网页服务器日志里含你 IP 地址的记录不会随账号一并删除（见下文）。",
+    "如果你下载了 Droppen",
+    "每项下载每天一个计数",
+    "用于下载计数时最多一小时",
+    "删除会立即把它从我们的在线系统中移除，且无法撤销",
+  ]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  const tw = text(drawPrivacy("zh-TW"));
+  for (const line of [
+    `Droppen 本身不保存 User-Agent，不過託管服務商的邊緣日誌（最長保留 ${PROVIDER_LOG_DAYS} 天）以及廣州中繼前面的網頁伺服器會記錄它（見下文）`,
+    "東京和廣州中繼前面的網頁伺服器日誌裡含你 IP 位址的紀錄不會隨帳號一併刪除（見下文）。",
+  ]) assert.ok(tw.includes(line), `zh-TW missing: ${line}`);
+  const ja = text(drawPrivacy("ja"));
+  for (const line of [
+    `Droppen 自体は User-Agent を保存しませんが、ホスティング事業者のエッジのログ（最長 ${PROVIDER_LOG_DAYS} 日間）および広州の中継の前段にあるウェブサーバーには記録されます。`,
+    "東京と広州の中継の前段にあるウェブサーバーのログに含まれるあなたの IP アドレスの記録は、アカウント削除と一緒には消えません（下記参照）。",
+  ]) assert.ok(ja.includes(line), `ja missing: ${line}`);
   for (const lng of ["zh-TW", "ja"]) assert.doesNotMatch(text(drawPrivacy(lng)), /What we keep|If you joined the waitlist|What our servers can see|If you delete your account|keyed hash|Our providers|How long we keep it|If you download Droppen|What we count|What we don't keep|for an hour at most|Alibaba Cloud \(Guangzhou|database provider's backup schedule/, lng);
 });
 
