@@ -28,6 +28,7 @@ jobs:
   # any `.github/` path and any doubt in the detector run every job.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       # `|| 'true'`: an output the step never wrote (a bug on our side) means
       # run the job; only a written `false` skips it.
@@ -58,6 +59,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -119,6 +121,7 @@ jobs:
     # instead, so an unnecessary shard still reports success.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -149,6 +152,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui_audit == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -178,6 +182,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web_reproducible == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -238,6 +243,7 @@ jobs:
     # build and the tests wait on half the machine. It stays GitHub-hosted:
     # the cluster's runners must not run a public repository's pull requests.
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # This job never builds the SPA, and none of the tests needs it.
     env:
       DROPPEN_ALLOW_MISSING_WEB_DIST: "1"
@@ -380,6 +386,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.release_tooling == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/release-text-check.test.sh
@@ -403,6 +410,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.desktop_core == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
@@ -431,6 +439,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.desktop_core == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       # Tauri 2's Linux prerequisites (https://v2.tauri.app/start/prerequisites/#linux).
@@ -455,6 +464,7 @@ jobs:
 
   secrets-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # The gitleaks CLI, not gitleaks-action: the action wants a paid licence
     # for organisation repositories. The whole history is scanned.
     permissions:
