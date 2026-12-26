@@ -366,10 +366,11 @@ impl ClaudeModels {
         self.cache.models(Some(&dir)).await
     }
 
-    /// Reorder a named account's fallback list so the model it last ran (or,
-    /// if it has never run, the first concrete model from an already-cached
-    /// local list) leads at index 0. Never spawns a new CLI probe and leaves
-    /// the original fallback order untouched on lookup errors.
+    /// Reorder a named account's fallback list so the model it was most
+    /// recently started with or picked for (or, if never started on this
+    /// machine, the first concrete model from an already-cached local list)
+    /// leads at index 0. Never spawns a new CLI probe and leaves the original
+    /// fallback order untouched on lookup errors.
     async fn fallback_models_for_account(&self, models: Vec<ModelInfo>, account_id: &str) -> Vec<ModelInfo> {
         let last = match self.host.as_ref().and_then(|host| host.picks.get()) {
             Some(picks) => match picks.last_model(droppen_sessions::Source::Claude, account_id) {

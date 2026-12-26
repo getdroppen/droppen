@@ -48,7 +48,6 @@ fn claude_query(account_id: Option<&str>) -> ModelsQuery {
         source: Source::Claude,
         account_id: account_id.map(str::to_owned),
         acp_agent: None,
-        acp_profile: None,
     }
 }
 
@@ -90,7 +89,7 @@ async fn fallback_list_promotes_last_run_concrete_alias_and_haiku_models() {
         .create(
             "Gateway Concrete",
             AccountProvider::Claude,
-            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key")]),
+            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key-concrete")]),
         )
         .await
         .expect("gw concrete");
@@ -98,7 +97,7 @@ async fn fallback_list_promotes_last_run_concrete_alias_and_haiku_models() {
         .create(
             "Gateway Alias",
             AccountProvider::Claude,
-            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key")]),
+            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key-alias")]),
         )
         .await
         .expect("gw alias");
@@ -106,7 +105,7 @@ async fn fallback_list_promotes_last_run_concrete_alias_and_haiku_models() {
         .create(
             "Gateway Haiku",
             AccountProvider::Claude,
-            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key")]),
+            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key-haiku")]),
         )
         .await
         .expect("gw haiku");
@@ -270,18 +269,18 @@ async fn two_gateways_stay_isolated_and_invalid_or_failing_lookups_keep_default_
     let (accounts, _) = make_host_and_models(home.path(), None);
 
     let gw_a = accounts
-        .create("GW A", AccountProvider::Claude, Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "k")]))
+        .create("GW A", AccountProvider::Claude, Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key-a")]))
         .await
         .expect("gw a");
     let gw_b = accounts
-        .create("GW B", AccountProvider::Claude, Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "k")]))
+        .create("GW B", AccountProvider::Claude, Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key-b")]))
         .await
         .expect("gw b");
     let gw_err = accounts
         .create(
             "GW Err",
             AccountProvider::Claude,
-            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "k")]),
+            Credential::Env(vec![env_var("ANTHROPIC_API_KEY", "test-key-err")]),
         )
         .await
         .expect("gw err");

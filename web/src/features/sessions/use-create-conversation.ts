@@ -4,11 +4,11 @@ import { ApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { useGlobalFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { stashPendingMessage } from "@/features/chat/pending-message";
+import { resolveModel } from "./composer-controls";
 import {
   canCreateConversation,
   creationAttempt,
   creationRequest,
-  promoteFallbackModelList,
   resolveCreatedSession,
   withStartedPermission,
   type CreationAttempt,
@@ -23,6 +23,28 @@ import { registerUnsavedState } from "@/lib/unsaved-state";
 
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 type ModelList = components["schemas"]["ModelList"];
+
+/**
+ * Promote `model` to index 0 of a cached Claude `fallback` model list so
+ * another new session or chat opened within the 5-minute query cache window
+ * stays on that model. Reuses `resolveModel` for sendability validation and
+ * tier effort inheritance; non-fallback lists (`cache`, `account_env`) and
+ * unsendable ids are returned untouched.
+ */
+export function promoteFallbackModelList(list: ModelList | undefined, model: string): ModelList | undefined {
+  if (!list || list.source !== "fallback" || list.models.length === 0) return list;
+  const trimmed = model.trim();
+  if (!trimmed) return list;
+  const idx = list.models.findIndex((entry) => entry.id === trimmed);
+  if (idx === 0) return list;
+  if (idx > 0) {
+    const chosen = list.models[idx]!;
+    return { ...list, models: [chosen, ...list.models.slice(0, idx), ...list.models.slice(idx + 1)] };
+  }
+  const resolved = resolveModel(list.models, trimmed, "claude", { preserveExact: true });
+  if (!resolved.custom) return list;
+  return { ...list, models: [resolved.active, ...list.models] };
+}
 
 /** What the server accepted: the request as it was sent, the id it answered, and the message id it went under. */
 export interface AcceptedConversation {

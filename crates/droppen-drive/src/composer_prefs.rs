@@ -856,10 +856,11 @@ impl ComposerPrefsStore {
         write_row(&self.db(), key, &merged);
     }
 
-    /// The model `account_id` last ran under `source` on this machine, across
-    /// all sessions currently bound to `account_id` in `session_accounts`
-    /// (active, archived, and chat alike), ordered by newest `updatedAt` among
-    /// rows carrying a valid model. One read-only SQL query; no schema changes.
+    /// The model `account_id` was most recently started with, or picked for,
+    /// under `source` on this machine, across all sessions currently bound to
+    /// `account_id` in `session_accounts` (active, archived, and chat alike),
+    /// ordered by newest `updatedAt` among rows carrying a valid model. One
+    /// read-only SQL query; no schema changes.
     pub fn last_model_for_account(
         &self,
         source: Source,
@@ -879,30 +880,21 @@ impl ComposerPrefsStore {
                 })?;
                 mapped.collect::<Result<Vec<_>, _>>()
             })
-            .map_err(|_| droppen_provider::LastModelLookupError)?;
+            .map_err(|error| {
+                tracing::warn!(%error, "cannot query composer prefs for fallback model lookup");
+                droppen_provider::LastModelLookupError
+            })?;
 
-        let mut best: Option<(String, i64, String, String)> = None;
-        for (key, encoded, row_updated_at) in rows {
-            let Some(choice) = parse_row(Some(&encoded)) else {
-                continue;
-            };
-            let Some(model) = choice.model.0.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) else {
-                continue;
-            };
-            if source != Source::Acp && !ModelRule::NAMED.admits(&model) {
-                continue;
-            }
-            let updated_at = choice.updated_at.0.unwrap_or_default();
-            let replace = match &best {
-                None => true,
-                Some((best_at, best_row_at, best_key, _)) => {
-                    (updated_at.as_str(), row_updated_at, key.as_str()) > (best_at.as_str(), *best_row_at, best_key.as_str())
-                }
-            };
-            if replace {
-                best = Some((updated_at, row_updated_at, key, model));
-            }
-        }
+        let best = rows
+            .into_iter()
+            .filter_map(|(key, encoded, row_updated_at)| {
+                let choice = parse_row(Some(&encoded))?;
+                let model = choice.model.0.map(|m| m.trim().to_string()).filter(|m| ModelRule::NAMED.admits(m))?;
+                let updated_at = choice.updated_at.0.unwrap_or_default();
+                Some((updated_at, row_updated_at, key, model))
+            })
+            .max_by(|a, b| (a.0.as_str(), a.1, a.2.as_str()).cmp(&(b.0.as_str(), b.1, b.2.as_str())));
+
         Ok(best.map(|(_, _, _, model)| model))
     }
 }

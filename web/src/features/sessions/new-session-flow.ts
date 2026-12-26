@@ -1,8 +1,6 @@
 import type { components } from "@/api/schema";
 
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
-type ModelInfo = components["schemas"]["ModelInfo"];
-type ModelList = components["schemas"]["ModelList"];
 
 export type SessionSource = "claude" | "codex" | "agy" | "acp";
 
@@ -171,47 +169,5 @@ export function withStartedPermission(
   return {
     defaults: doc?.defaults ?? {},
     sessions: { ...(doc?.sessions ?? {}), [key]: { ...(doc?.sessions[key] ?? {}), permission } },
-  };
-}
-
-const SENDABLE_MODEL = /^[A-Za-z0-9][\w.:-]*(?:\[[A-Za-z0-9]+\])?$/;
-
-function claudeEffortsFor(model: string): string[] {
-  const lower = model.toLowerCase();
-  if (lower.includes("haiku") || lower.includes("sonnet-4-5")) return [];
-  if (lower.includes("opus-4-5")) return ["low", "medium", "high"];
-  if (lower.includes("opus-4-6") || lower.includes("sonnet-4-6")) return ["low", "medium", "high", "max"];
-  return ["low", "medium", "high", "xhigh", "max"];
-}
-
-/**
- * Promote `model` to index 0 of a cached Claude `fallback` model list using
- * the same rules as the server, so another new session or chat opened within
- * the 5-minute query cache window stays on that model. Non-fallback lists
- * (`cache`, `account_env`) and unsendable model ids are returned untouched.
- */
-export function promoteFallbackModelList(list: ModelList | undefined, model: string): ModelList | undefined {
-  if (!list || list.source !== "fallback") return list;
-  const trimmed = model.trim();
-  if (!trimmed || trimmed.length > 100 || !SENDABLE_MODEL.test(trimmed)) return list;
-  const idx = list.models.findIndex((entry) => entry.id === trimmed);
-  if (idx === 0) return list;
-  if (idx > 0) {
-    const chosen = list.models[idx]!;
-    return {
-      ...list,
-      models: [chosen, ...list.models.slice(0, idx), ...list.models.slice(idx + 1)],
-    };
-  }
-  const efforts = claudeEffortsFor(trimmed);
-  const added: ModelInfo = {
-    id: trimmed,
-    label: null,
-    efforts,
-    defaultEffort: efforts.length > 0 ? "medium" : null,
-  };
-  return {
-    ...list,
-    models: [added, ...list.models],
   };
 }
