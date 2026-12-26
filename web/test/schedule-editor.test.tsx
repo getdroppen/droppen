@@ -67,11 +67,18 @@ async function key(name: string) {
 /** The options of the list that is open; one that closed stays in the page here, where no animation ends. */
 const options = () => $$('[data-open] [role="option"]');
 
+/** The option's own label, apart from any trailing plain-language hint. */
+const optionLabel = (o: HTMLElement) => {
+  const text = (o.textContent ?? "").trim();
+  const hint = o.querySelector("[data-option-hint]")?.textContent?.trim();
+  return hint && text.endsWith(hint) ? text.slice(0, -hint.length).trim() : text;
+};
+
 /** Pick `option` in the select called `label`. */
 async function pick(label: string, option: RegExp) {
   await click($(`[role="combobox"][aria-label="${label}"]`));
   await until(`the options of ${label}`, () => options().length > 0);
-  const wanted = options().find((o) => option.test((o.textContent ?? "").trim()));
+  const wanted = options().find((o) => option.test(optionLabel(o)));
   assert.ok(wanted, `no ${option} in ${label}: ${options().map((o) => o.textContent)}`);
   await click(wanted);
   await until(`${label} closed`, () => options().length === 0);
