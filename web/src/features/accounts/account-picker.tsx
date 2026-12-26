@@ -212,63 +212,71 @@ export type AccountRowsProps = {
   tray?: boolean;
 };
 
-/** Base signed-out instruction for a provider's local login (without the shell-env follow-up). */
-function localLoginSignInStep(provider: AccountProvider, t: (key: string) => string): string {
+/** How to sign the local login back in, said where a `local` account is signed out. */
+export function localLoginHint(provider: AccountProvider, t: (key: string) => string): string {
   if (provider === "codex") {
-    return t("your own codex login on this device is signed out: run `codex login` in a terminal on this device");
+    return t(
+      "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell? Add a Codex · env account.",
+    );
   }
   if (provider === "agy") {
     return t("your own Antigravity login on this device is signed out: run `agy acp --login` in a terminal on this device");
   }
-  return t("your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`");
-}
-
-/** How to sign the local login back in, said where a `local` account is signed out. */
-export function localLoginHint(provider: AccountProvider, t: (key: string) => string): string {
-  const base = localLoginSignInStep(provider, t);
-  if (provider === "codex") {
-    return `${base}. ${t("API key or custom endpoint in your shell? Add a Codex · env account.")}`;
-  }
-  if (provider === "claude") {
-    return `${base}. ${t("API key or gateway in your shell? Add a Claude Code · env account.")}`;
-  }
-  return base;
+  return t(
+    "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell? Add a Claude Code · env account.",
+  );
 }
 
 /**
  * Rich signed-out notice for a local login, with a direct link/button to the
- * provider's `env` account flow for users whose API key or gateway is exported
- * in their shell profile (which Droppen does not read).
+ * provider's `env` account flow for users whose API key or gateway is set in
+ * their shell settings (which Droppen does not take keys from).
  */
 export function LocalLoginHint({
   provider,
   onAddEnv,
   onNavigate,
+  suffix,
 }: {
   provider: AccountProvider;
   /** Open the add-account modal directly on the provider's `env` step when already in Settings. */
   onAddEnv?: () => void;
   /** Called before navigating away to Settings (e.g. to close an open popover). */
   onNavigate?: () => void;
+  /** Optional trailing text (e.g. "or pick an account below"), shown inline on desktop and cleanly below on mobile. */
+  suffix?: string;
 }) {
   const { t } = useTranslation();
-  const base = localLoginSignInStep(provider, t);
-  if (provider === "agy") return <>{base}</>;
+  if (provider === "agy") {
+    return (
+      <>
+        {localLoginHint("agy", t)}
+        {suffix && (
+          <>
+            {" — "}
+            {suffix}
+          </>
+        )}
+      </>
+    );
+  }
 
-  const question =
+  const lead =
     provider === "codex"
-      ? t("API key or custom endpoint in your shell?")
-      : t("API key or gateway in your shell?");
+      ? t(
+          "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell?",
+        )
+      : t(
+          "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell?",
+        );
   const actionLabel =
     provider === "codex" ? t("Add a Codex · env account") : t("Add a Claude Code · env account");
   const actionClass =
-    "inline-flex cursor-pointer items-center underline underline-offset-2 hover:text-fg max-md:min-h-11";
+    "inline-flex cursor-pointer items-center underline underline-offset-2 hover:text-fg pointer-coarse:min-h-11 max-md:min-h-11";
 
   return (
     <>
-      {base}
-      {". "}
-      {question}{" "}
+      {lead}{" "}
       <span className="inline max-md:block">
         {onAddEnv ? (
           <button type="button" data-add-env-link={provider} onClick={onAddEnv} className={actionClass}>
@@ -284,6 +292,12 @@ export function LocalLoginHint({
           >
             {actionLabel}
           </MachineLink>
+        )}
+        {suffix && (
+          <>
+            <span className="max-md:hidden">{" — "}</span>
+            <span className="max-md:block max-md:first-letter:uppercase">{suffix}</span>
+          </>
         )}
       </span>
     </>

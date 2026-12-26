@@ -282,13 +282,10 @@ export function ChatHome() {
           )}
           {localSignedOut && (
             <Notice signal="warn" local>
-              <LocalLoginHint provider={cliSource} />
-              {accounts.length > 1 && (
-                <>
-                  {" — "}
-                  {t("or pick an account below")}
-                </>
-              )}
+              <LocalLoginHint
+                provider={cliSource}
+                suffix={accounts.length > 1 ? t("or pick an account below") : undefined}
+              />
             </Notice>
           )}
           {backend === "api" && !providerReady && (

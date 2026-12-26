@@ -41,13 +41,10 @@ export function StartNotices({
       )}
       {localSignedOut && source !== "acp" && (
         <Notice signal="warn" local>
-          <LocalLoginHint provider={source} />
-          {others && (
-            <>
-              {" — "}
-              {t("or pick an account below")}
-            </>
-          )}
+          <LocalLoginHint
+            provider={source}
+            suffix={others ? t("or pick an account below") : undefined}
+          />
         </Notice>
       )}
       {failing && (

@@ -247,17 +247,21 @@ export interface SettingsSearch {
   schedule?: string;
 }
 
-const settingsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "settings",
-  validateSearch: (search: Record<string, unknown>): SettingsSearch => ({
+export function validateSettingsSearch(search: Record<string, unknown>): SettingsSearch {
+  return {
     section: typeof search.section === "string" ? search.section : undefined,
     provider: typeof search.provider === "string" ? search.provider : undefined,
     tab: typeof search.tab === "string" ? search.tab : undefined,
     agent: typeof search.agent === "string" ? search.agent : undefined,
     add: typeof search.add === "string" ? search.add : undefined,
     schedule: typeof search.schedule === "string" ? search.schedule : undefined,
-  }),
+  };
+}
+
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "settings",
+  validateSearch: validateSettingsSearch,
   // Lazy like the views below: settings and stats are a sixth of the app's own
   // code, rarely opened, and on a weak link every byte of the app chunk is
   // part of the wait on a cold start — and of the first load after a release,

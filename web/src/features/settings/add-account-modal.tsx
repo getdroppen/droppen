@@ -221,6 +221,7 @@ export function AddAccountModal({
     if (!open) return;
     handingOffRef.current = false;
     setStep(initialStep);
+    if (initialStep !== "pick") lastChoiceRef.current = initialStep;
     returningToPickRef.current = false;
     resetFormState(kindOfStep(initialStep) === "local" ? t("Local login") : "");
   }, [open, initialStep]);
@@ -595,14 +596,14 @@ export function AddAccountModal({
                     {(provider === "claude" || provider === "codex") && (
                       <SettingsHint>
                         {provider === "codex"
-                          ? t("API key or custom endpoint set in your shell? Droppen does not read shell profiles — ")
-                          : t("API key or gateway set in your shell? Droppen does not read shell profiles — ")}
+                          ? t("API key or custom endpoint set in your shell? Droppen doesn't take keys from your shell settings — ")
+                          : t("API key or gateway set in your shell? Droppen doesn't take keys from your shell settings — ")}
                         <span className="inline max-md:block">
                           <button
                             type="button"
                             data-switch-to-env={provider}
                             onClick={() => pickType(provider === "codex" ? "codex-env" : "claude-env")}
-                            className="inline-flex cursor-pointer items-center font-medium text-fg underline underline-offset-2 hover:text-fg/80 max-md:min-h-11"
+                            className="inline-flex cursor-pointer items-center font-medium text-fg underline underline-offset-2 hover:text-fg/80 pointer-coarse:min-h-11 max-md:min-h-11"
                           >
                             {provider === "codex" ? t("add a Codex · env account") : t("add a Claude Code · env account")}
                           </button>
