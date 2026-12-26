@@ -395,7 +395,7 @@ export function AddComputer({
             <>
               <CapsLabel>{t("01 · install the Droppen App on that device")}</CapsLabel>
               <p className="text-xs leading-5 text-muted">
-                {t("On the device your AI runs on (a Mac, for now), download the Droppen App and open it: Droppen starts there by itself, with no login page.")}
+                {t("On the Mac or Linux desktop your AI runs on, download the Droppen App and open it: Droppen starts there by itself, with no login page.")}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 {/* The latest release's .dmg itself when the hub names it, downloaded in place; else the release page. */}
@@ -417,7 +417,7 @@ export function AddComputer({
                   ? t("The Droppen App cannot sign in to Droppen yet (that is coming in an update): to add a Mac now, run Droppen in the background.")
                   : t("The Droppen App for Mac is coming soon; until then, Droppen runs in the background.")}
               </p>
-              <p className="text-xs leading-5 text-muted">{t("On the device your AI runs on (a Mac, for now), open Terminal and run:")}</p>
+              <p className="text-xs leading-5 text-muted">{t("On the Mac or Linux device your AI runs on, open a terminal and run:")}</p>
               <code data-testid="install-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs whitespace-pre-wrap text-fg select-all [overflow-wrap:anywhere]">
                 {INSTALL_COMMAND}
               </code>

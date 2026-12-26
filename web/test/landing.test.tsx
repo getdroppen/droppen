@@ -49,13 +49,13 @@ test("the landing page leads with what you get, in zh-CN first", () => {
   const html = draw("zh-CN");
   const words = text(html);
   for (const line of [
-    // The selling points: your computer's Agent on your phone, every session in one list, code only you can read.
-    "电脑上的 Agent 在手机上接着用",
-    "Agent 仍在电脑上运行。",
-    "所有电脑，一个列表",
+    // The selling points: Drive Claude Code/Codex from your phone, needs-you list, code only you can read.
+    "用手机控制 Claude Code、Codex 和其他编程 Agent。",
+    "它们仍在你自己的 Mac 或 Linux 电脑上运行",
+    "需要你的会话，跨电脑汇总",
     "安全与端到端加密",
     // The deep sections, each headed by what it gets you.
-    "直连优先，网络受限时自动中继",
+    "先通过中继立即连接，网络允许时自动切到直连。",
     "免费开始",
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
@@ -195,7 +195,7 @@ test("the numbers are the measured ones, and nothing claims more than the build 
   }
 });
 
-test("the hero is its action, not a screenshot: the agents' marks ring it as decoration", () => {
+test("the hero is its action, not a screenshot: only supported coding agents are listed beside it", () => {
   for (const lng of ["en", "zh-CN"]) {
     const html = draw(lng);
     const hero = html.slice(html.indexOf("<main"), html.indexOf('id="tour"'));
@@ -203,26 +203,39 @@ test("the hero is its action, not a screenshot: the agents' marks ring it as dec
     assert.doesNotMatch(hero, /<img\b/, `${lng}: no screenshots in the hero`);
     assert.doesNotMatch(hero, /\/tour\//, `${lng}: no product shot in the hero`);
     assert.match(hero, /data-testid="hero-get"/, `${lng}: the action is still there`);
-    // The marks of the agents the app follows ring that action, as decoration: one field
-    // hidden from assistive technology and taking no pointer. Its marks are the library's
-    // SVGs, which only Vite can read (`import.meta.glob`), so this test reads the same files
-    // from disk: every agent `agent-marks.tsx` lists has one.
-    assert.match(hero, /<div aria-hidden="true" data-allow-color=""[^>]*class="pointer-events-none absolute inset-0"/, `${lng}: a hidden, inert field`);
-    assert.ok(AGENTS.length >= 30, "the ring carries the agents a terminal can run, not just two");
+    // Only coding agents with direct provider or built-in ACP preset support appear in the hero strip.
+    assert.match(hero, /data-testid="hero-agents"/, `${lng}: inline supported agents strip`);
+    assert.deepEqual(
+      AGENTS.map((agent) => agent.name),
+      ["Claude Code", "Codex", "Antigravity", "OpenCode"],
+    );
     const icons = new URL("../node_modules/@lobehub/icons-static-svg/icons/", import.meta.url);
     for (const agent of AGENTS) {
       const files = [`${agent.icon.slug}-color.svg`, `${agent.icon.slug}.svg`];
       assert.ok(files.some((f) => existsSync(new URL(f, icons))), `${lng}: ${agent.name} has a mark in the icon set`);
     }
+    assert.doesNotMatch(text(hero), /Cursor|Copilot|Windsurf|Devin/, `${lng}: unsupported agents are not listed`);
   }
+  const en = text(draw("en"));
+  assert.ok(en.includes("Drive Claude Code, Codex, and other coding agents from your phone."));
+  assert.ok(en.includes("Planned: $10 / month · not on sale yet"));
+  assert.ok(en.includes("Join the Pro waitlist"));
+  assert.ok(en.includes("Droppen is an independent project, not affiliated with or endorsed by Anthropic, OpenAI or Google."));
+  assert.ok(en.includes("There is no setting that turns this off."));
 });
 
-test("the hero is the first thing on the page: the beta's caveat is /security's, not a note above it", () => {
-  for (const lng of ["en", "zh-CN", "zh-TW", "ja"]) {
+test("the hero is the first thing on the page: the beta caveat sits in the security section, never above the hero", () => {
+  for (const [lng, caveat] of [
+    ["en", /not an external audit/],
+    ["zh-CN", /没有做过外部审计/],
+    ["zh-TW", /沒有做過外部稽核/],
+    ["ja", /外部監査はまだ/],
+  ] as const) {
     const html = draw(lng);
     const main = html.slice(html.indexOf("<main"));
     assert.doesNotMatch(main.slice(0, main.indexOf("<h1")), /<p\b|<svg\b/, `${lng}: nothing above the hero's headline`);
-    assert.doesNotMatch(text(html), /external audit|外部审计|外部稽核|外部監査/, lng);
+    const security = html.slice(html.indexOf('id="security"'), html.indexOf('id="pricing"'));
+    assert.match(text(security), caveat, `${lng}: beta and audit caveat is in #security`);
   }
 });
 
@@ -333,17 +346,17 @@ test("the home page's words are its own: no key it draws is one the app translat
 test("the page reads in zh-TW and ja", () => {
   const twHtml = draw("zh-TW");
   const tw = text(twHtml);
-  assert.ok(tw.includes("電腦上的 Agent 在手機上接著用"));
+  assert.ok(tw.includes("用手機控制 Claude Code、Codex 和其他程式開發 Agent。"));
   assert.ok(tw.includes("安全與端對端加密"));
-  assert.ok(tw.includes("所有電腦，一個清單"));
+  assert.ok(tw.includes("需要你的工作階段，跨電腦彙總"));
   assert.ok(twHtml.includes("登入"));
   const jpHtml = draw("ja");
   const jp = text(jpHtml);
-  assert.ok(jp.includes("コンピュータ上の Agent を、スマホでそのまま使う"));
+  assert.ok(jp.includes("スマホから、 Claude Code や Codex などのコーディング Agent を動かす。"));
   assert.ok(jp.includes("セキュリティとエンドツーエンド暗号化"));
-  assert.ok(jp.includes("すべてのコンピュータを、ひとつのリストで"));
+  assert.ok(jp.includes("対応が必要なセッションを、すべてのコンピュータから一覧で"));
   assert.ok(jp.includes("無料で始める"));
-  for (const words of [tw, jp]) assert.doesNotMatch(words, /Your computer's Agent|Security and encryption|stay readable|Three steps|Run the migration/);
+  for (const words of [tw, jp]) assert.doesNotMatch(words, /Drive Claude Code, Codex|Security and encryption|stay readable|Three steps|Run the migration/);
 });
 
 test("the hero sells before it explains: no Hub, relay, NAT, STUN, p50 or ciphertext in its words", () => {
@@ -442,7 +455,7 @@ test("the product showcase shows the product: three screens in their frames, in 
   // Three screens, and only the caption of the one on screen is written: the server render
   // opens the first, so its headline and body are there and the other two are not.
   const entries = [
-    ["sessions", "所有电脑，一个列表。", "将多台 Mac 和 Linux 电脑接入同一个账号。实时查看所有 Claude Code 和 Codex 会话。需要你确认的任务会标出来。"],
+    ["sessions", "需要你的会话，跨电脑汇总。", "把多台 Mac 和 Linux 电脑接入同一个账号。在问你、未读或仍在运行的会话会汇总在一张列表里；点进某台电脑可查看它的全部会话。"],
     ["split", "左边代码，右边终端。", "AI 会话与终端并排运行。在同一窗口查看代码改动、测试日志和命令输出，不必切换应用。"],
     ["phone", "离开电脑，在手机上接手。", "在手机浏览器打开 droppen.app，会话立即同步。等待你批准的任务会置顶。"],
   ] as const;
@@ -480,7 +493,7 @@ test("the product showcase shows the product: three screens in their frames, in 
   assert.ok(fill, "the tick on show carries a fill");
   assert.match(fill, /hidden group-data-\[active\]\/tick:block/, "only the tick on show is inked");
   assert.match(fill, /animation-duration:var\(--tour-rotate\)/, "the fill runs the tour's interval");
-  assert.match(firstTab, /aria-label="第 1 个界面，共 3 个：所有电脑，一个列表。"/, "the tick names its screen");
+  assert.match(firstTab, /aria-label="第 1 个界面，共 3 个：需要你的会话，跨电脑汇总。"/, "the tick names its screen");
   assert.equal((tour.match(/aria-label="第 \d 个界面，共 3 个：/g) ?? []).length, 3, "one tick per screen");
   const panels = [...tour.matchAll(/<div[^>]*role="tabpanel"[^>]*>/g)].map((m) => m[0]);
   assert.equal(panels.length, 3, "one panel per screen");

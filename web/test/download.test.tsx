@@ -216,6 +216,9 @@ test("the Mac App: one download and its requirements; the other platforms are be
   assert.match(download, /data-variant="primary"/);
   assert.match(html, /data-testid="app-file-facts"[^>]*>v0\.2\.129 · 48 MB/);
   assert.ok(text(html).includes("macOS 13 or later · Apple silicon and Intel"));
+  assert.match(html, /data-testid="linux-desktop-release"/);
+  assert.ok(text(html).includes("Linux desktop (AppImage and .deb, x86_64 or aarch64, glibc 2.35+):"));
+  assert.equal(LINGER_COMMAND, 'sudo loginctl enable-linger "$USER"');
   assert.match(block(html, "app-download", "</a>"), /<svg/, "the Apple mark leads the button");
   // Without an answer: the release page, in a new tab, and no invented version.
   const asking = draw("en");
@@ -389,7 +392,7 @@ test("the one-time-code hint names the placeholder the command has, in every lan
     ["ja", downloadJa],
   ] as const) {
     assert.ok(
-      table["Replace <code> with the one-time code."].includes(table["<code>"]),
+      table["Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."].includes(table["<code>"]),
       `${lng}: the hint names ${table["<code>"]}`,
     );
   }

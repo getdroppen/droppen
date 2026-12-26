@@ -37,7 +37,7 @@ export const CHECKSUM_COMMAND = "shasum -a 256 <file>";
 export const ATTESTATION_COMMAND = "gh attestation verify <file> --repo getdroppen/droppen --signer-workflow getdroppen/droppen/.github/workflows/release.yml --source-ref refs/tags/<version>";
 export const VERIFY_DOWNLOAD_URL = "https://github.com/getdroppen/droppen/blob/main/docs/install.md#verify-a-download";
 export const MANUAL_JOIN_GUIDE_URL = "https://github.com/getdroppen/droppen/blob/main/docs/install.md#join-a-device-set-up-by-hand";
-export const LINGER_COMMAND = "sudo loginctl enable-linger";
+export const LINGER_COMMAND = 'sudo loginctl enable-linger "$USER"';
 
 const DROPPEN_ORIGIN = "https://api.droppen.app";
 export const DROPPEN_SITE_ORIGIN = "https://www.droppen.app";

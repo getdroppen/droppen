@@ -14,19 +14,14 @@ import { DOWNLOAD_PATH } from "./route";
 export const PLATFORMS = ["macos", "linux", "windows"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-/** Which systems have an app build of their own today. */
-const APP_BUILD: Record<Platform, "current" | "soon"> = { macos: "current", linux: "soon", windows: "soon" };
+/** How each platform is distributed today: direct macOS download, GitHub release Linux desktop + CLI, or CLI only (WSL). */
+const APP_BUILD: Record<Platform, "current" | "release" | "cli"> = { macos: "current", linux: "release", windows: "cli" };
 const MENU_LABELS: Record<Platform, string> = { macos: "macOS", linux: "Linux", windows: "Windows" };
 
-/**
- * A system's requirement, when it has one worth saying. "Coming soon" already
- * says why Linux and Windows cannot be picked, and the browser needs nothing
- * installed, so those rows say nothing more; a row without a note is one line.
- */
-const MENU_NOTES: Record<Platform, string | null> = {
+const MENU_NOTES: Record<Platform, string> = {
   macos: "macOS 13 or later",
-  linux: null,
-  windows: null,
+  linux: "Desktop app & command line",
+  windows: "Command line",
 };
 
 const MENU_ITEM = "gap-2.5 py-2 text-left text-sm";
@@ -77,7 +72,7 @@ export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | n
                 <PlatformMark os={id} className="mt-0.5 size-4 shrink-0" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate font-medium">{t(MENU_LABELS[id])}</span>
-                  {note && <span className="text-xs leading-4 text-muted">{t(note)}</span>}
+                  <span className="text-xs leading-4 text-muted">{t(note)}</span>
                 </span>
                 <CheckIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
               </DropdownMenuItem>
@@ -93,7 +88,7 @@ export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | n
               <PlatformMark os={id} className="mt-0.5 size-4 shrink-0" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate">{t(MENU_LABELS[id])}</span>
-                <span className="text-xs leading-4 text-muted">{t("Command line")}</span>
+                <span className="text-xs leading-4 text-muted">{t(note)}</span>
               </span>
               <ArrowRightIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted" />
             </DropdownMenuItem>

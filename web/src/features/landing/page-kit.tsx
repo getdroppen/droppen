@@ -586,7 +586,7 @@ export function PublicFooter({ home = false }: { home?: boolean }) {
             <BrandMark size={18} />
             <span className="font-mono text-base font-medium text-fg">Droppen</span>
           </a>
-          <p className="mt-3 max-w-[17em] text-xs leading-5 text-muted">{t("Your AI, from your phone. End-to-end encrypted, open-source client.")}</p>
+          <p className="mt-3 max-w-[22em] text-xs leading-5 text-muted">{t("Drive Claude Code, Codex, and other coding agents from your phone. End-to-end encrypted, open-source client.")}</p>
         </div>
         <FooterList heading={t("Product")}>
           <li><a {...(home ? { href: "#tour" } : publicLink("/#tour"))} className={item}>{t("Interface")}</a></li>
@@ -606,29 +606,34 @@ export function PublicFooter({ home = false }: { home?: boolean }) {
           <li><a {...publicLink(`${TERMS_PATH}#contact`)} data-testid="footer-contact" className={item}>{t("Contact")}</a></li>
         </FooterList>
       </div>
-      <div className={cn(PAGE_WIDE, "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-4 text-xs text-faint max-md:px-4")}>
-        <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="flex items-center gap-2"><BrandMark size={12} />© 2026 Droppen</span>
-          <span>AGPL-3.0-only</span>
-          {appOrigin() && (
-            <a href={appUrl("/")} data-testid="footer-app" className="underline-offset-4 hover:text-fg hover:underline">
-              {appHost()}
-            </a>
-          )}
-        </span>
-        <a
-          href="#top"
-          onClick={(event) => {
-            const scroller = event.currentTarget.closest<HTMLElement>("[data-scroller]");
-            if (!scroller) return;
-            event.preventDefault();
-            scroller.scrollTo({ top: 0 });
-            history.replaceState(history.state, "", `${location.pathname}${location.search}`);
-          }}
-          className="ml-auto underline-offset-4 hover:text-fg hover:underline"
-        >
-          {t("Back to top")}
-        </a>
+      <div className={cn(PAGE_WIDE, "flex flex-col gap-3 border-t border-border px-6 py-4 text-xs text-faint max-md:px-4")}>
+        <p className="leading-5 text-pretty">
+          {t("Droppen is an independent project, not affiliated with or endorsed by Anthropic, OpenAI or Google. Claude Code, Codex, Antigravity, OpenCode and other names are trademarks of their respective owners.")}
+        </p>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="flex items-center gap-2"><BrandMark size={12} />© 2026 Droppen</span>
+            <span>AGPL-3.0-only</span>
+            {appOrigin() && (
+              <a href={appUrl("/")} data-testid="footer-app" className="underline-offset-4 hover:text-fg hover:underline">
+                {appHost()}
+              </a>
+            )}
+          </span>
+          <a
+            href="#top"
+            onClick={(event) => {
+              const scroller = event.currentTarget.closest<HTMLElement>("[data-scroller]");
+              if (!scroller) return;
+              event.preventDefault();
+              scroller.scrollTo({ top: 0 });
+              history.replaceState(history.state, "", `${location.pathname}${location.search}`);
+            }}
+            className="ml-auto underline-offset-4 hover:text-fg hover:underline"
+          >
+            {t("Back to top")}
+          </a>
+        </div>
       </div>
     </Section>
   );

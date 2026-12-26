@@ -61,11 +61,16 @@ function Plans({ signup }: { signup: SignupMode }) {
   );
   const rows: { title: string; detail?: string; values: [ReactNode, ReactNode, ReactNode] }[] = [
     { title: t("Devices that run AI"), values: ["1", String(free.hosts), String(pro.hosts)] },
-    { title: t("All your devices"), detail: t("Including phones and browsers"), values: [t("That device, and browsers on the same network"), String(free.devices), String(pro.devices)] },
+    { title: t("All your devices"), detail: t("Including phones and browsers"), values: [t("That device (other devices through an SSH tunnel or Tailscale)"), String(free.devices), String(pro.devices)] },
     {
       title: t("Offline days"),
       detail: t("Sessions your phone can read"),
       values: [t("None"), t("{{n}} days", { n: free.retentionDays }), t("{{n}} days", { n: pro.retentionDays })],
+    },
+    {
+      title: t("Offline copy storage"),
+      detail: t("When full, offline copies stop updating"),
+      values: [t("None"), t("{{n}} GiB", { n: gb(free.storageBytes) }), t("{{n}} GiB", { n: gb(pro.storageBytes) })],
     },
     {
       title: t("A month's transfer"),
@@ -125,7 +130,7 @@ function Plans({ signup }: { signup: SignupMode }) {
                       recommended
                       price={`$${PRO_PRICE.monthly}`}
                       unit={t("USD / month")}
-                      note={t("or ${{price}} a year: save {{saving}}%", { price: PRO_PRICE.yearly, saving: yearlySaving() })}
+                      note={t("Not on sale yet · planned ${{price}} a year (save {{saving}}%)", { price: PRO_PRICE.yearly, saving: yearlySaving() })}
                     />
                   </TableHead>
                 </TableRow>
@@ -204,13 +209,13 @@ function Faq() {
     {
       q: t("What does “local only” mean?"),
       a: t(
-        "Droppen runs on your device with no account. You use it in a browser on that device, or on another device on the same network, and nothing goes through our servers. Sign in to Droppen when you want to reach your AI from your phone anywhere, and the sessions of all your devices in one list.",
+        "Droppen runs on your device with no account and listens on 127.0.0.1 only. You use it on that device (or from another through an SSH tunnel or Tailscale), and nothing goes through our servers. Sign in to Droppen when you want to reach your AI from your phone anywhere, and see what needs you across your devices in one list.",
       ),
     },
     {
       q: t("Can I host it myself?"),
       a: t(
-        "Local only runs entirely on your own devices and needs nothing from us. The Droppen client is open source under the AGPL-3.0, at github.com/getdroppen/droppen. Droppen Hub, the service at droppen.app that connects your devices, is not open source yet, so it cannot be self-hosted for now.",
+        "Local only runs entirely on your own devices and needs nothing from us. The Droppen client is open source under the AGPL-3.0, at github.com/getdroppen/droppen. Droppen Hub, the service at droppen.app that connects your devices, is not open source and cannot be self-hosted.",
       ),
     },
     {
@@ -256,7 +261,7 @@ export default function PricingPage({
   const { t } = useTranslation();
   const open = signup === "open";
   usePageMeta(
-    t("Droppen pricing — start free, Pro for ${{price}} a month", { price: PRO_PRICE.monthly }),
+    t("Droppen pricing — free to start, Pro planned at ${{price}} a month", { price: PRO_PRICE.monthly }),
     t(SIGNUP_COPY[signup].pricingDescription),
   );
   const [chosen, setPlan] = useState<WaitlistPlan>(() => planOfSearch(typeof location === "undefined" ? "" : location.search));

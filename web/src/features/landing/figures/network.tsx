@@ -18,7 +18,7 @@ function NetworkLive({ label, labels }: { label: string; labels: NetLabels }) {
   return (
     <svg viewBox={VIEW_BOX} role="img" aria-label={label} focusable="false" className="block h-auto w-full" fill="none" style={MODEL_STYLE}>
       <Ground />
-      {/* Direct is the preferred path (solid ink with the live packet); relay is the automatic fallback (dashed muted). */}
+      {/* Connects through a relay at once (dashed muted), and switches to a direct path (solid ink with the live packet) when the network allows. */}
       <path d={relayPath} stroke={INK.muted} strokeWidth={1.1} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
       <DiagramText x={650} y={232} className="max-lg:hidden">{labels.relay}</DiagramText>
       <path d={directPath} stroke={INK.fg} strokeWidth={1.2} vectorEffect="non-scaling-stroke" />

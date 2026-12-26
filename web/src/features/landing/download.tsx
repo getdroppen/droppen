@@ -19,6 +19,7 @@ import {
   INSTALL_COMMAND,
   LINGER_COMMAND,
   osOfSearch,
+  RELEASES_URL,
   UNINSTALL_COMMAND,
   VERIFY_DOWNLOAD_URL,
   WSL_SYSTEMD_URL,
@@ -101,6 +102,12 @@ function AppDownload({ availability, release }: { availability: Availability; re
         )}
         {t("macOS 13 or later · Apple silicon and Intel")}
       </p>
+      <p className="text-xs leading-5 text-muted">
+        {t("Linux desktop (AppImage and .deb, x86_64 or aarch64, glibc 2.35+):")}{" "}
+        <TextLink href={release?.releasesPage ?? RELEASES_URL} target="_blank" rel="noopener noreferrer" data-testid="linux-desktop-release">
+          {t("download from the latest GitHub release")}
+        </TextLink>
+      </p>
       {!availability.appSignIn && (
         <p data-testid="app-sign-in-soon" className="text-xs leading-5 text-muted">
           {t("Using it from your phone: signing in to Droppen from the app is coming in an update. Until then, the app runs Droppen on this Mac.")}
@@ -162,7 +169,7 @@ function serverSteps(t: TFunction, linger: boolean): Step[] {
     },
     {
       title: t("Install it"),
-      body: t("Replace <code> with the one-time code."),
+      body: t("Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."),
       action: <CommandLine command={codeInstallCommand(t("<code>"))} testId="install-command" />,
     },
     {
@@ -249,7 +256,7 @@ function BrowserSection() {
     { title: t("Sign in"), body: t("Sign in with the account your other devices use.") },
     {
       title: t("Approve this browser"),
-      body: t("On a device already in your account, open my devices → add a browser or phone, then scan the QR code this browser shows, or enter its number code."),
+      body: t("On a device already in your account, open my devices → add a device → a browser or phone, then scan the QR code this browser shows, or enter its number code."),
     },
   ];
   return (
@@ -295,7 +302,7 @@ function Manage({ availability }: { availability: Availability }) {
         <div className="flex flex-col gap-4 px-6 py-5 max-md:px-4">
           <p className="max-w-[44rem] text-base leading-6 text-muted">
             {availability.app
-              ? t("The Mac app updates itself. For a command-line install, run the install command again: it upgrades in place and keeps your data.")
+              ? t("The Mac app and Linux AppImage update themselves (for .deb, install the newer package). For a command-line install, run the install command again: it upgrades in place and keeps your data.")
               : t("Run the install command again: it upgrades in place and keeps your data.")}
           </p>
           <div className="max-w-[44rem]">
@@ -352,7 +359,7 @@ function Manage({ availability }: { availability: Availability }) {
         <div className="flex flex-col gap-5 px-6 py-5 max-md:px-4">
           <div className="flex max-w-[44rem] flex-col gap-2">
             <h4 className={SUBHEAD}>{t("Check the file before you open it")}</h4>
-            <p className="text-base leading-6 text-muted">{t("Before you open the .dmg or extract the .tar.gz, check it in a terminal:")}</p>
+            <p className="text-base leading-6 text-muted">{t("Before you open the .dmg, .AppImage, .deb or .tar.gz, check it in a terminal:")}</p>
             <CommandLine command={CHECKSUM_COMMAND} testId="checksum-command" />
             <p className="text-base leading-6 text-muted">
               {t("The checksum must match that file's line in the release's SHA256SUMS. If it does not, do not install the file. The install script runs the same check first.")}
@@ -385,7 +392,7 @@ function Manage({ availability }: { availability: Availability }) {
               {t("A command-line install runs as a launchd user agent on macOS, or a systemd user service on Linux. On Linux, --system makes it a system service that starts at boot and still runs as you; sudo only sets up and manages that service.")}
             </Row>
             <Row term={t("Network")}>
-              {t("Listens only on 127.0.0.1 and connects out to Droppen, so there is no inbound port to open. A command-line install uses port 8700, or the next free port.")}
+              {t("The local page listens on 127.0.0.1 only (TCP 8700, or the next free port). Once the device has joined an account, a direct connection opens short-lived UDP ports on its network address, admitted by the same end-to-end handshake; set DROPPEN_AGENT_DIRECT=0 to open none.")}
             </Row>
             <Row term={t("Encryption")}>
               <span className="flex flex-col gap-2">
@@ -438,7 +445,7 @@ export default function DownloadPage({
   const { t } = useTranslation();
   usePageMeta(
     t("Download Droppen"),
-    t("Install Droppen where Claude Code or Codex runs: the Mac app, or one command on Linux, macOS, or WSL. Your phone needs only the browser."),
+    t("Install Droppen where your coding agents run: the Mac or Linux desktop app, or one command on Linux, macOS, or WSL. Your phone needs only the browser."),
   );
   const detected = useMemo(() => osForKind(detectKind(hints ?? browserHints() ?? { userAgent: "" })), [hints]);
   const search = typeof location === "undefined" ? "" : location.search;
