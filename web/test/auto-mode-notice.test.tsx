@@ -275,6 +275,21 @@ test("a change that was made, its answer lost on the way, is said to have been m
   assert.equal(page().includes("connection lost"), false);
 });
 
+test("a change that fails once the session is out of auto some other way says only which mode it has", async (t) => {
+  const device = new Device();
+  device.onPut = async () => {
+    device.prefs = { ...device.prefs, sessions: { ...device.prefs.sessions, [`claude/${SESSION}`]: { permission: "plan" } } };
+    return Response.json({ error: "the disk is full" }, { status: 500 });
+  };
+  await show(t, after(UNCHECKED_ERROR), device);
+  await until("the offer", () => button("use acceptEdits") !== undefined);
+  await press("use acceptEdits");
+  await until("the mode", () => words(notice()).includes("The permission is now plan. Ask it to try again."));
+  await settle(80);
+  assert.doesNotMatch(words(notice()), /was not changed|still/);
+  assert.equal(page().includes("the disk is full"), false);
+});
+
 test("a session that takes no message says why, and offers no change of its mode", async (t) => {
   const { device } = await show(t, after(UNCHECKED_ERROR, { canSend: false, sendBlockReason: "it was archived" }));
   await until("the task", () => button("edit task") !== undefined);

@@ -30,15 +30,19 @@ type Source = components["schemas"]["Source"];
 type ComposerChoice = components["schemas"]["ComposerChoice"];
 type TurboLive = components["schemas"]["TurboLive"];
 
-/** A permission pick on its way to the device; `of` is the session, or the new-session screen, it was made for. */
+/** A permission pick; `of` is the session, or the new-session screen, it was made for. */
 interface PermissionPick {
+  /** Greater than that of any pick made before it, wherever on the page. */
+  n: number;
   of: string;
   permission: string;
   sessionOnly: boolean;
 }
 
-/** The picks on their way, in the order they were made. */
-const PICKS_ON_THE_WAY = { mutationKey: ["save-permission"], status: "pending" } as const;
+let picksMade = 0;
+
+/** The page's picks, in the order they were made: every one on its way, and the ones made of late. */
+const PICKS = { mutationKey: ["save-permission"] } as const;
 
 /** How long a pick that failed waits to hear from the device which mode it has. */
 const REREAD_MS = 3_000;
@@ -74,11 +78,16 @@ export function usePermissionSave({
     }
   }, [activeTurboRestart, liveTurbo]);
 
-  const lastOf = (picks: PermissionPick[]) => picks.filter((pick) => pick.of === scopeKey).at(-1);
-  const pickOf = (mutation: { state: { variables: unknown } }) => mutation.state.variables as PermissionPick;
-  const picked = lastOf(useMutationState({ filters: PICKS_ON_THE_WAY, select: pickOf }))?.permission ?? null;
-  /** The last pick on its way as of now, which may be later than this render. */
-  const lastPick = () => lastOf(queryClient.getMutationCache().findAll(PICKS_ON_THE_WAY).map(pickOf));
+  const pickOf = ({ state }: { state: { variables: unknown; status: string } }) => ({
+    ...(state.variables as PermissionPick),
+    onTheWay: state.status === "pending",
+  });
+  const lastOf = (picks: ReturnType<typeof pickOf>[]) => picks.filter((pick) => pick.of === scopeKey).at(-1);
+  // One at a time and in order: while any is on its way, the last one is.
+  const newest = lastOf(useMutationState({ filters: PICKS, select: pickOf }));
+  const picked = newest?.onTheWay ? newest.permission : null;
+  /** The last pick as of now, which may be later than this render. */
+  const lastPick = () => lastOf(queryClient.getMutationCache().findAll(PICKS).map(pickOf));
 
   const reread = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,7 +102,7 @@ export function usePermissionSave({
   };
 
   const mutation = useMutation({
-    mutationKey: [...PICKS_ON_THE_WAY.mutationKey, scopeKey],
+    mutationKey: [...PICKS.mutationKey, scopeKey],
     scope: { id: `save-permission|${scopeKey}` },
     networkMode: "always",
     mutationFn: async ({ permission, sessionOnly }: PermissionPick) => {
@@ -119,7 +128,7 @@ export function usePermissionSave({
       if (own) queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), own);
     },
     onError: async (_error, pick) => {
-      if (lastPick() !== pick) return;
+      if (lastPick()?.n !== pick.n) return;
       setTurboRestartState(null);
       await reread();
     },
@@ -128,23 +137,32 @@ export function usePermissionSave({
   /** `sessionOnly`: a pick for this session, which the next new one does not start with. */
   const save = (permission: string, sessionOnly = false) => {
     const last = lastPick();
-    if (last?.permission === permission && last.sessionOnly === sessionOnly) return;
+    if (last?.onTheWay && last.permission === permission && last.sessionOnly === sessionOnly) return;
     if (scope && liveTurbo && residentPhase === "idle" && (permission === TURBO_PERMISSION) !== liveTurbo.on) {
       setTurboRestartState({ key: scopeKey, wantTurbo: permission === TURBO_PERMISSION });
     }
-    mutation.mutate({ of: scopeKey, permission, sessionOnly });
+    mutation.mutate({ n: ++picksMade, of: scopeKey, permission, sessionOnly });
   };
+
+  // A pick made here is void once a later one is made for the session in
+  // another place. It is dropped, so that its failure is not told after all
+  // when the page has forgotten the later one.
+  const { reset } = mutation;
+  const outdated = mutation.variables !== undefined && newest !== undefined && newest.n > mutation.variables.n;
+  useEffect(() => {
+    if (outdated) reset();
+  }, [outdated, reset]);
 
   /** What became of the last pick, where the mode shown is `active`. */
   const outcome = (active: string) => {
     // The answer of a pick that was made can be lost: then `active` is that pick.
     const failed =
-      picked === null && mutation.isError && mutation.variables.of === scopeKey && mutation.variables.permission !== active;
+      mutation.isError && !outdated && mutation.variables.of === scopeKey && mutation.variables.permission !== active;
     return {
       permissionSaving: picked !== null,
       permissionSaveError: failed ? errorText(mutation.error) : null,
       permissionSaveRevertedTo: failed ? active : null,
-      clearPermissionSaveError: mutation.reset,
+      clearPermissionSaveError: reset,
     };
   };
 

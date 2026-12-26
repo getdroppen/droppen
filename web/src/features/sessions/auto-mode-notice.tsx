@@ -57,10 +57,11 @@ function ModeOfSession({ choice }: { choice: SessionMode }) {
   const { t } = useTranslation();
   const { activePermission, permissionSaving, permissionSaveError } = choice;
   // A pick is shown as made before the server has it: not said to be until then.
+  // A session that left `auto` some other way needs no word of a change that failed.
   const offered = activePermission === "auto" || permissionSaving;
   return (
     <>
-      {permissionSaveError && (
+      {offered && permissionSaveError && (
         <p role="alert" data-permission-save-error="" className="wrap-anywhere">
           {t("The permission was not changed and is still {{mode}}: {{reason}}", {
             mode: activePermission,
