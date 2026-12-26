@@ -11,9 +11,9 @@
 //!   this says ([`crate::schedule::approval`]).
 //!
 //! An ACP agent's modes are its own, and none is known here: its `auto` may ask
-//! nobody. So while it is off a session starts such an agent only in the mode
-//! the agent starts in by itself: that one may be named ([`stays`]), and a
-//! start that names none picks none for it ([`leaves_mode`]).
+//! nobody. So while it is off a session names none for such an agent, not even
+//! the one it starts in, and a start that names none sets none: the agent
+//! stays in the mode it starts in by itself ([`leaves_mode`]).
 //!
 //! It is asked at every request, so it holds for a session that was open
 //! before the server started with it off. What a person answers or starts goes
@@ -31,7 +31,6 @@ use gotcha::axum::http::StatusCode;
 
 use droppen_http::config::AgentApprovals;
 use droppen_http::error::ApiError;
-use droppen_provider::models::ModelsQuery;
 use droppen_provider::ProviderRegistry;
 use droppen_sessions::Source;
 
@@ -105,24 +104,6 @@ pub(crate) fn keeps_checks(providers: &ProviderRegistry, source: Source, permiss
     asks_every_time || permission_is_safe(providers, source, permission)
 }
 
-/// Whether naming `permission` leaves the ACP agent `checked` starts in the
-/// mode it starts in by itself, and that is not one known to skip checks.
-async fn stays(drive: &Drive, checked: &Checked, permission: &str) -> bool {
-    let (Some(agent), Some(models)) = (&checked.acp_agent, drive.providers.models(checked.source)) else {
-        return false;
-    };
-    // First, so that a refusal starts no agent to ask.
-    if crate::composer_prefs::is_dangerous(permission) {
-        return false;
-    }
-    let query = ModelsQuery {
-        source: checked.source,
-        account_id: None,
-        acp_agent: Some(agent.clone()),
-    };
-    models.starting_permission(&query).await.as_deref() == Some(permission)
-}
-
 /// Whether the start `checked` describes, which names no mode, leaves its ACP
 /// agent in the one it starts in by itself: a session's does, while sessions
 /// may not approve for a person. A schedule's gets the default it always got.
@@ -131,17 +112,18 @@ pub(super) fn leaves_mode(drive: &Drive, checked: &Checked, origin: &Origin) -> 
 }
 
 /// Refuse the start `checked` describes if its permission mode is not known to
-/// keep the CLI's checks, while sessions may not approve for a person. One
-/// that names no mode gets a safe default, or an ACP agent's own
-/// ([`leaves_mode`]).
-pub(super) async fn check_start(drive: &Drive, caller_ref: &str, checked: &Checked) -> Result<(), ApiError> {
+/// keep the CLI's checks, as none of an ACP agent's is, while sessions may not
+/// approve for a person. One that names no mode gets a safe default, or stays
+/// in an ACP agent's own ([`leaves_mode`]).
+pub(super) fn check_start(drive: &Drive, caller_ref: &str, checked: &Checked) -> Result<(), ApiError> {
     if drive.agents.limits().approvals == AgentApprovals::On {
         return Ok(());
     }
     let Some(permission) = checked.permission.as_deref() else {
         return Ok(());
     };
-    if keeps_checks(&drive.providers, checked.source, permission) || stays(drive, checked, permission).await {
+    let acp = checked.acp_agent.is_some();
+    if !acp && keeps_checks(&drive.providers, checked.source, permission) {
         return Ok(());
     }
     record(
@@ -159,18 +141,23 @@ pub(super) async fn check_start(drive: &Drive, caller_ref: &str, checked: &Check
             content: &checked.prompt,
         },
     );
-    let why = match crate::composer_prefs::is_dangerous(permission) {
-        true => "skips permission checks",
-        false => "Droppen does not know, so it may skip permission checks",
-    };
-    let unnamed = match checked.acp_agent {
-        Some(_) => "to start the agent in its own mode",
-        None => "for the safe default",
+    let (why, unnamed) = if acp {
+        (
+            "an ACP agent's modes are its own, and Droppen does not know whether this one asks a person",
+            "to start the agent in its own mode",
+        )
+    } else if crate::composer_prefs::is_dangerous(permission) {
+        ("it is one that skips permission checks", "for the safe default")
+    } else {
+        (
+            "it is one that Droppen does not know, so it may skip permission checks",
+            "for the safe default",
+        )
     };
     Err(ApiError::new(
         StatusCode::FORBIDDEN,
         format!(
-            "sessions may not start a session with the permission mode '{permission}' on this device ([agents] approvals = \"off\"): it is one that {why}. Nothing was started. Leave `permission` out {unnamed}, or ask a person to start the session in Droppen."
+            "sessions may not start a session with the permission mode '{permission}' on this device ([agents] approvals = \"off\"): {why}. Nothing was started. Leave `permission` out {unnamed}, or ask a person to start the session in Droppen."
         ),
     ))
 }

@@ -135,11 +135,10 @@ While it is off:
   see it, and you answer it in Droppen from any device, as before;
 - a session cannot start one in a mode that skips checks, or in one Droppen
   does not know. Naming no mode gives a safe default, as before;
-- an ACP agent's modes are its own, and Droppen knows none of them: `auto` asks
-  before nothing in some. So a session can start such an agent only in the mode
-  the agent starts in by itself. Naming no mode leaves it there, and naming any
-  other is refused, `auto` included, as is any at all if the agent does not say
-  which one it starts in;
+- a session that starts an ACP agent cannot name a mode at all. An agent's
+  modes are its own, and Droppen does not know which of them ask: in some,
+  `auto` asks before nothing. Naming no mode leaves the agent in the one it
+  starts in by itself;
 - each refusal is in the audit log (`agent_audit_log` in the instance's
   `state.db`), up to 20 a minute for one session.
 

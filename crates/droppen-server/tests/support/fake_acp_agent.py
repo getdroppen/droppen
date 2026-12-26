@@ -39,8 +39,7 @@ first — and `FAKE_AGENT_VARIANTS=1` lists every model's ladder up front as
 `models.availableModels` `{model}-{effort}` variants, as Antigravity does.
 `FAKE_AGENT_OFFERS_NOTHING=1` makes its sessions offer no option and no mode.
 `FAKE_AGENT_MODES=<mode>,...` are the modes it offers in place of its own; its
-sessions start in the first, or in the one `FAKE_AGENT_STARTS_IN` names, which
-need not be one it offers.
+sessions start in the first.
 
 With `FAKE_AGENT_MCP_COMMAND` set, it starts each `mcp-bridge` MCP server its
 session is opened with, with that program in place of the server's command
@@ -142,7 +141,6 @@ def ladder(model):
 MODES = [("default", "Default"), ("accept-edits", "Accept edits"), ("auto", "Auto"), ("plan", "Plan")]
 if os.environ.get("FAKE_AGENT_MODES"):
     MODES = [(mode, mode.title()) for mode in os.environ["FAKE_AGENT_MODES"].split(",")]
-STARTS_IN = os.environ.get("FAKE_AGENT_STARTS_IN") or MODES[0][0]
 for extra in os.environ.get("FAKE_AGENT_EXTRA_MODES", "").split(","):
     extra = extra.strip()
     if extra and not any(v == extra for v, _ in MODES):
@@ -292,7 +290,7 @@ def refuse_for_mcp(request, failed):
 
 
 def session_state(session):
-    return runtime.setdefault(session, {"model": MODELS[0][0], "reasoning_effort": "auto", "mode": STARTS_IN})
+    return runtime.setdefault(session, {"model": MODELS[0][0], "reasoning_effort": "auto", "mode": MODES[0][0]})
 
 
 def config_options(session):

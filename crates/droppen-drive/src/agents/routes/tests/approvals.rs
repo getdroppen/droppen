@@ -173,10 +173,10 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
         (Source::Agy, None, Some("default"), true),
         (Source::Agy, None, Some("accept-edits"), true),
         (Source::Agy, None, Some("turbo"), false),
-        // An ACP agent's modes are its own: only the one it starts in.
+        // An ACP agent's modes are its own: none may be named, not even `plan`,
+        // which its provider claims to know here.
         (Source::Acp, Some("agy"), None, true),
-        (Source::Acp, Some("agy"), Some("plan"), true),
-        (Source::Acp, Some("agy"), Some("Plan"), false),
+        (Source::Acp, Some("agy"), Some("plan"), false),
         (Source::Acp, Some("agy"), Some("auto"), false),
         (Source::Acp, Some("agy"), Some("turbo"), false),
         (Source::Acp, Some("gemini"), None, true),
@@ -195,8 +195,7 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
                 let mut cfg = cfg.lock().unwrap();
                 cfg.acp_permissions.insert("agy".to_string(), modes(&["plan", "auto", "turbo"]));
                 cfg.acp_permissions.insert("gemini".to_string(), modes(&["accept-edits", "yolo"]));
-                cfg.acp_starts_in.insert("agy".to_string(), "plan".to_string());
-                cfg.acp_starts_in.insert("gemini".to_string(), "yolo".to_string());
+                cfg.acp_known = modes(&["plan"]);
             }
             let state = DriveState {
                 paths: state.paths.clone(),
@@ -237,6 +236,11 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
             let error = started.expect_err(&case);
             refused(&error, 403, "[agents] approvals = \"off\"");
             refused(&error, 403, "Nothing was started");
+            let instead = match agent {
+                Some(_) => "Leave `permission` out to start the agent in its own mode",
+                None => "Leave `permission` out for the safe default",
+            };
+            refused(&error, 403, instead);
             // Nothing of a session is left: no process, no lineage, no files,
             // no `start_session` on record, and neither the key nor a slot is
             // spent.

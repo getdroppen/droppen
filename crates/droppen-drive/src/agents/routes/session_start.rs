@@ -54,7 +54,7 @@ pub async fn start_agent_session(
     .await?;
     let caller_ref = caller.key();
     // Before a key is claimed or a slot taken: a refused start leaves nothing.
-    approvals::check_start(drive, &caller_ref, &checked).await?;
+    approvals::check_start(drive, &caller_ref, &checked)?;
 
     let idempotency_key = match body.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(validate_idempotency_key(raw)?),

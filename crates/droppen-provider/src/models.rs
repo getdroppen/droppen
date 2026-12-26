@@ -291,14 +291,6 @@ pub trait Models: Send + Sync {
         false
     }
 
-    /// The permission mode a new session of the ACP agent that `query` names
-    /// starts in when nobody picks one, as the agent says itself, asked now.
-    /// `None` when it does not say or cannot be asked: no guess, which
-    /// [`ModelList::default_permission`] may be.
-    fn starting_permission<'a>(&'a self, _query: &'a ModelsQuery) -> BoxFuture<'a, Option<String>> {
-        Box::pin(std::future::ready(None))
-    }
-
     /// The model a stored account's own configuration names: what a session
     /// under it runs when nothing asks for another. `None` when the account
     /// names none, and for a CLI whose accounts cannot.

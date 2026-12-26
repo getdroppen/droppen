@@ -106,8 +106,8 @@ struct HarnessConfig {
     live_block: Option<String>,
     interrupted_sessions: Vec<(Source, String)>,
     acp_permissions: HashMap<String, Vec<String>>,
-    /// The mode an ACP agent says its sessions start in.
-    acp_starts_in: HashMap<String, String>,
+    /// The modes of an ACP agent its provider claims to know; the real one, none.
+    acp_known: Vec<String>,
     open_questions: HashMap<String, String>,
     fail_send: bool,
     fail_start: bool,
@@ -404,6 +404,9 @@ impl Models for MockProvider {
     // As each CLI's own provider names them, so that a test here sees what a
     // server does: Claude's without `default`, an ACP agent's not at all.
     fn permission_is_known(&self, permission: &str) -> bool {
+        if self.source == Source::Acp {
+            return self.cfg.lock().unwrap().acp_known.iter().any(|known| known == permission);
+        }
         let known: &[&str] = match self.source {
             Source::Claude => &["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"],
             Source::Codex => &["auto", "workspace-write", "read-only", "full-access", "danger-full-access", "bypass-all"],
@@ -414,11 +417,6 @@ impl Models for MockProvider {
     }
     fn permission_asks_every_time(&self, permission: &str) -> bool {
         self.source == Source::Claude && permission == "default"
-    }
-    fn starting_permission<'a>(&'a self, query: &'a ModelsQuery) -> BoxFuture<'a, Option<String>> {
-        let agent = query.acp_agent.as_deref().unwrap_or_default();
-        let mode = self.cfg.lock().unwrap().acp_starts_in.get(agent).cloned();
-        Box::pin(std::future::ready(mode))
     }
     fn account_model<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))

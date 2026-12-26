@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use droppen_acp::options::{build_model_list, current_mode, empty_model_list};
+use droppen_acp::options::{build_model_list, empty_model_list};
 #[cfg(test)]
 use droppen_acp::options::{build_models, build_permissions};
 pub use droppen_acp::options::ACP_MODEL_PATTERN;
@@ -103,17 +103,6 @@ impl Models for AcpModels {
                 Some(agent) => self.runs.acp_started_on(&agent, id, model, effort).await,
                 None => StartedOn::picked(model, effort),
             }
-        })
-    }
-
-    // A person can change the agent's own settings at any time, so what it
-    // said before is forgotten first.
-    fn starting_permission<'a>(&'a self, query: &'a ModelsQuery) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move {
-            let agent = crate::agents::AcpAgentRegistry::of(&self.paths).get(query.acp_agent.as_deref()?)?;
-            self.runs.forget_acp_options(&agent.id);
-            let offered = self.runs.acp_options(&agent).await.ok()?;
-            current_mode(&offered.options, offered.modes.as_ref())
         })
     }
 

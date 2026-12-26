@@ -1,8 +1,9 @@
 //! An ACP agent's permission modes are its own: its `auto` may ask nobody. With
-//! approvals off, a session starts such an agent only in the mode the agent
-//! starts in by itself; with it on, in any. What counts is what the agent is
-//! told (`session/set_config_option`, `session/set_mode`), so that is what
-//! these read, from the agent's own log.
+//! approvals off, a session starts such an agent only without naming a mode, and
+//! the agent stays in the one it starts in by itself; with it on, in any. What
+//! counts is what the agent is told (`session/set_config_option`,
+//! `session/set_mode`) and whether it ran at all, so that is what these read,
+//! from the agent's own logs.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,7 +14,7 @@ const FAKE_AGENT: &str = include_str!("../../support/fake_acp_agent.py");
 /// What became of a start.
 #[derive(Debug, PartialEq)]
 enum Start {
-    /// Refused by the switch, and nothing ran.
+    /// Refused by the switch, and no agent ran: not one to ask either.
     Refused,
     /// It ran, and the agent was told to switch to these modes, in order.
     Told(Vec<String>),
@@ -65,12 +66,10 @@ impl Agents {
         }
     }
 
-    /// Configure `command` as the agent `id`, with the variables `env`.
-    async fn add(&self, id: &str, command: &Path, env: &str) {
-        let body = json!({"command": command.to_string_lossy(), "args": ["--acp", "--stdio"], "env": env});
-        let path = format!("/api/acp/agents/{id}");
-        let (status, body) = common::http_json(self.server.spawned.addr, "PUT", &path, None, Some(&body)).await;
-        assert_eq!(status, 200, "{body}");
+    /// How many processes of any agent were started.
+    fn processes(&self) -> usize {
+        let started = std::fs::read_to_string(self.home.path().join("spawns")).unwrap_or_default();
+        started.lines().count()
     }
 
     /// The agents every case below is about, by the modes they offer; each
@@ -82,13 +81,18 @@ impl Agents {
             ("no-auto", "FAKE_AGENT_MODES=safe,yolo"),
             ("starts-in-auto", "FAKE_AGENT_MODES=auto,ask"),
             ("starts-in-yolo", "FAKE_AGENT_MODES=yolo,ask"),
-            // It says it starts in a mode that is not on its list.
-            ("elsewhere", "FAKE_AGENT_MODES=ask,auto\nFAKE_AGENT_STARTS_IN=other"),
             ("no-modes", "FAKE_AGENT_NO_MODES=1"),
         ] {
-            self.add(id, &self.program, env).await;
+            let spawns = self.home.path().join("spawns");
+            let body = json!({
+                "command": self.program.to_string_lossy(),
+                "args": ["--acp", "--stdio"],
+                "env": format!("{env}\nFAKE_AGENT_SPAWNS={}", spawns.display()),
+            });
+            let path = format!("/api/acp/agents/{id}");
+            let (status, body) = common::http_json(self.server.spawned.addr, "PUT", &path, None, Some(&body)).await;
+            assert_eq!(status, 200, "{body}");
         }
-        self.add("not-there", Path::new("/not/there"), "").await;
     }
 
     fn directory(&self) -> PathBuf {
@@ -104,19 +108,21 @@ impl Agents {
         if let Some(permission) = permission {
             body["permission"] = json!(permission);
         }
+        let before = self.processes();
         let (status, answer) = self.server.as_boss("POST", "/api/agents/sessions", Some(&body)).await;
         if status == 403 {
             let said = answer["error"].as_str().unwrap_or_default();
-            assert!(
-                said.contains("[agents] approvals = \"off\"") && said.contains("in its own mode"),
-                "{answer}"
-            );
+            for part in ["[agents] approvals = \"off\"", "does not know whether this one asks", "in its own mode"] {
+                assert!(said.contains(part), "{part}: {answer}");
+            }
+            assert_eq!(self.processes(), before, "no agent was started, for {agent} {permission:?}");
             assert!(std::fs::read_dir(&dir).expect("the directory").next().is_none(), "no agent ran there");
             return Refused;
         }
         assert_eq!(status, 200, "{agent} {permission:?}: {answer}");
         let modes = modes_told(&dir).await;
-        if permission.is_none() {
+        assert!(self.processes() > before, "the agents' starts are counted");
+        if permission.is_none_or(|named| named.trim().is_empty()) {
             assert_eq!(answer["permissionSource"], "default", "{answer}");
             assert_eq!(answer["permission"].as_str(), modes.first().map(String::as_str), "{answer}");
         }
@@ -146,66 +152,36 @@ async fn modes_told(dir: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn while_off_an_acp_agent_stays_in_the_mode_it_starts_in() {
+async fn while_off_an_acp_agent_starts_only_in_its_own_mode() {
     let agents = Agents::with_approvals("off").await;
     agents.add_all().await;
     for (agent, permission, became) in [
-        ("asks", None, told(&[])),
-        ("asks", Some("ask"), told(&[])),
+        // By name nothing goes, the mode it starts in included.
+        ("asks", Some("ask"), Refused),
         ("asks", Some("auto"), Refused),
         ("asks", Some(" auto "), Refused),
-        ("asks", Some("Ask"), Refused),
         ("asks", Some("yolo"), Refused),
         ("asks", Some("unheard-of"), Refused),
-        ("asks-legacy", None, told(&[])),
-        ("asks-legacy", Some("ask"), told(&[])),
-        ("asks-legacy", Some("auto"), Refused),
-        ("no-auto", None, told(&[])),
-        ("no-auto", Some("safe"), told(&[])),
-        ("no-auto", Some("auto"), Refused),
-        ("no-auto", Some("yolo"), Refused),
-        ("starts-in-auto", None, told(&[])),
-        ("starts-in-auto", Some("auto"), told(&[])),
-        ("starts-in-auto", Some("AUTO"), Refused),
-        ("starts-in-auto", Some("ask"), Refused),
-        // Its own settings skip the checks: that is how it starts, but nobody
-        // may ask for it by name.
-        ("starts-in-yolo", None, told(&[])),
+        ("asks-legacy", Some("ask"), Refused),
+        ("no-auto", Some("safe"), Refused),
+        ("starts-in-auto", Some("auto"), Refused),
         ("starts-in-yolo", Some("yolo"), Refused),
-        ("starts-in-yolo", Some("ask"), Refused),
-        ("elsewhere", None, told(&[])),
-        ("elsewhere", Some("ask"), Refused),
-        ("elsewhere", Some("auto"), Refused),
+        ("no-modes", Some("default"), Refused),
+        ("asks", None, told(&[])),
+        // As good as none.
+        ("asks", Some("  "), told(&[])),
+        ("asks-legacy", None, told(&[])),
+        ("no-auto", None, told(&[])),
+        ("starts-in-auto", None, told(&[])),
+        // Its own settings skip the checks, and that is how it starts.
+        ("starts-in-yolo", None, told(&[])),
         ("no-modes", None, told(&[])),
-        ("no-modes", Some("auto"), Refused),
-        ("not-there", Some("ask"), Refused),
-        ("not-there", Some("auto"), Refused),
+        // Droppen knows what these offer by now, and refuses all the same.
+        ("asks", Some("ask"), Refused),
+        ("starts-in-auto", Some("auto"), Refused),
     ] {
         assert_eq!(agents.start(agent, permission).await, became, "{agent} {permission:?}");
     }
-    agents.server.spawned.kill().await;
-}
-
-/// A person who takes the agent out of `auto` in its own settings need not
-/// restart Droppen for that.
-#[tokio::test]
-async fn while_off_the_agent_is_asked_each_time_what_it_starts_in() {
-    let agents = Agents::with_approvals("off").await;
-    let setting = agents.home.path().join("starts-in");
-    let wrapper = agents.home.path().join("wrapper");
-    let run = format!(
-        "#!/bin/sh\nFAKE_AGENT_STARTS_IN=$(cat '{}') exec '{}' \"$@\"\n",
-        setting.display(),
-        agents.program.display()
-    );
-    program(&wrapper, &run);
-    agents.add("set", &wrapper, "FAKE_AGENT_MODES=ask,auto").await;
-
-    std::fs::write(&setting, "auto").expect("the setting");
-    assert_eq!(agents.start("set", Some("auto")).await, told(&[]));
-    std::fs::write(&setting, "ask").expect("the setting");
-    assert_eq!(agents.start("set", Some("auto")).await, Refused);
-    assert_eq!(agents.start("set", Some("ask")).await, told(&[]));
     agents.server.spawned.kill().await;
 }
 
