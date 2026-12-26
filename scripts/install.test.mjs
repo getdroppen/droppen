@@ -865,7 +865,11 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
       .filter((line) => !/^\s*#/.test(line))
       .join("\n")
       .replace(/(^|[^A-Za-z0-9_-])(kill|ps|sleep) (["0-9-])/g, "$1fake_$2 $3");
-    assert.doesNotMatch(section, /(^|[^A-Za-z0-9_-])(kill|sleep) /, "no real kill/sleep remains in stubbed section");
+    const codeOnly = section
+      .split("\n")
+      .filter((line) => !/^\s*(warn|say)\s+"/.test(line))
+      .join("\n");
+    assert.doesNotMatch(codeOnly, /(^|[^A-Za-z0-9_-])(kill|sleep) /, "no real kill/sleep remains in stubbed section");
     const libPath = join(work, "stub-lib.sh");
     writeFileSync(libPath, `${section}\n`);
 
@@ -1501,8 +1505,10 @@ describe("install.sh uninstall code-server cleanup", () => {
 
       assert.match(out, /Stopping 2 VS Code \(code-server\) instances from instance default\.\.\./);
       assert.match(out, /Stopped 2 VS Code \(code-server\) instances from instance default/);
-      assert.match(out, new RegExp(`VS Code \\(code-server\\) is still running \\(pid ${missingFlags.pid}; left unverified: missing expected --bind-addr.*has no password.*Stop it with: kill ${missingFlags.pid}`));
-      assert.match(out, new RegExp(`VS Code \\(code-server\\) is still running \\(pid ${unknownExe.pid}; left unverified: could not confirm code-server executable\\).*has no password.*Stop it with: kill ${unknownExe.pid}`));
+      assert.match(out, new RegExp(`Left pid ${missingFlags.pid} running: it may be VS Code opened from Droppen, but this could not be confirmed \\(missing expected --bind-addr.*Check it with: ps -ww -o pid,args -p ${missingFlags.pid}`));
+      assert.match(out, new RegExp(`Left pid ${unknownExe.pid} running: it may be VS Code opened from Droppen, but this could not be confirmed \\(could not confirm code-server executable\\)\\. Check it with: ps -ww -o pid,args -p ${unknownExe.pid}`));
+      assert.doesNotMatch(out, /Stop it with: kill/, "unverified processes must not suggest kill");
+      assert.doesNotMatch(out, /has no password/, "unverified processes must not assert no password");
 
       assert.equal(isAlive(cs1.pid), false, "cs1 must be stopped even when COLUMNS=80 is exported");
       assert.equal(isAlive(childPid), false, "cs1 child must be stopped");
@@ -1526,7 +1532,9 @@ describe("install.sh uninstall code-server cleanup", () => {
     mkdirSync(appDir, { recursive: true });
     const sigLog = join(home, "m1-sig.log");
 
-    // 1. Counterexamples: codex exec, grep, node gemini -p, claude -p must NEVER be signalled.
+    // 1. Counterexamples: codex exec, grep, node gemini -p, claude -p, and >2-token head (bash script.sh arg)
+    //    must NEVER be signalled; unverified warnings must not suggest kill or assert no password;
+    //    unverified PIDs that already exited (57006) must stay silent.
     const fakeProc = join(home, "no-proc");
     const counterOut = execFileSync(
       "sh",
@@ -1537,11 +1545,15 @@ describe("install.sh uninstall code-server cleanup", () => {
           set_paths
           CONFLICT=""
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          pid_alive() { [ "$1" != 57006 ]; }
           list_procs() {
             printf '57001 1 %s 57001 codex exec why is /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s still running\\n' "${uid}" "$APP_DIR"
             printf '57002 1 %s 57002 grep /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s /tmp/log\\n' "${uid}" "$APP_DIR"
             printf '57003 1 %s 57003 node /usr/local/bin/gemini -p why is /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s still running\\n' "${uid}" "$APP_DIR"
             printf '57004 1 %s 57004 claude -p why is /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s still running\\n' "${uid}" "$APP_DIR"
+            printf '57005 1 %s 57005 bash /x/code-server-notes.sh why --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s\\n' "${uid}" "$APP_DIR"
+            printf '57006 1 %s 57006 grep /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s /tmp/gone\\n' "${uid}" "$APP_DIR"
           }
           kill() { printf '%s\\n' "$*" >> "$SIG_LOG"; return 0; }
           stop_instance_code_servers 2>&1
@@ -1551,10 +1563,43 @@ describe("install.sh uninstall code-server cleanup", () => {
       ],
       { env: { PATH: process.env.PATH, HOME: home, APP_DIR: appDir, SIG_LOG: sigLog, NO_PROC: fakeProc }, encoding: "utf8" },
     );
-    assert.equal(existsSync(sigLog), false, "none of codex/grep/gemini/claude may be signalled");
-    for (const pid of ["57001", "57002", "57003", "57004"]) {
-      assert.match(counterOut, new RegExp(`pid ${pid}; left unverified: could not confirm code-server executable.*has no password.*Stop it with: kill ${pid}`));
+    assert.equal(existsSync(sigLog), false, "none of codex/grep/gemini/claude/3-token bash may be signalled");
+    for (const pid of ["57001", "57002", "57003", "57004", "57005"]) {
+      assert.match(counterOut, new RegExp(`Left pid ${pid} running: it may be VS Code opened from Droppen, but this could not be confirmed \\(could not confirm code-server executable\\)\\. Check it with: ps -ww -o pid,args -p ${pid}`));
     }
+    assert.doesNotMatch(counterOut, /57006/, "already-exited unverified pid must not be warned");
+    assert.doesNotMatch(counterOut, /\bkill\b/, "unverified warning must not mention kill");
+    assert.doesNotMatch(counterOut, /has no password/, "unverified warning must not assert no password");
+
+    // 1b. HOME=/H must not infinite-loop in replace_prefix and still matches genuine code-server.
+    const slashHLog = join(home, "slash-h.log");
+    const slashHArgs = "/H/.local/lib/code-server/lib/node /H/.local/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir /H/.local/share/remote-hand/instances/default/apps/0b7c /H";
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          HOME=/H
+          set_paths
+          CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() { printf '57099 1 %s 57099 %s\\n' "${uid}" "$SLASH_H_ARGS"; }
+          proc_start() { printf 'tok-57099\\n'; }
+          proc_args() { printf '%s\\n' "$SLASH_H_ARGS"; }
+          proc_pgid() { echo 57099; }
+          alive_57099=1
+          pid_alive() { [ "$alive_57099" = 1 ]; }
+          kill() { printf '%s\\n' "$*" >> "$SLASH_H_LOG"; alive_57099=0; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, SLASH_H_ARGS: slashHArgs, SLASH_H_LOG: slashHLog, NO_PROC: fakeProc }, encoding: "utf8", timeout: 5000 },
+    );
+    assert.deepEqual(readFileSync(slashHLog, "utf8").trim().split("\n"), ["-TERM -57099"], "HOME=/H terminates and matches genuine code-server");
 
     // 2. Linux /proc/<pid>/cmdline NUL-delimited verification rejects spoofed space-embedded args
     //    while accepting real NUL-separated code-server argv.
@@ -1618,7 +1663,8 @@ describe("install.sh uninstall code-server cleanup", () => {
       },
     );
     assert.deepEqual(readFileSync(cmdSigLog, "utf8").trim().split("\n"), ["-TERM -57101"], "only genuine NUL-delimited code-server is signalled");
-    assert.match(cmdOut, /pid 57102; left unverified: could not confirm code-server executable from \/proc\/57102\/cmdline/);
+    assert.match(cmdOut, /Left pid 57102 running: it may be VS Code opened from Droppen, but this could not be confirmed \(could not confirm code-server executable from \/proc\/57102\/cmdline\)\. Check it with: ps -ww -o pid,args -p 57102/);
+    assert.doesNotMatch(cmdOut, /\bkill\b/, "unverified cmdline warning must not mention kill");
   });
 
   test("deduplicates child code-server workers, avoids double TERM, warns clearly on left-running / mangled / failed checks, and enforces all four family-verification guards", () => {
@@ -1641,6 +1687,7 @@ describe("install.sh uninstall code-server cleanup", () => {
           set_paths
           CONFLICT=""
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
           list_procs() {
             printf '51000 1 %s 51000 %s\\n' "${uid}" "$APP_ARGS"
             printf '51001 51000 %s 51000 %s\\n' "${uid}" "$APP_ARGS"
@@ -1680,6 +1727,7 @@ describe("install.sh uninstall code-server cleanup", () => {
           set_paths
           CONFLICT=""
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
           list_procs() { printf '52000 1 %s 52000 %s\\n' "${uid}" "$APP_ARGS"; }
           proc_start() { printf 'tok-new\\n'; }
           proc_args() { printf '/usr/bin/sleep 999\\n'; }
@@ -1692,10 +1740,12 @@ describe("install.sh uninstall code-server cleanup", () => {
       ],
       { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, REUSE_LOG: reuseLog, NO_PROC: noProc }, encoding: "utf8" },
     );
-    assert.match(reuseOut, /VS Code \(code-server\) is still running \(pid 52000; left unverified: command line no longer matches snapshot\).*has no password.*Stop it with: kill 52000/);
+    assert.match(reuseOut, /Left pid 52000 running: it may be VS Code opened from Droppen, but this could not be confirmed \(command line no longer matches snapshot\)\. Check it with: ps -ww -o pid,args -p 52000/);
+    assert.doesNotMatch(reuseOut, /\bkill\b/, "reused-PID warning must not suggest kill");
+    assert.doesNotMatch(reuseOut, /has no password/, "reused-PID warning must not assert no password");
     assert.equal(existsSync(reuseLog), false, "reused PID must never be signalled");
 
-    // 3. CONFLICT, SELF, mangled non-ASCII HOME (even when exe name is unrecognizable), and check failure
+    // 3. CONFLICT, SELF, mangled non-ASCII HOME (even when exe name is unrecognizable), and empty snapshot / check failure
     const guardOut = execFileSync(
       "sh",
       [
@@ -1704,6 +1754,8 @@ describe("install.sh uninstall code-server cleanup", () => {
           . "$1"
           set_paths
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          pid_alive() { return 0; }
           CONFLICT="another service owns bin"
           list_procs() { printf '53000 1 %s 53000 %s\\n' "${uid}" "$APP_ARGS"; }
           kill() { echo "MUST_NOT_KILL $*"; return 0; }
@@ -1715,7 +1767,8 @@ describe("install.sh uninstall code-server cleanup", () => {
             printf '55000 1 %s 55000 /home/???/unrecognized-bin --user-data-dir /home/???/.local/share/remote-hand/instances/default/apps/mangled\\n' "${uid}"
           }
           stop_instance_code_servers 2>&1
-          TMPDIR="$HOME/no-such-dir-for-mktemp" stop_instance_code_servers 2>&1
+          list_procs() { :; }
+          stop_instance_code_servers 2>&1
         `,
         "sh",
         libraryOfRepo(),
@@ -1723,10 +1776,10 @@ describe("install.sh uninstall code-server cleanup", () => {
       { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, LC_ALL: "C", NO_PROC: noProc }, encoding: "utf8" },
     );
     assert.doesNotMatch(guardOut, /MUST_NOT_KILL/);
-    assert.match(guardOut, /VS Code \(code-server\) is still running \(pid 53000; left unverified: another service owns bin\).*has no password.*Stop it with: kill 53000/);
-    assert.match(guardOut, /VS Code \(code-server\) is still running \(pid 54000; this uninstall is running inside it\).*has no password.*Stop it with: kill 54000/);
-    assert.match(guardOut, /VS Code \(code-server\) is still running \(pid 55000; left unverified: could not verify full path\).*has no password.*Stop it with: kill 55000/);
-    assert.match(guardOut, /VS Code opened from Droppen may still be running.*find it with: ps -ww -eo pid,args \| grep code-server/);
+    assert.match(guardOut, /Left pid 53000 running: it may be VS Code opened from Droppen, but this could not be confirmed \(another service owns bin\)\. Check it with: ps -ww -o pid,args -p 53000/);
+    assert.match(guardOut, /VS Code \(code-server\) is still running \(pid 54000; this uninstall is running inside it\) and has no password: anyone using this computer can open it\. Stop it with: kill 54000/);
+    assert.match(guardOut, /Left pid 55000 running: it may be VS Code opened from Droppen, but this could not be confirmed \(could not verify full path\)\. Check it with: ps -ww -o pid,args -p 55000/);
+    assert.match(guardOut, /VS Code opened from Droppen may still be running \(could not inspect running processes\).*find it with: ps -ww -eo pid,args \| grep code-server/);
 
     // 4. Four family-verification protections (deleting ANY one of these guards must turn this test red):
     // 4a. Child ppid/pgid re-verification: 56001 changed ppid before recording -> must NOT be signalled.
@@ -1738,6 +1791,7 @@ describe("install.sh uninstall code-server cleanup", () => {
         `
           . "$1"; set_paths; CONFLICT=""
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
           list_procs() {
             printf '56000 1 %s 4000 %s\\n' "${uid}" "$APP_ARGS"
             printf '56001 56000 %s 56001 /usr/lib/code-server/lib/node worker.js\\n' "${uid}"
@@ -1768,6 +1822,7 @@ describe("install.sh uninstall code-server cleanup", () => {
         `
           . "$1"; set_paths; CONFLICT=""
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
           list_procs() {
             printf '56100 1 %s 4000 %s\\n' "${uid}" "$APP_ARGS"
             printf '56101 56100 %s 56101 /usr/lib/code-server/lib/node child-leader\\n' "${uid}"
@@ -1799,6 +1854,7 @@ describe("install.sh uninstall code-server cleanup", () => {
         `
           . "$1"; set_paths; CONFLICT=""
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
           list_procs() {
             printf '56200 1 %s 56200 %s\\n' "${uid}" "$APP_ARGS"
             printf '56201 56200 %s 56200 /usr/lib/code-server/lib/node child\\n' "${uid}"
@@ -1836,6 +1892,7 @@ describe("install.sh uninstall code-server cleanup", () => {
         `
           . "$1"; set_paths; CONFLICT=""
           proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
           list_procs() { printf '56300 1 %s 56300 %s\\n' "${uid}" "$APP_ARGS"; }
           proc_start() { printf 'tok-56300\\n'; }
           proc_args() { printf '%s\\n' "$APP_ARGS"; }
@@ -1850,6 +1907,7 @@ describe("install.sh uninstall code-server cleanup", () => {
       { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, LOG: g4Log, NO_PROC: noProc }, encoding: "utf8" },
     );
     assert.equal(existsSync(g4Log), false, "leader whose pgid changed must not be signalled");
-    assert.match(g4Out, /pid 56300; left unverified: process group changed since snapshot/);
+    assert.match(g4Out, /Left pid 56300 running: it may be VS Code opened from Droppen, but this could not be confirmed \(process group changed since snapshot\)\. Check it with: ps -ww -o pid,args -p 56300/);
+    assert.doesNotMatch(g4Out, /\bkill\b/, "unverified leader warning must not suggest kill");
   });
 });

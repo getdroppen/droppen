@@ -1356,14 +1356,9 @@ proc_stat_file() { # pid
   printf '/proc/%s/stat' "$1"
 }
 
-# Path to Linux /proc/<pid>/cmdline. Derived from proc_stat_file so test
-# harnesses that redirect /proc/<pid>/stat do not read unrelated real PIDs.
+# Path to Linux /proc/<pid>/cmdline (separated so unit tests can feed synthetic cmdlines).
 proc_cmdline_file() { # pid
-  pc_stat=$(proc_stat_file "$1")
-  case "$pc_stat" in
-    */stat) printf '%s/cmdline' "${pc_stat%/stat}" ;;
-    *) printf '%s.cmdline' "$pc_stat" ;;
-  esac
+  printf '/proc/%s/cmdline' "$1"
 }
 
 # Process start-time token:
@@ -1616,13 +1611,16 @@ signal_recorded_pass() { # signal, tagged_file...
 }
 
 warn_cs_left_running() { # pids, note
-  wcl_cmd=kill; wcl_note=${2:+; $2}
-  warn "VS Code (code-server) is still running (pid $1$wcl_note) and has no password: anyone using this computer can open it. Stop it with: $wcl_cmd $1"
+  wcl_note=${2:+; $2}
+  warn "VS Code (code-server) is still running (pid $1$wcl_note) and has no password: anyone using this computer can open it. Stop it with: kill $1"
+}
+
+warn_cs_unverified() { # pid, reason
+  warn "Left pid $1 running: it may be VS Code opened from Droppen, but this could not be confirmed ($2). Check it with: ps -ww -o pid,args -p $1"
 }
 
 warn_cs_check_failed() { # reason
-  wcf_ps=ps
-  warn "VS Code opened from Droppen may still be running ($1) and has no password; find it with: $wcf_ps -ww -eo pid,args | grep code-server"
+  warn "VS Code opened from Droppen may still be running ($1) and has no password; find it with: ps -ww -eo pid,args | grep code-server"
 }
 
 # Stop recorded processes in the caller-supplied order: TERM, wait up to 2s,
@@ -2040,6 +2038,7 @@ stop_instance_code_servers() {
     return 0
   fi
 
+  ps_snap=$UNINSTALL_TMP/ps
   cs_tmp=$UNINSTALL_TMP/classified
   leaders_file=$UNINSTALL_TMP/leaders
   children_file=$UNINSTALL_TMP/children
@@ -2052,7 +2051,13 @@ stop_instance_code_servers() {
     return 0
   fi
 
-  if ! list_procs | \
+  if ! list_procs >"$ps_snap" || [ ! -s "$ps_snap" ]; then
+    warn_cs_check_failed "could not inspect running processes"
+    cleanup_uninstall_tmp
+    return 0
+  fi
+
+  if ! \
     CS_MY_UID="$MY_UID" \
     CS_MY_PID="$$" \
     CS_CONFLICT="${CONFLICT:-}" \
@@ -2069,13 +2074,17 @@ stop_instance_code_servers() {
       return (t != "" && t != "." && t != ".." && index(t, "/") == 0)
     }
     function add_uncertain(p, msg) { uncertain[p] = msg; uncertain_order[++n_uncertain] = p }
-    function replace_prefix(str, pref,    pos, p) {
+    function replace_prefix(str, pref,    pos, p, out) {
       if (pref == "" || pref == "/") return str
       p = pref; sub(/\/+$/, "", p)
       if (p == "") return str
       p = p "/"
-      while ((pos = index(str, p)) > 0) str = substr(str, 1, pos - 1) "/H/" substr(str, pos + length(p))
-      return str
+      out = ""
+      while ((pos = index(str, p)) > 0) {
+        out = out substr(str, 1, pos - 1) "/H/"
+        str = substr(str, pos + length(p))
+      }
+      return out str
     }
     BEGIN {
       my_uid = ENVIRON["CS_MY_UID"]
@@ -2238,7 +2247,7 @@ stop_instance_code_servers() {
         printf "UNCERTAIN\t%s\t%s\n", pid, uncertain[pid]
       }
     }
-  ' >"$cs_tmp"; then
+  ' <"$ps_snap" >"$cs_tmp"; then
     warn_cs_check_failed "could not inspect running processes"
     cleanup_uninstall_tmp
     return 0
@@ -2325,7 +2334,8 @@ stop_instance_code_servers() {
 
   while IFS="$TAB" read -r pid reason; do
     [ -n "$pid" ] || continue
-    warn_cs_left_running "$pid" "left unverified: $reason"
+    pid_alive "$pid" || continue
+    warn_cs_unverified "$pid" "$reason"
   done <"$uncertain_tmp"
 
   cleanup_uninstall_tmp
