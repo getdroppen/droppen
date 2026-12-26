@@ -213,8 +213,12 @@ test("initial-connect keys wait for the first frame and then flush, while keys t
   fresh.open();
   p.link.input("before the replay");
   fresh.frame("$ ");
+  // Continuing to type right after attach still drops the partial tail until Enter / Ctrl-C or a 1 s pause.
+  p.link.input("tail");
+  p.link.input("\r");
+  assert.deepEqual(fresh.keys(), [], "tail of a command started during re-attach is not sent");
   p.link.input("z");
-  assert.deepEqual(fresh.keys(), ["z"], "nothing typed during the re-attach is replayed into the shell");
+  assert.deepEqual(fresh.keys(), ["z"], "a fresh command after Enter goes out normally");
   assert.deepEqual(first.keys(), ["x", "y"]);
 });
 
@@ -242,8 +246,9 @@ test("through the machine's channel too, keys wait for the first frame, and its 
   assert.equal(ws.closed, false);
   assert.deepEqual(ws.keys(), [], "still held until the first frame arrives");
   ws.frame("$ ");
+  // Early input expired well before 10 * ATTACH_MS, and the long pause cleared the partial-command guard.
   p.link.input("y");
-  assert.deepEqual(ws.keys(), ["x", "y"]);
+  assert.deepEqual(ws.keys(), ["y"]);
 });
 
 test("a dial with no first frame in time is given up and tried again, however far it got", async (t) => {
@@ -821,8 +826,11 @@ test("the page's own watcher and the pane: a return, its first frame at 80 ms, t
     next.open();
     p.link.input("before the replay");
     next.frame("$ ");
+    p.link.input("tail");
+    p.link.input("\r");
+    assert.deepEqual(next.keys(), [], `${asleep}: partial tail after re-attach stays dropped`);
     p.link.input("z");
-    assert.deepEqual(next.keys(), ["z"], `${asleep}: nothing typed before its first frame, and nothing replayed`);
+    assert.deepEqual(next.keys(), ["z"], `${asleep}: fresh command after Enter goes out`);
     assert.deepEqual(fresh.keys(), [], asleep);
     p.link.dispose();
   }

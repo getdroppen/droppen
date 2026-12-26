@@ -1,5 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 
+declare global {
+  interface Window {
+    __previewTerminalFirstFrame?: {
+      hold(): void;
+      release(): void;
+      waitingCount(): number;
+    };
+  }
+}
+
 // Real-browser verification of terminal focus behavior over the preview fixture:
 // - Clicking "+" focuses xterm as soon as it mounts (including slow lazy load of
 //   `xterm-kit`), so typing a command with spaces + Enter enters the terminal
@@ -55,23 +65,24 @@ test("clicking + focuses the new terminal so typing spaces and Enter goes into t
   await expect(pane.locator(".xterm-rows")).toContainText('preview-shell: echoed "echo hello world"');
 });
 
-test("typing a full command before a 1s-delayed first frame executes whole once attached", async ({ page, isMobile }) => {
+test("typing a full command before the first frame is released executes whole once attached", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop auto-focus behavior");
   await useDomTerminalRenderer(page);
-  await page.addInitScript(() => {
-    (window as unknown as { __previewTerminalFirstFrameDelayMs?: number }).__previewTerminalFirstFrameDelayMs = 1_000;
-  });
   await openTerminals(page, "empty-fresh");
 
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.hold());
   await plusButton(page).click();
 
   const pane = page.locator('[data-terminal-pane][data-visible="true"]');
   const textarea = pane.locator(".xterm-helper-textarea");
   await expect(textarea).toBeFocused({ timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__previewTerminalFirstFrame?.waitingCount() ?? 0)).toBe(1);
   await expect(pane.locator(".xterm-rows")).not.toContainText("$ ");
 
   await page.keyboard.type("echo one two three > out.txt");
   await page.keyboard.press("Enter");
+
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.release());
 
   await expect(pane.locator(".xterm-rows")).toContainText(
     'preview-shell: echoed "echo one two three > out.txt"',

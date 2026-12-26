@@ -1,18 +1,28 @@
 // Early keystrokes typed into a newly opened terminal before its first attach
 // finishes parsing the server's replay:
+// - Core invariant: a command is delivered whole or not at all.
 // - Kept in order during the initial dial (including while the initial replay
-//   is being parsed) and flushed once the replay finishes, so a command typed
-//   immediately after "+" or selecting a terminal runs whole rather than as a
-//   truncated tail.
-// - Terminal query answers produced by parsing the replay stay dropped.
+//   is being parsed) and flushed once the replay finishes.
+// - Terminal query answers produced by parsing the replay stay dropped; live
+//   query answers after attach are unaffected even during partial-command suppression.
 // - Never buffered or flushed on reconnect, after any first-dial failure, when
-//   the terminal is gone, when hidden/switched away or unmounted, or when the
-//   buffered input exceeds the 4 KiB cap (whole buffer discarded, never cut).
+//   the terminal is gone, when hidden/backgrounded/unmounted, after 5 s wall
+//   age, on multi-line paste, when exceeding 4 KiB, or without xterm's
+//   user-input signal.
+// - Whenever user input is dropped, partial-command suppression continues to
+//   drop user input after attach until Enter / Ctrl-C (dropped too) or a 1 s pause.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
 import { terminalInput } from "../src/features/terminals/reconnect.js";
-import { ATTACH_MS, EARLY_INPUT_MAX_BYTES, linkTerminal, type LinkState } from "../src/features/terminals/xterm-pane.js";
+import {
+  ATTACH_MS,
+  EARLY_INPUT_MAX_AGE_MS,
+  EARLY_INPUT_MAX_BYTES,
+  linkTerminal,
+  PARTIAL_COMMAND_IDLE_MS,
+  type LinkState,
+} from "../src/features/terminals/xterm-pane.js";
 import type { SocketLike } from "../src/lib/transport/types.js";
 
 class FakeSocket implements SocketLike {
@@ -51,41 +61,49 @@ const settle = () => new Promise<void>((done) => setImmediate(done));
 
 type Ticket = { grant: () => void; refuse: () => void };
 
+/** Ensure `term.paste()` can run headless in Node without opening a DOM container. */
+function enableHeadlessPaste(term: Terminal): void {
+  const core = term as unknown as { _core?: { textarea?: { value: string } } };
+  if (core._core && !core._core.textarea) core._core.textarea = { value: "" };
+}
+
 /**
  * Wire a real xterm `Terminal` through `terminalInput` and `linkTerminal` the
- * exact way `XtermCanvas` does, with controllable replay completion when a test
- * needs to inject keystrokes strictly mid-replay.
+ * exact way `XtermCanvas` does, with controllable replay completion, clocks,
+ * visibility, and foreground state.
  */
 function setupRealTerminal(
   t: TestContext,
   opts: {
     tickets?: "held";
     visible?: boolean;
+    tunneled?: boolean;
     throwOnOpen?: boolean;
     holdReplay?: boolean;
     useTimers?: boolean;
   } = {},
 ) {
+  t.mock.timers.reset();
   if (opts.useTimers) {
-    t.mock.timers.reset();
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   }
   const term = new Terminal({ cols: 80, rows: 24 });
+  enableHeadlessPaste(term);
   const sockets: FakeSocket[] = [];
   const states: LinkState[] = [];
   const tickets: Ticket[] = [];
   const pendingReplays: Array<() => void> = [];
   let visible = opts.visible ?? true;
   let staleFn: ((batch?: number) => void) | undefined;
+  let foregroundFn: ((isForeground: boolean) => void) | undefined;
   let throwOpen = opts.throwOnOpen ?? false;
   const clock = { now: 0, wall: 1_000_000 };
 
-  const input = terminalInput(term, (data) => link.input(data), {
-    onReplayInputDropped: () => link.discardEarlyInput(),
-  });
+  const input = terminalInput(term, (data, isUserInput) => link.input(data, isUserInput));
   const link = linkTerminal({
     id: "t-early",
     transport: () => ({
+      tunneled: opts.tunneled,
       socketUrl: (path: string) =>
         opts.tickets === "held"
           ? new Promise<string>((resolve, reject) => {
@@ -112,9 +130,6 @@ function setupRealTerminal(
       write: (data: string) => term.write(data),
       writeReplay: (data: string, onDone: () => void) => {
         if (opts.holdReplay) {
-          // Hold the replay write in a controllable gate while still entering
-          // `input.writeReplay` so mid-replay user input and parser query
-          // responses can be tested deterministically.
           const origWrite = term.write.bind(term);
           term.write = ((chunk: string | Uint8Array, cb?: () => void) => {
             pendingReplays.push(() => {
@@ -132,8 +147,14 @@ function setupRealTerminal(
     setLink: (state) => void states.push(state),
     failed: () => undefined,
     visible: () => visible,
+    canBufferEarlyInput: input.supportsUserInputSignal,
     stale: (fn) => {
       staleFn = fn;
+      return () => undefined;
+    },
+    foreground: (fn) => {
+      foregroundFn = fn;
+      fn(true);
       return () => undefined;
     },
     now: () => clock.now,
@@ -156,13 +177,18 @@ function setupRealTerminal(
     states,
     tickets,
     pendingReplays,
+    clock,
     hide() {
       visible = false;
-      link.discardEarlyInput();
+      link.setInputVisible(false);
     },
     show() {
       visible = true;
+      link.setInputVisible(true);
       link.shown();
+    },
+    setForeground(next: boolean) {
+      foregroundFn?.(next);
     },
     resume: (batch?: number) => staleFn?.(batch),
     wait(ms: number) {
@@ -174,7 +200,7 @@ function setupRealTerminal(
   };
 }
 
-test("typing before the first frame, during replay parsing, and after replay delivers one complete command in order", async (t) => {
+test("typing before the first frame, single-line paste during replay, and typing after replay deliver one complete command in order", async (t) => {
   const ctx = setupRealTerminal(t, { tickets: "held", holdReplay: true });
 
   // 1. Before ticket & socket open: user starts typing immediately.
@@ -194,10 +220,7 @@ test("typing before the first frame, during replay parsing, and after replay del
   assert.equal(ctx.pendingReplays.length, 1);
   assert.deepEqual(ws.keys(), [], "still held while the replay is being parsed");
 
-  // User continues typing and pasting during replay parsing.
-  // Provide a minimal textarea shim so `term.paste()` runs xterm's real paste path.
-  const core = ctx.term as unknown as { _core?: { textarea?: { value: string } } };
-  if (core._core && !core._core.textarea) core._core.textarea = { value: "" };
+  // Single-line paste (no newline) during replay parsing is preserved in order.
   ctx.term.paste("three > out.txt");
   assert.deepEqual(ws.keys(), [], "mid-replay user input stays ordered behind pre-frame keys");
 
@@ -206,7 +229,7 @@ test("typing before the first frame, during replay parsing, and after replay del
   await ctx.flushTermWrites();
   assert.deepEqual(ws.keys(), ["echo one two three > out.txt"], "early keys flush in one ordered frame");
 
-  // 5. Typing after attach sends normally without re-flushing earlier keys.
+  // 5. Typing Enter after attach sends normally without re-flushing earlier keys.
   ctx.term.input("\r");
   assert.deepEqual(ws.keys(), ["echo one two three > out.txt", "\r"], "early keys flushed once and never duplicated");
 });
@@ -217,15 +240,12 @@ test("replay queries (CPR, DA1, DA2, OSC color, DECRQM) stay suppressed while us
   const ws = ctx.sockets[0]!;
   ws.open();
 
-  // User types before first frame.
   ctx.term.input("echo ");
-  // Replay contains cursor position, primary/secondary DA, OSC 11 color, and DECRQM queries.
   ws.frame("$ vim\r\n\x1b[6n\x1b[c\x1b[>c\x1b]11;?\x07\x1b[?12$p");
-  // User keeps typing while replay is parsing.
-  ctx.term.input("ok\r");
+  ctx.term.input("ok");
+  ctx.term.input("\r");
   assert.deepEqual(ws.keys(), []);
 
-  // Complete replay parsing: query answers must be dropped, user command flushed cleanly.
   ctx.pendingReplays.shift()!();
   await ctx.flushTermWrites();
   assert.deepEqual(ws.keys(), ["echo ok\r"], "only user keys reach the server; no replay query answers leak");
@@ -237,27 +257,149 @@ test("replay queries (CPR, DA1, DA2, OSC color, DECRQM) stay suppressed while us
 });
 
 test("typing during an unheld async replay (no prior keys) preserves user keys and drops replay query answers", async (t) => {
-  // Real xterm schedules `term.write` via `setTimeout` when no prior user input occurred.
   const ctx = setupRealTerminal(t);
   await settle();
   const ws = ctx.sockets[0]!;
   ws.open();
 
   ws.frame("$ \x1b[6n\x1b[c\x1b[>c\x1b]11;?\x07\x1b[?12$p");
-  // Typed synchronously while xterm's async replay timer has not yet parsed the replay.
-  ctx.term.input("echo mid-replay\r");
+  ctx.term.input("echo mid-replay");
+  ctx.term.input("\r");
   await ctx.flushTermWrites();
   assert.deepEqual(ws.keys(), ["echo mid-replay\r"]);
 });
 
-test("first dial failures (ticket refused, openSocket throw, early close, attach timeout, stale redial) discard all early keys", async (t) => {
+test("continuous typing across overflow, first-dial failure, or stale redial never sends a partial tail after attach", async (t) => {
+  // 1. Overflow (> 4 KiB) + continuous typing across attach.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("a".repeat(EARLY_INPUT_MAX_BYTES + 1));
+    ctx.wait(100);
+    ctx.term.input("rm -rf ./build");
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+    ctx.wait(100);
+    ctx.term.input("/tmp");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), [], "overflowed command tail and its Enter are dropped");
+    // Next command after Enter goes through cleanly.
+    ctx.term.input("pwd");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["pwd", "\r"]);
+  }
+
+  // 2. First dial drops + continuous typing across retry attach.
+  {
+    const ctx = setupRealTerminal(t, { useTimers: true });
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    ctx.term.input("rm -rf ./bu");
+    first.drop();
+    ctx.wait(200);
+    ctx.term.input("ild");
+    ctx.wait(900);
+    await settle();
+    // Keep typing so the idle timer does not reach 1 s while the second socket attaches.
+    ctx.term.input(" ");
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ ");
+    ctx.wait(50);
+    ctx.term.input("/tmp");
+    ctx.term.input("\r");
+    assert.deepEqual(first.keys(), []);
+    assert.deepEqual(second.keys(), [], "tail after first-dial failure is dropped");
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["ls", "\r"]);
+  }
+
+  // 3. First dial replaced by stale redial + continuous typing across attach.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    ctx.term.input("echo one ");
+    ctx.resume(1);
+    await settle();
+    ctx.wait(100);
+    ctx.term.input("two ");
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ ");
+    await ctx.flushTermWrites();
+    ctx.wait(100);
+    ctx.term.input("three");
+    ctx.term.input("\r");
+    assert.deepEqual(first.keys(), []);
+    assert.deepEqual(second.keys(), [], "tail after stale redial is dropped");
+    ctx.term.input("ok");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["ok", "\r"]);
+  }
+});
+
+test("partial-command suppression clears on Enter, Ctrl-C, or a 1 s pause, and never blocks live terminal query answers", async (t) => {
+  // 1. Clearing via 1 s typing pause (still dropped at 999 ms, sent at 1000 ms) + live query answer passes through.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("a".repeat(EARLY_INPUT_MAX_BYTES + 1));
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+
+    // Live terminal query while in partial-command state must STILL be answered.
+    ws.frame("\x1b[H\x1b[6n");
+    await ctx.flushTermWrites();
+    assert.deepEqual(ws.keys(), ["\x1b[1;1R"], "terminal query answers bypass partial-command guard");
+
+    // 999 ms is still inside the pause window: user input dropped and resets the idle timer.
+    ctx.wait(PARTIAL_COMMAND_IDLE_MS - 1);
+    ctx.term.input("still-partial");
+    assert.deepEqual(ws.keys(), ["\x1b[1;1R"]);
+
+    // Full 1000 ms pause clears partial-command state.
+    ctx.wait(PARTIAL_COMMAND_IDLE_MS);
+    ctx.term.input("fresh");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["\x1b[1;1R", "fresh", "\r"]);
+  }
+
+  // 2. Clearing via Ctrl-C (dropped too) lets the next command go out immediately.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("a".repeat(EARLY_INPUT_MAX_BYTES + 1));
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("abandoned");
+    ctx.term.input("\x03"); // Ctrl-C is dropped and clears partial state
+    assert.deepEqual(ws.keys(), []);
+
+    ctx.term.input("echo ok");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["echo ok", "\r"]);
+  }
+});
+
+test("first dial failures (ticket refused, openSocket throw, attach timeout) discard early keys", async (t) => {
   // 1. Ticket refused on first dial, then second dial attaches.
   {
     const ctx = setupRealTerminal(t, { tickets: "held", useTimers: true });
-    ctx.term.input("echo should-drop-ticket\r");
+    ctx.term.input("echo should-drop-ticket");
     ctx.tickets[0]!.refuse();
     await settle();
-    ctx.term.input("during-backoff");
+    ctx.term.input(" during-backoff");
     ctx.wait(2_000);
     await settle();
     assert.equal(ctx.tickets.length, 2);
@@ -267,13 +409,13 @@ test("first dial failures (ticket refused, openSocket throw, early close, attach
     ws.open();
     ws.frame("$ ");
     ctx.wait(50);
-    assert.deepEqual(ws.keys(), [], "ticket failure discards pre-frame and backoff keys");
+    assert.deepEqual(ws.keys(), []);
   }
 
   // 2. openSocket throws on first dial, then second dial attaches.
   {
     const ctx = setupRealTerminal(t, { throwOnOpen: true, useTimers: true });
-    ctx.term.input("echo should-drop-open\r");
+    ctx.term.input("echo should-drop-open");
     await settle();
     ctx.wait(2_000);
     await settle();
@@ -281,34 +423,16 @@ test("first dial failures (ticket refused, openSocket throw, early close, attach
     ws.open();
     ws.frame("$ ");
     ctx.wait(50);
-    assert.deepEqual(ws.keys(), [], "openSocket throw discards early keys");
+    assert.deepEqual(ws.keys(), []);
   }
 
-  // 3. First socket closes before first frame, then second dial attaches.
+  // 3. First dial hits ATTACH_MS deadline without a first frame, then retry attaches.
   {
     const ctx = setupRealTerminal(t, { useTimers: true });
     await settle();
     const first = ctx.sockets[0]!;
     first.open();
-    ctx.term.input("echo should-drop-close\r");
-    first.drop();
-    ctx.wait(2_000);
-    await settle();
-    const second = ctx.sockets[1]!;
-    second.open();
-    second.frame("$ ");
-    ctx.wait(50);
-    assert.deepEqual(first.keys(), []);
-    assert.deepEqual(second.keys(), [], "early close discards early keys before retry attaches");
-  }
-
-  // 4. First dial hits ATTACH_MS deadline without a first frame, then retry attaches.
-  {
-    const ctx = setupRealTerminal(t, { useTimers: true });
-    await settle();
-    const first = ctx.sockets[0]!;
-    first.open();
-    ctx.term.input("echo should-drop-timeout\r");
+    ctx.term.input("echo should-drop-timeout");
     ctx.wait(ATTACH_MS);
     ctx.wait(2_000);
     await settle();
@@ -317,28 +441,11 @@ test("first dial failures (ticket refused, openSocket throw, early close, attach
     second.frame("$ ");
     ctx.wait(50);
     assert.deepEqual(first.keys(), []);
-    assert.deepEqual(second.keys(), [], "attach timeout discards early keys");
-  }
-
-  // 5. Stale redial replaces first dial before its first frame arrives.
-  {
-    const ctx = setupRealTerminal(t, { useTimers: true });
-    await settle();
-    const first = ctx.sockets[0]!;
-    first.open();
-    ctx.term.input("echo should-drop-redial\r");
-    ctx.resume(1);
-    await settle();
-    const second = ctx.sockets[1]!;
-    second.open();
-    second.frame("$ ");
-    ctx.wait(50);
-    assert.deepEqual(first.keys(), []);
-    assert.deepEqual(second.keys(), [], "stale redial before first attach discards early keys");
+    assert.deepEqual(second.keys(), []);
   }
 });
 
-test("reconnect drops keys typed before and during the reconnect replay", async (t) => {
+test("reconnect drops keys typed before and during reconnect replay and suppresses the remaining tail after attach", async (t) => {
   const ctx = setupRealTerminal(t, { holdReplay: true });
   await settle();
   const first = ctx.sockets[0]!;
@@ -350,72 +457,212 @@ test("reconnect drops keys typed before and during the reconnect replay", async 
   ctx.term.input("live-before-drop");
   assert.deepEqual(first.keys(), ["live-before-drop"]);
 
-  // Reconnect via stale resume (no timer mock needed).
+  // Reconnect via stale resume while user is typing a command.
   ctx.resume(1);
-  ctx.term.input("typed-while-disconnected");
+  ctx.term.input("rm -rf ./bu");
   await settle();
   const second = ctx.sockets[1]!;
   second.open();
-  ctx.term.input("typed-before-reconnect-frame");
+  ctx.wait(100);
+  ctx.term.input("ild");
   second.frame("$ \x1b[6n");
-  ctx.term.input("typed-during-reconnect-replay");
+  ctx.wait(100);
+  ctx.term.input(" ");
   ctx.pendingReplays.shift()!();
   await ctx.flushTermWrites();
 
-  assert.deepEqual(second.keys(), [], "all keys typed during reconnect are dropped");
+  // Immediately continuing to type after reconnect completes: tail is dropped until Enter.
+  ctx.wait(100);
+  ctx.term.input("/tmp");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), [], "neither reconnect keys nor the post-attach tail reach the shell");
+
+  // Fresh command after Enter goes through normally.
   ctx.term.input("after-reconnect");
-  assert.deepEqual(second.keys(), ["after-reconnect"]);
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), ["after-reconnect", "\r"]);
 });
 
-test("terminal not found, hiding/switching terminal, closing mid-replay, and unmount never send early keys", async (t) => {
-  // 1. Terminal gone ([terminal not found]).
+test("hiding clears buffered keys, and re-showing during the initial dial re-opens an empty buffer", async (t) => {
+  // 1. Hide with nothing typed -> show -> type full command across attach -> delivered whole.
   {
     const ctx = setupRealTerminal(t);
     await settle();
     const ws = ctx.sockets[0]!;
     ws.open();
-    ctx.term.input("echo gone\r");
-    ws.frame("\r\n[terminal not found]\r\n");
-    await ctx.flushTermWrites();
-    assert.equal(ctx.states.at(-1), "gone");
-    assert.deepEqual(ws.keys(), []);
-  }
-
-  // 2. Switching away to another terminal (hiding pane) before first frame, even if switched back before first frame arrives.
-  {
-    const ctx = setupRealTerminal(t);
-    await settle();
-    const ws = ctx.sockets[0]!;
-    ws.open();
-    ctx.term.input("echo abandoned\r");
     ctx.hide();
     ctx.show();
+    ctx.term.input("echo one ");
     ws.frame("$ ");
     await ctx.flushTermWrites();
-    assert.deepEqual(ws.keys(), [], "switching away discards buffered early keys permanently");
+    ctx.term.input("two");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["echo one ", "two", "\r"]);
   }
 
-  // 3. Switching away while the first replay is still parsing.
+  // 2. Mounted hidden -> shown before first frame -> buffers fresh command.
+  {
+    const ctx = setupRealTerminal(t, { visible: false });
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.show();
+    ctx.term.input("echo mount-hidden");
+    ctx.term.input("\r");
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+    assert.deepEqual(ws.keys(), ["echo mount-hidden\r"]);
+  }
+
+  // 3. Hide WITH buffered keys -> discards them & enters partial state; continuing right away drops the tail,
+  //    then after Enter (or 1 s pause) a fresh command buffers cleanly during the same initial dial.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("echo abandoned ");
+    ctx.hide();
+    ctx.wait(100);
+    ctx.show();
+    // Tail of the abandoned command is dropped and Enter clears partial state.
+    ctx.term.input("tail");
+    ctx.term.input("\r");
+    // Fresh command typed before first frame buffers cleanly.
+    ctx.term.input("echo fresh");
+    ctx.term.input("\r");
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+    assert.deepEqual(ws.keys(), ["echo fresh\r"]);
+  }
+
+  // 4. Hide while the first replay is still parsing -> nothing flushed.
   {
     const ctx = setupRealTerminal(t, { holdReplay: true });
     await settle();
     const ws = ctx.sockets[0]!;
     ws.open();
-    ctx.term.input("echo abandoned-mid-replay\r");
+    ctx.term.input("echo hidden-mid-replay");
+    ctx.term.input("\r");
     ws.frame("$ ");
     ctx.hide();
     ctx.pendingReplays.shift()!();
     await ctx.flushTermWrites();
     assert.deepEqual(ws.keys(), []);
   }
+});
 
-  // 4. Socket closes while the first replay is still parsing.
+test("5 s wall-clock expiry (including tunneled sleep) and page backgrounding discard buffered keys", async (t) => {
+  // 1. Tunneled pane: wall clock jumps 1 hour (simulating sleep while monotonic clock stands still) -> expired!
+  {
+    const ctx = setupRealTerminal(t, { tunneled: true });
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("rm -rf x");
+    ctx.term.input("\r");
+    ctx.clock.wall += 60 * 60_000;
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+    assert.deepEqual(ws.keys(), [], "stale early input never executes after wall-clock expiry");
+    // Because the user paused > 1 s (1 hour), a fresh command after attach works immediately.
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["ls", "\r"]);
+  }
+
+  // 2. Slow continuous typing crossing the 5 s expiry window enters partial state so the tail is not sent.
+  {
+    const ctx = setupRealTerminal(t, { tunneled: true });
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("rm -rf ");
+    ctx.wait(EARLY_INPUT_MAX_AGE_MS - 300);
+    ctx.term.input("./build");
+    ctx.wait(400); // total age from first char = 5100 ms >= 5000 ms, only 400 ms since last key
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+    ctx.wait(200); // 600 ms since "./build" -> still in partial state
+    ctx.term.input("/tmp");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), [], "expired buffer + continuing tail sends nothing");
+    ctx.term.input("pwd");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["pwd", "\r"]);
+  }
+
+  // 3. Page moves to background before first frame -> discards buffered keys.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("rm -rf bg");
+    ctx.term.input("\r");
+    ctx.setForeground(false);
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+    assert.deepEqual(ws.keys(), [], "backgrounding the tab discards buffered early keys");
+  }
+});
+
+test("multi-line paste before attach discards the whole buffer and enters partial state; single-line paste still buffers", async (t) => {
+  // 1. Multi-line paste before attach (even when replay enables bracketed paste ?2004h) is discarded whole.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("prefix ");
+    ctx.term.paste("line1\nline2");
+    ws.frame("$ \x1b[?2004h");
+    await ctx.flushTermWrites();
+    // Continuing right away is still suppressed until Enter / pause.
+    ctx.term.input("tail");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), [], "unbracketed multi-line paste and following tail are never sent");
+    // After Enter clears partial state, a multi-line paste after attach gets properly bracketed by xterm.
+    ctx.term.paste("safe1\nsafe2");
+    assert.deepEqual(ws.keys(), ["\x1b[200~safe1\rsafe2\x1b[201~"]);
+  }
+
+  // 2. Single-line paste with trailing newline (multi-char + CR) is also rejected pre-attach.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.paste("echo dangerous\n");
+    ws.frame("$ \x1b[?2004h");
+    await ctx.flushTermWrites();
+    assert.deepEqual(ws.keys(), []);
+  }
+});
+
+test("terminal not found, closing mid-replay, and unmount never send early keys", async (t) => {
+  // 1. Terminal gone ([terminal not found]).
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ctx.term.input("echo gone");
+    ctx.term.input("\r");
+    ws.frame("\r\n[terminal not found]\r\n");
+    await ctx.flushTermWrites();
+    assert.equal(ctx.states.at(-1), "gone");
+    assert.deepEqual(ws.keys(), []);
+  }
+
+  // 2. Socket closes while the first replay is still parsing.
   {
     const ctx = setupRealTerminal(t, { holdReplay: true });
     await settle();
     const ws = ctx.sockets[0]!;
     ws.open();
-    ctx.term.input("echo closed-mid-replay\r");
+    ctx.term.input("echo closed-mid-replay");
+    ctx.term.input("\r");
     ws.frame("$ ");
     ws.drop();
     ctx.pendingReplays.shift()!();
@@ -423,13 +670,14 @@ test("terminal not found, hiding/switching terminal, closing mid-replay, and unm
     assert.deepEqual(ws.keys(), []);
   }
 
-  // 5. Unmount (dispose) before first frame or mid-replay.
+  // 3. Unmount (dispose) mid-replay.
   {
     const ctx = setupRealTerminal(t, { holdReplay: true });
     await settle();
     const ws = ctx.sockets[0]!;
     ws.open();
-    ctx.term.input("echo unmounted\r");
+    ctx.term.input("echo unmounted");
+    ctx.term.input("\r");
     ws.frame("$ ");
     ctx.link.dispose();
     ctx.pendingReplays.shift()!();
@@ -438,7 +686,7 @@ test("terminal not found, hiding/switching terminal, closing mid-replay, and unm
   }
 });
 
-test("early input cap (4 KiB): exact limit flushes whole, exceeding discards the entire segment without truncating", async (t) => {
+test("early input cap (4 KiB): exact limit flushes whole, exceeding discards whole without truncating", async (t) => {
   // 1. Exactly EARLY_INPUT_MAX_BYTES ASCII bytes flushes intact.
   {
     const ctx = setupRealTerminal(t);
@@ -452,7 +700,7 @@ test("early input cap (4 KiB): exact limit flushes whole, exceeding discards the
     assert.deepEqual(ws.keys(), [exact]);
   }
 
-  // 2. Exceeding by 1 byte across multiple chunks discards the entire segment (never truncated).
+  // 2. Exceeding by 1 byte across chunks discards whole and enters partial state (requires Enter or 1 s pause to resume).
   {
     const ctx = setupRealTerminal(t);
     await settle();
@@ -463,10 +711,15 @@ test("early input cap (4 KiB): exact limit flushes whole, exceeding discards the
     ctx.term.input("tail-before-attach");
     ws.frame("$ ");
     await ctx.flushTermWrites();
-    assert.deepEqual(ws.keys(), [], "overflow discards the whole early buffer and further pre-attach keys");
-    // Live typing after attach still works normally.
-    ctx.term.input("ls\r");
-    assert.deepEqual(ws.keys(), ["ls\r"]);
+    assert.deepEqual(ws.keys(), []);
+    // Typing right after attach is still suppressed until Enter clears partial state.
+    ctx.term.input("tail-after");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), []);
+    // Next command after Enter works normally.
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["ls", "\r"]);
   }
 
   // 3. Multi-byte UTF-8 counts bytes (not UTF-16 code units) and discards whole on overflow.
@@ -475,14 +728,13 @@ test("early input cap (4 KiB): exact limit flushes whole, exceeding discards the
     await settle();
     const ws = ctx.sockets[0]!;
     ws.open();
-    // Each CJK char is 3 UTF-8 bytes: 1366 * 3 = 4098 > 4096 (even though .length === 1366).
-    ctx.term.input("你".repeat(1366));
+    ctx.term.input("你".repeat(1366)); // 1366 * 3 = 4098 > 4096
     ws.frame("$ ");
     await ctx.flushTermWrites();
-    assert.deepEqual(ws.keys(), [], "UTF-8 byte length is enforced and discards whole on overflow");
+    assert.deepEqual(ws.keys(), []);
   }
 
-  // 4. Overflow triggered mid-replay also discards pre-frame buffered keys.
+  // 4. Overflow triggered mid-replay discards pre-frame buffered keys and enters partial state.
   {
     const ctx = setupRealTerminal(t, { holdReplay: true });
     await settle();
@@ -493,52 +745,78 @@ test("early input cap (4 KiB): exact limit flushes whole, exceeding discards the
     ctx.term.input("b".repeat(11));
     ctx.pendingReplays.shift()!();
     await ctx.flushTermWrites();
-    assert.deepEqual(ws.keys(), [], "mid-replay overflow discards entire early segment");
+    assert.deepEqual(ws.keys(), []);
   }
 });
 
-test("fallback without xterm user-input signal drops replay-window keys and invalidates buffered early keys so no half-command fires", () => {
-  // Minimal Terminal double without `_core.coreService.onUserInput` (exercises the defensive fallback).
+test("without xterm user-input signal, early buffering stays disabled and partial-command suppression protects commands", async (t) => {
   let dataListener: ((text: string) => void) | null = null;
-  let keyListener: ((ev: { key: string; domEvent: KeyboardEvent }) => void) | null = null;
   let finishWrite: (() => void) | null = null;
   const fakeTerm = {
     onData: (fn: (text: string) => void) => {
       dataListener = fn;
       return { dispose: () => void (dataListener = null) };
     },
-    onKey: (fn: (ev: { key: string; domEvent: KeyboardEvent }) => void) => {
-      keyListener = fn;
-      return { dispose: () => void (keyListener = null) };
-    },
     write: (_text: string, cb?: () => void) => {
       finishWrite = cb ?? null;
     },
   };
 
-  let dropped = 0;
-  const sent: string[] = [];
-  const input = terminalInput(fakeTerm, (d) => sent.push(d), {
-    onReplayInputDropped: () => {
-      dropped += 1;
+  const sockets: FakeSocket[] = [];
+  const clock = { now: 0, wall: 1_000_000 };
+  const input = terminalInput(fakeTerm, (d, isUser) => link.input(d, isUser));
+  assert.equal(input.supportsUserInputSignal, false);
+
+  const link = linkTerminal({
+    id: "t-no-signal",
+    transport: () => ({
+      socketUrl: async (p) => `ws://machine.test${p}`,
+      openSocket: () => {
+        const ws = new FakeSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    }),
+    screen: {
+      cols: 80,
+      rows: 24,
+      reset: () => undefined,
+      write: () => undefined,
+      writeReplay: (data, onDone) => input.writeReplay(data, onDone),
     },
+    setLink: () => undefined,
+    failed: () => undefined,
+    visible: () => true,
+    canBufferEarlyInput: input.supportsUserInputSignal,
+    stale: () => () => undefined,
+    foreground: () => () => undefined,
+    now: () => clock.now,
+    wall: () => clock.wall,
+  });
+  t.after(() => {
+    input.dispose();
+    link.dispose();
   });
 
-  // Before replay: goes through.
+  await settle();
+  const ws = sockets[0]!;
+  ws.open();
+
+  // Pre-frame input is NOT buffered and marks partial-command state.
   dataListener?.("echo ");
-  assert.deepEqual(sent, ["echo "]);
-
-  // During replay: both query answer and user key stay dropped, and key press triggers `onReplayInputDropped`.
-  input.writeReplay("$ \x1b[6n");
+  ws.frame("$ \x1b[6n");
+  // Replay query answer and any mid-replay paste/input are dropped during replay.
   dataListener?.("\x1b[1;1R");
-  assert.equal(dropped, 0, "replay query answer alone does not trigger drop callback");
-  keyListener?.({ key: "x", domEvent: {} as KeyboardEvent });
-  dataListener?.("x");
-  assert.equal(dropped, 1, "key pressed while unable to distinguish triggers early-buffer invalidation");
-  assert.deepEqual(sent, ["echo "]);
-
+  dataListener?.("pasted ");
   finishWrite?.();
-  dataListener?.("y");
-  assert.deepEqual(sent, ["echo ", "y"]);
-  input.dispose();
+
+  // Tail typed right after attach is suppressed by partial-command guard.
+  dataListener?.("tail");
+  dataListener?.("\r");
+  assert.deepEqual(ws.keys(), [], "no half-command is sent when user-input signal is unavailable");
+
+  // After Enter clears partial state, subsequent commands go through.
+  dataListener?.("pwd");
+  dataListener?.("\r");
+  assert.deepEqual(ws.keys(), ["pwd", "\r"]);
 });

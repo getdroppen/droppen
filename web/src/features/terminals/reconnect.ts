@@ -47,19 +47,11 @@ export function isTerminalGoneFrame(text: string): boolean {
 
 /** What the pane sends the pty ({@link terminalInput}). */
 export interface TerminalInput {
+  /** Whether the terminal exposes xterm's user-input signal to separate user input from replay query answers. */
+  readonly supportsUserInputSignal: boolean;
   /** Write the attach replay into the terminal; its query answers are not sent. */
   writeReplay(text: string, onDone?: () => void): void;
   dispose(): void;
-}
-
-export interface TerminalInputOptions {
-  /**
-   * Called if user input had to be dropped while a replay was being parsed
-   * (only reachable on a terminal implementation that does not expose xterm's
-   * user-input signal). Callers can use this to discard any buffered pre-attach
-   * keys so a command is never split into a partial tail.
-   */
-  onReplayInputDropped?: () => void;
 }
 
 type XtermCoreUserInput = {
@@ -70,7 +62,7 @@ type XtermCoreUserInput = {
   };
 };
 
-type ReplayTerminal = Pick<Terminal, "onData" | "write"> & Partial<Pick<Terminal, "onKey">> & XtermCoreUserInput;
+type ReplayTerminal = Pick<Terminal, "onData" | "write"> & XtermCoreUserInput;
 
 /**
  * Send what the terminal produces, keys and its answers to queries alike,
@@ -82,50 +74,47 @@ type ReplayTerminal = Pick<Terminal, "onData" | "write"> & Partial<Pick<Terminal
  * second time, and that would reach whatever runs now as typed text (zsh:
  * `command not found: 2RR0`).
  *
- * User input (keys, paste, IME) during replay parsing is distinguished via
- * xterm's `onUserInput` signal (which fires synchronously before `onData` only
- * when `triggerDataEvent(..., wasUserInput = true)` runs, never for parser
- * query answers) and forwarded to `send` so the initial-connect buffer can
- * preserve a command typed across the replay boundary without leaking query
- * responses. When that signal is unavailable, data during replay stays dropped
- * and `onReplayInputDropped` fires on key presses so callers never flush a
- * half-command.
+ * User input (keys, paste, IME) is distinguished via xterm's `onUserInput`
+ * signal (which fires synchronously before `onData` only when
+ * `triggerDataEvent(..., wasUserInput = true)` runs, never for parser query
+ * answers) and passed with `isUserInput = true` so the initial-connect buffer
+ * and partial-command guard can protect commands without blocking terminal
+ * query responses. When that signal is unavailable, `supportsUserInputSignal`
+ * is `false` so callers disable early buffering and fall back to the
+ * partial-command guard while keeping all replay-window data suppressed.
  */
 export function terminalInput(
   term: ReplayTerminal,
-  send: (data: string) => void,
-  options: TerminalInputOptions = {},
+  send: (data: string, isUserInput: boolean) => void,
 ): TerminalInput {
   let replays = 0;
   let disposed = false;
   let pendingUserInput = false;
 
   const onUserInput = term._core?.coreService?.onUserInput;
-  const userInputSub =
-    typeof onUserInput === "function"
-      ? onUserInput(() => {
-          pendingUserInput = true;
-          queueMicrotask(() => {
-            pendingUserInput = false;
-          });
-        })
-      : null;
-
-  const keySub =
-    !userInputSub && typeof term.onKey === "function"
-      ? term.onKey(() => {
-          if (!disposed && replays > 0) options.onReplayInputDropped?.();
-        })
-      : null;
+  const supportsUserInputSignal = typeof onUserInput === "function";
+  const userInputSub = supportsUserInputSignal
+    ? onUserInput(() => {
+        pendingUserInput = true;
+        queueMicrotask(() => {
+          pendingUserInput = false;
+        });
+      })
+    : null;
 
   const data = term.onData((text) => {
     const fromUser = pendingUserInput;
     pendingUserInput = false;
     if (disposed) return;
-    if (replays === 0 || fromUser) send(text);
+    if (replays > 0) {
+      if (fromUser) send(text, true);
+      return;
+    }
+    send(text, supportsUserInputSignal ? fromUser : true);
   });
 
   return {
+    supportsUserInputSignal,
     writeReplay(text, onDone) {
       replays += 1;
       term.write(text, () => {
@@ -137,7 +126,6 @@ export function terminalInput(
       disposed = true;
       data.dispose();
       userInputSub?.dispose();
-      keySub?.dispose();
     },
   };
 }

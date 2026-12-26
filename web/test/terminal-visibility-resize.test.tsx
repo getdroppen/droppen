@@ -32,9 +32,21 @@ register(
                 this.rows = 24;
                 this._resizeListeners = new Set();
                 this._dataListeners = new Set();
+                this._userInputListeners = new Set();
+                this._core = {
+                  coreService: {
+                    onUserInput: (fn) => {
+                      this._userInputListeners.add(fn);
+                      return { dispose: () => this._userInputListeners.delete(fn) };
+                    },
+                  },
+                };
                 globalThis.__fakeXtermKit.lastTerm = this;
               }
-              emitData(data) {
+              emitData(data, isUserInput = true) {
+                if (isUserInput) {
+                  for (const fn of this._userInputListeners) fn();
+                }
                 for (const fn of this._dataListeners) fn(data);
               }
               loadAddon(addon) { addon.activate?.(this); }
@@ -58,6 +70,7 @@ register(
               dispose() {
                 this._resizeListeners.clear();
                 this._dataListeners.clear();
+                this._userInputListeners.clear();
               }
             }
             export class FitAddon {
@@ -286,29 +299,51 @@ test("XtermPane discards buffered early keys when hidden, moved to another scree
     });
   };
 
-  // 1. Keep-alive hide (`visible` flips false before first frame).
+  // 1. Keep-alive hide (`visible` flips false before first frame) discards keys already typed.
   await renderPane("term-hide", true);
   const wsHide = sockets.at(-1)!;
   wsHide.open();
-  fakeKitState.lastTerm!.emitData("echo hide\r");
+  fakeKitState.lastTerm!.emitData("echo hide");
+  fakeKitState.lastTerm!.emitData("\r");
   await renderPane("term-hide", false);
   await React.act(async () => wsHide.frame("$ "));
   assert.deepEqual(wsHide.keys(), [], "hiding XtermPane before first frame discards early keys");
 
-  // 2. Switching to another terminal (`id` changes before first frame).
+  // 2. Mounted hidden (or hidden with nothing typed) then shown before first frame still buffers fresh input.
+  await renderPane("term-resumed-vis", false);
+  const wsResumedVis = sockets.at(-1)!;
+  wsResumedVis.open();
+  await renderPane("term-resumed-vis", true);
+  fakeKitState.lastTerm!.emitData("echo after-show");
+  fakeKitState.lastTerm!.emitData("\r");
+  await React.act(async () => wsResumedVis.frame("$ "));
+  assert.deepEqual(wsResumedVis.keys(), ["echo after-show\r"], "showing a pane during its initial dial re-opens buffering");
+
+  // 3. Switching to another terminal (`id` changes before first frame).
   await renderPane("term-a", true);
   const wsA = sockets.at(-1)!;
   wsA.open();
-  fakeKitState.lastTerm!.emitData("echo switch-a\r");
+  fakeKitState.lastTerm!.emitData("echo switch-a");
+  fakeKitState.lastTerm!.emitData("\r");
   await renderPane("term-b", true);
   await React.act(async () => wsA.frame("$ "));
   assert.deepEqual(wsA.keys(), [], "switching terminal id discards early keys on the old socket");
 
-  // 3. Covering screen hides the pane tree (`PaneVisibilityProvider visible={false}`).
+  // 4. Covering screen hides the pane tree (`PaneVisibilityProvider visible={false}`) and showing again re-opens buffering.
   const wsB = sockets.at(-1)!;
   wsB.open();
-  fakeKitState.lastTerm!.emitData("echo cover-screen\r");
+  fakeKitState.lastTerm!.emitData("echo cover-screen");
+  fakeKitState.lastTerm!.emitData("\r");
   await renderPane("term-b", true, false);
   await React.act(async () => wsB.frame("$ "));
   assert.deepEqual(wsB.keys(), [], "hiding the pane tree before first frame discards early keys");
+
+  await renderPane("term-tree-reopen", true, false);
+  const wsTreeReopen = sockets.at(-1)!;
+  wsTreeReopen.open();
+  await renderPane("term-tree-reopen", true, true);
+  fakeKitState.lastTerm!.emitData("echo tree-reopen");
+  fakeKitState.lastTerm!.emitData("\r");
+  await React.act(async () => wsTreeReopen.frame("$ "));
+  assert.deepEqual(wsTreeReopen.keys(), ["echo tree-reopen\r"], "re-showing the pane tree during initial dial re-opens buffering");
 });

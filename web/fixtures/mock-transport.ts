@@ -714,19 +714,20 @@ export class MockTerminalSocket implements SocketLike {
   onclose: ((event: unknown) => void) | null = null;
 
   private lineBuffer = "";
-  private firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
+  private releaseHold: (() => void) | null = null;
 
   constructor(
     private readonly cwd: string,
     private readonly title: string,
     private readonly exists: boolean = true,
+    private readonly holdGate?: (emit: () => void) => (() => void) | null,
   ) {
     queueMicrotask(() => {
       if (this.readyState !== CONNECTING) return;
       this.readyState = OPEN;
       this.onopen?.({});
       const emitFirstFrame = () => {
-        this.firstFrameTimer = null;
+        this.releaseHold = null;
         if (this.readyState !== OPEN) return;
         if (!this.exists) {
           this.onmessage?.({ data: "[terminal not found]\r\n" });
@@ -742,12 +743,9 @@ export class MockTerminalSocket implements SocketLike {
         ].join("\r\n");
         this.onmessage?.({ data: replay });
       };
-      const rawDelay = (globalThis as { __previewTerminalFirstFrameDelayMs?: unknown })
-        .__previewTerminalFirstFrameDelayMs;
-      const delayMs =
-        typeof rawDelay === "number" && Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
-      if (delayMs > 0) {
-        this.firstFrameTimer = setTimeout(emitFirstFrame, delayMs);
+      const cancelHold = this.holdGate?.(emitFirstFrame) ?? null;
+      if (cancelHold) {
+        this.releaseHold = cancelHold;
       } else {
         emitFirstFrame();
       }
@@ -814,9 +812,9 @@ export class MockTerminalSocket implements SocketLike {
   }
 
   close(): void {
-    if (this.firstFrameTimer !== null) {
-      clearTimeout(this.firstFrameTimer);
-      this.firstFrameTimer = null;
+    if (this.releaseHold) {
+      this.releaseHold();
+      this.releaseHold = null;
     }
     if (this.readyState === CLOSED) return;
     this.readyState = CLOSED;
@@ -910,6 +908,23 @@ export function createMockServer(
 ): MockServerHandle {
   const sockets = new Set<MockMuxSocket>();
   const termSockets = new Set<MockTerminalSocket>();
+  let holdTerminalFirstFrame = false;
+  const heldTerminalFirstFrames = new Set<() => void>();
+  const terminalFirstFrameControl = {
+    hold: () => {
+      holdTerminalFirstFrame = true;
+    },
+    release: () => {
+      holdTerminalFirstFrame = false;
+      const pending = [...heldTerminalFirstFrames];
+      heldTerminalFirstFrames.clear();
+      for (const emit of pending) emit();
+    },
+    waitingCount: () => heldTerminalFirstFrames.size,
+  };
+  (
+    globalThis as { __previewTerminalFirstFrame?: typeof terminalFirstFrameControl }
+  ).__previewTerminalFirstFrame = terminalFirstFrameControl;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const replyDelayMs = options.replyDelayMs ?? 320;
   const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
@@ -3127,6 +3142,11 @@ export function createMockServer(
           found?.cwd ?? SYNTHETIC_PROJECTS.shopApi,
           found?.title ?? "preview-shell",
           Boolean(found),
+          (emit) => {
+            if (!holdTerminalFirstFrame) return null;
+            heldTerminalFirstFrames.add(emit);
+            return () => void heldTerminalFirstFrames.delete(emit);
+          },
         );
         termSockets.add(term);
         return term;
@@ -3159,6 +3179,11 @@ export function createMockServer(
     sockets.clear();
     for (const ts of [...termSockets]) ts.close();
     termSockets.clear();
+    heldTerminalFirstFrames.clear();
+    const g = globalThis as { __previewTerminalFirstFrame?: typeof terminalFirstFrameControl };
+    if (g.__previewTerminalFirstFrame === terminalFirstFrameControl) {
+      delete g.__previewTerminalFirstFrame;
+    }
   };
 
   const driver: MachineDriver = {
