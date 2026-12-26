@@ -72,6 +72,8 @@ export class RelayLink extends SocketLink<RelayLinkState> {
   goingAway = false;
   /** The latest `ping`/`pong` round trip (ms). */
   rttMs: number | null = null;
+  /** Bumped on sign-in (`welcome`) and each confirmed ticket renewal (`ticket_ok`). */
+  ticketVersion = 0;
   readonly presence = new Map<string, PresenceState>();
 
   private nonce = 0;
@@ -79,6 +81,7 @@ export class RelayLink extends SocketLink<RelayLinkState> {
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private readonly presenceListeners = new Set<Listener<Map<string, PresenceState>>>();
   private readonly goawayListeners = new Set<Listener<{ retryMs: number; reason: string }>>();
+  private readonly renewWaiters: { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }[] = [];
   /** Resolves once signed in; rejects if the sign-in fails. */
   private opening: Promise<void> | null = null;
   /** When the connection now was dialled, and signed in (the page's clock), for the connection log. */
@@ -124,11 +127,31 @@ export class RelayLink extends SocketLink<RelayLinkState> {
     return this.opening;
   }
 
-  /** Send a ticket renewal (the relay answers `ticket_ok`). */
-  renew(ticket: string): boolean {
-    if (this.state !== "open" || !this.socket) return false;
-    this.socket.send(JSON.stringify({ t: "ticket", ticket }));
-    return true;
+  /** Send a ticket renewal and wait until the relay confirms it (`ticket_ok`). */
+  renew(ticket: string, timeoutMs = 10_000): Promise<void> {
+    if (this.state !== "open" || !this.socket) return Promise.reject(new Error("the relay connection is not open"));
+    return new Promise<void>((resolve, reject) => {
+      const waiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.renewWaiters.indexOf(waiter);
+          if (idx !== -1) this.renewWaiters.splice(idx, 1);
+          connLog.emit("timeout", { timer: "ticketRenew", limitMs: timeoutMs, on: this.logOn });
+          reject(new Error("the relay did not confirm the renewed ticket in time"));
+        }, timeoutMs),
+      };
+      (waiter.timer as { unref?: () => void }).unref?.();
+      this.renewWaiters.push(waiter);
+      try {
+        this.socket!.send(JSON.stringify({ t: "ticket", ticket }));
+      } catch (error) {
+        const idx = this.renewWaiters.indexOf(waiter);
+        if (idx !== -1) this.renewWaiters.splice(idx, 1);
+        clearTimeout(waiter.timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   /**
@@ -279,6 +302,7 @@ export class RelayLink extends SocketLink<RelayLinkState> {
       case "welcome":
         this.clockSkew = null;
         this.lastErrorCode = null;
+        this.ticketVersion += 1;
         this.lastHeard = this.lastBeat = this.now();
         this.heartbeat = setInterval(() => this.beat(), this.opts.heartbeatMs ?? HEARTBEAT_MS);
         this.openedAt = this.now();
@@ -290,6 +314,15 @@ export class RelayLink extends SocketLink<RelayLinkState> {
         // A first round trip right away, for the indicator.
         this.beat();
         return;
+      case "ticket_ok": {
+        this.ticketVersion += 1;
+        const waiter = this.renewWaiters.shift();
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          waiter.resolve();
+        }
+        return;
+      }
       case "presence": {
         const machines = Array.isArray(message.machines) ? (message.machines as { id?: unknown; state?: unknown }[]) : [];
         for (const m of machines) {
@@ -306,6 +339,13 @@ export class RelayLink extends SocketLink<RelayLinkState> {
       case "error": {
         this.lastErrorCode = typeof message.code === "string" ? message.code : null;
         this.lastError = typeof message.message === "string" ? message.message : String(message.code ?? "error");
+        if (this.lastErrorCode === "bad_ticket") {
+          const waiter = this.renewWaiters.shift();
+          if (waiter) {
+            clearTimeout(waiter.timer);
+            waiter.reject(new Error(this.lastError));
+          }
+        }
         const skew = parseWsClockSkew(message, this.now());
         if (skew) {
           this.clockSkew = skew;
@@ -408,6 +448,10 @@ export class RelayLink extends SocketLink<RelayLinkState> {
     }
     this.socket = null;
     this.lastClose = code;
+    for (const waiter of this.renewWaiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(reason || "the connection to the relay was lost"));
+    }
     const routes = [...this.routes.entries()];
     this.routes.clear();
     for (const [ch, route] of routes) route({ type: "close", ch, code: LINK_LOST, reason: reason || "the connection to the relay was lost" });

@@ -78,7 +78,7 @@ import {
   STREAMS_FEATURE,
   utf8,
 } from "@/lib/e2e";
-import { DIRECT_TIMEOUT_MS, RELAY_SILENT_MS, relayPathGone, UNACKED_TIMEOUT_MS } from "@/lib/e2e/path";
+import { RELAY_SILENT_MS } from "@/lib/e2e/path";
 import type { PathEvent } from "@/lib/e2e/channel";
 import { type ConnFields, connLog, errorFields, maskId } from "@/lib/connection-log";
 import { type DirectEnv, DirectHistory, DirectPaths } from "@/lib/transport/p2p";
@@ -86,10 +86,13 @@ import type { Pipe, PipeKind, PipeMessage, PipeMeta, PipeOpener } from "@/lib/tr
 import { HUB_NO_CHANNELS, type HubLink, LINK_LOST } from "./link";
 import type { CloudAccount } from "./account";
 import { AccountStopped } from "./account/gate";
-import { type Carrier, ChannelOpening, channelSampler, FrameQueue } from "./machine-helpers";
+import { type Carrier, ChannelOpening, channelSampler, directTimeoutFields, FrameQueue, RELAY_PATH_GONE, relayGone, watchRelayPath } from "./machine-helpers";
 import { AutoFailbackController } from "./relay-failback";
+import { recoverRelayForbidden, RelayForbiddenTracker } from "./relay-ticket";
 import { INITIAL_MEASURE_WAIT_MS, type RelayChoice, type RelayEntry, type RelayPool, RelayRefused } from "./relays";
 import type { RelayLink } from "./relay-link";
+
+export { directTimeoutFields, RELAY_PATH_GONE, relayGone, watchRelayPath };
 
 export type MachineStatus = "idle" | "connecting" | "open" | "offline" | "error";
 
@@ -137,85 +140,6 @@ export const PIPE_REFUSED = 4499;
  * device has not heard yet.
  */
 export const AGENT_HANDSHAKE_REFUSED = 4401;
-
-/** Why a channel whose hub path is gone was closed ({@link watchRelayPath}). */
-export const RELAY_PATH_GONE = 4000;
-
-/**
- * The page's watch on a channel's carrier path, as its driver's `onpaths`:
- * once the path is gone (`relayPathGone`) — not merely slow — the channel is
- * closed ({@link RELAY_PATH_GONE}) and the carrier (`carrier`, a relay link)
- * woken with its short deadline, once: a dead relay link must be replaced
- * before the next channel tries to use it. Rather than stall until the relay
- * link's own 60 s silence, a dead path is replaced within 15 s of the last
- * thing it brought. A probe answered late while data keeps coming is a slow
- * link, not a dead one — its answer waits behind what the channel's window
- * let the agent send first — and replacing that channel only had the page
- * ask for the same data again, over and over. Nor is the channel closed while
- * a direct path carries it ({@link relayGone}).
- */
-export function watchRelayPath(driver: ChannelDriver, carrier: { wake(): void } | null, onGone?: (stats: PathStats) => void): (stats: PathStats) => void {
-  let fired = false;
-  return (stats) => {
-    if (fired || driver.isClosed || !relayGone(driver, stats)) return;
-    fired = true;
-    // Told first (the connection log), and never in the way of what follows.
-    try {
-      onGone?.(stats);
-    } catch {
-      // the close goes on all the same
-    }
-    carrier?.wake();
-    driver.close(RELAY_PATH_GONE, "the relay path stopped answering");
-  };
-}
-
-/**
- * The relay rule (`relayPathGone`) for `driver`'s paths as `stats` gives them:
- * while a direct path is attached, with how long since anything came in on
- * the channel either way (`lastRxAgoMs`) — a relay path whose probes go
- * unanswered behind a direct path's traffic is not gone while that path
- * carries, and the channel is not closed under it.
- */
-export function relayGone(driver: ChannelDriver, stats: PathStats): boolean {
-  return relayPathGone(stats.relayProbeAgeMs, stats.relayQuietMs, stats.direct ? channelQuietMs(driver) : null);
-}
-
-/** How long since anything came in on `driver`'s channel, over either path (ms); never anything: as long as it can be. */
-function channelQuietMs(driver: ChannelDriver): number {
-  return driver.diagnostics().lastRxAgoMs ?? Number.POSITIVE_INFINITY;
-}
-
-/**
- * The connection log's `timeout` for a direct path given up on a deadline
- * (`null` for any other way it went): which, after how long, and what the
- * deadline was made of — the limit it came to, its floor and what the load
- * added, the bytes that stood ahead and the rate they were timed at (whole
- * bytes a second; `rateMeasured`: false while the path had shown none and
- * `ASSUMED_BYTES_PER_MS` stood in), the round trip, and which bulk was
- * reckoned with. Numbers and flags only.
- */
-export function directTimeoutFields(on: string, event: Extract<PathEvent, { type: "directDown" }>): ConnFields | null {
-  if (!event.timer) return null;
-  const d = event.deadline;
-  const load = event.load;
-  return {
-    timer: event.timer,
-    limitMs: d?.limitMs ?? (event.timer === "DIRECT_TIMEOUT_MS" ? DIRECT_TIMEOUT_MS : UNACKED_TIMEOUT_MS),
-    elapsedMs: event.elapsedMs,
-    floorMs: d?.floorMs,
-    loadMs: d?.loadMs,
-    aheadBytes: d?.aheadBytes,
-    rateBytesPerSec: d ? Math.round(d.bytesPerMs * 1000) : undefined,
-    rateMeasured: load ? load.bytesPerMs !== null : undefined,
-    unackedBytes: load?.unackedBytes ?? event.unackedBytes,
-    rttMs: load?.rttMs,
-    relayBulkSent: load?.relayBulkSent,
-    relayBulkReceived: load?.relayBulkReceived,
-    directBulkReceived: load?.directBulkReceived,
-    on: `${on}.direct`,
-  };
-}
 
 /** A relay's close for a refused `OPEN`: not a machine this ticket names (`droppen-relay-core/src/route.rs`). */
 const RELAY_FORBIDDEN = 4403;
@@ -539,6 +463,8 @@ export class MachineChannel implements PipeOpener {
   refusal: ChannelRefusal | null = null;
   /** Whether the try now running ended in a refusal ({@link refuse}): a try that failed some other way does not keep an older one. */
   private refusedThisTry = false;
+  /** Suppresses repeated Hub ticket refreshes across automatic retries while persistently refused. */
+  private readonly ticketRetry = new RelayForbiddenTracker();
   /**
    * How the open channel reaches the machine — over a direct path or the hub,
    * and each path's latest round trip — when the agent sequences frames
@@ -950,7 +876,13 @@ export class MachineChannel implements PipeOpener {
     const refused = this.refusal !== null || this.lastRefusal !== null;
     this.refusal = null;
     this.lastRefusal = null;
+    this.ticketRetry.reset();
     if (this.status === "open" || this.status === "connecting" || (refused && this.status === "error")) this.setStatus("idle");
+  }
+
+  /** Allow the next connect attempt to ask the Hub for one fresh relay ticket (the refusal banner's "Try again"). */
+  retryWithFreshTicket(): void {
+    this.ticketRetry.reset();
   }
 
   /**
@@ -1268,6 +1200,7 @@ export class MachineChannel implements PipeOpener {
     this.direct = opened.direct;
     this.carrierOff = opened.off;
     this.responder = opened.responder;
+    this.ticketRetry.reset();
     if (route.kind === "relay") this.options.relays?.noteSuccess(route.relay.id);
     this.failback.onInstall(opened.unmeasured === true);
     this.watchKey();
@@ -1285,6 +1218,7 @@ export class MachineChannel implements PipeOpener {
 
   /** A channel to the machine — handshake, driver, direct path — not installed yet; what it waits on is said to `report`. */
   private async openChannel(exclude: ReadonlySet<string>, report: StepReport = quiet, onlyRelay?: string): Promise<OpenedChannel> {
+    const startEpoch = this.epoch;
     const skip = new Set(exclude);
     const measureWait = { done: false };
     if (!onlyRelay) {
@@ -1293,6 +1227,8 @@ export class MachineChannel implements PipeOpener {
     }
     // A handshake that failed other than by the agent's refusal has had the chain synced and been tried again.
     let resynced = false;
+    // A relay that answered 4403 has had its ticket refreshed and renewed on the open link at most once per attempt.
+    let reticketed = false;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       // A view that forked from what this browser verified opens nothing; nor does an account that stopped.
       this.account.assertNotForked();
@@ -1318,6 +1254,7 @@ export class MachineChannel implements PipeOpener {
         const on = `ch:${relay ?? "hub"}/${ch}`;
         this.log("channel.try", { attempt: attempt + 1, via: routeName(route), on });
         const started = performance.now();
+        const ticketVersion = relayLink?.ticketVersion ?? 0;
         opening.open(this.machine);
         const { initiator, message } = await startHandshake(chain, this.account.noiseKeys, this.account.deviceId, this.machine, Date.now(), utf8(CLIENT_INFO));
         carrier.send({ type: "data", ch, payload: message });
@@ -1351,7 +1288,32 @@ export class MachineChannel implements PipeOpener {
               continue;
             }
             if (first.code === RELAY_FORBIDDEN) {
-              if (!onlyRelay) this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
+              const chainSeq = this.account.chain?.seq ?? -1;
+              if (!reticketed && relayLink && this.options.relays && this.ticketRetry.shouldRefresh(relay, chainSeq, onlyRelay)) {
+                reticketed = true;
+                const action = await recoverRelayForbidden({
+                  pool: this.options.relays,
+                  relay,
+                  link: relayLink,
+                  ticketVersion,
+                  onlyRelay,
+                  wasRefused: this.refusal?.kind === "notAccepted",
+                  stale: () => this.epoch !== startEpoch,
+                });
+                if (action === "retry") {
+                  if (attempt === ATTEMPTS - 1) attempt -= 1;
+                  continue;
+                }
+                if (action === "skip") {
+                  skip.add(relay);
+                  continue;
+                }
+                if (action === "blocked") throw new ChannelBlocked("noRelay");
+              }
+              if (!onlyRelay) {
+                if (reticketed) this.ticketRetry.noteRefused(relay, chainSeq, onlyRelay);
+                this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
+              }
               throw new ChannelRefused("relay", first.reason || null);
             }
             if (onlyRelay) throw new ChannelBlocked("noRelay");

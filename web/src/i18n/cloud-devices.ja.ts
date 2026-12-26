@@ -321,6 +321,8 @@ export const cloudDevicesJa: Record<string, string> = {
     "アカウントの別のデバイスで Droppen を一度開いてください。そのデバイスがこのデバイスのためにアカウントのデバイス一覧を確認し、その後このブラウザーは自動で接続します。",
   "This browser is a limited device of the account. On another of your devices, open my devices and make it a full device.":
     "このブラウザーはアカウントの制限付きデバイスです。別のデバイスで「マイデバイス」を開き、フルデバイスにしてください。",
+  "This device does not accept this browser yet. Try again; if it keeps happening, check my devices.":
+    "このデバイスはまだこのブラウザーを受け付けていません。再試行してください。続く場合は「マイデバイス」を確認してください。",
   "The hub would not connect this browser to the device: {{why}}":
     "Hub はこのブラウザーをこのデバイスに接続しませんでした：{{why}}",
   "The hub would not connect this browser to the device. Reload the page; if it keeps happening, check my devices.":

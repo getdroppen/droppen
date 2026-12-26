@@ -390,7 +390,7 @@ const BAR_SHELL = {
   setMain: noop,
 };
 const CLOUD_BAR_STATES: ReadonlyArray<
-  readonly [name: string, view: { label: BarLabel; step?: ConnectStep; retryAt?: number; notice?: boolean; refusal?: ChannelRefusal; others?: string[]; slowMs?: number }]
+  readonly [name: string, view: { label: BarLabel; step?: ConnectStep; retryAt?: number; notice?: boolean; refusal?: ChannelRefusal; limited?: boolean; others?: string[]; slowMs?: number }]
 > = [
   ["hub", { label: "hub" }],
   ["hub-retry", { label: "hubRetry", retryAt: loadedAt + 12_000, notice: true }],
@@ -402,7 +402,8 @@ const CLOUD_BAR_STATES: ReadonlyArray<
   ["connecting", { label: "connecting" }],
   ["device-retry", { label: "deviceRetry", retryAt: loadedAt + 16_000, notice: true }],
   ["offline", { label: "offline", notice: true }],
-  ["refused", { label: "refused", refusal: { kind: "notAccepted", by: "hub", why: null } }],
+  ["refused", { label: "refused", refusal: { kind: "notAccepted", by: "hub", why: null }, limited: true }],
+  ["refused-relay", { label: "refused", refusal: { kind: "notAccepted", by: "relay", why: "the ticket does not name that device" }, limited: false }],
   ["unconfirmed", { label: "unconfirmed", refusal: { kind: "unconfirmed" }, others: BAR_OTHERS }],
   ["unsaved", { label: "unsaved", refusal: { kind: "unsaved" } }],
   ["live", { label: "e2e" }],
@@ -466,9 +467,10 @@ function CatchUpFixture() {
 }
 
 function CloudBarFixture() {
+  const [retried, setRetried] = useState(0);
   if (query.get("states") === "catch-up") return <CatchUpFixture />;
   return (
-    <div data-fixture-root="" className="flex flex-col gap-4 py-4">
+    <div data-fixture-root="" data-retried={retried} className="flex flex-col gap-4 py-4">
       {CLOUD_BAR_STATES.map(([name, view]) => (
         <section key={name} data-audit-row={name}>
           <div className="mb-1 px-3 font-mono text-2xs text-muted">{name}</div>
@@ -502,7 +504,16 @@ function CloudBarFixture() {
             <SignOutButton onClick={noop} />
           </div>
           {view.notice && <OfflineNotice freshestMs={COPY_AS_OF} />}
-          {view.refusal && <RefusalNotice refusal={view.refusal} limited={view.refusal.kind === "notAccepted"} others={view.others ?? []} names={BAR_NAMES} onDevices={noop} />}
+          {view.refusal && (
+            <RefusalNotice
+              refusal={view.refusal}
+              limited={view.limited ?? view.refusal.kind === "notAccepted"}
+              others={view.others ?? []}
+              names={BAR_NAMES}
+              onRetry={view.refusal.kind === "notAccepted" && view.refusal.by === "relay" ? () => setRetried((n) => n + 1) : undefined}
+              onDevices={noop}
+            />
+          )}
         </section>
       ))}
     </div>

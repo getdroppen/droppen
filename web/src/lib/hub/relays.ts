@@ -55,7 +55,7 @@
 import { connLog, errorFields } from "@/lib/connection-log";
 import { safeLocalStorage as defaultStorage } from "@/lib/storage";
 import { AccountStopped, eitherSignal } from "./account/gate";
-import type { HubApi } from "./api";
+import { type HubApi, HubApiError } from "./api";
 import {
   type CachedRtt,
   collectKnownAgentRtts,
@@ -131,6 +131,16 @@ const TICKET_MARGIN_MS = 60_000;
 export const PING_TIMEOUT_MS = 2500;
 /** Max time a cold start without cached RTTs waits for initial measurements before choosing. */
 export const INITIAL_MEASURE_WAIT_MS = 600;
+/** Per-relay rolling cap on forced ticket refreshes (e.g. after `RELAY_FORBIDDEN` or new hosts). */
+export const FORCED_TICKET_LIMIT = 3;
+export const FORCED_TICKET_WINDOW_MS = 60_000;
+/** Minimum pause for forced ticket refreshes on a relay after the Hub answers 429. */
+export const RATE_LIMIT_COOLDOWN_MS = 15_000;
+
+export type RefreshTicketResult =
+  | { status: "renewed" }
+  | { status: "alreadyFresh" }
+  | { status: "throttled"; reason: "rate_limit" | "cap"; retryAfterMs: number };
 
 interface Ticket {
   ticket: string;
@@ -249,6 +259,10 @@ export class RelayPool {
   /** When the list was last fetched (the page's clock). */
   private loadedAt: number | null = null;
   private readonly tickets = new Map<string, Ticket>();
+  private readonly ticketRequests = new Map<string, Promise<Ticket>>();
+  private readonly linkRefreshes = new Map<string, Promise<RefreshTicketResult>>();
+  private readonly forcedRefreshAt = new Map<string, number[]>();
+  private readonly refreshBlockedUntil = new Map<string, number>();
   private readonly links = new Map<string, RelayLink>();
   private readonly idleSince = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
@@ -258,6 +272,7 @@ export class RelayPool {
   private measuring: Promise<void> | null = null;
   private measureAbort: AbortController | null = null;
   private measuredOnce = false;
+  private stopped = false;
   private readonly onlineHandler = () => void this.measure();
   /** Since when the manual relay has not answered its ping. */
   private unreachableSince: number | null = null;
@@ -317,6 +332,7 @@ export class RelayPool {
   }
 
   stop(): void {
+    this.stopped = true;
     for (const t of this.timers.splice(0)) clearInterval(t);
     globalThis.removeEventListener?.("online", this.onlineHandler);
     this.measureAbort?.abort();
@@ -740,30 +756,107 @@ export class RelayPool {
   async ticket(id: string): Promise<Ticket> {
     const held = this.tickets.get(id);
     if (held && held.expiresMs - TICKET_MARGIN_MS > this.now()) return held;
-    const asked = this.now();
-    let got: Awaited<ReturnType<HubApi["relayTickets"]>>;
-    try {
-      got = await this.opts.api.relayTickets(this.opts.account.session.token, [id]);
-    } catch (error) {
-      connLog.emit("relay.ticket", { relay: id, ms: this.now() - asked, ...errorFields(error) }, "warn");
-      throw error;
+    return this.fetchTicket(id);
+  }
+
+  /** Fetch a fresh ticket for `id` from the Hub (coalescing concurrent callers). */
+  private fetchTicket(id: string): Promise<Ticket> {
+    const existing = this.ticketRequests.get(id);
+    if (existing) return existing;
+    const run = (async (): Promise<Ticket> => {
+      if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
+      const asked = this.now();
+      let got: Awaited<ReturnType<HubApi["relayTickets"]>>;
+      try {
+        got = await this.opts.api.relayTickets(this.opts.account.session.token, [id]);
+      } catch (error) {
+        if (error instanceof HubApiError && error.status === 429) {
+          this.refreshBlockedUntil.set(id, this.now() + Math.max(error.retryAfterMs ?? 0, RATE_LIMIT_COOLDOWN_MS));
+        }
+        connLog.emit("relay.ticket", { relay: id, ms: this.now() - asked, ...errorFields(error) }, "warn");
+        throw error;
+      }
+      if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
+      for (const t of got.tickets) {
+        this.tickets.set(t.relay, { ticket: t.ticket, origin: t.origin, expiresMs: t.expiresMs, emergency: t.emergency, throttled: t.throttled });
+      }
+      const mine = this.tickets.get(id);
+      const returned = got.tickets.find((t) => t.relay === id);
+      connLog.emit(
+        "relay.ticket",
+        { relay: id, ms: this.now() - asked, emergency: returned?.emergency, throttled: returned?.throttled, refused: returned ? undefined : (got.errors.find((e) => e.relay === id)?.error ?? "unknown") },
+        returned ? "info" : "warn",
+      );
+      if (returned && mine) {
+        // The set may have changed (this relay joined it): the list says so.
+        void this.refresh().catch(() => undefined);
+        return mine;
+      }
+      const refusal = got.errors.find((e) => e.relay === id);
+      throw new RelayRefused(id, refusal?.error ?? "unknown", refusal?.accountSet ?? []);
+    })().finally(() => {
+      if (this.ticketRequests.get(id) === run) this.ticketRequests.delete(id);
+    });
+    this.ticketRequests.set(id, run);
+    return run;
+  }
+
+  /**
+   * Drop the cached ticket for `id`, fetch a fresh one, and renew `link` on it
+   * (waiting for the relay's `ticket_ok`). Coalesces concurrent callers on `id`,
+   * skips the Hub if `link` already renewed past `seenVersion`, and enforces a
+   * per-relay cap of {@link FORCED_TICKET_LIMIT} refreshes per
+   * {@link FORCED_TICKET_WINDOW_MS} (plus any Hub 429 cooldown).
+   */
+  async refreshLinkTicket(id: string, link: RelayLink, seenVersion: number): Promise<RefreshTicketResult> {
+    if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
+    if (link.state === "open" && link.ticketVersion > seenVersion) return { status: "alreadyFresh" };
+    const inflight = this.linkRefreshes.get(id);
+    if (inflight) return inflight;
+    const now = this.now();
+    const blockedUntil = this.refreshBlockedUntil.get(id) ?? 0;
+    if (blockedUntil > now) return { status: "throttled", reason: "rate_limit", retryAfterMs: blockedUntil - now };
+    const times = (this.forcedRefreshAt.get(id) ?? []).filter((t) => now - t < FORCED_TICKET_WINDOW_MS);
+    if (times.length >= FORCED_TICKET_LIMIT) {
+      this.forcedRefreshAt.set(id, times);
+      return { status: "throttled", reason: "cap", retryAfterMs: Math.max(0, times[0]! + FORCED_TICKET_WINDOW_MS - now) };
     }
-    for (const t of got.tickets) {
-      this.tickets.set(t.relay, { ticket: t.ticket, origin: t.origin, expiresMs: t.expiresMs, emergency: t.emergency, throttled: t.throttled });
+    times.push(now);
+    this.forcedRefreshAt.set(id, times);
+    const run = (async (): Promise<RefreshTicketResult> => {
+      const fresh = await this.fetchTicket(id);
+      if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
+      if (link.state === "open") {
+        try {
+          await link.renew(fresh.ticket);
+        } catch (error) {
+          if (this.stopped || this.opts.signal?.aborted) throw new AccountStopped();
+          // The fresh ticket is already cached; if the socket dropped mid-renew, the caller can re-dial with it.
+          if ((link.state as string) === "closed") return { status: "renewed" };
+          throw error;
+        }
+      }
+      return { status: "renewed" };
+    })().finally(() => {
+      if (this.linkRefreshes.get(id) === run) this.linkRefreshes.delete(id);
+    });
+    this.linkRefreshes.set(id, run);
+    return run;
+  }
+
+  /**
+   * A new device that runs AI joined the account: drop stale cached tickets
+   * for closed relays (0 requests) and proactively renew any open relay links
+   * so switching to the new device connects without a 4403 round trip.
+   */
+  onHostAdded(): void {
+    if (this.stopped || this.opts.signal?.aborted) return;
+    for (const id of [...this.tickets.keys()]) {
+      if (this.links.get(id)?.state !== "open") this.tickets.delete(id);
     }
-    const mine = this.tickets.get(id);
-    connLog.emit(
-      "relay.ticket",
-      { relay: id, ms: this.now() - asked, emergency: mine?.emergency, throttled: mine?.throttled, refused: mine ? undefined : (got.errors.find((e) => e.relay === id)?.error ?? "unknown") },
-      mine ? "info" : "warn",
-    );
-    if (mine) {
-      // The set may have changed (this relay joined it): the list says so.
-      void this.refresh().catch(() => undefined);
-      return mine;
+    for (const link of this.openLinks()) {
+      void this.refreshLinkTicket(link.relay, link, link.ticketVersion).catch(() => undefined);
     }
-    const refusal = got.errors.find((e) => e.relay === id);
-    throw new RelayRefused(id, refusal?.error ?? "unknown", refusal?.accountSet ?? []);
   }
 
   /** Whether the ticket for `id` is an emergency one (outside the set). */
@@ -818,11 +911,13 @@ export class RelayPool {
   /** Renew the tickets of open connections (only those with less than `within` left, if given). */
   private async renewOpen(within?: number): Promise<void> {
     for (const link of this.openLinks()) {
+      if (this.stopped || this.opts.signal?.aborted) return;
       const held = this.tickets.get(link.relay);
       if (within !== undefined && held && held.expiresMs - this.now() > within) continue;
-      this.tickets.delete(link.relay);
       try {
-        link.renew((await this.ticket(link.relay)).ticket);
+        const fresh = await this.fetchTicket(link.relay);
+        if (this.stopped || this.opts.signal?.aborted) return;
+        if (link.state === "open") await link.renew(fresh.ticket);
       } catch {
         // the relay closes the connection when its ticket runs out
       }
