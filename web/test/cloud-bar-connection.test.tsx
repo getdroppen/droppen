@@ -25,7 +25,7 @@ after(() => {
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
-const { barState, ConnectionLabel, PathIndicator, secondsUntil } = await import("../src/features/cloud/cloud-bar.js");
+const { barState, ConnectionLabel, PathIndicator, RefusalNotice, secondsUntil } = await import("../src/features/cloud/cloud-bar.js");
 const { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } = await import("../src/i18n/cloud-devices.js");
 const { ja } = await import("../src/i18n/ja.js");
 const { zhCN } = await import("../src/i18n/zh-CN.js");
@@ -37,6 +37,7 @@ const i18n = makeI18n({
   resources: {
     en: { translation: {} },
     "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } },
+    "zh-TW": { translation: { ...cloudDevicesZhTW, ...zhTW } },
     ja: { translation: { ...cloudDevicesJa, ...ja } },
   },
   keySeparator: false,
@@ -248,4 +249,79 @@ test("PathIndicator path-card renders a divider and 2C menu rows that preserve r
   assert.ok(logBtn, "Connection log button renders after reopen");
   await act(async () => void logBtn.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
   assert.deepEqual(clicks, ["relay", "log"]);
+});
+
+test("RefusalNotice hides raw relay reason in title and its Try again button retries on click", async () => {
+  void i18n.changeLanguage("en");
+  let retried = 0;
+  let devicesOpened = 0;
+  await mount(
+    <RefusalNotice
+      refusal={{ kind: "notAccepted", by: "relay", why: "the ticket does not name that device" }}
+      limited={false}
+      others={[]}
+      onRetry={() => { retried++; }}
+      onDevices={() => { devicesOpened++; }}
+    />,
+  );
+  const banner = container.querySelector<HTMLElement>('[data-testid="channel-refused"]');
+  assert.ok(banner, "refusal banner renders");
+  assert.ok(
+    banner.textContent?.includes("This device does not accept this browser yet. Try again; if it keeps happening, check my devices."),
+    banner.textContent ?? "",
+  );
+  assert.ok(!banner.textContent?.includes("the ticket does not name that device"), "raw relay reason is not shown inline");
+  const msg = banner.querySelector<HTMLElement>("span[title]");
+  assert.equal(msg?.getAttribute("title"), "the ticket does not name that device", "raw relay reason kept in title");
+  const retryBtn = banner.querySelector<HTMLButtonElement>('[data-testid="channel-refused-retry"]');
+  assert.ok(retryBtn, "Try again button renders");
+  assert.equal(retryBtn.textContent?.trim(), "Try again");
+  await act(async () => void retryBtn.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
+  assert.equal(retried, 1, "clicking Try again triggers retry");
+  assert.equal(devicesOpened, 0);
+});
+
+test("RefusalNotice disables Try again while connecting, shows Trying again soon when throttled (including limited devices), and restores after", async () => {
+  void i18n.changeLanguage("en");
+  let retried = 0;
+  const onRetry = () => { retried++; };
+  const baseRefusal = { kind: "notAccepted" as const, by: "relay" as const, why: "the ticket does not name that device" };
+
+  // 1. Connecting (not throttled): button disabled to prevent double-clicks, text stays "Try again".
+  await mount(<RefusalNotice refusal={baseRefusal} limited={false} others={[]} retrying onRetry={onRetry} onDevices={() => undefined} />);
+  let btn = container.querySelector<HTMLButtonElement>('[data-testid="channel-refused-retry"]')!;
+  assert.equal(btn.disabled, true, "disabled while connecting");
+  assert.equal(btn.textContent?.trim(), "Try again", "does not say Trying again soon when not throttled");
+  await act(async () => void btn.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
+  assert.equal(retried, 0, "disabled button does not fire click");
+
+  // 2. Throttled: disabled with "Trying again soon…", in all 4 languages and for limited devices too.
+  await act(async () => root!.render(
+    <I18nextProvider i18n={i18n}>
+      <RefusalNotice refusal={{ ...baseRefusal, throttled: true }} limited others={[]} onRetry={onRetry} onDevices={() => undefined} />
+    </I18nextProvider>,
+  ));
+  btn = container.querySelector<HTMLButtonElement>('[data-testid="channel-refused-retry"]')!;
+  assert.ok(container.textContent?.includes("This browser is a limited device of the account."), "limited device notice shown");
+  assert.equal(btn.disabled, true, "disabled while throttled");
+  assert.equal(btn.textContent?.trim(), "Trying again soon…");
+  for (const [lang, expected] of [
+    ["zh-CN", "稍后自动重试…"],
+    ["zh-TW", "稍後自動重試…"],
+    ["ja", "まもなく再試行します…"],
+    ["en", "Trying again soon…"],
+  ] as const) {
+    await act(async () => void i18n.changeLanguage(lang));
+    assert.equal(container.querySelector<HTMLButtonElement>('[data-testid="channel-refused-retry"]')?.textContent?.trim(), expected, `throttled label in ${lang}`);
+  }
+
+  // 3. Restored once real retry finishes without throttle: enabled again with "Try again".
+  await act(async () => root!.render(
+    <I18nextProvider i18n={i18n}>
+      <RefusalNotice refusal={baseRefusal} limited={false} others={[]} retrying={false} onRetry={onRetry} onDevices={() => undefined} />
+    </I18nextProvider>,
+  ));
+  btn = container.querySelector<HTMLButtonElement>('[data-testid="channel-refused-retry"]')!;
+  assert.equal(btn.disabled, false, "re-enabled after throttle lifts");
+  assert.equal(btn.textContent?.trim(), "Try again");
 });
