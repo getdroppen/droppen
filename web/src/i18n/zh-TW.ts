@@ -218,6 +218,8 @@ export const zhTW: Record<string, string> = {
   "new session here": "在此目錄新增工作階段",
   "new tab": "新增分頁",
   "new terminal": "新增終端機",
+  "{{shortcut}} moves between terminal and list": "按 {{shortcut}} 在終端機和列表之間切換",
+  "{{shortcut}} moves between terminal and pane controls": "按 {{shortcut}} 在終端機和窗格操作之間切換",
   "no API provider configured —": "尚未設定 API 供應商 —",
   "no chats yet — start one →": "還沒有聊天 — 開始一個 →",
   "no known directory matches — the typed path is used as-is": "沒有相符的已知目錄 — 將直接使用你輸入的路徑",
@@ -1872,4 +1874,11 @@ export const zhTW: Record<string, string> = {
   "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell?": "這台裝置上你自己的 codex 登入已失效：在這台裝置的終端機裡執行 `codex login`。API key 或自訂端點寫在 shell 裡？",
   "Add a Claude Code · env account": "新增 Claude Code · env 帳號",
   "Add a Codex · env account": "新增 Codex · env 帳號",
+  "Model list unavailable: check the model before you send": "無法讀取模型清單：傳送前請核對模型",
+  "This account does not publish a model list, so the options here are a fallback list. Confirm the model ID is supported by your account or gateway before sending, or choose custom to enter one.":
+    "此帳號未提供模型清單，這裡僅顯示後備清單。傳送前請確認該模型 ID 受你的帳號或閘道支援，或選「自訂…」手動輸入。",
+  "Model changed from {{from}} to {{to}} — {{from}} is not in this account's list.":
+    "模型已從 {{from}} 變更為 {{to}}——此帳號的清單裡沒有 {{from}}。",
+  "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
+    "模型已從 {{from}} 變更為 {{to}}——此帳號指定了 {{to}}。",
 };
