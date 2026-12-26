@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { captureOnce, readWav } from "./voice-capture";
+import { captureOnce, readTone, readWav } from "./voice-capture";
 
 // Voice input in the session composer, over the preview's synthetic
 // microphone (`web/preview/fake-microphone.ts`) and its mock transcription
@@ -157,11 +157,13 @@ test("a device whose provider list cannot be read omits the microphone button", 
 
 test("records through the audio worklet into a 16 kHz mono WAV file at the pitch it heard", async ({ page }) => {
   const wav = await captureOnce(page, "/test/playwright/voice-capture.html?microphone=synthetic");
-  const { seconds, peak, crossings } = readWav(wav);
-  expect(seconds).toBeGreaterThan(1.2);
+  const { seconds, peak, samples } = readWav(wav);
   expect(seconds).toBeLessThan(2.5);
   expect(peak).toBeGreaterThan(5_000);
-  // 440 Hz crosses zero 880 times a second: resampled from whatever rate the
-  // browser records at, the pitch is the same.
-  expect(Math.abs(crossings / seconds / 2 - 440)).toBeLessThan(15);
+  const { pitch, sounds } = readTone(samples);
+  // Resampled from whatever rate the browser records at, the pitch is the same.
+  expect(Math.abs(pitch - 440)).toBeLessThan(1);
+  expect(sounds).toBeGreaterThan(1.2);
+  // Silent before the first sound, and little else.
+  expect(seconds - sounds).toBeLessThan(0.25);
 });
