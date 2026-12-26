@@ -88,7 +88,7 @@ function OtherModeHint({ scheduleId }: { scheduleId: string }) {
   return (
     <div data-run-hint="" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1 pl-3 text-2xs text-fg">
       <span className="min-w-0 flex-1 basis-60">
-        {t("Set the task's permission to acceptEdits: it edits files without asking and waits for your approval before it runs commands.")}
+        {t("Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.")}
       </span>
       <Button
         variant="secondary"

@@ -59,7 +59,7 @@ fn errors_are_classified_limits_first_then_deaths() {
         ("API Error: 500 internal server error", ErrorKind::ApiError),
         // The claude provider's words, which name an account and no limit.
         (
-            "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it. Use another permission mode, such as acceptEdits; for a scheduled task, edit the task.",
+            "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it. Set the task's or session's permission to acceptEdits: commands then wait for approval.",
             ErrorKind::Failed,
         ),
         ("something else went wrong", ErrorKind::Failed),

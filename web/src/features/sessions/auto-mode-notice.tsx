@@ -41,7 +41,7 @@ export function AutoModeNotice({
         <p className="wrap-anywhere text-fg">
           {permission === "auto" ? (
             <>
-              {t("Change this session's permission, then ask it to try again:")}{" "}
+              {t("acceptEdits works without that check, but stops and waits whenever a command needs your approval:")}{" "}
               <TextButton onClick={() => onPermission("acceptEdits")}>{t("use acceptEdits")}</TextButton>
             </>
           ) : (
@@ -51,7 +51,7 @@ export function AutoModeNotice({
       )}
       {task && (
         <p className="wrap-anywhere text-fg">
-          {t("A scheduled task started this session. Change its permission too:")}{" "}
+          {t("A scheduled task started this session. Change the permission under the task's prompt too:")}{" "}
           <TextButton onClick={() => openEditor({ kind: "edit", id: task.id })}>{t("edit task")}</TextButton>
         </p>
       )}

@@ -18,7 +18,7 @@ use serde_json::Value;
 /// "May not": claude marks an outage of the check the same way. The web app
 /// knows the message by its first sentence (`auto-mode-failure.ts`) and says
 /// it in the reader's language.
-pub(super) const UNCHECKED: &str = "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it. Use another permission mode, such as acceptEdits; for a scheduled task, edit the task.";
+pub(super) const UNCHECKED: &str = "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it. Set the task's or session's permission to acceptEdits: commands then wait for approval.";
 
 /// The fields of a `result` line that say so.
 #[derive(Deserialize)]

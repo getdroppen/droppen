@@ -1840,11 +1840,12 @@ export const zhTW: Record<string, string> = {
   "The screen could not be updated: {{message}}": "畫面沒能更新：{{message}}",
   "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
     "有些操作沒有執行：auto 模式的安全檢查無法使用，這個帳號或閘道可能不支援它。",
-  "Change this session's permission, then ask it to try again:": "先改這個工作階段的權限，再讓它重試：",
+  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
+    "acceptEdits 不需要這個檢查，但遇到要核准的指令會停下來等你：",
   "use acceptEdits": "改用 acceptEdits",
   "The permission is now {{mode}}. Ask it to try again.": "權限現在是 {{mode}}，可以讓它重試了。",
-  "A scheduled task started this session. Change its permission too:":
-    "這個工作階段是排程任務開的，任務裡的權限也要改：",
-  "Set the task's permission to acceptEdits: it edits files without asking and waits for your approval before it runs commands.":
-    "把任務的權限改成 acceptEdits：改檔案不用問，執行指令前等你核准。",
+  "A scheduled task started this session. Change the permission under the task's prompt too:":
+    "這個工作階段是排程任務開的。任務提示詞下方的權限也要改：",
+  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
+    "把任務提示詞下方的權限改成 acceptEdits。之後改檔案不用問，但遇到要核准的指令會停下來等你，你不在時可能跑不完。",
 };
