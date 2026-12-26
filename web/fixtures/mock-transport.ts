@@ -714,6 +714,7 @@ export class MockTerminalSocket implements SocketLike {
   onclose: ((event: unknown) => void) | null = null;
 
   private lineBuffer = "";
+  private firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly cwd: string,
@@ -724,19 +725,32 @@ export class MockTerminalSocket implements SocketLike {
       if (this.readyState !== CONNECTING) return;
       this.readyState = OPEN;
       this.onopen?.({});
-      if (!this.exists) {
-        this.onmessage?.({ data: "[terminal not found]\r\n" });
-        this.close();
-        return;
+      const emitFirstFrame = () => {
+        this.firstFrameTimer = null;
+        if (this.readyState !== OPEN) return;
+        if (!this.exists) {
+          this.onmessage?.({ data: "[terminal not found]\r\n" });
+          this.close();
+          return;
+        }
+        const replay = [
+          `\x1b[36m${this.title}\x1b[0m (${SYNTHETIC_HOST.hostname}) ${this.cwd}`,
+          "\x1b[90m$ pnpm test src/retry.test.ts\x1b[0m",
+          "\x1b[32mPASS\x1b[0m src/retry.test.ts (4 passed · 118ms)",
+          "\x1b[90mType `help`, `ls`, `git status`, or `clear`.\x1b[0m",
+          "$ ",
+        ].join("\r\n");
+        this.onmessage?.({ data: replay });
+      };
+      const rawDelay = (globalThis as { __previewTerminalFirstFrameDelayMs?: unknown })
+        .__previewTerminalFirstFrameDelayMs;
+      const delayMs =
+        typeof rawDelay === "number" && Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
+      if (delayMs > 0) {
+        this.firstFrameTimer = setTimeout(emitFirstFrame, delayMs);
+      } else {
+        emitFirstFrame();
       }
-      const replay = [
-        `\x1b[36m${this.title}\x1b[0m (${SYNTHETIC_HOST.hostname}) ${this.cwd}`,
-        "\x1b[90m$ pnpm test src/retry.test.ts\x1b[0m",
-        "\x1b[32mPASS\x1b[0m src/retry.test.ts (4 passed · 118ms)",
-        "\x1b[90mType `help`, `ls`, `git status`, or `clear`.\x1b[0m",
-        "$ ",
-      ].join("\r\n");
-      this.onmessage?.({ data: replay });
     });
   }
 
@@ -766,26 +780,44 @@ export class MockTerminalSocket implements SocketLike {
     } catch {
       // plain terminal keystroke
     }
-    if (payload === "\r" || payload === "\n") {
-      const out = this.runCommand(this.lineBuffer);
-      this.lineBuffer = "";
-      if (out === "\x1b[2J\x1b[H") {
-        this.onmessage?.({ data: `${out}$ ` });
+    let pendingEcho = "";
+    const flushEcho = () => {
+      if (!pendingEcho) return;
+      const chunk = pendingEcho;
+      pendingEcho = "";
+      this.onmessage?.({ data: chunk });
+    };
+    for (let i = 0; i < payload.length; i += 1) {
+      const ch = payload[i]!;
+      if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && payload[i + 1] === "\n") i += 1;
+        flushEcho();
+        const out = this.runCommand(this.lineBuffer);
+        this.lineBuffer = "";
+        if (out === "\x1b[2J\x1b[H") {
+          this.onmessage?.({ data: `${out}$ ` });
+        } else {
+          this.onmessage?.({ data: `${out}\r\n$ ` });
+        }
+      } else if (ch === "\x7f" || ch === "\b") {
+        flushEcho();
+        if (this.lineBuffer.length > 0) {
+          this.lineBuffer = this.lineBuffer.slice(0, -1);
+          this.onmessage?.({ data: "\b \b" });
+        }
       } else {
-        this.onmessage?.({ data: `${out}\r\n$ ` });
+        this.lineBuffer += ch;
+        pendingEcho += ch;
       }
-    } else if (payload === "\x7f" || payload === "\b") {
-      if (this.lineBuffer.length > 0) {
-        this.lineBuffer = this.lineBuffer.slice(0, -1);
-        this.onmessage?.({ data: "\b \b" });
-      }
-    } else {
-      this.lineBuffer += payload;
-      this.onmessage?.({ data: payload });
     }
+    flushEcho();
   }
 
   close(): void {
+    if (this.firstFrameTimer !== null) {
+      clearTimeout(this.firstFrameTimer);
+      this.firstFrameTimer = null;
+    }
     if (this.readyState === CLOSED) return;
     this.readyState = CLOSED;
     queueMicrotask(() => this.onclose?.({}));

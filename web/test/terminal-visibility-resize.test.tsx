@@ -16,6 +16,7 @@ const fakeKitState = {
   targetCols: 120,
   targetRows: 40,
   fitCalls: 0,
+  lastTerm: null as { emitData(data: string): void } | null,
 };
 (globalThis as Record<string, unknown>).__fakeXtermKit = fakeKitState;
 
@@ -31,6 +32,10 @@ register(
                 this.rows = 24;
                 this._resizeListeners = new Set();
                 this._dataListeners = new Set();
+                globalThis.__fakeXtermKit.lastTerm = this;
+              }
+              emitData(data) {
+                for (const fn of this._dataListeners) fn(data);
               }
               loadAddon(addon) { addon.activate?.(this); }
               open(el) { this.element = el; }
@@ -49,7 +54,7 @@ register(
                 return { dispose: () => this._dataListeners.delete(fn) };
               }
               reset() {}
-              write() {}
+              write(_data, cb) { cb?.(); }
               dispose() {
                 this._resizeListeners.clear();
                 this._dataListeners.clear();
@@ -84,6 +89,7 @@ const { container, createRoot, MachineProvider, LOCAL, registry, openLocalMachin
 });
 
 const { linkTerminal, XtermPane } = await import("../src/features/terminals/xterm-pane.js");
+const { PaneVisibilityProvider } = await import("../src/lib/pane-visibility.js");
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -111,6 +117,11 @@ class FakeSocket implements SocketLike {
       .map((raw) => JSON.parse(raw) as { type: string; cols?: number; rows?: number })
       .filter((msg) => msg.type === "resize");
   }
+  keys() {
+    return this.sent
+      .map((raw) => JSON.parse(raw) as { type: string; data?: string })
+      .flatMap((msg) => (msg.type === "input" && typeof msg.data === "string" ? [msg.data] : []));
+  }
 }
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
@@ -133,7 +144,9 @@ test("hidden linkTerminal does not send resize on open or via resize()", async (
       rows: 40,
       reset() {},
       write() {},
-      writeReplay() {},
+      writeReplay(_data, onDone) {
+        onDone?.();
+      },
     },
     setLink() {},
     failed() {},
@@ -232,4 +245,70 @@ test("XtermPane re-asserts its cols/rows when returning to view even if dimensio
     [{ type: "resize", cols: 95, rows: 32 }],
     "returning to view after a real resize sends the new dimensions once",
   );
+});
+
+test("XtermPane discards buffered early keys when hidden, moved to another screen, or switched to another terminal", async (t) => {
+  const sockets: FakeSocket[] = [];
+  openLocalMachine({
+    fetch: async () => Response.json({}),
+    socketUrl: async (path: string) => `ws://device.test${path}`,
+    openSocket: () => {
+      const ws = new FakeSocket();
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    host.remove();
+  });
+
+  const renderPane = async (id: string, visible: boolean, treeVisible = true) => {
+    await React.act(async () => {
+      root.render(
+        React.createElement(
+          MachineProvider,
+          { machine: LOCAL },
+          React.createElement(
+            PaneVisibilityProvider,
+            { visible: treeVisible },
+            React.createElement(XtermPane, { id, visible }),
+          ),
+        ),
+      );
+    });
+    await React.act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+  };
+
+  // 1. Keep-alive hide (`visible` flips false before first frame).
+  await renderPane("term-hide", true);
+  const wsHide = sockets.at(-1)!;
+  wsHide.open();
+  fakeKitState.lastTerm!.emitData("echo hide\r");
+  await renderPane("term-hide", false);
+  await React.act(async () => wsHide.frame("$ "));
+  assert.deepEqual(wsHide.keys(), [], "hiding XtermPane before first frame discards early keys");
+
+  // 2. Switching to another terminal (`id` changes before first frame).
+  await renderPane("term-a", true);
+  const wsA = sockets.at(-1)!;
+  wsA.open();
+  fakeKitState.lastTerm!.emitData("echo switch-a\r");
+  await renderPane("term-b", true);
+  await React.act(async () => wsA.frame("$ "));
+  assert.deepEqual(wsA.keys(), [], "switching terminal id discards early keys on the old socket");
+
+  // 3. Covering screen hides the pane tree (`PaneVisibilityProvider visible={false}`).
+  const wsB = sockets.at(-1)!;
+  wsB.open();
+  fakeKitState.lastTerm!.emitData("echo cover-screen\r");
+  await renderPane("term-b", true, false);
+  await React.act(async () => wsB.frame("$ "));
+  assert.deepEqual(wsB.keys(), [], "hiding the pane tree before first frame discards early keys");
 });

@@ -90,7 +90,10 @@ function pane(
       rows: 24,
       reset: () => void painted.push("reset"),
       write: (data: string) => void painted.push(`write ${data}`),
-      writeReplay: (data: string) => void painted.push(`replay ${data}`),
+      writeReplay: (data: string, onDone?: () => void) => {
+        painted.push(`replay ${data}`);
+        onDone?.();
+      },
     },
     setLink: (state: LinkState) => void states.push(state),
     failed: (streak: number) => void failures.push(streak),
@@ -188,18 +191,19 @@ test("a socket let go of is deaf for good: its handlers, kept and called again, 
   assert.deepEqual(fresh.keys(), ["z"]);
 });
 
-test("keys go out only once the server has painted the attach, and the ones typed before are never sent", async (t) => {
+test("initial-connect keys wait for the first frame and then flush, while keys typed during a re-attach are never sent", async (t) => {
   const p = pane(t);
   await settle();
   const first = p.sockets[0]!;
   first.open();
   p.link.input("x");
-  assert.deepEqual(first.keys(), [], "open is not attached: nothing has said the shell hears it");
+  assert.deepEqual(first.keys(), [], "open is not attached: nothing goes out before the first frame");
   assert.notEqual(p.states.at(-1), "attached");
   first.frame("$ ");
   assert.equal(p.states.at(-1), "attached");
+  assert.deepEqual(first.keys(), ["x"], "initial-connect keys flush once the first attach completes");
   p.link.input("y");
-  assert.deepEqual(first.keys(), ["y"]);
+  assert.deepEqual(first.keys(), ["x", "y"]);
 
   p.resume();
   p.link.input("into the old socket");
@@ -211,7 +215,7 @@ test("keys go out only once the server has painted the attach, and the ones type
   fresh.frame("$ ");
   p.link.input("z");
   assert.deepEqual(fresh.keys(), ["z"], "nothing typed during the re-attach is replayed into the shell");
-  assert.deepEqual(first.keys(), ["y"]);
+  assert.deepEqual(first.keys(), ["x", "y"]);
 });
 
 test("a re-attach with nothing buffered is attached by its empty replay, which clears the rows of the one before", async (t) => {
@@ -236,9 +240,10 @@ test("through the machine's channel too, keys wait for the first frame, and its 
   await settle();
   assert.equal(p.sockets.length, 1, "left to the channel, however long");
   assert.equal(ws.closed, false);
+  assert.deepEqual(ws.keys(), [], "still held until the first frame arrives");
   ws.frame("$ ");
   p.link.input("y");
-  assert.deepEqual(ws.keys(), ["y"]);
+  assert.deepEqual(ws.keys(), ["x", "y"]);
 });
 
 test("a dial with no first frame in time is given up and tried again, however far it got", async (t) => {

@@ -55,6 +55,31 @@ test("clicking + focuses the new terminal so typing spaces and Enter goes into t
   await expect(pane.locator(".xterm-rows")).toContainText('preview-shell: echoed "echo hello world"');
 });
 
+test("typing a full command before a 1s-delayed first frame executes whole once attached", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop auto-focus behavior");
+  await useDomTerminalRenderer(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __previewTerminalFirstFrameDelayMs?: number }).__previewTerminalFirstFrameDelayMs = 1_000;
+  });
+  await openTerminals(page, "empty-fresh");
+
+  await plusButton(page).click();
+
+  const pane = page.locator('[data-terminal-pane][data-visible="true"]');
+  const textarea = pane.locator(".xterm-helper-textarea");
+  await expect(textarea).toBeFocused({ timeout: 15_000 });
+  await expect(pane.locator(".xterm-rows")).not.toContainText("$ ");
+
+  await page.keyboard.type("echo one two three > out.txt");
+  await page.keyboard.press("Enter");
+
+  await expect(pane.locator(".xterm-rows")).toContainText(
+    'preview-shell: echoed "echo one two three > out.txt"',
+    { timeout: 15_000 },
+  );
+  await expect(page.locator("[data-terminal-row]")).toHaveCount(1);
+});
+
 test("slow lazy-loaded xterm ignores Space/Enter while loading and receives typed command once ready", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop auto-focus behavior");
   await useDomTerminalRenderer(page);
