@@ -164,6 +164,9 @@ test(`real ${MODE} install, open terminal, and uninstall with zero leftover shim
 
   let sesShim = null;
   let otherShim = null;
+  let defCodeServer = null;
+  let otherCodeServer = null;
+  let userCodeServer = null;
   const domain = isMac ? `gui/${process.getuid()}` : "";
 
   try {
@@ -242,15 +245,51 @@ test(`real ${MODE} install, open terminal, and uninstall with zero leftover shim
       { detached: true, stdio: "ignore" },
     );
 
-    const before = await pollUntil("2 default shims, 1 other-ci shim, and >=2 default children", () => {
+    // Also spawn detached stub code-server instances: one for default (with child),
+    // one for other-ci, and one user-owned code-server.
+    const csStubDir = join(root, "cs-bin");
+    const defAppDir = join(dataDir, "instances/default/apps/ci-vscode-1");
+    const otherAppDir = join(dataDir, "instances/other-ci/apps/ci-vscode-2");
+    const userAppDir = join(root, "user-vscode-data");
+    for (const d of [csStubDir, defAppDir, otherAppDir, userAppDir]) mkdirSync(d, { recursive: true });
+    const csStub = join(csStubDir, "code-server");
+    const csChildPidFile = join(root, "cs-child.pid");
+    writeFileSync(
+      csStub,
+      [
+        "#!/bin/sh",
+        'if [ -n "${CS_CHILD_PID_FILE:-}" ]; then sleep 120 & printf "%s\\n" "$!" > "$CS_CHILD_PID_FILE"; fi',
+        "while :; do sleep 1; done",
+      ].join("\n") + "\n",
+    );
+    chmodSync(csStub, 0o755);
+    defCodeServer = spawn(
+      csStub,
+      ["--bind-addr", "127.0.0.1:18791", "--auth", "none", "--user-data-dir", defAppDir, home],
+      { detached: true, stdio: "ignore", env: { ...env, CS_CHILD_PID_FILE: csChildPidFile } },
+    );
+    otherCodeServer = spawn(
+      csStub,
+      ["--bind-addr", "127.0.0.1:18792", "--auth", "none", "--user-data-dir", otherAppDir, home],
+      { detached: true, stdio: "ignore", env },
+    );
+    userCodeServer = spawn(
+      csStub,
+      ["--bind-addr", "127.0.0.1:18793", "--auth", "none", "--user-data-dir", userAppDir, home],
+      { detached: true, stdio: "ignore", env },
+    );
+
+    const before = await pollUntil("2 default shims, 1 other-ci shim, >=2 default children, and default code-server child", () => {
       const def = findShims("default");
       const oth = findShims("other-ci");
       const kids = findChildren(def);
+      const csChild = existsSync(csChildPidFile) ? Number(readFileSync(csChildPidFile, "utf8").trim()) : 0;
       return {
-        ok: def.length === 2 && oth.length === 1 && kids.length >= 2,
+        ok: def.length === 2 && oth.length === 1 && kids.length >= 2 && csChild > 1 && isLivePid(csChild),
         def,
         oth,
         kids,
+        csChild,
       };
     });
 
@@ -263,6 +302,8 @@ test(`real ${MODE} install, open terminal, and uninstall with zero leftover shim
     assert.doesNotMatch(uninstallRes.stdout, CJK, "no CJK in English uninstall output");
     assert.match(uninstallRes.stdout, /Stopping 1 terminal and 1 agent session from instance default\.\.\./);
     assert.match(uninstallRes.stdout, /Stopped 1 terminal and 1 agent session from instance default/);
+    assert.match(uninstallRes.stdout, /Stopping 1 VS Code \(code-server\) instance from instance default\.\.\./);
+    assert.match(uninstallRes.stdout, /Stopped 1 VS Code \(code-server\) instance from instance default/);
 
     if (MODE === "systemd-user") {
       let stillActive = false;
@@ -293,12 +334,16 @@ test(`real ${MODE} install, open terminal, and uninstall with zero leftover shim
       assert.equal(isLivePid(cpid), false, `shim child pid ${cpid} must not remain after uninstall`);
     }
     assert.equal(findShims("other-ci").length, 1, "other instance shim stays running");
+    assert.equal(isLivePid(defCodeServer.pid), false, "default instance code-server must be stopped on uninstall");
+    assert.equal(isLivePid(before.csChild), false, "default instance code-server child must be stopped on uninstall");
+    assert.equal(isLivePid(otherCodeServer.pid), true, "other instance code-server must stay running");
+    assert.equal(isLivePid(userCodeServer.pid), true, "user's own code-server must stay running");
     assert.ok(existsSync(join(dataDir, "instances/default")), "instance data is kept");
     assert.ok(existsSync(join(cfgDir, "droppen-install.env")), "install marker is kept");
     assert.ok(!existsSync(bin), "installed binary is removed");
   } finally {
     server.close();
-    for (const p of [sesShim, otherShim]) {
+    for (const p of [sesShim, otherShim, defCodeServer, otherCodeServer, userCodeServer]) {
       if (p?.pid && p.exitCode === null && p.signalCode === null) {
         const kids = findChildren([p.pid]);
         for (const k of kids) {
