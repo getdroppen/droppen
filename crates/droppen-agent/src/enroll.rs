@@ -218,6 +218,7 @@ impl AgentFiles {
             "waiting for the droppen.app page that showed the code to add this device (it checks this device's proof first; account key {})…",
             display_fingerprint(&code.account_fingerprint)
         );
+        println!("{}", super::cli::device_fingerprint_line(identity));
         let origin = begun.origin.clone();
         let seq = self.wait_enrollment_confirmed(identity, begun, CONFIRM_TIMEOUT).await?;
         println!("enrolled: the device chain (seq {seq}) names this device; genesis pinned");
