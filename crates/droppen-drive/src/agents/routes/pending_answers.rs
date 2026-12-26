@@ -20,6 +20,7 @@ use crate::routes::{already_settled, permission_already_settled, DriveState};
 
 use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
+use super::approvals::{self, Answer, Prompt};
 use super::resolve::{
     is_chat, is_chat_path, observe_owned_names, preferred_agent_name, resolve_target, sender_display_name, validate_reason, AgentRequestCtx,
 };
@@ -215,6 +216,16 @@ pub async fn answer_agent_permission(
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();
     let caller_ref = caller.key();
+    approvals::check_answer(
+        drive,
+        Prompt::Permission,
+        &Answer {
+            caller_ref: &caller_ref,
+            target_ref: &target_ref,
+            request_id,
+            reason: &reason,
+        },
+    )?;
 
     if target_source == caller.source() && target_id == caller.id() {
         return Err(ApiError::bad_request("agents cannot answer permission prompts for their own session"));
@@ -367,6 +378,16 @@ pub async fn answer_agent_question(
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();
     let caller_ref = caller.key();
+    approvals::check_answer(
+        drive,
+        Prompt::Question,
+        &Answer {
+            caller_ref: &caller_ref,
+            target_ref: &target_ref,
+            request_id,
+            reason: &reason,
+        },
+    )?;
 
     if target_source == caller.source() && target_id == caller.id() {
         return Err(ApiError::bad_request("agents cannot answer questions for their own session"));

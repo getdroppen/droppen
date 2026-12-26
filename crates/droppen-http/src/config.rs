@@ -140,6 +140,11 @@ pub struct AgentsSettings {
     /// log. See [`AgentSchedules`].
     #[serde(default)]
     pub schedules: Option<String>,
+    /// Whether sessions may approve for a person: `on` (default) or `off`, or
+    /// the boolean for it. Anything else is `off`, and is said in the log. See
+    /// [`AgentApprovals`].
+    #[serde(default)]
+    pub approvals: Option<String>,
 }
 
 /// What sessions may do with schedules, over the MCP tools. Schedules that are
@@ -170,6 +175,39 @@ impl AgentSchedules {
         [Self::Manage, Self::Read, Self::Off]
             .into_iter()
             .find(|access| word.trim().eq_ignore_ascii_case(access.as_str()))
+    }
+}
+
+/// Whether sessions may approve for a person, over the MCP tools: answer the
+/// permission prompts and the questions of other sessions, and start sessions
+/// that skip their CLI's permission checks. What a person answers or starts is
+/// not asked here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentApprovals {
+    /// They may, one prompt at a time.
+    #[default]
+    On,
+    /// They may not: a person does.
+    Off,
+}
+
+impl AgentApprovals {
+    /// The word for it in `[agents] approvals`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    /// What `word` says, or `None` when it is neither. A boolean says it too:
+    /// that is how a switch is often written.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" => Some(Self::On),
+            "off" | "false" => Some(Self::Off),
+            _ => None,
+        }
     }
 }
 
@@ -235,6 +273,20 @@ impl AgentsSettings {
     /// A `schedules` that is none of the three words, for the log.
     pub fn unknown_schedules(&self) -> Option<&str> {
         self.schedules.as_deref().filter(|word| AgentSchedules::parse(word).is_none())
+    }
+
+    /// Whether sessions may approve for a person. A word that is neither `on`
+    /// nor `off` is `off`: whoever wrote it wanted something other than the
+    /// default.
+    pub fn approvals(&self) -> AgentApprovals {
+        self.approvals
+            .as_deref()
+            .map_or(AgentApprovals::On, |word| AgentApprovals::parse(word).unwrap_or(AgentApprovals::Off))
+    }
+
+    /// An `approvals` that is neither word, for the log.
+    pub fn unknown_approvals(&self) -> Option<&str> {
+        self.approvals.as_deref().filter(|word| AgentApprovals::parse(word).is_none())
     }
 
     /// Configured per-caller per-minute `answer_*` cap, or `None` when unlimited.
@@ -607,6 +659,36 @@ impl LegacyEnv {
     }
 }
 
+/// `source`, with the word for it where `[agents] approvals` is a boolean.
+///
+/// Before the merge and not when the value is read: over a boolean mofa takes
+/// only another one, so `approvals = false` in the file would keep a server
+/// from starting whose environment says `on`.
+fn with_approvals_as_word(source: ConfigSource) -> ConfigSource {
+    let ConfigSource::File { path, .. } = &source else {
+        return source;
+    };
+    // A file that is not there or does not parse is the builder's to judge.
+    let Some(mut document) = std::fs::read_to_string(path).ok().and_then(|text| text.parse::<Table>().ok()) else {
+        return source;
+    };
+    let approvals = document
+        .get_mut("agents")
+        .and_then(Value::as_table_mut)
+        .and_then(|agents| agents.get_mut("approvals"));
+    let Some(approvals) = approvals else {
+        return source;
+    };
+    let Some(on) = approvals.as_bool() else {
+        return source;
+    };
+    let word = if on { AgentApprovals::On } else { AgentApprovals::Off };
+    *approvals = Value::String(word.as_str().to_owned());
+    ConfigSource::Defaults {
+        value: Value::Table(document),
+    }
+}
+
 /// Load defaults, then `configurations/application.toml`, then the profile's
 /// file, then `PORT`/`HOST`, then `APP_*`, substituting `${VAR}` and path
 /// placeholders last.
@@ -629,6 +711,7 @@ pub fn load(profile: Option<String>) -> Result<ConfigWrapper<AppConfig>, ConfigE
     // `Defaults` table, which merges wherever it is listed rather than only
     // beneath the files.
     let mut state = builder.state();
+    state.sources = state.sources.into_iter().map(with_approvals_as_word).collect();
     if let Some(value) = LegacyEnv::from_env().value() {
         let at = state
             .sources
