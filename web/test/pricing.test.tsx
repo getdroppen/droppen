@@ -504,5 +504,7 @@ test("the privacy notice names the providers that run parts of the service, wher
   const p2p = readFileSync(new URL("../src/lib/transport/p2p.ts", import.meta.url), "utf8");
   assert.match(p2p, /STUN_SERVERS[^\n]*stun\.cloudflare\.com[^\n]*stun\.l\.google\.com/);
   const cn = text(drawPrivacy("zh-CN"));
-  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "东京和广州中继前面的网页服务器不保留访问日志", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "东京和广州中继前面的网页服务器不保留访问日志；连接失败时，可能会把这次连接的 IP 地址记进错误日志，保留约两周。", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  const tw = text(drawPrivacy("zh-TW"));
+  assert.ok(tw.includes("東京和廣州中繼前面的網頁伺服器不保留存取日誌；連線失敗時，可能會把這次連線的 IP 位址記進錯誤日誌，保留約兩週。"), "zh-TW missing relay error log sentence");
 });
