@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { PLAN_TABLE } from "@/lib/hub/plan";
 import "../copy";
 import { LegalContact, LegalFootLink, LegalSection } from "../legal-kit";
 import { DocumentHead, MailLink, PRIVACY_EMAIL, PublicLayout, SECURITY_EMAIL, TextLink, usePageMeta } from "../page-kit";
@@ -10,7 +11,7 @@ import "./terms-copy";
 // Unsupplied facts remain capitalized placeholders checked against web/owner-placeholders.txt.
 
 /** When the terms last changed, as the page says it. */
-export const TERMS_UPDATED = "2026-10-28";
+export const TERMS_UPDATED = "2026-12-26";
 
 /** The minimum age to use droppen.app, in years (the owner's word). */
 export const MINIMUM_AGE = 16;
@@ -116,13 +117,16 @@ export default function TermsPage({ signedIn = false }: { signedIn?: boolean }) 
         left={{
           title: t("Today"),
           items: [
-            t("The Free plan includes {{hosts}} devices that run AI, {{devices}} devices in all, the last {{days}} days readable while a device is offline, and {{gb}} GB a month through our servers, then slower.", {
+            t("The Free plan includes {{hosts}} devices that run AI, {{devices}} devices in all, the last {{days}} days readable while a device is offline (up to {{storage}} GiB; once full, copies stop updating), and {{gb}} GB a month through our servers, then slower.", {
               hosts: free.hosts,
               devices: free.devices,
               days: free.retentionDays,
+              storage: gb(PLAN_TABLE.free!.storageBytes),
               gb: gb(free.transferBytes),
             }),
-            t("Pro is not on sale yet. Nothing is charged unless you choose to pay, and you see the price and how billing works before you do."),
+            t("Pro (up to {{storage}} GiB of encrypted copies) is not on sale yet. Nothing is charged unless you choose to pay, and you see the price and how billing works before you do.", {
+              storage: gb(PLAN_TABLE.pro!.storageBytes),
+            }),
           ],
         }}
         right={{
@@ -166,7 +170,7 @@ export default function TermsPage({ signedIn = false }: { signedIn?: boolean }) 
         left={{
           title: t("If you leave"),
           items: [
-            t("You can stop using droppen.app at any time, and delete your account yourself, in its settings: it is gone at once, with its devices and what our servers keep for it (the privacy notice says what stays for a short while)."),
+            t("You can stop using droppen.app at any time, and delete your account yourself, in its settings: it is removed from our live systems at once, with its devices and what our servers keep for it (the privacy notice says what stays for a short while)."),
             t("Deleting the account does not touch your own devices: what is on them stays until you remove it."),
           ],
         }}

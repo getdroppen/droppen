@@ -28,7 +28,8 @@ export function buildCommit(answer: unknown): string | null {
 
 export function repoHref(path: string, rev: string): string {
   if (path === "/") return SOURCE_URL;
-  return `${SOURCE_URL}/${/\.[^/]*$/.test(path) ? "blob" : "tree"}/${rev}/${path}`;
+  const [filePath] = path.split("#");
+  return `${SOURCE_URL}/${/\.[^/]*$/.test(filePath!) ? "blob" : "tree"}/${rev}/${path}`;
 }
 
 let known: string | null | undefined;

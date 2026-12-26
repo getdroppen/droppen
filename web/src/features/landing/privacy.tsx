@@ -7,13 +7,13 @@ import { DocumentHead, MailLink, PRIVACY_EMAIL, PublicLayout, usePageMeta } from
 import { SECURITY_PATH } from "./route";
 
 /** When the notice last changed, as the page says it. */
-export const PRIVACY_UPDATED = "2026-10-28";
+export const PRIVACY_UPDATED = "2026-12-26";
 
 /** How long droppen.app keeps a deleted account's address hash (droppen.app's `SIGNUP_CONFIG.deletion`). */
 const DELETED_EMAIL_HOLD_DAYS = SIGNUP_CONFIG.deletion?.emailHoldDays ?? 0;
 
-/** Within how many days copies in droppen.app's backups and logs expire (the owner's word, 2026-10-23). */
-export const BACKUPS_EXPIRE_DAYS = 30;
+/** Within how many days copies in our hosting provider's edge logs expire (Railway Pro). */
+export const PROVIDER_LOG_DAYS = 30;
 
 /** How long an account that never verified its e-mail, and never added a device, lasts (the hub's sweep of unverified accounts). */
 export const UNVERIFIED_ACCOUNT_DAYS = 7;
@@ -38,7 +38,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           items: [
             t("Your e-mail address, the plan you are waiting for (Free or Pro), the language of the page and when you joined."),
             t("We use them only to e-mail you an invite, or to tell you when sign-up or Pro opens. Nothing else is sent, and your address is never sold or used for marketing."),
-            t("Not your IP address, nor anything else about your browser; our hosting provider's edge logs do record your IP address and User-Agent (see below). To stop abuse, our servers count requests per address and per network in memory, for a day at most."),
+            t("Our servers do not write your IP address to our database or our own logs. They hold it in memory to limit abuse, for a day at most. Our hosting provider's edge logs do record the IP address and User-Agent of each request, for up to {{days}} days (see below).", { days: PROVIDER_LOG_DAYS }),
           ],
         }}
         right={{
@@ -63,8 +63,8 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         right={{
           title: t("What we don't keep"),
           items: [
-            t("Not your IP address, nor anything else about your browser, and no cookie. To keep one source from inflating the counts, our servers hold the address and the network a download came from in memory, for an hour at most, and write them nowhere."),
-            t("Our hosting provider's edge logs do record the IP address and User-Agent of every request, downloads included (see below)."),
+            t("Our servers do not write your IP address to our database or our own logs, keep nothing else about your browser, and set no cookie. They hold it in memory to limit abuse: for a day at most, an hour for download counts."),
+            t("Our hosting provider's edge logs do record the IP address and User-Agent of each request, downloads included, for up to {{days}} days (see below).", { days: PROVIDER_LOG_DAYS }),
           ],
         }}
       />
@@ -78,7 +78,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           items: [
             t("Your e-mail address, and when you sign in"),
             t("Which of your devices are online, when they connect and from which IP address"),
-            t("What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; our servers do not keep the User-Agent itself, though our hosting provider's edge logs do (see below)"),
+            t("What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; our servers do not keep the User-Agent itself, though our hosting provider's edge logs do, for up to {{days}} days (see below)", { days: PROVIDER_LOG_DAYS }),
             t("How much data moves and when. What we store is padded to fixed sizes; live connections are not, so while our servers carry one they see its timing, its volume and the rhythm of typing in a terminal: roughly when you are working"),
             t("Your plan, and how much of it you use"),
           ],
@@ -104,7 +104,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         left={{
           title: t("What is deleted"),
           items: [
-            t("You can delete your account yourself, in its settings. It is gone at once and for good: nobody, us included, can bring it back."),
+            t("You can delete your account yourself, in its settings. Deleting removes it from our live systems at once, and you cannot undo it."),
             t("Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions and terminals, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address."),
             t("Your address also leaves the waitlist, if it was on it."),
           ],
@@ -112,9 +112,8 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         right={{
           title: t("What we keep, and for how long"),
           items: [
-            t("A keyed hash of your e-mail address, never the address itself, for {{days}} days, so the same inbox cannot sign up again straight away. How long is a setting of Droppen Hub: {{days}} days on droppen.app.", { days: DELETED_EMAIL_HOLD_DAYS }),
-            t("For the same {{days}} days, your account's and your devices' random ids and your devices' public keys, which open nothing: our servers use them to turn the account's connections away, and to tell a device that comes back that the account is gone, so it forgets its keys.", { days: DELETED_EMAIL_HOLD_DAYS }),
-            t("Deleting removes all this from our live systems at once. Copies in our backups and logs expire within {{days}} days.", { days: BACKUPS_EXPIRE_DAYS }),
+            t("For {{days}} days we keep a keyed hash of your e-mail address (never the address itself), and your account's and devices' random ids and public signing keys (which open nothing), so the same inbox cannot sign up again straight away and a returning device learns the account is gone.", { days: DELETED_EMAIL_HOLD_DAYS }),
+            t("Copies in provider logs expire within {{days}} days. Copies in database backups expire on our database provider's backup schedule.", { days: PROVIDER_LOG_DAYS }),
           ],
         }}
       />
@@ -126,20 +125,20 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         left={{
           title: t("Our providers"),
           items: [
-            t("Railway, in Singapore, runs our servers. Its edge logs record the IP address and User-Agent of every request to droppen.app, and keep them for as long as Railway keeps its logs."),
-            t("PlanetScale runs our database (Postgres), in Singapore."),
-            t("Tigris stores the encrypted pages of your sessions."),
-            t("Cloudflare runs our DNS and routes mail to our addresses. It also runs one of the STUN servers for direct connections (Google runs the other): a STUN server sees your device's public IP address."),
-            t("An e-mail relay service we operate sends our e-mail, such as the verification mail, to your address."),
+            t("Railway, in Singapore, runs Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app and api.droppen.app, for up to {{days}} days.", { days: PROVIDER_LOG_DAYS }),
+            t("PlanetScale runs our database (Postgres), in Sydney."),
+            t("Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers periodically measure every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them."),
+            t("Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address)."),
+            t("GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent."),
+            t("Notifications are sent by your own device straight to your browser's push service (Apple, Google or Mozilla), encrypted for that browser; they do not pass through our servers."),
           ],
         }}
         right={{
           title: t("How long we keep it"),
           items: [
-            t("The encrypted copies of your sessions: the last {{free}} days on Free, {{pro}} on Pro, and {{internal}} on the internal plan, which is not for sale. A device offline for longer than that has its copy deleted.", {
+            t("The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.", {
               free: PLAN_TABLE.free!.retentionDays,
               pro: PLAN_TABLE.pro!.retentionDays,
-              internal: PLAN_TABLE.internal!.retentionDays,
             }),
             t("An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.", { days: UNVERIFIED_ACCOUNT_DAYS }),
           ],

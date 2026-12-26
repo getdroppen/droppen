@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { landingBundles } from "../src/features/landing/copy.js";
 import { marked, PLACEHOLDER } from "../src/features/landing/page-kit.js";
-import PrivacyPage, { BACKUPS_EXPIRE_DAYS } from "../src/features/landing/privacy.js";
+import PrivacyPage, { PROVIDER_LOG_DAYS } from "../src/features/landing/privacy.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { ja } from "../src/i18n/ja.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
@@ -50,12 +50,18 @@ test("a placeholder is a value in capitals and brackets, marked where it is said
   assert.match(html, /^<p>after <mark data-placeholder=""[^>]*>\[BACKUP RETENTION\]<\/mark>\.<\/p>$/);
 });
 
-test("the backups' period is said on the notice in every language, and no placeholder is left unmarked", () => {
-  assert.equal(BACKUPS_EXPIRE_DAYS, 30);
-  const said = { en: "expire within 30 days", "zh-CN": "会在 30 天内过期", "zh-TW": "會在 30 天內過期", ja: "30 日以内に期限切れ" };
+test("provider logs and database backups expiry are stated on the notice in every language, and no placeholder is left unmarked", () => {
+  assert.equal(PROVIDER_LOG_DAYS, 30);
+  const said = {
+    en: ["expire within 30 days", "database provider&#x27;s backup schedule"],
+    "zh-CN": ["会在 30 天内过期", "按数据库服务商的备份周期过期"],
+    "zh-TW": ["會在 30 天內過期", "依資料庫服務商的備份週期過期"],
+    ja: ["30 日以内に期限切れ", "データベース事業者のバックアップ周期に従って期限切れ"],
+  };
   for (const lng of LANGS) {
     const html = draw(lng);
-    assert.ok(html.includes(said[lng]), `${lng}: said`);
+    for (const part of said[lng]) assert.ok(html.includes(part), `${lng}: missing ${part}`);
+    assert.doesNotMatch(html, PLACEHOLDER, `${lng}: no placeholder on the notice`);
     assert.doesNotMatch(unmarked(html), PLACEHOLDER, `${lng}: a placeholder unmarked`);
   }
 });
