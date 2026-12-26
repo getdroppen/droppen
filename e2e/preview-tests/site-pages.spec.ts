@@ -107,8 +107,11 @@ test("an English reader's page is finished before its script runs, and the scrip
   }
 });
 
-test("a page's head is in English and says one thing: in its title, its description and what a link to it shows", async ({ request, browser }) => {
-  const home = /<meta property="og:title" content="([^"]+)" \/>/.exec(readFileSync(join(webDir, "index.html"), "utf8"))![1]!;
+/** What a link to the site shows, which is the front page's title too. */
+const HOME_TITLE = /<meta property="og:title" content="([^"]+)" \/>/.exec(readFileSync(join(webDir, "index.html"), "utf8"))![1]!;
+
+test("a page's head is in English and says one thing: in its title, its description and what a link to it shows", async ({ request, browserName }) => {
+  test.skip(browserName !== "chromium", "reads the HTML, which is the same for every browser");
   for (const path of PAGES) {
     const [head] = (await (await request.get(`${origin}${path}`)).text()).split("</head>");
     expect(head!.match(/[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]+|zh_CN/g), path).toBeNull();
@@ -118,15 +121,17 @@ test("a page's head is in English and says one thing: in its title, its descript
     const [description] = said(/<meta name="description" content="([^"]+)"/g);
     expect(said(/<meta (?:property="og|name="twitter):description" content="([^"]*)"/g), path).toEqual([description, description]);
     expect(description).toBeTruthy();
-    if (path === "/") expect(title, "the front page's is the one every link preview has").toBe(home);
+    if (path === "/") expect(title, "the front page's is the one every link preview has").toBe(HOME_TITLE);
   }
-  // And the page's script leaves it so.
+});
+
+test("the front page keeps its title once its script runs, and when a reader comes back to it", async ({ browser }) => {
   const { page } = await open(browser, "/");
-  await expect(page).toHaveTitle(home);
-  await page.locator("header, nav").getByRole("link", { name: "Pricing" }).first().click();
+  await expect(page).toHaveTitle(HOME_TITLE);
+  await page.getByTestId("footer-pricing").click();
   await expect(page).toHaveTitle(/pricing/);
   await page.goBack();
-  await expect(page).toHaveTitle(home);
+  await expect(page).toHaveTitle(HOME_TITLE);
   await page.context().close();
 });
 
