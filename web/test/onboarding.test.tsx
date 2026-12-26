@@ -513,23 +513,26 @@ test("the local first-run card: only for a device never signed in to Droppen, wi
   storage.values.clear();
 });
 
-test("headless one-time code screen shows only the install command and distinguishes script vs app installs", () => {
+test("headless one-time code screen shows the install command and covers script, app, and manual installs", () => {
   const waiting = {
     kind: "waiting" as const,
     code: { accountFingerprint: new Uint8Array(16).fill(0x11), secret: new Uint8Array(16).fill(0x22) },
     deadline: 600_000,
   };
-  const enHtml = draw(<CodeRoundView state={waiting} hubUrl="https://droppen.app" onNewCode={() => undefined} onCancel={() => undefined} now={0} />);
+  const enHtml = draw(<CodeRoundView state={waiting} hubUrl="https://hub.example" onNewCode={() => undefined} onCancel={() => undefined} now={0} />);
   const en = text(enHtml);
   assert.match(enHtml, /data-testid="enroll-command"/);
-  assert.doesNotMatch(enHtml, /data-testid="enroll-stdin-command"/, "no broken agent enroll fallback");
-  assert.doesNotMatch(en, /agent enroll/, "must not tell headless users to run agent enroll while the server is running");
-  assert.ok(en.includes("Installed with this command before? Run it again: it updates Droppen, joins your account, keeps your data, and restarts the service."), en);
+  assert.doesNotMatch(enHtml, /data-testid="enroll-stdin-command"/, "no broken stdin fallback block");
+  assert.ok(en.includes("Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service."), en);
   assert.ok(en.includes("Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead."), en);
+  assert.ok(en.includes("Set up by hand there? Stop Droppen, run droppen agent enroll - --hub https://hub.example , enter this code, then start it again.") || en.includes("Set up by hand there? Stop Droppen, run droppen agent enroll - --hub https://hub.example, enter this code, then start it again."), en);
+  assert.match(enHtml, /data-testid="enroll-manual-command"[^>]*>droppen agent enroll - --hub https:\/\/hub\.example<\/code>/);
 
-  const zhHtml = draw(<CodeRoundView state={waiting} hubUrl="https://droppen.app" onNewCode={() => undefined} onCancel={() => undefined} now={0} />, "zh-CN");
+  const zhHtml = draw(<CodeRoundView state={waiting} hubUrl="https://hub.example" onNewCode={() => undefined} onCancel={() => undefined} now={0} />, "zh-CN");
   const zh = text(zhHtml);
   assert.doesNotMatch(zhHtml, /data-testid="enroll-stdin-command"/);
-  assert.ok(zh.includes("之前是用这条命令安装的？再运行一次即可"), zh);
+  assert.ok(zh.includes("已经在那台设备上用安装脚本装过？直接运行这条命令"), zh);
   assert.ok(zh.includes("设置 → 访问 → Droppen → 登录 Droppen"), zh);
+  assert.ok(zh.includes("手动安装的？先停止 Droppen，运行"), zh);
+  assert.ok(zh.includes("droppen agent enroll - --hub https://hub.example"), zh);
 });

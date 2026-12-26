@@ -1124,7 +1124,7 @@ crate 名不改。本机包名暂不改，只把 `[[bin]]` 改名为 `droppen`�
 | 环境变量 | 服务端自己的名字改为 `DROPPEN_*`；改名前的 `RH_*` / `REMOTE_HAND_*` 从 v0.2.135 起不再读（`APP_*` 不改） |
 | launchd | 已有的标签与 plist 不动；以后 `droppen service install` 只给新安装写 `app.droppen.<实例>.plist` |
 | 协议标识 | 不改：`rh/v1 …` 标签、`x-rh-*` 头、`"agent":"remote-hand"`、`rh-*` 存储名。三种码读的时候已经同时认 `DR1-`/`DRP1-`/`DRR1-`（和 `RH1-`/`RHP1-`/`RHR1-` 是同一个版本，大小写规则照旧），写出来的仍是 `RH1-`/`RHP1-`/`RHR1-`；什么时候改写新前缀见下面的切换顺序 |
-| 「添加能运行 AI 的电脑」的命令 | `droppen agent enroll …`，作为备用路径 |
+| 「添加能运行 AI 的电脑」的命令 | 一次性代码的安装命令；已用脚本装过的重跑同一条 |
 | Hub | 改名在 Hub 一侧完成，开源程序不受影响 |
 | 默认 Hub | 内置 `https://api.droppen.app`（v0.2.133 起；更早的版本是 `https://droppen.app`），用 `DROPPEN_HUB_DEFAULT` 可以改 |
 

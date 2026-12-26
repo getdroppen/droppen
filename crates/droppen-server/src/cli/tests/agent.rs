@@ -154,11 +154,9 @@ fn enrolling_is_refused_while_the_instance_lock_is_held() {
         other => panic!("enroll must refuse with EnrollLockError::Held while lock is held, got: {other:?}"),
     };
     assert!(refused.contains("already in use by another process"), "{refused}");
-    assert!(refused.contains("Settings → Access → Droppen → Sign in to Droppen"), "{refused}");
-    assert!(refused.contains("On a headless device installed with the install script"), "{refused}");
+    assert!(refused.contains("Settings → Access → Droppen → Sign in to Droppen.\nOn a headless device installed with the install script"), "{refused}");
     assert!(refused.contains("one-time-code install command"), "{refused}");
-    assert!(refused.contains("otherwise stop that process first"), "{refused}");
-    assert!(refused.contains("start it again"), "{refused}");
+    assert!(refused.contains("otherwise stop that process first, run this command again, then start it again."), "{refused}");
     assert!(refused.contains(&format!("pid {}", std::process::id())), "{refused}");
 
     drop(held);

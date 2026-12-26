@@ -225,6 +225,8 @@ export function CodeRoundView({
   // user of that device could read (`ps`); the installer hands it to the
   // server on standard input.
   const command = codeInstallCommand(code, hubUrl);
+  const manualCommand = `droppen agent enroll - --hub ${hubUrl}`;
+  const manualParts = t("Set up by hand there? Stop Droppen, run {{command}}, enter this code, then start it again.", { command: "\0" }).split("\0");
   return (
     <div data-testid="enroll-code" data-state={state.kind} className="grid md:grid-cols-2">
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
@@ -237,10 +239,17 @@ export function CodeRoundView({
           <CopyButton text={command} label={t("copy command")} />
         </div>
         <p className="text-2xs leading-4 text-muted">
-          {t("Installed with this command before? Run it again: it updates Droppen, joins your account, keeps your data, and restarts the service.")}
+          {t("Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service.")}
         </p>
         <p className="text-2xs leading-4 text-muted">
           {t("Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.")}
+        </p>
+        <p className="text-2xs leading-4 text-muted">
+          {manualParts[0]}
+          <code data-testid="enroll-manual-command" className="font-mono break-words text-fg select-all">
+            {manualCommand}
+          </code>
+          {manualParts[1]}
         </p>
       </div>
       <div className={cn(pad, "flex flex-col gap-3")}>

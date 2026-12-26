@@ -493,6 +493,13 @@ HALTED=""
       const bin = join(binDir, "remote-hand-server");
       writeFileSync(bin, "#!/bin/sh\necho 0.2.162\n");
       chmodSync(bin, 0o755);
+      const shimBin = join(home, "shim-bin");
+      mkdirSync(shimBin, { recursive: true });
+      for (const tool of ["systemctl", "sudo"]) {
+        const p = join(shimBin, tool);
+        writeFileSync(p, "#!/bin/sh\nexit 0\n");
+        chmodSync(p, 0o755);
+      }
       const eventsFile = join(home, "events.log");
 
       const r = await new Promise((resolve) =>
@@ -511,10 +518,6 @@ HALTED=""
             HUB=wss://api.droppen.app
             LOG="$2"
             RUNNING=1
-            command() {
-              if [ "$1" = "-v" ] && { [ "$2" = "systemctl" ] || [ "$2" = "sudo" ]; }; then return 0; fi
-              builtin command "$@"
-            }
             user_bus() { return 0; }
             service_running() { [ "$RUNNING" = "1" ]; }
             service_halt() { echo "halt:$SERVICE:$LABEL" >>"$LOG"; RUNNING=0; }
@@ -547,7 +550,7 @@ HALTED=""
             libraryOfRepo(),
             eventsFile,
           ],
-          { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" } },
+          { env: { PATH: `${shimBin}:${process.env.PATH}`, HOME: home, LANG: "en_US.UTF-8" } },
           (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }),
         ),
       );
