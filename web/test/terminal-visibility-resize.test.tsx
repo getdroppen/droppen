@@ -16,6 +16,7 @@ const fakeKitState = {
   targetCols: 120,
   targetRows: 40,
   fitCalls: 0,
+  lastTerm: null as { emitData(data: string): void } | null,
 };
 (globalThis as Record<string, unknown>).__fakeXtermKit = fakeKitState;
 
@@ -31,6 +32,22 @@ register(
                 this.rows = 24;
                 this._resizeListeners = new Set();
                 this._dataListeners = new Set();
+                this._userInputListeners = new Set();
+                this._core = {
+                  coreService: {
+                    onUserInput: (fn) => {
+                      this._userInputListeners.add(fn);
+                      return { dispose: () => this._userInputListeners.delete(fn) };
+                    },
+                  },
+                };
+                globalThis.__fakeXtermKit.lastTerm = this;
+              }
+              emitData(data, isUserInput = true) {
+                if (isUserInput) {
+                  for (const fn of this._userInputListeners) fn();
+                }
+                for (const fn of this._dataListeners) fn(data);
               }
               loadAddon(addon) { addon.activate?.(this); }
               open(el) { this.element = el; }
@@ -49,10 +66,11 @@ register(
                 return { dispose: () => this._dataListeners.delete(fn) };
               }
               reset() {}
-              write() {}
+              write(_data, cb) { cb?.(); }
               dispose() {
                 this._resizeListeners.clear();
                 this._dataListeners.clear();
+                this._userInputListeners.clear();
               }
             }
             export class FitAddon {
@@ -84,6 +102,7 @@ const { container, createRoot, MachineProvider, LOCAL, registry, openLocalMachin
 });
 
 const { linkTerminal, XtermPane } = await import("../src/features/terminals/xterm-pane.js");
+const { PaneVisibilityProvider } = await import("../src/lib/pane-visibility.js");
 
 class FakeSocket implements SocketLike {
   readyState = 0;
@@ -111,6 +130,11 @@ class FakeSocket implements SocketLike {
       .map((raw) => JSON.parse(raw) as { type: string; cols?: number; rows?: number })
       .filter((msg) => msg.type === "resize");
   }
+  keys() {
+    return this.sent
+      .map((raw) => JSON.parse(raw) as { type: string; data?: string })
+      .flatMap((msg) => (msg.type === "input" && typeof msg.data === "string" ? [msg.data] : []));
+  }
 }
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
@@ -133,7 +157,9 @@ test("hidden linkTerminal does not send resize on open or via resize()", async (
       rows: 40,
       reset() {},
       write() {},
-      writeReplay() {},
+      writeReplay(_data, onDone) {
+        onDone?.();
+      },
     },
     setLink() {},
     failed() {},
@@ -232,4 +258,92 @@ test("XtermPane re-asserts its cols/rows when returning to view even if dimensio
     [{ type: "resize", cols: 95, rows: 32 }],
     "returning to view after a real resize sends the new dimensions once",
   );
+});
+
+test("XtermPane discards buffered early keys when hidden, moved to another screen, or switched to another terminal", async (t) => {
+  const sockets: FakeSocket[] = [];
+  openLocalMachine({
+    fetch: async () => Response.json({}),
+    socketUrl: async (path: string) => `ws://device.test${path}`,
+    openSocket: () => {
+      const ws = new FakeSocket();
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    host.remove();
+  });
+
+  const renderPane = async (id: string, visible: boolean, treeVisible = true) => {
+    await React.act(async () => {
+      root.render(
+        React.createElement(
+          MachineProvider,
+          { machine: LOCAL },
+          React.createElement(
+            PaneVisibilityProvider,
+            { visible: treeVisible },
+            React.createElement(XtermPane, { id, visible }),
+          ),
+        ),
+      );
+    });
+    await React.act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+  };
+
+  // 1. Keep-alive hide (`visible` flips false before first frame) discards keys already typed.
+  await renderPane("term-hide", true);
+  const wsHide = sockets.at(-1)!;
+  wsHide.open();
+  fakeKitState.lastTerm!.emitData("echo hide");
+  fakeKitState.lastTerm!.emitData("\r");
+  await renderPane("term-hide", false);
+  await React.act(async () => wsHide.frame("$ "));
+  assert.deepEqual(wsHide.keys(), [], "hiding XtermPane before first frame discards early keys");
+
+  // 2. Mounted hidden (or hidden with nothing typed) then shown before first frame still buffers fresh input.
+  await renderPane("term-resumed-vis", false);
+  const wsResumedVis = sockets.at(-1)!;
+  wsResumedVis.open();
+  await renderPane("term-resumed-vis", true);
+  fakeKitState.lastTerm!.emitData("echo after-show");
+  fakeKitState.lastTerm!.emitData("\r");
+  await React.act(async () => wsResumedVis.frame("$ "));
+  assert.deepEqual(wsResumedVis.keys(), ["echo after-show\r"], "showing a pane during its initial dial re-opens buffering");
+
+  // 3. Switching to another terminal (`id` changes before first frame).
+  await renderPane("term-a", true);
+  const wsA = sockets.at(-1)!;
+  wsA.open();
+  fakeKitState.lastTerm!.emitData("echo switch-a");
+  fakeKitState.lastTerm!.emitData("\r");
+  await renderPane("term-b", true);
+  await React.act(async () => wsA.frame("$ "));
+  assert.deepEqual(wsA.keys(), [], "switching terminal id discards early keys on the old socket");
+
+  // 4. Covering screen hides the pane tree (`PaneVisibilityProvider visible={false}`) and showing again re-opens buffering.
+  const wsB = sockets.at(-1)!;
+  wsB.open();
+  fakeKitState.lastTerm!.emitData("echo cover-screen");
+  fakeKitState.lastTerm!.emitData("\r");
+  await renderPane("term-b", true, false);
+  await React.act(async () => wsB.frame("$ "));
+  assert.deepEqual(wsB.keys(), [], "hiding the pane tree before first frame discards early keys");
+
+  await renderPane("term-tree-reopen", true, false);
+  const wsTreeReopen = sockets.at(-1)!;
+  wsTreeReopen.open();
+  await renderPane("term-tree-reopen", true, true);
+  fakeKitState.lastTerm!.emitData("echo tree-reopen");
+  fakeKitState.lastTerm!.emitData("\r");
+  await React.act(async () => wsTreeReopen.frame("$ "));
+  assert.deepEqual(wsTreeReopen.keys(), ["echo tree-reopen\r"], "re-showing the pane tree during initial dial re-opens buffering");
 });

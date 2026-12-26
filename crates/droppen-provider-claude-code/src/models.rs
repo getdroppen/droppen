@@ -14,10 +14,13 @@ use futures_util::future::BoxFuture;
 use droppen_accounts::store::{Account, AccountKind, AccountsStore};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery, StartedOn};
+use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, ModelRule, Models, ModelsQuery, StartedOn};
 use droppen_provider::RunHost;
 
 pub mod probe;
+
+#[cfg(test)]
+mod fallback_tests;
 
 pub use probe::ClaudeModelCache;
 
@@ -249,6 +252,48 @@ const NAMED_WAIT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const NAMED_WAIT: Duration = Duration::from_millis(500);
 
+/// How long a fallback account lookup waits for an already in-flight local
+/// model probe before giving up and returning the default fallback order.
+#[cfg(not(test))]
+const LOCAL_CACHE_WAIT: Duration = Duration::from_millis(500);
+#[cfg(test)]
+const LOCAL_CACHE_WAIT: Duration = Duration::from_millis(100);
+
+/// Concrete sendable model id for a cached list entry: its resolved `label`
+/// when that label is itself a valid model id, otherwise its `id`.
+fn concrete_model_id(model: &ModelInfo) -> Option<&str> {
+    model
+        .label
+        .0
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| ModelRule::NAMED.admits(id))
+        .or_else(|| {
+            let id = model.id.trim();
+            ModelRule::NAMED.admits(id).then_some(id)
+        })
+}
+
+/// Put `model` first in a Claude fallback list without duplicating aliases:
+/// an existing alias entry moves to index 0, while a concrete id is prepended
+/// with `label: None` and the effort ladder from [`claude_efforts`]. Invalid
+/// model ids are ignored.
+fn promote_fallback_model(mut models: Vec<ModelInfo>, model: &str) -> Vec<ModelInfo> {
+    let model = model.trim();
+    if !ModelRule::NAMED.admits(model) {
+        return models;
+    }
+    if let Some(pos) = models.iter().position(|entry| entry.id == model) {
+        if pos > 0 {
+            let chosen = models.remove(pos);
+            models.insert(0, chosen);
+        }
+        return models;
+    }
+    models.insert(0, claude_model(model.to_string(), None));
+    models
+}
+
 impl ClaudeModels {
     /// The models of the logins in `accounts`, asked of Claude Code under `paths`.
     pub(crate) fn new(paths: Arc<Paths>, accounts: Arc<AccountsStore>) -> Self {
@@ -320,6 +365,33 @@ impl ClaudeModels {
         };
         self.cache.models(Some(&dir)).await
     }
+
+    /// Reorder a named account's fallback list so the model it was most
+    /// recently started with or picked for (or, if never started on this
+    /// machine, the first concrete model from an already-cached local list)
+    /// leads at index 0. Never spawns a new CLI probe and leaves the original
+    /// fallback order untouched on lookup errors.
+    async fn fallback_models_for_account(&self, models: Vec<ModelInfo>, account_id: &str) -> Vec<ModelInfo> {
+        let last = match self.host.as_ref().and_then(|host| host.picks.get()) {
+            Some(picks) => match picks.last_model(droppen_sessions::Source::Claude, account_id) {
+                Ok(model) => model,
+                Err(_) => {
+                    tracing::warn!("cannot read last model for fallback list; keeping default order");
+                    return models;
+                }
+            },
+            None => None,
+        };
+        if let Some(model) = last.as_deref().map(str::trim).filter(|m| ModelRule::NAMED.admits(m)) {
+            return promote_fallback_model(models, model);
+        }
+        if let Some(local) = self.cache.cached_models(None, LOCAL_CACHE_WAIT).await {
+            if let Some(first) = local.first().and_then(concrete_model_id) {
+                return promote_fallback_model(models, first);
+            }
+        }
+        models
+    }
 }
 
 impl Models for ClaudeModels {
@@ -327,7 +399,12 @@ impl Models for ClaudeModels {
     // use; absent is the user's own `~/.claude`.
     fn list<'a>(&'a self, query: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
         Box::pin(async move {
-            let (models, source) = self.login_models(query.account_id.as_deref()).await;
+            let (mut models, source) = self.login_models(query.account_id.as_deref()).await;
+            if source == ModelListSource::Fallback {
+                if let Some(account_id) = query.account_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                    models = self.fallback_models_for_account(models, account_id).await;
+                }
+            }
             Ok(ModelList {
                 models,
                 source,

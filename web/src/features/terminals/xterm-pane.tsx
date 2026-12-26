@@ -4,6 +4,12 @@ import { LazyChunk } from "@/components/lazy-boundary";
 import { LiveDot } from "@/components/live-dot";
 import { useShowingCopy } from "@/features/machines/copy-mode";
 import { canClaimTerminalFocus } from "@/features/terminals/focus";
+import {
+  createEarlyInputGate,
+  EARLY_INPUT_MAX_AGE_MS,
+  EARLY_INPUT_MAX_BYTES,
+  PARTIAL_COMMAND_IDLE_MS,
+} from "@/features/terminals/early-input";
 import { isTerminalGoneFrame, RECONNECT_STABLE_MS, reconnectDelay, terminalInput } from "@/features/terminals/reconnect";
 import { useEnsureLive, useMachineRuntime } from "@/lib/machines/context";
 import { usePaneTreeVisible } from "@/lib/pane-visibility";
@@ -33,14 +39,16 @@ export type LinkState = "connecting" | "attached" | "reconnecting" | "gone";
 /** `WebSocket.OPEN`. */
 const OPEN = 1;
 
+export { EARLY_INPUT_MAX_AGE_MS, EARLY_INPUT_MAX_BYTES, PARTIAL_COMMAND_IDLE_MS };
+
 /** What {@link linkTerminal} draws on: the pane's xterm. */
 export interface TerminalScreen {
   readonly cols: number;
   readonly rows: number;
   reset(): void;
   write(data: string): void;
-  /** Write an attach's replay (`terminalInput`'s `writeReplay`). */
-  writeReplay(data: string): void;
+  /** Write an attach's replay (`terminalInput`'s `writeReplay`), calling `onDone` once parsed. */
+  writeReplay(data: string, onDone: () => void): void;
 }
 
 /**
@@ -173,6 +181,15 @@ export function watchStale(onStale: (batch: number) => void, sources: StaleSourc
   };
 }
 
+function watchForeground(onChange: (isForeground: boolean) => void): () => void {
+  const doc = (globalThis as { document?: StaleSources["document"] }).document;
+  if (!doc) return () => undefined;
+  const notify = () => onChange(doc.visibilityState !== "hidden");
+  notify();
+  doc.addEventListener?.("visibilitychange", notify);
+  return () => doc.removeEventListener?.("visibilitychange", notify);
+}
+
 export interface TerminalLinkOptions {
   id: string;
   /** The machine's transport as it is at each attempt (`lib/machines`). */
@@ -183,8 +200,14 @@ export interface TerminalLinkOptions {
   failed: (streak: number) => void;
   /** Whether the pane is on screen. */
   visible: () => boolean;
+  /** Whether the pane is visible for early input (defaults to `visible`). */
+  inputVisible?: () => boolean;
+  /** Whether early-input buffering is allowed (false when xterm's user-input signal is unavailable). */
+  canBufferEarlyInput?: boolean;
   /** Where the page coming back from far enough away is heard, with its return's number (default {@link watchStale}). */
   stale?: (fn: (batch?: number) => void) => () => void;
+  /** Where page foreground/background changes are heard (default {@link watchForeground}). */
+  foreground?: (fn: (isForeground: boolean) => void) => () => void;
   /** A clock no setting moves (default `performance.now`). */
   now?: () => number;
   /** The wall clock (default `Date.now`): the one that goes on while a device sleeps. */
@@ -192,8 +215,15 @@ export interface TerminalLinkOptions {
 }
 
 export interface TerminalLink {
-  /** Keys and the terminal's answers, for the pty: dropped unless the socket is attached. */
-  input(data: string): void;
+  /**
+   * Keys and the terminal's answers, for the pty: buffered only during the
+   * initial connect until its replay finishes parsing, dropped during any
+   * reconnect or after any failure, and protected by the partial-command guard
+   * so a command is either delivered whole or not at all.
+   */
+  input(data: string, isUserInput?: boolean): void;
+  /** Update whether the pane is visible for early input (`visible && paneTreeVisible`). */
+  setInputVisible(visible: boolean): void;
   resize(cols: number, rows: number): void;
   /** The pane is on screen again. */
   shown(): void;
@@ -205,12 +235,20 @@ export interface TerminalLink {
  * whenever it drops, until the server says the terminal is gone.
  *
  * Attached means the server has sent the attach's first frame (its replay,
- * sent on every attach: `crates/droppen-workbench/src/terminals/routes.rs`),
- * not just that the handshake went through: a socket the browser still calls
- * open may be one a phone slept through. Keys go out only on an attached
- * socket; the ones typed before are dropped, never kept for later, since the
- * shell they would land in may no longer be the one they were typed at. A
- * direct dial with no first frame within {@link ATTACH_MS} is given up.
+ * sent on every attach: `crates/droppen-workbench/src/terminals/routes.rs`)
+ * and the terminal has finished parsing it, not just that the handshake went
+ * through: a socket the browser still calls open may be one a phone slept
+ * through.
+ *
+ * On the pane's very first dial (before any attach has succeeded and before
+ * that dial fails, times out, is replaced, goes hidden, or overflows
+ * {@link EARLY_INPUT_MAX_BYTES}), keystrokes typed while connecting or while
+ * the initial replay parses are held in memory (never logged or persisted) and
+ * flushed once in order as soon as that replay finishes. During any reconnect,
+ * or after any first-dial failure, keys typed before attach finishes are
+ * dropped, never kept for later, since the shell they would land in may no
+ * longer be the one they were typed at. A direct dial with no first frame
+ * within {@link ATTACH_MS} is given up.
  *
  * Every dial has its number, and only the current one's ticket and socket
  * are heard: one let go of, or given up, says nothing more to the pane, and
@@ -233,7 +271,10 @@ export function linkTerminal({
   setLink,
   failed,
   visible,
+  inputVisible = visible,
+  canBufferEarlyInput = true,
   stale = watchStale,
+  foreground = watchForeground,
   now = monotonic,
   wall = Date.now,
 }: TerminalLinkOptions): TerminalLink {
@@ -261,6 +302,12 @@ export function linkTerminal({
   let doubtedBatch: number | undefined;
   /** Set by the first successful attach: a later one is re-attaching. */
   let attachedBefore = false;
+  const early = createEarlyInputGate({
+    canBuffer: canBufferEarlyInput,
+    visible: inputVisible(),
+    now,
+    wall,
+  });
 
   const send = (message: unknown) => {
     if (socket?.readyState === OPEN) socket.send(JSON.stringify(message));
@@ -281,6 +328,7 @@ export function linkTerminal({
 
   /** Let go of the current dial, wherever it is: its ticket and its socket are heard no more. */
   const drop = () => {
+    early.failInitialDial();
     dial += 1;
     ticket?.abort();
     ticket = null;
@@ -330,6 +378,7 @@ export function linkTerminal({
           if (ticket === asked) ticket = null;
           // No ticket, no attach: keep the same escalating backoff.
           if (disposed || mine !== dial) return;
+          early.failInitialDial();
           unwait();
           setLink("reconnecting");
           retry();
@@ -344,6 +393,7 @@ export function linkTerminal({
     } catch {
       // No socket to be had (the machine closed on the page as this
       // landed): a failed attempt, not an error left unhandled.
+      early.failInitialDial();
       unwait();
       setLink("reconnecting");
       retry();
@@ -385,6 +435,7 @@ export function linkTerminal({
       if (isTerminalGoneFrame(e.data)) {
         // End of the line for this terminal. Leave the last output on
         // screen — unreset — and let the note land under it.
+        early.failInitialDial();
         gone = true;
         ended = true;
         setLink("gone");
@@ -392,16 +443,26 @@ export function linkTerminal({
         return;
       }
       attachedBefore = true;
-      attached = true;
       patience = ATTACH_MS;
       // Dialed since the page came back: as fresh as a re-attach would be.
       if (mine > doubtedAt) doubted = false;
       setLink("attached");
       if (pendingReset) screen.reset();
-      screen.writeReplay(e.data);
+      screen.writeReplay(e.data, () => {
+        if (!current()) return;
+        if (socket?.readyState !== OPEN) {
+          early.failInitialDial();
+          return;
+        }
+        early.setVisible(inputVisible());
+        attached = true;
+        const flushed = early.takeFlush();
+        if (flushed) send({ type: "input", data: flushed });
+      });
     };
     ws.onclose = () => {
       if (!current()) return;
+      early.failInitialDial();
       socket = null;
       attached = false;
       unwait();
@@ -449,19 +510,29 @@ export function linkTerminal({
 
   connect();
   const unwatch = stale(redial);
+  const unwatchForeground = foreground((isForeground) => early.setForeground(isForeground));
 
   return {
-    input: (data) => {
-      if (attached) send({ type: "input", data });
+    input: (data, isUserInput = true) => {
+      if (!attached) early.setVisible(inputVisible());
+      if (early.receive(data, attached, isUserInput) === "send") {
+        send({ type: "input", data });
+      }
+    },
+    setInputVisible: (next) => {
+      early.setVisible(next);
     },
     resize: (cols, rows) => {
       if (visible()) send({ type: "resize", cols, rows });
     },
     shown: () => {
+      early.setVisible(inputVisible());
       if (doubted) redial(doubtedBatch);
     },
     dispose() {
       disposed = true;
+      early.dispose();
+      unwatchForeground();
       unwatch();
       clearTimeout(timer);
       drop();
@@ -496,6 +567,8 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
   const linkRef = useRef<TerminalLink | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const paneTreeVisibleRef = useRef(paneTreeVisible);
+  paneTreeVisibleRef.current = paneTreeVisible;
   const wasHiddenRef = useRef(!visible);
   const handledFocusRef = useRef<{ term: InstanceType<XtermKit["Terminal"]>; token: number } | null>(null);
   const onFocusHandledRef = useRef(onFocusHandled);
@@ -533,7 +606,7 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
     // observer below refits it (`lib/kb-native.ts`).
     const unhold = holdInView(el);
 
-    const input = terminalInput(term, (data) => linked.input(data));
+    const input = terminalInput(term, (data, isUserInput) => linked.input(data, isUserInput));
     const linked = linkTerminal({
       id,
       transport: () => runtime.transport,
@@ -546,11 +619,13 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
         },
         reset: () => term.reset(),
         write: (data) => term.write(data),
-        writeReplay: (data) => input.writeReplay(data),
+        writeReplay: (data, onDone) => input.writeReplay(data, onDone),
       },
       setLink,
       failed: (streak) => noteWsFailure(streak, runtime.key),
       visible: () => visibleRef.current,
+      inputVisible: () => visibleRef.current && paneTreeVisibleRef.current,
+      canBufferEarlyInput: input.supportsUserInputSignal,
     });
     linkRef.current = linked;
 
@@ -604,6 +679,11 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
     });
     return () => cancelAnimationFrame(raf);
   }, [visible]);
+
+  useEffect(() => {
+    paneTreeVisibleRef.current = paneTreeVisible;
+    linkRef.current?.setInputVisible(visible && paneTreeVisible);
+  }, [visible, paneTreeVisible]);
 
   // Honor a one-shot focus request once xterm is mounted and on screen, without
   // ever stealing focus from overlays, other controls, touch devices, or hidden panes.

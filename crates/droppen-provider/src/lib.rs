@@ -50,7 +50,7 @@ pub use registry::{
     has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, PickedChoice, Provider, ProviderRegistry, Run, SendTo,
     StartAt,
 };
-pub use traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, StalePicks, WrittenAt};
+pub use traits::{Alerts, ExtraSecrets, LastModelLookupError, PermissionPicks, SessionFeeds, StalePicks, WrittenAt};
 
 // Crate items that `testing` and the tests below reach through the crate root.
 #[cfg(any(test, feature = "test-support"))]
