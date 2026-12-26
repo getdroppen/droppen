@@ -356,7 +356,17 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
   const handoff = hs.handoff;
   const expired = handoff !== null && Date.now() > handoff.expiresMs + HANDOFF_SKEW_MS;
   const request = hs.request;
-  const recalledDone = useMemo(() => (request ? recallDone(request.nonce) : null), [request]);
+  const [accountTick, setAccountTick] = useState(0);
+  useEffect(() => account.onChange?.(() => setAccountTick((n) => n + 1)), [account]);
+  const recalledDone = useMemo(() => {
+    void accountTick;
+    if (!request) return null;
+    const done = recallDone(request.nonce);
+    if (!done) return null;
+    const info = account.machine?.(done.machine);
+    if (!info || hex(info.signKey) !== request.machine.signKey || hex(info.dhKey) !== request.machine.dhKey) return null;
+    return done;
+  }, [account, accountTick, request]);
   const tier = useMemo(() => (hs.cb ? callbackTier(hs.cb, location.origin, hubHosts()) : "refuse"), [hs.cb]);
   const email = me?.view?.email.address ?? "";
 

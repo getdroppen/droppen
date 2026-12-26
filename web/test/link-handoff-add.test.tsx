@@ -243,6 +243,68 @@ test("popup finish posts rh-link/done immediately, stays open, and restores done
   root.render(<LinkFlow account={enrolledAccount} link={null as unknown as HubLink} />);
   await until("reloaded done screen", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
   assert.equal(byTestId("link-confirm"), undefined, "must not ask to add the same device again after reload");
+
+  // Reloading with a different nonce (new sign-in attempt) returns to the consent screen.
+  root.unmount();
+  setHandshakeForTest({ ...handshake, request: { ...handshake.request, nonce: "e".repeat(32) } });
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={enrolledAccount} link={null as unknown as HubLink} />);
+  await until("consent screen for different nonce", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "different nonce must not restore previous done screen");
+
+  // Reloading after switching to another account returns to the consent screen.
+  const freshHandshake = {
+    ...handshake,
+    request: { ...handshake.request, machine: { ...handshake.request.machine, enrolled: null } },
+  };
+  const otherAccount = {
+    ...enrolledAccount,
+    account: "b-2",
+    api: { me: async () => ({ account: "b-2", email: { address: "other@example.com", verified: true }, plan: plan(0, 3), chainSeq: 1, chainV3: null, machines: [], devices: [] }) },
+    fingerprint: async () => new Uint8Array(16).fill(0xbb),
+    machine: (id: string) => (id === "m-1" ? { signKey: new Uint8Array(32).fill(0x99), dhKey } : undefined),
+  } as unknown as CloudAccount;
+  root.unmount();
+  setHandshakeForTest(freshHandshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={otherAccount} link={null as unknown as HubLink} />);
+  await until("consent screen after switching account", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "switched account must not restore done screen");
+
+  // Reloading after the device was removed from the same account returns to the consent screen.
+  const removedDeviceAccount = {
+    ...enrolledAccount,
+    machine: () => undefined,
+  } as unknown as CloudAccount;
+  root.unmount();
+  setHandshakeForTest(freshHandshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={removedDeviceAccount} link={null as unknown as HubLink} />);
+  await until("consent screen after device removal", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "removed device must not restore done screen");
+
+  // While account data is still loading, do not flash done and do not clear sessionStorage; restore once loaded.
+  let loaded = false;
+  const listeners = new Set<() => void>();
+  const loadingAccount = {
+    ...enrolledAccount,
+    machine: (id: string) => (loaded && id === "m-1" ? { signKey, dhKey } : undefined),
+    onChange: (fn: () => void) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  } as unknown as CloudAccount;
+  root.unmount();
+  setHandshakeForTest(freshHandshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={loadingAccount} link={null as unknown as HubLink} />);
+  await until("consent while account loads", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "must not flash done before account data loads");
+  assert.ok(sessionStorage.getItem("rh.cloud.link-done"), "must not erase remembered done result while account loads");
+  loaded = true;
+  for (const fn of listeners) fn();
+  await until("done once account loads", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
+  assert.equal(byTestId("link-confirm"), undefined);
 });
 
 test("DroppenSection resets a done link flow to idle once cloud status is linked", async (t) => {
