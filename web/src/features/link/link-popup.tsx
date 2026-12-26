@@ -220,12 +220,12 @@ function primeHandoffTab(tab: Window | null, text: string): void {
   }
 }
 
-/** Key prefix for remembering a finished link popup across reloads of the same nonce. */
-const DONE_STORAGE_PREFIX = "droppen:link-done:v1:";
+/** Session storage key remembering the finished link popup result across reloads of the same nonce. */
+const LINK_DONE_KEY = "rh.cloud.link-done";
 
 function rememberDone(nonce: string, machine: string, already: boolean): void {
   try {
-    sessionStorage.setItem(`${DONE_STORAGE_PREFIX}${nonce}`, JSON.stringify({ machine, already }));
+    sessionStorage.setItem(LINK_DONE_KEY, JSON.stringify({ nonce, machine, already }));
   } catch {
     // storage unavailable
   }
@@ -233,13 +233,13 @@ function rememberDone(nonce: string, machine: string, already: boolean): void {
 
 function recallDone(nonce: string): { machine: string; already: boolean } | null {
   try {
-    const raw = sessionStorage.getItem(`${DONE_STORAGE_PREFIX}${nonce}`);
+    const raw = sessionStorage.getItem(LINK_DONE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return null;
-    const { machine, already } = parsed as { machine?: unknown; already?: unknown };
-    if (typeof machine !== "string" || typeof already !== "boolean") return null;
-    return { machine, already };
+    const record = parsed as { nonce?: unknown; machine?: unknown; already?: unknown };
+    if (record.nonce !== nonce || typeof record.machine !== "string" || typeof record.already !== "boolean") return null;
+    return { machine: record.machine, already: record.already };
   } catch {
     return null;
   }

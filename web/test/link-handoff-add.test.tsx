@@ -232,9 +232,9 @@ test("popup finish posts rh-link/done immediately, stays open, and restores done
   assert.equal(closed, 0, "popup stays open until user clicks open my devices or close");
   assert.ok(byTestId("link-open-devices"));
   assert.ok(byTestId("link-close"));
-  // Only machine name and already flag are persisted in sessionStorage (no keys or secrets).
-  const stored = sessionStorage.getItem(`droppen:link-done:v1:${nonce}`);
-  assert.deepEqual(stored ? JSON.parse(stored) : null, { machine: "m-1", already: true });
+  // Only nonce, machine name, and already flag are persisted in sessionStorage (no keys or secrets).
+  const stored = sessionStorage.getItem("rh.cloud.link-done");
+  assert.deepEqual(stored ? JSON.parse(stored) : null, { nonce, machine: "m-1", already: true });
 
   // Simulating a reload of the popup: opener re-sends the same nonce, popup goes straight back to done.
   root.unmount();
