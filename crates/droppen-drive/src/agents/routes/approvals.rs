@@ -90,11 +90,12 @@ pub(super) fn check_answer(drive: &Drive, prompt: Prompt, answer: &Answer<'_>) -
 }
 
 /// Whether a session that starts in `permission` is known to keep its CLI's
-/// checks: the modes a schedule may name without a person's approval, and
-/// Claude's `default`, which asks before every action. Its provider does not
-/// name that one, as a schedule would wait there with nobody to answer.
+/// checks: the modes a schedule may name without a person's approval, and one
+/// that asks before every action, which no schedule may name.
 pub(crate) fn keeps_checks(providers: &ProviderRegistry, source: Source, permission: &str) -> bool {
-    let asks_every_time = source == Source::Claude && permission == "default";
+    let asks_every_time = providers
+        .models(source)
+        .is_some_and(|models| models.permission_asks_every_time(permission));
     asks_every_time || permission_is_safe(providers, source, permission)
 }
 

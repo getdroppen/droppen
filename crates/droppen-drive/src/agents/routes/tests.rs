@@ -410,6 +410,9 @@ impl Models for MockProvider {
         };
         known.contains(&permission)
     }
+    fn permission_asks_every_time(&self, permission: &str) -> bool {
+        self.source == Source::Claude && permission == "default"
+    }
     fn account_model<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
     }

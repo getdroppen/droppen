@@ -284,6 +284,13 @@ pub trait Models: Send + Sync {
         false
     }
 
+    /// Whether `permission` is a mode in which this CLI asks a person before
+    /// every action. Such a mode may be one that [`Self::permission_is_known`]
+    /// does not name: a schedule may not have it, as nobody is there to answer.
+    fn permission_asks_every_time(&self, _permission: &str) -> bool {
+        false
+    }
+
     /// The model a stored account's own configuration names: what a session
     /// under it runs when nothing asks for another. `None` when the account
     /// names none, and for a CLI whose accounts cannot.
