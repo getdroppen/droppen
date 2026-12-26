@@ -15,7 +15,7 @@ droppen.app 的网页由运营者下发：`droppen.app` 由闭源的 Hub 下发�
 - **源码和依赖本身可信。** 可复现只说明「字节来自这份源码和这份 `pnpm-lock.yaml`」。依赖里的恶意代码会被如实复现出来。
 - **Hub 的接口说了真话。** 那是端到端加密和设备链的事（`docs/hub-api/README.md`「The hub is not trusted」），与本文无关。
 
-**高保障的做法**是不从 Hub 加载代码：用 Droppen 桌面应用（最新版本见 [GitHub Releases](https://github.com/getdroppen/droppen/releases/latest)；macOS 版用 Apple 的 Developer ID 签名并经 Apple 公证，Linux 版提供 AppImage 与 `.deb`，安装后自动更新只接受更新密钥为那个版本签名的更新，见 [`docs/releasing.md`](releasing.md)「Verifying a download」），或本机 `droppen` 二进制自带的界面。桌面应用带着本机的 `droppen` 服务器，窗口里显示的是这个服务器内嵌的网页，不从 Hub 加载；`droppen` 二进制内嵌的网页，发版时 CI 核对过与发版清单逐字节相同（§3）。网页版适合方便，不适合对抗一个有针对性的 Hub。
+**高保障的做法**是不从 Hub 加载代码：用 Droppen 桌面应用（最新版本见 [GitHub Releases](https://github.com/getdroppen/droppen/releases/latest)；macOS 版用 Apple 的 Developer ID 签名并经 Apple 公证，Linux 版提供 AppImage 与 `.deb`（`.deb` 不自动更新），安装后自动更新只接受更新密钥为那个版本签名的更新，见 [`docs/releasing.md`](releasing.md)「Verifying a download」），或本机 `droppen` 二进制自带的界面。桌面应用带着本机的 `droppen` 服务器，窗口里显示的是这个服务器内嵌的网页，不从 Hub 加载；`droppen` 二进制内嵌的网页，发版时 CI 核对过与发版清单逐字节相同（§3）。网页版适合方便，不适合对抗一个有针对性的 Hub。
 
 **检查 droppen.app** 的三个主机——应用所在的 `my.droppen.app`、站点 `www.droppen.app` 和 `droppen.app` 本身——要知道它们跟的不是同一样东西：
 
