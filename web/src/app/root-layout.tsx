@@ -3,6 +3,7 @@ import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-route
 import {
   ChartBarIcon,
   ChatsCircleIcon,
+  CircleNotchIcon,
   CodeIcon,
   GearIcon,
   LightningIcon,
@@ -208,12 +209,13 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
       <DropdownMenu>
         <DropdownMenuTrigger
           title={create.isError ? appLaunchErrorText(create.error, t) : t("new…")}
+          aria-busy={pending || undefined}
           className={cn(
             "flex size-8 items-center justify-center rounded-sm hover:bg-hover hover:text-fg",
             create.isError ? "text-danger" : "text-muted",
           )}
         >
-          <PlusIcon className="size-4" />
+          {pending ? <CircleNotchIcon className="size-4 animate-spin" /> : <PlusIcon className="size-4" />}
         </DropdownMenuTrigger>
         <DropdownMenuContent side="right" align="end" sideOffset={4} className="min-w-36">
           {/* A session, on the routed view's device (as ⌘N / Ctrl+N opens it). */}
@@ -222,8 +224,8 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
             <span className="flex-1">{t("session")}</span>
             <kbd className="font-mono text-[10px] text-faint">{newSessionKeys}</kbd>
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={pending} onClick={createScreen} className="gap-2">
-            <SquaresFourIcon className="size-3.5 text-muted" />
+          <DropdownMenuItem disabled={pending} onClick={() => void createScreen()} className="gap-2">
+            {creating ? <CircleNotchIcon className="size-3.5 animate-spin text-muted" /> : <SquaresFourIcon className="size-3.5 text-muted" />}
             {t("screen")}
           </DropdownMenuItem>
           {(Object.keys(APP_ICONS) as (keyof typeof APP_ICONS)[]).map((type) => {
@@ -248,9 +250,35 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
  * own under the bar — never over a pane — that the rail's 「+」 also opens.
  */
 function SideBySideTipBar() {
-  const { createScreen } = useScreenActions();
+  const { createScreen, creating } = useScreenActions();
   const SideBySideTip = cloudParts()?.SideBySideTip;
-  return SideBySideTip ? <SideBySideTip onScreen={createScreen} /> : null;
+  return SideBySideTip ? <SideBySideTip onScreen={createScreen} creating={creating} /> : null;
+}
+
+/** Surfaces screen create/delete failures (e.g. main device offline or unreachable) without covering panes. */
+function ScreenActionErrorBar() {
+  const { t } = useTranslation();
+  const { actionError, dismissActionError } = useScreenActions();
+  if (!actionError) return null;
+  return (
+    <div
+      role="alert"
+      data-signal="failed"
+      data-testid="screen-action-error"
+      className="flex min-h-8 shrink-0 items-center gap-2.5 border-b border-border bg-danger/10 px-3 py-1.5 font-mono text-2xs leading-4 text-danger"
+    >
+      <span className="min-w-0 flex-1 break-words">{actionError}</span>
+      <button
+        type="button"
+        aria-label={t("dismiss")}
+        title={t("dismiss")}
+        onClick={dismissActionError}
+        className="flex size-5 shrink-0 items-center justify-center rounded-sm text-danger hover:bg-hover"
+      >
+        <XIcon className="size-3" />
+      </button>
+    </div>
+  );
 }
 
 /** Follows server-side UI prefs (font size, language); boot caches cover first paint. */
@@ -487,6 +515,7 @@ function RootLayoutInner() {
       <VersionBanner />
       {CloudBar && <CloudBar />}
       <SideBySideTipBar />
+      <ScreenActionErrorBar />
       {/* On desktop the whole shell is `app`: the canvas floats on it (`CANVAS`). */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:bg-app">
         <nav

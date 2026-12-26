@@ -20,6 +20,8 @@ droppen-workbench = { path = "../droppen-workbench" }
 futures-util = "0.3"
 gotcha = { workspace = true }
 libc = "0.2"
+# The escapes of an address that a check repeats without its secrets (`verify::echo`).
+percent-encoding = "2"
 regex = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

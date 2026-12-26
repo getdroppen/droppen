@@ -1,6 +1,6 @@
 [package]
 name = "droppen-server"
-version = "0.2.161"
+version = "0.2.162"
 edition = "2021"
 publish = false
 description = "Droppen local server"
@@ -142,6 +142,8 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 toml = "0.8"
 # Scratch homes and directories for the tests.
 tempfile = "3"
+# What the server logs, read back in a test.
+tracing-subscriber = "0.3"
 # `start_paused` runtimes, so the websocket heartbeat's minute-scale schedule can
 # be asserted without a test that actually takes minutes.
 tokio = { version = "1", features = ["test-util"] }

@@ -1,17 +1,15 @@
-// Tests for scripts/install.sh's download checks and scripts/install-key.sh:
+// Tests for scripts/install.sh and scripts/install-key.sh:
 // `node --test scripts/install.test.mjs`. Needs sh, curl, tar and openssl.
 //
-// install.sh is read as a library (its last line, `main "$@"`, left out) and
-// its download step is run against a release served from 127.0.0.1 by this
-// file: the checksums, their signature (by a key made here, pinned into a
-// copy of the script), and a tarball whose `droppen` only prints a version.
-// Nothing is installed: the step stops at the staged binary, under a
-// throwaway HOME.
+// Nothing is installed on the host: install.sh is read as a library (its last
+// line, `main "$@"`, left out) and run under a throwaway HOME against a fake
+// release on 127.0.0.1. Real-service install/uninstall smoke tests (which touch
+// $HOME on ephemeral CI VMs) live in scripts/install-service.test.mjs.
 
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,8 +53,12 @@ function download(lib, env = {}) {
   });
 }
 
-/** The staged binary download_and_verify leaves, if any. */
-const staged = () => join(root, "home", ".local/share/remote-hand/bin/.installer-new");
+/** Whether download_and_verify left any staged binary or directory behind. */
+const hasStaged = () => {
+  const binDir = join(root, "home", ".local/share/remote-hand/bin");
+  if (!existsSync(binDir)) return false;
+  return readdirSync(binDir).some((name) => name.startsWith(".installer-new"));
+};
 
 test("service logs live under Droppen's folder, and an old install's logs are copied over, never moved", async () => {
   const lib = library("");
@@ -169,7 +171,7 @@ describe("install.sh with a release key pinned", () => {
     const r = await download(library(pem(publicKey)));
     assert.equal(r.code, 1);
     assert.match(r.stderr, /does not check out with the release key/);
-    assert.ok(!existsSync(staged()), "nothing staged");
+    assert.ok(!hasStaged(), "nothing staged");
   });
 
   test("refuses a signature by another key", async () => {
@@ -185,7 +187,7 @@ describe("install.sh with a release key pinned", () => {
     assert.equal(r.code, 1);
     assert.match(r.stdout, /Signature verified/);
     assert.match(r.stderr, /checksum mismatch for droppen-v9\.9\.9-linux-x86_64\.tar\.gz/);
-    assert.ok(!existsSync(staged()), "nothing staged");
+    assert.ok(!hasStaged(), "nothing staged");
   });
 
   test("the latest release without a signature is refused, with no way around it offered", async () => {
@@ -195,7 +197,7 @@ describe("install.sh with a release key pinned", () => {
     assert.equal(refused.code, 1);
     assert.match(refused.stderr, /the release v9\.9\.9 has no signature over its checksums/);
     assert.doesNotMatch(refused.stderr, /DROPPEN_ALLOW_UNSIGNED/);
-    assert.ok(!existsSync(staged()), "nothing staged");
+    assert.ok(!hasStaged(), "nothing staged");
   });
 
   test("a release named with DROPPEN_VERSION without a signature is refused, unless DROPPEN_ALLOW_UNSIGNED=1", async () => {
@@ -205,7 +207,7 @@ describe("install.sh with a release key pinned", () => {
     assert.equal(refused.code, 1);
     assert.match(refused.stderr, /published before they were signed has none/);
     assert.match(refused.stderr, /DROPPEN_ALLOW_UNSIGNED=1/);
-    assert.ok(!existsSync(staged()), "nothing staged");
+    assert.ok(!hasStaged(), "nothing staged");
 
     const allowed = await download(library(pem(publicKey)), { DROPPEN_VERSION: VERSION, DROPPEN_ALLOW_UNSIGNED: "1" });
     assert.equal(allowed.code, 0, allowed.stderr);
@@ -471,5 +473,845 @@ HALTED=""
     assert.match(r.stderr, /Stop the other running server or app/);
     assert.match(r.stderr, /with the same code/);
     assert.doesNotMatch(r.stderr, /Get a new code/);
+  });
+});
+
+const CJK = /[\u3000-\u9fff\uff00-\uffef]/;
+
+describe("install.sh locale output (LC_ALL / LC_MESSAGES / LANG)", () => {
+  const runLocale = (env) =>
+    execFileSync("sh", ["-c", '. "$1"; if is_zh_locale; then echo zh; else echo en; fi', "sh", libraryOfRepo()], {
+      env: { PATH: process.env.PATH, HOME: join(root, "home"), ...env },
+    })
+      .toString()
+      .trim();
+
+  test("follows POSIX precedence: LC_ALL > LC_MESSAGES > LANG", () => {
+    assert.equal(runLocale({}), "en");
+    assert.equal(runLocale({ LANG: "C" }), "en");
+    assert.equal(runLocale({ LANG: "en_US.UTF-8" }), "en");
+    assert.equal(runLocale({ LANG: "ja_JP.UTF-8" }), "en");
+    assert.equal(runLocale({ LANG: "zh_CN.UTF-8" }), "zh");
+    assert.equal(runLocale({ LANG: "zh_TW.UTF-8" }), "zh");
+    assert.equal(runLocale({ LANG: "zh_HK.UTF-8" }), "zh");
+    assert.equal(runLocale({ LANG: "zh-Hans" }), "zh");
+    assert.equal(runLocale({ LC_MESSAGES: "zh_CN.UTF-8", LANG: "en_US.UTF-8" }), "zh");
+    assert.equal(runLocale({ LC_MESSAGES: "en_US.UTF-8", LANG: "zh_CN.UTF-8" }), "en");
+    assert.equal(runLocale({ LC_ALL: "C", LC_MESSAGES: "zh_CN.UTF-8", LANG: "zh_CN.UTF-8" }), "en");
+    assert.equal(runLocale({ LC_ALL: "zh_CN.UTF-8", LC_MESSAGES: "en_US.UTF-8", LANG: "en_US.UTF-8" }), "zh");
+    assert.equal(runLocale({ LC_ALL: "", LC_MESSAGES: "zh_TW.UTF-8", LANG: "en_US.UTF-8" }), "zh");
+  });
+
+  test("every CJK line in install.sh is gated by say_zh or is_zh_locale", () => {
+    const lines = readFileSync(INSTALL, "utf8").split("\n");
+    const cjkLines = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*#/.test(line)) continue;
+      if (CJK.test(line)) {
+        cjkLines.push({ num: i + 1, line });
+        const gated = /^\s*say_zh\s/.test(line) || (i > 0 && /is_zh_locale/.test(lines[i - 1]));
+        assert.ok(gated, `line ${i + 1} has unguarded CJK: ${line.trim()}`);
+      }
+    }
+    assert.equal(cjkLines.length, 8, "all 8 Chinese messages remain available for zh* locales");
+  });
+
+  test("refuse_conflict, enroll, and do_uninstall emit no Chinese under en_US.UTF-8 and keep Chinese under zh_CN.UTF-8", () => {
+    const runSnippet = (snippet, env) =>
+      execFileSync("sh", ["-c", snippet, "sh", libraryOfRepo()], {
+        env: { PATH: process.env.PATH, HOME: join(root, "home"), ...env },
+      }).toString();
+
+    const conflictSnippet = '. "$1"; set_paths; OTHERS=""; CONFLICT="existing"; (refuse_conflict) || true';
+    const enConflict = runSnippet(conflictSnippet, { LANG: "en_US.UTF-8" });
+    const zhConflict = runSnippet(conflictSnippet, { LANG: "zh_CN.UTF-8" });
+    assert.doesNotMatch(enConflict, CJK);
+    assert.match(enConflict, /Found an existing install: existing\./);
+    assert.match(zhConflict, /发现已有的安装，本脚本不会改动它。/);
+
+    const enrollSnippet = `
+      . "$1"
+      INSTANCE=default; HUB=wss://hub.example; WHERE_CODES="my.droppen.app"
+      CODE=DR1-test; ENROLLED_NOW=""; HALTED=""
+      agent_standing() { echo "not enrolled"; }
+      service_running() { return 1; }
+      run_bin() { cat >/dev/null; return 0; }
+      enroll
+    `;
+    const enEnroll = runSnippet(enrollSnippet, { LANG: "en_US.UTF-8" });
+    const zhEnroll = runSnippet(enrollSnippet, { LANG: "zh_CN.UTF-8" });
+    assert.doesNotMatch(enEnroll, CJK);
+    assert.match(enEnroll, /Keep the my\.droppen\.app page/);
+    assert.match(zhEnroll, /请保持显示该代码的 my\.droppen\.app 页面打开/);
+
+    for (const [locale, expectZh] of [
+      [{ LANG: "en_US.UTF-8" }, false],
+      [{ LANG: "zh_CN.UTF-8" }, true],
+    ]) {
+      const h = mkdtempSync(join(root, "uninst-loc-"));
+      const cfg = join(h, ".config/remote-hand");
+      const binDir = join(h, ".local/share/remote-hand/bin");
+      mkdirSync(cfg, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+      writeFileSync(join(cfg, "droppen-install.env"), "label=droppen\nservice=none\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n");
+      const out = execFileSync(
+        "sh",
+        [
+          "-c",
+          '. "$1"; set_paths; OS=linux; USER_UNIT_DIR="$HOME/.config/systemd/user"; check_platform() { :; }; service_stop() { :; }; stop_instance_shims() { :; }; do_uninstall',
+          "sh",
+          libraryOfRepo(),
+        ],
+        { env: { PATH: process.env.PATH, HOME: h, ...locale } },
+      ).toString();
+      if (expectZh) {
+        assert.match(out, /Droppen 已卸载；数据已保留，重新安装即可继续使用：/);
+      } else {
+        assert.doesNotMatch(out, CJK);
+        assert.match(out, /Droppen is uninstalled\. Your data was kept/);
+      }
+    }
+  });
+});
+
+describe("install.sh staged binary argv[0] and DROPPEN_RUN_AS", () => {
+  test("stages the downloaded binary under basename droppen (not .installer-new) and cleans up on exit", async () => {
+    const dir = join(root, "pkg-argv0");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "droppen"),
+      "#!/bin/sh\nprintf 'argv0=%s run_as=%s\\n' \"$0\" \"${DROPPEN_RUN_AS:-}\"\n",
+    );
+    chmodSync(join(dir, "droppen"), 0o755);
+    execFileSync("tar", ["-czf", join(release, TARBALL), "-C", dir, "droppen"]);
+    const bytes = readFileSync(join(release, TARBALL));
+    publish("SHA256SUMS", `${sha256(bytes)}  ./${TARBALL}\n`);
+
+    const home = join(root, "home");
+    const script = `
+      . "$1"
+      set_paths
+      OS=linux; ARCH=x86_64; VERSION=${VERSION}
+      TMP=$(mktemp -d "$HOME/t.XXXXXX")
+      HALTED=""; STAGED=""
+      trap on_exit EXIT
+      check_base
+      download_and_verify
+      printf 'NEW=%s\\n' "$NEW"
+      printf 'VER=%s\\n' "$NEW_VERSION"
+      RUN_BIN=$NEW
+      printf 'RUN=%s\\n' "$(run_bin --probe)"
+    `;
+    const r = await new Promise((resolve) => {
+      execFile("sh", ["-c", script, "sh", library("")], {
+        env: { PATH: process.env.PATH, HOME: home, DROPPEN_RELEASE_BASE: base },
+      }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /NEW=.*\/\.installer-new\.[^/]+\/droppen\n/);
+    assert.match(r.stdout, /VER=argv0=.*\/droppen run_as=\n/);
+    assert.match(r.stdout, /RUN=argv0=.*\/droppen run_as=droppen\n/);
+    assert.ok(!hasStaged(), "on_exit removes the staging directory");
+  });
+
+  test("run_bin sets DROPPEN_RUN_AS=droppen even when invoking the installed remote-hand-server binary", async () => {
+    const home = mkdtempSync(join(root, "run-bin-"));
+    const binDir = join(home, ".local/share/remote-hand/bin");
+    mkdirSync(binDir, { recursive: true });
+    const bin = join(binDir, "remote-hand-server");
+    writeFileSync(bin, '#!/bin/sh\nprintf "argv0=%s run_as=%s\\n" "$0" "${DROPPEN_RUN_AS:-}"\n');
+    chmodSync(bin, 0o755);
+
+    const out = execFileSync("sh", ["-c", '. "$1"; set_paths; run_bin', "sh", libraryOfRepo()], {
+      env: { PATH: process.env.PATH, HOME: home },
+    }).toString();
+    assert.match(out, /argv0=.*\/remote-hand-server run_as=droppen\n/);
+  });
+});
+
+describe("install.sh uninstall shim cleanup", () => {
+  const isAlive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+      return stat !== "" && !stat.startsWith("Z");
+    } catch {
+      return false;
+    }
+  };
+
+  const spawnSleeper = (ignoreTerm = false) => {
+    const cmd = ignoreTerm ? 'trap "" TERM; sleep 60' : "sleep 60";
+    const child = spawn("/bin/sh", ["-c", cmd], { detached: true, stdio: "ignore" });
+    return child;
+  };
+
+  const killGroup = (child) => {
+    if (!child || !child.pid) return;
+    try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    try { process.kill(child.pid, "SIGKILL"); } catch {}
+  };
+
+  test("service files keep KillMode=process (systemd) and AbandonProcessGroup (launchd)", () => {
+    const src = readFileSync(INSTALL, "utf8");
+    assert.match(src, /\nKillMode=process\n/);
+    assert.match(src, /<key>AbandonProcessGroup<\/key>\s*<true\/>/);
+  });
+
+  test("stops confirmed pty-shim, session-shim, and children (including SIGTERM-ignoring) while leaving others untouched", async () => {
+    const home = mkdtempSync(join(root, "shim home ")); // intentional spaces in HOME
+    const dataDir = join(home, ".local/share/remote-hand");
+    const binDir = join(dataDir, "bin");
+    const cfgDir = join(home, ".config/remote-hand");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(cfgDir, { recursive: true });
+    const bin = join(binDir, "remote-hand-server");
+    writeFileSync(bin, "#!/bin/sh\n");
+    chmodSync(bin, 0o755);
+    writeFileSync(join(cfgDir, "droppen-install.env"), "label=droppen\nservice=none\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n");
+
+    const uid = process.getuid();
+    const ourPty = spawnSleeper(false);
+    const ourPtyChild = spawnSleeper(true); // simulates interactive login shell ignoring SIGTERM
+    const ourSes = spawnSleeper(false);
+    const ourSesChild = spawnSleeper(false);
+    const otherInstance = spawnSleeper(false);
+    const desktopApp = spawnSleeper(false);
+    const otherUser = spawnSleeper(false);
+    const unverifiedBin = spawnSleeper(false);
+    const unverifiedTrunc = spawnSleeper(false);
+    const unverifiedProcExe = spawnSleeper(false);
+    const deletedUpgraded = spawnSleeper(false);
+
+    try {
+      const fakePs = [
+        `${ourPty.pid} 1 ${uid} ${ourPty.pid} ${bin} pty-shim --socket /tmp/s1.sock --exit-file ${dataDir}/instances/default/pty-shims/t1.exit --cols 80 --rows 24 -- /bin/bash`,
+        `${ourPtyChild.pid} ${ourPty.pid} ${uid} ${ourPtyChild.pid} -bash`,
+        `${ourSes.pid} 1 ${uid} ${ourSes.pid} ${bin} session-shim --socket /tmp/s2.sock --stderr-file ${dataDir}/instances/default/session-shims/s1.stderr --exit-file ${dataDir}/instances/default/session-shims/s1.exit -- claude`,
+        `${ourSesChild.pid} ${ourSes.pid} ${uid} ${ourSesChild.pid} claude --print`,
+        `${deletedUpgraded.pid} 1 ${uid} ${deletedUpgraded.pid} ${bin} pty-shim --socket /tmp/s9.sock --exit-file ${dataDir}/instances/default/pty-shims/t9.exit -- /bin/sh`,
+        `${otherInstance.pid} 1 ${uid} ${otherInstance.pid} ${bin} pty-shim --socket /tmp/s3.sock --exit-file ${dataDir}/instances/work/pty-shims/t2.exit -- /bin/bash`,
+        `${desktopApp.pid} 1 ${uid} ${desktopApp.pid} /Applications/Droppen.app/Contents/MacOS/droppen-server pty-shim --socket /tmp/s4.sock --exit-file ${dataDir}/instances/droppen-app/pty-shims/t3.exit -- /bin/zsh`,
+        `${otherUser.pid} 1 ${uid + 1} ${otherUser.pid} ${bin} pty-shim --socket /tmp/s5.sock --exit-file ${dataDir}/instances/default/pty-shims/t4.exit -- /bin/bash`,
+        `${unverifiedBin.pid} 1 ${uid} ${unverifiedBin.pid} /opt/custom/droppen-server pty-shim --socket /tmp/s6.sock --exit-file ${dataDir}/instances/default/pty-shims/t5.exit -- /bin/bash`,
+        `${unverifiedTrunc.pid} 1 ${uid} ${unverifiedTrunc.pid} ${bin} session-shim --socket /tmp/s7.sock`,
+        `${unverifiedProcExe.pid} 1 ${uid} ${unverifiedProcExe.pid} ${bin} pty-shim --socket /tmp/s8.sock --exit-file ${dataDir}/instances/default/pty-shims/t6.exit -- /bin/bash`,
+      ].join("\n");
+      const psFile = join(root, "fake-ps.txt");
+      writeFileSync(psFile, `${fakePs}\n`);
+
+      const script = `
+        . "$1"
+        PS_FILE=$2
+        set_paths
+        OS=linux
+        USER_UNIT_DIR="$HOME/.config/systemd/user"
+        check_platform() { :; }
+        service_stop() { :; }
+        list_procs() { cat "$PS_FILE"; }
+        proc_ppid_pgid() { awk -v p="$1" '$1 == p { print $2, $4; exit }' "$PS_FILE"; }
+        proc_pgid() { awk -v p="$1" '$1 == p { print $4; exit }' "$PS_FILE"; }
+        proc_exe() {
+          case "$1" in
+            ${unverifiedProcExe.pid}) printf '%s\\n' "/usr/bin/droppen-server" ;;
+            ${deletedUpgraded.pid}) printf '%s\\n' "$BIN (deleted)" ;;
+            *) printf '%s\\n' "$BIN" ;;
+          esac
+        }
+        do_uninstall
+      `;
+      const r = await new Promise((resolve) => {
+        execFile("sh", ["-c", script, "sh", libraryOfRepo(), psFile], {
+          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" },
+        }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+      });
+      assert.equal(r.code, 0, r.stderr);
+      assert.doesNotMatch(r.stdout, CJK);
+      assert.match(r.stdout, /Stopping 2 terminals and 1 agent session from instance default\.\.\./);
+      assert.match(r.stdout, /Stopped 2 terminals and 1 agent session from instance default/);
+
+      assert.equal(isAlive(ourPty.pid), false, "our pty-shim stopped");
+      assert.equal(isAlive(ourPtyChild.pid), false, "SIGTERM-ignoring pty-shim child escalated and stopped");
+      assert.equal(isAlive(ourSes.pid), false, "our session-shim stopped");
+      assert.equal(isAlive(ourSesChild.pid), false, "our session-shim child stopped");
+      assert.equal(isAlive(deletedUpgraded.pid), false, "upgraded (deleted) exe shim stopped");
+
+      assert.equal(isAlive(otherInstance.pid), true, "other instance shim untouched");
+      assert.equal(isAlive(desktopApp.pid), true, "desktop app shim untouched");
+      assert.equal(isAlive(otherUser.pid), true, "other user shim untouched");
+      assert.equal(isAlive(unverifiedBin.pid), true, "different-binary shim untouched");
+      assert.equal(isAlive(unverifiedTrunc.pid), true, "truncated-args shim untouched");
+      assert.equal(isAlive(unverifiedProcExe.pid), true, "mismatched /proc/exe shim untouched");
+
+      assert.match(r.stderr, new RegExp(`left unverified terminal process pid ${unverifiedBin.pid} running`));
+      assert.match(r.stderr, new RegExp(`left unverified agent session process pid ${unverifiedTrunc.pid} running`));
+      assert.match(r.stderr, new RegExp(`left unverified terminal process pid ${unverifiedProcExe.pid} running`));
+      assert.doesNotMatch(r.stderr, new RegExp(`pid ${otherInstance.pid}\\b`));
+      assert.doesNotMatch(r.stderr, new RegExp(`pid ${desktopApp.pid}\\b`));
+      assert.doesNotMatch(r.stderr, new RegExp(`pid ${otherUser.pid}\\b`));
+    } finally {
+      for (const c of [
+        ourPty, ourPtyChild, ourSes, ourSesChild, otherInstance, desktopApp,
+        otherUser, unverifiedBin, unverifiedTrunc, unverifiedProcExe, deletedUpgraded,
+      ]) {
+        killGroup(c);
+      }
+    }
+  });
+
+  test("does not kill shims when another service conflicts on the binary, or when running inside an ancestor shim", async () => {
+    const home = mkdtempSync(join(root, "shim-self-"));
+    const dataDir = join(home, ".local/share/remote-hand");
+    const binDir = join(dataDir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const bin = join(binDir, "remote-hand-server");
+    writeFileSync(bin, "#!/bin/sh\n");
+    chmodSync(bin, 0o755);
+
+    const uid = process.getuid();
+    const conflictShim = spawnSleeper(false);
+    try {
+      // 1. Conflict case: leaves shim running with warning
+      const rConflict = await new Promise((resolve) => {
+        const script = `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT="another unit runs $BIN"
+          list_procs() {
+            printf '%s 1 %s %s %s pty-shim --socket /tmp/c.sock --exit-file %s/instances/default/pty-shims/c.exit -- /bin/sh\\n' \
+              "${conflictShim.pid}" "${uid}" "${conflictShim.pid}" "$BIN" "$DATA_DIR"
+          }
+          stop_instance_shims
+        `;
+        execFile("sh", ["-c", script, "sh", libraryOfRepo()], {
+          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" },
+        }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+      });
+      assert.equal(rConflict.code, 0, rConflict.stderr);
+      assert.equal(isAlive(conflictShim.pid), true, "conflict shim must not be killed");
+      assert.match(rConflict.stderr, /another unit runs .*remote-hand-server/);
+
+      // 2. Ancestor self-protection: uninstall running inside a pty-shim leaves it alive and warns
+      const rSelf = await new Promise((resolve) => {
+        const script = `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT=""
+          list_procs() {
+            my_ppid=$(ps -o ppid= -p "$$" | tr -dc '0-9')
+            printf '%s 1 %s %s %s pty-shim --socket /tmp/self.sock --exit-file %s/instances/default/pty-shims/self.exit -- /bin/sh\\n' \
+              "$my_ppid" "${uid}" "$my_ppid" "$BIN" "$DATA_DIR"
+            printf '%s %s %s %s sh -c uninstall\\n' "$$" "$my_ppid" "${uid}" "$$"
+          }
+          stop_instance_shims
+        `;
+        execFile("sh", ["-c", script, "sh", libraryOfRepo()], {
+          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" },
+        }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+      });
+      assert.equal(rSelf.code, 0, rSelf.stderr);
+      assert.match(rSelf.stderr, /this uninstall is running inside it/);
+    } finally {
+      killGroup(conflictShim);
+    }
+  });
+});
+
+describe("install.sh POSIX shell compatibility", () => {
+  const shells = ["sh", "bash", "dash"].filter((name) => {
+    try {
+      execFileSync("sh", ["-c", `command -v ${name} >/dev/null 2>&1`]);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  test("parses cleanly and runs locale and shim helpers under sh, bash, and dash", () => {
+    assert.ok(shells.includes("sh"), "sh is available");
+    for (const sh of shells) {
+      execFileSync(sh, ["-n", INSTALL]);
+      const out = execFileSync(
+        sh,
+        [
+          "-c",
+          '. "$1"; set_paths; printf "%s|%s|%s\\n" "$(is_zh_locale && echo zh || echo en)" "$(shim_count_label 1 2)" "$(shim_count_label 2 0)"',
+          sh,
+          libraryOfRepo(),
+        ],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home"), LANG: "en_US.UTF-8" } },
+      )
+        .toString()
+        .trim();
+      assert.equal(out, "en|1 terminal and 2 agent sessions|2 terminals", sh);
+    }
+  });
+});
+
+describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, staging cleanup, help, special HOME)", () => {
+  test("never signals a reused pid or group leader during TERM/KILL escalation, avoids double TERM on group members, and re-verifies identity after recording start time", () => {
+    const work = mkdtempSync(join(root, "pid-reuse-"));
+    const src = readFileSync(INSTALL, "utf8");
+    const startIdx = src.indexOf("# Canonical directory path");
+    const endIdx = src.indexOf("\ndo_uninstall()");
+    assert.ok(startIdx >= 0 && endIdx > startIdx, "located uninstall helper section");
+    const section = src
+      .slice(startIdx, endIdx)
+      .split("\n")
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n")
+      .replace(/(^|[^A-Za-z0-9_-])(kill|ps|sleep) (["0-9-])/g, "$1fake_$2 $3");
+    assert.doesNotMatch(section, /(^|[^A-Za-z0-9_-])(kill|sleep) /, "no real kill/sleep remains in stubbed section");
+    const libPath = join(work, "stub-lib.sh");
+    writeFileSync(libPath, `${section}\n`);
+
+    const runSim = (scenario, osName = "linux") => {
+      const simDir = mkdtempSync(join(work, `run-${scenario}-${osName}-`));
+      const logFile = join(simDir, "log");
+      const tickFile = join(simDir, "tick");
+      writeFileSync(logFile, "");
+      writeFileSync(tickFile, "0\n");
+      const uid = process.getuid();
+      const script = `
+        set -eu
+        . "$1"
+        W=$2; SC=$3; OS=$4; LOG=$W/log
+        say() { printf '%s\\n' "$*"; }
+        warn() { printf 'warning: %s\\n' "$*" >&2; }
+        DATA_DIR=/home/u/.local/share/remote-hand
+        BIN_DIR=$DATA_DIR/bin
+        BIN_NAME=remote-hand-server
+        CMD_NAME=droppen
+        BIN=$BIN_DIR/$BIN_NAME
+        CMD=$BIN_DIR/$CMD_NAME
+        INSTANCE=default
+        CONFLICT=""
+        E=$DATA_DIR/instances/default
+        proc_stat_file() { printf '%s/no-proc-%s' "$W" "$1"; }
+        proc_exe() {
+          w=$(who "$1")
+          case "$w" in "" | *STRANGER*) return 1 ;; *) printf '%s\\n' "$BIN" ;; esac
+        }
+        list_procs() {
+          echo "5000 1 ${uid} 5000 $BIN pty-shim --socket /tmp/a.sock --exit-file $E/pty-shims/a.exit -- /bin/bash"
+          echo "5001 5000 ${uid} 5001 -bash"
+          echo "5002 5001 ${uid} 5001 sleeper-in-group"
+          echo "6000 1 ${uid} 6000 $BIN session-shim --socket /tmp/b.sock --stderr-file $E/session-shims/b.stderr --exit-file $E/session-shims/b.exit -- claude"
+          echo "6001 6000 ${uid} 6001 claude"
+          printf '' >"$W/snapshot"
+        }
+        who() {
+          t=$(cat "$W/tick")
+          if { [ "$SC" = early ] || [ "$SC" = early_group ]; } && [ -f "$W/snapshot" ]; then
+            if [ "$1" = 5001 ] || [ "$1" = 5002 ] || { [ "$1" = 5000 ] && [ "$OS" = macos ]; }; then
+              echo "Sat Dec 26 02:00:00 2026 STRANGER-$1"
+              return 0
+            fi
+          fi
+          taken=0
+          if [ "$SC" = reuse ] && [ "$t" -ge 3 ]; then taken=1; fi
+          case "$1" in
+            5000) if [ ! -f "$W/t5000" ]; then echo "Fri Dec 25 01:00:00 2026"; elif [ "$taken" = 1 ]; then echo "Fri Dec 25 01:00:05 2026 STRANGER-vim"; fi ;;
+            5001) if [ ! -f "$W/t5001" ]; then echo "Fri Dec 25 01:00:01 2026"; elif [ "$taken" = 1 ]; then echo "Fri Dec 25 01:00:06 2026 STRANGER-cargo"; fi ;;
+            5002) if [ "$SC" = member_only ]; then [ -f "$W/k5002" ] || echo "Fri Dec 25 01:00:02 2026"; elif [ "$SC" = once ]; then [ -f "$W/t5002" ] || echo "Fri Dec 25 01:00:02 2026"; fi ;;
+            6000) [ -f "$W/t6000" ] || echo "Fri Dec 25 01:00:03 2026" ;;
+            6001) if [ "$SC" = stubborn_child ]; then echo "Fri Dec 25 01:00:04 2026"; elif [ "$SC" = once ]; then [ -f "$W/t6001" ] || echo "Fri Dec 25 01:00:04 2026"; else [ -f "$W/k6001" ] || echo "Fri Dec 25 01:00:04 2026"; fi ;;
+          esac
+        }
+        fake_ps() {
+          case "$2" in
+            pgid=) echo 999 ;;
+            stat=) [ -z "$(who "$4")" ] || echo S ;;
+            lstart=)
+              if [ "$SC" = unreadable ] && [ -f "$W/rec$4" ]; then return 1; fi
+              w=$(who "$4")
+              [ -z "$w" ] || { echo "$w"; printf '' >"$W/rec$4"; } ;;
+            ppid=*|pgid=,ppid=*|args=)
+              w=$(who "$4")
+              case "$w" in
+                "" | *STRANGER*)
+                  if [ "$SC" = early_group ]; then
+                    case "$2" in
+                      ppid=*) echo "1 5001" ;;
+                      pgid=*) echo "5001 1" ;;
+                      *) echo "stranger" ;;
+                    esac
+                  else
+                    echo "1 1 stranger"
+                  fi ;;
+                *)
+                  case "$4" in
+                    5000) [ "$2" = "args=" ] && echo "$BIN pty-shim --socket /tmp/a.sock --exit-file $E/pty-shims/a.exit -- /bin/bash" || { [ "$2" = "pgid=,ppid=" ] && echo "5000 1" || echo "1 5000"; } ;;
+                    5001) [ "$2" = "args=" ] && echo "-bash" || { [ "$2" = "pgid=,ppid=" ] && echo "5001 5000" || echo "5000 5001"; } ;;
+                    5002) [ "$2" = "args=" ] && echo "sleeper-in-group" || { [ "$2" = "pgid=,ppid=" ] && echo "5001 5001" || echo "5001 5001"; } ;;
+                    6000) [ "$2" = "args=" ] && echo "$BIN session-shim --socket /tmp/b.sock --stderr-file $E/session-shims/b.stderr --exit-file $E/session-shims/b.exit -- claude" || { [ "$2" = "pgid=,ppid=" ] && echo "6000 1" || echo "1 6000"; } ;;
+                    6001) [ "$2" = "args=" ] && echo "claude" || { [ "$2" = "pgid=,ppid=" ] && echo "6001 6000" || echo "6000 6001"; } ;;
+                  esac ;;
+              esac ;;
+          esac
+        }
+        fake_sleep() { echo $(($(cat "$W/tick") + 1)) >"$W/tick"; }
+        fake_kill() {
+          p=\${2#-}
+          w=$(who "$p")
+          [ -n "$w" ] || return 1
+          [ "$1" != -0 ] || return 0
+          echo "tick=$(cat "$W/tick") $1 $2 -> $w" >>"$LOG"
+          if [ "$2" = "-5001" ]; then
+            echo "tick=$(cat "$W/tick") $1 5002 (via -5001) -> $(who 5002)" >>"$LOG"
+            [ "$SC" = once ] && printf '' >"$W/t5002"
+          fi
+          case "$1" in
+            -TERM) printf '' >"$W/t$p" ;;
+            -KILL) printf '' >"$W/k$p" ;;
+          esac
+        }
+        stop_instance_shims
+      `;
+      const res = spawnSync("sh", ["-c", script, "sh", libPath, simDir, scenario, osName], {
+        env: { PATH: process.env.PATH, HOME: join(root, "home") },
+        encoding: "utf8",
+      });
+      return { code: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "", log: readFileSync(logFile, "utf8") };
+    };
+
+    const reused = runSim("reuse", "linux");
+    assert.equal(reused.code, 0, reused.stderr);
+    assert.doesNotMatch(reused.log, /STRANGER/, `reused pids must never be signalled:\n${reused.log}`);
+    assert.match(reused.log, /tick=20 -KILL -6001/, "stubborn original child still receives SIGKILL");
+    assert.match(reused.stdout, /Stopped 1 terminal and 1 agent session from instance default/);
+    assert.doesNotMatch(reused.stderr, /5000/, "reused pid must not be reported as still alive");
+
+    // Early PID reuse between snapshot and recording start time (both Linux and macOS),
+    // including strangers reusing both leader and member pids in the same pgid layout.
+    for (const sc of ["early", "early_group"]) {
+      for (const osName of ["linux", "macos"]) {
+        const early = runSim(sc, osName);
+        assert.equal(early.code, 0, early.stderr);
+        assert.doesNotMatch(early.log, /STRANGER/, `${sc}-reused pids on ${osName} must never be signalled:\n${early.log}`);
+        assert.doesNotMatch(early.log, /-5001/, `${sc}-reused child 5001 on ${osName} must not be signalled:\n${early.log}`);
+        assert.doesNotMatch(early.log, /5002/, `${sc}-reused member 5002 on ${osName} must not be signalled:\n${early.log}`);
+        if (osName === "macos") {
+          assert.doesNotMatch(early.log, / 5000 /, `${sc}-reused shim 5000 on macOS must not be signalled:\n${early.log}`);
+          assert.match(early.stderr, /left unverified terminal process pid 5000 running \(command line no longer matches snapshot\)/);
+        }
+      }
+    }
+
+    // Group member receives TERM only once (via -5001), never a second direct TERM
+    const once = runSim("once", "linux");
+    assert.equal(once.code, 0, once.stderr);
+    const termHits5002 = once.log.split("\n").filter((l) => l.includes("-TERM") && l.includes("5002"));
+    assert.equal(termHits5002.length, 1, `member 5002 must receive TERM exactly once:\n${once.log}`);
+    assert.doesNotMatch(once.log, /-TERM 5002 ->/, `member 5002 must not also get direct -TERM:\n${once.log}`);
+
+    const memberOnly = runSim("member_only", "linux");
+    assert.equal(memberOnly.code, 0, memberOnly.stderr);
+    assert.doesNotMatch(memberOnly.log, /tick=20 -KILL -5001/, "dead group leader's pgid must not receive SIGKILL");
+    assert.match(memberOnly.log, /tick=20 -KILL 5002/, "surviving verified group member is signalled individually");
+
+    // When a child survives SIGKILL after its shim died, warn instead of printing "Stopped ..."
+    const stubborn = runSim("stubborn_child", "linux");
+    assert.equal(stubborn.code, 0, stubborn.stderr);
+    assert.doesNotMatch(stubborn.stdout, /Stopped 1 terminal and 1 agent session/);
+    assert.match(stubborn.stderr, /some processes from instance default did not exit \(pids: 6001\)/);
+
+    // When start times become unreadable before any signal is sent, warn instead of printing "Stopped ..."
+    const unreadable = runSim("unreadable", "linux");
+    assert.equal(unreadable.code, 0, unreadable.stderr);
+    assert.equal(unreadable.log.trim(), "", "no signals sent when start times are unreadable");
+    assert.doesNotMatch(unreadable.stdout, /Stopped 1 terminal/);
+    assert.match(unreadable.stderr, /could not verify or signal any of the/);
+  });
+
+  test("parses Linux /proc/<pid>/stat field 22 even when comm contains spaces, parentheses, or newlines", () => {
+    const statDir = mkdtempSync(join(root, "proc-stat-"));
+    const fields3to21 = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18";
+    for (const [name, content] of [
+      ["parens", `4242 (my (weird) cmd) ${fields3to21} 987654321 0 0\n`],
+      ["newline", `4243 (line1\nline2) ${fields3to21} 123456789 0 0\n`],
+    ]) {
+      const statFile = join(statDir, name);
+      writeFileSync(statFile, content);
+      const out = execFileSync(
+        "sh",
+        [
+          "-c",
+          '. "$1"; OS=linux; STAT_PATH=$2; proc_stat_file() { printf "%s" "$STAT_PATH"; }; proc_start 4242',
+          "sh",
+          libraryOfRepo(),
+          statFile,
+        ],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home") }, encoding: "utf8" },
+      ).trim();
+      assert.equal(out, name === "parens" ? "987654321" : "123456789", name);
+    }
+  });
+
+  test("macOS args check warns when command line changes and preserves trailing full-width space", () => {
+    const home = mkdtempSync(join(root, "macos-args-"));
+    const dataDir = join(home, ".local/share/remote-hand");
+    const binDir = join(dataDir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const bin = join(binDir, "remote-hand-server");
+    writeFileSync(bin, "#!/bin/sh\n");
+    chmodSync(bin, 0o755);
+    const uid = process.getuid();
+
+    // 1. Live args mismatch while pid is still alive -> warns (never silently skips)
+    const mismatch = spawnSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT=""
+          list_procs() {
+            printf '93001 1 %s 93001 %s pty-shim --socket /tmp/m.sock --exit-file %s/instances/default/pty-shims/m.exit -- /bin/sh\\n' \
+              "${uid}" "$BIN" "$DATA_DIR"
+          }
+          proc_start() { echo "Fri Dec 25 03:00:00 2026"; }
+          proc_args() { echo "/usr/bin/other-program"; }
+          pid_alive() { return 0; }
+          stop_instance_shims
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+    );
+    assert.equal(mismatch.status, 0, mismatch.stderr);
+    assert.match(mismatch.stderr, /left unverified terminal process pid 93001 running \(command line no longer matches snapshot\)/);
+
+    // 2. Trailing full-width space (U+3000) trimmed identically in snapshot and live proc_args -> matched & stopped
+    const fullWidth = spawnSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT=""
+          fw_args="$BIN pty-shim --socket /tmp/fw.sock --exit-file $DATA_DIR/instances/default/pty-shims/fw.exit -- /bin/sh arg\u3000"
+          list_procs() {
+            printf '93002 1 %s 93002 %s\\n' "${uid}" "$fw_args"
+          }
+          ps() {
+            case "$2" in
+              pgid=) echo 999 ;;
+              args=) printf '%s\\n' "$fw_args" ;;
+              lstart=) echo "Fri Dec 25 03:00:01 2026" ;;
+              stat=) echo S ;;
+            esac
+          }
+          kill() { [ "$1" = -0 ] && return 1; return 0; }
+          pid_alive() { return 0; }
+          same_proc_strict() { return 1; }
+          stop_instance_shims
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+    );
+    assert.equal(fullWidth.status, 0, fullWidth.stderr);
+    assert.match(fullWidth.stdout, /Stopping 1 terminal from instance default\.\.\./);
+    assert.doesNotMatch(fullWidth.stderr, /command line no longer matches snapshot/);
+  });
+
+  test("uninstall still removes the binary and marker when TMPDIR is unusable", () => {
+    const home = mkdtempSync(join(root, "bad-tmpdir-"));
+    const dataDir = join(home, ".local/share/remote-hand");
+    const binDir = join(dataDir, "bin");
+    const cfgDir = join(home, ".config/remote-hand");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(cfgDir, { recursive: true });
+    const bin = join(binDir, "remote-hand-server");
+    writeFileSync(bin, "#!/bin/sh\n");
+    writeFileSync(join(cfgDir, "droppen-install.env"), "label=droppen\nservice=none\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n");
+
+    const res = spawnSync(
+      "sh",
+      [
+        "-c",
+        '. "$1"; set_paths; OS=linux; USER_UNIT_DIR="$HOME/.config/systemd/user"; check_platform() { :; }; service_stop() { :; }; do_uninstall',
+        "sh",
+        libraryOfRepo(),
+      ],
+      {
+        env: { PATH: process.env.PATH, HOME: home, TMPDIR: join(root, "does-not-exist"), LANG: "en_US.UTF-8" },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /could not create a temporary directory.*continuing uninstall/);
+    assert.ok(!existsSync(bin), "binary must still be removed even if mktemp fails");
+    assert.match(res.stdout, /Droppen is uninstalled/);
+    assert.match(readFileSync(join(cfgDir, "droppen-install.env"), "utf8"), /^service=$/m);
+  });
+
+  test("corrupted instance= in marker does not redirect uninstall INSTANCE or LOCK", () => {
+    const home = mkdtempSync(join(root, "bad-inst-"));
+    const cfgDir = join(home, ".config/remote-hand");
+    const binDir = join(home, ".local/share/remote-hand/bin");
+    mkdirSync(cfgDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+    writeFileSync(join(cfgDir, "droppen-install.env"), "label=droppen\nservice=none\ninstance=../../evil\nport=8700\nversion=v9.9.9\nrestart=\n");
+
+    const out = execFileSync(
+      "sh",
+      [
+        "-c",
+        '. "$1"; set_paths; OS=linux; USER_UNIT_DIR="$HOME/.config/systemd/user"; check_platform() { :; }; service_stop() { echo "LOCK=$LOCK INST=$INSTANCE"; }; stop_instance_shims() { :; }; do_uninstall',
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+    );
+    assert.match(out, /INST=default\n/);
+    assert.match(out, /\/instances\/default\/lock INST=default/);
+  });
+
+  test("install_binary removes stale .installer-new files and directories from earlier interrupted runs", () => {
+    const home = mkdtempSync(join(root, "stale-stage-"));
+    const binDir = join(home, ".local/share/remote-hand/bin");
+    mkdirSync(binDir, { recursive: true });
+    const staleFile = join(binDir, ".installer-new");
+    const staleDir = join(binDir, ".installer-new.old999");
+    const currentStage = join(binDir, ".installer-new.cur123");
+    mkdirSync(staleDir, { recursive: true });
+    mkdirSync(currentStage, { recursive: true });
+    writeFileSync(staleFile, "stale");
+    writeFileSync(join(staleDir, "droppen"), "stale");
+    const newBin = join(currentStage, "droppen");
+    writeFileSync(newBin, "#!/bin/sh\necho 9.9.9\n");
+    chmodSync(newBin, 0o755);
+
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        '. "$1"; set_paths; VERSION=v9.9.9; PORT=8700; MARKER_SERVICE=none; NEW="$2"; STAGED="$3"; NEW_VERSION="9.9.9"; install_binary',
+        "sh",
+        libraryOfRepo(),
+        newBin,
+        currentStage,
+      ],
+      { env: { PATH: process.env.PATH, HOME: home } },
+    );
+    assert.ok(!existsSync(staleFile), "legacy .installer-new file removed");
+    assert.ok(!existsSync(staleDir), "stale .installer-new.* dir removed");
+    assert.ok(!existsSync(currentStage), "current staging dir removed");
+    assert.ok(existsSync(join(binDir, "remote-hand-server")), "new binary installed");
+  });
+
+  test("--help documents that --uninstall stops running terminals and agent sessions while keeping data", () => {
+    const help = execFileSync("sh", [INSTALL, "--help"], { encoding: "utf8" });
+    assert.match(help, /--uninstall.*terminals\/agent sessions.*keep the data/);
+  });
+
+  test("handles HOME with backslashes or ' --', and warns on mangled non-ASCII HOME paths", () => {
+    const uid = process.getuid();
+    for (const dirName of ["home --flag", "home\\slash"]) {
+      const home = join(root, dirName);
+      const dataDir = join(home, ".local/share/remote-hand");
+      const binDir = join(dataDir, "bin");
+      mkdirSync(binDir, { recursive: true });
+      const bin = join(binDir, "remote-hand-server");
+      writeFileSync(bin, "#!/bin/sh\n");
+      chmodSync(bin, 0o755);
+      const res = execFileSync(
+        "sh",
+        [
+          "-c",
+          `
+            . "$1"
+            set_paths
+            OS=macos
+            CONFLICT=""
+            list_procs() {
+              printf '%s 1 %s %s %s pty-shim --socket /tmp/x.sock --exit-file %s/instances/default/pty-shims/a.exit -- /bin/sh\\n' \
+                "91234" "${uid}" "91234" "$BIN" "$DATA_DIR"
+            }
+            proc_args() {
+              printf '%s pty-shim --socket /tmp/x.sock --exit-file %s/instances/default/pty-shims/a.exit -- /bin/sh\\n' \
+                "$BIN" "$DATA_DIR"
+            }
+            proc_start() { echo "Fri Dec 25 02:00:00 2026"; }
+            pid_alive() { return 0; }
+            same_proc_strict() { return 1; }
+            stop_instance_shims
+          `,
+          "sh",
+          libraryOfRepo(),
+        ],
+        { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8" }, encoding: "utf8" },
+      );
+      assert.match(res, /Stopping 1 terminal from instance default\.\.\./, `failed for HOME dirName=${dirName}`);
+    }
+
+    // Mangled non-ASCII HOME under LC_ALL=C warns instead of silently skipping
+    const home = mkdtempSync(join(root, "nonascii-"));
+    const res = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          OS=macos
+          CONFLICT=""
+          list_procs() {
+            printf '92345 1 %s 92345 /home/???/.local/share/remote-hand/bin/remote-hand-server pty-shim --socket /tmp/y.sock --exit-file /home/???/.local/share/remote-hand/instances/default/pty-shims/b.exit -- /bin/sh\\n' "${uid}"
+          }
+          stop_instance_shims 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, LC_ALL: "C" }, encoding: "utf8" },
+    );
+    assert.match(res, /left unverified terminal process pid 92345 running \(could not verify full path\)/);
+  });
+
+  test("install-service.test.mjs fails loudly on missing env vars and refuses to delete pre-existing data", () => {
+    const serviceTest = fileURLToPath(new URL("./install-service.test.mjs", import.meta.url));
+    // Missing env vars -> non-zero exit (never skips!)
+    assert.throws(() => {
+      execFileSync("node", ["--test", serviceTest], {
+        env: { PATH: process.env.PATH, HOME: join(root, "home") },
+        stdio: "pipe",
+      });
+    }, "must fail when DROPPEN_REAL_SERVICE / DROPPEN_TEST_BIN are missing");
+
+    // Pre-existing data dir -> fails AND keeps the data untouched!
+    const existingHome = mkdtempSync(join(root, "existing-data-guard-"));
+    const sentinel = join(existingHome, ".local/share/remote-hand/keep-me");
+    mkdirSync(join(existingHome, ".local/share/remote-hand"), { recursive: true });
+    writeFileSync(sentinel, "precious user data");
+    const fakeBin = join(existingHome, "fake-droppen-server");
+    writeFileSync(fakeBin, "#!/bin/sh\n");
+    chmodSync(fakeBin, 0o755);
+    const mode = process.platform === "darwin" ? "launchd" : "systemd-user";
+    assert.throws(() => {
+      execFileSync("node", ["--test", serviceTest], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: existingHome,
+          DROPPEN_REAL_SERVICE: mode,
+          DROPPEN_TEST_BIN: fakeBin,
+        },
+        stdio: "pipe",
+      });
+    }, "must refuse to run when data dir already exists");
+    assert.equal(readFileSync(sentinel, "utf8"), "precious user data", "pre-existing user data must remain untouched");
   });
 });

@@ -134,22 +134,23 @@ async fn each_usage_probe_runs_under_its_own_login() {
 }
 
 #[tokio::test]
-async fn a_config_dir_that_reports_nothing_is_not_logged_in() {
+async fn a_config_dir_nobody_is_signed_in_to_is_not_logged_in() {
     let probe = Probe::start().await;
     let id = probing_account(&probe, "Silent", "sk-ant-oat01-SILENT01234567").await;
-    // Verified, but the probe directory prints no windows.
-    std::fs::remove_file(probe.data_dir().join("accounts").join(&id).join("claude/usage.out")).expect("remove");
+    // Verified, but the probe directory prints no windows, and its login is gone.
+    let config_dir = probe.data_dir().join("accounts").join(&id).join("claude");
+    std::fs::remove_file(config_dir.join("usage.out")).expect("remove");
+    plan_auth(&config_dir, r#"{"loggedIn": false, "authMethod": "none"}"#);
 
     let quota = probe.get_json("/api/stats/quota").await;
     let account = account_quota(&quota, &id);
     assert_eq!(account["usageEnabled"], true);
-    assert_eq!(account["error"], "not_logged_in", "the CLI ran and said nothing about windows");
+    assert_eq!(account["error"], "not_logged_in", "the CLI ran and said that nobody is signed in");
     assert_eq!(account["windows"].as_array().expect("windows").len(), 0);
     assert_eq!(account["updatedAt"], Value::Null);
 
     // Re-verifying the usage login clears the remembered `not_logged_in`
     // verdict so the next quota read picks up fresh windows immediately.
-    let config_dir = probe.data_dir().join("accounts").join(&id).join("claude");
     plan_usage(&config_dir, USAGE);
     let verified = probe.send_ok("POST", &format!("/api/accounts/{id}/usage-verify"), json!({}), 200).await;
     assert_eq!(verified["loggedIn"], true);
@@ -162,6 +163,42 @@ async fn a_config_dir_that_reports_nothing_is_not_logged_in() {
         2,
         "probing resumes once cleared: {healed}"
     );
+
+    probe.stop().await;
+}
+
+/// The user's own login works, and has no quota to show: it goes through a
+/// gateway or an API key. It is not called signed out, no quota is made up for
+/// it, and who is signed in reaches neither an answer nor a file of ours.
+#[tokio::test]
+async fn a_local_login_without_windows_is_not_called_signed_out() {
+    let probe = Probe::start_empty().await;
+    let id = add_local(&probe, "claude").await;
+    plan_auth(
+        &probe.home,
+        r#"{"loggedIn": true, "email": "someone@example.com", "orgName": "Example Org"}"#,
+    );
+
+    let quota = probe.get_json("/api/stats/quota").await;
+    let account = account_quota(&quota, &id);
+    assert_eq!(account["error"], "probe_failed", "there is no reading, and that is all: {account}");
+    assert_eq!(account["windows"], json!([]));
+    assert_eq!(call_count(&probe.home), 2, "the reading, then who is signed in");
+
+    let accounts = probe.get_json("/api/accounts").await;
+    assert_eq!(accounts["local"]["claude"]["state"], "unknown", "{accounts}");
+
+    // The next poll waits the failure out, like any other.
+    let again = probe.get("/api/stats/quota").await.1;
+    assert_eq!(call_count(&probe.home), 2);
+    let reading = std::fs::read_to_string(probe.data_dir().join("accounts").join(&id).join("usage.json")).expect("the stored reading");
+    for (place, text) in [
+        ("the quota", &again),
+        ("the accounts", &accounts.to_string()),
+        ("the stored reading", &reading),
+    ] {
+        assert!(!text.contains("example.com") && !text.contains("Example Org"), "{place}: {text}");
+    }
 
     probe.stop().await;
 }

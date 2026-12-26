@@ -37,8 +37,9 @@ creates the first local account, installs the program to
 `127.0.0.1:8700` (or the next free port) as a launchd user agent
 (`app.droppen.server`) on macOS, or a systemd user service (`droppen.service`)
 on Linux (x86_64 and aarch64, glibc 2.28 or later). Run it again to upgrade;
-`curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall` removes it
-and keeps your data. `droppen.app/install.sh` serves the `install.sh` of the
+`curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall` stops the
+service and any running terminals or agent sessions for this instance, removes
+the server, and keeps your data. `droppen.app/install.sh` serves the `install.sh` of the
 release Droppen Hub was built from, byte for byte that release's file
 (`https://github.com/getdroppen/droppen/releases/download/<tag>/install.sh`;
 its sha256 is `install_sh` in `https://droppen.app/.well-known/droppen-build`),

@@ -21,7 +21,8 @@
 #    plugin-sdk test reads
 #    crates/droppen-plugin-sdk/src/lib.rs (the SDK version);
 #  - the web tests read droppen-proto's committed vectors and src/sig.rs, the two
-#    lint scripts they import, SECURITY.md, the repository paths the
+#    lint scripts they import, the rules by which a static host applies
+#    `_headers` (e2e/server/static.mjs), SECURITY.md, the repository paths the
 #    security page cites (droppen-relay-core, droppen-client, droppen-relay, docs),
 #    and the voice upload both sides pin (droppen-server's
 #    src/api/voice_transcribe/contract-request.multipart);
@@ -135,9 +136,9 @@ while IFS= read -r path; do
   # The web tests also read droppen-proto's vectors and sources (the interop and the
   # security page's code references), the crates and repository paths that page
   # links to (it stats them), SECURITY.md, the distribution manifest, the
-  # two lint scripts they import, and the voice upload the server's test pins too.
+  # two lint scripts and the static host's rules they import, and the voice upload the server's test pins too.
   case "$path" in
-    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/check-preview-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|scripts/ui-audit/*|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs|crates/droppen-server/src/api/voice_transcribe/contract-request.multipart)
+    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|e2e/server/static.mjs|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/check-preview-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|scripts/ui-audit/*|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs|crates/droppen-server/src/api/voice_transcribe/contract-request.multipart)
       web_tests=1; matched=1 ;;
   esac
 
@@ -156,12 +157,12 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|scripts/web-manifest.mjs|scripts/verify-web.mjs|scripts/verify-web.test.mjs|scripts/install.sh|scripts/install.test.mjs|scripts/publish-release.sh|scripts/publish-release.test.mjs|scripts/release-notes.sh|scripts/release-notes.test.mjs|scripts/release-public.sh|scripts/install-key.sh|desktop/src-tauri/tauri.conf.json)
+    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|scripts/web-manifest.mjs|scripts/verify-web.mjs|scripts/verify-web.test.mjs|scripts/install.sh|scripts/install.test.mjs|scripts/install-service.test.mjs|scripts/publish-release.sh|scripts/publish-release.test.mjs|scripts/release-notes.sh|scripts/release-notes.test.mjs|scripts/release-public.sh|scripts/install-key.sh|desktop/src-tauri/tauri.conf.json)
       web_reproducible=1; matched=1 ;;
   esac
 
   case "$path" in
-    crates/*|Cargo.toml|Cargo.lock|rustfmt.toml|layers.json|.config/*|.cargo/*|openapi/openapi.json|packages/plugin-sdk/test/engine-vectors.json|scripts/check-open-boundary.mjs|scripts/check-layers.mjs|scripts/check-layers.test.mjs|scripts/check-sdk-crate-deps.sh|scripts/check-serde-json-order.sh|scripts/install.sh)
+    crates/*|Cargo.toml|Cargo.lock|rustfmt.toml|layers.json|.config/*|.cargo/*|openapi/openapi.json|packages/plugin-sdk/test/engine-vectors.json|scripts/check-open-boundary.mjs|scripts/check-layers.mjs|scripts/check-layers.test.mjs|scripts/check-sdk-crate-deps.sh|scripts/check-serde-json-order.sh|scripts/install.sh|scripts/install-service.test.mjs)
       server=1; matched=1 ;;
   esac
 

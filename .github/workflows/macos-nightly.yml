@@ -16,8 +16,11 @@ name: macos-nightly
 #   ACP file guard or the hosted MCP servers' process handling. Here it runs
 #   whatever changed, so a dependency bump that breaks either on macOS shows
 #   within a day.
+# - `install-launchd-macos` runs the real launchd install -> open terminal ->
+#   uninstall smoke test for scripts/install.sh (kept out of ci.yml so macOS
+#   runner queues do not block pull requests).
 #
-# Neither is a required check.
+# None of these is a required check.
 on:
   schedule:
     # 02:37 UTC, off the top of the hour. That is the hour asked for, not the
@@ -98,3 +101,34 @@ jobs:
   # root Cargo.toml or Cargo.lock) never does.
   fs-guard-macos:
     uses: ./.github/workflows/fs-guard-macos.yml
+
+  # Real macOS launchd install -> open terminal -> uninstall smoke test, kept
+  # out of pull-request CI so macOS runner queues do not block PRs.
+  install-launchd-macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    env:
+      DROPPEN_ALLOW_MISSING_WEB_DIST: "1"
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "install-launchd-macos-v1"
+          workspaces: . -> target
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build droppen-server and run real launchd install/uninstall test
+        run: |
+          cargo build --locked -p droppen-server
+          launchctl print "gui/$(id -u)" >/dev/null
+          DROPPEN_REAL_SERVICE=launchd DROPPEN_TEST_BIN="$PWD/target/debug/droppen-server" node --test scripts/install-service.test.mjs
