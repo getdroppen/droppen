@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ListRow } from "@/components/ui/list";
 import { RowMenu, type RowMenuItem } from "@/components/ui/row-menu";
 import { Switch } from "@/components/ui/switch";
-import { localLoginHint } from "@/features/accounts/account-picker";
+import { LocalLoginHint } from "@/features/accounts/account-picker";
 import { activeRests, limitEventsKey, restSignal } from "@/features/accounts/account-rest";
 import { AccountQuotaBars } from "@/features/accounts/quota-bits";
 import { RestChip } from "@/features/accounts/rest-chip";
@@ -93,6 +93,7 @@ export function AccountRow({
   onMakeDefault,
   onEnableUsage,
   onReauth,
+  onAddEnv,
   onOpenAdvanced,
   sortable = false,
   index,
@@ -131,6 +132,7 @@ export function AccountRow({
   onMakeDefault: () => void;
   onEnableUsage: () => void;
   onReauth: () => void;
+  onAddEnv?: () => void;
   onOpenAdvanced?: () => void;
   sortable?: boolean;
   index?: number;
@@ -414,7 +416,9 @@ export function AccountRow({
                   className="inline-flex items-start gap-1 text-xs leading-5 text-warn-fg"
                 >
                   <WarningIcon className="mt-1 size-3 shrink-0" />
-                  <span>{localLoginHint(provider, t)}</span>
+                  <span>
+                    <LocalLoginHint provider={provider} onAddEnv={onAddEnv} />
+                  </span>
                 </span>
               )}
               {!isLocal && usage === "login_expired" &&
