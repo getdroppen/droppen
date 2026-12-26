@@ -183,10 +183,10 @@ test("the questions are one accordion: closed until asked, one panel at a time, 
     assert.ok(words.includes(line), `missing: ${line}`);
   }
   assert.doesNotMatch(words, /we can't read your sessions/i);
-  assert.match(faq, /<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>the security page<\/a>/);
+  assert.match(faq, /<p class="max-w-prose text-base leading-6 text-muted">It is just as safe on every plan:[^<]*<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>the security page<\/a>/);
   for (const lng of ["zh-CN", "zh-TW", "ja"]) {
     const localizedFaq = part(draw(lng), "faq");
-    assert.match(localizedFaq, /<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>/, lng);
+    assert.match(localizedFaq, /<p class="max-w-prose text-base leading-6 text-muted">[^<]*<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>/, lng);
     assert.doesNotMatch(localizedFaq, /<security>|<\/security>/, lng);
   }
 });
@@ -486,7 +486,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
 test("the privacy notice names the providers that run parts of the service, where, and how long each kind of data stays", () => {
   const words = text(drawPrivacy("en"));
   for (const line of [
-    "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them can read what is end-to-end encrypted.",
+    "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them holds a key to your end-to-end encrypted sessions. In a browser you also trust the page code, which Cloudflare builds and hosts for us: the security page explains the limits. Bark, if you set it up, gets its notifications unencrypted.",
     `Railway, in Singapore, hosts Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app, api.droppen.app and the relay it hosts, for up to ${PROVIDER_LOG_DAYS} days.`,
     "PlanetScale runs our database (Postgres), in Sydney.",
     "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them.",

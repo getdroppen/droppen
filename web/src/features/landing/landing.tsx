@@ -273,7 +273,7 @@ function Features() {
     {
       icon: LaptopIcon,
       title: t("Read offline"),
-      body: t("When your computer is online, an encrypted copy of your recent sessions is kept on Droppen Hub, which has no key to open it. If the computer shuts down or goes offline, you can still read the last {{free}} days ({{pro}} on Pro) on your phone.", { free: free.retentionDays, pro: pro.retentionDays }),
+      body: t("While your computer is online, it saves an encrypted copy of the recent sessions you started through Droppen to Droppen Hub, which has no key to open it. When the computer is off or offline, you can still read the last {{free}} days ({{pro}} on Pro) on your phone.", { free: free.retentionDays, pro: pro.retentionDays }),
     },
     { icon: PlusSquareIcon, title: t("Start a session from your phone"), body: t("Pick an agent, choose a computer and a folder, attach screenshots, and start a task from your phone.") },
     { icon: FolderOpenIcon, title: t("Browse files and terminals"), body: t("Browse project folders on your computers, inspect code changes, and open a terminal on the computer, all from your phone's browser.") },

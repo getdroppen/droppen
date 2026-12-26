@@ -121,7 +121,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         id="processing"
         label={t("Providers and retention")}
         title={t("Who else handles it, and for how long")}
-        lead={t("These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them can read what is end-to-end encrypted.")}
+        lead={t("These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them holds a key to your end-to-end encrypted sessions. In a browser you also trust the page code, which Cloudflare builds and hosts for us: the security page explains the limits. Bark, if you set it up, gets its notifications unencrypted.")}
         left={{
           title: t("Our providers"),
           items: [

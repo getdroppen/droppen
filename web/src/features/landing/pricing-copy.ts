@@ -322,10 +322,10 @@ const LINES: readonly CopyRow[] = [
   ["Providers and retention", "服务商与保存期限", "服務商與保存期限", "委託先と保管期間"],
   ["Who else handles it, and for how long", "还有谁经手，保存多久", "還有誰經手，保存多久", "ほかに誰が扱い、どれだけ保管するか"],
   [
-    "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them can read what is end-to-end encrypted.",
-    "这些服务替我们运行 Droppen 的一部分，或在你使用时接收数据。和我们的服务器一样，它们都读不了端到端加密的内容。",
-    "這些服務替我們運行 Droppen 的一部分，或在你使用時接收資料。和我們的伺服器一樣，它們都讀不了端對端加密的內容。",
-    "これらのサービスが Droppen の一部を私たちに代わって動かしているか、あなたの利用時にデータを受け取ります。私たちのサーバーと同じく、どれもエンドツーエンド暗号化された内容は読めません。",
+    "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them holds a key to your end-to-end encrypted sessions. In a browser you also trust the page code, which Cloudflare builds and hosts for us: the security page explains the limits. Bark, if you set it up, gets its notifications unencrypted.",
+    "这些服务替我们运行 Droppen 的一部分，或在你使用时接收数据。和我们的服务器一样，它们都不持有你端到端加密会话的密钥。在浏览器里，你还需要信任由 Cloudflare 为我们构建并托管的页面代码：安全页说明了其中的局限。如果你配置了 Bark，它收到的是未加密的通知。",
+    "這些服務替我們運行 Droppen 的一部分，或在你使用時接收資料。和我們的伺服器一樣，它們都不持有你端對端加密工作階段的金鑰。在瀏覽器裡，你還需要信任由 Cloudflare 為我們建置並託管的頁面程式碼：安全頁說明了其中的局限。如果你設定了 Bark，它收到的是未加密的通知。",
+    "これらのサービスは Droppen の一部を私たちに代わって動かしているか、あなたの利用時にデータを受け取ります。私たちのサーバーと同じく、どれもエンドツーエンド暗号化されたセッションの鍵を持ちません。ブラウザでは、Cloudflare が私たちのためにビルドしてホストするページのコードも信頼することになります。その限界はセキュリティページで説明しています。Bark を設定している場合、Bark には暗号化されていない通知が届きます。",
   ],
   ["Our providers", "我们的服务商", "我們的服務商", "委託先"],
   [

@@ -231,7 +231,8 @@ test("the web-delivery gap is said plainly: a modified page can do anything the 
   assert.ok(words.includes("if the Hub also freezes every other full device on that same head, they keep vouching for it, and a removed device keeps control until one of them notices it is frozen"));
   assert.ok(words.includes("and longer if it also freezes every other full device on the same head until one of them notices"));
   // §4.3 names the three relay locations and explains probing to all listed relays.
-  assert.ok(words.includes("Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay has none of your keys."));
+  assert.ok(words.includes("Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay holds no key to your data."));
+  assert.ok(words.includes("Random account and device ids, both ends' IP addresses, and your browser's User-Agent."));
   assert.ok(text(draw("zh-CN")).includes("Droppen 运行三台中继，分别位于 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）"));
 });
 

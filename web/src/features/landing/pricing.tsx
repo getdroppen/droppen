@@ -188,13 +188,13 @@ function linkSecurity(line: string): ReactNode {
   const m = /^(.*?)<security>([^<]+)<\/security>(.*)$/.exec(line);
   if (!m) return line;
   return (
-    <>
+    <p className="max-w-prose text-base leading-6 text-muted">
       {m[1]}
       <TextLink {...publicLink(SECURITY_PATH)} data-testid="pricing-faq-security">
         {m[2]}
       </TextLink>
       {m[3]}
-    </>
+    </p>
   );
 }
 
