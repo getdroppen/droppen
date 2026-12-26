@@ -459,8 +459,8 @@ test("reconnect drops keys typed before and during reconnect replay and suppress
   ctx.pendingReplays.shift()!();
   await ctx.flushTermWrites();
 
-  ctx.term.input("live-before-drop");
-  assert.deepEqual(first.keys(), ["live-before-drop"]);
+  ctx.term.input("live-before-drop\r");
+  assert.deepEqual(first.keys(), ["live-before-drop\r"]);
 
   // Reconnect via stale resume while user is typing a command.
   ctx.resume(1);
@@ -1104,4 +1104,241 @@ test("pre-mount tracker detaches listeners on take/cancel, stores no text, and a
   assert.equal(winListeners.get("keydown")?.size, 0, "keydown listener detached when focus moves to an input");
   assert.equal(docListeners.get("focusin")?.size, 0, "focusin listener detached when focus moves to an input");
   assert.equal(tracker2.take(), null, "record voided after focus moved to another input");
+});
+
+test("mid-line disconnect with dropped keys suppresses Enter and follow-up commands across reconnect, clearing after 1 s attached idle", async (t) => {
+  const ctx = setupRealTerminal(t, { holdReplay: true });
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  first.frame("$ ");
+  ctx.pendingReplays.shift()!();
+  await ctx.flushTermWrites();
+
+  // Half-line already sent to the shell (no Enter).
+  ctx.term.input("echo h00 alph");
+  assert.deepEqual(first.keys(), ["echo h00 alph"]);
+
+  // Disconnect while user finishes the first command with Enter and types a second full command.
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("a beta");
+  ctx.term.input("\r");
+  ctx.term.input("echo h02 alpha beta gamma");
+  ctx.term.input("\r");
+
+  // Reconnect replay finishes.
+  second.frame("$ echo h00 alph");
+  ctx.pendingReplays.shift()!();
+  await ctx.flushTermWrites();
+
+  // Immediately continuing after reconnect: Enter does NOT clear residual-line suppression.
+  ctx.wait(100);
+  ctx.term.input("echo h03");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), [], "nothing is spliced onto the half-line left on the shell");
+
+  // 999 ms after last dropped key is still suppressed.
+  ctx.wait(PARTIAL_COMMAND_IDLE_MS - 1);
+  ctx.term.input("still-dropped");
+  assert.deepEqual(second.keys(), []);
+
+  // Full 1 s pause after last dropped key clears suppression.
+  ctx.wait(PARTIAL_COMMAND_IDLE_MS);
+  ctx.term.input("echo ok");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), ["echo ok", "\r"]);
+});
+
+test("mid-line disconnect: offline Ctrl-C does not clear, while post-attach Ctrl-C sends and clears residual-line suppression", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+
+  ctx.term.input("echo partial ");
+  assert.deepEqual(first.keys(), ["echo partial "]);
+
+  // Disconnect: Ctrl-C while disconnected is dropped and must NOT clear residual-line state.
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("\x03");
+  ctx.term.input("echo spliced");
+  ctx.term.input("\r");
+
+  second.frame("$ echo partial ");
+  await ctx.flushTermWrites();
+
+  // Immediately after attach, normal typing + Enter stays suppressed.
+  ctx.wait(100);
+  ctx.term.input("echo blocked");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), [], "offline Ctrl-C must not clear residual-line suppression");
+
+  // Pressing Ctrl-C once attached sends Ctrl-C (clearing the shell's line) and clears suppression.
+  ctx.wait(100);
+  ctx.term.input("\x03");
+  assert.deepEqual(second.keys(), ["\x03"], "post-attach Ctrl-C is sent through to clear the residual line");
+
+  // Next command immediately after Ctrl-C goes through whole.
+  ctx.term.input("echo clean");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), ["\x03", "echo clean", "\r"]);
+});
+
+test("mid-line disconnect with a 1.5 s offline pause still suppresses immediate post-attach typing until 1 s after attach", async (t) => {
+  // 1. Typing right after attach (after a 1.5 s offline pause) is still suppressed.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("echo a00 alpha beta");
+    assert.deepEqual(first.keys(), ["echo a00 alpha beta"]);
+
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    ctx.term.input(" gamma");
+
+    // Pause 1.5 s while STILL disconnected.
+    ctx.wait(1_500);
+
+    second.frame("$ echo a00 alpha beta");
+    await ctx.flushTermWrites();
+
+    // Immediately resume typing after attach: must NOT splice onto the residual line.
+    ctx.wait(100);
+    ctx.term.input(" alpha beta gamma");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), [], "1.5 s offline pause must not clear suppression before user sees the attached screen");
+
+    // Pausing 1 s after the last dropped key clears suppression.
+    ctx.wait(PARTIAL_COMMAND_IDLE_MS);
+    ctx.term.input("pwd");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["pwd", "\r"]);
+  }
+
+  // 2. Waiting 1 s AFTER attach + replay completes clears suppression.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("echo a00");
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    ctx.term.input(" lost");
+    ctx.wait(1_500);
+
+    second.frame("$ echo a00");
+    await ctx.flushTermWrites();
+
+    // Wait 999 ms after attach: still suppressed? Wait full 1000 ms after attach: clears!
+    ctx.wait(PARTIAL_COMMAND_IDLE_MS);
+    ctx.term.input(" ok");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), [" ok", "\r"]);
+  }
+});
+
+test("initial-connect flushed half-line counts as mid-line sent on a subsequent disconnect", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+
+  // Buffer a half-line during initial dial and flush it on first attach.
+  ctx.term.input("echo early ");
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+  assert.deepEqual(first.keys(), ["echo early "]);
+
+  // Disconnect and drop Enter + next command.
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("rest");
+  ctx.term.input("\r");
+  second.frame("$ echo early ");
+  await ctx.flushTermWrites();
+
+  // Must not splice next command onto the flushed half-line.
+  ctx.wait(100);
+  ctx.term.input("echo next");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), []);
+});
+
+test("mid-line disconnect with no dropped keys preserves immediate post-attach typing without losing a key", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+
+  ctx.term.input("echo half ");
+  assert.deepEqual(first.keys(), ["echo half "]);
+
+  // Disconnect with no user keys dropped (mouse reports do not count).
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("\x1b[<35;10;5M");
+  second.frame("$ echo half ");
+  await ctx.flushTermWrites();
+
+  // Immediately finish typing the line: zero keys lost.
+  ctx.term.input("rest");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), ["rest", "\r"]);
+});
+
+test("disconnect after a finished line still clears partial suppression on Enter", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Line ended with Enter before disconnect.
+  ctx.term.input("echo done");
+  ctx.term.input("\r");
+  assert.deepEqual(first.keys(), ["echo done", "\r"]);
+
+  // Disconnect, drop a whole line ending in Enter.
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("echo dropped");
+  ctx.term.input("\r");
+  second.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Next command immediately after attach goes through whole.
+  ctx.wait(100);
+  ctx.term.input("echo next");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), ["echo next", "\r"]);
 });

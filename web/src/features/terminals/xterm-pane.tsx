@@ -333,6 +333,7 @@ export function linkTerminal({
   /** Let go of the current dial, wherever it is: its ticket and its socket are heard no more. */
   const drop = () => {
     early.failInitialDial();
+    early.onDisconnect();
     dial += 1;
     ticket?.abort();
     ticket = null;
@@ -467,6 +468,7 @@ export function linkTerminal({
     ws.onclose = () => {
       if (!current()) return;
       early.failInitialDial();
+      early.onDisconnect();
       socket = null;
       attached = false;
       unwait();

@@ -799,6 +799,10 @@ export class MockTerminalSocket implements SocketLike {
         } else {
           this.onmessage?.({ data: `${out}\r\n$ ` });
         }
+      } else if (ch === "\x03") {
+        flushEcho();
+        this.lineBuffer = "";
+        this.onmessage?.({ data: "^C\r\n$ " });
       } else if (ch === "\x7f" || ch === "\b") {
         flushEcho();
         if (this.lineBuffer.length > 0) {
@@ -944,6 +948,10 @@ export function createMockServer(
     receivedInput: () => terminalReceivedInputs.join(""),
     clearReceivedInput: () => {
       terminalReceivedInputs.length = 0;
+    },
+    dropConnections: () => {
+      for (const ts of [...termSockets]) ts.close();
+      termSockets.clear();
     },
   };
   (
