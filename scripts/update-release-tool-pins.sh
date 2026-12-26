@@ -103,6 +103,9 @@ for PLATFORM in "${MAC_PLATFORMS[@]}"; do
   pin cargo-about "$ABOUT" EmbarkStudios/cargo-about "$ABOUT" "cargo-about-$ABOUT-$PLATFORM.tar.gz"
   pin tauri-cli "$TAURI" tauri-apps/tauri "tauri-cli-v$TAURI" "cargo-tauri-$PLATFORM.zip"
 done
+for PLATFORM in x86_64-unknown-linux-musl; do
+  pin cargo-about "$ABOUT" EmbarkStudios/cargo-about "$ABOUT" "cargo-about-$ABOUT-$PLATFORM.tar.gz"
+done
 for PLATFORM in "${LINUX_PLATFORMS[@]}"; do
   pin tauri-cli "$TAURI" tauri-apps/tauri "tauri-cli-v$TAURI" "cargo-tauri-$PLATFORM.tgz"
 done
