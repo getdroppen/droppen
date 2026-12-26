@@ -310,7 +310,7 @@ function PairingAttempt({
     if (state.kind === "offer") {
       return (
         <div className="flex flex-col gap-2">
-          <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open {{app}} → my devices → add a browser or phone, and scan this code — or paste its text there.", { app: appHost() })}</p>
+          <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.", { app: appHost() })}</p>
           <QrCode text={state.text} label={t("pairing code for this device")} />
           <code data-testid="pairing-text" className="max-h-16 overflow-y-auto rounded-sm border border-border bg-raised p-2 font-mono text-2xs break-all text-fg select-all">
             {state.text}
@@ -412,7 +412,7 @@ export function CodeShown({
   const lastCode = codeLeftMs !== null && windowLeftMs !== null && windowLeftMs < codeLeftMs;
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open {{app}} → my devices → add a browser or phone → enter a code, and type:", { app: appHost() })}</p>
+      <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:", { app: appHost() })}</p>
       <div data-testid="pairing-code" className="rounded-md border border-border p-4 text-center font-mono text-[40px] leading-none font-semibold tracking-[0.12em] text-fg select-all max-md:text-[32px]">
         {state.code.slice(0, 4)} {state.code.slice(4)}
       </div>

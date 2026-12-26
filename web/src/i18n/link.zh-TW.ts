@@ -59,7 +59,9 @@ export const linkZhTW: Record<string, string> = {
   "already in your account": "已在你的帳號中",
   "This device has joined your account ({{id}}). It comes online in a moment.": "這台裝置已加入你的帳號（{{id}}），很快就會上線。",
   "On your phone, open {{app}} and sign in with the same account.": "在手機上開啟 {{app}}，用同一個帳號登入。",
-  "Then approve your phone in my devices on this device.": "然後在這台裝置的「我的裝置」中核准手機。",
+  "1. On your phone, open {{app}} and sign in with the same account.": "1. 在手機上開啟 {{app}}，用同一個帳號登入。",
+  "2. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in.":
+    "2. 在這裡開啟 我的裝置 → 新增裝置 → 新增瀏覽器或手機，依提示讓手機加入。",
   "QR code for {{app}}": "{{app}} 的 QR 碼",
   "open my devices": "開啟「我的裝置」",
   "Add this device to the Droppen account {{email}}": "將這台裝置加入 Droppen 帳號 {{email}}",

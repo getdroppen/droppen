@@ -305,10 +305,7 @@ export function appHost(): string {
   const app = state.hosts?.app ?? (state.hosts ? webOf(state.hosts.origin) : null);
   if (app) return new URL(app).host;
   try {
-    if (hubOrigin()) {
-      if (globalThis.location?.host) return globalThis.location.host;
-      if (globalThis.location?.origin && globalThis.location.origin !== "null") return new URL(globalThis.location.origin).host;
-    }
+    if (hubOrigin() && globalThis.location?.host) return globalThis.location.host;
   } catch {
     // no document
   }

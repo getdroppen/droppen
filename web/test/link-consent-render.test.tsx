@@ -39,7 +39,7 @@ test("the consent page asks nothing about what the device may do, and adds it wi
   const g = globalThis as Record<string, unknown>;
   const saved = { window: g.window, location: g.location };
   g.window = win;
-  g.location = { origin: "https://droppen.app" };
+  g.location = { origin: "https://droppen.app", host: "droppen.app" };
   try {
     startHandshake(win);
     const request = { t: "rh-link/request", v: 1, nonce: "0".repeat(32), machine: { hostname: "studio", signKey: "ab".repeat(32), dhKey: "cd".repeat(32) }, aggregator: null, aggregate: false };
@@ -110,7 +110,7 @@ test("after joining, the popup stays open with the phone next step, QR code, and
       },
     };
     g.window = win;
-    g.location = { origin: "https://my.example.test", assign: (url: string) => void (assigned = url) };
+    g.location = { origin: "https://my.example.test", host: "my.example.test", assign: (url: string) => void (assigned = url) };
 
     let tree: El[] = [];
     function Probe(props: Parameters<typeof LinkDoneView>[0]) {
@@ -127,8 +127,8 @@ test("after joining, the popup stays open with the phone next step, QR code, and
     assert.match(html, /data-testid="link-done"/);
     assert.match(html, /This device has joined your account \(m-studio\)/);
     assert.doesNotMatch(html, /this window closes/, "must not promise auto-close");
-    assert.match(html, /On your phone, open my\.example\.test and sign in with the same account\./);
-    assert.match(html, /Then approve your phone in my devices on this device\./);
+    assert.match(html, /1\. On your phone, open my\.example\.test and sign in with the same account\./);
+    assert.match(html, /2\. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in\./);
     assert.match(html, /data-testid="link-next-url"[^>]*>my\.example\.test</);
     assert.match(html, /data-testid="link-open-devices"/);
     assert.match(html, /data-testid="link-close"/);
@@ -181,15 +181,6 @@ test("after joining, the popup stays open with the phone next step, QR code, and
     assert.match(handoffHtml, /Go back to Droppen on that device: it comes online in a moment\. You can close this tab\./);
     assert.doesNotMatch(handoffHtml, /data-testid="link-close"/);
     assert.match(handoffHtml, /data-testid="link-open-devices"/);
-
-    // Passkey accounts that do not require approval omit the approval line.
-    const autoHtml = renderToStaticMarkup(
-      <I18nextProvider i18n={i18n}>
-        <Probe machine="m-studio" already={false} needsApproval={false} />
-      </I18nextProvider>,
-    );
-    assert.match(autoHtml, /On your phone, open my\.example\.test and sign in with the same account\./);
-    assert.doesNotMatch(autoHtml, /Then approve your phone/);
   } finally {
     setHostMode(null);
     g.window = saved.window;

@@ -59,7 +59,9 @@ export const linkJa: Record<string, string> = {
   "already in your account": "すでにアカウントに追加済みです",
   "This device has joined your account ({{id}}). It comes online in a moment.": "このデバイスをアカウントに追加しました（{{id}}）。まもなくオンラインになります。",
   "On your phone, open {{app}} and sign in with the same account.": "スマートフォンで {{app}} を開き、同じアカウントでサインインしてください。",
-  "Then approve your phone in my devices on this device.": "その後、このデバイスのマイデバイスでスマートフォンを承認してください。",
+  "1. On your phone, open {{app}} and sign in with the same account.": "1. スマートフォンで {{app}} を開き、同じアカウントでサインインします。",
+  "2. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in.":
+    "2. ここで マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 を開き、手順に沿ってスマートフォンを追加します。",
   "QR code for {{app}}": "{{app}} の QR コード",
   "open my devices": "マイデバイスを開く",
   "Add this device to the Droppen account {{email}}": "このデバイスを Droppen アカウント {{email}} に追加",

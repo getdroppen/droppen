@@ -504,21 +504,15 @@ function InProgress({
 }
 
 function hubWebDisplay(hubWeb: string): { host: string; href: string } | null {
-  const text = hubWeb.trim();
-  if (!text) return null;
-  try {
-    const url = new URL(text);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    return { host: url.host, href: url.origin };
-  } catch {
-    return null;
-  }
+  const origin = hubWebOrigin(hubWeb);
+  if (!origin) return null;
+  return { host: new URL(origin).host, href: origin };
 }
 
 function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus; onAggregator: (enabled: boolean) => void; aggregatorBusy: boolean }) {
   const { t } = useTranslation();
   const link = status.link;
-  const hubTarget = useMemo(() => hubWebDisplay(status.hubWeb || hubWebOrigin(status.hub) || ""), [status.hub, status.hubWeb]);
+  const hubTarget = useMemo(() => hubWebDisplay(status.hubWeb), [status.hubWeb]);
   const hubClockSkew = link?.refusalCode === "clock_skew";
   const hubSkewMs = typeof link?.clockSkewMs === "number" && Number.isFinite(link.clockSkewMs) ? link.clockSkewMs : null;
   const relaySkewMs =

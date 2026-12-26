@@ -220,19 +220,42 @@ function primeHandoffTab(tab: Window | null, text: string): void {
   }
 }
 
+/** Key prefix for remembering a finished link popup across reloads of the same nonce. */
+const DONE_STORAGE_PREFIX = "droppen:link-done:v1:";
+
+function rememberDone(nonce: string, machine: string, already: boolean): void {
+  try {
+    sessionStorage.setItem(`${DONE_STORAGE_PREFIX}${nonce}`, JSON.stringify({ machine, already }));
+  } catch {
+    // storage unavailable
+  }
+}
+
+function recallDone(nonce: string): { machine: string; already: boolean } | null {
+  try {
+    const raw = sessionStorage.getItem(`${DONE_STORAGE_PREFIX}${nonce}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const { machine, already } = parsed as { machine?: unknown; already?: unknown };
+    if (typeof machine !== "string" || typeof already !== "boolean") return null;
+    return { machine, already };
+  } catch {
+    return null;
+  }
+}
+
 /** What the popup shows once the device has joined the account: stays open with the next step on the phone. */
 export function LinkDoneView({
   machine,
   already,
   handoff = false,
-  needsApproval = true,
   onClose = () => window.close(),
   onOpenDevices,
 }: {
   machine: string;
   already: boolean;
   handoff?: boolean;
-  needsApproval?: boolean;
   onClose?: () => void;
   onOpenDevices?: () => void;
 }) {
@@ -272,10 +295,10 @@ export function LinkDoneView({
         </Note>
         <div className="flex flex-col gap-2.5 rounded-md border border-border p-3" data-testid="link-next-step">
           <CapsLabel>{t("next step")}</CapsLabel>
-          <p className="text-sm leading-5 text-fg">
-            {t("On your phone, open {{app}} and sign in with the same account.", { app })}
-            {needsApproval && <> {t("Then approve your phone in my devices on this device.")}</>}
-          </p>
+          <ol className="flex flex-col gap-1.5 text-sm leading-5 text-fg">
+            <li>{t("1. On your phone, open {{app}} and sign in with the same account.", { app })}</li>
+            <li>{t("2. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in.")}</li>
+          </ol>
           <div className="flex flex-col items-center gap-1.5">
             <QrCode text={appHref} label={t("QR code for {{app}}", { app })} testId="link-next-qr" className="max-w-36" />
             <code data-testid="link-next-url" className="font-mono text-xs text-fg select-all">
@@ -333,6 +356,7 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
   const handoff = hs.handoff;
   const expired = handoff !== null && Date.now() > handoff.expiresMs + HANDOFF_SKEW_MS;
   const request = hs.request;
+  const recalledDone = useMemo(() => (request ? recallDone(request.nonce) : null), [request]);
   const tier = useMemo(() => (hs.cb ? callbackTier(hs.cb, location.origin, hubHosts()) : "refuse"), [hs.cb]);
   const email = me?.view?.email.address ?? "";
 
@@ -394,6 +418,7 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
   })();
   const env = browserEnv();
   const finish = (machine: string, already: boolean) => {
+    rememberDone(request.nonce, machine, already);
     toOpener({ t: "rh-link/done", v: 1, nonce: request.nonce, account: account.account, email, machine, aggregator: null });
     setStep({ kind: "done", machine, already });
     if (handoff) {
@@ -515,9 +540,9 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
     );
   }
 
-  if (step.kind === "done") {
-    const needsApproval = !(account.passkeySlots?.().some((s) => s.slot.selfActivate) ?? false);
-    return <LinkDoneView machine={step.machine} already={step.already} handoff={handoff !== null} needsApproval={needsApproval} />;
+  const done = step.kind === "done" ? step : step.kind === "consent" ? recalledDone : null;
+  if (done) {
+    return <LinkDoneView machine={done.machine} already={done.already} handoff={handoff !== null} />;
   }
 
   // Expired only stops a consent not given yet: an adding under way finishes.

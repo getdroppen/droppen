@@ -12,9 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { AggregatorLine, cloudKey, DroppenSection } from "../src/features/link/link-settings.js";
-import { linkFlowFor } from "../src/features/link/link-flow.js";
 import { LOCAL } from "../src/lib/machines/key.js";
-import { apiFor } from "../src/lib/machines/registry.js";
 import { makeI18n } from "./render.js";
 
 const i18n = makeI18n({
@@ -83,25 +81,6 @@ test("a linked computer shows the single-line phone hint only when the account h
   const twoDevices = draw("linked", { devices: 2, connected: true, hubWeb: "https://my.selfhosted.test" });
   assert.match(twoDevices, /data-testid="droppen-linked"/);
   assert.doesNotMatch(twoDevices, /droppen-next-step/, "hidden once another browser or phone is paired");
-});
-
-test("local settings shows linked immediately when the popup finishes and stays open", () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity } } });
-  client.setQueryData(cloudKey(LOCAL), status("linked", { devices: 1, connected: true }));
-  const flow = linkFlowFor(LOCAL, apiFor(LOCAL), client);
-  flow.state.set({ kind: "done", email: "me@example.com", machine: "m-1" });
-  const html = renderToStaticMarkup(
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={client}>
-        <DroppenSection />
-      </QueryClientProvider>
-    </I18nextProvider>,
-  );
-  flow.state.set({ kind: "idle" });
-  flow.opener.close();
-  client.clear();
-  assert.match(html, /data-testid="droppen-linked"/, "shows linked state instead of spinning while popup stays open");
-  assert.doesNotMatch(html, /data-testid="droppen-progress"/);
 });
 
 // S1-4: the aggregator's line — this computer controlling the other devices

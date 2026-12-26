@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { type FakeNode, find, installLiveDom, waitFor } from "./live-dom.js";
 
-Object.assign(globalThis, { location: { pathname: "/", search: "", hash: "", reload: () => undefined, replace: () => undefined } });
+Object.assign(globalThis, { location: { host: "droppen.app", pathname: "/", search: "", hash: "", reload: () => undefined, replace: () => undefined } });
 const container = installLiveDom();
 
 const { createRoot } = await import("react-dom/client");
@@ -343,15 +343,15 @@ test("the pairing screen includes the configured app address on both QR and code
   setHostMode({ origin: "wss://api.selfhosted.test", app: "https://my.selfhosted.test", site: null, apexMode: "app" }, "app");
   try {
     const codeEn = text(await draw(<CodeShown state={{ kind: "code", code: "12345678", fingerprint: "ABCD-EFGH", expiresMs: 0 }} again={false} codeLeftMs={5 * MIN} windowLeftMs={25 * MIN} onRestart={noop} />, "en"));
-    assert.ok(codeEn.includes("open my.selfhosted.test → my devices → add a browser or phone → enter a code"), codeEn);
+    assert.ok(codeEn.includes("open my.selfhosted.test → my devices → add a device → add a browser or phone → enter a code"), codeEn);
     const codeZh = text(await draw(<CodeShown state={{ kind: "code", code: "12345678", fingerprint: "ABCD-EFGH", expiresMs: 0 }} again={false} codeLeftMs={5 * MIN} windowLeftMs={25 * MIN} onRestart={noop} />, "zh-CN"));
-    assert.ok(codeZh.includes("打开 my.selfhosted.test → 我的设备 → 添加浏览器或手机 → 输入数字码"), codeZh);
+    assert.ok(codeZh.includes("打开 my.selfhosted.test → 我的设备 → 添加设备 → 添加浏览器或手机 → 输入数字码"), codeZh);
 
     const { account } = browser({ registeredAgoMs: 2 * MIN });
     const m = await mount(<PairingScreen account={account} onPaired={noop} onPending={noop} onSignOut={noop} />, "en");
     try {
       await waitFor(() => m.shown().includes("scan this code"));
-      assert.ok(m.shown().includes("open my.selfhosted.test → my devices → add a browser or phone"), m.shown());
+      assert.ok(m.shown().includes("open my.selfhosted.test → my devices → add a device → add a browser or phone"), m.shown());
     } finally {
       m.root.unmount();
     }

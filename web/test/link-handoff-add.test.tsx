@@ -16,15 +16,20 @@ import test from "node:test";
 import { installLiveDom, until, walk } from "./live-dom.js";
 
 // The page is droppen.app's `/link`.
-(globalThis as { location?: unknown }).location = { origin: "https://droppen.app", pathname: "/link", hash: "", search: "", href: "https://droppen.app/link" };
+(globalThis as { location?: unknown }).location = { origin: "https://droppen.app", host: "droppen.app", pathname: "/link", hash: "", search: "", href: "https://droppen.app/link" };
 const container = installLiveDom();
 const flush = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
+const { I18nextProvider, initReactI18next } = await import("react-i18next");
 await i18next.use(initReactI18next).init({ lng: "en", resources: {}, keySeparator: false, nsSeparator: false, interpolation: { escapeValue: false } });
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRoot } = await import("react-dom/client");
 const { handoffHandshake, LinkFlow, setHandshakeForTest } = await import("../src/features/link/link-popup.js");
+const { cloudKey, DroppenSection } = await import("../src/features/link/link-settings.js");
+const { linkFlowFor } = await import("../src/features/link/link-flow.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+const { apiFor } = await import("../src/lib/machines/registry.js");
 type HandoffRequest = import("../src/features/link/handoff.js").HandoffRequest;
 type CloudAccount = import("../src/lib/hub/account.js").CloudAccount;
 type HubLink = import("../src/lib/hub/link.js").HubLink;
@@ -156,7 +161,8 @@ test("cancelled while the code is issued: the code goes nowhere and the tab clos
   assert.equal(tabs[0].closed, true);
 });
 
-test("popup finish posts rh-link/done immediately and stays open without scheduling window.close", async (t) => {
+test("popup finish posts rh-link/done immediately, stays open, and restores done on reload for the same nonce", async (t) => {
+  sessionStorage.clear();
   const posted: { message: { t: string }; origin: string }[] = [];
   let closed = 0;
   const savedOpener = Object.getOwnPropertyDescriptor(window, "opener");
@@ -180,16 +186,16 @@ test("popup finish posts rh-link/done immediately and stays open without schedul
     chain: null,
     fingerprint: async () => fp,
     machine: (id: string) => (id === "m-1" ? { signKey, dhKey } : undefined),
-    passkeySlots: () => [],
   } as unknown as CloudAccount;
-  setHandshakeForTest({
-    state: "ready",
+  const nonce = "f".repeat(32);
+  const handshake = {
+    state: "ready" as const,
     handoff: null,
     cb: "http://127.0.0.1:51234",
     request: {
-      t: "rh-link/request",
-      v: 1,
-      nonce: "f".repeat(32),
+      t: "rh-link/request" as const,
+      v: 1 as const,
+      nonce,
       machine: {
         hostname: "laptop",
         signKey: "11".repeat(32),
@@ -200,11 +206,13 @@ test("popup finish posts rh-link/done immediately and stays open without schedul
       aggregate: false,
     },
     opener: null,
-  });
-  const root = createRoot(container as never);
+  };
+  setHandshakeForTest(handshake);
+  let root = createRoot(container as never);
   t.after(() => {
     globalThis.setTimeout = savedSetTimeout;
     root.unmount();
+    sessionStorage.clear();
     window.close = savedClose;
     if (savedOpener) Object.defineProperty(window, "opener", savedOpener);
     else delete (window as unknown as Record<string, unknown>).opener;
@@ -224,4 +232,51 @@ test("popup finish posts rh-link/done immediately and stays open without schedul
   assert.equal(closed, 0, "popup stays open until user clicks open my devices or close");
   assert.ok(byTestId("link-open-devices"));
   assert.ok(byTestId("link-close"));
+  // Only machine name and already flag are persisted in sessionStorage (no keys or secrets).
+  const stored = sessionStorage.getItem(`droppen:link-done:v1:${nonce}`);
+  assert.deepEqual(stored ? JSON.parse(stored) : null, { machine: "m-1", already: true });
+
+  // Simulating a reload of the popup: opener re-sends the same nonce, popup goes straight back to done.
+  root.unmount();
+  setHandshakeForTest(handshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={enrolledAccount} link={null as unknown as HubLink} />);
+  await until("reloaded done screen", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
+  assert.equal(byTestId("link-confirm"), undefined, "must not ask to add the same device again after reload");
+});
+
+test("DroppenSection resets a done link flow to idle once cloud status is linked", async (t) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(cloudKey(LOCAL), {
+    state: "linked",
+    localAuth: true,
+    canManage: true,
+    hub: "wss://hub.example",
+    hubWeb: "https://my.example.test",
+    owner: "me",
+    remoteAccess: [],
+    aggregator: { enabled: false },
+    account: { id: "a-1", email: "me@example.com", fingerprint: "aa bb" },
+    machine: { hostname: "laptop", id: "m-1", fingerprint: "cc dd" },
+    link: { running: true, connected: true, sinceMs: null, error: null, refused: null, alarms: [], machines: 1, devices: 1 },
+  });
+  const flow = linkFlowFor(LOCAL, apiFor(LOCAL), client);
+  flow.state.set({ kind: "done", email: "me@example.com", machine: "m-1" });
+  const root = createRoot(container as never);
+  t.after(() => {
+    root.unmount();
+    flow.state.set({ kind: "idle" });
+    flow.opener.close();
+    client.clear();
+  });
+  root.render(
+    <I18nextProvider i18n={i18next}>
+      <QueryClientProvider client={client}>
+        <DroppenSection />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  await until("done flow reset to idle", () => flow.state.get().kind === "idle" && byTestId("droppen-section")?.getAttribute("data-flow") === "idle");
+  assert.ok(byTestId("droppen-linked"), "shows linked table immediately");
+  assert.equal(byTestId("droppen-progress"), undefined, "does not spin while popup stays open");
 });

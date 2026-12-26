@@ -189,7 +189,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "届いた鍵を検証できませんでした。使用しません",
   "pairing stopped": "ペアリングを中止しました",
   "start again": "やり直す",
-  "On a device already in this account, open {{app}} → my devices → add a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → マイデバイス → ブラウザかスマートフォンを追加 → コードを入力 を開き、次を入力してください：",
+  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 → コードを入力 を開き、次を入力してください：",
   "code entered on the other device; waiting for it to confirm…": "もう一方のデバイスでコードが入力されました。確認を待っています…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "コードの入力を待っています：残り {{time}}、1 回限り",
@@ -231,7 +231,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen はこのメールアドレスを受け付けませんでした。確認してもう一度お試しください",
   "Droppen did not accept what was typed: check it and try again": "Droppen が入力を受け付けませんでした。確認してもう一度お試しください",
   "the other device said the code was wrong? start again": "もう一方のデバイスでコードが違うと表示されましたか？やり直す",
-  "On a device already in this account, open {{app}} → my devices → add a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで {{app}} → マイデバイス → ブラウザかスマートフォンを追加 を開き、このコードを読み取るか、テキストを貼り付けてください。",
+  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 を開き、このコードを読み取るか、テキストを貼り付けてください。",
   "pairing code for this device": "このデバイスのペアリング用 QR コード",
   "copy the text": "テキストをコピー",
   "waiting for the other device…": "もう一方のデバイスを待っています…",

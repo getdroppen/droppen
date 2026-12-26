@@ -59,7 +59,9 @@ export const linkZhCN: Record<string, string> = {
   "already in your account": "已在你的账号中",
   "This device has joined your account ({{id}}). It comes online in a moment.": "这台设备已加入你的账号（{{id}}），马上就会上线。",
   "On your phone, open {{app}} and sign in with the same account.": "在手机上打开 {{app}}，用同一个账号登录。",
-  "Then approve your phone in my devices on this device.": "然后在这台设备的「我的设备」里批准手机。",
+  "1. On your phone, open {{app}} and sign in with the same account.": "1. 在手机上打开 {{app}}，用同一个账号登录。",
+  "2. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in.":
+    "2. 在这里打开 我的设备 → 添加设备 → 添加浏览器或手机，按提示让手机加入。",
   "QR code for {{app}}": "{{app}} 的二维码",
   "open my devices": "打开「我的设备」",
   "Add this device to the Droppen account {{email}}": "把这台设备加入 Droppen 账号 {{email}}",
