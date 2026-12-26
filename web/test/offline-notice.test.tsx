@@ -14,6 +14,9 @@ import { formatTime } from "../src/lib/format.js";
 import { ja } from "../src/i18n/ja.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
 import { zhTW } from "../src/i18n/zh-TW.js";
+import { cloudDevicesJa } from "../src/i18n/cloud-devices.ja.js";
+import { cloudDevicesZhCN } from "../src/i18n/cloud-devices.zh-CN.js";
+import { cloudDevicesZhTW } from "../src/i18n/cloud-devices.zh-TW.js";
 import { makeI18n, pageDraw } from "./render.js";
 
 const i18n = makeI18n({
@@ -100,8 +103,32 @@ test("the refusal notice says what to do: which devices to open, or making this 
   const unsaved = draw(<RefusalNotice refusal={{ kind: "unsaved" }} limited={false} others={[]} onDevices={none} />);
   assert.match(unsaved, /data-kind="unsaved"/);
   assert.ok(unsaved.includes("The device could not save its record of who connects to it, so it turned this browser away. Check that its disk is not full"), unsaved);
-  const wordless = draw(<RefusalNotice refusal={{ kind: "notAccepted", by: "relay", why: null }} limited={false} others={[]} onDevices={none} />);
+  const wordless = draw(<RefusalNotice refusal={{ kind: "notAccepted", by: "hub", why: null }} limited={false} others={[]} onDevices={none} />);
   assert.ok(wordless.includes("Reload the page; if it keeps happening, check my devices."));
+  const relayRefused = draw(
+    <RefusalNotice
+      refusal={{ kind: "notAccepted", by: "relay", why: "the ticket does not name that device" }}
+      limited={false}
+      others={[]}
+      onRetry={none}
+      onDevices={none}
+    />,
+  );
+  assert.ok(relayRefused.includes("This device does not accept this browser yet. Try again; if it keeps happening, check my devices."), relayRefused);
+  assert.match(relayRefused, /title="the ticket does not name that device"/, "raw relay reason kept in title");
+  assert.ok(!relayRefused.replace(/title="[^"]*"/, "").includes("the ticket does not name that device"), "raw relay reason not shown inline");
+  assert.match(relayRefused, /data-testid="channel-refused-retry"[^>]*>Try again<\/button>/, "Try again button rendered");
+  const relayLimited = draw(
+    <RefusalNotice
+      refusal={{ kind: "notAccepted", by: "relay", why: "the ticket does not name that device" }}
+      limited
+      others={[]}
+      onRetry={none}
+      onDevices={none}
+    />,
+  );
+  assert.ok(relayLimited.includes("This browser is a limited device of the account"), "limited device copy unchanged");
+  assert.match(relayLimited, /title="the ticket does not name that device"/);
 });
 
 test("every string the offline copy shows is translated", () => {
@@ -114,8 +141,14 @@ test("every string the offline copy shows is translated", () => {
     "the device is offline, and there is no copy of this session here yet",
     "the device is offline — this needs it to be online",
     "the device is offline — terminals need it",
+    "This device does not accept this browser yet. Try again; if it keeps happening, check my devices.",
+    "Try again",
   ];
-  for (const [name, table] of [["zh-CN", zhCN], ["zh-TW", zhTW], ["ja", ja]] as const) {
+  for (const [name, table] of [
+    ["zh-CN", { ...zhCN, ...cloudDevicesZhCN }],
+    ["zh-TW", { ...zhTW, ...cloudDevicesZhTW }],
+    ["ja", { ...ja, ...cloudDevicesJa }],
+  ] as const) {
     for (const key of keys) assert.ok(table[key], `${name} lacks "${key}"`);
     assert.ok(table["offline copy · as of {{time}}"]!.includes("{{time}}"), `${name} keeps the time`);
   }

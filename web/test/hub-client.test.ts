@@ -424,6 +424,10 @@ class FakeRelay {
   async received(socket: FakeRelaySocket, data: string | Uint8Array): Promise<void> {
     if (typeof data === "string") {
       const m = JSON.parse(data);
+      if (m.t === "ticket") {
+        socket.text({ t: "ticket_ok", expires_ms: Date.now() + 900_000 });
+        return;
+      }
       if (m.t !== "login") return;
       assert.equal(m.ticket, `TICKET-${this.id}`);
       const ok = await verifyHubLogin(

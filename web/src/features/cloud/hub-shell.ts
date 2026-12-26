@@ -427,6 +427,13 @@ export class HubMachine implements MachineDriver {
     this.controller.poke();
   }
 
+  /** Retry after a refusal by asking the Hub for one fresh relay ticket now. */
+  retryRefused(): void {
+    if (this.disposed) return;
+    this.channel.retryWithFreshTicket();
+    this.controller.poke();
+  }
+
   /** In view or held: something on the page is about it. */
   private get inUse(): boolean {
     return this.inView || this.holds > 0;
@@ -840,8 +847,10 @@ export class HubShell implements AppShell {
   private sync(): void {
     if (this.stopped) return;
     const want = this.active();
+    let added = false;
     for (const key of want) {
       if (this.held.has(key)) continue;
+      added = true;
       const machine = new HubMachine(key, this.opts, this.budget, this.pages);
       this.held.set(key, machine);
       openHubMachine(key, machine.transport, machine);
@@ -849,6 +858,7 @@ export class HubShell implements AppShell {
     }
     for (const key of [...this.held.keys()]) if (!want.includes(key)) this.remove(key);
     if (this.started) {
+      if (added) this.opts.relays.onHostAdded?.();
       // The account's main device, once this page's chain has it too.
       this.adopt(false);
       // An account that had no device that runs AI when the page started: its
