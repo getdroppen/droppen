@@ -808,7 +808,6 @@ function PaneLeafBody({
             ref={terminalWrapRef}
             role="region"
             aria-label={`${tr("Terminal")} · ${terminalMoveHint}`}
-            title={terminalMoveHint}
             aria-keyshortcuts={escapeAriaShortcut}
             className="min-h-0 flex-1"
           >

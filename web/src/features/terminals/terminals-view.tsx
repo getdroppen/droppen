@@ -377,7 +377,6 @@ export function TerminalsView() {
           ref={terminalAreaRef}
           role="region"
           aria-label={`${tr("Terminal")} · ${moveHint}`}
-          title={moveHint}
           aria-keyshortcuts={escapeAriaShortcut}
           className="min-h-0 flex-1"
         >

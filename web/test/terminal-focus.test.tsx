@@ -853,6 +853,11 @@ test("split pane terminal creation and selection focus the terminal and guard du
   });
   const splitTa = host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-split-1"] .xterm-helper-textarea')!;
   assert.equal(document.activeElement, splitTa, "bare F6 and Shift+F6 must not leave split-pane terminal");
+  const splitRegion = splitTa.closest<HTMLElement>('[role="region"]');
+  assert.ok(splitRegion, "split-pane terminal wrapped in an accessible region");
+  assert.equal(splitRegion.getAttribute("title"), null, "split-pane terminal container must not have hover title");
+  assert.equal(splitRegion.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
+  assert.match(splitRegion.getAttribute("aria-label") ?? "", /F6/);
 
   await act(async () => {
     dispatchEscapeChord(splitTa, currentIsMac());
@@ -914,10 +919,12 @@ test("bare F6 and Shift+F6 reach the terminal PTY while Cmd/Ctrl+Shift+F6 cycles
   const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-k"] .xterm-helper-textarea')!;
   assert.equal(document.activeElement, ta, "selecting row focuses terminal");
 
-  // Discoverability: shortcut announced via title and aria-keyshortcuts without visible hint clutter.
+  // Discoverability: shortcut announced via button title and region aria-label/aria-keyshortcuts,
+  // with no hover title on the terminal container itself.
   const plusBtn = findPlusButton(app.host);
   const termRegion = ta.closest<HTMLElement>('[role="region"]');
   assert.ok(termRegion, "terminal wrapped in an accessible region");
+  assert.equal(termRegion.getAttribute("title"), null, "terminal container must not have hover title");
   assert.equal(termRegion.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
   assert.match(termRegion.getAttribute("aria-label") ?? "", /F6/);
   assert.equal(plusBtn.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
