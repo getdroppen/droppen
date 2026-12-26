@@ -124,7 +124,7 @@ from the GitHub release, check who built it, and run that copy. You need the
 [releases](https://github.com/getdroppen/droppen/releases) page):
 
 ```sh
-tag=<version>  # latest tag from https://github.com/getdroppen/droppen/releases
+tag=<version>
 base=https://github.com/getdroppen/droppen/releases/download/$tag
 curl -fsSLO "$base/install.sh"
 curl -fsSLO "$base/droppen-$tag.sigstore.json"

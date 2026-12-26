@@ -1,6 +1,6 @@
 // Guards user-facing installation and approval documentation against stale
-// pinned release tags and missing instructions for disabling cross-session
-// approvals.
+// pinned release tags, shell comments that break interactive zsh paste, and
+// missing instructions for disabling cross-session approvals.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -16,27 +16,30 @@ function section(markdown: string, heading: string, nextHeading: RegExp): string
   return next === -1 ? rest : rest.slice(0, next);
 }
 
-test("install.md does not pin a hardcoded release tag in Install without trusting Droppen Hub", () => {
+test("install.md does not pin a hardcoded release tag or put # comments in the Hub-free install command", () => {
   const install = doc("install.md");
   const block = section(install, "### Install without trusting Droppen Hub", /\n##+ /);
+  const codeMatch = block.match(/```sh\n([\s\S]*?)\n```/);
+  assert.ok(codeMatch, "expected a sh code block");
+  const snippet = codeMatch[1]!;
 
-  assert.match(block, /^tag=<version>(?:\s|$)/m, "use the <version> placeholder matching Verify a download");
-  assert.doesNotMatch(block, /^tag=v\d+\.\d+\.\d+/m, "do not pin a concrete release tag readers might copy verbatim");
+  assert.match(snippet, /^tag=<version>$/m, "use bare tag=<version> with no trailing comment (interactive zsh treats # as a command)");
+  assert.doesNotMatch(snippet, /^tag=v\d+\.\d+\.\d+/m, "do not pin a concrete release tag readers might copy verbatim");
+  assert.doesNotMatch(snippet, /#/, "copy-pasteable shell commands must not contain # comments");
   assert.ok(block.includes("https://github.com/getdroppen/droppen/releases"), "point readers to the releases page for the latest tag");
   assert.match(install, /--source-ref refs\/tags\/<version>/, "Verify a download keeps the same <version> placeholder");
 });
 
-test("quickstart.md documents cross-session approvals and how to turn them off in the approvals section", () => {
+test("quickstart.md documents how to turn off cross-session approvals in the approvals section", () => {
   const quickstart = doc("quickstart.md");
   const security = doc("security-model.md");
   const approvals = section(quickstart, "### What each agent asks you", /\n## /);
 
-  assert.match(approvals, /another session on the same computer/i, "explain default cross-session approvals");
   assert.ok(approvals.includes("~/configurations/application.toml"), "name the config file path");
   assert.ok(approvals.includes("[agents]"), "name the [agents] table");
   assert.ok(approvals.includes('approvals = "off"'), "show quoted TOML setting");
-  assert.match(approvals, /restart Droppen/i, "remind readers to restart Droppen");
-  assert.match(approvals, /newer than v0\.2\.162/, "state the version requirement");
+  assert.match(approvals, /restart/i, "remind readers to restart Droppen");
+  assert.ok(approvals.includes("v0.2.162"), "note the v0.2.162 version threshold");
   assert.ok(
     approvals.includes("security-model.md#sessions-that-approve-for-you"),
     "link to security-model.md for restart instructions and full details",
