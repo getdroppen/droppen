@@ -639,18 +639,45 @@ fn the_approvals_switch_loads_from_toml_and_env() {
     assert_eq!(approvals(), AgentApprovals::On, "a table that does not say");
     std::fs::write("configurations/application.toml", "[agents]\napprovals = \"off\"\n").expect("toml");
     assert_eq!(approvals(), AgentApprovals::Off, "the file");
-    for (written, means) in [("true", AgentApprovals::On), ("false", AgentApprovals::Off)] {
-        std::fs::write("configurations/application.toml", format!("[agents]\napprovals = {written}\n")).expect("toml");
-        let settings = load(None).expect("a boolean loads").agents;
-        assert_eq!((settings.approvals(), settings.unknown_approvals()), (means, None), "{written} in the file");
-    }
-    for (written, means) in [("true", AgentApprovals::On), ("false", AgentApprovals::Off)] {
-        std::env::set_var("APP_AGENTS__APPROVALS", written);
-        let settings = load(None).expect("a boolean loads").agents;
-        assert_eq!((settings.approvals(), settings.unknown_approvals()), (means, None), "{written} in the environment");
-    }
     std::env::set_var("APP_AGENTS__APPROVALS", "on");
     assert_eq!(approvals(), AgentApprovals::On, "the environment over the file");
     std::env::set_var("APP_AGENTS__APPROVALS", "nonsense");
     assert_eq!(approvals(), AgentApprovals::Off, "a word that is neither");
+}
+
+/// The booleans mean the words, in each place the switch is read from, and
+/// whichever of the two another place uses.
+#[test]
+fn the_approvals_switch_is_a_word_or_a_boolean_in_every_source() {
+    const NAME: &str = "config::tests::the_approvals_switch_is_a_word_or_a_boolean_in_every_source";
+    if !in_isolated_process(NAME, &[]) {
+        return;
+    }
+    let (on, off) = (AgentApprovals::On, AgentApprovals::Off);
+    let written = [("\"on\"", on), ("true", on), ("\"off\"", off), ("false", off)];
+    let file = |name: &str, value: &str| {
+        let text = format!("instance = \"kept\"\n[agents]\nschedules = \"read\"\napprovals = {value}\n");
+        std::fs::write(format!("configurations/{name}.toml"), text).expect("toml");
+    };
+    let expect = |means: AgentApprovals, case: &str| {
+        let config = load(Some("p".to_string())).unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!((config.agents.approvals(), config.agents.unknown_approvals()), (means, None), "{case}");
+        assert_eq!(config.instance(), "kept", "{case}: the rest of the file");
+        assert_eq!(config.agents.schedules(), AgentSchedules::Read, "{case}: the rest of the table");
+    };
+    std::fs::create_dir_all("configurations").expect("config dir");
+    for (below, means) in written {
+        file("application", below);
+        expect(means, &format!("{below} in the file"));
+        for (above, means) in written {
+            file("application_p", above);
+            expect(means, &format!("{below} in the file, {above} in the profile's"));
+            std::fs::remove_file("configurations/application_p.toml").expect("removed");
+
+            let word = above.trim_matches('"');
+            std::env::set_var("APP_AGENTS__APPROVALS", word);
+            expect(means, &format!("{below} in the file, {word} in the environment"));
+            std::env::remove_var("APP_AGENTS__APPROVALS");
+        }
+    }
 }

@@ -143,7 +143,7 @@ pub struct AgentsSettings {
     /// Whether sessions may approve for a person: `on` (default) or `off`, or
     /// the boolean for it. Anything else is `off`, and is said in the log. See
     /// [`AgentApprovals`].
-    #[serde(default, deserialize_with = "word_or_bool")]
+    #[serde(default)]
     pub approvals: Option<String>,
 }
 
@@ -505,22 +505,6 @@ fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
     }
 }
 
-/// Accept a switch that is a word written as a boolean too, and keep that as
-/// the word it is spelled with. As a plain `String`, `approvals = false` would
-/// be a type error, and the server would not start.
-fn word_or_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum WordOrBool {
-        Bool(bool),
-        Word(String),
-    }
-    Ok(Option::<WordOrBool>::deserialize(deserializer)?.map(|value| match value {
-        WordOrBool::Bool(value) => value.to_string(),
-        WordOrBool::Word(word) => word,
-    }))
-}
-
 impl AppConfig {
     /// The home directory to use, falling back to the process environment.
     pub fn home(&self) -> std::path::PathBuf {
@@ -675,6 +659,36 @@ impl LegacyEnv {
     }
 }
 
+/// `source`, with the word for it where `[agents] approvals` is a boolean.
+///
+/// Before the merge and not when the value is read: over a boolean mofa takes
+/// only another one, so `approvals = false` in the file would keep a server
+/// from starting whose environment says `on`.
+fn with_approvals_as_word(source: ConfigSource) -> ConfigSource {
+    let ConfigSource::File { path, .. } = &source else {
+        return source;
+    };
+    // A file that is not there or does not parse is the builder's to judge.
+    let Some(mut document) = std::fs::read_to_string(path).ok().and_then(|text| text.parse::<Table>().ok()) else {
+        return source;
+    };
+    let approvals = document
+        .get_mut("agents")
+        .and_then(Value::as_table_mut)
+        .and_then(|agents| agents.get_mut("approvals"));
+    let Some(approvals) = approvals else {
+        return source;
+    };
+    let Some(on) = approvals.as_bool() else {
+        return source;
+    };
+    let word = if on { AgentApprovals::On } else { AgentApprovals::Off };
+    *approvals = Value::String(word.as_str().to_owned());
+    ConfigSource::Defaults {
+        value: Value::Table(document),
+    }
+}
+
 /// Load defaults, then `configurations/application.toml`, then the profile's
 /// file, then `PORT`/`HOST`, then `APP_*`, substituting `${VAR}` and path
 /// placeholders last.
@@ -697,6 +711,7 @@ pub fn load(profile: Option<String>) -> Result<ConfigWrapper<AppConfig>, ConfigE
     // `Defaults` table, which merges wherever it is listed rather than only
     // beneath the files.
     let mut state = builder.state();
+    state.sources = state.sources.into_iter().map(with_approvals_as_word).collect();
     if let Some(value) = LegacyEnv::from_env().value() {
         let at = state
             .sources
