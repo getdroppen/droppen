@@ -229,10 +229,10 @@ const LINES: readonly CopyRow[] = [
     "用途は招待のお送りと、新規登録の受付再開や Pro 開始のお知らせだけです。それ以外のメールは送らず、アドレスを販売したりマーケティングに使ったりすることもありません。",
   ],
   [
-    "Our servers do not write your IP address to our database or our own logs. They hold it in memory to limit abuse, for a day at most. Our hosting provider's edge logs do record the IP address and User-Agent of each request, for up to {{days}} days (see below).",
-    "我们的服务器不会把你的 IP 地址写入数据库或自有日志，只在内存里临时保留以防止滥用，最多一天。托管服务商的边缘日志会记录每个请求的 IP 地址和 User-Agent，最长保留 {{days}} 天（见下文）。",
-    "我們的伺服器不會把你的 IP 位址寫入資料庫或自有日誌，只在記憶體裡暫時保留以防止濫用，最多一天。託管服務商的邊緣日誌會記錄每個請求的 IP 位址和 User-Agent，最長保留 {{days}} 天（見下文）。",
-    "私たちのサーバーは IP アドレスをデータベースや独自のログに書き込みません。不正利用を防ぐため、メモリ上で最長 1 日だけ保持します。ホスティング事業者のエッジのログには、各リクエストの IP アドレスと User-Agent が最長 {{days}} 日間記録されます（下記参照）。",
+    "When you join, our servers do not write your IP address to our database or our own logs. They hold it in memory to limit abuse, for a day at most. Our hosting provider's edge logs do record the IP address and User-Agent of each request, for up to {{days}} days (see below).",
+    "加入等候名单时，我们的服务器不会把你的 IP 地址写入数据库或自有日志，只在内存里临时保留以防止滥用，最多一天。托管服务商的边缘日志会记录每个请求的 IP 地址和 User-Agent，最长保留 {{days}} 天（见下文）。",
+    "加入等候名單時，我們的伺服器不會把你的 IP 位址寫入資料庫或自有日誌，只在記憶體裡暫時保留以防止濫用，最多一天。託管服務商的邊緣日誌會記錄每個請求的 IP 位址和 User-Agent，最長保留 {{days}} 天（見下文）。",
+    "登録の際、私たちのサーバーは IP アドレスをデータベースや独自のログに書き込みません。不正利用を防ぐため、メモリ上で最長 1 日だけ保持します。ホスティング事業者のエッジのログには、各リクエストの IP アドレスと User-Agent が最長 {{days}} 日間記録されます（下記参照）。",
   ],
   ["How long, and how to be taken off", "保存多久、怎么退出", "保存多久、怎麼退出", "保管期間と削除の方法"],
   [
@@ -264,10 +264,10 @@ const LINES: readonly CopyRow[] = [
   ],
   ["What we don't keep", "我们不保存什么", "我們不保存什麼", "保管しないもの"],
   [
-    "Our servers do not write your IP address to our database or our own logs, keep nothing else about your browser, and set no cookie. They hold it in memory to limit abuse: for a day at most, an hour for download counts.",
-    "我们的服务器不会把你的 IP 地址写入数据库或自有日志，不保存浏览器的任何其他信息，也不用 Cookie。服务器只在内存里临时保留 IP 地址以防止滥用：最多一天，用于下载计数时最多一小时。",
-    "我們的伺服器不會把你的 IP 位址寫入資料庫或自有日誌，不保存瀏覽器的任何其他資訊，也不用 Cookie。伺服器只在記憶體裡暫時保留 IP 位址以防止濫用：最多一天，用於下載計數時最多一小時。",
-    "私たちのサーバーは IP アドレスをデータベースや独自のログに書き込まず、ブラウザに関する情報も保管せず、Cookie も使いません。不正利用を防ぐため、メモリ上でだけ保持します（最長 1 日、ダウンロード件数の集計は最長 1 時間）。",
+    "For a download, our servers do not write your IP address to our database or our own logs, keep nothing else about your browser, and set no cookie. They hold it in memory to limit abuse: for a day at most, an hour for download counts.",
+    "下载时，我们的服务器不会把你的 IP 地址写入数据库或自有日志，不保存浏览器的任何其他信息，也不用 Cookie。服务器只在内存里临时保留 IP 地址以防止滥用：最多一天，用于下载计数时最多一小时。",
+    "下載時，我們的伺服器不會把你的 IP 位址寫入資料庫或自有日誌，不保存瀏覽器的任何其他資訊，也不用 Cookie。伺服器只在記憶體裡暫時保留 IP 位址以防止濫用：最多一天，用於下載計數時最多一小時。",
+    "ダウンロードの際、私たちのサーバーは IP アドレスをデータベースや独自のログに書き込まず、ブラウザに関する情報も保管せず、Cookie も使いません。不正利用を防ぐため、メモリ上でだけ保持します（最長 1 日、ダウンロード件数の集計は最長 1 時間）。",
   ],
   [
     "Our hosting provider's edge logs do record the IP address and User-Agent of each request, downloads included, for up to {{days}} days (see below).",
@@ -341,10 +341,10 @@ const LINES: readonly CopyRow[] = [
     "PlanetScale が、私たちのデータベース（Postgres）をシドニーで運用しています。",
   ],
   [
-    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them.",
-    "Droppen 中继运行在 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。中继看得到两端 IP 地址、你浏览器的 User-Agent、账号和设备的随机 ID 以及所转发流量的大小和时间，看不到内容。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载当前会话的那一台；未登录账号的设备不会联系中继。",
-    "Droppen 中繼運行在 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。中繼看得到兩端 IP 位址、你瀏覽器的 User-Agent、帳號和裝置的隨機 ID 以及所轉送流量的大小和時間，看不到內容。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載目前工作階段的那一台；未登入帳號的裝置不會聯絡中繼。",
-    "Droppen の中継サーバーは Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）で稼働しています。中継には双方の IP アドレス、ブラウザの User-Agent、アカウントとデバイスのランダムな ID、運ぶ通信のサイズとタイミングが見えますが、内容は見えません。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはセッションを運んでいる 1 台だけでなく 3 台すべてに届きます。アカウントにサインインしていないデバイスは中継に接続しません。",
+    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them. The web servers in front of the Tokyo and Guangzhou relays keep no access log; when a connection fails, they may record its IP address in an error log, kept for about two weeks.",
+    "Droppen 中继运行在 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。中继看得到两端 IP 地址、你浏览器的 User-Agent、账号和设备的随机 ID 以及所转发流量的大小和时间，看不到内容。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载当前会话的那一台；未登录账号的设备不会联系中继。东京和广州中继前面的网页服务器不保留访问日志；连接失败时，可能会把对方的 IP 地址记进错误日志，保留约两周。",
+    "Droppen 中繼運行在 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。中繼看得到兩端 IP 位址、你瀏覽器的 User-Agent、帳號和裝置的隨機 ID 以及所轉送流量的大小和時間，看不到內容。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載目前工作階段的那一台；未登入帳號的裝置不會聯絡中繼。東京和廣州中繼前面的網頁伺服器不保留存取日誌；連線失敗時，可能會把對方的 IP 位址記進錯誤日誌，保留約兩週。",
+    "Droppen の中継サーバーは Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）で稼働しています。中継には双方の IP アドレス、ブラウザの User-Agent、アカウントとデバイスのランダムな ID、運ぶ通信のサイズとタイミングが見えますが、内容は見えません。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはセッションを運んでいる 1 台だけでなく 3 台すべてに届きます。アカウントにサインインしていないデバイスは中継に接続しません。東京と広州の中継の前段にあるウェブサーバーはアクセスログを残しません。接続に失敗したときは、その IP アドレスがエラーログに記録されることがあり、約 2 週間保管されます。",
   ],
   [
     "Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address).",

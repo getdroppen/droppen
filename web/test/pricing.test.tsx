@@ -447,7 +447,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
   for (const line of [
     "Your e-mail address, the plan you are waiting for (Free or Pro), the language of the page and when you joined.",
     "We use them only to e-mail you an invite, or to tell you when sign-up or Pro opens.",
-    `Our servers do not write your IP address to our database or our own logs. They hold it in memory to limit abuse, for a day at most. Our hosting provider's edge logs do record the IP address and User-Agent of each request, for up to ${PROVIDER_LOG_DAYS} days (see below).`,
+    `When you join, our servers do not write your IP address to our database or our own logs. They hold it in memory to limit abuse, for a day at most. Our hosting provider's edge logs do record the IP address and User-Agent of each request, for up to ${PROVIDER_LOG_DAYS} days (see below).`,
     "never more than 12 months after you last joined: older entries are deleted automatically.",
     `To be taken off, write to ${PRIVACY_EMAIL} from that address and we will delete it.`,
     "Your sessions and terminals are encrypted on your devices, and only your devices hold the keys.",
@@ -468,7 +468,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
     "If you download Droppen",
     "When you download Droppen from droppen.app, or run its install command, our servers add one to that day's count for that download: the macOS app, a Linux build or the install script.",
     "That number is all we keep: one count per download per day, which says nothing about who downloaded.",
-    "Our servers do not write your IP address to our database or our own logs, keep nothing else about your browser, and set no cookie. They hold it in memory to limit abuse: for a day at most, an hour for download counts.",
+    "For a download, our servers do not write your IP address to our database or our own logs, keep nothing else about your browser, and set no cookie. They hold it in memory to limit abuse: for a day at most, an hour for download counts.",
     `Our hosting provider's edge logs do record the IP address and User-Agent of each request, downloads included, for up to ${PROVIDER_LOG_DAYS} days (see below).`,
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
@@ -489,7 +489,7 @@ test("the privacy notice names the providers that run parts of the service, wher
     "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them holds a key to your end-to-end encrypted sessions. In a browser you also trust the page code, which Cloudflare builds and hosts for us: the security page explains the limits. Bark, if you set it up, gets its notifications unencrypted.",
     `Railway, in Singapore, hosts Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app, api.droppen.app and the relay it hosts, for up to ${PROVIDER_LOG_DAYS} days.`,
     "PlanetScale runs our database (Postgres), in Sydney.",
-    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them.",
+    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them. The web servers in front of the Tokyo and Guangzhou relays keep no access log; when a connection fails, they may record its IP address in an error log, kept for about two weeks.",
     "Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address).",
     "GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent. The Mac app and the AppImage also check GitHub for updates.",
     "Browser notifications go from your own device straight to your browser's push service (Apple, Google, Microsoft or Mozilla), encrypted for that browser. If you set up Bark, they also go to Bark's server, which can read them. Neither passes through our servers.",
@@ -504,5 +504,5 @@ test("the privacy notice names the providers that run parts of the service, wher
   const p2p = readFileSync(new URL("../src/lib/transport/p2p.ts", import.meta.url), "utf8");
   assert.match(p2p, /STUN_SERVERS[^\n]*stun\.cloudflare\.com[^\n]*stun\.l\.google\.com/);
   const cn = text(drawPrivacy("zh-CN"));
-  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "东京和广州中继前面的网页服务器不保留访问日志", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
 });
