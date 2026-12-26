@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CameraIcon, CircleNotchIcon } from "@phosphor-icons/react";
+import { cn } from "@/lib/cn";
 import { secondary } from "./ui";
 
 /*
@@ -34,7 +35,17 @@ export async function qrModules(text: string): Promise<{ size: number; path: str
   return { size, path: qrPath(size, (r, c) => qr.isDark(r, c)) };
 }
 
-export function QrCode({ text, label }: { text: string; label: string }) {
+export function QrCode({
+  text,
+  label,
+  testId = "pairing-qr",
+  className,
+}: {
+  text: string;
+  label: string;
+  testId?: string;
+  className?: string;
+}) {
   const [qr, setQr] = useState<{ size: number; path: string } | null>(null);
   useEffect(() => {
     let live = true;
@@ -45,7 +56,7 @@ export function QrCode({ text, label }: { text: string; label: string }) {
   }, [text]);
   if (!qr) {
     return (
-      <div className="flex aspect-square w-full max-w-64 items-center justify-center self-center rounded-md border border-border">
+      <div className={cn("flex aspect-square w-full max-w-64 items-center justify-center self-center rounded-md border border-border", className)}>
         <CircleNotchIcon className="size-4 animate-spin text-faint" />
       </div>
     );
@@ -55,10 +66,10 @@ export function QrCode({ text, label }: { text: string; label: string }) {
     <svg
       role="img"
       aria-label={label}
-      data-testid="pairing-qr"
+      data-testid={testId}
       viewBox={`0 0 ${n} ${n}`}
       shapeRendering="crispEdges"
-      className="aspect-square w-full max-w-64 self-center rounded-md border border-border"
+      className={cn("aspect-square w-full max-w-64 self-center rounded-md border border-border", className)}
     >
       <rect width={n} height={n} fill="#fff" />
       <path d={qr.path} fill="#000" />

@@ -23,6 +23,7 @@ import {
 import { MachineRoute } from "./machine-route";
 import { RootLayout } from "./root-layout";
 import { prefetchViews } from "./view-prefetch";
+import { validateLoginSearch } from "@/features/auth/login-search";
 import type { FilesSearch } from "@/features/files/files-view";
 import { validateNewSessionSearch } from "@/features/sessions/new-session-open";
 import { SessionsIndex, SessionsLayout } from "@/features/sessions/sessions-layout";
@@ -95,18 +96,11 @@ const rootRoute = createRootRoute({
   },
 });
 
-interface LoginSearch {
-  /** Where to go once the password is accepted. */
-  next?: string;
-}
-
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "login",
   component: LoginView,
-  validateSearch: (search: Record<string, unknown>): LoginSearch => ({
-    next: typeof search.next === "string" ? search.next : undefined,
-  }),
+  validateSearch: validateLoginSearch,
 });
 
 /** The first account of a server with none yet, made with its one-time setup code. */
@@ -241,20 +235,27 @@ export interface SettingsSearch {
   tab?: string;
   /** Agents & accounts: the ACP agent whose details are open. */
   agent?: string;
+  /** Agents & accounts: open the add-account modal directly on a specific step (`claude-env`, `codex-env`). */
+  add?: string;
   /** Scheduled tasks: the form that is open, on a new task (`new`) or on one there is (`editor/schedule-address.ts`). */
   schedule?: string;
+}
+
+export function validateSettingsSearch(search: Record<string, unknown>): SettingsSearch {
+  return {
+    section: typeof search.section === "string" ? search.section : undefined,
+    provider: typeof search.provider === "string" ? search.provider : undefined,
+    tab: typeof search.tab === "string" ? search.tab : undefined,
+    agent: typeof search.agent === "string" ? search.agent : undefined,
+    add: typeof search.add === "string" ? search.add : undefined,
+    schedule: typeof search.schedule === "string" ? search.schedule : undefined,
+  };
 }
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "settings",
-  validateSearch: (search: Record<string, unknown>): SettingsSearch => ({
-    section: typeof search.section === "string" ? search.section : undefined,
-    provider: typeof search.provider === "string" ? search.provider : undefined,
-    tab: typeof search.tab === "string" ? search.tab : undefined,
-    agent: typeof search.agent === "string" ? search.agent : undefined,
-    schedule: typeof search.schedule === "string" ? search.schedule : undefined,
-  }),
+  validateSearch: validateSettingsSearch,
   // Lazy like the views below: settings and stats are a sixth of the app's own
   // code, rarely opened, and on a weak link every byte of the app chunk is
   // part of the wait on a cold start — and of the first load after a release,
