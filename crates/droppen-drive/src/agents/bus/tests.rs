@@ -596,6 +596,7 @@ fn start_and_answer_quotas_enforce_defaults_and_configured_limits() {
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     for _ in 0..25 {
         bus.reserve_start("claude/boss", 100, start).expect("unlimited start").commit();
@@ -610,6 +611,7 @@ fn start_and_answer_quotas_enforce_defaults_and_configured_limits() {
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
 
     // Active cap checked first (including in-flight reservations).
@@ -669,6 +671,7 @@ fn scheduled_starts_spend_a_bucket_of_their_own() {
         max_scheduled_starts_per_hour: Some(3),
         max_scheduled_messages_per_hour: Some(1),
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     let start = Instant::now();
     for _ in 0..2 {

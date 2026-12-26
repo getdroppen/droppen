@@ -51,6 +51,7 @@ use crate::Drive;
 use super::super::bus::{wrap_initial_agent_prompt, wrap_schedule_prompt, ScheduleEnvelope, ScheduledRun, StartReservation, ThrottleError};
 use super::super::store::{self, AgentAccount, AgentSessionMeta, AuditAction, LOCAL_ACCOUNT};
 use super::super::token::AgentsCaller;
+use super::approvals;
 use super::resolve::{account_pick, is_chat_path, sender_display_name, AccountPick};
 use super::types::{StartAgentSessionResponse, StartPermissionSource};
 use super::{MAX_MESSAGE_BYTES, MAX_TITLE_CHARS};
@@ -416,12 +417,13 @@ struct StartChoices {
     permission_source: StartPermissionSource,
 }
 
-async fn resolve_start_choices(drive: &Drive, checked: &Checked) -> StartChoices {
+async fn resolve_start_choices(drive: &Drive, checked: &Checked, origin: &Origin) -> StartChoices {
     // Full-featured parity with Droppen's New Session UI: any valid permission
     // mode (including dangerous modes) is accepted when explicitly provided.
     // Omitted model/effort inherit the UI's stored composer defaults for CLI
     // sources; omitted permission defaults to the provider's safe `auto` mode
-    // (never inheriting stored UI defaults, dangerous or otherwise, #563).
+    // (never inheriting stored UI defaults, dangerous or otherwise, #563), or
+    // leaves an ACP agent's own as it is (`approvals::leaves_mode`).
     let model_rule = drive.providers.model_rule(checked.source);
     let model = match checked.model.clone() {
         Some(model) => Some(model),
@@ -435,6 +437,7 @@ async fn resolve_start_choices(drive: &Drive, checked: &Checked) -> StartChoices
     };
     let (permission, permission_source) = match checked.permission.clone() {
         Some(explicit) => (Some(explicit), StartPermissionSource::Explicit),
+        None if approvals::leaves_mode(drive, checked, origin) => (None, StartPermissionSource::Default),
         None => (
             default_start_permission(drive, checked.source, checked.acp_agent.as_deref()).await,
             StartPermissionSource::Default,
@@ -789,7 +792,7 @@ pub(crate) async fn launch(
     let drive = &drive;
     let caller_ref = origin.caller_ref();
     let report_to = origin.report_to(checked.report_to.as_deref());
-    let choices = resolve_start_choices(drive, &checked).await;
+    let choices = resolve_start_choices(drive, &checked, &origin).await;
     let mut reservation = reserve_start_slot(drive, &origin, &caller_ref).await?;
 
     let (account_choice, account) = match resolve_start_account(drive, checked.source, checked.account, choices.model.as_deref()).await {
