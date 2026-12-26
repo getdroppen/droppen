@@ -218,6 +218,8 @@ export const zhCN: Record<string, string> = {
   "new session here": "在此目录新建会话",
   "new tab": "新建标签页",
   "new terminal": "新建终端",
+  "{{shortcut}} moves between terminal and list": "按 {{shortcut}} 在终端和列表之间切换",
+  "{{shortcut}} moves between terminal and pane controls": "按 {{shortcut}} 在终端和窗格操作之间切换",
   "no API provider configured —": "尚未配置 API 服务商 —",
   "no chats yet — start one →": "还没有聊天 — 开始一个 →",
   "no known directory matches — the typed path is used as-is": "没有匹配的已知目录 — 将直接使用你输入的路径",

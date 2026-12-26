@@ -9,8 +9,10 @@
 //    reload, browser back/forward, device switch, tab return, reconnect, another
 //    pane refreshing, open dialogs/rename prompt/context menu, and embedded
 //    wizard terminals never steal focus.
-// 4. Keyboard-only users can leave a focused terminal back to the list (or pane
-//    header) with F6.
+// 4. Bare F6 and Shift+F6 pass through to xterm/PTY unmodified (htop, mc, ...),
+//    while Cmd+Shift+F6 (macOS) / Ctrl+Shift+F6 (elsewhere) moves focus between
+//    the terminal and the list or split-pane header, announced via title and
+//    aria-keyshortcuts in all four locales.
 import * as React from "react";
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -57,11 +59,14 @@ register(
                 const ta = document.createElement("textarea");
                 ta.className = "xterm-helper-textarea";
                 ta.addEventListener("keydown", (e) => {
-                  // Mimic xterm swallowing F6 when nothing intercepted it first.
+                  // Mimic xterm translating F6 / Shift+F6 / modified F6 into CSI sequences
+                  // unless a capture listener intercepted the chord first.
                   if (e.key === "F6") {
                     e.preventDefault();
                     e.stopPropagation();
-                    for (const fn of this._dataListeners) fn("\\x1b[17~");
+                    const mod = (e.shiftKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.ctrlKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+                    const seq = mod ? "\\x1b[17;" + (mod + 1) + "~" : "\\x1b[17~";
+                    for (const fn of this._dataListeners) fn(seq);
                   }
                 });
                 this.element.appendChild(ta);
@@ -140,6 +145,12 @@ const { PaneVisibilityProvider } = await import("../src/lib/pane-visibility.js")
 const { TerminalsView } = await import("../src/features/terminals/terminals-view.js");
 const { XtermPane } = await import("../src/features/terminals/xterm-pane.js");
 const { PaneLeafContent } = await import("../src/app/secondary-pane.js");
+const { isTerminalEscapeChord, terminalEscapeAriaShortcut, terminalEscapeShortcut } = await import(
+  "../src/features/terminals/focus.js"
+);
+const { zhCN } = await import("../src/i18n/zh-CN.js");
+const { zhTW } = await import("../src/i18n/zh-TW.js");
+const { ja } = await import("../src/i18n/ja.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 type PaneContent = import("../src/app/pane-tree.js").PaneContent;
 
@@ -214,6 +225,25 @@ function setMatchMedia(matcher: (query: string) => boolean): () => void {
     window.matchMedia = prev;
   };
 }
+
+const findPlusButton = (root: ParentNode) =>
+  root.querySelector<HTMLButtonElement>('button[aria-label="new terminal"], button[title^="new terminal"]')!;
+
+function dispatchEscapeChord(target: EventTarget, isMac: boolean) {
+  target.dispatchEvent(
+    new window.KeyboardEvent("keydown", {
+      key: "F6",
+      code: "F6",
+      shiftKey: true,
+      metaKey: isMac,
+      ctrlKey: !isMac,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
+
+const currentIsMac = () => /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 
 function makeTerminalInfo(id: string, title = "shell") {
   return { id, title, cwd: "/home/demo", createdAt: "2026-12-01T00:00:00Z" };
@@ -336,7 +366,7 @@ test("clicking + focuses the new terminal, blocks duplicate creates during pendi
   };
 
   const app = await mountTerminalsApp(t, { transport });
-  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+  const plusBtn = findPlusButton(app.host);
   assert.ok(plusBtn, "+ button rendered");
 
   // Click "+" to start creation (held in flight).
@@ -407,7 +437,7 @@ test("failed terminal creation keeps error notice and returns focus to +", async
   };
 
   const app = await mountTerminalsApp(t, { transport });
-  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+  const plusBtn = findPlusButton(app.host);
 
   await act(async () => {
     click(plusBtn);
@@ -494,7 +524,7 @@ test("touch / coarse pointer and mobile viewports never auto-focus the terminal"
   const app = await mountTerminalsApp(t, { transport });
   await until("row rendered", () => (app.host.textContent ?? "").includes("mobile-shell"));
 
-  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+  const plusBtn = findPlusButton(app.host);
   await act(async () => {
     click(plusBtn);
     await flush(80);
@@ -812,16 +842,49 @@ test("split pane terminal creation and selection focus the terminal and guard du
     return Boolean(ta && document.activeElement === ta);
   });
 
-  // F6 escapes from the split-pane terminal back to the pane header controls.
+  // Bare F6 and Shift+F6 stay in the split-pane terminal; the modified escape chord leaves to the header.
   await act(async () => {
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true }));
+    const ta = host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-split-1"] .xterm-helper-textarea')!;
+    ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", code: "F6", bubbles: true, cancelable: true }));
+    ta.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "F6", code: "F6", shiftKey: true, bubbles: true, cancelable: true }),
+    );
     await flush(20);
   });
-  const switchBtn = host.querySelector<HTMLButtonElement>('button[title="change content"]')!;
-  assert.equal(document.activeElement, switchBtn, "F6 must move focus out of split-pane terminal to pane header");
+  const splitTa = host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-split-1"] .xterm-helper-textarea')!;
+  assert.equal(document.activeElement, splitTa, "bare F6 and Shift+F6 must not leave split-pane terminal");
+
+  await act(async () => {
+    dispatchEscapeChord(splitTa, currentIsMac());
+    await flush(20);
+  });
+  const switchBtn = host.querySelector<HTMLButtonElement>('button[aria-label="change content"]')!;
+  assert.equal(document.activeElement, switchBtn, "escape chord must move focus out of split-pane terminal to pane header");
+  assert.equal(switchBtn.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
+  assert.match(switchBtn.title, /F6/);
 });
 
-test("F6 moves keyboard focus between the active terminal and the terminal list", async (t) => {
+test("bare F6 and Shift+F6 reach the terminal PTY while Cmd/Ctrl+Shift+F6 cycles focus and is discoverable", async (t) => {
+  // Unit-check platform chord matching and labels for both macOS and non-macOS.
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true), true);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true }, false), true);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }, true), false);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }, true), false);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }, false), false);
+  assert.equal(isTerminalEscapeChord({ key: "F6", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }, false), false);
+  assert.equal(terminalEscapeShortcut(true), "⇧⌘F6");
+  assert.equal(terminalEscapeShortcut(false), "Ctrl+Shift+F6");
+  assert.equal(terminalEscapeAriaShortcut(true), "Meta+Shift+F6");
+  assert.equal(terminalEscapeAriaShortcut(false), "Control+Shift+F6");
+  for (const key of [
+    "{{shortcut}} moves between terminal and list",
+    "{{shortcut}} moves between terminal and pane controls",
+  ] as const) {
+    assert.ok(zhCN[key], `zh-CN missing ${key}`);
+    assert.ok(zhTW[key], `zh-TW missing ${key}`);
+    assert.ok(ja[key], `ja missing ${key}`);
+  }
+
   const list = [makeTerminalInfo("term-k", "keyboard-shell")];
   const sockets: FakeTerminalSocket[] = [];
   const transport: Transport = {
@@ -851,24 +914,51 @@ test("F6 moves keyboard focus between the active terminal and the terminal list"
   const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-k"] .xterm-helper-textarea')!;
   assert.equal(document.activeElement, ta, "selecting row focuses terminal");
 
-  // Press F6 while focused inside terminal -> moves focus back to list row without sending F6 to PTY.
-  await act(async () => {
-    ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true }));
-    await flush(20);
-  });
-  assert.equal(document.activeElement, row, "F6 must return focus to the terminal list");
-  assert.equal(
-    sockets.some((ws) => ws.sent.some((msg) => msg.includes("\\u001b[17~") || msg.includes("\x1b[17~"))),
-    false,
-    "F6 escape must not send escape sequence to the PTY",
-  );
+  // Discoverability: shortcut announced via title and aria-keyshortcuts without visible hint clutter.
+  const plusBtn = findPlusButton(app.host);
+  const termRegion = ta.closest<HTMLElement>('[role="region"]');
+  assert.ok(termRegion, "terminal wrapped in an accessible region");
+  assert.equal(termRegion.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
+  assert.match(termRegion.getAttribute("aria-label") ?? "", /F6/);
+  assert.equal(plusBtn.getAttribute("aria-keyshortcuts"), terminalEscapeAriaShortcut());
+  assert.match(plusBtn.title, /F6/);
 
-  // Press F6 again from list -> moves focus back into the active terminal.
+  // Bare F6 and Shift+F6 MUST reach the terminal PTY and keep focus in the terminal.
   await act(async () => {
-    row.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true }));
+    ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", code: "F6", bubbles: true, cancelable: true }));
+    ta.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "F6", code: "F6", shiftKey: true, bubbles: true, cancelable: true }),
+    );
     await flush(20);
   });
-  assert.equal(document.activeElement, ta, "F6 from list returns focus to the active terminal");
+  assert.equal(document.activeElement, ta, "bare F6 and Shift+F6 must keep focus inside terminal");
+  const inputs = sockets
+    .flatMap((ws) => ws.sent)
+    .map((raw) => JSON.parse(raw) as { type: string; data?: string })
+    .filter((msg) => msg.type === "input")
+    .map((msg) => msg.data);
+  assert.ok(inputs.includes("\x1b[17~"), `bare F6 must reach PTY, got ${JSON.stringify(inputs)}`);
+  assert.ok(inputs.includes("\x1b[17;2~"), `Shift+F6 must reach PTY, got ${JSON.stringify(inputs)}`);
+
+  // Modified escape chord moves focus back to list row without sending anything to the PTY.
+  const countBeforeEscape = inputs.length;
+  await act(async () => {
+    dispatchEscapeChord(ta, currentIsMac());
+    await flush(20);
+  });
+  assert.equal(document.activeElement, row, "escape chord must return focus to the terminal list");
+  const inputsAfterEscape = sockets
+    .flatMap((ws) => ws.sent)
+    .map((raw) => JSON.parse(raw) as { type: string; data?: string })
+    .filter((msg) => msg.type === "input");
+  assert.equal(inputsAfterEscape.length, countBeforeEscape, "escape chord must not send escape sequence to PTY");
+
+  // Pressing the escape chord again from the list returns focus to the active terminal.
+  await act(async () => {
+    dispatchEscapeChord(row, currentIsMac());
+    await flush(20);
+  });
+  assert.equal(document.activeElement, ta, "escape chord from list returns focus to the active terminal");
 });
 
 test("embedded XtermPane without focusToken never calls focus()", async (t) => {
@@ -926,7 +1016,7 @@ test("moving focus to another control while a terminal is creating prevents focu
   t.after(() => otherInput.remove());
 
   const app = await mountTerminalsApp(t, { transport });
-  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+  const plusBtn = findPlusButton(app.host);
   await act(async () => {
     click(plusBtn);
     await flush(20);

@@ -12,7 +12,14 @@ import { NoticeBar } from "@/components/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/features/sessions/sessions-layout";
 import { unreadCountOf } from "@/features/sessions/session-attention";
-import { canRestoreButtonFocus, hasBlockingOverlay, isF6Key, isTouchOrMobile } from "@/features/terminals/focus";
+import {
+  canRestoreButtonFocus,
+  hasBlockingOverlay,
+  isTerminalEscapeChord,
+  isTouchOrMobile,
+  terminalEscapeAriaShortcut,
+  terminalEscapeShortcut,
+} from "@/features/terminals/focus";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
 import { useFeedSessions } from "./global-feed";
 import { ApiChatViewInner, FilesBrowser, NewSessionView, SessionDetailInner } from "./lazy-views";
@@ -622,11 +629,15 @@ function PaneActions({
   device = null,
   onSwitch,
   onClose,
+  switchTitle,
+  switchKeyShortcuts,
 }: {
   content: PaneContent;
   device?: ReactNode;
   onSwitch: () => void;
   onClose: () => void;
+  switchTitle?: string;
+  switchKeyShortcuts?: string;
 }) {
   const { t: tr } = useTranslation();
   return (
@@ -635,8 +646,9 @@ function PaneActions({
       {content.kind !== "picker" && (
         <button
           type="button"
-          title={tr("change content")}
+          title={switchTitle ?? tr("change content")}
           aria-label={tr("change content")}
+          aria-keyshortcuts={switchKeyShortcuts}
           onClick={onSwitch}
           className="shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
         >
@@ -690,13 +702,27 @@ function PaneLeafBody({
     content.kind === "terminal" && !!terminals && !terminals.terminals.some((t) => t.id === content.id);
   const sessionHeader =
     content.kind === "session" || content.kind === "new-session" || (content.kind === "chat" && content.chatKind !== "api");
-  const paneActions = <PaneActions content={content} device={device} onSwitch={() => setContent({ kind: "picker" })} onClose={onClose} />;
+  const escapeShortcut = terminalEscapeShortcut();
+  const escapeAriaShortcut = terminalEscapeAriaShortcut();
+  const terminalMoveHint = tr("{{shortcut}} moves between terminal and pane controls", { shortcut: escapeShortcut });
+  const paneActions = (
+    <PaneActions
+      content={content}
+      device={device}
+      onSwitch={() => setContent({ kind: "picker" })}
+      onClose={onClose}
+      switchTitle={content.kind === "terminal" ? `${tr("change content")} · ${terminalMoveHint}` : undefined}
+      switchKeyShortcuts={content.kind === "terminal" ? escapeAriaShortcut : undefined}
+    />
+  );
 
-  // F6 moves keyboard focus between a split-pane terminal and its header controls.
+  // Cmd+Shift+F6 (macOS) / Ctrl+Shift+F6 (elsewhere) moves keyboard focus
+  // between a split-pane terminal and its header controls, leaving bare F6
+  // and Shift+F6 untouched for terminal programs.
   useEffect(() => {
     if (content.kind !== "terminal" || terminalGone || !paneTreeVisible) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isF6Key(event) || hasBlockingOverlay()) return;
+      if (!isTerminalEscapeChord(event) || hasBlockingOverlay()) return;
       const active = document.activeElement;
       if (!(active instanceof Node)) return;
       if (terminalWrapRef.current?.contains(active)) {
@@ -778,7 +804,14 @@ function PaneLeafBody({
         (terminalGone ? (
           <MissingContent note={tr("this terminal has exited")} onReset={() => setContent({ kind: "picker" })} />
         ) : (
-          <div ref={terminalWrapRef} className="min-h-0 flex-1">
+          <div
+            ref={terminalWrapRef}
+            role="region"
+            aria-label={`${tr("Terminal")} · ${terminalMoveHint}`}
+            title={terminalMoveHint}
+            aria-keyshortcuts={escapeAriaShortcut}
+            className="min-h-0 flex-1"
+          >
             <XtermPane
               id={content.id}
               visible={paneTreeVisible}

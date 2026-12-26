@@ -6,7 +6,8 @@ import { expect, test, type Page } from "@playwright/test";
 //   and creates only 1 terminal.
 // - Clicking a terminal row in the list focuses that terminal.
 // - Creating a terminal in a split pane focuses that terminal.
-// - Pressing F6 moves keyboard focus between the active terminal and the list.
+// - Bare F6 and Shift+F6 pass through to xterm untouched, while Cmd/Ctrl+Shift+F6
+//   moves keyboard focus between the active terminal and the list.
 // - Reloading `/terminals?id=...` does not steal focus.
 // - Mobile (390px + touch) and touch tablets (820px + pointer: coarse) never
 //   auto-focus the terminal (no soft keyboard popup).
@@ -25,10 +26,12 @@ async function useDomTerminalRenderer(page: Page): Promise<void> {
   });
 }
 
+const plusButton = (page: Page) => page.getByRole("button", { name: "new terminal" });
+
 async function openTerminals(page: Page, scenario = "empty-fresh", query = ""): Promise<void> {
   const extra = query ? `&${query}` : "";
   await page.goto(`/terminals?scenario=${scenario}&theme=dark&lang=en&chrome=0${extra}`);
-  await expect(page.locator('button[title="new terminal"]')).toBeVisible();
+  await expect(plusButton(page)).toBeVisible();
   await expect(page.locator("html")).not.toHaveAttribute("data-preview-busy", /.*/, { timeout: 15_000 });
 }
 
@@ -37,7 +40,7 @@ test("clicking + focuses the new terminal so typing spaces and Enter goes into t
   await useDomTerminalRenderer(page);
   await openTerminals(page, "empty-fresh");
 
-  await page.locator('button[title="new terminal"]').click();
+  await plusButton(page).click();
 
   const pane = page.locator('[data-terminal-pane][data-visible="true"]');
   const textarea = pane.locator(".xterm-helper-textarea");
@@ -64,7 +67,7 @@ test("slow lazy-loaded xterm ignores Space/Enter while loading and receives type
   });
 
   await openTerminals(page, "empty-fresh");
-  await page.locator('button[title="new terminal"]').click();
+  await plusButton(page).click();
 
   // While xterm-kit is still lazily loading, Space and Enter must not spawn extra terminals.
   await page.keyboard.press("Space");
@@ -124,23 +127,61 @@ test("creating a terminal in a split pane focuses the new terminal immediately",
   await expect(page.locator("[data-terminal-row]")).toHaveCount(1);
 });
 
-test("F6 returns keyboard focus from a focused terminal back to the list and into the terminal again", async ({ page, isMobile }) => {
+test("bare F6 and Shift+F6 pass through to xterm while Cmd/Ctrl+Shift+F6 moves focus between terminal and list", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop keyboard navigation");
   await useDomTerminalRenderer(page);
   await openTerminals(page, "empty-fresh");
 
-  const plusBtn = page.locator('button[title="new terminal"]');
+  const plusBtn = plusButton(page);
   await plusBtn.focus();
   await page.keyboard.press("Enter");
 
   const pane = page.locator('[data-terminal-pane][data-visible="true"]');
   const textarea = pane.locator(".xterm-helper-textarea");
   await expect(textarea).toBeFocused({ timeout: 15_000 });
+  await expect(pane.locator(".xterm-rows")).toContainText("$ ", { timeout: 15_000 });
 
+  // Record every keydown that reaches `.xterm` (after window capture listeners).
+  await pane.locator(".xterm").evaluate((el) => {
+    const seen: Array<{ key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }> = [];
+    (window as unknown as Record<string, unknown>).__xtermF6Seen = seen;
+    el.addEventListener(
+      "keydown",
+      (event) => {
+        const e = event as KeyboardEvent;
+        if (e.key === "F6") {
+          seen.push({ key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+        }
+      },
+      true,
+    );
+  });
+
+  // Bare F6 and Shift+F6 must reach xterm unmodified and keep focus inside the terminal.
   await page.keyboard.press("F6");
+  await page.keyboard.press("Shift+F6");
+  await expect(textarea).toBeFocused();
+  const reached = await page.evaluate(
+    () => (window as unknown as { __xtermF6Seen: Array<{ key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }> }).__xtermF6Seen,
+  );
+  expect(reached).toEqual([
+    { key: "F6", shiftKey: false, ctrlKey: false, metaKey: false },
+    { key: "F6", shiftKey: true, ctrlKey: false, metaKey: false },
+  ]);
+
+  // Modified escape chord moves focus out of the terminal to the list and back,
+  // without reaching xterm.
+  const isMac = await page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent));
+  const chord = isMac ? "Meta+Shift+F6" : "Control+Shift+F6";
+  await page.keyboard.press(chord);
   await expect(page.locator("[data-terminal-row]").first()).toBeFocused();
 
-  await page.keyboard.press("F6");
+  const afterEscape = await page.evaluate(
+    () => (window as unknown as { __xtermF6Seen: Array<{ key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }> }).__xtermF6Seen,
+  );
+  expect(afterEscape).toHaveLength(2);
+
+  await page.keyboard.press(chord);
   await expect(textarea).toBeFocused();
 });
 
@@ -161,7 +202,7 @@ test("reloading an open terminal URL does not steal keyboard focus", async ({ pa
 test("touch mobile and coarse-pointer tablet never auto-focus the terminal", async ({ page, browser, isMobile }) => {
   if (isMobile) {
     await openTerminals(page, "empty-fresh");
-    await page.locator('button[title="new terminal"]').tap();
+    await plusButton(page).tap();
     const pane = page.locator('[data-terminal-pane][data-visible="true"]');
     await expect(pane.locator(".xterm")).toBeVisible({ timeout: 15_000 });
     await expect(pane.locator(".xterm-helper-textarea")).not.toBeFocused();
@@ -179,7 +220,7 @@ test("touch mobile and coarse-pointer tablet never auto-focus the terminal", asy
   try {
     const tabletPage = await tablet.newPage();
     await openTerminals(tabletPage, "empty-fresh");
-    await tabletPage.locator('button[title="new terminal"]').tap();
+    await plusButton(tabletPage).tap();
     const pane = tabletPage.locator('[data-terminal-pane][data-visible="true"]');
     await expect(pane.locator(".xterm")).toBeVisible({ timeout: 15_000 });
     await expect(pane.locator(".xterm-helper-textarea")).not.toBeFocused();

@@ -73,7 +73,43 @@ export function canRestoreButtonFocus(
   return !active || active === doc.body || active === doc.documentElement || active === button;
 }
 
-/** Whether `event` is an unmodified (or Shift-modified) F6 region-switch key. */
-export function isF6Key(event: KeyboardEvent): boolean {
-  return event.key === "F6" && !event.altKey && !event.metaKey && !event.ctrlKey;
+export function isMacPlatform(
+  nav: Pick<Navigator, "platform" | "userAgent"> | undefined = typeof navigator !== "undefined" ? navigator : undefined,
+): boolean {
+  return Boolean(nav && /Mac|iPhone|iPad|iPod/.test(nav.platform || nav.userAgent));
+}
+
+export interface TerminalEscapeKey {
+  key: string;
+  code?: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+}
+
+/**
+ * The chord that moves keyboard focus between a terminal and its surrounding
+ * controls (list panel or split-pane header): Cmd+Shift+F6 on macOS,
+ * Ctrl+Shift+F6 elsewhere, matching `root-layout.tsx` and `new-session.ts`.
+ *
+ * Bare F6 and Shift+F6 are deliberately left untouched so terminal programs
+ * (`htop`, `mc`, etc.) keep receiving them unmodified.
+ */
+export function isTerminalEscapeChord(event: TerminalEscapeKey, isMac = isMacPlatform()): boolean {
+  if (event.isComposing || event.keyCode === 229 || event.altKey || !event.shiftKey) return false;
+  if (!(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return false;
+  return event.key === "F6" || event.code === "F6";
+}
+
+/** Human-readable shortcut label for tooltips and accessible labels. */
+export function terminalEscapeShortcut(isMac = isMacPlatform()): string {
+  return isMac ? "⇧⌘F6" : "Ctrl+Shift+F6";
+}
+
+/** WAI-ARIA `aria-keyshortcuts` value for {@link isTerminalEscapeChord}. */
+export function terminalEscapeAriaShortcut(isMac = isMacPlatform()): string {
+  return isMac ? "Meta+Shift+F6" : "Control+Shift+F6";
 }

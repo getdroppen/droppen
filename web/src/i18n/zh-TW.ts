@@ -218,6 +218,8 @@ export const zhTW: Record<string, string> = {
   "new session here": "在此目錄新增工作階段",
   "new tab": "新增分頁",
   "new terminal": "新增終端機",
+  "{{shortcut}} moves between terminal and list": "按 {{shortcut}} 在終端機和列表之間切換",
+  "{{shortcut}} moves between terminal and pane controls": "按 {{shortcut}} 在終端機和窗格操作之間切換",
   "no API provider configured —": "尚未設定 API 供應商 —",
   "no chats yet — start one →": "還沒有聊天 — 開始一個 →",
   "no known directory matches — the typed path is used as-is": "沒有相符的已知目錄 — 將直接使用你輸入的路徑",

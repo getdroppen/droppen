@@ -16,7 +16,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { requestPrompt } from "@/components/confirm-dialog";
 import { NoticeBar } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
-import { canRestoreButtonFocus, hasBlockingOverlay, isF6Key, isTouchOrMobile } from "@/features/terminals/focus";
+import {
+  canRestoreButtonFocus,
+  hasBlockingOverlay,
+  isTerminalEscapeChord,
+  isTouchOrMobile,
+  terminalEscapeAriaShortcut,
+  terminalEscapeShortcut,
+} from "@/features/terminals/focus";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
 import { useCopy } from "@/lib/clipboard";
 import { basename, formatRelative } from "@/lib/format";
@@ -191,12 +198,13 @@ export function TerminalsView() {
     }
   }, [restoreCreateFocus, create.isPending]);
 
-  // F6 moves keyboard focus between the active terminal and the list panel
-  // (matching the setup wizard's embedded terminals), caught before xterm swallows it.
+  // Cmd+Shift+F6 (macOS) / Ctrl+Shift+F6 (elsewhere) moves keyboard focus between
+  // the active terminal and the list panel, caught before xterm consumes it while
+  // leaving bare F6 and Shift+F6 untouched for terminal programs (htop, mc, ...).
   useEffect(() => {
     if (!paneTreeVisible || !activeId || missing) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isF6Key(event) || hasBlockingOverlay()) return;
+      if (!isTerminalEscapeChord(event) || hasBlockingOverlay()) return;
       const activeEl = document.activeElement;
       const termArea = terminalAreaRef.current;
       const panelAside = createButtonRef.current?.closest("aside") ?? null;
@@ -259,6 +267,10 @@ export function TerminalsView() {
   const known = data ? terminals.map((t) => t.id) : null;
   const mounted = useVisited(activeId && known?.includes(activeId) ? activeId : null, known);
 
+  const escapeShortcut = terminalEscapeShortcut();
+  const escapeAriaShortcut = terminalEscapeAriaShortcut();
+  const moveHint = tr("{{shortcut}} moves between terminal and list", { shortcut: escapeShortcut });
+
   return (
     <>
       <Panel collapseKey="terminals" className={activeId ? "max-md:hidden" : ""}>
@@ -268,7 +280,9 @@ export function TerminalsView() {
             <button
               ref={createButtonRef}
               type="button"
-              title={tr("new terminal")}
+              aria-label={tr("new terminal")}
+              title={`${tr("new terminal")} · ${moveHint}`}
+              aria-keyshortcuts={escapeAriaShortcut}
               disabled={create.isPending}
               onClick={handleCreate}
               className="flex size-5 items-center justify-center text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
@@ -286,7 +300,13 @@ export function TerminalsView() {
             onDismiss={() => setCopyFailed(null)}
           />
         )}
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          ref={listRef}
+          role="region"
+          aria-label={tr("Terminals")}
+          aria-keyshortcuts={escapeAriaShortcut}
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
           {isPending && <Spinner />}
           {terminals.map((t) => (
             <ContextMenu key={t.id}>
@@ -353,7 +373,14 @@ export function TerminalsView() {
             <span className="truncate font-mono text-xs">{active ? active.title : tr("Terminals")}</span>
           </header>
         )}
-        <div ref={terminalAreaRef} className="min-h-0 flex-1">
+        <div
+          ref={terminalAreaRef}
+          role="region"
+          aria-label={`${tr("Terminal")} · ${moveHint}`}
+          title={moveHint}
+          aria-keyshortcuts={escapeAriaShortcut}
+          className="min-h-0 flex-1"
+        >
           {mounted.map((id) => (
             <XtermPane
               key={id}
