@@ -133,8 +133,13 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "Not available yet: update Droppen on {{hosts}} first.": "暂不可用：请先更新 {{hosts}} 上的 Droppen。",
   "Not available yet: Droppen turns this on once it is updated on every device of the account that runs AI.": "暂不可用：账号里每台可运行 AI 的设备的 Droppen 都更新后才会开放。",
   "show a one-time code": "显示一次性注册码",
-  "It installs or updates Droppen there and adds that device to your account with this code.": "它会在那台设备上安装或更新 Droppen，并用这个注册码把设备加入你的账号。",
-  "Droppen already running there, installed some other way? Give it the code on standard input instead:": "那台设备上已经用别的方式运行着 Droppen？改为通过标准输入把注册码交给它：",
+  "Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service.":
+    "已经在那台设备上用安装脚本装过？直接运行这条命令：它会更新 Droppen、加入你的账号、保留数据，并重启服务。",
+  "Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.":
+    "在那台设备上用的是 Droppen 应用？请改从它的 设置 → 访问 → Droppen → 登录 Droppen 登录。",
+  "Set up by hand there? Follow the steps in the {{guide}}.":
+    "手动安装的？请按{{guide}}里的步骤操作。",
+  "install guide": "安装说明",
   "The install command starts Droppen there by itself; a server started some other way connects once it restarts.": "安装命令会自动在那台设备上启动 Droppen；用别的方式启动的服务端，重启后就会连上。",
   "Limit reached for devices that can run AI ({{n}})": "可运行 AI 的设备已达上限（{{n}} 台）",
   "update Droppen on these devices first: {{hosts}}": "请先更新这些设备上的 Droppen：{{hosts}}",

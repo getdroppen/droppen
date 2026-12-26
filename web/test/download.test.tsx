@@ -23,7 +23,6 @@ import {
   LINGER_COMMAND,
   osOfSearch,
   RELEASES_URL,
-  stdinEnrollCommand,
   UNINSTALL_COMMAND,
 } from "../src/features/landing/get-droppen.js";
 import LandingPage from "../src/features/landing/landing.js";
@@ -396,7 +395,7 @@ test("the one-time-code hint names the placeholder the command has, in every lan
   }
 });
 
-test("a one-time code is never on a command line: the installer takes it from its environment, a running server from stdin", () => {
+test("a one-time code is never on a command line: the installer takes it from its environment and no broken stdin fallback is shown", () => {
   const code = "RH1-ABCD-EFGH";
   assert.equal(codeInstallCommand(code), `curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=${code} sh`);
   assert.equal(codeInstallCommand(code, "https://droppen.app"), codeInstallCommand(code), "droppen.app needs no hub");
@@ -404,11 +403,9 @@ test("a one-time code is never on a command line: the installer takes it from it
     codeInstallCommand(code, "https://hub.example"),
     `curl -fsSL https://droppen.app/install.sh | DROPPEN_HUB=https://hub.example DROPPEN_CODE=${code} sh`,
   );
-  const stdin = stdinEnrollCommand(code, "https://droppen.app");
-  assert.equal(stdin, `printf '%s\\n' '${code}' | ~/.local/share/remote-hand/bin/remote-hand-server agent enroll - --hub https://droppen.app`);
-  assert.ok(!/--code\s+RH1/.test(codeInstallCommand(code)) && !/enroll RH1/.test(stdin));
-  // The add-device dialog builds its commands from these two, and no other.
+  assert.ok(!/--code\s+RH1/.test(codeInstallCommand(code)));
+  // The add-device dialog uses the install command alone (which stops and restarts a running service) and never shows `agent enroll`.
   const dialog = readFileSync(new URL("../src/features/cloud/add-computer.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(dialog, /agent enroll \$\{/, "no code in an `agent enroll` argument");
+  assert.doesNotMatch(dialog, /stdinEnrollCommand|enroll-stdin-command|enroll-manual-command|agent enroll \$\{/, "no broken direct agent enroll fallback");
   assert.match(dialog, /codeInstallCommand\(code, hubUrl\)/);
 });
