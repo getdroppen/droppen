@@ -23,6 +23,7 @@
 import type { ApiClient } from "@/api/client";
 import { newPaneId, type PaneContent, type PaneNode, withMachine } from "@/app/pane-tree";
 import type { MachineKey } from "@/lib/machines/key";
+import { MACHINE_LIVE_TIMEOUT_MS } from "@/lib/machines/live";
 import { mq } from "@/lib/machines/query";
 import { recentSessions } from "@/features/machines/needs-you";
 import type { SwitchingTransport } from "@/lib/transport/switching";
@@ -117,7 +118,7 @@ export async function makeSideBySide(maker: ScreenMaker, input: { title: string;
 }
 
 /** Resolves once `transport` is live, or rejects after `ms`. */
-export function whenLive(transport: Pick<SwitchingTransport, "current" | "onMode">, ms = 30_000): Promise<void> {
+export function whenLive(transport: Pick<SwitchingTransport, "current" | "onMode">, ms = MACHINE_LIVE_TIMEOUT_MS): Promise<void> {
   if (transport.current === "live") return Promise.resolve();
   return new Promise((resolve, reject) => {
     const off = transport.onMode((mode) => {

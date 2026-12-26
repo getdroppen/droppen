@@ -112,7 +112,7 @@ function RenameScreenDialog({
  */
 export function ScreensRail() {
   const { t } = useTranslation();
-  const { screens, removeScreen, isScreenUnsaved, screenSaveError, treeApiFor } = useScreens();
+  const { screens, removeScreen, isRemovingScreen, isScreenUnsaved, screenSaveError, treeApiFor } = useScreens();
   const [renameTarget, setRenameTarget] = useState<ScreenInfo | null>(null);
   const [emojiTarget, setEmojiTarget] = useState<ScreenInfo | null>(null);
   // Every row by key, once per feed update, so each icon's lookups are cheap.
@@ -134,6 +134,7 @@ export function ScreensRail() {
       {screens?.map((screen) => {
         const unsaved = isScreenUnsaved(screen.id);
         const error = screenSaveError(screen.id);
+        const removing = isRemovingScreen?.(screen.id) ?? false;
         const attention = attentionOf(screen);
         const notes = [
           attention.asking > 0 ? t("{{n}} asking you", { n: attention.asking }) : null,
@@ -150,7 +151,11 @@ export function ScreensRail() {
                 params={{ id: screen.id }}
                 title={label}
                 aria-label={label}
-                className="relative flex size-8 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg"
+                aria-busy={removing || undefined}
+                className={cn(
+                  "relative flex size-8 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg",
+                  removing && "opacity-50",
+                )}
                 activeProps={{ className: "!bg-selected !text-fg" }}
               >
                 {screen.emoji
@@ -198,7 +203,7 @@ export function ScreensRail() {
               <ContextMenuItem onClick={() => setRenameTarget(screen)}>
                 {t("rename screen")}
               </ContextMenuItem>
-              <ContextMenuItem danger onClick={() => removeScreen(screen.id)}>
+              <ContextMenuItem danger disabled={removing} onClick={() => void removeScreen(screen.id)}>
                 {t("delete {{name}}", { name: screen.title })}
               </ContextMenuItem>
             </ContextMenuContent>

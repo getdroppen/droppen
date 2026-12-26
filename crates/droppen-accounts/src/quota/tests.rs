@@ -224,6 +224,52 @@ async fn a_probe_that_finds_a_fresh_reading_under_the_lock_does_not_run() {
     assert!(target.lock.exists(), "the lock was taken, and the decision asked again under it");
 }
 
+/// Evidence that a login worked at one time ends an older `NotLoggedIn` and
+/// nothing else: a verdict since then stays, and so does the wait after a 429,
+/// also one written while the evidence is being filed.
+#[test]
+fn a_login_that_worked_ends_only_an_older_not_logged_in() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let cache = cache_in(home.path());
+    let login = UsageLogin::Local;
+    let file = login.reading_file(&cache.paths).expect("file");
+    let at = now_ms();
+    let write = |probe: UsageProbe| {
+        readings::update(&file, |shared| {
+            shared.merge(allowed_windows(), at - 60_000, QuotaReadingSource::Session);
+            shared.record_probe(probe, at);
+        })
+        .expect("written")
+    };
+
+    let signed_out = write(UsageProbe::not_logged_in());
+    for before_ms in [at - 1, at] {
+        cache.clear_not_logged_in_before(&login, before_ms);
+        assert_eq!(readings::load(&file), signed_out, "a verdict {} ms newer", at - before_ms);
+    }
+    cache.clear_not_logged_in_before(&login, at + 1);
+    let cleared = readings::load(&file);
+    assert_eq!((cleared.probe_error, cleared.windows.len()), (None, 2));
+
+    let limited = write(UsageProbe::failed(true));
+    cache.clear_not_logged_in_before(&login, at + 1);
+    assert_eq!(readings::load(&file), limited, "a 429 keeps its wait");
+
+    write(UsageProbe::not_logged_in());
+    let mut clearing = None;
+    let limited = readings::update(&file, |shared| {
+        // The file still says `NotLoggedIn` until this closure returns, and its
+        // lock is held: the other thread reads the one and waits for the other.
+        let (cache, login) = (cache.clone(), login.clone());
+        clearing = Some(std::thread::spawn(move || cache.clear_not_logged_in_before(&login, at + 1)));
+        std::thread::sleep(Duration::from_millis(300));
+        shared.record_probe(UsageProbe::failed(true), at);
+    })
+    .expect("written");
+    clearing.expect("started").join().expect("cleared");
+    assert_eq!(readings::load(&file), limited, "a 429 written in between keeps its wait");
+}
+
 /// `NotLoggedIn` backs off for 12 hours instead of retrying every 30
 /// minutes, and eventually becomes due again so a parser fix can self-heal;
 /// `clear_probe_error` clears the verdict immediately while keeping any

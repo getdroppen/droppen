@@ -34,6 +34,11 @@ pub(super) struct Turn {
     /// The [`Pending::rotation_attempt`] of the message this turn answers; `0`
     /// for a turn claude opened by itself.
     pub(super) rotation_attempt: u8,
+    /// When this driver wrote the turn's prompt, epoch milliseconds: nothing the
+    /// turn asked of the API is older. `None` for a turn it did not write, whose
+    /// beginning it only knows roughly: a steered message, a turn claude opened
+    /// by itself, one found running after a restart.
+    pub(super) asked_at_ms: Option<i64>,
 }
 
 // ---------------------------------------------------------------- the driver

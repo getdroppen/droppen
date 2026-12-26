@@ -413,6 +413,33 @@ export function createToolShowcaseSessions(clock: Clock = createClock()): Sessio
       detail: "User rejected tool use outside workspace root.",
       timestamp: clock.minutesAgo(5),
     }),
+    // Claude tool denied via Droppen permission prompt (amber data-signal="rejected")
+    createTranscriptItem({
+      role: "assistant",
+      kind: "tool_use",
+      toolName: "Bash",
+      toolUseId: "tu-claude-deny",
+      text: "rm -rf ./dist-old",
+      detail: "rm -rf ./dist-old",
+      timestamp: clock.minutesAgo(5),
+    }),
+    createTranscriptItem({
+      role: "user",
+      kind: "tool_result",
+      toolName: "Bash",
+      resultOf: "tu-claude-deny",
+      isError: true,
+      text: "The user denied permission to use Bash.",
+      detail: "The user denied permission to use Bash.",
+      timestamp: clock.minutesAgo(5),
+    }),
+    // Text break so the long-output tool card below stays visually ungrouped
+    createTranscriptItem({
+      role: "assistant",
+      kind: "text",
+      text: "Understood — skipped cleanup and running the verbose test log next.",
+      timestamp: clock.minutesAgo(4),
+    }),
     // Long collapsible output (35 lines > COLLAPSE_LINE_LIMIT = 20)
     createTranscriptItem({
       role: "assistant",

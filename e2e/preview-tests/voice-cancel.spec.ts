@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { steadyBoxes } from "./voice-boxes";
 
 // The recording modal's "cancel" button (`web/src/features/voice-input/voice-modal.tsx`)
 // over the preview's synthetic microphone and its mock transcription route,
@@ -33,7 +34,7 @@ test("cancel sits left of stop, both 44px high; while recording it lets the micr
   await startRecording(page);
   const cancel = modal(page).locator("[data-voice-discard]");
   const stop = modal(page).locator("[data-voice-stop]");
-  const [left, right] = [(await cancel.boundingBox())!, (await stop.boundingBox())!];
+  const [left, right] = await steadyBoxes(page, ["[data-voice-dialog] [data-voice-discard]", "[data-voice-dialog] [data-voice-stop]"]);
   expect(left.x + left.width).toBeLessThanOrEqual(right.x);
   expect(Math.abs(left.y - right.y)).toBeLessThanOrEqual(1);
   expect(left.height).toBeGreaterThanOrEqual(44);

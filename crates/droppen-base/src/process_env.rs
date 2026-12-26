@@ -361,7 +361,7 @@ pub fn redact_secrets(text: &str) -> String {
 /// Only reachable through a hand-edited row or a caller passing something odd:
 /// every credential a person can type in goes through `normalize_secret`, and
 /// the shortest real one is far longer.
-const MIN_REDACTABLE_SECRET: usize = 8;
+pub const MIN_REDACTABLE_SECRET: usize = 8;
 
 /// Take every known value out of `text`, longest first.
 ///

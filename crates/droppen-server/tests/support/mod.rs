@@ -121,7 +121,12 @@ echo call >> "$dir/calls.txt"
 : > "$dir/spawn.done"
 
 if [ "$1" = "auth" ]; then
-  if [ -f "$dir/auth.out" ]; then cat "$dir/auth.out"; exit 0; fi
+  # Exits 1 when nobody is signed in, as the real one does.
+  if [ -f "$dir/auth.out" ]; then
+    cat "$dir/auth.out"
+    if grep -q '"loggedIn": false' "$dir/auth.out"; then exit 1; fi
+    exit 0
+  fi
   exit 1
 fi
 

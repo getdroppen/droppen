@@ -9,6 +9,9 @@
   "preview_urls": false,
   "assets": {
     "directory": "./dist",
+    // Every file at its own name. By default `/plugin-frame.html` would only
+    // redirect to `/plugin-frame`.
+    "html_handling": "none",
     "not_found_handling": "single-page-application"
   },
   "routes": [

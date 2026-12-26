@@ -15,9 +15,9 @@ import {
 
 test("preview-shots loads full scenario catalog including cloud group", () => {
   const catalog = loadScenarioCatalog();
-  assert.equal(catalog.length, 69);
+  assert.equal(catalog.length, 71);
   const cloud = catalog.filter((entry) => entry.group === "cloud");
-  assert.equal(cloud.length, 8);
+  assert.equal(cloud.length, 10);
   assert.ok(cloud.every((entry) => entry.cloud === true));
 });
 
@@ -50,13 +50,13 @@ test("preview-shots CLI parses filters, defaults to 2x2 desktop/mobile x light/d
     ["--group", "cloud", "--theme=dark", "--viewport", "mobile", "--workers", "4", "--chrome", "--skip-build"],
     catalog,
   );
-  assert.equal(filtered.scenarios.length, 8);
+  assert.equal(filtered.scenarios.length, 10);
   assert.deepEqual(filtered.themes, ["dark"]);
   assert.deepEqual(filtered.viewports, ["mobile"]);
   assert.equal(filtered.workers, 4);
   assert.equal(filtered.chrome, true);
   assert.equal(filtered.skipBuild, true);
-  assert.equal(buildCaptureMatrix(filtered).length, 8);
+  assert.equal(buildCaptureMatrix(filtered).length, 10);
 
   // Invalid inputs fail loudly
   assert.throws(() => parsePreviewShotsArgs(["--scenario", "does-not-exist"], catalog), /Unknown --scenario/);

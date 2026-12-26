@@ -44,6 +44,12 @@ export interface MachineInfo {
    */
   readonly live: "live" | "copy" | "connecting" | "stale" | "refused";
   /**
+   * True while a fresh connection attempt is in flight after a prior `stale` or
+   * `refused` outcome, so callers waiting for a retry can tell when the new
+   * attempt finishes even if the refusal persists.
+   */
+  readonly retrying?: boolean;
+  /**
    * The page can only ever show its copy, read-only: another device in the
    * local app, through the local gateway, before that can reach devices live
    * (S1-7; S2 opens channels). Nothing new can be started on it here.

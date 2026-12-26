@@ -1830,4 +1830,12 @@ export const zhTW: Record<string, string> = {
   "Still applying — check session status for the latest state.": "仍在套用，以工作階段狀態為準",
   "Could not save permission, reverted to {{mode}}: {{reason}}": "儲存權限選擇失敗，已改回 {{mode}}：{{reason}}",
   "Could not save permission: {{reason}}": "儲存權限選擇失敗：{{reason}}",
+  "{{name}} keeps your screens and is online, but could not be reached right now. Try again.": "畫面保存在 {{name}} 上，它在線但暫時連不上。請再試一次。",
+  "{{name}} keeps your screens and does not accept changes from this device.": "畫面保存在 {{name}} 上，它不接受這台裝置的變更。",
+  "{{name}} keeps your screens and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.":
+    "畫面保存在 {{name}} 上，它不接受這台裝置的變更。請在你的另一台裝置上開啟「我的裝置」，把這台裝置設為完整裝置，然後再試。",
+  "{{name}} keeps your screens and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
+    "畫面保存在 {{name}} 上，它正在等待確認這台裝置。請在帳號裡的另一台裝置上開啟一次 Droppen，然後再試。",
+  "The screen could not be deleted: {{message}}": "畫面沒能刪除：{{message}}",
+  "The screen could not be updated: {{message}}": "畫面沒能更新：{{message}}",
 };
