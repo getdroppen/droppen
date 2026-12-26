@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useMachineNavigate } from "@/app/machine-route";
@@ -16,12 +16,15 @@ import { Spinner } from "@/components/ui/spinner";
 import { requestPrompt } from "@/components/confirm-dialog";
 import { NoticeBar } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
+import { canRestoreButtonFocus, hasBlockingOverlay, isF6Key, isTouchOrMobile } from "@/features/terminals/focus";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
 import { useCopy } from "@/lib/clipboard";
 import { basename, formatRelative } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
+import type { MachineKey } from "@/lib/machines/key";
 import { useTerminals } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
+import { usePaneTreeVisible } from "@/lib/pane-visibility";
 import { useVisited } from "@/lib/use-visited";
 
 export interface TerminalsSearch {
@@ -58,6 +61,18 @@ export function TerminalsView() {
 
   const [createError, setCreateError] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState<string | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ id: string; machine: MachineKey; token: number } | null>(null);
+  const [restoreCreateFocus, setRestoreCreateFocus] = useState(false);
+  const paneTreeVisible = usePaneTreeVisible();
+  const focusSeqRef = useRef(0);
+  const machineRef = useRef(machine);
+  machineRef.current = machine;
+  const creatingRef = useRef(false);
+  const createButtonRef = useRef<HTMLButtonElement>(null);
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const terminalAreaRef = useRef<HTMLDivElement>(null);
+  const prevSelectionRef = useRef<{ machine: MachineKey; activeId: string | undefined }>({ machine, activeId });
   const { copy: copyTerminalId } = useCopy({
     onSuccess: () => setCopyFailed(null),
     onError: (value) => setCopyFailed(value),
@@ -65,14 +80,16 @@ export function TerminalsView() {
 
   const create = useMutation({
     mutationFn: async () => {
+      const targetMachine = machine;
       const res = await api.POST("/api/terminals", { body: {} });
       if (res.error) throw new ApiError(res.error);
-      return res.data;
+      return { terminal: res.data, machine: targetMachine };
     },
-    onSuccess: (t) => {
+    onSuccess: ({ terminal: t, machine: targetMachine }) => {
       setCreateError(null);
+      setRestoreCreateFocus(false);
       queryClient.setQueryData(
-        mq(machine, "terminals"),
+        mq(targetMachine, "terminals"),
         (prev: { terminals: TerminalInfo[] } | undefined) =>
           prev
             ? {
@@ -81,12 +98,43 @@ export function TerminalsView() {
               }
             : { terminals: [t] },
       );
-      void queryClient.invalidateQueries({ queryKey: mq(machine, "terminals") });
-      void navigate({ to: "/terminals", search: { id: t.id } });
+      void queryClient.invalidateQueries({ queryKey: mq(targetMachine, "terminals") });
+      if (machineRef.current === targetMachine) {
+        setFocusRequest({ id: t.id, machine: targetMachine, token: ++focusSeqRef.current });
+        void navigate({ to: "/terminals", search: { id: t.id } });
+      }
     },
     // The server's own sentence when it wrote one (`hint`), else its code.
-    onError: (err: Error) => setCreateError(tr("create failed: {{msg}}", { msg: errorText(err) })),
+    onError: (err: Error) => {
+      setCreateError(tr("create failed: {{msg}}", { msg: errorText(err) }));
+      setRestoreCreateFocus(true);
+    },
   });
+
+  const handleCreate = (e: MouseEvent<HTMLButtonElement>) => {
+    if (creatingRef.current || create.isPending) return;
+    creatingRef.current = true;
+    // Drop focus from "+" immediately so Space/Enter typed while creating or
+    // lazy-loading xterm never re-triggers the button.
+    e.currentTarget.blur();
+    create.mutate(undefined, {
+      onSettled: () => {
+        creatingRef.current = false;
+      },
+    });
+  };
+
+  const handleSelect = (id: string, e: MouseEvent<HTMLButtonElement>) => {
+    if (!isTouchOrMobile()) {
+      e.currentTarget.blur();
+      setFocusRequest({ id, machine, token: ++focusSeqRef.current });
+    }
+    void navigate({ to: "/terminals", search: { id } });
+  };
+
+  const handleFocusHandled = useCallback((token: number) => {
+    setFocusRequest((prev) => (prev?.token === token ? null : prev));
+  }, []);
 
   const rename = useMutation({
     mutationFn: async ({ id, title }: { id: string; title: string }) => {
@@ -120,6 +168,77 @@ export function TerminalsView() {
   const active = terminals.find((t) => t.id === activeId);
   const missing = Boolean(activeId && data && !active);
 
+  // Drop any unconsumed focus request if the route moved to another terminal or device.
+  useEffect(() => {
+    const prev = prevSelectionRef.current;
+    prevSelectionRef.current = { machine, activeId };
+    if (prev.machine !== machine) {
+      setFocusRequest(null);
+      setRestoreCreateFocus(false);
+      return;
+    }
+    if (prev.activeId !== activeId && focusRequest && focusRequest.id !== activeId) {
+      setFocusRequest(null);
+    }
+  }, [machine, activeId, focusRequest]);
+
+  // Restore focus to "+" once creation fails and the button is enabled again.
+  useEffect(() => {
+    if (!restoreCreateFocus || create.isPending) return;
+    setRestoreCreateFocus(false);
+    if (canRestoreButtonFocus(createButtonRef.current)) {
+      createButtonRef.current?.focus();
+    }
+  }, [restoreCreateFocus, create.isPending]);
+
+  // F6 moves keyboard focus between the active terminal and the list panel
+  // (matching the setup wizard's embedded terminals), caught before xterm swallows it.
+  useEffect(() => {
+    if (!paneTreeVisible || !activeId || missing) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isF6Key(event) || hasBlockingOverlay()) return;
+      const activeEl = document.activeElement;
+      const termArea = terminalAreaRef.current;
+      const panelAside = createButtonRef.current?.closest("aside") ?? null;
+      const prevEl = panelAside?.previousElementSibling;
+      const collapsedAside = prevEl instanceof HTMLElement && prevEl.tagName === "ASIDE" ? prevEl : null;
+
+      if (activeEl instanceof Node && termArea?.contains(activeEl)) {
+        const narrow =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(max-width: 767.98px)").matches;
+        const activeRow =
+          [...(listRef.current?.querySelectorAll<HTMLButtonElement>("[data-terminal-row]") ?? [])].find(
+            (btn) => btn.dataset.terminalRow === activeId,
+          ) ?? null;
+        const target = narrow
+          ? backButtonRef.current
+          : collapsedAside
+            ? collapsedAside.querySelector<HTMLButtonElement>("button:not(:disabled)")
+            : (activeRow ?? (createButtonRef.current && !createButtonRef.current.disabled ? createButtonRef.current : null));
+        if (!target) return;
+        event.preventDefault();
+        event.stopPropagation();
+        target.focus();
+        return;
+      }
+
+      const inList =
+        activeEl instanceof Node &&
+        (panelAside?.contains(activeEl) || collapsedAside?.contains(activeEl) || activeEl === backButtonRef.current);
+      if (inList) {
+        const textarea = termArea?.querySelector<HTMLElement>('[data-visible="true"] textarea');
+        if (!textarea) return;
+        event.preventDefault();
+        event.stopPropagation();
+        textarea.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [paneTreeVisible, activeId, missing]);
+
   // Keep-alive, on the same rule as the app iframes and the screen frames: a
   // terminal's pane mounts the first time it is selected and then stays mounted
   // (hidden) so its scrollback, its socket and its selection survive switching
@@ -147,10 +266,12 @@ export function TerminalsView() {
           title={tr("Terminals")}
           extra={
             <button
+              ref={createButtonRef}
               type="button"
               title={tr("new terminal")}
-              onClick={() => create.mutate()}
-              className="flex size-5 items-center justify-center text-muted hover:bg-hover hover:text-fg"
+              disabled={create.isPending}
+              onClick={handleCreate}
+              className="flex size-5 items-center justify-center text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
             >
               <PlusIcon className="size-3.5" />
             </button>
@@ -165,7 +286,7 @@ export function TerminalsView() {
             onDismiss={() => setCopyFailed(null)}
           />
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
           {isPending && <Spinner />}
           {terminals.map((t) => (
             <ContextMenu key={t.id}>
@@ -173,7 +294,8 @@ export function TerminalsView() {
                 render={
                   <button
                     type="button"
-                    onClick={() => void navigate({ to: "/terminals", search: { id: t.id } })}
+                    data-terminal-row={t.id}
+                    onClick={(e) => handleSelect(t.id, e)}
                     className={`flex w-full items-center gap-1.5 border-b border-border/50 px-2.5 py-1.5 text-left hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-accent/40 data-[popup-open]:ring-inset ${
                       t.id === activeId ? "bg-hover" : ""
                     }`}
@@ -219,6 +341,7 @@ export function TerminalsView() {
         {(active || missing || (activeId && !data && error)) && (
           <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border bg-panel px-3 md:hidden">
             <button
+              ref={backButtonRef}
               type="button"
               title={tr("back to terminal list")}
               aria-label={tr("back to terminal list")}
@@ -230,9 +353,19 @@ export function TerminalsView() {
             <span className="truncate font-mono text-xs">{active ? active.title : tr("Terminals")}</span>
           </header>
         )}
-        <div className="min-h-0 flex-1">
+        <div ref={terminalAreaRef} className="min-h-0 flex-1">
           {mounted.map((id) => (
-            <XtermPane key={id} id={id} visible={id === activeId} />
+            <XtermPane
+              key={id}
+              id={id}
+              visible={id === activeId}
+              focusToken={
+                id === activeId && focusRequest?.id === id && focusRequest.machine === machine
+                  ? focusRequest.token
+                  : undefined
+              }
+              onFocusHandled={handleFocusHandled}
+            />
           ))}
           {activeId && isPending && <Spinner />}
           {activeId && !isPending && !data && error && (

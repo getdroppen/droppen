@@ -1,15 +1,18 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { SourceIcon } from "@/components/source-icon";
 import { RobotIcon, CaretLeftIcon, FolderIcon, SquaresFourIcon, ChatsCircleIcon, PlusIcon, PuzzlePieceIcon, SparkleIcon, TerminalWindowIcon, TerminalIcon, XIcon, LightningIcon } from "@phosphor-icons/react";
-import { Suspense, useCallback, useMemo, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import { localize } from "@droppen/plugin-sdk";
 import { useTranslation } from "react-i18next";
+import { ApiError, errorText } from "@/api/errors";
+import type { components } from "@/api/schema";
 import { useChatList } from "@/features/chat/use-chat-list";
 import { Input } from "@/components/ui/input";
 import { NoticeBar } from "@/components/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/features/sessions/sessions-layout";
 import { unreadCountOf } from "@/features/sessions/session-attention";
+import { canRestoreButtonFocus, hasBlockingOverlay, isF6Key, isTouchOrMobile } from "@/features/terminals/focus";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
 import { useFeedSessions } from "./global-feed";
 import { ApiChatViewInner, FilesBrowser, NewSessionView, SessionDetailInner } from "./lazy-views";
@@ -32,6 +35,7 @@ import { mq } from "@/lib/machines/query";
 
 /** What a picker panel hands back: the content, and the device it is on when that is not the panel's own (a session started on another). */
 type Pick = (content: PaneContent, machine?: MachineKey) => void;
+type TerminalInfo = components["schemas"]["TerminalInfo"];
 
 /**
  * The frame the three pickers share: a bordered panel with a back arrow, the
@@ -43,13 +47,17 @@ function PickerShell({
   onBack,
   devices,
   onNew,
+  newDisabled,
+  newButtonRef,
   toolbar,
   children,
 }: {
   title: string;
   onBack: () => void;
   devices: ReactNode;
-  onNew?: () => void;
+  onNew?: (e: MouseEvent<HTMLButtonElement>) => void;
+  newDisabled?: boolean;
+  newButtonRef?: Ref<HTMLButtonElement>;
   toolbar?: ReactNode;
   children: ReactNode;
 }) {
@@ -68,9 +76,11 @@ function PickerShell({
         {devices}
         {onNew && (
           <button
+            ref={newButtonRef}
             type="button"
+            disabled={newDisabled}
             onClick={onNew}
-            className="flex items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-accent hover:bg-hover"
+            className="flex items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-accent hover:bg-hover disabled:opacity-40"
           >
             <PlusIcon className="size-3" /> {tr("new")}
           </button>
@@ -167,32 +177,76 @@ function TerminalPickerPanel({
   const { t: tr } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isPending } = useTerminals();
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [restoreNewFocus, setRestoreNewFocus] = useState(false);
+  const creatingRef = useRef(false);
+  const newButtonRef = useRef<HTMLButtonElement>(null);
 
   const create = useMutation({
     mutationFn: async () => {
       const res = await api.POST("/api/terminals", { body: {} });
-      if (res.error) throw new Error(res.error.error);
+      if (res.error) throw new ApiError(res.error);
       return res.data;
     },
     onSuccess: (t) => {
+      setCreateError(null);
+      setRestoreNewFocus(false);
+      queryClient.setQueryData(
+        mq(machine, "terminals"),
+        (prev: { terminals: TerminalInfo[] } | undefined) =>
+          prev
+            ? {
+                ...prev,
+                terminals: prev.terminals.some((x) => x.id === t.id) ? prev.terminals : [t, ...prev.terminals],
+              }
+            : { terminals: [t] },
+      );
       void queryClient.invalidateQueries({ queryKey: mq(machine, "terminals") });
       onPick({ kind: "terminal", id: t.id });
     },
+    onError: (err: Error) => {
+      setCreateError(tr("create failed: {{msg}}", { msg: errorText(err) }));
+      setRestoreNewFocus(true);
+    },
   });
+
+  useEffect(() => {
+    if (!restoreNewFocus || create.isPending) return;
+    setRestoreNewFocus(false);
+    if (canRestoreButtonFocus(newButtonRef.current)) {
+      newButtonRef.current?.focus();
+    }
+  }, [restoreNewFocus, create.isPending]);
+
+  const handleNew = (e: MouseEvent<HTMLButtonElement>) => {
+    if (creatingRef.current || create.isPending) return;
+    creatingRef.current = true;
+    e.currentTarget.blur();
+    create.mutate(undefined, {
+      onSettled: () => {
+        creatingRef.current = false;
+      },
+    });
+  };
 
   return (
     <PickerShell
       title={tr("pick a terminal")}
       onBack={onBack}
       devices={devices}
-      onNew={() => create.mutate()}
+      onNew={handleNew}
+      newDisabled={create.isPending}
+      newButtonRef={newButtonRef}
     >
       {isPending && <Spinner />}
       {data?.terminals.map((t) => (
         <button
           key={t.id}
           type="button"
-          onClick={() => onPick({ kind: "terminal", id: t.id })}
+          onClick={(e) => {
+            if (!isTouchOrMobile()) e.currentTarget.blur();
+            onPick({ kind: "terminal", id: t.id });
+          }}
           className="flex w-full items-center gap-1.5 border-b border-border px-2.5 py-1.5 text-left hover:bg-hover"
         >
           <TerminalWindowIcon className="size-3.5 shrink-0 text-muted" />
@@ -200,6 +254,11 @@ function TerminalPickerPanel({
           <span className="shrink-0 font-mono text-2xs text-faint">{formatRelative(t.createdAt)}</span>
         </button>
       ))}
+      {createError && (
+        <div data-signal="failed" className="border-b border-border px-3 py-2 font-mono text-2xs text-danger">
+          {createError}
+        </div>
+      )}
       {!isPending && (data?.terminals.length ?? 0) === 0 && (
         <div className="p-3 text-center font-mono text-2xs text-faint">no terminals yet — create one</div>
       )}
@@ -443,6 +502,20 @@ export function PaneLeafContent({
     [onChange, machine, home],
   );
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const [terminalFocus, setTerminalFocus] = useState<{ id: string; machine: MachineKey; token: number } | null>(null);
+  const focusSeqRef = useRef(0);
+  const prevTerminalKeyRef = useRef<string | null>(content.kind === "terminal" ? `${machine}:${content.id}` : null);
+  useEffect(() => {
+    const nextKey = content.kind === "terminal" ? `${machine}:${content.id}` : null;
+    const prevKey = prevTerminalKeyRef.current;
+    prevTerminalKeyRef.current = nextKey;
+    if (prevKey !== nextKey && terminalFocus && `${terminalFocus.machine}:${terminalFocus.id}` !== nextKey) {
+      setTerminalFocus(null);
+    }
+  }, [content, machine, terminalFocus]);
+  const handleTerminalFocusHandled = useCallback((token: number) => {
+    setTerminalFocus((prev) => (prev?.token === token ? null : prev));
+  }, []);
   const showDevice = usesMachine(content) && (mixed || machine !== home);
   if (content.kind !== "picker" && !isOpen(machine)) {
     // A device this page does not have: a screen saved on droppen.app read by
@@ -474,7 +547,13 @@ export function PaneLeafContent({
           onMachine={(next) => onChange(next === fallback ? { kind: "picker" } : { kind: "picker", machine: next })}
           onPick={(picked, on) => {
             setArchiveNotice(null);
-            setContent(picked, on ?? machine);
+            const targetMachine = on ?? machine;
+            if (picked.kind === "terminal") {
+              setTerminalFocus({ id: picked.id, machine: targetMachine, token: ++focusSeqRef.current });
+            } else {
+              setTerminalFocus(null);
+            }
+            setContent(picked, targetMachine);
           }}
         />
       </div>
@@ -488,6 +567,12 @@ export function PaneLeafContent({
         onClose={onClose}
         onArchivedNotice={(msg) => setArchiveNotice(msg ?? null)}
         device={showDevice ? <DeviceChip machine={machine} /> : null}
+        terminalFocusToken={
+          content.kind === "terminal" && terminalFocus?.id === content.id && terminalFocus.machine === machine
+            ? terminalFocus.token
+            : undefined
+        }
+        onTerminalFocusHandled={handleTerminalFocusHandled}
       />
     </MachineView>
   );
@@ -577,6 +662,8 @@ function PaneLeafBody({
   onClose,
   onArchivedNotice,
   device,
+  terminalFocusToken,
+  onTerminalFocusHandled,
 }: {
   content: PaneContent;
   /** `machine`: the device the new content is on, when not this pane's (a new session moved to another). */
@@ -585,10 +672,14 @@ function PaneLeafBody({
   onArchivedNotice?: (notice?: string | null) => void;
   /** The device's name in the header, when the pane says it. */
   device: ReactNode;
+  terminalFocusToken?: number;
+  onTerminalFocusHandled?: (token: number) => void;
 }) {
   const machine = useMachine();
   const paneTreeVisible = usePaneTreeVisible();
   const { t: tr } = useTranslation();
+  const headerRef = useRef<HTMLElement>(null);
+  const terminalWrapRef = useRef<HTMLDivElement>(null);
 
   const { data: terminals } = useTerminals({ enabled: content.kind === "terminal" });
   const terminalTitle =
@@ -601,9 +692,34 @@ function PaneLeafBody({
     content.kind === "session" || content.kind === "new-session" || (content.kind === "chat" && content.chatKind !== "api");
   const paneActions = <PaneActions content={content} device={device} onSwitch={() => setContent({ kind: "picker" })} onClose={onClose} />;
 
+  // F6 moves keyboard focus between a split-pane terminal and its header controls.
+  useEffect(() => {
+    if (content.kind !== "terminal" || terminalGone || !paneTreeVisible) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isF6Key(event) || hasBlockingOverlay()) return;
+      const active = document.activeElement;
+      if (!(active instanceof Node)) return;
+      if (terminalWrapRef.current?.contains(active)) {
+        const target = headerRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+        if (!target) return;
+        event.preventDefault();
+        event.stopPropagation();
+        target.focus();
+      } else if (headerRef.current?.contains(active)) {
+        const textarea = terminalWrapRef.current?.querySelector<HTMLElement>("textarea");
+        if (!textarea) return;
+        event.preventDefault();
+        event.stopPropagation();
+        textarea.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [content.kind, terminalGone, paneTreeVisible]);
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {!sessionHeader && content.kind !== "files" && <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border bg-panel px-2">
+      {!sessionHeader && content.kind !== "files" && <header ref={headerRef} className="flex h-8 shrink-0 items-center gap-2 border-b border-border bg-panel px-2">
         <SquaresFourIcon className="size-3.5 shrink-0 text-faint" />
         <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted">
           {content.kind === "plugin" && <PluginPaneTitle content={content} />}
@@ -662,8 +778,13 @@ function PaneLeafBody({
         (terminalGone ? (
           <MissingContent note={tr("this terminal has exited")} onReset={() => setContent({ kind: "picker" })} />
         ) : (
-          <div className="min-h-0 flex-1">
-            <XtermPane id={content.id} visible={paneTreeVisible} />
+          <div ref={terminalWrapRef} className="min-h-0 flex-1">
+            <XtermPane
+              id={content.id}
+              visible={paneTreeVisible}
+              focusToken={terminalFocusToken}
+              onFocusHandled={onTerminalFocusHandled}
+            />
           </div>
         ))}
     </div>

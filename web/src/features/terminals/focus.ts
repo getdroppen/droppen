@@ -1,0 +1,79 @@
+import { viewHeld } from "@/lib/view-hold";
+
+/**
+ * Modal dialogs, alert dialogs, context/dropdown menus, and the voice modal:
+ * whenever any of these is open, a terminal must never steal keyboard focus.
+ */
+const BLOCKING_OVERLAY_SELECTOR = [
+  '[role="dialog"][aria-modal="true"]',
+  '[role="alertdialog"][aria-modal="true"]',
+  '[role="menu"]',
+  '[data-popup-open]',
+  '[data-voice-dialog]',
+].join(", ");
+
+/**
+ * Whether auto-focusing a terminal would pop up a soft keyboard: touch-primary
+ * devices (`pointer: coarse`, matching `session-detail.tsx` / `use-input-rail.ts`
+ * / `peer-message.tsx`) or viewports below the 768px desktop breakpoint
+ * (matching `new-session-view.tsx` / `schedule-editor.tsx`).
+ */
+export function isTouchOrMobile(
+  win: Pick<Window, "matchMedia"> | undefined = typeof window !== "undefined" ? window : undefined,
+): boolean {
+  if (!win || typeof win.matchMedia !== "function") return false;
+  return win.matchMedia("(pointer: coarse)").matches || win.matchMedia("(max-width: 767.98px)").matches;
+}
+
+/** Whether a modal dialog, rename prompt, context menu, or held overlay is open. */
+export function hasBlockingOverlay(
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): boolean {
+  if (viewHeld()) return true;
+  if (!doc) return false;
+  return doc.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null;
+}
+
+/**
+ * Whether moving keyboard focus into a terminal `container` is safe and will
+ * not steal focus from another control, pane, dialog, or menu.
+ *
+ * Callers blur the originating "+" or list button before issuing a one-shot
+ * focus request, so `activeElement` is normally `null`, `body`, or
+ * `documentElement` (or already inside `container`). If the user moved focus
+ * elsewhere while the terminal was creating or lazy-loading, we leave it alone.
+ */
+export function canClaimTerminalFocus(
+  container: Element | null,
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+  win: Pick<Window, "matchMedia"> | undefined = typeof window !== "undefined" ? window : undefined,
+): boolean {
+  if (!container || !doc) return false;
+  if (doc.visibilityState === "hidden") return false;
+  if (isTouchOrMobile(win)) return false;
+  if (hasBlockingOverlay(doc)) return false;
+  const active = doc.activeElement;
+  if (!active || active === doc.body || active === doc.documentElement) return true;
+  return container.contains(active);
+}
+
+/**
+ * Whether returning focus to a "+" / "new" button after a failed create is safe:
+ * only when the button is connected and enabled, the tab is visible, no overlay
+ * is open, and the user has not moved focus into another control in the meantime.
+ */
+export function canRestoreButtonFocus(
+  button: HTMLButtonElement | null,
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): boolean {
+  if (!button || button.disabled || !doc || !button.isConnected) return false;
+  if (doc.visibilityState === "hidden") return false;
+  if (hasBlockingOverlay(doc)) return false;
+  const active = doc.activeElement;
+  return !active || active === doc.body || active === doc.documentElement || active === button;
+}
+
+/** Whether `event` is an unmodified (or Shift-modified) F6 region-switch key. */
+export function isF6Key(event: KeyboardEvent): boolean {
+  return event.key === "F6" && !event.altKey && !event.metaKey && !event.ctrlKey;
+}

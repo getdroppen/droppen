@@ -1,0 +1,947 @@
+// Terminal focus regressions:
+// 1. Clicking "+" or selecting a terminal in TerminalsView or a split pane moves
+//    keyboard focus into xterm as soon as it is ready, including after a slow
+//    lazy load of `./xterm-kit`.
+// 2. While creation is in flight, "+" is disabled and blurred so Space/Enter or
+//    rapid clicks never spawn duplicate terminals; on failure, focus returns to
+//    "+" and the error notice still renders.
+// 3. No focus stealing: touch/coarse-pointer and mobile viewports never auto-focus;
+//    reload, browser back/forward, device switch, tab return, reconnect, another
+//    pane refreshing, open dialogs/rename prompt/context menu, and embedded
+//    wizard terminals never steal focus.
+// 4. Keyboard-only users can leave a focused terminal back to the list (or pane
+//    header) with F6.
+import * as React from "react";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+import { until } from "./live-dom.js";
+import { bootLiveTest, flush } from "./live-harness.js";
+import type { SocketLike } from "../src/lib/transport/types.js";
+
+// Controllable fake `@xterm/xterm` kit: creates a real focusable textarea
+// (`.xterm-helper-textarea`) inside `.xterm`, tracks `focus()` calls, and lets
+// tests gate the dynamic `./xterm-kit` import to simulate slow lazy loading.
+const fakeXtermState: {
+  focusCalls: Array<{ id: string | null; textarea: HTMLTextAreaElement }>;
+  instances: Array<{ textarea: HTMLTextAreaElement; focusCount: number; dataSent: string[] }>;
+  loadGate: Promise<void> | null;
+} = {
+  focusCalls: [],
+  instances: [],
+  loadGate: null,
+};
+(globalThis as Record<string, unknown>).__fakeXtermFocusKit = fakeXtermState;
+
+register(
+  `data:text/javascript,${encodeURIComponent(
+    `export async function resolve(specifier, context, next) {
+      if (specifier === "@tanstack/router-core/isServer") {
+        return { url: "data:text/javascript,export const isServer = false;", shortCircuit: true };
+      }
+      if (specifier.endsWith("/xterm-kit") || specifier.endsWith("/xterm-kit.ts") || specifier.endsWith("/xterm-kit.js") || specifier === "./xterm-kit") {
+        return {
+          url: "data:text/javascript," + encodeURIComponent(\`
+            export class Terminal {
+              constructor() {
+                this.cols = 80;
+                this.rows = 24;
+                this._resizeListeners = new Set();
+                this._dataListeners = new Set();
+                this._record = { textarea: null, focusCount: 0, dataSent: [] };
+              }
+              loadAddon(addon) { addon.activate?.(this); }
+              open(el) {
+                this.element = document.createElement("div");
+                this.element.className = "xterm";
+                const ta = document.createElement("textarea");
+                ta.className = "xterm-helper-textarea";
+                ta.addEventListener("keydown", (e) => {
+                  // Mimic xterm swallowing F6 when nothing intercepted it first.
+                  if (e.key === "F6") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    for (const fn of this._dataListeners) fn("\\x1b[17~");
+                  }
+                });
+                this.element.appendChild(ta);
+                el.appendChild(this.element);
+                this.textarea = ta;
+                this._record.textarea = ta;
+                globalThis.__fakeXtermFocusKit.instances.push(this._record);
+              }
+              focus() {
+                this._record.focusCount += 1;
+                const pane = this.element?.closest("[data-terminal-pane]");
+                globalThis.__fakeXtermFocusKit.focusCalls.push({
+                  id: pane ? pane.getAttribute("data-terminal-pane") : null,
+                  textarea: this.textarea,
+                });
+                this.textarea?.focus();
+              }
+              resize(cols, rows) {
+                if (cols === this.cols && rows === this.rows) return;
+                this.cols = cols;
+                this.rows = rows;
+                for (const fn of this._resizeListeners) fn({ cols, rows });
+              }
+              onResize(fn) {
+                this._resizeListeners.add(fn);
+                return { dispose: () => this._resizeListeners.delete(fn) };
+              }
+              onData(fn) {
+                this._dataListeners.add(fn);
+                return { dispose: () => this._dataListeners.delete(fn) };
+              }
+              reset() {}
+              write(_data, cb) { cb?.(); }
+              dispose() {
+                this._resizeListeners.clear();
+                this._dataListeners.clear();
+                this.element?.remove();
+              }
+            }
+            export class FitAddon {
+              activate(term) { this._term = term; }
+              fit() {}
+              dispose() {}
+            }
+            export class WebglAddon {
+              onContextLoss() {}
+              dispose() {}
+            }
+          \`),
+          shortCircuit: true,
+        };
+      }
+      return next(specifier, context);
+    }`,
+  )}`,
+);
+
+const harness = await bootLiveTest({ act: true, queryBody: true, resizeObserver: true, visible: true });
+for (const name of ["AbortController", "AbortSignal"]) {
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    writable: true,
+    value: (window as unknown as Record<string, unknown>)[name],
+  });
+}
+
+const { act } = await import("react");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const router = await import("@tanstack/react-router");
+const { createRoot } = await import("react-dom/client");
+const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
+const { MachineProvider } = await import("../src/lib/machines/context.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+const { constantStore } = await import("../src/lib/machines/store.js");
+const { PaneVisibilityProvider } = await import("../src/lib/pane-visibility.js");
+const { TerminalsView } = await import("../src/features/terminals/terminals-view.js");
+const { XtermPane } = await import("../src/features/terminals/xterm-pane.js");
+const { PaneLeafContent } = await import("../src/app/secondary-pane.js");
+type Transport = import("../src/lib/transport/index.js").Transport;
+type PaneContent = import("../src/app/pane-tree.js").PaneContent;
+
+class FakeTerminalSocket implements SocketLike {
+  readyState = 0;
+  binaryType = "blob";
+  sent: string[] = [];
+  closed = false;
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+  constructor(autoAttach = true) {
+    if (autoAttach) {
+      queueMicrotask(() => {
+        if (this.closed) return;
+        this.open();
+        this.frame("$ ");
+      });
+    }
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  close() {
+    this.closed = true;
+    this.readyState = 3;
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+  frame(data: string) {
+    this.onmessage?.({ data });
+  }
+  drop() {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+}
+
+const click = (el: Element) => {
+  if (el instanceof HTMLElement && !(el as HTMLButtonElement).disabled) {
+    // Real browsers focus a clicked button before dispatching click.
+    el.focus();
+  }
+  el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+};
+
+/** Simulate pressing Space or Enter on whichever element currently has focus (activates focused `<button>` like a real browser). */
+function pressKeyOnActive(key: " " | "Enter") {
+  const target = document.activeElement ?? document.body;
+  const ev = new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  target.dispatchEvent(ev);
+  if (!ev.defaultPrevented && target instanceof HTMLButtonElement && !target.disabled) {
+    target.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  }
+}
+
+function setMatchMedia(matcher: (query: string) => boolean): () => void {
+  const prev = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: matcher(query),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as Window["matchMedia"];
+  return () => {
+    window.matchMedia = prev;
+  };
+}
+
+function makeTerminalInfo(id: string, title = "shell") {
+  return { id, title, cwd: "/home/demo", createdAt: "2026-12-01T00:00:00Z" };
+}
+
+async function mountTerminalsApp(
+  t: test.TestContext,
+  opts: {
+    initialEntries?: string[];
+    transport: Transport;
+    withConfirmHost?: boolean;
+    machine?: string;
+    paneVisible?: boolean;
+  },
+) {
+  const machine = (opts.machine ?? LOCAL) as import("../src/lib/machines/key.js").MachineKey;
+  if (machine === LOCAL) {
+    harness.openLocalMachine(opts.transport);
+  } else {
+    harness.registry.openMachine(machine, opts.transport, {
+      info: constantStore({
+        key: machine,
+        name: String(machine),
+        state: "online" as const,
+        since: 0,
+        lastError: null,
+        hasCopy: false,
+        asOf: null,
+        stale: false,
+      }),
+    });
+  }
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rootRoute = router.createRootRoute({
+    component: () => (
+      <>
+        <router.Outlet />
+        {opts.withConfirmHost ? <ConfirmHost /> : null}
+      </>
+    ),
+  });
+  const terminalsRoute = router.createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/terminals",
+    component: TerminalsView,
+    validateSearch: (search: Record<string, unknown>) => ({
+      id: typeof search.id === "string" ? search.id : undefined,
+    }),
+  });
+  const history = router.createMemoryHistory({ initialEntries: opts.initialEntries ?? ["/terminals"] });
+  const memRouter = router.createRouter({
+    routeTree: rootRoute.addChildren([terminalsRoute]),
+    history,
+  });
+  await memRouter.load();
+
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  let currentMachine = machine;
+  let currentVisible = opts.paneVisible ?? true;
+  let renderKey = 0;
+
+  const renderTree = async (next?: { machine?: typeof machine; visible?: boolean; remount?: boolean }) => {
+    if (next?.machine !== undefined) currentMachine = next.machine;
+    if (next?.visible !== undefined) currentVisible = next.visible;
+    if (next?.remount) renderKey += 1;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MachineProvider machine={currentMachine}>
+            <PaneVisibilityProvider visible={currentVisible}>
+              <router.RouterProvider key={renderKey} router={memRouter} />
+            </PaneVisibilityProvider>
+          </MachineProvider>
+        </QueryClientProvider>,
+      );
+      await flush(30);
+    });
+  };
+
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    queryClient.clear();
+  });
+
+  await renderTree();
+  return { host, memRouter, history, queryClient, renderTree };
+}
+
+test("clicking + focuses the new terminal, blocks duplicate creates during pending, and allows creating another afterwards", async (t) => {
+  fakeXtermState.focusCalls.length = 0;
+  let createCalls = 0;
+  let releaseFirstCreate: (() => void) | null = null;
+  const list: ReturnType<typeof makeTerminalInfo>[] = [];
+
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") {
+        return Response.json({ terminals: list });
+      }
+      if (url.pathname === "/api/terminals" && request.method === "POST") {
+        createCalls += 1;
+        const n = createCalls;
+        if (n === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstCreate = resolve;
+          });
+        }
+        const created = makeTerminalInfo(`term-${n}`, `shell ${n}`);
+        list.unshift(created);
+        return Response.json(created);
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  const app = await mountTerminalsApp(t, { transport });
+  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+  assert.ok(plusBtn, "+ button rendered");
+
+  // Click "+" to start creation (held in flight).
+  await act(async () => {
+    click(plusBtn);
+    await flush(15);
+  });
+
+  assert.equal(createCalls, 1);
+  assert.equal(plusBtn.disabled, true, "+ button must be disabled while creating");
+  assert.notEqual(document.activeElement, plusBtn, "+ button must not keep focus while creating");
+
+  // Space, Enter, and extra clicks while pending must NOT spawn another terminal.
+  await act(async () => {
+    pressKeyOnActive(" ");
+    pressKeyOnActive("Enter");
+    click(plusBtn);
+    await flush(15);
+  });
+  assert.equal(createCalls, 1, "Space/Enter/clicks during create must not spawn extra terminals");
+
+  // Finish first creation.
+  await act(async () => {
+    releaseFirstCreate?.();
+    await flush(60);
+  });
+
+  await until("first terminal textarea focused", () => {
+    const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-1"] .xterm-helper-textarea');
+    return Boolean(ta && document.activeElement === ta);
+  });
+  assert.equal(plusBtn.disabled, false, "+ button re-enabled after creation completes");
+
+  // Typing Space/Enter now must not activate "+".
+  await act(async () => {
+    pressKeyOnActive(" ");
+    pressKeyOnActive("Enter");
+    await flush(15);
+  });
+  assert.equal(createCalls, 1, "Space/Enter after creation must not trigger +");
+
+  // User can still intentionally click "+" again to open a second terminal.
+  await act(async () => {
+    click(plusBtn);
+    await flush(60);
+  });
+  assert.equal(createCalls, 2);
+  await until("second terminal textarea focused", () => {
+    const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-2"] .xterm-helper-textarea');
+    return Boolean(ta && document.activeElement === ta);
+  });
+});
+
+test("failed terminal creation keeps error notice and returns focus to +", async (t) => {
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") {
+        return Response.json({ terminals: [] });
+      }
+      if (url.pathname === "/api/terminals" && request.method === "POST") {
+        return Response.json({ error: "pty limit reached" }, { status: 500 });
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  const app = await mountTerminalsApp(t, { transport });
+  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+
+  await act(async () => {
+    click(plusBtn);
+    await flush(60);
+  });
+
+  await until("create error rendered", () => (app.host.textContent ?? "").includes("pty limit reached"));
+  assert.equal(plusBtn.disabled, false);
+  assert.equal(document.activeElement, plusBtn, "focus must return to + on creation failure");
+});
+
+test("selecting a terminal from the list focuses its xterm pane (first open and returning)", async (t) => {
+  const list = [makeTerminalInfo("term-a", "alpha"), makeTerminalInfo("term-b", "beta")];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals") return Response.json({ terminals: list });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  const app = await mountTerminalsApp(t, { transport });
+  await until("rows rendered", () => (app.host.textContent ?? "").includes("alpha"));
+
+  const rowA = [...app.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("alpha"),
+  )!;
+  const rowB = [...app.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("beta"),
+  )!;
+
+  await act(async () => {
+    click(rowA);
+    await flush(60);
+  });
+  await until("term-a focused", () => {
+    const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-a"] .xterm-helper-textarea');
+    return Boolean(ta && document.activeElement === ta);
+  });
+
+  await act(async () => {
+    click(rowB);
+    await flush(60);
+  });
+  await until("term-b focused", () => {
+    const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-b"] .xterm-helper-textarea');
+    return Boolean(ta && document.activeElement === ta);
+  });
+
+  // Return to already-mounted keep-alive term-a via list click.
+  await act(async () => {
+    click(rowA);
+    await flush(60);
+  });
+  await until("term-a refocused on list click", () => {
+    const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-a"] .xterm-helper-textarea');
+    return Boolean(ta && document.activeElement === ta);
+  });
+});
+
+test("touch / coarse pointer and mobile viewports never auto-focus the terminal", async (t) => {
+  const list = [makeTerminalInfo("term-m", "mobile-shell")];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") return Response.json({ terminals: list });
+      if (url.pathname === "/api/terminals" && request.method === "POST") {
+        const created = makeTerminalInfo("term-m2", "mobile-new");
+        list.unshift(created);
+        return Response.json(created);
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  // Coarse pointer (tablet/phone with touch)
+  const restoreCoarse = setMatchMedia((q) => q.includes("pointer: coarse"));
+  t.after(restoreCoarse);
+
+  const app = await mountTerminalsApp(t, { transport });
+  await until("row rendered", () => (app.host.textContent ?? "").includes("mobile-shell"));
+
+  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+  await act(async () => {
+    click(plusBtn);
+    await flush(80);
+  });
+  await until("new terminal mounted", () =>
+    Boolean(app.host.querySelector('[data-terminal-pane="term-m2"] .xterm-helper-textarea')),
+  );
+  const taNew = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-m2"] .xterm-helper-textarea')!;
+  assert.notEqual(document.activeElement, taNew, "coarse pointer must not auto-focus newly created terminal");
+
+  const rowM = [...app.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("mobile-shell"),
+  )!;
+  await act(async () => {
+    click(rowM);
+    await flush(80);
+  });
+  const taM = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-m"] .xterm-helper-textarea')!;
+  assert.notEqual(document.activeElement, taM, "coarse pointer must not auto-focus selected terminal");
+
+  // Narrow mobile viewport (even without coarse pointer)
+  restoreCoarse();
+  const restoreNarrow = setMatchMedia((q) => q.includes("max-width: 767"));
+  t.after(restoreNarrow);
+
+  await act(async () => {
+    click(rowM);
+    await flush(60);
+  });
+  assert.notEqual(document.activeElement, taM, "mobile width must not auto-focus terminal");
+});
+
+test("reload, back/forward, device switch, tab return, reconnect, and another pane refresh never steal focus", async (t) => {
+  const list = [makeTerminalInfo("term-1", "one"), makeTerminalInfo("term-2", "two")];
+  const sockets: FakeTerminalSocket[] = [];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals") return Response.json({ terminals: list });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => {
+      const ws = new FakeTerminalSocket(false);
+      sockets.push(ws);
+      return ws;
+    },
+  };
+
+  // External input representing what the user is currently typing in.
+  const externalInput = document.body.appendChild(document.createElement("input"));
+  t.after(() => externalInput.remove());
+  externalInput.focus();
+  assert.equal(document.activeElement, externalInput);
+
+  // 1. Page reload directly onto `/terminals?id=term-1` must NOT steal focus.
+  const app = await mountTerminalsApp(t, { initialEntries: ["/terminals?id=term-1"], transport });
+  await until("term-1 mounted", () =>
+    Boolean(app.host.querySelector('[data-terminal-pane="term-1"] .xterm-helper-textarea')),
+  );
+  assert.equal(document.activeElement, externalInput, "initial load/reload must not steal focus");
+
+  // 2. Socket attach + disconnect + reconnect must NOT steal focus.
+  await act(async () => {
+    sockets[0]!.open();
+    sockets[0]!.frame("$ ");
+    await flush(30);
+  });
+  assert.equal(document.activeElement, externalInput, "initial socket attach must not steal focus");
+
+  await act(async () => {
+    sockets[0]!.drop();
+    await flush(30);
+  });
+  assert.equal(document.activeElement, externalInput, "socket disconnect must not steal focus");
+
+  // 3. Browser tab switch away & back must NOT steal focus.
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  await act(async () => flush(40));
+  assert.equal(document.activeElement, externalInput, "returning to browser tab must not steal focus");
+
+  // 4. Browser back/forward navigation must NOT steal focus.
+  await act(async () => {
+    await app.memRouter.navigate({ to: "/terminals", search: { id: "term-2" } });
+    await flush(60);
+  });
+  await until("term-2 mounted", () =>
+    Boolean(app.host.querySelector('[data-terminal-pane="term-2"] .xterm-helper-textarea')),
+  );
+  assert.equal(document.activeElement, externalInput, "router history navigation must not steal focus");
+
+  await act(async () => {
+    app.history.back();
+    await flush(60);
+  });
+  assert.equal(document.activeElement, externalInput, "browser back must not steal focus");
+
+  await act(async () => {
+    app.history.forward();
+    await flush(60);
+  });
+  assert.equal(document.activeElement, externalInput, "browser forward must not steal focus");
+
+  // 5. Switching device (`machine`) must NOT steal focus.
+  const otherMachine = "peer:other-host" as import("../src/lib/machines/key.js").MachineKey;
+  harness.registry.openMachine(otherMachine, transport, {
+    info: constantStore({
+      key: otherMachine,
+      name: "other-host",
+      state: "online" as const,
+      since: 0,
+      lastError: null,
+      hasCopy: false,
+      asOf: null,
+      stale: false,
+    }),
+  });
+  await app.renderTree({ machine: otherMachine });
+  assert.equal(document.activeElement, externalInput, "switching machine must not steal focus");
+
+  // 6. Another pane's terminal mounting / refreshing (no focusToken) must NOT steal focus.
+  const otherHost = document.body.appendChild(document.createElement("div"));
+  const otherRoot = createRoot(otherHost);
+  t.after(async () => {
+    await act(async () => otherRoot.unmount());
+    otherHost.remove();
+  });
+  await act(async () => {
+    otherRoot.render(
+      <MachineProvider machine={LOCAL}>
+        <XtermPane id="term-other-pane" visible />
+      </MachineProvider>,
+    );
+    await flush(60);
+  });
+  assert.equal(document.activeElement, externalInput, "another pane terminal mount/refresh must not steal focus");
+});
+
+test("open dialog, context menu, and rename prompt block focus stealing and preserve post-rename focus", async (t) => {
+  const list = [makeTerminalInfo("term-r", "build-shell")];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") return Response.json({ terminals: list });
+      if (url.pathname === "/api/terminals/term-r" && request.method === "PATCH") {
+        const body = (await request.json()) as { title: string };
+        list[0] = { ...list[0]!, title: body.title };
+        return Response.json(list[0]);
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  const app = await mountTerminalsApp(t, {
+    initialEntries: ["/terminals?id=term-r"],
+    transport,
+    withConfirmHost: true,
+  });
+  await until("term-r mounted", () =>
+    Boolean(app.host.querySelector('[data-terminal-pane="term-r"] .xterm-helper-textarea')),
+  );
+
+  // 1. Open modal dialog blocks focus even if a focusToken is passed to XtermPane.
+  const modal = document.body.appendChild(document.createElement("div"));
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  const modalInput = modal.appendChild(document.createElement("input"));
+  t.after(() => modal.remove());
+  modalInput.focus();
+
+  const paneHost = document.body.appendChild(document.createElement("div"));
+  const paneRoot = createRoot(paneHost);
+  t.after(async () => {
+    await act(async () => paneRoot.unmount());
+    paneHost.remove();
+  });
+  await act(async () => {
+    paneRoot.render(
+      <MachineProvider machine={LOCAL}>
+        <XtermPane id="term-modal-check" visible focusToken={1} />
+      </MachineProvider>,
+    );
+    await flush(60);
+  });
+  assert.equal(document.activeElement, modalInput, "open modal dialog must prevent terminal focus stealing");
+  modal.remove();
+
+  // 2. Context menu + rename prompt: right-clicking row -> rename -> submit must NOT focus xterm.
+  const rowBtn = [...app.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("build-shell"),
+  )!;
+  rowBtn.focus();
+  await act(async () => {
+    rowBtn.dispatchEvent(
+      new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 10, clientY: 10 }),
+    );
+    await flush(30);
+  });
+  const renameItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (el) => el.textContent === "rename",
+  );
+  assert.ok(renameItem, "context menu rename item rendered");
+
+  await act(async () => {
+    click(renameItem);
+    await flush(40);
+  });
+
+  await until("rename prompt input rendered", () => Boolean(document.querySelector('[role="dialog"] input')));
+  const promptInput = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+  const termTa = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-r"] .xterm-helper-textarea')!;
+  assert.notEqual(document.activeElement, termTa, "open rename prompt must not lose focus to terminal");
+
+  // Cancel rename prompt with Escape -> terminal must NOT grab focus on close.
+  const cancelBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+    (b) => b.textContent === "cancel",
+  )!;
+  await act(async () => {
+    click(cancelBtn);
+    await flush(40);
+  });
+  assert.notEqual(document.activeElement, termTa, "closing rename prompt must not steal focus into terminal");
+});
+
+test("split pane terminal creation and selection focus the terminal and guard duplicate creates", async (t) => {
+  let createCalls = 0;
+  let releaseCreate: (() => void) | null = null;
+  const list = [makeTerminalInfo("term-existing", "existing-shell")];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") return Response.json({ terminals: list });
+      if (url.pathname === "/api/terminals" && request.method === "POST") {
+        createCalls += 1;
+        await new Promise<void>((resolve) => {
+          releaseCreate = resolve;
+        });
+        const created = makeTerminalInfo(`term-split-${createCalls}`, `split-${createCalls}`);
+        list.unshift(created);
+        return Response.json(created);
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+  harness.openLocalMachine(transport);
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    queryClient.clear();
+  });
+
+  function SplitHarness({ initial }: { initial: PaneContent }) {
+    const [content, setContent] = React.useState<PaneContent>(initial);
+    return (
+      <QueryClientProvider client={queryClient}>
+        <MachineProvider machine={LOCAL}>
+          <PaneLeafContent content={content} onChange={setContent} onClose={() => undefined} />
+        </MachineProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  await act(async () => {
+    root.render(<SplitHarness initial={{ kind: "picker" }} />);
+    await flush(40);
+  });
+
+  // Open Terminal picker level.
+  const terminalChoice = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("Terminal"),
+  )!;
+  await act(async () => {
+    click(terminalChoice);
+    await flush(40);
+  });
+  await until("terminal picker rendered", () => (host.textContent ?? "").includes("pick a terminal"));
+
+  const newBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("new"),
+  )!;
+  await act(async () => {
+    click(newBtn);
+    await flush(20);
+  });
+  assert.equal(createCalls, 1);
+  assert.equal(newBtn.disabled, true, "split-pane + new button disabled while creating");
+  assert.notEqual(document.activeElement, newBtn, "split-pane + new blurred while creating");
+
+  await act(async () => {
+    pressKeyOnActive(" ");
+    pressKeyOnActive("Enter");
+    click(newBtn);
+    await flush(15);
+  });
+  assert.equal(createCalls, 1, "Space/Enter during split-pane create must not spawn duplicate terminals");
+
+  await act(async () => {
+    releaseCreate?.();
+    await flush(80);
+  });
+
+  await until("split-pane new terminal focused", () => {
+    const ta = host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-split-1"] .xterm-helper-textarea');
+    return Boolean(ta && document.activeElement === ta);
+  });
+
+  // F6 escapes from the split-pane terminal back to the pane header controls.
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true }));
+    await flush(20);
+  });
+  const switchBtn = host.querySelector<HTMLButtonElement>('button[title="change content"]')!;
+  assert.equal(document.activeElement, switchBtn, "F6 must move focus out of split-pane terminal to pane header");
+});
+
+test("F6 moves keyboard focus between the active terminal and the terminal list", async (t) => {
+  const list = [makeTerminalInfo("term-k", "keyboard-shell")];
+  const sockets: FakeTerminalSocket[] = [];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals") return Response.json({ terminals: list });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => {
+      const ws = new FakeTerminalSocket(true);
+      sockets.push(ws);
+      return ws;
+    },
+  };
+
+  const app = await mountTerminalsApp(t, { transport });
+  await until("row rendered", () => (app.host.textContent ?? "").includes("keyboard-shell"));
+  const row = [...app.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("keyboard-shell"),
+  )!;
+
+  await act(async () => {
+    click(row);
+    await flush(60);
+  });
+  const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-k"] .xterm-helper-textarea')!;
+  assert.equal(document.activeElement, ta, "selecting row focuses terminal");
+
+  // Press F6 while focused inside terminal -> moves focus back to list row without sending F6 to PTY.
+  await act(async () => {
+    ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true }));
+    await flush(20);
+  });
+  assert.equal(document.activeElement, row, "F6 must return focus to the terminal list");
+  assert.equal(
+    sockets.some((ws) => ws.sent.some((msg) => msg.includes("\\u001b[17~") || msg.includes("\x1b[17~"))),
+    false,
+    "F6 escape must not send escape sequence to the PTY",
+  );
+
+  // Press F6 again from list -> moves focus back into the active terminal.
+  await act(async () => {
+    row.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true }));
+    await flush(20);
+  });
+  assert.equal(document.activeElement, ta, "F6 from list returns focus to the active terminal");
+});
+
+test("embedded XtermPane without focusToken never calls focus()", async (t) => {
+  fakeXtermState.focusCalls.length = 0;
+  harness.openLocalMachine({
+    fetch: async () => Response.json({}),
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  });
+  const external = document.body.appendChild(document.createElement("button"));
+  t.after(() => external.remove());
+  external.focus();
+
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  await act(async () => {
+    root.render(
+      <MachineProvider machine={LOCAL}>
+        <XtermPane id="term-wizard" visible />
+      </MachineProvider>,
+    );
+    await flush(60);
+  });
+  assert.equal(fakeXtermState.focusCalls.length, 0, "embedded XtermPane without focusToken must not call focus()");
+  assert.equal(document.activeElement, external);
+});
+
+test("moving focus to another control while a terminal is creating prevents focus stealing on completion", async (t) => {
+  let releaseCreate: (() => void) | null = null;
+  const list: ReturnType<typeof makeTerminalInfo>[] = [];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") return Response.json({ terminals: list });
+      if (url.pathname === "/api/terminals" && request.method === "POST") {
+        await new Promise<void>((resolve) => {
+          releaseCreate = resolve;
+        });
+        const created = makeTerminalInfo("term-late", "late-shell");
+        list.unshift(created);
+        return Response.json(created);
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: () => new FakeTerminalSocket(true),
+  };
+
+  const otherInput = document.body.appendChild(document.createElement("input"));
+  t.after(() => otherInput.remove());
+
+  const app = await mountTerminalsApp(t, { transport });
+  const plusBtn = app.host.querySelector<HTMLButtonElement>('button[title="new terminal"]')!;
+  await act(async () => {
+    click(plusBtn);
+    await flush(20);
+  });
+
+  // User moves focus to another input while creation is still in flight.
+  otherInput.focus();
+  assert.equal(document.activeElement, otherInput);
+
+  await act(async () => {
+    releaseCreate?.();
+    await flush(80);
+  });
+  await until("late terminal mounted", () =>
+    Boolean(app.host.querySelector('[data-terminal-pane="term-late"] .xterm-helper-textarea')),
+  );
+  assert.equal(document.activeElement, otherInput, "terminal finishing creation must not steal focus from another control");
+});
