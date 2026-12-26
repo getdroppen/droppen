@@ -46,7 +46,7 @@ export function SelectTrigger({
 }
 
 const ARROW =
-  "flex h-6 w-full cursor-default items-center justify-center border-border bg-pop text-faint [&>svg]:size-3.5";
+  "popup-motion z-10 flex h-6 cursor-default items-center justify-center border-border bg-pop text-faint group-data-[closed]/select-pop:opacity-0 [&>svg]:size-3.5";
 
 export function SelectContent({
   className,
@@ -74,39 +74,45 @@ export function SelectContent({
         sideOffset={sideOffset}
         alignItemWithTrigger={alignItemWithTrigger}
         collisionPadding={collisionPadding}
-        className="z-50 outline-none"
+        className="group/select-pop z-50 outline-none"
         {...props}
       >
+        <BaseSelect.ScrollUpArrow className={cn(ARROW, "top-0.5 inset-x-0.5 rounded-t-sm border-b")}>
+          <CaretUpIcon />
+        </BaseSelect.ScrollUpArrow>
         <BaseSelect.Popup
           className={cn(
-            "max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)]",
-            "popup-motion overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none",
+            "relative max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)]",
+            "popup-motion scroll-py-7 overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none",
             variant === "chip" ? "font-mono text-2xs" : "text-[13px]",
             className,
           )}
         >
-          <BaseSelect.ScrollUpArrow className={cn(ARROW, "border-b")}>
-            <CaretUpIcon />
-          </BaseSelect.ScrollUpArrow>
           {empty ? (
             <div className="px-[11px] py-2 text-[13px] text-muted">{emptyLabel ?? t("no options")}</div>
           ) : (
             children
           )}
-          <BaseSelect.ScrollDownArrow className={cn(ARROW, "border-t")}>
-            <CaretDownIcon />
-          </BaseSelect.ScrollDownArrow>
         </BaseSelect.Popup>
+        <BaseSelect.ScrollDownArrow className={cn(ARROW, "bottom-0.5 inset-x-0.5 rounded-b-sm border-t")}>
+          <CaretDownIcon />
+        </BaseSelect.ScrollDownArrow>
       </BaseSelect.Positioner>
     </BaseSelect.Portal>
   );
 }
 
-export function SelectItem({ className, children, ...props }: React.ComponentProps<typeof BaseSelect.Item>) {
+export function SelectItem({
+  className,
+  children,
+  multiline = false,
+  ...props
+}: React.ComponentProps<typeof BaseSelect.Item> & { multiline?: boolean }) {
   return (
     <BaseSelect.Item
       className={cn(
         "flex min-h-8 cursor-pointer items-center gap-3 rounded-sm px-[11px] py-1 outline-none select-none",
+        multiline && "py-1.5 max-md:min-h-11",
         "pointer-coarse:min-h-11",
         "data-[highlighted]:bg-hover data-[selected]:bg-selected data-[selected]:font-medium data-[selected]:text-fg",
         "data-[disabled]:cursor-default data-[disabled]:opacity-40",
@@ -114,7 +120,7 @@ export function SelectItem({ className, children, ...props }: React.ComponentPro
       )}
       {...props}
     >
-      <BaseSelect.ItemText className="min-w-0 flex-1 truncate">{children}</BaseSelect.ItemText>
+      <BaseSelect.ItemText className={cn("min-w-0 flex-1", !multiline && "truncate")}>{children}</BaseSelect.ItemText>
       <BaseSelect.ItemIndicator keepMounted className="flex shrink-0 text-fg not-data-[selected]:invisible">
         <CheckIcon className="size-3.5" />
       </BaseSelect.ItemIndicator>

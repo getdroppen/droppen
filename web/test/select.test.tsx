@@ -302,7 +302,7 @@ test("the first and last rows, highlighted or chosen, sit 2px inside the list's 
   assert.ok(list);
   assert.match(list.className, /\bborder\b/, "a 1px frame");
   assert.match(list.className, /\bp-px\b/, "and 1px of padding");
-  assert.doesNotMatch(list.className, /\bp[xytblr]-/, "on every side alike");
+  assert.doesNotMatch(list.className, /(?<!scroll-)\bp[xytblr]-/, "on every side alike");
   const inset = 1 + 1;
   assert.match(list.className, /\brounded-md\b/);
   await key("Home");
