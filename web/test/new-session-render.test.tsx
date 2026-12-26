@@ -801,14 +801,25 @@ test("new-session account picker defaults to automatic rotation showing the reso
   assert.equal(notice(), undefined);
 });
 
-test("a 400 refusal when no accounts exist guides the user to add an account in Settings", async (t) => {
+test("a 400 refusal mentioning no account guides the user to add an account in Settings", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, "refuse", NO_ACCOUNTS, { accountId: null, reason: "no_account", model: null, placed: false });
+  reset(
+    sent,
+    "start",
+    { accounts: [account(ACCOUNT_A, "work")], defaultAccountId: ACCOUNT_A, defaultCodexAccountId: null },
+    { accountId: ACCOUNT_A, reason: "default", model: null, placed: true },
+    {
+      "/api/sessions/new": () => {
+        throw new Error("no Claude account configured — add an account");
+      },
+    },
+  );
   const { root } = await mount("/sessions/new");
   t.after(() => root.unmount());
-  await until("no accounts warning", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
-  type("start without accounts");
+  await until("account chip", () => !!accountChip());
+  type("start after account removed elsewhere");
   await flush();
+  assert.equal(sendButton()?.hasAttribute("disabled"), false, "send is enabled while client still sees an account");
   propsOf(sendButton()).onClick!();
   await until("error guidance", () => !!first((n) => n.nodeName === "A" && /add account in Settings/.test(n.textContent)));
   const link = first((n) => n.nodeName === "A" && /add account in Settings/.test(n.textContent));

@@ -253,8 +253,8 @@ export function NewSessionView({
     attachments,
     recheck: startCheck,
     needsRecheck: picked === null && !pickedLegacyLocal,
-    canPress: !busy && !empty && !!cwd.trim() && canStart,
-    canProceed: !empty && !!cwd.trim() && canStart,
+    canPress: !busy && !empty && !!cwd.trim() && canStart && !noAccounts,
+    canProceed: !empty && !!cwd.trim() && canStart && !noAccounts,
     paused: busy,
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const message = pressedText.trim() || t("Please look at the attached file(s).");
@@ -407,7 +407,7 @@ export function NewSessionView({
             </>}
             rightChips={<ComposerPermissionChip source={source} choice={choice} />}
             send={{
-              disabled: busy || empty || !cwd.trim() || !canStart || attachments.anyFailed,
+              disabled: busy || empty || !cwd.trim() || !canStart || noAccounts || attachments.anyFailed,
               label: t("start session"),
               busy: busy || sendQueued,
             }}

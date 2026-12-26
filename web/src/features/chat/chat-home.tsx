@@ -17,6 +17,7 @@ import {
   useLocalAccountSupport,
   useQuota,
   useStartRecheck,
+  useWatchEmptyAccounts,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import { errorText } from "@/api/errors";
@@ -77,6 +78,7 @@ export function ChatHome() {
   });
   const legacyMode = localSupportReady && !localAccountsSupported;
   const noAccounts = backend !== "api" && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;
+  useWatchEmptyAccounts(noAccounts);
   const [accountChoice, setAccountChoice] = useState<string | null>(null);
   const pickedLegacyLocal = legacyMode && accountChoice === "__legacy_local__";
   const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
@@ -149,14 +151,14 @@ export function ChatHome() {
   // Left to the server, a chat waits for its answer to what is asked now: the
   // login and model shown are that answer's.
   const leftToServer = backend !== "api" && picked === null && !pickedLegacyLocal;
-  const canStart = start.canStart && (!leftToServer || startReady);
+  const canStart = !noAccounts && start.canStart && (!leftToServer || startReady);
   const { sendQueued, noRoom, press: send, drop: dropPressed, putBack } = usePressedStart({
     text,
     attachments,
     recheck,
     needsRecheck: leftToServer,
     canPress: canStart,
-    canProceed: start.canStart,
+    canProceed: !noAccounts && start.canStart,
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const request = {
         ...chatInput,

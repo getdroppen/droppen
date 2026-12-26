@@ -24,6 +24,7 @@ import {
   useLocalAccountSupport,
   useQuota,
   useStartAccount,
+  useWatchEmptyAccounts,
 } from "@/features/accounts/use-accounts";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
@@ -255,6 +256,7 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
   });
   const legacyMode = localSupportReady && !localAccountsSupported;
   const noAccounts = localSupportReady && localAccountsSupported && accountList !== undefined && providerAccounts.length === 0;
+  useWatchEmptyAccounts(noAccounts);
   const startAccountId = start?.accountId ?? null;
   const modelAccount = source === "claude" || source === "agy" ? startAccountId : null;
   const startAccount = startAccountId ? (providerAccounts.find((a) => a.id === startAccountId) ?? null) : null;

@@ -11,6 +11,7 @@ import {
   useAccounts,
   useLocalAccountSupport,
   useQuota,
+  useWatchEmptyAccounts,
   type useStartAccount,
 } from "@/features/accounts/use-accounts";
 import type { SessionSource } from "./new-session-flow";
@@ -48,6 +49,7 @@ export function useAccountChoice({
   });
   const legacyMode = localSupportReady && !localAccountsSupported;
   const noAccounts = !acp && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;
+  useWatchEmptyAccounts(noAccounts);
   const pickedLegacyLocal = legacyMode && value === "__legacy_local__";
   const picked = value && accounts.some((a) => a.id === value) ? value : null;
   const resolvedAccount =

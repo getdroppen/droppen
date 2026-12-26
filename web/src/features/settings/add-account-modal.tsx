@@ -32,7 +32,9 @@ import {
   quotaKey,
   useAccounts,
   useLocalAccountSupport,
+  withAddedAccount,
   type AccountKind,
+  type AccountList,
   type AccountProvider,
 } from "@/features/accounts/use-accounts";
 import { ACP_GLYPH } from "@/features/sessions/acp-agent-icons";
@@ -182,6 +184,11 @@ export function AddAccountModal({
       setSecret("");
       setEnv("");
       setLabel("");
+      if (data) {
+        queryClient.setQueryData<AccountList>(accountsKey(machine), (list) =>
+          list ? withAddedAccount(list, data) : list,
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
       void queryClient.invalidateQueries({ queryKey: quotaKey(machine) });
       onAdded?.(data?.id ?? null);

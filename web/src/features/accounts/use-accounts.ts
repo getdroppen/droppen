@@ -48,6 +48,9 @@ export const accountsKey = (machine: MachineKey) => mq(machine, "accounts");
 /** Shared query key for a machine's quota poll, which the composer and settings both read. */
 export const quotaKey = (machine: MachineKey) => mq(machine, "quota");
 
+import { useRefreshIfStartNamesUnlistedAccount } from "./watch-empty-accounts";
+export { EMPTY_ACCOUNTS_POLL_MS, useWatchEmptyAccounts, withAddedAccount } from "./watch-empty-accounts";
+
 /**
  * Stored accounts for both CLIs, plus the one each defaults to. Cached briefly:
  * the list changes only from the settings page, but several composers read it.
@@ -123,6 +126,9 @@ export function useStartAccount(
       : legacyStartAccountFor(list, provider, family)
     : null;
   const start = !enabled ? null : (serverStart ?? fallback);
+  useRefreshIfStartNamesUnlistedAccount(
+    Boolean(enabled && serverStart?.accountId && list && !list.accounts.some((account) => account.id === serverStart.accountId)),
+  );
   // The answer at the moment of sending, not as it was asked: the list is cached
   // and readings are not in the key, so the rule may have moved on. `confirm`
   // asks again and says whether the answer shown still stands; when it does not,
