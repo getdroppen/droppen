@@ -10,6 +10,9 @@ import type { MachineKey, SessionRef } from "@/lib/machines/key";
 import { apiFor } from "@/lib/machines/registry";
 import { mq } from "@/lib/machines/query";
 import { usePaneVisible } from "@/lib/pane-visibility";
+import { useRefreshIfStartNamesUnlistedAccount } from "./watch-empty-accounts";
+
+export { EMPTY_ACCOUNTS_POLL_MS, useWatchEmptyAccounts, withAddedAccount } from "./watch-empty-accounts";
 
 export type Account = components["schemas"]["Account"];
 export type AccountKind = components["schemas"]["AccountKind"];
@@ -123,6 +126,9 @@ export function useStartAccount(
       : legacyStartAccountFor(list, provider, family)
     : null;
   const start = !enabled ? null : (serverStart ?? fallback);
+  useRefreshIfStartNamesUnlistedAccount(
+    Boolean(enabled && serverStart?.accountId && list && !list.accounts.some((account) => account.id === serverStart.accountId)),
+  );
   // The answer at the moment of sending, not as it was asked: the list is cached
   // and readings are not in the key, so the rule may have moved on. `confirm`
   // asks again and says whether the answer shown still stands; when it does not,

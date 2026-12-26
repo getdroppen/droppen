@@ -1877,4 +1877,11 @@ export const ja: Record<string, string> = {
   "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell?": "このデバイスでのあなた自身の codex ログインが切れています：このデバイスのターミナルで `codex login` を実行してください。シェルに API キーやカスタムエンドポイントを設定していますか？",
   "Add a Claude Code · env account": "Claude Code · env アカウントを追加",
   "Add a Codex · env account": "Codex · env アカウントを追加",
+  "Model list unavailable: check the model before you send": "モデル一覧を取得できません：送信前にモデルを確認してください",
+  "This account does not publish a model list, so the options here are a fallback list. Confirm the model ID is supported by your account or gateway before sending, or choose custom to enter one.":
+    "このアカウントはモデル一覧を公開していないため、代替リストを表示しています。送信前にこのモデル ID がアカウントやゲートウェイで使えるか確認するか、「カスタム…」で直接入力してください。",
+  "Model changed from {{from}} to {{to}} — {{from}} is not in this account's list.":
+    "モデルが {{from}} から {{to}} に変わりました（このアカウントの一覧に {{from}} がありません）。",
+  "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
+    "モデルが {{from}} から {{to}} に変わりました（このアカウントが {{to}} を指定しています）。",
 };
