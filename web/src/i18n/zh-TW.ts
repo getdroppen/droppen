@@ -1838,4 +1838,12 @@ export const zhTW: Record<string, string> = {
     "畫面保存在 {{name}} 上，它正在等待確認這台裝置。請在帳號裡的另一台裝置上開啟一次 Droppen，然後再試。",
   "The screen could not be deleted: {{message}}": "畫面沒能刪除：{{message}}",
   "The screen could not be updated: {{message}}": "畫面沒能更新：{{message}}",
+  "{{name}} runs VS Code and cannot be reached right now. Try again once it is online.": "VS Code 執行在 {{name}} 上，目前連不上。等它上線後再試。",
+  "{{name}} runs VS Code and is online, but could not be reached right now. Try again.": "VS Code 執行在 {{name}} 上，它在線但暫時連不上。請再試一次。",
+  "{{name}} runs VS Code and does not accept changes from this device.": "VS Code 執行在 {{name}} 上，它不接受這台裝置的變更。",
+  "{{name}} runs VS Code and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.":
+    "VS Code 執行在 {{name}} 上，它不接受這台裝置的變更。請在你的另一台裝置上開啟「我的裝置」，把這台裝置設為完整裝置，然後再試。",
+  "{{name}} runs VS Code and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
+    "VS Code 執行在 {{name}} 上，它正在等待確認這台裝置。請在帳號裡的另一台裝置上開啟一次 Droppen，然後再試。",
+  "VS Code could not be started: {{message}}": "VS Code 沒能啟動：{{message}}",
 };

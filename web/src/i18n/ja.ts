@@ -1843,4 +1843,12 @@ export const ja: Record<string, string> = {
     "画面は {{name}} に保存されますが、このデバイスの確認を待っています。アカウントの別のデバイスで Droppen を一度開いてから、もう一度お試しください。",
   "The screen could not be deleted: {{message}}": "画面を削除できませんでした：{{message}}",
   "The screen could not be updated: {{message}}": "画面を更新できませんでした：{{message}}",
+  "{{name}} runs VS Code and cannot be reached right now. Try again once it is online.": "VS Code は {{name}} 上で実行されますが、今は接続できません。オンラインになってからもう一度お試しください。",
+  "{{name}} runs VS Code and is online, but could not be reached right now. Try again.": "VS Code は {{name}} 上で実行されます。オンラインですが今は接続できません。もう一度お試しください。",
+  "{{name}} runs VS Code and does not accept changes from this device.": "VS Code は {{name}} 上で実行されますが、このデバイスからの変更は許可されていません。",
+  "{{name}} runs VS Code and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.":
+    "VS Code は {{name}} 上で実行されますが、このデバイスからの変更は許可されていません。別のデバイスで「マイデバイス」を開いて、このデバイスをフルデバイスにしてから、もう一度お試しください。",
+  "{{name}} runs VS Code and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
+    "VS Code は {{name}} 上で実行されますが、このデバイスの確認を待っています。アカウントの別のデバイスで Droppen を一度開いてから、もう一度お試しください。",
+  "VS Code could not be started: {{message}}": "VS Code を起動できませんでした：{{message}}",
 };

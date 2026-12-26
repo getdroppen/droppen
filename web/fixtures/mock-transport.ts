@@ -2121,6 +2121,25 @@ export function createMockServer(
 
   router.on("get", "/api/apps", () => state.apps);
 
+  router.on("post", "/api/apps", ({ body }) => {
+    const app: components["schemas"]["AppInfo"] = {
+      id: `app-preview-${seq++}`,
+      type: body.type,
+      title: body.type === "vscode" ? "VS Code" : body.type,
+      createdAt: new Date().toISOString(),
+    };
+    state.apps = { apps: [...state.apps.apps, app] };
+    return app;
+  });
+
+  router.on("delete", "/api/apps/{id}", ({ params, reply }) => {
+    if (!state.apps.apps.some((a) => a.id === params.id)) {
+      return reply(404, { error: "app_not_found" });
+    }
+    state.apps = { apps: state.apps.apps.filter((a) => a.id !== params.id) };
+    return { accepted: true };
+  });
+
   router.on("get", "/api/screens", () => state.screens);
 
   router.on("post", "/api/screens", ({ body }) => {

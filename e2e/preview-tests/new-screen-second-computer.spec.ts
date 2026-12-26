@@ -126,4 +126,54 @@ test.describe("screen actions while viewing a second computer", () => {
     await page.getByRole("button", { name: "save" }).click();
     await expect(page.getByRole("dialog")).toContainText(expected);
   });
+
+  test("rail + vscode connects to the main computer while viewing a second computer and opens the app", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?scenario=cloud-second-computer&lang=en&chrome=0", { waitUntil: "domcontentloaded" });
+    await expect(page).toHaveURL(/\/m\/m-workstation-linux\//);
+
+    await page.evaluate(() => window.__previewMainConnect?.pause());
+    await page.locator('nav button[title="new…"]').click();
+    await page.getByRole("menuitem", { name: "vscode" }).click();
+    await expect.poll(() => page.evaluate(() => window.__previewMainConnect?.isWaiting() ?? false)).toBe(true);
+
+    await page.evaluate(() => window.__previewMainConnect?.release());
+    await expect(page).toHaveURL(/\/apps\/[\w-]+/, { timeout: 10_000 });
+    await expect(page.locator('nav a[href^="/apps/"]')).toHaveCount(1);
+  });
+
+  test("moving to another page while waiting for VS Code keeps the user there and adds VS Code to the rail", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?scenario=cloud-second-computer&lang=en&chrome=0", { waitUntil: "domcontentloaded" });
+    await expect(page).toHaveURL(/\/m\/m-workstation-linux\//);
+
+    await page.evaluate(() => window.__previewMainConnect?.pause());
+    await page.locator('nav button[title="new…"]').click();
+    await page.getByRole("menuitem", { name: "vscode" }).click();
+    await expect.poll(() => page.evaluate(() => window.__previewMainConnect?.isWaiting() ?? false)).toBe(true);
+
+    await page.locator('nav a[href*="/settings"]').first().click();
+    await expect(page).toHaveURL(/\/settings/, { timeout: 10_000 });
+
+    await page.evaluate(() => window.__previewMainConnect?.release());
+    await expect(page.locator('nav a[href^="/apps/"]')).toHaveCount(1, { timeout: 10_000 });
+    await expect(page).toHaveURL(/\/settings/);
+  });
+
+  test("when the main computer is offline, rail + vscode shows the clear error banner", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?scenario=cloud-second-computer-offline&lang=en&chrome=0", { waitUntil: "domcontentloaded" });
+    await expect(page).toHaveURL(/\/m\/m-workstation-linux\//);
+
+    const expected = "Studio Mac runs VS Code and cannot be reached right now. Try again once it is online.";
+    const errorBar = page.locator('[data-testid="screen-action-error"]');
+
+    await page.locator('nav button[title="new…"]').click();
+    await page.getByRole("menuitem", { name: "vscode" }).click();
+    await expect(errorBar).toBeVisible();
+    await expect(errorBar).toContainText(expected);
+    await expect(page).toHaveURL(/\/m\/m-workstation-linux\//);
+    await errorBar.getByRole("button", { name: "dismiss" }).click();
+    await expect(errorBar).toBeHidden();
+  });
 });

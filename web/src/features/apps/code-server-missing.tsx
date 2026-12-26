@@ -1,7 +1,9 @@
 import { ArrowUpRightIcon } from "@phosphor-icons/react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { MachineLiveError } from "@/lib/machines/live";
 
 /**
  * `POST /api/apps`'s refusal when the device has no `code-server` on its
@@ -24,6 +26,44 @@ export const CODE_SERVER_MISSING_TITLE = "VS Code needs code-server";
 /** What the rail's 「+」 says on hover after an app failed to start. */
 export function appLaunchErrorText(error: unknown, t: (key: string) => string): string {
   return isCodeServerMissing(error) ? t(CODE_SERVER_MISSING_TITLE) : errorText(error);
+}
+
+/** Turn an embedded app launch or main-device connection failure into a clear localized message. */
+export function appActionErrorText(err: unknown, t: TFunction): string {
+  if (err instanceof MachineLiveError) {
+    switch (err.kind) {
+      case "offline":
+        return t("{{name}} runs VS Code and cannot be reached right now. Try again once it is online.", {
+          name: err.machineName,
+        });
+      case "timeout":
+        if (err.online) {
+          return t("{{name}} runs VS Code and is online, but could not be reached right now. Try again.", {
+            name: err.machineName,
+          });
+        }
+        return t("{{name}} runs VS Code and cannot be reached right now. Try again once it is online.", {
+          name: err.machineName,
+        });
+      case "refused":
+        if (err.canManage) {
+          return t("{{name}} runs VS Code and does not accept changes from this device.", {
+            name: err.machineName,
+          });
+        }
+        return t(
+          "{{name}} runs VS Code and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.",
+          { name: err.machineName },
+        );
+      case "stale":
+        return t(
+          "{{name}} runs VS Code and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.",
+          { name: err.machineName },
+        );
+    }
+  }
+  if (isCodeServerMissing(err)) return t(CODE_SERVER_MISSING_TITLE);
+  return t("VS Code could not be started: {{message}}", { message: errorText(err) });
 }
 
 /**
