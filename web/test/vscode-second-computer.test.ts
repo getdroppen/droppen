@@ -32,7 +32,7 @@ function makeT(lng: string) {
 }
 
 test("appActionErrorText formats every main-device connection failure and fallback in all four languages", () => {
-  const cases: Array<{ name: string; err: unknown; enMatch: RegExp }> = [
+  const cases: Array<{ name: string; err: unknown; action?: "start" | "close"; enMatch: RegExp }> = [
     {
       name: "offline",
       err: new MachineLiveError("offline", "Studio Mac", "offline", false, true),
@@ -69,18 +69,24 @@ test("appActionErrorText formats every main-device connection failure and fallba
       enMatch: new RegExp(`^${CODE_SERVER_MISSING_TITLE}$`),
     },
     {
-      name: "generic server failure",
+      name: "generic start failure",
       err: new ApiError({ error: "port busy" }),
       enMatch: /^VS Code could not be started: port busy$/,
+    },
+    {
+      name: "generic close failure",
+      err: new ApiError({ error: "process stuck" }),
+      action: "close",
+      enMatch: /^VS Code could not be closed: process stuck$/,
     },
   ];
 
   const tEn = makeT("en");
   for (const c of cases) {
-    const en = appActionErrorText(c.err, tEn);
+    const en = appActionErrorText(c.err, tEn, c.action);
     assert.match(en, c.enMatch, `en ${c.name}: ${en}`);
     for (const lng of Object.keys(TABLES)) {
-      const localized = appActionErrorText(c.err, makeT(lng));
+      const localized = appActionErrorText(c.err, makeT(lng), c.action);
       assert.ok(localized.trim().length > 0 && localized !== en, `${lng} must translate ${c.name}: ${localized}`);
     }
   }

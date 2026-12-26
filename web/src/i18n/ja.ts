@@ -1851,4 +1851,5 @@ export const ja: Record<string, string> = {
   "{{name}} runs VS Code and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
     "VS Code は {{name}} 上で実行されますが、このデバイスの確認を待っています。アカウントの別のデバイスで Droppen を一度開いてから、もう一度お試しください。",
   "VS Code could not be started: {{message}}": "VS Code を起動できませんでした：{{message}}",
+  "VS Code could not be closed: {{message}}": "VS Code を閉じられませんでした：{{message}}",
 };

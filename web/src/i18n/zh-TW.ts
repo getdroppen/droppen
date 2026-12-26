@@ -1846,4 +1846,5 @@ export const zhTW: Record<string, string> = {
   "{{name}} runs VS Code and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
     "VS Code 執行在 {{name}} 上，它正在等待確認這台裝置。請在帳號裡的另一台裝置上開啟一次 Droppen，然後再試。",
   "VS Code could not be started: {{message}}": "VS Code 沒能啟動：{{message}}",
+  "VS Code could not be closed: {{message}}": "VS Code 沒能關閉：{{message}}",
 };

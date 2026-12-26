@@ -103,15 +103,15 @@ const APP_ICONS = { vscode: CodeIcon } as const;
 
 type AppInfo = components["schemas"]["AppInfo"];
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
 /**
  * Embedded app instances (VSCode etc.) live in the rail below the main nav:
  * each instance gets its own icon that can be closed via right-click menu or
  * the hover badge; creation happens via the shared rail plus button.
  */
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === "AbortError";
-}
-
 function AppsRail({ onAppError }: { onAppError: (message: string | null) => void }) {
   const api = useApi();
   const machine = useMachine();
@@ -148,7 +148,7 @@ function AppsRail({ onAppError }: { onAppError: (message: string | null) => void
       if (pathname === `/apps/${id}`) void navigate({ to: "/sessions" });
     },
     onError: (error) => {
-      if (!isAbortError(error)) onAppError(appActionErrorText(error, t));
+      if (!isAbortError(error)) onAppError(appActionErrorText(error, t, "close"));
     },
   });
 

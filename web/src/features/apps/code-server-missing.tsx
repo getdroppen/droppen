@@ -28,8 +28,8 @@ export function appLaunchErrorText(error: unknown, t: (key: string) => string): 
   return isCodeServerMissing(error) ? t(CODE_SERVER_MISSING_TITLE) : errorText(error);
 }
 
-/** Turn an embedded app launch or main-device connection failure into a clear localized message. */
-export function appActionErrorText(err: unknown, t: TFunction): string {
+/** Turn an embedded app launch/close or main-device connection failure into a clear localized message. */
+export function appActionErrorText(err: unknown, t: TFunction, action: "start" | "close" = "start"): string {
   if (err instanceof MachineLiveError) {
     switch (err.kind) {
       case "offline":
@@ -62,8 +62,10 @@ export function appActionErrorText(err: unknown, t: TFunction): string {
         );
     }
   }
-  if (isCodeServerMissing(err)) return t(CODE_SERVER_MISSING_TITLE);
-  return t("VS Code could not be started: {{message}}", { message: errorText(err) });
+  if (action === "start" && isCodeServerMissing(err)) return t(CODE_SERVER_MISSING_TITLE);
+  return action === "close"
+    ? t("VS Code could not be closed: {{message}}", { message: errorText(err) })
+    : t("VS Code could not be started: {{message}}", { message: errorText(err) });
 }
 
 /**

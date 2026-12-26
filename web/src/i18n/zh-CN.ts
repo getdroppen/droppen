@@ -1846,4 +1846,5 @@ export const zhCN: Record<string, string> = {
   "{{name}} runs VS Code and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
     "VS Code 运行在 {{name}} 上，它正在等待确认这台设备。请在账号里的另一台设备上打开一次 Droppen，然后再试。",
   "VS Code could not be started: {{message}}": "VS Code 没能启动：{{message}}",
+  "VS Code could not be closed: {{message}}": "VS Code 没能关闭：{{message}}",
 };
