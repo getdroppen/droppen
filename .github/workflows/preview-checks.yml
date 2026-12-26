@@ -30,6 +30,7 @@ on:
       - "e2e/preview-tests/**"
       - "scripts/preview-shots.mjs"
       - "scripts/check-preview-boundary.mjs"
+      - ".github/scripts/apt-install.sh"
       - ".github/scripts/install-playwright.sh"
       - ".github/workflows/preview-checks.yml"
 
