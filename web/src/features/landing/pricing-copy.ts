@@ -328,10 +328,10 @@ const LINES: readonly CopyRow[] = [
     "PlanetScale が、私たちのデータベース（Postgres）をシドニーで運用しています。",
   ],
   [
-    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses and User-Agents, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them.",
-    "Droppen 中继运行在 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。中继看得到两端 IP 地址和 User-Agent、账号和设备的随机 ID 以及所转发流量的大小和时间，看不到内容。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载当前会话的那一台；未登录账号的设备不会联系中继。",
-    "Droppen 中繼運行在 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。中繼看得到兩端 IP 位址和 User-Agent、帳號和裝置的隨機 ID 以及所轉送流量的大小和時間，看不到內容。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載目前工作階段的那一台；未登入帳號的裝置不會聯絡中繼。",
-    "Droppen の中継サーバーは Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）で稼働しています。中継には双方の IP アドレスと User-Agent、アカウントとデバイスのランダムな ID、運ぶ通信のサイズとタイミングが見えますが、内容は見えません。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはセッションを運んでいる 1 台だけでなく 3 台すべてに届きます。アカウントにサインインしていないデバイスは中継に接続しません。",
+    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them.",
+    "Droppen 中继运行在 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）。中继看得到两端 IP 地址、你浏览器的 User-Agent、账号和设备的随机 ID 以及所转发流量的大小和时间，看不到内容。已登录的设备和浏览器会定时测试与名单中每台中继的连接速度，因此你的 IP 地址会发往全部三台，不只是承载当前会话的那一台；未登录账号的设备不会联系中继。",
+    "Droppen 中繼運行在 Railway（新加坡）、Vultr（東京）和阿里雲（中國廣州）。中繼看得到兩端 IP 位址、你瀏覽器的 User-Agent、帳號和裝置的隨機 ID 以及所轉送流量的大小和時間，看不到內容。已登入的裝置和瀏覽器會定時測試與名單中每台中繼的連線速度，因此你的 IP 位址會送往全部三台，不只是承載目前工作階段的那一台；未登入帳號的裝置不會聯絡中繼。",
+    "Droppen の中継サーバーは Railway（シンガポール）、Vultr（東京）、Alibaba Cloud（中国・広州）で稼働しています。中継には双方の IP アドレス、ブラウザの User-Agent、アカウントとデバイスのランダムな ID、運ぶ通信のサイズとタイミングが見えますが、内容は見えません。サインイン済みのデバイスとブラウザは一覧のすべての中継への接続速度を定期的に計測するため、IP アドレスはセッションを運んでいる 1 台だけでなく 3 台すべてに届きます。アカウントにサインインしていないデバイスは中継に接続しません。",
   ],
   [
     "Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address).",
