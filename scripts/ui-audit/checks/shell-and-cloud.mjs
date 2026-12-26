@@ -145,6 +145,8 @@ const CLOUD_BAR_WORDS = {
   "device-retry": "no reply",
   offline: "device offline",
   refused: "refuses this browser",
+  "refused-relay": "refuses this browser",
+  "refused-relay-throttled": "refuses this browser",
   unconfirmed: "confirmation pending",
   unsaved: "access not saved",
 };
