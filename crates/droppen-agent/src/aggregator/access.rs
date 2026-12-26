@@ -1,8 +1,8 @@
 //! Which of the other devices' streams this computer follows (local-aggregator
-//! §6.3, S1-5). Pure, for tests.
+//! §6.3). Pure, for tests.
 //!
-//! Only hosts that accept this computer's control (review D2:
-//! [`droppen_proto::chain::ChainState::hosts_admitting`]) and whose keys it holds
+//! Only hosts that accept this computer's control
+//! ([`droppen_proto::chain::ChainState::hosts_admitting`]) and whose keys it holds
 //! — never itself. Of each:
 //!
 //! - **the index and the status**, each under the newest few machine-key
@@ -14,7 +14,7 @@
 //!   ([`SESSIONS_PER_HOST`]), each named under its index entry's epoch
 //!   (`se`), or else the first epoch held.
 //!
-//! - **the sessions a page opened through the local gateway** (S1-7, §6.3's
+//! - **the sessions a page opened through the local gateway** (§6.3's
 //!   "打开过的最近 20 个"): ahead of the newest, most recently opened first,
 //!   at most [`OPENED_MAX`] — named as the newest are.
 //!
@@ -35,7 +35,7 @@ pub const MAX_SUBS: usize = 192;
 pub const NEWEST_EPOCHS: usize = 3;
 /// The newest sessions of a host followed.
 pub const SESSIONS_PER_HOST: usize = 5;
-/// The sessions opened through the local gateway followed at once (S1-7).
+/// The sessions opened through the local gateway followed at once.
 pub const OPENED_MAX: usize = 20;
 
 /// One stream to follow.
@@ -256,8 +256,8 @@ mod tests {
         plan(hosts, indexes, &HashMap::new(), &[])
     }
 
-    /// S1-7: a session a page opened is followed ahead of the newest — once,
-    /// even when it is one of them — and only while its index names it.
+    /// A session a page opened is followed ahead of the newest — once, even
+    /// when it is one of them — and only while its index names it.
     #[test]
     fn opened_sessions_come_before_the_newest_and_only_once() {
         let keys = [(0, [1; 32])];
@@ -288,8 +288,8 @@ mod tests {
         assert_eq!(plan.iter().filter(|w| w.kind == Kind::Session).count(), 8, "each once");
     }
 
-    /// Review of S1-7: opened sessions that are among the newest anyway take
-    /// none of the [`OPENED_MAX`] room for the others.
+    /// Opened sessions that are among the newest anyway take none of the
+    /// [`OPENED_MAX`] room for the others.
     #[test]
     fn the_newest_opened_do_not_use_up_the_room_for_the_others() {
         let keys = [(0, [1; 32])];

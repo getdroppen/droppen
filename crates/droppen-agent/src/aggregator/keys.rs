@@ -1,12 +1,12 @@
 //! `<instance>/aggregator/keys.json`: the other hosts' machine keys this
-//! computer holds as a device (local-aggregator §5.5, S1-4).
+//! computer holds as a device (local-aggregator §5.5).
 //!
 //! Chain v3 hands a device that does not manage the account no user key:
 //! an admin seals it each committed machine-key epoch of every host that
-//! accepts its control instead (mailbox purpose 5, review D2). This computer
+//! accepts its control instead (mailbox purpose 5). This computer
 //! is such a device — with the one identity it runs AI with — and keeps what
 //! it opened here, by host and epoch, for reading those hosts' encrypted
-//! copies (S1-5). Every key in it was checked against the chain's commitment
+//! copies. Every key in it was checked against the chain's commitment
 //! before it was stored ([`droppen_proto::wrap::open_host_key`]).
 //!
 //! The file is secret: 0600 in a 0700 directory, written whole and
@@ -16,14 +16,14 @@
 //! the aggregator off, disconnecting, or being removed deletes the whole
 //! directory ([`super::forget_all`]).
 //!
-//! **A deleted file stays deleted** (security review of S1-4, S1): every
-//! write — a new key, a request noted, hosts dropped — happens under the
-//! directory's lock ([`super::with_lock`], which [`super::forget_all`] takes
-//! too) and only while the holder's guard says it may (the aggregator on,
-//! the link not stopped). And a file this handle wrote, or found, that is
-//! gone now was deleted under it: the handle refuses to write it back
-//! ([`OFF`]) — what it holds in memory belongs to a directory that no longer
-//! exists, so the holder drops it and starts again from the disk.
+//! **A deleted file stays deleted**: every write — a new key, a request
+//! noted, hosts dropped — happens under the directory's lock
+//! ([`super::with_lock`], which [`super::forget_all`] takes too) and only
+//! while the holder's guard says it may (the aggregator on, the link not
+//! stopped). And a file this handle wrote, or found, that is gone now was
+//! deleted under it: the handle refuses to write it back ([`OFF`]) — what it
+//! holds in memory belongs to a directory that no longer exists, so the
+//! holder drops it and starts again from the disk.
 //!
 //! Key bytes are zeroized when dropped: the hex strings in memory, and the
 //! file's bytes as read.
@@ -48,7 +48,7 @@ pub const OFF: &str = "the aggregator is off, or its keys were deleted";
 
 /// The start of the error of a `put` for an epoch already held with another
 /// key: definitive — the chain commits one key per epoch, so it is never
-/// tried again (security re-review of S1-4, 4).
+/// tried again.
 pub const CONFLICT: &str = "another key is held for that epoch already";
 
 #[derive(Default, Serialize, Deserialize)]
@@ -69,7 +69,7 @@ struct KeysFile {
     asked_ms: Option<u64>,
     /// The gap it asked about then (`host/epoch,…`) and how many times in a
     /// row it asked about that very gap: the requests back off per gap
-    /// ([`super::controller::ASK_BACKOFF`]; security re-review of S1-4, 2).
+    /// ([`super::controller::ASK_BACKOFF`]).
     #[serde(default)]
     asked_gap: String,
     #[serde(default)]
@@ -212,8 +212,8 @@ impl HostKeys {
     }
 
     /// Drop every host `keep` says no to (removed, no longer running AI, or
-    /// no longer accepting this device's control: review D2): the hosts
-    /// dropped. They are gone from memory even when the write is refused.
+    /// no longer accepting this device's control): the hosts dropped. They
+    /// are gone from memory even when the write is refused.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
         let gone: Vec<String> = self.file.hosts.keys().filter(|h| !keep(h)).cloned().collect();
         if gone.is_empty() {
@@ -317,9 +317,9 @@ mod tests {
         assert!(!again.has("m-3", 0));
     }
 
-    /// Security review of S1-4, S1: once the directory is deleted (off,
-    /// disconnected, removed), nothing this handle still holds writes it back —
-    /// not a request noted, not hosts dropped, not a new key.
+    /// Once the directory is deleted (off, disconnected, removed), nothing
+    /// this handle still holds writes it back — not a request noted, not
+    /// hosts dropped, not a new key.
     #[test]
     fn a_deleted_file_is_never_written_back() {
         let (_dir, paths) = paths();
@@ -339,9 +339,8 @@ mod tests {
         assert_eq!(HostKeys::load(&paths, "a-1", "m-me").unwrap().epochs("m-2"), vec![1]);
     }
 
-    /// Security re-review of S1-4, 2: the request record says which gap, and
-    /// how many times; a closed gap clears it (and writes only when there was
-    /// something to clear).
+    /// The request record says which gap, and how many times; a closed gap
+    /// clears it (and writes only when there was something to clear).
     #[test]
     fn a_closed_gap_starts_the_request_backoff_again() {
         let (_dir, paths) = paths();
@@ -354,7 +353,7 @@ mod tests {
         assert_eq!(disk.asked(), (Some(5), "", 0));
     }
 
-    /// S1: the guard (the aggregator on, the link running) is asked under the
+    /// The guard (the aggregator on, the link running) is asked under the
     /// lock at every write.
     #[test]
     fn nothing_is_written_while_the_guard_says_no() {

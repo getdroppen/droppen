@@ -1,5 +1,5 @@
 //! The local install as a device that controls other devices (local-aggregator
-//! §5, option A; S1-4): with the one identity it runs AI with, it signs in to
+//! §5, option A): with the one identity it runs AI with, it signs in to
 //! its hub as a device, takes the other hosts' machine keys an admin sealed
 //! for it, and asks the admins for the ones it lacks.
 //!
@@ -20,8 +20,8 @@
 //! 2. the mailbox: each host key (purpose 5) is opened with
 //!    [`droppen_proto::wrap::open_host_key`] — sealed by a current admin, to this
 //!    device, exactly the key the chain committed for that host and epoch —
-//!    and kept only for a host that accepts this device's control (review
-//!    D2); a key the chain has not caught up with yet (its epoch, or its
+//!    and kept only for a host that accepts this device's control;
+//!    a key the chain has not caught up with yet (its epoch, or its
 //!    sender, unknown) stays in the mailbox for [`LATER_FOR`] at most. All
 //!    other mail is acknowledged unread: this device manages nothing, so it
 //!    is never sent a user key, and it answers no key request;
@@ -77,13 +77,13 @@ pub const ASK_EVERY: Duration = Duration::from_secs(10 * 60);
 /// minutes after the first request, an hour after the second, six hours
 /// after every one after that — until the gap closes or changes (a host's
 /// newest epoch moves, a host comes or goes), which starts it again
-/// (security re-review of S1-4, 2: with the admins offline for long, every
-/// install asking every 10 minutes would fill an admin's mailbox, and other
-/// devices' requests would bounce).
+/// (with the admins offline for long, every install asking every 10 minutes
+/// would fill an admin's mailbox, and other devices' requests would
+/// bounce).
 pub const ASK_BACKOFF: [Duration; 3] = [ASK_EVERY, Duration::from_secs(60 * 60), Duration::from_secs(6 * 60 * 60)];
 /// A key that cannot be stored (the disk) is tried this many rounds, then its
-/// mail is acknowledged unread — it would sit in the mailbox for good
-/// (security re-review of S1-4, 4). The device asks again later.
+/// mail is acknowledged unread — it would sit in the mailbox for good. The
+/// device asks again later.
 pub const MAX_PUT_TRIES: u32 = 5;
 /// How long a host key the chain has not caught up with stays unanswered.
 pub const LATER_FOR: Duration = Duration::from_secs(10 * 60);
@@ -91,8 +91,8 @@ pub const LATER_FOR: Duration = Duration::from_secs(10 * 60);
 /// this much later.
 const REFUSED_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The hub saying this device was removed (`device_removed`): its keys go at
-/// once, and it asks again only this much later, quietly (security review of
-/// S1-4, S2) — the chain, not the hub, is what removes it for good.
+/// once, and it asks again only this much later, quietly — the chain, not
+/// the hub, is what removes it for good.
 const REMOVED_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Backoff on an unreachable hub.
 const BACKOFF_MIN: Duration = Duration::from_secs(5);
@@ -183,8 +183,8 @@ pub struct Env {
     pub status: Arc<Mutex<Status>>,
     /// How often.
     pub timing: Timing,
-    /// Where it hands the keys it holds to the copies task (S1-5): in
-    /// memory only; `None` while it does not run.
+    /// Where it hands the keys it holds to the copies task: in memory only;
+    /// `None` while it does not run.
     pub keys_out: watch::Sender<Option<Arc<super::copies::KeyRing>>>,
     /// Woken when mail for this device was pushed (the copies task hears it).
     pub nudge: Arc<tokio::sync::Notify>,
@@ -215,9 +215,9 @@ struct Controller {
     hub_removed: Option<(String, String, u64)>,
     /// Mail whose key could not be stored: id → rounds tried ([`MAX_PUT_TRIES`]).
     put_failures: HashMap<i64, u32>,
-    /// Parked (R6 review): the hub suspended the device role while this
-    /// computer's identity renewal is pending (`rotation_pending`) at this
-    /// chain version; no round until the chain moves, or until (ms).
+    /// Parked: the hub suspended the device role while this computer's
+    /// identity renewal is pending (`rotation_pending`) at this chain
+    /// version; no round until the chain moves, or until (ms).
     suspended: Option<(u64, u64)>,
 }
 
@@ -350,7 +350,7 @@ impl Controller {
             self.later.clear();
         }
         if self.keys.is_none() {
-            // Every write asks again, under the directory's lock: still on, the link still running (S1).
+            // Every write asks again, under the directory's lock: still on, the link still running.
             let (switch, cancel) = (self.env.switch.clone(), self.env.cancel.clone());
             let guard: super::keys::Guard = Box::new(move || !cancel.is_cancelled() && switch.is_on());
             match HostKeys::load(&self.env.paths, &view.account, &view.me) {
@@ -381,14 +381,14 @@ impl Controller {
             Err(HubError::Removed) => {
                 // The hub says this device was removed (while this computer was
                 // offline, say, so its chain never showed it): what it held to
-                // control the others goes now, and it stops asking (S2).
+                // control the others goes now, and it stops asking.
                 self.forget_removed(&view);
                 RoundWait::Normal(self.env.timing.idle_every.max(Duration::from_millis(1)))
             }
             Err(HubError::Suspended) => {
                 // Parked until the chain moves — the renewal committed (the
                 // link then restarts with the new key) — or REFUSED_EVERY:
-                // not retried on the back-off meanwhile (R6 review).
+                // not retried on the back-off meanwhile.
                 tracing::info!(device = %view.me, "the hub suspends the device role while this computer's identity renewal is pending: parked until the chain moves");
                 self.suspended = Some((*self.env.chain.borrow(), droppen_base::time::now_ms_u64() + REFUSED_EVERY.as_millis() as u64));
                 self.report(&view, Some(HubError::Suspended.to_string()));
@@ -414,7 +414,7 @@ impl Controller {
     /// One round with the hub: `true` while a key is missing.
     async fn work(&mut self, view: &View) -> Result<bool, HubError> {
         // A host that no longer accepts this device loses its keys before
-        // anything that needs the hub (D2: narrowing purges at once).
+        // anything that needs the hub (narrowing purges at once).
         self.retain(view);
         if self.keys.is_none() {
             return Ok(false);
@@ -537,7 +537,7 @@ impl Controller {
         Ok(())
     }
 
-    /// Drop the keys of hosts that no longer accept this device (D2).
+    /// Drop the keys of hosts that no longer accept this device.
     fn retain(&mut self, view: &View) {
         let Some(keys) = self.keys.as_mut() else { return };
         let admitting: Vec<String> = view.chain.hosts_admitting(&view.me).map(|h| h.info.id.clone()).collect();
@@ -552,8 +552,7 @@ impl Controller {
         }
     }
 
-    /// Which hosts declared `policy/1` (for the status; S2 checks it before
-    /// opening a channel). Best effort.
+    /// Which hosts declared `policy/1` (for the status). Best effort.
     async fn read_policy(&mut self, view: &View) {
         let now = droppen_base::time::now_ms_u64();
         let seq = Some(view.chain.seq());
@@ -600,7 +599,7 @@ impl Controller {
             "asked the account's admins for the content keys this device lacks"
         );
         let now = droppen_base::time::now_ms_u64();
-        // The requests took a while: the aggregator may be off, or its keys deleted, by now (S1).
+        // The requests took a while: the aggregator may be off, or its keys deleted, by now.
         let Some(keys) = self.keys.as_mut() else { return Ok(()) };
         let noted = keys.set_asked(now, name, tries);
         if !self.refused(&noted) {
@@ -627,7 +626,7 @@ impl Controller {
     /// Whether a write was refused because the aggregator is off, its link
     /// stopped, or its keys were deleted ([`super::keys::OFF`]) — then the
     /// keys held in memory are dropped: they belong to a directory that is
-    /// gone, and must never be written back (security review of S1-4, S1).
+    /// gone, and must never be written back.
     fn refused<T>(&mut self, result: &Result<T, String>) -> bool {
         if matches!(result, Err(e) if e == super::keys::OFF) {
             tracing::info!("the aggregator was turned off, or its keys deleted: dropping what it held");
@@ -639,7 +638,7 @@ impl Controller {
 
     /// The hub says this device was removed: delete what it held to control
     /// the others, forget its session, and ask again only after
-    /// [`REMOVED_EVERY`], quietly (security review of S1-4, S2).
+    /// [`REMOVED_EVERY`], quietly.
     fn forget_removed(&mut self, view: &View) {
         if self.hub_removed.is_none() {
             tracing::warn!(device = %view.me, "the hub says this device was removed: deleting the other devices' keys here");
