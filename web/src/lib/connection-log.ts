@@ -355,7 +355,7 @@ const OWN_WORDS: readonly RegExp[] = [
   // The hub's link.
   /^(?:the hub went silent|the wake-up ping went unanswered|bye|bad challenge|the hub is not reachable|the connection to the hub was lost)$/,
   // A relay's link and the pool.
-  /^(?:the relay went silent|the relay did not answer the wake-up ping|done|timeout|silent|no ticket|socket error|the relay did not let this device in in time|the connection to the relay was lost|the relay connection is not open|the relay did not confirm the renewed ticket in time)$/,
+  /^(?:the relay went silent|the relay did not answer the wake-up ping|done|timeout|silent|no ticket|socket error|the relay did not let this device in in time|the connection to the relay was lost|the relay connection is not open|the relay did not confirm the renewed ticket in time|waiting before asking for another relay ticket)$/,
   /^the relay closed the connection \((?:\d{1,4}|\?)\)$/,
   /^closed \((?:\d{1,4}|\?)\)$/,
   /^no ticket for [\w.-]{1,40}: [\w.-]{1,40}$/,

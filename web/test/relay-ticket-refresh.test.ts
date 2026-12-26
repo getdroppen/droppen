@@ -35,14 +35,16 @@ import { HubApi, HubApiError } from "../src/lib/hub/api.js";
 import { HubLink } from "../src/lib/hub/link.js";
 import { ChannelRefused, MachineChannel } from "../src/lib/hub/machine.js";
 import {
+  FORCED_TICKET_HOURLY_LIMIT,
   FORCED_TICKET_LIMIT,
   FORCED_TICKET_WINDOW_MS,
   RATE_LIMIT_COOLDOWN_MS,
   type RelayDirectory,
   type RelayEntry,
   RelayPool,
+  RelayTicketThrottled,
 } from "../src/lib/hub/relays.js";
-import { RelayLink } from "../src/lib/hub/relay-link.js";
+import { RelayLink, RelayTicketTimeout } from "../src/lib/hub/relay-link.js";
 import { ModeController, SwitchingTransport } from "../src/lib/transport/switching.js";
 import { tunnelTransport } from "../src/lib/transport/tunnel.js";
 import { until } from "./stream-fixtures.js";
@@ -356,6 +358,7 @@ interface HarnessOptions {
   relays?: RelayEntry[];
   now?: () => number;
   useRealTicketHttp?: boolean;
+  renewTimeoutMs?: number;
 }
 
 async function setupHarness(t: { after(fn: () => void): void }, opts: HarnessOptions = {}) {
@@ -424,11 +427,11 @@ async function setupHarness(t: { after(fn: () => void): void }, opts: HarnessOpt
     throttled: false,
   };
 
-  const makeTicketResponse = (ids: string[]) => ({
+  const makeTicketResponse = (ids: string[], peers: readonly string[] = allowedPeers) => ({
     tickets: ids.map((id) => {
       const r = relayMap.get(id)!;
       const ticket = `TICKET-${id}-${++ticketSeq}`;
-      r.ticketPeers.set(ticket, new Set(allowedPeers));
+      r.ticketPeers.set(ticket, new Set(peers));
       return { relay: id, origin: r.origin, ticket, expiresMs: (opts.now ?? Date.now)() + 900_000, emergency: false, throttled: false };
     }),
     errors: [],
@@ -443,6 +446,7 @@ async function setupHarness(t: { after(fn: () => void): void }, opts: HarnessOpt
         relays: async () => structuredClone(dir),
         relayTickets: async (_token: string, ids: string[]) => {
           ticketCalls++;
+          const snapshotPeers = [...allowedPeers];
           if (holdTicket) {
             const hook = holdTicket;
             holdTicket = null;
@@ -453,7 +457,7 @@ async function setupHarness(t: { after(fn: () => void): void }, opts: HarnessOpt
             nextTicketError = null;
             return await fail();
           }
-          return makeTicketResponse(ids);
+          return makeTicketResponse(ids, snapshotPeers);
         },
       };
 
@@ -472,6 +476,7 @@ async function setupHarness(t: { after(fn: () => void): void }, opts: HarnessOpt
         signKey: account.keys.sign.privateKey,
         ticket,
         now: opts.now,
+        renewTimeoutMs: opts.renewTimeoutMs,
         makeSocket: relayMap.get(entry.id)!.make as never,
       }),
   });
@@ -647,14 +652,14 @@ test("ticket refresh failures (network error, 429 with cooldown, 5xx) do not fal
   assert.equal(ch2.refusal, null, "429 does not falsely report notAccepted");
   assert.equal(h.ticketCalls, callsBefore429 + 1);
 
-  // Immediate retry during 429 cooldown makes 0 Hub calls
-  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof HubApiError && e.status === 429);
+  // Immediate retry during 429 cooldown makes 0 Hub calls (local throttle, not HubApiError)
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof RelayTicketThrottled && e.reason === "rate_limit");
   assert.equal(h.ticketCalls, callsBefore429 + 1, "cooldown suppressed Hub call");
   assert.equal(ch2.refusal, null);
 
   // Even after the 25 s 429 cooldown passes, the 3/60 s cap still throttles without falsely reporting notAccepted.
   clock += Math.max(25_000, RATE_LIMIT_COOLDOWN_MS) + 1;
-  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof HubApiError && e.status === 429);
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof RelayTicketThrottled && e.reason === "cap");
   assert.equal(h.ticketCalls, callsBefore429 + 1, "60 s cap suppressed Hub call");
   assert.equal(ch2.refusal, null, "cap after transient failures never falsely reports notAccepted");
 
@@ -834,4 +839,227 @@ test("no leaks when channel closes or pool stops mid-refresh or mid-ticket_ok", 
   h.pool.stop();
   await assert.rejects(pendingRenew, /done|connection to the relay was lost/);
   assert.equal(openLink.state, "closed");
+});
+
+test("r1-M1: relay disconnects mid-refresh and another device reconnects first -> refused device still connects with new ticket, no false refusal", async (t) => {
+  const h = await setupHarness(t);
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+  assert.equal(h.ticketCalls, 1);
+
+  await h.enrollHost("m-2");
+  h.setAllowedPeers(["m-1", "m-2"]);
+  h.hub.announce();
+
+  // Hold m-2's fresh ticket fetch mid-flight.
+  let releaseTicket: (() => void) | null = null;
+  h.setHoldTicket((release) => { releaseTicket = release; });
+
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+  const opening2 = ch2.ensure();
+  await until(() => releaseTicket !== null, "m-2 ticket refresh in flight");
+
+  // While m-2 is waiting for the new ticket, the old relay socket drops and m-1 reconnects first!
+  h.relay.live.close(1006, "network switch");
+  const reconnect1 = ch1.ensure();
+  await new Promise((r) => setTimeout(r, 20));
+  releaseTicket!();
+
+  await Promise.all([reconnect1, opening2]);
+  assert.equal(ch2.status, "open", "m-2 connects on the new relay link");
+  assert.equal(ch2.refusal, null, "no false notAccepted");
+  assert.equal(ch1.status, "open");
+});
+
+test("r1-M2: Hub refuses ticket renewal -> cached ticket is dropped so reconnecting after drop must ask Hub again and fails", async (t) => {
+  const h = await setupHarness(t);
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+  assert.equal(h.ticketCalls, 1);
+
+  await h.enrollHost("m-2");
+  h.hub.announce();
+
+  // Hub refuses the forced renewal (403).
+  h.setNextTicketError(() => { throw new HubApiError(403, "denied", "device removed"); });
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof HubApiError && e.status === 403);
+  assert.equal(h.ticketCalls, 2);
+
+  // Now the old relay link drops and m-1 tries to reconnect; Hub keeps refusing (403).
+  // Security boundary: cached old ticket MUST be gone so reconnecting MUST ask Hub and MUST fail.
+  h.relay.live.close(1006, "dropped");
+  h.setNextTicketError(() => { throw new HubApiError(403, "denied", "device removed"); });
+  await assert.rejects(ch1.ensure(), "cannot re-dial relay with stale cached ticket after Hub refused renewal");
+  assert.equal(h.ticketCalls, 3, "reconnect asked Hub again instead of reusing stale cached ticket");
+
+  // Also verify routine renewOpen (triggered via wake() with <5 min left) drops cached ticket before asking Hub.
+  let clock = 1_760_000_000_000;
+  const h2 = await setupHarness(t, { now: () => clock });
+  const ch1b = new MachineChannel(h2.link, h2.account, "m-1", { relays: h2.pool });
+  t.after(() => ch1b.close());
+  await ch1b.ensure();
+  assert.equal(h2.ticketCalls, 1);
+  clock += 11 * 60_000;
+  h2.setNextTicketError(() => { throw new HubApiError(403, "denied", "device removed"); });
+  h2.pool.wake();
+  await until(() => h2.ticketCalls === 2, "wake triggered renewOpen");
+  h2.relay.live.close(1006, "dropped");
+  h2.setNextTicketError(() => { throw new HubApiError(403, "denied", "device removed"); });
+  await assert.rejects(ch1b.ensure(), "cannot re-dial with stale cached ticket after routine renewOpen failed");
+  assert.equal(h2.ticketCalls, 3, "reconnect after failed renewOpen asked Hub again");
+});
+
+test("r1-L3/L5: bad_ticket and ticket_ok timeout do not report notAccepted, clean timers, and record only 1 relay failure across 3 coalesced waiters", async (t) => {
+  const h = await setupHarness(t, { renewTimeoutMs: 50 });
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+  const openLink = h.pool.openLinks()[0]!;
+
+  await h.enrollHost("m-2");
+  await h.enrollHost("m-3");
+  await h.enrollHost("m-4");
+  h.setAllowedPeers(["m-1", "m-2", "m-3", "m-4"]);
+  h.hub.announce();
+
+  // Part A: bad_ticket from relay -> rejects cleanly without reporting notAccepted or benching relay.
+  h.relay.rejectNextRenew = true;
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+  await assert.rejects(ch2.ensure(), /ticket rejected/);
+  assert.equal(ch2.refusal, null, "bad_ticket does not falsely report notAccepted");
+  assert.equal(openLink.pendingRenewCount, 0, "bad_ticket cleared renew waiter & timer");
+  assert.equal(h.pool.usable("r-1"), true);
+
+  // Part B: 3 devices share 1 timed-out ticket renewal -> relay failure counted ONCE (not 3x), so relay stays usable.
+  const ch3 = new MachineChannel(h.link, h.account, "m-3", { relays: h.pool });
+  const ch4 = new MachineChannel(h.link, h.account, "m-4", { relays: h.pool });
+  t.after(() => { ch3.close(); ch4.close(); });
+  // Never answer ticket_ok -> triggers RelayTicketTimeout.
+  h.relay.holdRenew = () => {};
+  const results = await Promise.allSettled([ch2.ensure(), ch3.ensure(), ch4.ensure()]);
+  for (const r of results) {
+    assert.equal(r.status, "rejected");
+    assert.ok(r.reason instanceof RelayTicketTimeout, `expected RelayTicketTimeout, got ${String(r.reason)}`);
+  }
+  assert.equal(ch2.refusal, null, "renewal timeout does not falsely report notAccepted");
+  assert.equal(ch3.refusal, null);
+  assert.equal(ch4.refusal, null);
+  assert.equal(openLink.pendingRenewCount, 0, "timeout cleared renew waiter & timer");
+  assert.equal(h.pool.usable("r-1"), true, "one timed-out renewal counts as 1 failure, not 3 (relay not benched)");
+});
+
+test("r1-L1: per-relay hourly cap (20 forced refreshes per hour) stops Hub requests on the 21st attempt, while normal 10m renewOpen does not consume it", async (t) => {
+  let clock = 1_760_000_000_000;
+  const h = await setupHarness(t, { now: () => clock, renewTimeoutMs: 25 });
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+  assert.equal(h.ticketCalls, 1);
+
+  await h.enrollHost("m-2");
+  h.setAllowedPeers(["m-1"]);
+  h.hub.announce();
+
+  // Normal renewal via wake() when <5 min remain on the 15 min ticket must NOT consume the 20/hour forced cap.
+  clock += 11 * 60_000;
+  h.pool.wake();
+  await until(() => h.ticketCalls === 2 && h.relay.events.some((e) => e.startsWith("ticket_ok:")), "normal wake renewal completed");
+
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+
+  // Trigger 20 forced refreshes spread across >60s intervals (so the 3/60s cap does not trigger first),
+  // mixing 5xx, bad_ticket, confirmation timeout, and still-refused refreshes — all count toward 20/hour.
+  const startCalls = h.ticketCalls;
+  for (let i = 0; i < FORCED_TICKET_HOURLY_LIMIT; i++) {
+    clock += 65_000; // advance past 60s window, staying within 1 hour (20 * 65s = ~21.7 min)
+    ch2.retryWithFreshTicket();
+    if (i === 1) {
+      h.relay.rejectNextRenew = true;
+      await assert.rejects(ch2.ensure(), /ticket rejected/);
+    } else if (i === 2) {
+      h.relay.holdRenew = () => {};
+      await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof RelayTicketTimeout);
+    } else if (i % 4 === 0) {
+      h.setNextTicketError(() => { throw new HubApiError(503, "unavailable", "hub down"); });
+      await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof HubApiError && e.status === 503);
+    } else {
+      await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+    }
+  }
+  assert.equal(h.ticketCalls, startCalls + FORCED_TICKET_HOURLY_LIMIT, "normal renewal did not reduce the 20/hour forced quota");
+
+  // 21st forced refresh within the same hour MUST NOT hit Hub!
+  clock += 65_000;
+  ch2.retryWithFreshTicket();
+  await assert.rejects(ch2.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay");
+  assert.equal(h.ticketCalls, startCalls + FORCED_TICKET_HOURLY_LIMIT, "21st forced refresh within 1 hour made 0 Hub requests");
+});
+
+test("r1-L2: four genuinely refused devices opened sequentially within 60 s all report notAccepted immediately", async (t) => {
+  let clock = 1_760_000_000_000;
+  const h = await setupHarness(t, { now: () => clock });
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+
+  // Four hosts enrolled, none accepting this browser (e.g. limited browser).
+  for (const id of ["m-2", "m-3", "m-4", "m-5"]) await h.enrollHost(id);
+  h.setAllowedPeers(["m-1"]);
+  h.hub.announce();
+
+  for (const id of ["m-2", "m-3", "m-4", "m-5"]) {
+    const ch = new MachineChannel(h.link, h.account, id, { relays: h.pool });
+    t.after(() => ch.close());
+    await assert.rejects(ch.ensure(), (e: unknown) => e instanceof ChannelRefused && e.by === "relay", `${id} reports ChannelRefused`);
+    assert.deepEqual(ch.refusal, { kind: "notAccepted", by: "relay", why: "the ticket does not name that device" }, `${id} sets refusal for banner + Try again button`);
+  }
+  assert.equal(h.ticketCalls, 2, "only 1 forced refresh for all 4 refused devices at the same chainSeq");
+});
+
+test("r1-L4: new device joins while a ticket renewal is already in flight -> does not settle for the stale in-flight ticket", async (t) => {
+  const h = await setupHarness(t);
+  const ch1 = new MachineChannel(h.link, h.account, "m-1", { relays: h.pool });
+  t.after(() => ch1.close());
+  await ch1.ensure();
+
+  // Start a renewal while only m-1 and m-2 exist (m-3 has NOT joined yet!).
+  await h.enrollHost("m-2");
+  h.setAllowedPeers(["m-1", "m-2"]);
+  h.hub.announce();
+
+  let releaseFirstRefresh: (() => void) | null = null;
+  h.setHoldTicket((release) => { releaseFirstRefresh = release; });
+
+  const ch2 = new MachineChannel(h.link, h.account, "m-2", { relays: h.pool });
+  t.after(() => ch2.close());
+  const p2 = ch2.ensure();
+  await until(() => releaseFirstRefresh !== null, "first refresh (for chainSeq with m-2) is in flight");
+
+  // While that first refresh is in flight, m-3 joins the account!
+  await h.enrollHost("m-3");
+  h.hub.announce();
+  // The first in-flight response was already computed on Hub before m-3 joined;
+  // only the SECOND ticket request includes m-3.
+  const ch3 = new MachineChannel(h.link, h.account, "m-3", { relays: h.pool });
+  t.after(() => ch3.close());
+  const p3 = ch3.ensure();
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Release the first in-flight ticket (contains only [m-1, m-2]), then Hub now issues [m-1, m-2, m-3] for subsequent requests.
+  releaseFirstRefresh!();
+  // Immediately update Hub's peer set for the second request (which m-3 must trigger after the stale one finishes).
+  h.setAllowedPeers(["m-1", "m-2", "m-3"]);
+
+  await Promise.all([p2, p3]);
+  assert.equal(ch2.status, "open");
+  assert.equal(ch3.status, "open", "m-3 fetched a newer ticket after the stale in-flight one finished");
+  assert.equal(ch3.refusal, null);
+  assert.equal(h.ticketCalls, 3, "initial + first refresh (pre-m-3) + second refresh (post-m-3)");
 });

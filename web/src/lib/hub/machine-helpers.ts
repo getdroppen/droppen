@@ -10,13 +10,21 @@ export const RELAY_PATH_GONE = 4000;
  * The page's watch on a channel's carrier path, as its driver's `onpaths`:
  * once the path is gone (`relayPathGone`) — not merely slow — the channel is
  * closed ({@link RELAY_PATH_GONE}) and the carrier (`carrier`, a relay link)
- * woken with its short deadline, once.
+ * woken with its short deadline, once: a dead relay link must be replaced
+ * before the next channel tries to use it. Rather than stall until the relay
+ * link's own 60 s silence, a dead path is replaced within 15 s of the last
+ * thing it brought. A probe answered late while data keeps coming is a slow
+ * link, not a dead one — its answer waits behind what the channel's window
+ * let the agent send first — and replacing that channel only had the page
+ * ask for the same data again, over and over. Nor is the channel closed while
+ * a direct path carries it ({@link relayGone}).
  */
 export function watchRelayPath(driver: ChannelDriver, carrier: { wake(): void } | null, onGone?: (stats: PathStats) => void): (stats: PathStats) => void {
   let fired = false;
   return (stats) => {
     if (fired || driver.isClosed || !relayGone(driver, stats)) return;
     fired = true;
+    // Told first (the connection log), and never in the way of what follows.
     try {
       onGone?.(stats);
     } catch {
@@ -27,11 +35,18 @@ export function watchRelayPath(driver: ChannelDriver, carrier: { wake(): void } 
   };
 }
 
-/** The relay rule (`relayPathGone`) for `driver`'s paths as `stats` gives them. */
+/**
+ * The relay rule (`relayPathGone`) for `driver`'s paths as `stats` gives them:
+ * while a direct path is attached, with how long since anything came in on
+ * the channel either way (`lastRxAgoMs`) — a relay path whose probes go
+ * unanswered behind a direct path's traffic is not gone while that path
+ * carries, and the channel is not closed under it.
+ */
 export function relayGone(driver: ChannelDriver, stats: PathStats): boolean {
   return relayPathGone(stats.relayProbeAgeMs, stats.relayQuietMs, stats.direct ? channelQuietMs(driver) : null);
 }
 
+/** How long since anything came in on `driver`'s channel, over either path (ms); never anything: as long as it can be. */
 function channelQuietMs(driver: ChannelDriver): number {
   return driver.diagnostics().lastRxAgoMs ?? Number.POSITIVE_INFINITY;
 }

@@ -882,7 +882,7 @@ export class MachineChannel implements PipeOpener {
 
   /** Allow the next connect attempt to ask the Hub for one fresh relay ticket (the refusal banner's "Try again"). */
   retryWithFreshTicket(): void {
-    this.ticketRetry.reset();
+    this.ticketRetry.forceRefresh();
   }
 
   /**
@@ -1227,8 +1227,10 @@ export class MachineChannel implements PipeOpener {
     }
     // A handshake that failed other than by the agent's refusal has had the chain synced and been tried again.
     let resynced = false;
-    // A relay that answered 4403 has had its ticket refreshed and renewed on the open link at most once per attempt.
-    let reticketed = false;
+    // Relay 4403 recovery: refuse only after an OPEN with an up-to-date ticket is still rejected.
+    let refreshTries = 0;
+    let requiredTicketSeq = 0;
+    const forceRefresh = !onlyRelay && this.ticketRetry.consumeForce();
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       // A view that forked from what this browser verified opens nothing; nor does an account that stopped.
       this.account.assertNotForked();
@@ -1254,7 +1256,7 @@ export class MachineChannel implements PipeOpener {
         const on = `ch:${relay ?? "hub"}/${ch}`;
         this.log("channel.try", { attempt: attempt + 1, via: routeName(route), on });
         const started = performance.now();
-        const ticketVersion = relayLink?.ticketVersion ?? 0;
+        const openTicketSeq = relayLink?.ticketSeq ?? 0;
         opening.open(this.machine);
         const { initiator, message } = await startHandshake(chain, this.account.noiseKeys, this.account.deviceId, this.machine, Date.now(), utf8(CLIENT_INFO));
         carrier.send({ type: "data", ch, payload: message });
@@ -1289,29 +1291,38 @@ export class MachineChannel implements PipeOpener {
             }
             if (first.code === RELAY_FORBIDDEN) {
               const chainSeq = this.account.chain?.seq ?? -1;
-              if (!reticketed && relayLink && this.options.relays && this.ticketRetry.shouldRefresh(relay, chainSeq, onlyRelay)) {
-                reticketed = true;
+              const testedFreshTicket = refreshTries > 0 && openTicketSeq >= requiredTicketSeq;
+              if (
+                !testedFreshTicket &&
+                refreshTries < 2 &&
+                relayLink &&
+                this.options.relays &&
+                (forceRefresh || this.ticketRetry.shouldRefresh(relay, chainSeq, onlyRelay))
+              ) {
+                refreshTries += 1;
                 const action = await recoverRelayForbidden({
                   pool: this.options.relays,
                   relay,
-                  link: relayLink,
-                  ticketVersion,
+                  seenTicketSeq: openTicketSeq,
+                  chainSeq,
+                  force: forceRefresh && refreshTries === 1,
                   onlyRelay,
                   wasRefused: this.refusal?.kind === "notAccepted",
                   stale: () => this.epoch !== startEpoch,
                 });
-                if (action === "retry") {
+                if (action.kind === "retry") {
+                  requiredTicketSeq = Math.max(requiredTicketSeq, action.requiredTicketSeq);
                   if (attempt === ATTEMPTS - 1) attempt -= 1;
                   continue;
                 }
-                if (action === "skip") {
+                if (action.kind === "skip") {
                   skip.add(relay);
                   continue;
                 }
-                if (action === "blocked") throw new ChannelBlocked("noRelay");
+                if (action.kind === "blocked") throw new ChannelBlocked("noRelay");
               }
               if (!onlyRelay) {
-                if (reticketed) this.ticketRetry.noteRefused(relay, chainSeq, onlyRelay);
+                if (testedFreshTicket || refreshTries > 0) this.ticketRetry.noteRefused(relay, chainSeq, onlyRelay);
                 this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
               }
               throw new ChannelRefused("relay", first.reason || null);
