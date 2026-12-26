@@ -370,8 +370,16 @@ function Manage({ availability }: { availability: Availability }) {
               title: t("Remove the program"),
               body: (
                 <span className="flex flex-col gap-3">
-                  {availability.app && <span>{t("Mac app: quit Droppen and drag it from Applications to the Trash.")}</span>}
-                  {availability.app && <span>{t("Linux desktop app: quit Droppen and delete the AppImage, or remove the droppen package (sudo apt remove droppen).")}</span>}
+                  {availability.app && (
+                    <span>
+                      {t("Mac app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then drag it from Applications to the Trash. Your data stays on this Mac.")}
+                    </span>
+                  )}
+                  {availability.app && (
+                    <span>
+                      {t("Linux desktop app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then delete the AppImage, or run sudo apt remove droppen. Your data stays on this device.")}
+                    </span>
+                  )}
                   <span>
                     {availability.app
                       ? t("Command-line install (Mac or Linux): run this on that device, as the user who installed it:")

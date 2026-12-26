@@ -7,7 +7,6 @@ import { GithubMark } from "./brand-marks";
 import { PrefsControls } from "@/components/prefs-controls";
 import { RegMark } from "@/components/reg-mark";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { CapsLabel, CJK_TRACKING } from "@/components/ui/caps-label";
@@ -187,15 +186,6 @@ export function SectionHead({
       )}
       {lead && <p className="max-w-[38em] text-sm leading-6 text-muted">{lead}</p>}
     </div>
-  );
-}
-
-/** The plan page's and the landing page's one "Recommended" mark. */
-export function RecommendedBadge({ children }: { children: ReactNode }) {
-  return (
-    <Badge className={cn("h-[18px] bg-fg px-1.5 font-sans text-xs font-medium tracking-label text-bg uppercase shadow-none", cjkTracking)}>
-      {children}
-    </Badge>
   );
 }
 

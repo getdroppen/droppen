@@ -312,7 +312,7 @@ function Network() {
   return (
     <Section id="direct">
       <SectionBody>
-        <SectionHead compact title={t("Connects through a relay at once, and switches to a direct path when your network allows.")} />
+        <SectionHead compact title={t("Connects through a relay at once, and switches to a direct path when your network allows.")} className="[&_h2]:cjk-keep" />
         <NetworkFigure />
       </SectionBody>
     </Section>

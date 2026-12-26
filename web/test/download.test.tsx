@@ -334,7 +334,16 @@ test("maintenance is folded after both paths, and the old anchors open the part 
   assert.equal((steps.match(/<li/g) ?? []).length, 3);
   for (const line of ["Remove it from your account", "Disconnect it", "Remove the program"]) assert.ok(text(steps).includes(line), line);
   assert.ok(text(html).includes(UNINSTALL_COMMAND));
-  assert.ok(text(html).includes("Linux desktop app: quit Droppen and delete the AppImage, or remove the droppen package (sudo apt remove droppen)."));
+  assert.ok(
+    text(html).includes(
+      "Mac app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then drag it from Applications to the Trash. Your data stays on this Mac.",
+    ),
+  );
+  assert.ok(
+    text(html).includes(
+      "Linux desktop app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then delete the AppImage, or run sudo apt remove droppen. Your data stays on this device.",
+    ),
+  );
   assert.ok(
     text(html).includes(
       "The local page listens on 127.0.0.1 only: a command-line install uses TCP 8700 or the next free port, and the desktop app picks its own. Once the device has joined an account, a direct connection opens short-lived UDP ports on its network address, admitted by the same end-to-end handshake. For a command-line install, DROPPEN_AGENT_DIRECT=0 in the server's environment opens none; the desktop app has no such switch.",
