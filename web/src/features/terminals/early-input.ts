@@ -1,46 +1,42 @@
 /**
  * Initial-connect keystroke buffering, pre-mount page key tracking, and
- * partial-command / reconnect residual-line suppression for a terminal pane,
- * kept apart from socket lifecycle so both can be reasoned about independently.
+ * partial-command / residual-line suppression for a terminal pane, kept apart
+ * from socket lifecycle so both can be reasoned about independently.
  *
  * Core invariant: input typed while a terminal is opening or reconnecting is
- * either delivered whole or not at all, and never spliced onto an unfinished
- * line already sent to the shell before a disconnect.
+ * delivered whole or not at all, and never spliced onto an unfinished or
+ * unconfirmed line on the shell.
  *
- * - Before a newly created or lazily loaded terminal pane mounts and claims
- *   focus, {@link createPreMountInputTracker} records only the last
- *   input-producing key timestamp and whether the line ended with Enter or
- *   Ctrl-C (never typed text). When the pane takes over, {@link EarlyInputGate.applyPreMount}
- *   starts in partial-command suppression if an unfinished line was typed
- *   within {@link PARTIAL_COMMAND_IDLE_MS}.
- * - During a pane's very first dial (while visible, in the foreground, and
- *   before that dial fails, times out, is replaced, overflows, expires, sees a
- *   multi-line paste, or finishes its first replay), single-line user input is
- *   buffered in memory up to {@link EARLY_INPUT_MAX_BYTES} UTF-8 bytes and
- *   {@link EARLY_INPUT_MAX_AGE_MS} wall-clock ms from the first buffered
- *   character. Buffered text is never logged or persisted.
- * - Whenever any user input is dropped while nothing unfinished is sitting on
- *   the shell's line (first connect overflow/expiry/multi-line paste/hide/
- *   background/dial failure, pre-mount unfinished keys, or reconnect after a
- *   finished line), the gate enters partial-command suppression: further user
- *   input is dropped until Enter or Ctrl-C (dropped too) or a
- *   {@link PARTIAL_COMMAND_IDLE_MS} typing pause.
- * - When a disconnect happens while the last sent user input (including a
- *   flushed initial-connect buffer) stopped mid-line (no trailing Enter or
- *   Ctrl-C), and any user key is dropped while disconnected or mid-replay, the
- *   gate enters residual-line suppression: Enter does not clear (stays dropped),
- *   Ctrl-C stays dropped while disconnected and sends + clears once attached,
- *   and the {@link PARTIAL_COMMAND_IDLE_MS} pause is measured from the later of
- *   attach-replay completion and the last dropped key so the user sees what
- *   remains on the line first. Nothing is ever synthesized or auto-sent. If no
- *   user keys are dropped while disconnected, typing resumes normally with zero
- *   loss.
- * - Terminal query answers (`isUserInput = false`) and mouse reports bypass
- *   buffering, suppression, and sent-line tracking, and never reset idle
- *   timers.
+ * 1. Keys dropped while disconnected or pre-mount never clear by pausing
+ *    offline. Once attached and replay finishes, a {@link PARTIAL_COMMAND_IDLE_MS}
+ *    pause clears suppression, measured from the later of attach-replay
+ *    completion and the last dropped key (or from attach-replay completion
+ *    alone when residual-line suppression was entered with no dropped keys).
+ * 2. Residual-line suppression (shell may still hold a partial line or recent
+ *    writes may have been lost) is entered when:
+ *    (a) a disconnect occurs within {@link RECENT_SEND_DISCONNECT_MS} of the
+ *        last sent user input (on either clock, or if either clock moved back)
+ *        or with no live terminal output received since that send;
+ *    (b) user input is dropped while disconnected after sending a half-line;
+ *    (c) {@link EarlyInputGate.applyPreMount} runs while the last sent user
+ *        input stopped mid-line.
+ * 3. While in residual-line suppression: Enter stays dropped and does not
+ *    clear; Ctrl-C stays dropped while disconnected and sends + clears once
+ *    attached; a {@link PARTIAL_COMMAND_IDLE_MS} attached pause clears. Replay
+ *    and subsequent output never clear it; disconnecting again keeps it;
+ *    repeated `onDisconnect` calls are idempotent. Nothing is auto-sent.
+ * 4. Outside residual-line suppression (initial connect up to
+ *    {@link EARLY_INPUT_MAX_BYTES} / {@link EARLY_INPUT_MAX_AGE_MS}, or
+ *    reconnect after a confirmed finished line), Enter or Ctrl-C ends and
+ *    clears the dropped line.
+ * 5. Only sends while attached with an OPEN socket count as sent; mouse
+ *    reports and terminal query answers (`isUserInput = false`) never count as
+ *    user input. On a direct socket without app-level heartbeats, a drop
+ *    detected late after delayed stale echo cannot be distinguished without
+ *    server-side input acknowledgments.
  */
 
-import { hasBlockingOverlay } from "@/features/terminals/focus";
+import { hasBlockingOverlay, isMacPlatform } from "@/features/terminals/focus";
 
 /** Maximum UTF-8 bytes held during the initial connect before discarding the whole buffer. */
 export const EARLY_INPUT_MAX_BYTES = 4_096;
@@ -48,8 +44,17 @@ export const EARLY_INPUT_MAX_BYTES = 4_096;
 /** Maximum wall-clock age (from the first buffered keystroke) before discarding the whole buffer. */
 export const EARLY_INPUT_MAX_AGE_MS = 5_000;
 
-/** Typing pause duration that clears the partial-command suppression state. */
+/** Typing pause duration that clears partial-command and residual-line suppression once attached. */
 export const PARTIAL_COMMAND_IDLE_MS = 1_000;
+
+/**
+ * Window after the last sent user input during which a disconnect enters
+ * residual-line suppression even if terminal output arrived in between.
+ * Tunneled paths probe every 5 s and declare a silent peer down after 10 s
+ * (up to 15 s after the last received frame); 30 s adds margin so recent keys
+ * lost into a half-open connection cannot cause spliced commands on reconnect.
+ */
+export const RECENT_SEND_DISCONNECT_MS = 30_000;
 
 const utf8Encoder = new TextEncoder();
 
@@ -112,7 +117,7 @@ export type PreMountKeyKind = "none" | "input" | "terminator";
  * navigation keys, and already-handled (`defaultPrevented`) events return
  * `"none"`. No typed text is stored.
  */
-export function classifyPreMountKey(event: PreMountKeyEvent): PreMountKeyKind {
+export function classifyPreMountKey(event: PreMountKeyEvent, isMac = isMacPlatform()): PreMountKeyKind {
   if (event.defaultPrevented || event.metaKey) return "none";
 
   // Ctrl combinations (excluding AltGr, which sets both ctrlKey and altKey).
@@ -126,7 +131,10 @@ export function classifyPreMountKey(event: PreMountKeyEvent): PreMountKeyKind {
   // Alt combinations (excluding AltGr).
   if (event.altKey && !event.ctrlKey) {
     // Alt+Enter inserts a newline without submitting (matching `endsWithCommandTerminator`).
-    return event.key === "Enter" ? "input" : "none";
+    if (event.key === "Enter") return "input";
+    // On macOS, Option+key produces printable characters (~, |, @, {, …) and Dead keys.
+    if (isMac && (event.key === "Dead" || [...event.key].length === 1)) return "input";
+    return "none";
   }
 
   // AltGr (ctrlKey && altKey on European layouts): single printable characters only.
@@ -183,6 +191,12 @@ export interface PreMountInputTracker {
   take(): PreMountInputRecord | null;
   /** Stop listening and discard any recorded pre-mount state. */
   cancel(): void;
+  /**
+   * Whether this tracker was cancelled (e.g. focus moved into another input or
+   * the user navigated away / picked another terminal), in which case the new
+   * terminal should not automatically claim keyboard focus.
+   */
+  isCancelled(): boolean;
 }
 
 export interface PreMountInputTrackerOptions {
@@ -198,6 +212,7 @@ export interface PreMountInputTrackerOptions {
     | "querySelectorAll"
   >;
   hasBlockingOverlay?: () => boolean;
+  isMac?: boolean;
   now?: () => number;
   wall?: () => number;
 }
@@ -218,9 +233,11 @@ export function createPreMountInputTracker(
   const doc = options.document ?? (typeof document !== "undefined" ? document : undefined);
   const now = options.now ?? (() => performance.now());
   const wall = options.wall ?? Date.now;
+  const isMac = options.isMac ?? isMacPlatform();
   const blocked = options.hasBlockingOverlay ?? (() => hasBlockingOverlay(doc as Document | undefined));
 
   let record: PreMountInputRecord | null = null;
+  let cancelled = false;
   let active = Boolean(win && doc);
 
   const detach = () => {
@@ -231,6 +248,7 @@ export function createPreMountInputTracker(
   };
 
   const cancel = () => {
+    cancelled = true;
     record = null;
     detach();
   };
@@ -252,7 +270,7 @@ export function createPreMountInputTracker(
     if (doc.visibilityState === "hidden" || blocked()) return;
     if (!isPageRoot(doc.activeElement, doc)) return;
 
-    const kind = classifyPreMountKey(keyEvent);
+    const kind = classifyPreMountKey(keyEvent, isMac);
     if (kind === "none") return;
 
     record = {
@@ -264,6 +282,7 @@ export function createPreMountInputTracker(
 
   if (active && doc) {
     if (isEditableTarget(doc.activeElement)) {
+      cancelled = true;
       active = false;
     } else {
       win!.addEventListener("keydown", onKeyDown);
@@ -277,6 +296,9 @@ export function createPreMountInputTracker(
       return record;
     },
     cancel,
+    isCancelled() {
+      return cancelled;
+    },
   };
 }
 
@@ -308,9 +330,17 @@ export interface EarlyInputGate {
    */
   takeFlush(): string | null;
   /**
+   * Called when live terminal output (non-empty, post-replay) arrives on the
+   * attached socket. Clears the unconfirmed-send flag without clearing
+   * partial-command or residual-line suppression.
+   */
+  onTerminalOutput(): void;
+  /**
    * Called when the active socket disconnects or is dropped for a redial.
-   * Clears the attach-replay anchor so residual-line idle timing does not
-   * advance while the pane is disconnected.
+   * Clears the attach-replay anchor and enters residual-line suppression if
+   * user input was sent recently (within {@link RECENT_SEND_DISCONNECT_MS} on
+   * either clock, or if either clock moved back) or without subsequent
+   * terminal output. Idempotent on repeated calls.
    */
   onDisconnect(): void;
   /**
@@ -360,12 +390,17 @@ export function createEarlyInputGate({
   let lastBufferedMono: number | null = null;
   let lastBufferedWall: number | null = null;
 
-  /** True after any user input was dropped until Enter / Ctrl-C or a 1 s pause. */
+  /** True after any user input was dropped (or on unconfirmed disconnect) until cleared. */
   let partial = false;
-  /** True when user input was dropped while disconnected with an unfinished line already sent to the shell. */
+  /** True when the shell may hold an unfinished or unconfirmed line across disconnect or pre-mount gap. */
   let residualLine = false;
   /** Whether the last user input actually sent to the shell stopped mid-line (no trailing Enter or Ctrl-C). */
   let sentMidLine = false;
+  /** Timestamps of the last user input actually sent to the shell (null until first user send). */
+  let lastSentMono: number | null = null;
+  let lastSentWall: number | null = null;
+  /** True after a user send until non-empty live terminal output arrives on the attached socket. */
+  let unackedUserSend = false;
   let lastDroppedMono: number | null = null;
   let lastDroppedWall: number | null = null;
   let lastAttachedMono: number | null = null;
@@ -374,16 +409,40 @@ export function createEarlyInputGate({
   const isExpired = (w: number): boolean =>
     firstBufferedWall !== null && (w < firstBufferedWall || w - firstBufferedWall >= EARLY_INPUT_MAX_AGE_MS);
 
-  const isIdlePast = (m: number, w: number): boolean =>
-    lastDroppedMono !== null &&
-    lastDroppedWall !== null &&
-    (m - lastDroppedMono >= PARTIAL_COMMAND_IDLE_MS || w - lastDroppedWall >= PARTIAL_COMMAND_IDLE_MS);
+  /**
+   * Whether the last sent user input was recent enough (or either clock moved
+   * backward) that a disconnect must conservatively enter residual-line state.
+   */
+  const isRecentlySent = (m: number, w: number): boolean =>
+    lastSentMono !== null &&
+    lastSentWall !== null &&
+    (m - lastSentMono < RECENT_SEND_DISCONNECT_MS || w - lastSentWall < RECENT_SEND_DISCONNECT_MS);
 
-  const isResidualIdlePast = (m: number, w: number): boolean => {
-    if (lastDroppedMono === null || lastDroppedWall === null) return false;
-    const anchorMono = lastAttachedMono !== null ? Math.max(lastDroppedMono, lastAttachedMono) : lastDroppedMono;
-    const anchorWall = lastAttachedWall !== null ? Math.max(lastDroppedWall, lastAttachedWall) : lastDroppedWall;
+  /**
+   * Whether the 1 s attached idle window has elapsed. Always anchored to the
+   * later of attach-replay completion and the last dropped key — or to
+   * attach-replay completion alone when residual-line suppression was entered
+   * directly on disconnect with zero dropped keys.
+   */
+  const isIdlePast = (m: number, w: number): boolean => {
+    let anchorMono: number | null = null;
+    let anchorWall: number | null = null;
+    if (lastDroppedMono !== null && lastDroppedWall !== null) {
+      anchorMono = lastAttachedMono !== null ? Math.max(lastDroppedMono, lastAttachedMono) : lastDroppedMono;
+      anchorWall = lastAttachedWall !== null ? Math.max(lastDroppedWall, lastAttachedWall) : lastDroppedWall;
+    } else if (lastAttachedMono !== null && lastAttachedWall !== null) {
+      anchorMono = lastAttachedMono;
+      anchorWall = lastAttachedWall;
+    }
+    if (anchorMono === null || anchorWall === null) return false;
     return m - anchorMono >= PARTIAL_COMMAND_IDLE_MS || w - anchorWall >= PARTIAL_COMMAND_IDLE_MS;
+  };
+
+  const recordUserSend = (data: string, m: number, w: number) => {
+    sentMidLine = !endsWithCommandTerminator(data);
+    lastSentMono = m;
+    lastSentWall = w;
+    unackedUserSend = true;
   };
 
   const clearBuffer = () => {
@@ -444,24 +503,24 @@ export function createEarlyInputGate({
         if (residualLine) {
           if (data === "\x03") {
             clearPartial();
-            sentMidLine = false;
+            recordUserSend(data, m, w);
             return "send";
           }
-          if (isResidualIdlePast(m, w)) {
+          if (isIdlePast(m, w)) {
             clearPartial();
-            sentMidLine = !endsWithCommandTerminator(data);
+            recordUserSend(data, m, w);
             return "send";
           }
           markPartial(m, w);
           return "drop";
         }
         if (!partial) {
-          sentMidLine = !endsWithCommandTerminator(data);
+          recordUserSend(data, m, w);
           return "send";
         }
         if (isIdlePast(m, w)) {
           clearPartial();
-          sentMidLine = !endsWithCommandTerminator(data);
+          recordUserSend(data, m, w);
           return "send";
         }
         if (endsWithCommandTerminator(data)) {
@@ -473,6 +532,7 @@ export function createEarlyInputGate({
       }
 
       // Not attached yet (initial dial, reconnect, or mid-replay).
+      // Pausing offline never clears partial-command or residual-line suppression.
       maybeExpire(w);
 
       if (residualLine) {
@@ -481,21 +541,17 @@ export function createEarlyInputGate({
       }
 
       if (partial) {
-        if (isIdlePast(m, w)) {
-          clearPartial();
-        } else {
-          if (sentMidLine) {
-            residualLine = true;
-            markPartial(m, w);
-            return "drop";
-          }
-          if (endsWithCommandTerminator(data)) {
-            clearPartial();
-          } else {
-            markPartial(m, w);
-          }
+        if (sentMidLine) {
+          residualLine = true;
+          markPartial(m, w);
           return "drop";
         }
+        if (endsWithCommandTerminator(data)) {
+          clearPartial();
+        } else {
+          markPartial(m, w);
+        }
+        return "drop";
       }
 
       // Multi-char input containing CR/LF before attach (unbracketed paste risk): discard whole and enter partial state.
@@ -553,13 +609,25 @@ export function createEarlyInputGate({
       }
       const joined = buffer.join("");
       clearBuffer();
-      sentMidLine = !endsWithCommandTerminator(joined);
+      recordUserSend(joined, m, w);
       return joined;
+    },
+
+    onTerminalOutput() {
+      unackedUserSend = false;
     },
 
     onDisconnect() {
       lastAttachedMono = null;
       lastAttachedWall = null;
+      if (lastSentMono === null || lastSentWall === null) return;
+      const m = now();
+      const w = wall();
+      if (unackedUserSend || isRecentlySent(m, w)) {
+        unackedUserSend = false;
+        residualLine = true;
+        partial = true;
+      }
     },
 
     failInitialDial() {
@@ -580,12 +648,18 @@ export function createEarlyInputGate({
     },
 
     applyPreMount(record) {
-      if (!record || record.ended) return;
-      const m = now();
-      const w = wall();
-      if (m - record.lastMono >= PARTIAL_COMMAND_IDLE_MS || w - record.lastWall >= PARTIAL_COMMAND_IDLE_MS) {
-        return;
+      if (!record) return;
+      if (record.ended && !sentMidLine) return;
+      if (lastAttachedMono !== null && lastAttachedWall !== null) {
+        const m = now();
+        const w = wall();
+        const anchorMono = Math.max(record.lastMono, lastAttachedMono);
+        const anchorWall = Math.max(record.lastWall, lastAttachedWall);
+        if (m - anchorMono >= PARTIAL_COMMAND_IDLE_MS || w - anchorWall >= PARTIAL_COMMAND_IDLE_MS) {
+          return;
+        }
       }
+      if (sentMidLine) residualLine = true;
       if (partial && lastDroppedMono !== null && lastDroppedWall !== null) {
         markPartial(Math.max(lastDroppedMono, record.lastMono), Math.max(lastDroppedWall, record.lastWall));
       } else {
@@ -596,6 +670,9 @@ export function createEarlyInputGate({
     dispose() {
       initialDial = false;
       sentMidLine = false;
+      lastSentMono = null;
+      lastSentWall = null;
+      unackedUserSend = false;
       lastAttachedMono = null;
       lastAttachedWall = null;
       clearBuffer();

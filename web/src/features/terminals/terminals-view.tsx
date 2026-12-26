@@ -123,10 +123,17 @@ export function TerminalsView() {
       );
       void queryClient.invalidateQueries({ queryKey: mq(targetMachine, "terminals") });
       if (machineRef.current === targetMachine && !unmountedRef.current && paneTreeVisibleRef.current) {
-        setFocusRequest((prev) => {
-          prev?.preMount?.cancel();
-          return { id: t.id, machine: targetMachine, token: ++focusSeqRef.current, preMount: preMount ?? undefined };
-        });
+        if (preMount?.isCancelled()) {
+          setFocusRequest((prev) => {
+            prev?.preMount?.cancel();
+            return null;
+          });
+        } else {
+          setFocusRequest((prev) => {
+            prev?.preMount?.cancel();
+            return { id: t.id, machine: targetMachine, token: ++focusSeqRef.current, preMount: preMount ?? undefined };
+          });
+        }
         void navigate({ to: "/terminals", search: { id: t.id } });
       } else {
         preMount?.cancel();

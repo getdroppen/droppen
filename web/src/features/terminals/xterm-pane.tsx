@@ -9,6 +9,7 @@ import {
   EARLY_INPUT_MAX_AGE_MS,
   EARLY_INPUT_MAX_BYTES,
   PARTIAL_COMMAND_IDLE_MS,
+  RECENT_SEND_DISCONNECT_MS,
   type PreMountInputRecord,
   type PreMountInputTracker,
 } from "@/features/terminals/early-input";
@@ -41,7 +42,7 @@ export type LinkState = "connecting" | "attached" | "reconnecting" | "gone";
 /** `WebSocket.OPEN`. */
 const OPEN = 1;
 
-export { EARLY_INPUT_MAX_AGE_MS, EARLY_INPUT_MAX_BYTES, PARTIAL_COMMAND_IDLE_MS };
+export { EARLY_INPUT_MAX_AGE_MS, EARLY_INPUT_MAX_BYTES, PARTIAL_COMMAND_IDLE_MS, RECENT_SEND_DISCONNECT_MS };
 
 /** What {@link linkTerminal} draws on: the pane's xterm. */
 export interface TerminalScreen {
@@ -432,6 +433,7 @@ export function linkTerminal({
     ws.onmessage = (e) => {
       if (!current() || typeof e.data !== "string") return;
       if (!firstFrame) {
+        if (attached && e.data.length > 0) early.onTerminalOutput();
         screen.write(e.data);
         return;
       }
@@ -520,8 +522,9 @@ export function linkTerminal({
 
   return {
     input: (data, isUserInput = true) => {
-      if (!attached) early.setVisible(inputVisible());
-      if (early.receive(data, attached, isUserInput) === "send") {
+      const liveAttached = attached && socket?.readyState === OPEN;
+      if (!liveAttached) early.setVisible(inputVisible());
+      if (early.receive(data, liveAttached, isUserInput) === "send") {
         send({ type: "input", data });
       }
     },
@@ -706,8 +709,10 @@ function XtermCanvas({ id, visible, focusToken, preMountInput, onFocusHandled, k
     if (!term) return;
     if (handledFocusRef.current?.token === focusToken && handledFocusRef.current.term === term) return;
     handledFocusRef.current = { term, token: focusToken };
-    const preMountRecord = preMountInputRef.current?.take() ?? null;
+    const tracker = preMountInputRef.current;
+    const preMountRecord = tracker?.take() ?? null;
     onFocusHandledRef.current?.(focusToken);
+    if (tracker?.isCancelled()) return;
     if (!visible || !paneTreeVisible) return;
     if (!canClaimTerminalFocus(containerRef.current)) return;
     linkRef.current?.applyPreMountInput(preMountRecord);

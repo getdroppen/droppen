@@ -26,6 +26,7 @@ import {
   EARLY_INPUT_MAX_BYTES,
   linkTerminal,
   PARTIAL_COMMAND_IDLE_MS,
+  RECENT_SEND_DISCONNECT_MS,
   type LinkState,
 } from "../src/features/terminals/xterm-pane.js";
 import type { SocketLike } from "../src/lib/transport/types.js";
@@ -461,6 +462,9 @@ test("reconnect drops keys typed before and during reconnect replay and suppress
 
   ctx.term.input("live-before-drop\r");
   assert.deepEqual(first.keys(), ["live-before-drop\r"]);
+  first.frame("live-before-drop\r\n$ ");
+  await ctx.flushTermWrites();
+  ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
 
   // Reconnect via stale resume while user is typing a command.
   ctx.resume(1);
@@ -839,6 +843,9 @@ test("mouse reports (SGR and legacy X10/VT200) never buffer before first attach 
   first.frame("$ ");
   await ctx.flushTermWrites();
   assert.deepEqual(first.keys(), ["echo ok\r"]);
+  first.frame("echo ok\r\nok\r\n$ ");
+  await ctx.flushTermWrites();
+  ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
 
   // Reconnect while only mouse motion/click reports fire (no keystrokes dropped).
   ctx.resume(1);
@@ -1000,6 +1007,32 @@ test("classifyPreMountKey distinguishes input keys, terminators, and ignored mod
   assert.equal(key("F6", { ctrlKey: true, shiftKey: true }), "none");
   assert.equal(key("ArrowLeft", { altKey: true }), "none");
   assert.equal(key("a", { defaultPrevented: true }), "none");
+
+  // macOS Option+key produces printable characters (~, |, @, {, …) and Dead keys; non-Mac Alt+key stays ignored.
+  assert.equal(
+    classifyPreMountKey({ key: "~", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, true),
+    "input",
+  );
+  assert.equal(
+    classifyPreMountKey({ key: "|", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, true),
+    "input",
+  );
+  assert.equal(
+    classifyPreMountKey({ key: "Dead", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, true),
+    "input",
+  );
+  assert.equal(
+    classifyPreMountKey({ key: "ArrowLeft", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, true),
+    "none",
+  );
+  assert.equal(
+    classifyPreMountKey({ key: "d", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, false),
+    "none",
+  );
+  assert.equal(
+    classifyPreMountKey({ key: "Dead", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, false),
+    "none",
+  );
 });
 
 test("pre-mount tracker detaches listeners on take/cancel, stores no text, and applyPreMount enforces the 1 s idle boundary", () => {
@@ -1077,20 +1110,24 @@ test("pre-mount tracker detaches listeners on take/cancel, stores no text, and a
   assert.deepEqual(Object.keys(snap1!), ["lastMono", "lastWall", "ended"], "no typed text is stored");
   assert.deepEqual(tracker.take(), snap1, "second take() returns frozen snapshot for StrictMode remount");
 
-  // 2. applyPreMount at 999 ms suppresses; at 1000 ms clears.
+  // 2. Pre-attach pause does not clear applyPreMount; once attached (takeFlush), 999 ms suppresses and 1000 ms clears.
   const gate999 = createEarlyInputGate({ now: () => clock.mono, wall: () => clock.wall });
-  clock.mono = 160 + PARTIAL_COMMAND_IDLE_MS - 1;
-  clock.wall = 10_060 + PARTIAL_COMMAND_IDLE_MS - 1;
   gate999.applyPreMount(snap1);
-  assert.equal(gate999.receive("tail", true, true), "drop", "999 ms after last pre-mount key stays suppressed");
+  clock.mono = 160 + 2_000;
+  clock.wall = 10_060 + 2_000;
+  gate999.takeFlush(); // attached at 2160
+  clock.mono += PARTIAL_COMMAND_IDLE_MS - 1;
+  clock.wall += PARTIAL_COMMAND_IDLE_MS - 1;
+  assert.equal(gate999.receive("tail", true, true), "drop", "999 ms after attach stays suppressed");
 
   const gate1000 = createEarlyInputGate({ now: () => clock.mono, wall: () => clock.wall });
-  clock.mono = 160 + PARTIAL_COMMAND_IDLE_MS;
-  clock.wall = 10_060 + PARTIAL_COMMAND_IDLE_MS;
   gate1000.applyPreMount(snap1);
-  assert.equal(gate1000.receive("fresh", true, true), "send", "1000 ms after last pre-mount key starts clean");
+  gate1000.takeFlush();
+  clock.mono += PARTIAL_COMMAND_IDLE_MS;
+  clock.wall += PARTIAL_COMMAND_IDLE_MS;
+  assert.equal(gate1000.receive("fresh", true, true), "send", "1000 ms after attach starts clean");
 
-  // 3. Focusing an editable input cancels the tracker and detaches listeners immediately.
+  // 3. Focusing an editable input cancels the tracker, detaches listeners, and marks isCancelled().
   fakeDoc.activeElement = body;
   const tracker2 = createPreMountInputTracker({
     window: fakeWin as unknown as Window,
@@ -1099,8 +1136,10 @@ test("pre-mount tracker detaches listeners on take/cancel, stores no text, and a
     now: () => clock.mono,
     wall: () => clock.wall,
   });
+  assert.equal(tracker2.isCancelled(), false);
   fireKey("x");
   fireFocusIn(inputEl);
+  assert.equal(tracker2.isCancelled(), true, "isCancelled() becomes true after focus moves to an input");
   assert.equal(winListeners.get("keydown")?.size, 0, "keydown listener detached when focus moves to an input");
   assert.equal(docListeners.get("focusin")?.size, 0, "focusin listener detached when focus moves to an input");
   assert.equal(tracker2.take(), null, "record voided after focus moved to another input");
@@ -1287,7 +1326,7 @@ test("initial-connect flushed half-line counts as mid-line sent on a subsequent 
   assert.deepEqual(second.keys(), []);
 });
 
-test("mid-line disconnect with no dropped keys preserves immediate post-attach typing without losing a key", async (t) => {
+test("mid-line disconnect 31 s after echoed output with no dropped keys preserves immediate post-attach typing without losing a key", async (t) => {
   const ctx = setupRealTerminal(t);
   await settle();
   const first = ctx.sockets[0]!;
@@ -1297,6 +1336,9 @@ test("mid-line disconnect with no dropped keys preserves immediate post-attach t
 
   ctx.term.input("echo half ");
   assert.deepEqual(first.keys(), ["echo half "]);
+  first.frame("echo half ");
+  await ctx.flushTermWrites();
+  ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
 
   // Disconnect with no user keys dropped (mouse reports do not count).
   ctx.resume(1);
@@ -1313,7 +1355,7 @@ test("mid-line disconnect with no dropped keys preserves immediate post-attach t
   assert.deepEqual(second.keys(), ["rest", "\r"]);
 });
 
-test("disconnect after a finished line still clears partial suppression on Enter", async (t) => {
+test("disconnect 31 s after an echoed finished line still clears partial suppression on Enter", async (t) => {
   const ctx = setupRealTerminal(t);
   await settle();
   const first = ctx.sockets[0]!;
@@ -1321,10 +1363,13 @@ test("disconnect after a finished line still clears partial suppression on Enter
   first.frame("$ ");
   await ctx.flushTermWrites();
 
-  // Line ended with Enter before disconnect.
+  // Line ended with Enter and echoed > 30 s before disconnect.
   ctx.term.input("echo done");
   ctx.term.input("\r");
   assert.deepEqual(first.keys(), ["echo done", "\r"]);
+  first.frame("echo done\r\ndone\r\n$ ");
+  await ctx.flushTermWrites();
+  ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
 
   // Disconnect, drop a whole line ending in Enter.
   ctx.resume(1);
@@ -1341,4 +1386,384 @@ test("disconnect after a finished line still clears partial suppression on Enter
   ctx.term.input("echo next");
   ctx.term.input("\r");
   assert.deepEqual(second.keys(), ["echo next", "\r"]);
+});
+
+test("offline typing followed by a 1.5 s offline pause still suppresses immediate post-attach tail even after a finished line", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Finished line with echo > 30 s before disconnect (no residual on shell line).
+  ctx.term.input("echo ok");
+  ctx.term.input("\r");
+  first.frame("echo ok\r\nok\r\n$ ");
+  await ctx.flushTermWrites();
+  ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
+
+  // Disconnect: type unfinished prefix, then pause 1.5 s while STILL disconnected.
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  ctx.term.input("echo hel");
+  ctx.wait(1_500);
+
+  // Reconnect replay finishes.
+  second.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Immediately continuing with the tail + Enter must NOT run "lo".
+  ctx.wait(100);
+  ctx.term.input("lo");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), [], "offline 1.5 s pause must not clear suppression before attach completes");
+
+  // Because there is no residual on the shell line, Enter clears suppression and the next command runs whole.
+  ctx.term.input("pwd");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), ["pwd", "\r"]);
+});
+
+test("first dial failing with buffered half-line followed by a 1.5 s redial pause still suppresses immediate post-attach tail", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  ctx.term.input("echo hel");
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  ctx.wait(1_500);
+  second.open();
+  second.frame("$ ");
+  await ctx.flushTermWrites();
+
+  ctx.wait(20);
+  ctx.term.input("lo");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), [], "redial pause after first-dial failure must not let the tail run");
+
+  ctx.term.input("pwd");
+  ctx.term.input("\r");
+  assert.deepEqual(second.keys(), ["pwd", "\r"]);
+});
+
+test("pre-mount unfinished keys with a 2 s initial connect stay suppressed across a 1 s pre-attach pause", async (t) => {
+  // 1. Typing again during the slow 2 s connect after a > 1 s pause stays dropped (not buffered).
+  {
+    const ctx = setupRealTerminal(t, { tickets: "held" });
+    ctx.link.applyPreMountInput({ lastMono: ctx.clock.now, lastWall: ctx.clock.wall, ended: false });
+
+    // Pause 1.2 s while first connect is still pending, then keep typing (without Enter).
+    ctx.wait(1_200);
+    ctx.term.input("tail");
+
+    // Connect finally completes at 2 s.
+    ctx.wait(800);
+    ctx.tickets[0]!.grant();
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+
+    // Immediately pressing Enter right after attach must drop; nothing sent.
+    ctx.wait(100);
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), [], "pre-attach pause must not allow pre-mount command tail to buffer or send");
+  }
+
+  // 2. Pausing for the entire 2 s connect, then immediately typing right after attach is still suppressed until 1 s after attach.
+  {
+    const ctx = setupRealTerminal(t, { tickets: "held" });
+    ctx.link.applyPreMountInput({ lastMono: ctx.clock.now, lastWall: ctx.clock.wall, ended: false });
+
+    ctx.wait(2_000);
+    ctx.tickets[0]!.grant();
+    await settle();
+    const ws = ctx.sockets[0]!;
+    ws.open();
+    ws.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.wait(100);
+    ctx.term.input("tail");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), [], "2 s wait before first attach must not clear pre-mount suppression");
+
+    ctx.term.input("pwd");
+    ctx.term.input("\r");
+    assert.deepEqual(ws.keys(), ["pwd", "\r"]);
+  }
+});
+
+test("disconnect with no output after last sent input, closing socket window, or immediate post-flush drop enters residual-line suppression", async (t) => {
+  // 1. Half-open loss with Enter last, zero offline keys -> suppressed; post-attach Ctrl-C clears.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("echo hel");
+    first.frame("echo hel");
+    await ctx.flushTermWrites();
+    ctx.wait(5_000);
+
+    // Network silently dies while socket still appears open: "lo\r" is written with no output ever coming back.
+    ctx.term.input("lo");
+    ctx.term.input("\r");
+    ctx.wait(8_000);
+
+    // Socket disconnects and reconnects with ZERO keys typed while disconnected.
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ echo hel");
+    await ctx.flushTermWrites();
+
+    // Later live output must NOT clear residual-line suppression either.
+    second.frame("\x07");
+    await ctx.flushTermWrites();
+
+    ctx.wait(50);
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), [], "unacked write into a dead socket must enter residual-line suppression on disconnect");
+
+    ctx.term.input("\x03");
+    ctx.term.input("pwd");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["\x03", "pwd", "\r"]);
+  }
+
+  // 2. Socket in CLOSING state (readyState = 2) before onclose: keys are not counted as sent and enter residual-line state.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("echo hel");
+    first.frame("echo hel");
+    await ctx.flushTermWrites();
+    ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
+
+    first.readyState = 2; // CLOSING before onclose fires
+    ctx.term.input("lo");
+    ctx.term.input("\r");
+    assert.deepEqual(first.keys(), ["echo hel"], "nothing written while socket is CLOSING");
+
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ echo hel");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), [], "CLOSING-window dropped Enter must not clear residual-line suppression");
+  }
+
+  // 3. Initial-connect flush immediately followed by disconnect (zero offline keys) -> residual-line suppression.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    ctx.term.input("echo hel");
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+    assert.deepEqual(first.keys(), ["echo hel"]);
+
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.wait(20);
+    ctx.term.input("lo");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), [], "unacked flushed input followed by disconnect must suppress immediate tail");
+  }
+});
+
+test("recent send (5 s ago) disconnect enters residual-line state and sends the very first key after a 1 s attached pause", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const first = ctx.sockets[0]!;
+  first.open();
+  first.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Send input and receive echo, then wait only 5 s (< 30 s) before disconnect with zero offline keys.
+  ctx.term.input("echo ok");
+  ctx.term.input("\r");
+  first.frame("echo ok\r\nok\r\n$ ");
+  await ctx.flushTermWrites();
+  ctx.wait(5_000);
+
+  ctx.resume(1);
+  await settle();
+  const second = ctx.sockets[1]!;
+  second.open();
+  second.frame("$ ");
+  await ctx.flushTermWrites();
+
+  // Wait 1 s after attach (zero keys dropped during or after disconnect): the VERY FIRST key must send.
+  ctx.wait(PARTIAL_COMMAND_IDLE_MS);
+  ctx.term.input("p");
+  assert.deepEqual(second.keys(), ["p"], "first key after 1 s attached pause sends when residual entered with zero dropped keys");
+});
+
+test("recent-send 30 s window enters residual when only one clock advances 60 s or either clock moves backwards", async (t) => {
+  const cases: Array<{ label: string; advance: (clock: { now: number; wall: number }) => void }> = [
+    { label: "wall +60 s, monotonic +0 s", advance: (c) => void (c.wall += 60_000) },
+    { label: "monotonic +60 s, wall +0 s", advance: (c) => void (c.now += 60_000) },
+    { label: "monotonic +60 s, wall -5 s", advance: (c) => { c.now += 60_000; c.wall -= 5_000; } },
+  ];
+
+  for (const c of cases) {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("echo ok\r");
+    first.frame("echo ok\r\nok\r\n$ ");
+    await ctx.flushTermWrites();
+
+    c.advance(ctx.clock);
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.wait(50);
+    ctx.term.input("ls");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), [], `${c.label}: must conservatively enter residual-line suppression`);
+  }
+});
+
+test("applyPreMount on a mounted mid-line pane enters residual-line suppression so Enter does not allow splicing", async (t) => {
+  const ctx = setupRealTerminal(t);
+  await settle();
+  const ws = ctx.sockets[0]!;
+  ws.open();
+  ws.frame("$ ");
+  await ctx.flushTermWrites();
+
+  ctx.term.input("echo hel");
+  ctx.wait(3_000);
+  ctx.link.applyPreMountInput({ lastMono: ctx.clock.now, lastWall: ctx.clock.wall, ended: false });
+
+  ctx.wait(50);
+  ctx.term.input("x");
+  ctx.term.input("\r");
+  ctx.term.input("ls");
+  ctx.term.input("\r");
+  assert.deepEqual(ws.keys(), ["echo hel"], "Enter must not clear residual-line suppression after pre-mount drop on mid-line pane");
+
+  // Ctrl-C sends and clears.
+  ctx.term.input("\x03");
+  ctx.term.input("pwd\r");
+  assert.deepEqual(ws.keys(), ["echo hel", "\x03", "pwd\r"]);
+});
+
+test("disconnect after echoed output (> 30 s) loses nothing; silent program with empty output recovers after 1 s; repeated disconnects keep residual", async (t) => {
+  // 1. Echo received > 30 s before disconnect with no offline keys -> zero loss.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("$ ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("echo hel");
+    first.frame("echo hel");
+    await ctx.flushTermWrites();
+    ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
+
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("$ echo hel");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("lo");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["lo", "\r"], "echoed input > 30 s before quiet disconnect loses no keys");
+  }
+
+  // 2. Program with no echo (empty output frame) disconnects -> suppressed immediately, then recovers after 1 s.
+  {
+    const ctx = setupRealTerminal(t);
+    await settle();
+    const first = ctx.sockets[0]!;
+    first.open();
+    first.frame("Password: ");
+    await ctx.flushTermWrites();
+
+    ctx.term.input("s");
+    first.frame(""); // empty frame does not count as terminal output
+    await ctx.flushTermWrites();
+    ctx.wait(RECENT_SEND_DISCONNECT_MS + 1_000);
+
+    ctx.resume(1);
+    await settle();
+    const second = ctx.sockets[1]!;
+    second.open();
+    second.frame("Password: ");
+    await ctx.flushTermWrites();
+
+    ctx.wait(100);
+    ctx.term.input("ecret");
+    assert.deepEqual(second.keys(), [], "no-echo disconnect enters residual-line suppression");
+
+    ctx.wait(PARTIAL_COMMAND_IDLE_MS);
+    ctx.term.input("retry");
+    ctx.term.input("\r");
+    assert.deepEqual(second.keys(), ["retry", "\r"], "silent program recovers after 1 s pause");
+  }
+
+  // 3. Repeated onDisconnect calls are idempotent and disconnecting again before clearing keeps residual.
+  {
+    const clock = { mono: 100, wall: 10_000 };
+    const gate = createEarlyInputGate({ now: () => clock.mono, wall: () => clock.wall });
+    gate.takeFlush();
+    assert.equal(gate.receive("echo hi", true, true), "send");
+    gate.onTerminalOutput();
+    clock.mono += 5_000;
+    clock.wall += 5_000;
+    gate.onDisconnect();
+    gate.onDisconnect(); // repeated call must be a no-op
+    gate.takeFlush();
+    clock.mono += 200;
+    clock.wall += 200;
+    // Disconnect again before residual is cleared -> residual stays active.
+    gate.onDisconnect();
+    gate.takeFlush();
+    clock.mono += 200;
+    clock.wall += 200;
+    assert.equal(gate.receive("ls\r", true, true), "drop");
+    clock.mono += PARTIAL_COMMAND_IDLE_MS;
+    clock.wall += PARTIAL_COMMAND_IDLE_MS;
+    assert.equal(gate.receive("pwd\r", true, true), "send");
+  }
 });

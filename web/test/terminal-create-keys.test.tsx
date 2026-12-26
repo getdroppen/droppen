@@ -891,7 +891,8 @@ test("failed creation, page leave, device switch, and typing in another input vo
   await flush(20);
   assert.equal(socketsA.at(-1)!.inputText(), "echo after fail\r");
 
-  // 2. Typing in another input while creation is pending voids the record (even if blurred before POST resolves).
+  // 2. Focusing another input while creation is pending voids the record and prevents auto-focus;
+  //    once the user clicks into the terminal themselves, typing works cleanly.
   const otherInput = document.body.appendChild(document.createElement("input"));
   t.after(() => otherInput.remove());
   holdNext = true;
@@ -908,10 +909,12 @@ test("failed creation, page leave, device switch, and typing in another input vo
     releaseCreate = null;
     await flush(60);
   });
-  await until("term-v-2 focused after other input", () => {
-    const ta = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-v-2"] .xterm-helper-textarea');
-    return Boolean(ta && document.activeElement === ta);
-  });
+  await until("term-v-2 mounted after other input", () =>
+    Boolean(app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-v-2"] .xterm-helper-textarea')),
+  );
+  const taV2 = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-v-2"] .xterm-helper-textarea')!;
+  assert.notEqual(document.activeElement, taV2, "voided pre-mount tracker must not auto-focus the new terminal");
+  taV2.focus();
   typeText("echo after input");
   dispatchKey("Enter");
   await flush(20);
@@ -1028,7 +1031,7 @@ test("touch and mobile viewports skip auto-focus and pre-mount suppression", asy
   assert.equal(sockets[0]!.inputText(), "echo touch ok\r");
 });
 
-test("pausing 1 s before mount completes lets immediate post-mount typing go through whole", async (t) => {
+test("pausing 1 s before mount completes still suppresses immediate post-attach tail until Enter or 1 s after attach", async (t) => {
   const clock = useClockOffset(t);
   let releaseCreate: (() => void) | null = null;
   const list: ReturnType<typeof makeTerminalInfo>[] = [];
@@ -1074,13 +1077,181 @@ test("pausing 1 s before mount completes lets immediate post-mount typing go thr
     return Boolean(ta && document.activeElement === ta);
   });
 
+  // Immediately continuing after attach must still drop the tail (1 s counts from attach, not pre-mount).
+  typeText(" tail");
+  dispatchKey("Enter");
+  await flush(20);
+  assert.equal(sockets[0]!.inputText(), "");
+
+  // Next command after Enter goes through whole.
   typeText("echo fresh");
   dispatchKey("Enter");
   await flush(20);
   assert.equal(sockets[0]!.inputText(), "echo fresh\r");
 });
 
-test("split pane failed create and backing out of picker void the pre-mount record for later terminals", async (t) => {
+test("returning to an existing terminal, focusing another input, or selecting another row while + is pending prevents the new terminal from stealing focus", async (t) => {
+  let holdNext = false;
+  let releaseCreate: (() => void) | null = null;
+  let seq = 0;
+  const list = [makeTerminalInfo("term-old", "old"), makeTerminalInfo("term-other", "other")];
+  const socketsById = new Map<string, FakeTerminalSocket>();
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") return Response.json({ terminals: list });
+      if (url.pathname === "/api/terminals" && request.method === "POST") {
+        if (holdNext) {
+          holdNext = false;
+          await new Promise<void>((resolve) => {
+            releaseCreate = resolve;
+          });
+        }
+        const created = makeTerminalInfo(`term-m1-${++seq}`, `new ${seq}`);
+        list.unshift(created);
+        return Response.json(created);
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: (url) => {
+      const ws = new FakeTerminalSocket(true);
+      socketsById.set(url.split("/")[3]!, ws);
+      return ws;
+    },
+  };
+
+  const app = await mountTerminalsApp(t, { transport });
+  await until("existing rows rendered", () => Boolean(app.host.querySelector('[data-terminal-row="term-old"]')));
+
+  // 1. Click back into existing terminal A while + is pending; simulate real browser blurring hidden pane on switch.
+  await act(async () => {
+    click(app.host.querySelector('[data-terminal-row="term-old"]')!);
+    await flush(60);
+  });
+  holdNext = true;
+  await act(async () => {
+    click(findPlusButton(app.host));
+    await flush(15);
+  });
+  app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-old"] textarea')!.focus();
+  typeText("echo hel");
+
+  const blurHidden = new window.MutationObserver(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.closest('[data-visible="false"]')) active.blur();
+  });
+  blurHidden.observe(document.body, { subtree: true, attributes: true, childList: true });
+  t.after(() => blurHidden.disconnect());
+
+  await act(async () => {
+    releaseCreate?.();
+    releaseCreate = null;
+    await flush(80);
+  });
+  typeText("lo");
+  dispatchKey("Enter");
+  await flush(20);
+  blurHidden.disconnect();
+
+  const newTa1 = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-m1-1"] textarea')!;
+  assert.notEqual(document.activeElement, newTa1, "new terminal must not steal focus after user returned to old terminal");
+  assert.equal(socketsById.get("term-old")!.inputText(), "echo hel");
+  assert.equal(socketsById.get("term-m1-1")!.inputText(), "", "half-command tail must never run in the new terminal");
+
+  // 2. Focus another input, blur back to body, and type on page root while + is pending -> new terminal must not steal focus.
+  const searchInput = document.body.appendChild(document.createElement("input"));
+  t.after(() => searchInput.remove());
+  holdNext = true;
+  await act(async () => {
+    click(findPlusButton(app.host));
+    await flush(15);
+  });
+  searchInput.focus();
+  searchInput.blur();
+  typeText("echo hel");
+  await act(async () => {
+    releaseCreate?.();
+    releaseCreate = null;
+    await flush(80);
+  });
+  typeText("lo");
+  dispatchKey("Enter");
+  await flush(20);
+  const newTa2 = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-m1-2"] textarea')!;
+  assert.notEqual(document.activeElement, newTa2, "new terminal must not auto-focus after focus visited another input");
+  assert.equal(socketsById.get("term-m1-2")!.inputText(), "");
+
+  // 3. Selecting another terminal row while + is pending voids auto-focus for the later-arriving new terminal.
+  holdNext = true;
+  await act(async () => {
+    click(findPlusButton(app.host));
+    await flush(15);
+  });
+  await act(async () => {
+    click(app.host.querySelector('[data-terminal-row="term-other"]')!);
+    await flush(60);
+  });
+  await act(async () => {
+    releaseCreate?.();
+    releaseCreate = null;
+    await flush(80);
+  });
+  const newTa3 = app.host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-m1-3"] textarea')!;
+  assert.notEqual(document.activeElement, newTa3, "new terminal must not steal focus after user picked another row");
+});
+
+test("re-selecting a mounted mid-line terminal with keys typed in the switch gap does not splice commands after Enter", async (t) => {
+  const list = [makeTerminalInfo("term-ka-a", "ka-a"), makeTerminalInfo("term-ka-b", "ka-b")];
+  const socketsById = new Map<string, FakeTerminalSocket>();
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/terminals" && request.method === "GET") return Response.json({ terminals: list });
+      return Response.json({});
+    },
+    socketUrl: async (p) => p,
+    openSocket: (url) => {
+      const ws = new FakeTerminalSocket(true);
+      socketsById.set(url.split("/")[3]!, ws);
+      return ws;
+    },
+  };
+
+  const app = await mountTerminalsApp(t, { transport });
+  await until("rows rendered", () => Boolean(app.host.querySelector('[data-terminal-row="term-ka-a"]')));
+
+  await act(async () => {
+    click(app.host.querySelector('[data-terminal-row="term-ka-a"]')!);
+    await flush(60);
+  });
+  typeText("echo hel");
+  assert.equal(socketsById.get("term-ka-a")!.inputText(), "echo hel");
+
+  await act(async () => {
+    click(app.host.querySelector('[data-terminal-row="term-ka-b"]')!);
+    await flush(60);
+  });
+
+  // Click back to terminal A and drop a key on body during the render gap before A focuses.
+  await act(async () => {
+    click(app.host.querySelector('[data-terminal-row="term-ka-a"]')!);
+    typeText("x");
+    await flush(60);
+  });
+  typeText("y");
+  dispatchKey("Enter");
+  typeText("ls");
+  dispatchKey("Enter");
+  await flush(20);
+  assert.equal(
+    socketsById.get("term-ka-a")!.inputText(),
+    "echo hel",
+    "Enter must not clear residual-line suppression and splice ls onto echo hel",
+  );
+});
+
+test("split pane failed create and backing out of picker void the pre-mount record and prevent late auto-focus", async (t) => {
   let failNext = false;
   let releaseCreate: (() => void) | null = null;
   let seq = 0;
@@ -1181,4 +1352,39 @@ test("split pane failed create and backing out of picker void the pre-mount reco
   dispatchKey("Enter");
   await flush(20);
   assert.equal(sockets[0]!.inputText(), "echo split recovered\r");
+
+  // 2. Clicking Back in the split-pane terminal picker while + new is pending voids auto-focus when POST later resolves.
+  const switchBtn = host.querySelector<HTMLButtonElement>('button[aria-label="change content"]')!;
+  await act(async () => {
+    click(switchBtn);
+    await flush(30);
+  });
+  const termChoice2 = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    (b.textContent ?? "").includes("Terminal"),
+  )!;
+  await act(async () => {
+    click(termChoice2);
+    await flush(30);
+  });
+  await act(async () => {
+    click(newBtn());
+    await flush(15);
+  });
+  typeText("echo backed out");
+  // Click the Back button in PickerShell header (the first button in the picker header).
+  const backBtn = host.querySelector<HTMLButtonElement>("div.rounded-md header button")!;
+  await act(async () => {
+    click(backBtn);
+    await flush(30);
+  });
+  await act(async () => {
+    releaseCreate?.();
+    releaseCreate = null;
+    await flush(80);
+  });
+  await until("term-sp-v-2 mounted after backing out", () =>
+    Boolean(host.querySelector('[data-terminal-pane="term-sp-v-2"] .xterm-helper-textarea')),
+  );
+  const taSp2 = host.querySelector<HTMLTextAreaElement>('[data-terminal-pane="term-sp-v-2"] .xterm-helper-textarea')!;
+  assert.notEqual(document.activeElement, taSp2, "backing out of picker must prevent late created terminal from stealing focus");
 });

@@ -113,13 +113,17 @@ test("typing continuously while terminal creation is held delivers either the fu
   await expect.poll(() => page.evaluate(() => window.__previewTerminalCreate?.waitingCount() ?? 0)).toBe(1);
 
   // Start typing while POST /api/terminals is still in flight, then release creation mid-command.
-  await page.keyboard.type("echo pause400 ", { delay: 15 });
+  // Hold the first frame across the release so the tail finishes before attach (no < 1 s CI timing dependency).
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.hold());
+  await page.keyboard.type("echo pause400 ");
   await page.evaluate(() => window.__previewTerminalCreate?.release());
-  await page.keyboard.type("one two three", { delay: 15 });
-  await page.keyboard.press("Enter");
 
   const pane = page.locator('[data-terminal-pane][data-visible="true"]');
   await expect(pane.locator(".xterm-helper-textarea")).toBeFocused({ timeout: 15_000 });
+  await page.keyboard.type("one two three");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.release());
+
   await expect(pane.locator(".xterm-rows")).toContainText("$ ", { timeout: 15_000 });
   await expect(page.locator("[data-terminal-row]")).toHaveCount(1);
 
@@ -166,13 +170,13 @@ test("reconnecting mid-line does not splice dropped commands and lets post-attac
   await page.keyboard.type("echo h02 alpha beta gamma");
   await page.keyboard.press("Enter");
 
-  // Wait for the reconnect dial to open and pause on its first frame, then release it.
+  // Wait for the reconnect dial to open and pause on its first frame while typing keeps dropping.
   await expect.poll(() => page.evaluate(() => window.__previewTerminalFirstFrame?.waitingCount() ?? 0)).toBe(1);
-  await page.evaluate(() => window.__previewTerminalFirstFrame?.release());
-
-  // Immediately continuing to type + Enter after reconnect must NOT splice onto the residual line.
   await page.keyboard.type("echo h03");
   await page.keyboard.press("Enter");
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.release());
+
+  // Wait for reconnect replay; nothing extra was spliced onto the residual line.
   await expect(pane.locator(".xterm-rows")).toContainText("$ ", { timeout: 15_000 });
   expect(await page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? "")).toBe("echo h00 alph");
 

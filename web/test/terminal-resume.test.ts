@@ -250,7 +250,8 @@ test("through the machine's channel too, keys wait for the first frame, and its 
   assert.equal(ws.closed, false);
   assert.deepEqual(ws.keys(), [], "still held until the first frame arrives");
   ws.frame("$ ");
-  // Early input expired well before 10 * ATTACH_MS, and the long pause cleared the partial-command guard.
+  // Early input expired before attach; the 1 s idle window starts once attach replay finishes.
+  p.wait(1_000);
   p.link.input("y");
   assert.deepEqual(ws.keys(), ["y"]);
 });
