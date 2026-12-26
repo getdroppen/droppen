@@ -808,3 +808,28 @@ test("with no agent, a preset starts the add dialog filled in, which stays open 
   await until("the error", () => !!$('[data-acp-check] pre[data-signal="failed"]'));
   assert.ok($("[data-acp-form]"), "a failed check keeps the dialog open, with the error");
 });
+
+test("deep-linking add=claude-env or add=codex-env opens the env form, clears add, and returns focus to the env card on back", async () => {
+  for (const [provider, step] of [
+    ["claude", "claude-env"],
+    ["codex", "codex-env"],
+  ] as const) {
+    const sent: Sent[] = [];
+    const { routes } = await mount(sent, { agents: [], accounts: [] }, `/settings?section=accounts&provider=${provider}&add=${step}`);
+    await until(`${step} modal step opened`, () => !!$(`[data-add-modal-step="${step}"]`));
+    assert.ok($(`[data-add-modal-step="${step}"] textarea`), `${step}: env textarea is ready`);
+    await until(`${step}: add search param cleared`, () => new URLSearchParams(routes.state.location.searchStr).get("add") === null);
+
+    await click($("[data-add-back]"));
+    await until(`${step}: returned to pick step`, () => !!$('[data-add-modal-step="pick"]'));
+    assert.equal(
+      document.activeElement?.getAttribute("data-add-type"),
+      step,
+      `${step}: clicking back restores focus to the env card`,
+    );
+
+    await act(async () => root?.unmount());
+    root = null;
+    scrolled.length = 0;
+  }
+});

@@ -197,6 +197,12 @@ impl RpcResponse {
     pub(crate) fn invalid_params(id: Value, message: impl Into<String>) -> Self {
         Self::error(id, -32602, message)
     }
+
+    pub(crate) fn to_json_string(&self) -> String {
+        // Every field is a string, an integer, or an already-parsed `Value`, so serialization cannot fail.
+        serde_json::to_string(self)
+            .unwrap_or_else(|_| r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}"#.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -259,5 +265,17 @@ mod tests {
         assert!(is_event_stream("Text/Event-Stream; charset=utf-8"));
         assert!(!is_event_stream("application/json"));
         assert!(!is_event_stream(""));
+    }
+
+    #[test]
+    fn rpc_response_to_json_string_matches_wire_format() {
+        let err = RpcResponse::error(serde_json::json!("req-\"中文\""), -32603, "the MCP server exited");
+        assert_eq!(
+            err.to_json_string(),
+            r#"{"jsonrpc":"2.0","id":"req-\"中文\"","error":{"code":-32603,"message":"the MCP server exited"}}"#
+        );
+
+        let ok = RpcResponse::ok(serde_json::json!(7), serde_json::json!({"ok": true}));
+        assert_eq!(ok.to_json_string(), r#"{"jsonrpc":"2.0","id":7,"result":{"ok":true}}"#);
     }
 }

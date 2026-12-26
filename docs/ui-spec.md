@@ -25,6 +25,7 @@
 | 用途 | 默认尺寸 | 参照/实现 |
 | --- | --- | --- |
 | 常规单行表单 | 高 32px / `h-8`（手机 40px / `h-10`），`rounded-sm`，1px `border-field`，水平 padding 12px，sans 13px；模型 ID、路径、时间等值可用 mono | `Input`、`Combobox`、`Select` 表单款、设置表单 |
+| 本地登录页 | 输入框桌面 32px / `h-8`（手机 44px / `h-11`），主按钮桌面 36px / `h-9`（手机 44px / `h-11`） | `LoginView`（`/login`） |
 | 分段选项 | 外框高 32px，`rounded-sm`，`border-strong` 1px，无内 padding；项间 1px `border` 分隔，选中项墨底反白，首尾两项的外侧角为外框圆角 − 1px（同心），文字 sans 13px | `TabsList`；手机分类条 36px |
 | 选择框触发器 | 高 32px（手机 40px），水平 padding 12px，值 sans 13px，chevron 14px；`rounded-sm`；`border-field` → hover `border-strong` → open `fg`；150ms 旋转 180°；disabled 用固定灰阶（`bg-raised` + `text-faint`），不用整体 opacity | `SelectTrigger` 表单款 |
 | 选择框浮层 | 宽 `max(触发器, 10rem)`、上限 20rem；距触发器 4px；`pop` 底、1px `border-pop`、`rounded-md`、`shadow-popover`；四边 padding 1px（行距外缘两轴均 2px）；最大高 `min(20rem, 可用高度)`；行桌面 32px、触屏 44px，`rounded-sm`，左右 11px（文字距外缘 13px，与触发器文字对齐）；hover 与键盘高亮同一 `bg-hover`；选中行 `bg-selected` + 右侧 14px ✓ + 500 字重；分组标题 10–11px mono uppercase muted；分隔线 1px；空列表一句 13px muted；开合 120–150ms ease-out（opacity + 2px 位移，`prefers-reduced-motion` 只留 opacity）；滚动箭头盖在滚动边缘（贴在弹层内缘、不溢出弹层），弹层配上下 28px 滚动边距（`scroll-py-7`）使键盘选中的行让开箭头。带说明的选择框列表（仅 Claude Code / Codex 权限菜单）：宽上限 26rem、最大高 `min(28rem, 可用高度)`，说明本身最多折两行、带状态时可到三行，行高不小于常规档位（触屏 ≥44px）；其余列表保持 20rem 与单行高 | `SelectContent`、`DevicePicker`、`ComposerPermissionChip` |
