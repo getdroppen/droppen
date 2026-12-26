@@ -73,7 +73,9 @@ session (sign-in, first-run setup, status); everything else needs a session.
 ## Join a device set up by hand
 
 If you installed Droppen yourself (not with the install script or the desktop
-app), add the device to your account from its command line while the
+app), make sure the instance has a local account first (if not, run
+`~/.local/share/remote-hand/bin/remote-hand-server user add "$(id -un)" --instance default`),
+then add the device to your account from its command line while the
 *show a one-time code* page on droppen.app stays open:
 
 1. Stop the running Droppen server for that instance (`agent enroll` takes the
@@ -81,12 +83,11 @@ app), add the device to your account from its command line while the
 2. Run:
 
    ```sh
-   ~/.local/share/remote-hand/bin/remote-hand-server agent enroll - --hub wss://droppen.app --instance default
+   ~/.local/share/remote-hand/bin/remote-hand-server agent enroll - --hub wss://api.droppen.app --instance default
    ```
 
    Replace `default` if you run another instance name (or omit `--instance` for
-   `default`). If your account is on a self-hosted hub, pass its `wss://` (or
-   `https://`) address to `--hub`.
+   `default`).
 3. At the prompt, paste the one-time code (the value after `DROPPEN_CODE=` in
    the install command on droppen.app). Passing `-` reads the code from
    standard input with terminal echo turned off so it never appears on the

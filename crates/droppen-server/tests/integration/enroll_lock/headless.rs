@@ -17,8 +17,9 @@ use tokio::net::TcpListener;
 
 use super::FakeHub;
 
-const STARTUP_BUDGET: Duration = Duration::from_secs(70);
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(35);
+const STARTUP_BUDGET: Duration = Duration::from_secs(40);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
+const INSTALL_STEP_TIMEOUT: Duration = Duration::from_secs(60);
 const TEST_VERSION: &str = "v0.2.162";
 
 struct LocalReleaseServer {
@@ -274,7 +275,9 @@ impl HeadlessInstallEnv {
     }
 
     /// Run `install.sh` detached from any controlling terminal (`setsid --wait`)
-    /// so `ensure_account` never prompts on `/dev/tty` in interactive shells.
+    /// so `ensure_account` never prompts on `/dev/tty` in interactive shells,
+    /// bounded by `INSTALL_STEP_TIMEOUT` so a wedged enroll fails with logs
+    /// before nextest kills the test.
     async fn run_installer(&self, release: &LocalReleaseServer, port: Option<u16>, extra_env: &[(&str, &str)]) -> Output {
         let mut env_prefix = format!(
             "DROPPEN_RELEASE_BASE={} DROPPEN_VERSION={} DROPPEN_ALLOW_UNSIGNED=1 DROPPEN_NO_OPEN=1",
@@ -287,11 +290,12 @@ impl HeadlessInstallEnv {
             env_prefix.push_str(&format!(" {k}={v}"));
         }
         let cmd = format!("curl -fsSL {} | {env_prefix} sh", release.install_url);
+        let timeout_secs = INSTALL_STEP_TIMEOUT.as_secs().to_string();
         let home = self.home.path().to_path_buf();
         let path_env = self.path_env.clone();
         tokio::task::spawn_blocking(move || {
             Command::new("setsid")
-                .args(["--wait", "sh", "-c", &cmd])
+                .args(["--wait", "timeout", "-k", "5", &timeout_secs, "sh", "-c", &cmd])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -521,11 +525,11 @@ async fn rerun_install_script_with_code_enrolls_running_server_and_keeps_data() 
         "step2 failed:\nstdout={out2}\nstderr={err2}\n--- server log tail ---\n{}",
         env.log_tail(Some(&code_str))
     );
-    if let Some(handle) = reaper {
-        let _ = handle.await;
-    }
     assert!(out2.contains("Sign in with your existing account:"), "{out2}");
     assert!(out2.contains("Stopping the running server to enroll..."), "{out2}");
+    if let Some(handle) = reaper {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+    }
     assert!(out2.contains("Joined. This device is now in your Droppen account."), "{out2}");
     assert!(out2.contains("Started the server you had started by hand again."), "{out2}");
     assert!(out2.contains("Healthy, and the local page asks for a login"), "{out2}");
