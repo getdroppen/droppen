@@ -398,17 +398,36 @@ test("sign-up has its own page: /signup opens the form on its sign-up tab, with 
   assert.match(signin, /<a href="\/"[^>]*>What is Droppen\?<\/a>/);
 });
 
-test("a shared link shows the hero: the share image is committed at 2400×1260 and the shell names it by its content hash", async () => {
+test("a shared link shows English metadata by default: the share image is committed at 1560×819 (<=300 KB) and the shell names it by its content hash", async () => {
   const { createHash } = await import("node:crypto");
   const png = readFileSync(new URL("../public/og.png", import.meta.url));
   assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [2400, 1260]);
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1560, 819]);
+  assert.ok(png.length <= 300_000, `og.png is ${png.length} bytes, exceeding 300,000 byte budget`);
+  const hash = createHash("sha256").update(png).digest("hex").slice(0, 12);
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-  const v = /<meta property="og:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})"/.exec(html)?.[1];
-  assert.equal(v, createHash("sha256").update(png).digest("hex").slice(0, 12));
-  assert.match(html, /<meta property="og:image:width" content="2400" \/>/);
-  assert.match(html, /<meta name="description" content="[^"]+" \/>/);
-  assert.match(html, /<meta name="twitter:card" content="summary_large_image" \/>/);
+  const head = /<head>[\s\S]*?<\/head>/.exec(html)?.[0] ?? "";
+  assert.ok(head.length > 0, "index.html has a <head>");
+  assert.doesNotMatch(head, /[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]/, "<head> contains no CJK, kana, or hangul characters");
+  assert.match(head, /<title>Droppen<\/title>/);
+  assert.match(head, /<meta\s+name="description"\s+content="[^"]+"\s*\/>/);
+  assert.match(head, /<meta property="og:type" content="website" \/>/);
+  assert.match(head, /<meta property="og:site_name" content="Droppen" \/>/);
+  assert.match(head, /<meta property="og:url" content="https:\/\/www\.droppen\.app\/" \/>/);
+  assert.match(head, /<meta property="og:title" content="Droppen — Drive Claude Code, Codex, and other coding agents from your phone" \/>/);
+  assert.match(head, /<meta\s+property="og:description"\s+content="[^"]+"\s*\/>/);
+  const ogV = /<meta property="og:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})" \/>/.exec(head)?.[1];
+  assert.equal(ogV, hash);
+  assert.match(head, /<meta property="og:image:width" content="1560" \/>/);
+  assert.match(head, /<meta property="og:image:height" content="819" \/>/);
+  assert.match(head, /<meta\s+property="og:image:alt"\s+content="[^"]+"\s*\/>/);
+  assert.match(head, /<meta property="og:locale" content="en_US" \/>/);
+  assert.match(head, /<meta name="twitter:card" content="summary_large_image" \/>/);
+  assert.match(head, /<meta name="twitter:title" content="Droppen — Drive Claude Code, Codex, and other coding agents from your phone" \/>/);
+  assert.match(head, /<meta\s+name="twitter:description"\s+content="[^"]+"\s*\/>/);
+  const twV = /<meta name="twitter:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})" \/>/.exec(head)?.[1];
+  assert.equal(twV, hash);
+  assert.match(head, /<meta\s+name="twitter:image:alt"\s+content="[^"]+"\s*\/>/);
 });
 
 test("the product showcase shows the product: three screens in their frames, in the page's language (Chinese or English) and both themes", () => {
