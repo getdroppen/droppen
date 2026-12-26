@@ -940,6 +940,18 @@ export const zhCN: Record<string, string> = {
   "Once this is saved, the old one is switched off.": "保存后，旧的那个会关掉。",
   "Every run of this task uses {{permission}}: nothing it does is asked about first.":
     "这个任务每次都会用 {{permission}} 运行，中间不会问你。",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "有些操作没有执行：auto 模式的安全检查不可用，这个账号或网关可能不支持它。",
+  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
+    "acceptEdits 不需要这个检查，但遇到要批准的命令会停下来等你：",
+  "use acceptEdits": "改用 acceptEdits",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "权限没有改成，仍是 {{mode}}：{{reason}}",
+  "The permission is now {{mode}}. Ask it to try again.": "权限现在是 {{mode}}，可以让它重试了。",
+  "A scheduled task started this session. Change the permission under the task's prompt too:":
+    "这个会话是定时任务开的。任务提示词下方的权限也要改：",
+  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
+    "把任务提示词下方的权限改成 acceptEdits。之后改文件不用问，但遇到要批准的命令会停下来等你，你不在时可能跑不完。",
   "save all the same": "仍然保存",
   "go back": "返回",
   "Leave without saving? What you changed here is lost.": "不保存就离开？这里改过的内容会丢掉。",

@@ -19,6 +19,7 @@ export type PreviewScenarioId =
   | "session-many-inputs"
   | "session-errors"
   | "session-schedules"
+  | "session-auto-mode"
   | "session-new"
   | "voice-idle"
   | "voice-recording"
@@ -239,6 +240,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "A session scheduled tasks send and report to: a message made for later from its menu, and what archiving it asks first",
     defaultRoute: "/sessions/claude/sess-checkout-retry",
+  },
+  {
+    id: "session-auto-mode",
+    label: "Session · Auto mode unavailable",
+    group: "sessions",
+    description: "A scheduled task's session on a gateway that does not answer auto mode's safety check: why its turn failed, and where to choose another mode",
+    defaultRoute: "/sessions/claude/sess-gateway-changelog",
   },
   {
     id: "session-new",
