@@ -24,6 +24,8 @@ const { copyFeedState } = await import("../src/features/sessions/feed-from-copy.
 const { failureParts } = await import("../src/features/sessions/auto-mode-failure.js");
 const { mq } = await import("../src/lib/machines/query.js");
 const { createScheduleFixture, UNCHECKED_ERROR, UNCHECKED_SESSION } = await import("../fixtures/datasets/schedules.js");
+const { createMockServer } = await import("../fixtures/mock-transport.js");
+const { getScenario } = await import("../fixtures/scenarios/index.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
 type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
 type Schedule = import("../src/api/schema.js").components["schemas"]["Schedule"];
@@ -202,6 +204,24 @@ test("pressing it changes this session alone, and says so once the device has", 
     assert.equal(kept?.sessions["claude/another"]?.permission, "plan", `${whose}: another session`);
   }
   assert.equal(device.puts.length, 1);
+});
+
+test("in the preview it changes that session alone too", async (t) => {
+  const mock = createMockServer(getScenario("session-auto-mode").createState(), { replyDelayMs: 0 });
+  t.after(() => mock.dispose());
+  const before = structuredClone(mock.state.composerPrefs);
+  const { cliChoice } = mock.state.sessions.get(UNCHECKED_SESSION)!;
+  await show(t, after(UNCHECKED_ERROR, { cliChoice }), Object.assign(new Device(), { transport: mock.transport }));
+  await until("the offer", () => button("use acceptEdits") !== undefined);
+  await press("use acceptEdits");
+  await until("the change", () => words(notice()).includes("The permission is now acceptEdits. Ask it to try again."));
+  assert.equal(notice()!.querySelector("[data-permission-save-error]"), null);
+  const session = `claude/${SESSION}`;
+  assert.deepEqual(mock.state.composerPrefs, {
+    defaults: before.defaults,
+    sessions: { ...before.sessions, [session]: { ...before.sessions[session], permission: "acceptEdits" } },
+  });
+  assert.deepEqual(mock.diagnostics(), [], "nothing the preview was asked for is missing");
 });
 
 test("nothing is said of the session's mode until the device has said what it is", async (t) => {
