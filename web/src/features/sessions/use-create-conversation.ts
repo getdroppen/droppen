@@ -4,7 +4,17 @@ import { ApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { useGlobalFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { stashPendingMessage } from "@/features/chat/pending-message";
-import { canCreateConversation, creationAttempt, creationRequest, resolveCreatedSession, withStartedPermission, type CreationAttempt, type NewConversation, type SessionSource } from "./new-session-flow";
+import {
+  canCreateConversation,
+  creationAttempt,
+  creationRequest,
+  promoteFallbackModelList,
+  resolveCreatedSession,
+  withStartedPermission,
+  type CreationAttempt,
+  type NewConversation,
+  type SessionSource,
+} from "./new-session-flow";
 import { newClientMessageId } from "./send-receipts";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { useMachineNavigate } from "@/app/machine-route";
@@ -12,6 +22,7 @@ import { mq } from "@/lib/machines/query";
 import { registerUnsavedState } from "@/lib/unsaved-state";
 
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
+type ModelList = components["schemas"]["ModelList"];
 
 /** What the server accepted: the request as it was sent, the id it answered, and the message id it went under. */
 export interface AcceptedConversation {
@@ -151,6 +162,14 @@ export function useCreateConversation(
         if (permission) {
           queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) =>
             withStartedPermission(old, source, id, permission),
+          );
+        }
+      }
+      if (submitted.source === "claude" && submitted.model) {
+        const accountId = submitted.accountId ?? submitted.fallbackCacheAccountId ?? null;
+        if (accountId) {
+          queryClient.setQueryData<ModelList>(mq(machine, "models", "claude", accountId), (old) =>
+            promoteFallbackModelList(old, submitted.model),
           );
         }
       }

@@ -177,7 +177,9 @@ export function ChatHome() {
       heldBack.current = held;
       sent.current = request.text;
       attachments.take(keys);
-      start.mutate(unplaced ? withoutAccount(request) : request, {
+      start.mutate(
+        unplaced ? withoutAccount(request) : { ...request, fallbackCacheAccountId: backend === "api" ? null : effectiveAccountId },
+        {
         // Refused: nothing started, so the attachments go back where they were,
         // in front of anything added since.
         onError: () => {

@@ -431,6 +431,40 @@ impl ClaudeModelCache {
         }
     }
 
+    /// The cached list for one config root, without starting a new CLI probe.
+    ///
+    /// If another caller already has a probe in flight for `config_dir`, waits
+    /// at most `wait` for it to finish; otherwise returns immediately with
+    /// whatever is already cached (`None` on a cold cache).
+    pub(crate) async fn cached_models(&self, config_dir: Option<&Path>, wait: Duration) -> Option<Vec<ModelInfo>> {
+        let key = cache_key(config_dir);
+        let cached = {
+            let entries = self.entries.lock().expect("claude model cache poisoned");
+            entries.get(&key).and_then(|entry| entry.models.clone())
+        };
+        if let Some(models) = cached.filter(|models| !models.is_empty()) {
+            return Some(models);
+        }
+        let pending = {
+            let in_flight = self.in_flight.lock().expect("claude model probe poisoned");
+            in_flight.get(&key).cloned()
+        };
+        if let Some(pending) = pending {
+            let _ = tokio::time::timeout(wait, pending).await;
+            let entries = self.entries.lock().expect("claude model cache poisoned");
+            return entries
+                .get(&key)
+                .and_then(|entry| entry.models.clone())
+                .filter(|models| !models.is_empty());
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_for_test(&self, config_dir: Option<&Path>, models: Option<Vec<ModelInfo>>) {
+        self.store(&cache_key(config_dir), models);
+    }
+
     /// Start a probe when this root's reading has aged out, and hand back the
     /// run in flight so a caller can wait for it — or not.
     ///
