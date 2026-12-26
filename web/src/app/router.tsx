@@ -23,6 +23,7 @@ import {
 import { MachineRoute } from "./machine-route";
 import { RootLayout } from "./root-layout";
 import { prefetchViews } from "./view-prefetch";
+import { validateLoginSearch } from "@/features/auth/login-search";
 import type { FilesSearch } from "@/features/files/files-view";
 import { validateNewSessionSearch } from "@/features/sessions/new-session-open";
 import { SessionsIndex, SessionsLayout } from "@/features/sessions/sessions-layout";
@@ -95,18 +96,11 @@ const rootRoute = createRootRoute({
   },
 });
 
-interface LoginSearch {
-  /** Where to go once the password is accepted. */
-  next?: string;
-}
-
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "login",
   component: LoginView,
-  validateSearch: (search: Record<string, unknown>): LoginSearch => ({
-    next: typeof search.next === "string" ? search.next : undefined,
-  }),
+  validateSearch: validateLoginSearch,
 });
 
 /** The first account of a server with none yet, made with its one-time setup code. */

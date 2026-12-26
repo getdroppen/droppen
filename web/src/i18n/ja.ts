@@ -678,6 +678,7 @@ export const ja: Record<string, string> = {
   username: "ユーザー名",
   password: "パスワード",
   "wrong username or password": "ユーザー名かパスワードが違います",
+  "Use the password you set, or were given, in the terminal during install.": "インストール時にターミナルで設定または発行されたパスワードを使ってください。",
   "Accounts are created on the server with `{{command}} user add <name>`.":
     "アカウントはサーバー側で作成します：`{{command}} user add <名前>`。",
   /* settings › access: this device's login first, then its Droppen link */
