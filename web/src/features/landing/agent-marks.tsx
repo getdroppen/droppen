@@ -87,16 +87,15 @@ function innerMarkup(svg: string): { viewBox: string; body: string } {
 export type AgentPiece = {
   name: string;
   icon: AgentIcon;
-  index: number;
   mark: { viewBox: string; body: string };
 };
 
 /** Every agent whose mark is bundled, in display order. */
 export function agentPieces(): AgentPiece[] {
   const files = markFiles(AGENTS.map((agent) => agent.icon));
-  return AGENTS.map((agent, index) => {
+  return AGENTS.map((agent) => {
     const svg = files.get(`${agent.icon.slug}:${agent.icon.tone}`);
-    return svg ? { ...agent, index, mark: innerMarkup(svg) } : null;
+    return svg ? { ...agent, mark: innerMarkup(svg) } : null;
   }).filter((piece) => piece !== null);
 }
 
@@ -138,7 +137,7 @@ export function SupportedAgents() {
           </span>
         );
       })}
-      <span className="whitespace-nowrap">{t("and other ACP agents")}</span>
+      <span className="whitespace-nowrap">{t("and agents that speak ACP")}</span>
     </p>
   );
 }

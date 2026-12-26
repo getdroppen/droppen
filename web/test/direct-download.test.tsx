@@ -451,16 +451,16 @@ test("the hero on a device it cannot tell: every way, the Mac's the file itself 
 
 test("the hero reads in en, zh-CN, zh-TW and ja on every device, and sells before it explains", () => {
   const said: Record<string, Record<string, string[]>> = {
-    en: { mac: ["Download for Mac"], linux: ["Installs locally with no account", "Or download it:"], windows: ["Sign up on the web", "Droppen for Mac"], phone: ["On your phone, Droppen works in the browser"], unknown: ["Get Droppen:"] },
-    "zh-CN": { mac: ["下载 Mac 版"], linux: ["仅本地安装、不需要账号", "复制命令", "也可以直接下载："], windows: ["在网页上注册", "Droppen · Mac"], phone: ["手机端直接在浏览器中打开", "并可添加到主屏幕。"], unknown: ["获取 Droppen：", "下载 Mac 版"] },
-    "zh-TW": { mac: ["下載 Mac 版"], linux: ["僅本地安裝、不需要帳號", "也可以直接下載："], windows: ["在網頁上註冊", "Droppen · Mac"], phone: ["手機端直接在瀏覽器中打開", "並可加入主畫面。"], unknown: ["取得 Droppen："] },
-    ja: { mac: ["Mac 版をダウンロード"], linux: ["アカウントなしでローカルにインストールし", "直接ダウンロードもできます："], windows: ["Web で登録", "Droppen for Mac"], phone: ["スマホでは、Droppen はブラウザで直接使えます。", "エージェントは Mac や Linux 側で動作し続けます。"], unknown: ["Droppen を入手："] },
+    en: { mac: ["Download for Mac"], linux: ["Installs Droppen with no account, starts it and opens its page. To join your account in the same step, use a one-time code:", "how", "Or download it:"], windows: ["Sign up on the web", "Droppen for Mac"], phone: ["On your phone, Droppen works in the browser"], unknown: ["Get Droppen:"] },
+    "zh-CN": { mac: ["下载 Mac 版"], linux: ["安装并启动 Droppen（不需要账号），然后打开页面。", "查看方法", "复制命令", "也可以直接下载："], windows: ["在网页上注册", "Droppen · Mac"], phone: ["手机端直接在浏览器中打开", "并可添加到主屏幕。"], unknown: ["获取 Droppen：", "下载 Mac 版"] },
+    "zh-TW": { mac: ["下載 Mac 版"], linux: ["安裝並啟動 Droppen（不需要帳號），然後開啟頁面。", "查看方法", "也可以直接下載："], windows: ["在網頁上註冊", "Droppen · Mac"], phone: ["手機端直接在瀏覽器中打開", "並可加入主畫面。"], unknown: ["取得 Droppen："] },
+    ja: { mac: ["Mac 版をダウンロード"], linux: ["アカウントなしで Droppen をインストールして起動し、ページを開きます。", "手順を見る", "直接ダウンロードもできます："], windows: ["Web で登録", "Droppen for Mac"], phone: ["スマホでは、Droppen はブラウザで直接使えます。", "エージェントは Mac や Linux 側で動作し続けます。"], unknown: ["Droppen を入手："] },
   };
   for (const [lng, devices] of Object.entries(said)) {
     for (const [device, lines] of Object.entries(devices)) {
       const words = text(hero(landing(lng, { hints: HINTS[device as keyof typeof HINTS] })));
       for (const line of lines) assert.ok(words.includes(line), `${lng} ${device}: ${line}`);
-      if (lng !== "en") assert.doesNotMatch(words, /Download for Mac|No Windows app yet|Installs locally with no account|Get Droppen:|other platforms|Or download it/, `${lng} ${device}`);
+      if (lng !== "en") assert.doesNotMatch(words, /Download for Mac|No Windows app yet|Installs Droppen with no account|Get Droppen:|other platforms|Or download it/, `${lng} ${device}`);
       assert.doesNotMatch(words, /Hub|relay|中继|中繼|中継|NAT|STUN|p50|ciphertext|密文|暗号文/, `${lng} ${device}`);
     }
   }

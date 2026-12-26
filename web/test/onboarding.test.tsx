@@ -188,6 +188,9 @@ test("the guide once the App is out and signs itself in — as every published A
     const built = draw(<AddComputer account={account(["m-1"]) as never} link={link as never} origin="wss://droppen.app" onDone={() => undefined} />);
     assert.match(built, /data-testid="add-step-install" data-app="true"/);
     assert.match(built, /data-testid="add-app-download"/);
+    assert.match(built, new RegExp(`<a href="${RELEASES_URL.replace(/[.?]/g, "\\$&")}"[^>]*data-testid="add-app-download-linux"`));
+    assert.ok(text(built).includes("On the Mac or Linux desktop your AI runs on, download the Droppen App and open it: Droppen starts there by itself, with no login page."));
+    assert.ok(text(built).includes("Linux desktop (AppImage / .deb)"));
     assert.doesNotMatch(built, /data-testid="add-app-soon"|coming in an update/);
     assert.ok(text(built).includes("02 · in the App, click Sign in to Droppen"));
   } finally {

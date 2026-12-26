@@ -269,6 +269,11 @@ test("the server: three tabs, opening on the device's platform, with one set of 
     } else {
       assert.match(items[2]!, /data-testid="linger-command"/, `${os}: lingering is step 3's action`);
     }
+    if (tab === "linux") {
+      assert.match(html, /data-testid="linux-tab-desktop-release"/, "Linux tab links the desktop release");
+    } else {
+      assert.doesNotMatch(html, /data-testid="linux-tab-desktop-release"/, `${os}: no Linux desktop link on non-Linux tabs`);
+    }
   }
   // WSL says how to turn systemd on.
   const windows = draw("en", { os: "windows" });
@@ -329,6 +334,12 @@ test("maintenance is folded after both paths, and the old anchors open the part 
   assert.equal((steps.match(/<li/g) ?? []).length, 3);
   for (const line of ["Remove it from your account", "Disconnect it", "Remove the program"]) assert.ok(text(steps).includes(line), line);
   assert.ok(text(html).includes(UNINSTALL_COMMAND));
+  assert.ok(text(html).includes("Linux desktop app: quit Droppen and delete the AppImage, or remove the droppen package (sudo apt remove droppen)."));
+  assert.ok(
+    text(html).includes(
+      "The local page listens on 127.0.0.1 only: a command-line install uses TCP 8700 or the next free port, and the desktop app picks its own. Once the device has joined an account, a direct connection opens short-lived UDP ports on its network address, admitted by the same end-to-end handshake. For a command-line install, DROPPEN_AGENT_DIRECT=0 in the server's environment opens none; the desktop app has no such switch.",
+    ),
+  );
   assert.ok(text(html).includes(CHECKSUM_COMMAND));
   assert.ok(text(html).includes(ATTESTATION_COMMAND));
   assert.match(html, /data-testid="download-verify"/);

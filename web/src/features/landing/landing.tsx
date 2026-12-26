@@ -104,8 +104,8 @@ export function HeroGet({
           <div className="flex max-w-[36rem] flex-col gap-2">
             <CommandLine command={INSTALL_COMMAND} testId="hero-install-command" primaryCopy />
             <p className={small}>
-              {t("Installs locally with no account: starts Droppen and opens its page. For a headless server, use the one-time-code command to join your account:")}{" "}
-              <TabLink os="linux" label={t("A server with no browser?")} testId="hero-linux-tab" /> · <ReleaseLink release={release} />
+              {t("Installs Droppen with no account, starts it and opens its page. To join your account in the same step, use a one-time code:")}{" "}
+              <TabLink os="linux" label={t("how")} testId="hero-linux-tab" /> · <ReleaseLink release={release} />
             </p>
             <LinuxTarballs release={release} cpu={cpu} testId="hero-tarballs" />
           </div>
@@ -165,12 +165,12 @@ export function HeroGet({
   );
 }
 
-function keepBrandTogether(text: string): ReactNode {
-  const parts = text.split("Claude Code");
+function keepPhraseTogether(text: string, phrase: string): ReactNode {
+  const parts = text.split(phrase);
   if (parts.length === 1) return text;
   return parts.map((part, i) => (
     <Fragment key={i}>
-      {i > 0 && <span className="whitespace-nowrap">Claude Code</span>}
+      {i > 0 && <span className="whitespace-nowrap">{phrase}</span>}
       {part}
     </Fragment>
   ));
@@ -197,10 +197,13 @@ function Hero({
     <div className="relative mx-auto flex min-h-[40rem] w-full items-center px-6 py-16 max-md:min-h-0 max-md:px-4 max-md:py-14">
       <div className="mx-auto flex w-full max-w-[46rem] flex-col items-center text-center">
         <h1 className="mb-6 max-w-[16em] text-5xl leading-display font-semibold tracking-tighter text-balance text-fg cjk-wrap cjk-keep max-md:mb-4 max-md:max-w-[14em] max-md:text-3xl max-md:leading-display">
-          {keepBrandTogether(t("Drive Claude Code, Codex, and other coding agents from your phone."))}
+          {keepPhraseTogether(t("Drive Claude Code, Codex, and other coding agents from your phone."), "Claude Code")}
         </h1>
         <p className="max-w-[38em] leading-6 text-pretty text-muted [overflow-wrap:anywhere] cjk-wrap md:cjk-keep max-md:max-w-[26em] max-md:text-sm max-md:leading-6">
-          {t("They keep running on your own Mac or Linux machine, headless servers included. Works in any browser, with API keys and custom gateways. End-to-end encrypted.")}
+          {keepPhraseTogether(
+            t("Your agents keep running on your own Mac or Linux machine, headless servers included. Works in any browser, with API keys and custom gateways. End-to-end encrypted."),
+            "End-to-end encrypted.",
+          )}
         </p>
         <div className="flex w-full items-center justify-center">
           <div className="flex w-full flex-col items-center text-center">
@@ -266,7 +269,7 @@ function Features() {
   const { free, pro } = PLAN_NUMBERS;
   const items = [
     { icon: ListChecksIcon, title: t("One list of what needs you"), body: t("Sessions that are asking, unread or still running, from every computer, in one list. Open a computer to see all of its sessions.") },
-    { icon: ChatCircleDotsIcon, title: t("Answer questions and approve actions"), body: t("With Claude Code, approve the commands it asks permission for, answer its questions, add instructions while it works, or stop it. By default (acceptEdits), project file edits apply without asking; pick “default” to approve those too. Codex runs commands and edits in its workspace sandbox without asking, and only asks for some MCP tools.") },
+    { icon: ChatCircleDotsIcon, title: t("Answer questions and approve actions"), body: t("Add instructions while an agent works, or stop it. Claude Code asks before most commands, and can ask you questions; by default (acceptEdits), project file edits apply without asking — pick “default” to approve those too. Codex runs commands and edits in its workspace sandbox without asking, and only asks for some MCP tools. Other agents ask when they choose to.") },
     {
       icon: LaptopIcon,
       title: t("Read offline"),
@@ -329,7 +332,7 @@ function Security() {
     },
     {
       title: t("Only devices you approve can join"),
-      body: t("A new phone or browser joins only when a device you already trust approves it, or with your recovery words, which take effect after 24 hours unless a trusted device approves or blocks them. Remove a lost device from another one: its keys are replaced, and it cannot read anything written once your computers have seen the removal."),
+      body: t("A new phone or browser joins only when a device you already trust approves it, or with your recovery words, which take effect after 24 hours unless a trusted device approves or blocks them. Remove a lost device from another one: the keys it held are replaced, and it cannot read anything written once your computers have seen the removal."),
     },
     {
       title: t("Open-source client"),
@@ -441,7 +444,7 @@ function Pricing({ signedIn, signup }: { signedIn: boolean; signup: SignupMode }
             name="Pro"
             price={`$${PRO_PRICE.monthly}`}
             unit={t("USD / month")}
-            note={t("Planned: ${{price}} / month · not on sale yet", { price: PRO_PRICE.monthly })}
+            note={t("Not on sale yet")}
             points={[
               t("{{pro}} devices that run AI · {{devices}} devices", { pro: pro.hosts, devices: pro.devices }),
               t("{{pro}} days of offline access · {{gb}} GB relay", { pro: pro.retentionDays, gb: gb(pro.transferBytes) }),
@@ -452,7 +455,7 @@ function Pricing({ signedIn, signup }: { signedIn: boolean; signup: SignupMode }
           />
         </div>
         <p className="px-6 pt-4 font-mono text-xs text-muted max-md:px-4">
-          {t("Planned yearly rate: ${{yearly}} a year, about {{saving}}% off · prices in US dollars · Pro is not on sale yet", { yearly: PRO_PRICE.yearly, saving: yearlySaving() })}
+          {t("Planned yearly rate: ${{yearly}} a year, about {{saving}}% off · prices in US dollars", { yearly: PRO_PRICE.yearly, saving: yearlySaving() })}
         </p>
       </SectionBody>
     </Section>
@@ -476,7 +479,7 @@ function Faq() {
     },
     {
       q: t("Will my code be uploaded?"),
-      a: t("Your repository is not uploaded. Once you sign in, each session you start through Droppen is: your prompts, the agent's replies, command output, and any file contents or diffs that appear in it. That transcript is encrypted on your computer and kept on Droppen Hub so your phone can read it while the computer is off: the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is no setting that turns this off. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.", {
+      a: t("Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub, so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is no setting in the app that turns this off. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.", {
         free: free.retentionDays,
         pro: pro.retentionDays,
       }),
@@ -545,7 +548,7 @@ export default function LandingPage({
   const { t } = useTranslation();
   usePageMeta(
     t("Droppen — Drive Claude Code, Codex, and other coding agents from your phone"),
-    t("They keep running on your own Mac or Linux machine, headless servers included. Works in any browser, with API keys and custom gateways. End-to-end encrypted, with an open-source client."),
+    t("Your agents keep running on your own Mac or Linux machine, headless servers included. Works in any browser, with API keys and custom gateways. End-to-end encrypted, with an open-source client."),
   );
   const kind = detectKind(hints ?? browserHints() ?? { userAgent: "" });
   const offer = heroOffer(kind, availability);

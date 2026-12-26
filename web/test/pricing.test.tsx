@@ -11,6 +11,7 @@ import DownloadPage from "../src/features/landing/download.js";
 import LandingPage from "../src/features/landing/landing.js";
 import PricingPage, { planOfSearch } from "../src/features/landing/pricing.js";
 import { gb, PLAN_NUMBERS, PRO_PRICE, THROTTLED_KB_PER_SEC, yearlySaving } from "../src/features/landing/pricing-plans.js";
+import { SIGNUP_COPY } from "../src/features/landing/signup-copy.js";
 import PrivacyPage, { PRIVACY_UPDATED, UNVERIFIED_ACCOUNT_DAYS } from "../src/features/landing/privacy.js";
 import { PLAN_TABLE } from "../src/lib/hub/plan.js";
 import { bootRoute, frontPage, isAuthPath, isFrontPath, PRICING_PATH, PRIVACY_PATH, publicPage } from "../src/features/landing/route.js";
@@ -127,7 +128,7 @@ test("in English, and every number on the page is a plan's own", () => {
     `${free.retentionDays} days`,
     `${pro.retentionDays} days`,
     "Offline copy storage",
-    "When full, offline copies stop updating",
+    "Near the limit, the oldest copies are removed; when full, copies stop updating.",
     `${gb(free.storageBytes)} GiB`,
     `${gb(pro.storageBytes)} GiB`,
     "A month's transfer",
@@ -150,6 +151,11 @@ test("in English, and every number on the page is a plan's own", () => {
   // The user's decision of 2026-10-19: $10 a month, $96 a year.
   assert.deepEqual(PRO_PRICE, { monthly: 10, yearly: 96 });
   assert.equal(yearlySaving(), 20);
+  // Pro is not on sale yet, so it carries no "Recommended" badge and page descriptions mark it planned.
+  assert.doesNotMatch(words, /\bRecommended\b/);
+  for (const mode of ["open", "invite", "closed"] as const) {
+    assert.ok(SIGNUP_COPY[mode].pricingDescription.includes("Pro (planned)"), mode);
+  }
   // Every plan says it is end-to-end encrypted: the compare table's last row has a mark in each column.
   const compare = part(html, "compare", "waitlist");
   const encrypted = compare.slice(compare.indexOf("End-to-end encrypted"));

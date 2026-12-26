@@ -6,6 +6,7 @@ export const onboardingJa: Record<string, string> = {
   "01 · install the Droppen App on that device": "01 · そのデバイスに Droppen アプリをインストール",
   "On the Mac or Linux desktop your AI runs on, download the Droppen App and open it: Droppen starts there by itself, with no login page.": "AI を動かす Mac または Linux デスクトップで Droppen アプリをダウンロードして開きます。Droppen は自動で起動し、ログイン画面はありません。",
   "Download Droppen App (macOS)": "Droppen アプリをダウンロード（macOS）",
+  "Linux desktop (AppImage / .deb)": "Linux デスクトップ版（AppImage / .deb）",
   "The Droppen App for Mac is coming soon; until then, Droppen runs in the background.": "Mac 版 Droppen アプリは近日公開です。それまではバックグラウンドで動かします。",
   "The Droppen App cannot sign in to Droppen yet (that is coming in an update): to add a Mac now, run Droppen in the background.":
     "Droppen アプリからの Droppen へのサインインは、今後のアップデートで対応します。今 Mac を追加するには、Droppen をバックグラウンドで動かします。",

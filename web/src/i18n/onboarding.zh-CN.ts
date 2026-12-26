@@ -6,6 +6,7 @@ export const onboardingZhCN: Record<string, string> = {
   "01 · install the Droppen App on that device": "01 · 在那台设备上安装 Droppen App",
   "On the Mac or Linux desktop your AI runs on, download the Droppen App and open it: Droppen starts there by itself, with no login page.": "在跑 AI 的那台 Mac 或 Linux 桌面设备上，下载并打开 Droppen App：Droppen 会自己在那台设备上启动，不需要登录页。",
   "Download Droppen App (macOS)": "下载 Droppen App（macOS）",
+  "Linux desktop (AppImage / .deb)": "Linux 桌面版（AppImage / .deb）",
   "The Droppen App for Mac is coming soon; until then, Droppen runs in the background.": "Mac 版 Droppen App 即将推出，在那之前先让 Droppen 在后台运行。",
   "The Droppen App cannot sign in to Droppen yet (that is coming in an update): to add a Mac now, run Droppen in the background.":
     "Droppen App 暂时还不能登录 Droppen（会在后续更新中推出）。现在要添加 Mac，请先让 Droppen 在后台运行。",

@@ -33,25 +33,33 @@ export function PlatformMark({ os, className, ...props }: { os: Platform } & SVG
   return <WindowsLogoIcon aria-hidden="true" className={className} {...props} weight="fill" />;
 }
 
-function jumpToSection(id: string) {
+function jumpToSection(id: string, onSelect?: () => void) {
   return (event: MouseEvent<HTMLAnchorElement>) => {
     const section = document.getElementById(id);
     if (!section) return;
     event.preventDefault();
+    onSelect?.();
     section.scrollIntoView();
     history.replaceState(null, "", `#${id}`);
   };
 }
 
 /**
- * The caret half of the segmented download button: macOS has the desktop app,
- * Linux and Windows jump straight to the command-line install instructions, and
- * the browser needs nothing installed.
+ * The caret half of the segmented download button: macOS has the primary direct
+ * download, Linux opens the Linux section (which links the desktop AppImage/.deb
+ * alongside the command-line install), Windows opens the WSL command-line steps,
+ * and the browser needs nothing installed.
  *
  * `anchor` is the whole control, not the caret: the list then opens from the
  * button's left edge instead of hanging under the narrow caret segment.
  */
-export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | null> }) {
+export function PlatformMenu({
+  anchor,
+  onSelectPlatform,
+}: {
+  anchor?: RefObject<HTMLDivElement | null>;
+  onSelectPlatform?: (platform: Platform) => void;
+}) {
   const { t } = useTranslation();
   return (
     <DropdownMenu>
@@ -81,7 +89,7 @@ export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | n
           return (
             <DropdownMenuItem
               key={id}
-              render={<a href={`${DOWNLOAD_PATH}?os=${id}#server`} onClick={jumpToSection("server")} />}
+              render={<a href={`${DOWNLOAD_PATH}?os=${id}#server`} onClick={jumpToSection("server", onSelectPlatform ? () => onSelectPlatform(id) : undefined)} />}
               data-testid={`hero-os-${id}`}
               className={cn(MENU_ITEM, "items-start")}
             >

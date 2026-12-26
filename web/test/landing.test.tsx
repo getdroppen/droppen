@@ -43,7 +43,7 @@ function draw(lng: string, { signedIn = false, signup }: { signedIn?: boolean; s
   );
 }
 
-const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 
 test("the landing page leads with what you get, in zh-CN first", () => {
   const html = draw("zh-CN");
@@ -51,7 +51,7 @@ test("the landing page leads with what you get, in zh-CN first", () => {
   for (const line of [
     // The selling points: Drive Claude Code/Codex from your phone, needs-you list, code only you can read.
     "用手机控制 Claude Code、Codex 和其他编程 Agent。",
-    "它们仍在你自己的 Mac 或 Linux 电脑上运行",
+    "你的 Agent 仍在你自己的 Mac 或 Linux 电脑上运行",
     "需要你的会话，跨电脑汇总",
     "安全与端到端加密",
     // The deep sections, each headed by what it gets you.
@@ -216,12 +216,23 @@ test("the hero is its action, not a screenshot: only supported coding agents are
     }
     assert.doesNotMatch(text(hero), /Cursor|Copilot|Windsurf|Devin/, `${lng}: unsupported agents are not listed`);
   }
-  const en = text(draw("en"));
+  const enHtml = draw("en");
+  const en = text(enHtml);
   assert.ok(en.includes("Drive Claude Code, Codex, and other coding agents from your phone."));
-  assert.ok(en.includes("Planned: $10 / month · not on sale yet"));
+  assert.ok(en.includes("Your agents keep running on your own Mac or Linux machine, headless servers included."));
+  assert.match(enHtml, /<span class="whitespace-nowrap">End-to-end encrypted\.<\/span>/);
+  assert.ok(en.includes("and agents that speak ACP"));
+  assert.ok(en.includes("Add instructions while an agent works, or stop it. Claude Code asks before most commands, and can ask you questions; by default (acceptEdits), project file edits apply without asking — pick “default” to approve those too. Codex runs commands and edits in its workspace sandbox without asking, and only asks for some MCP tools. Other agents ask when they choose to."));
+  assert.ok(en.includes("Remove a lost device from another one: the keys it held are replaced, and it cannot read anything written once your computers have seen the removal."));
+  assert.ok(en.includes("Not on sale yet"));
   assert.ok(en.includes("Join the Pro waitlist"));
   assert.ok(en.includes("Droppen is an independent project, not affiliated with or endorsed by Anthropic, OpenAI or Google."));
-  assert.ok(en.includes("There is no setting that turns this off."));
+  assert.ok(
+    en.includes(
+      "Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub, so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder.",
+    ),
+  );
+  assert.ok(en.includes("There is no setting in the app that turns this off."));
 });
 
 test("the hero is the first thing on the page: the beta caveat sits in the security section, never above the hero", () => {

@@ -15,7 +15,7 @@ import { atLimit, HOSTS_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
 import { CapsLabel } from "@/components/ui/caps-label";
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
-import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, MANUAL_JOIN_GUIDE_URL, otherHub } from "@/features/landing/get-droppen";
+import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, MANUAL_JOIN_GUIDE_URL, otherHub, RELEASES_URL } from "@/features/landing/get-droppen";
 import { freshLimit } from "@/lib/hub/me";
 import { fileLink, useLatestRelease } from "@/features/landing/release-files";
 import { publicHref } from "@/features/landing/route";
@@ -402,6 +402,16 @@ export function AddComputer({
                 <a {...fileLink(latest?.files.macos)} data-testid="add-app-download" className={cn(secondary, "inline-flex items-center gap-1.5")}>
                   <DownloadSimpleIcon className="size-3.5" />
                   {t("Download Droppen App (macOS)")}
+                </a>
+                <a
+                  href={latest?.releasesPage ?? RELEASES_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="add-app-download-linux"
+                  className={cn(secondary, "inline-flex items-center gap-1.5")}
+                >
+                  <DownloadSimpleIcon className="size-3.5" />
+                  {t("Linux desktop (AppImage / .deb)")}
                 </a>
                 <a href={publicHref(downloadHref("macos-app"))} target="_blank" rel="noopener" data-testid="add-download-link" className={cn(quiet, "inline-flex items-center gap-1.5")}>
                   {t("download page")}

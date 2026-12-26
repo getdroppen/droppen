@@ -7,7 +7,7 @@ import { type SignupMode, type WaitlistPlan } from "@/lib/hub/api-views";
 import type { WaitlistApi } from "@/lib/hub/waitlist";
 import { cn } from "@/lib/cn";
 import "./copy";
-import { DocumentHead, FaqAccordion, PublicLayout, RecommendedBadge, Section, SectionHead, SUBHEAD, usePageMeta } from "./page-kit";
+import { DocumentHead, FaqAccordion, PublicLayout, Section, SectionHead, SUBHEAD, usePageMeta } from "./page-kit";
 import { gb, PLAN_NUMBERS, PRO_PRICE, THROTTLED_KB_PER_SEC, yearlySaving } from "./pricing-plans";
 import { SIGNUP_COPY } from "./signup-copy";
 import { type WaitlistState, WaitlistForm } from "./waitlist";
@@ -21,24 +21,20 @@ const SECTION_SPACING = "py-20 max-md:py-14";
 function PlanHead({
   testId,
   name,
-  recommended,
   price,
   unit,
   note,
 }: {
   testId: string;
   name: string;
-  recommended?: boolean;
   price: string;
   unit?: string;
   note: string;
 }) {
-  const { t } = useTranslation();
   return (
     <div data-testid={testId} role="group" aria-labelledby={`${testId}-name`} className="flex min-w-0 flex-col items-center gap-4 text-center">
       <div className="flex min-h-6 flex-wrap items-center justify-center gap-2">
         <h3 id={`${testId}-name`} className={SUBHEAD}>{name}</h3>
-        {recommended && <RecommendedBadge>{t("Recommended")}</RecommendedBadge>}
       </div>
       <p className="flex flex-wrap items-baseline justify-center gap-2">
         <span className="text-4xl leading-none font-semibold tracking-tight text-fg tabular-nums">{price}</span>
@@ -69,7 +65,7 @@ function Plans({ signup }: { signup: SignupMode }) {
     },
     {
       title: t("Offline copy storage"),
-      detail: t("When full, offline copies stop updating"),
+      detail: t("Near the limit, the oldest copies are removed; when full, copies stop updating."),
       values: [t("None"), t("{{n}} GiB", { n: gb(free.storageBytes) }), t("{{n}} GiB", { n: gb(pro.storageBytes) })],
     },
     {
@@ -127,7 +123,6 @@ function Plans({ signup }: { signup: SignupMode }) {
                     <PlanHead
                       testId="plan-pro"
                       name="Pro"
-                      recommended
                       price={`$${PRO_PRICE.monthly}`}
                       unit={t("USD / month")}
                       note={t("Not on sale yet · planned ${{price}} a year (save {{saving}}%)", { price: PRO_PRICE.yearly, saving: yearlySaving() })}
