@@ -2,17 +2,16 @@ import { devices, expect, test } from "@playwright/test";
 import { API, APP, HOSTS, HUB_WS, SITE, cspSources, indexedDbNames, waitForHub, webauthnPolicy } from "./helpers";
 
 /**
- * `www.droppen.test`: the real site-role build. The hub's marker is in the
- * shell (it is the same build), but `/.well-known/droppen-hub` puts the page
- * in site mode: public pages only, no key store, no service worker, WebAuthn
- * denied by policy, and every way into the app absolute to `my.`.
+ * `www.droppen.test`: the real site-role build. The hub's marker is in its
+ * pages, but they are the public pages only, each drawn into a file of its
+ * own: no key store, no service worker, WebAuthn denied by policy, and every
+ * way into the app absolute to `my.`.
  */
 test.describe("site on www.", () => {
   test("is site mode: the hub marker, and only the HTTP API in connect-src", async ({ page }) => {
     const response = await page.goto(`${SITE}/`);
     expect(response?.status()).toBe(200);
     await expect(page.locator('meta[name="droppen-hub"]')).toHaveAttribute("content", HUB_WS);
-    // The site host's own answer settles the host mode to `site`.
     await expect(page.locator('[data-testid="landing"]')).toBeVisible();
 
     const csp = (await response?.headerValue("content-security-policy")) ?? "";
@@ -67,6 +66,26 @@ test.describe("site on www.", () => {
     expect(state.registrations).toEqual([]);
     expect(state.names).not.toContain("rh-e2e");
     expect(await indexedDbNames(page)).not.toContain("rh-e2e");
+  });
+
+  test("a page is a file of its own, the app's paths go to my., and any other path is a 404", async ({ page }) => {
+    const get = async (path: string) => {
+      const response = await page.request.get(`${SITE}${path}`, { maxRedirects: 0 });
+      return { status: response.status(), location: response.headers().location, text: await response.text() };
+    };
+    for (const path of ["/pricing", "/pricing/", "/pricing?from=e2e"]) {
+      const { status, text } = await get(path);
+      expect(status, path).toBe(200);
+      expect(text).toContain(`<link rel="canonical" href="${SITE}/pricing" />`);
+      expect(text).toMatch(/<h1[ >]/);
+    }
+    expect(await get("/sessions/a%20b/c?x=1")).toMatchObject({ status: 302, location: `${APP}/sessions/a%20b/c?x=1` });
+    expect(await get("/pricing.html?from=e2e")).toMatchObject({ status: 307, location: "/pricing?from=e2e" });
+    for (const path of ["/no/such/page", "/_redirects", "/_headers"]) {
+      const none = await get(path);
+      expect(none.status, path).toBe(404);
+      expect(none.text).toContain("Page not found");
+    }
   });
 
   test("app links are absolute to my.", async ({ page }) => {

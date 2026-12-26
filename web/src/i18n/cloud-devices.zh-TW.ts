@@ -133,8 +133,13 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "Not available yet: update Droppen on {{hosts}} first.": "暫不可用：請先更新 {{hosts}} 上的 Droppen。",
   "Not available yet: Droppen turns this on once it is updated on every device of the account that runs AI.": "暫不可用：帳號裡每台可執行 AI 的裝置的 Droppen 都更新後才會開放。",
   "show a one-time code": "顯示一次性註冊碼",
-  "It installs or updates Droppen there and adds that device to your account with this code.": "它會在那台裝置上安裝或更新 Droppen，並用這個註冊碼把裝置加入你的帳號。",
-  "Droppen already running there, installed some other way? Give it the code on standard input instead:": "那台裝置上已經用別的方式執行著 Droppen？改為透過標準輸入把註冊碼交給它：",
+  "Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service.":
+    "已經在那台裝置上用安裝腳本裝過？直接執行這條指令：它會更新 Droppen、加入你的帳號、保留資料，並重新啟動服務。",
+  "Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.":
+    "在那台裝置上用的是 Droppen 應用程式？請改從它的 設定 → 存取 → Droppen → 登入 Droppen 登入。",
+  "Set up by hand there? Follow the steps in the {{guide}}.":
+    "手動安裝的？請按{{guide}}裡的步驟操作。",
+  "install guide": "安裝說明",
   "The install command starts Droppen there by itself; a server started some other way connects once it restarts.": "安裝指令會自動在那台裝置上啟動 Droppen；用別的方式啟動的伺服器，重新啟動後就會連上。",
   "Limit reached for devices that can run AI ({{n}})": "可執行 AI 的裝置已達上限（{{n}} 台）",
   "update Droppen on these devices first: {{hosts}}": "請先更新這些裝置上的 Droppen：{{hosts}}",
@@ -189,7 +194,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的金鑰驗證未通過，不會使用",
   "pairing stopped": "配對已中止",
   "start again": "重新開始",
-  "On a device already in this account, open my devices → add a browser or phone → enter a code, and type:": "在已加入此帳號的裝置上，開啟「我的裝置 → 新增瀏覽器或手機 → 輸入數字碼」，輸入：",
+  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:": "在已加入此帳號的裝置上，開啟 {{app}} → 我的裝置 → 新增裝置 → 新增瀏覽器或手機 → 輸入數字碼，輸入：",
   "code entered on the other device; waiting for it to confirm…": "另一台裝置已輸入數字碼，等待它確認…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待輸入數字碼：還剩 {{time}}，僅限一次",
@@ -231,7 +236,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen 沒有接受這個電子郵件地址：請檢查後再試",
   "Droppen did not accept what was typed: check it and try again": "Droppen 沒有接受這次輸入：請檢查後再試",
   "the other device said the code was wrong? start again": "另一台裝置提示數字碼錯誤？重新開始",
-  "On a device already in this account, open my devices → add a browser or phone, and scan this code — or paste its text there.": "在已加入此帳號的裝置上，開啟「我的裝置 → 新增瀏覽器或手機」，掃描這個 QR 碼，或貼上它的文字。",
+  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.": "在已加入此帳號的裝置上，開啟 {{app}} → 我的裝置 → 新增裝置 → 新增瀏覽器或手機，掃描這個 QR 碼，或貼上它的文字。",
   "pairing code for this device": "本裝置的配對 QR 碼",
   "copy the text": "複製文字",
   "waiting for the other device…": "等待另一台裝置…",

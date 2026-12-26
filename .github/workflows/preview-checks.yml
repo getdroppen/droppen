@@ -28,8 +28,10 @@ on:
       - ".nvmrc"
       - "e2e/package.json"
       - "e2e/preview-tests/**"
+      - "e2e/server/static.mjs"
       - "scripts/preview-shots.mjs"
       - "scripts/check-preview-boundary.mjs"
+      - ".github/scripts/install-playwright.sh"
       - ".github/workflows/preview-checks.yml"
 
 permissions: {}
@@ -61,7 +63,8 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package.json', 'pnpm-lock.yaml') }}
       - name: Install Playwright Chromium
-        run: pnpm --filter @droppen/e2e exec playwright install --with-deps chromium
+        timeout-minutes: 7
+        run: bash .github/scripts/install-playwright.sh chromium
       - name: Capture desktop preview screenshots (light + dark)
         id: shots
         run: pnpm preview:shots --viewport desktop --workers 4 --out "${RUNNER_TEMP}/preview-shots"
@@ -104,7 +107,8 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-webkit-${{ runner.os }}-${{ hashFiles('e2e/package.json', 'pnpm-lock.yaml') }}
       - name: Install Playwright Chromium and WebKit
-        run: pnpm --filter @droppen/e2e exec playwright install --with-deps chromium webkit
+        timeout-minutes: 7
+        run: bash .github/scripts/install-playwright.sh chromium webkit
       - name: Run preview Playwright specs (shard ${{ matrix.shard }}/3)
         run: pnpm --filter @droppen/e2e exec playwright test --config preview-tests/playwright.config.ts --shard=${{ matrix.shard }}/3
       - name: Upload Playwright traces on failure

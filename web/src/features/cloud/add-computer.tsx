@@ -15,7 +15,7 @@ import { atLimit, HOSTS_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
 import { CapsLabel } from "@/components/ui/caps-label";
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
-import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, otherHub, stdinEnrollCommand } from "@/features/landing/get-droppen";
+import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, MANUAL_JOIN_GUIDE_URL, otherHub } from "@/features/landing/get-droppen";
 import { freshLimit } from "@/lib/hub/me";
 import { fileLink, useLatestRelease } from "@/features/landing/release-files";
 import { publicHref } from "@/features/landing/route";
@@ -225,7 +225,7 @@ export function CodeRoundView({
   // user of that device could read (`ps`); the installer hands it to the
   // server on standard input.
   const command = codeInstallCommand(code, hubUrl);
-  const stdinCommand = stdinEnrollCommand(code, hubUrl);
+  const manualGuideParts = t("Set up by hand there? Follow the steps in the {{guide}}.", { guide: "\0" }).split("\0");
   return (
     <div data-testid="enroll-code" data-state={state.kind} className="grid md:grid-cols-2">
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
@@ -237,14 +237,25 @@ export function CodeRoundView({
         <div className="flex">
           <CopyButton text={command} label={t("copy command")} />
         </div>
-        <p className="text-2xs leading-4 text-muted">{t("It installs or updates Droppen there and adds that device to your account with this code.")}</p>
-        <p className="text-2xs leading-4 text-muted">{t("Droppen already running there, installed some other way? Give it the code on standard input instead:")}</p>
-        <code data-testid="enroll-stdin-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
-          {stdinCommand}
-        </code>
-        <div className="flex">
-          <CopyButton text={stdinCommand} label={t("copy command")} />
-        </div>
+        <p className="text-2xs leading-4 text-muted">
+          {t("Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service.")}
+        </p>
+        <p className="text-2xs leading-4 text-muted">
+          {t("Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.")}
+        </p>
+        <p className="text-2xs leading-4 text-muted">
+          {manualGuideParts[0]}
+          <a
+            href={MANUAL_JOIN_GUIDE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="enroll-manual-guide"
+            className="inline-flex min-h-[44px] items-center -my-3.5 text-fg underline underline-offset-2 hover:no-underline md:inline md:min-h-0 md:m-0"
+          >
+            {t("install guide")}
+          </a>
+          {manualGuideParts[1]}
+        </p>
       </div>
       <div className={cn(pad, "flex flex-col gap-3")}>
         <CapsLabel>{t("02 · waiting for it")}</CapsLabel>

@@ -12,7 +12,8 @@ import { SOURCE_URL, TextLink } from "../page-kit";
  * program), the links point at `main`; so they do when the answer does not
  * say the commit is this repository's (`repo: "getdroppen/droppen"`), since a
  * commit of another repository would lead nowhere here. Never asked in a
- * static render.
+ * static render, nor on a site host built ahead of time (`src/site`): that is
+ * files alone, and none of them says a commit.
  */
 
 const SOURCE_REPO = "getdroppen/droppen";
@@ -44,6 +45,7 @@ function askBuildCommit(): Promise<string | null> {
 function useSourceRev(): string {
   const [rev, setRev] = useState(() => known ?? "main");
   useEffect(() => {
+    if (import.meta.env?.MODE === "site") return;
     let live = true;
     void askBuildCommit().then((commit) => {
       if (live && commit) setRev(commit);

@@ -556,7 +556,7 @@ W 轮询到 `proved` 后检查两件事：证明成立；**并且**证明里的�
 1. 写钥环 `mk/A/0/<UK 轮>/<W>`；把 `MK_A` 交给 S 的 agent（与今天相同）。
 2. 若 A **非 admin**：把每台其它 host 的每一轮 `MK` 封给 A（信箱用途 2），A 才能控制它们、读它们的副本。若 A **是 admin**：改为把 `UK` 各轮封给 A（用途 1，与配对相同）。
 3. 为新链头签 `ATTEST`。
-4. 调用 `postMessage({t:"rh-link/done", v:1, nonce, account, email, device: "A"}, cb)`，2 秒后关窗。
+4. 调用 `postMessage({t:"rh-link/done", v:1, nonce, account, email, device: "A"}, cb)`，窗口留着，显示下一步，由用户关闭。
 
 **已注册的电脑（用命令行注册过的）**
 
@@ -1124,7 +1124,7 @@ crate 名不改。本机包名暂不改，只把 `[[bin]]` 改名为 `droppen`�
 | 环境变量 | 服务端自己的名字改为 `DROPPEN_*`；改名前的 `RH_*` / `REMOTE_HAND_*` 从 v0.2.135 起不再读（`APP_*` 不改） |
 | launchd | 已有的标签与 plist 不动；以后 `droppen service install` 只给新安装写 `app.droppen.<实例>.plist` |
 | 协议标识 | 不改：`rh/v1 …` 标签、`x-rh-*` 头、`"agent":"remote-hand"`、`rh-*` 存储名。三种码读的时候已经同时认 `DR1-`/`DRP1-`/`DRR1-`（和 `RH1-`/`RHP1-`/`RHR1-` 是同一个版本，大小写规则照旧），写出来的仍是 `RH1-`/`RHP1-`/`RHR1-`；什么时候改写新前缀见下面的切换顺序 |
-| 「添加能运行 AI 的电脑」的命令 | `droppen agent enroll …`，作为备用路径 |
+| 「添加能运行 AI 的电脑」的命令 | 一次性代码的安装命令；已用脚本装过的重跑同一条 |
 | Hub | 改名在 Hub 一侧完成，开源程序不受影响 |
 | 默认 Hub | 内置 `https://api.droppen.app`（v0.2.133 起；更早的版本是 `https://droppen.app`），用 `DROPPEN_HUB_DEFAULT` 可以改 |
 
@@ -1135,7 +1135,7 @@ crate 名不改。本机包名暂不改，只把 `[[bin]]` 改名为 `droppen`�
 1. 先改安装命令：「添加设备」对话框里那条 `DROPPEN_CODE=… sh` 命令，等认 `DR1-` 的版本成了 getdroppen/droppen 上的最新版，就可以写 `DR1-`，因为安装脚本总是下载最新版。例外是用 `DROPPEN_VERSION` 钉住旧版本的安装，它会拒绝这个码。
 2. 过一两个版本再改配对文本（`RHP1-` → `DRP1-`）。读它的是另一台设备上的页面，可能是缓存的旧页面或旧的 PWA，会说「不是配对码」；所以同时加一句提示，让对方刷新页面。
 3. 本机「登录 Droppen」弹窗交回本机页面的码，只在知道打开它的本机服务（agent）版本够新时才写 `DR1-`。旧的本机页面会把这条消息当成无效，直接忽略。
-4. 「用别的方式装的」那条从标准输入读码的命令（对方服务的版本不知道）放到最后，也可以一直不改。
+4. 手动安装设备的从标准输入读码命令（`docs/install.md#join-a-device-set-up-by-hand`，对方服务的版本不知道）放到最后，也可以一直不改。
 5. 中继令牌：Hub 先认（已经认了），中继都升级以后 Hub 才开始发 `DRR1-`。旧中继（改名前的版本）拿到 `DRR1-` 令牌时要另外设 `RH_RELAY_ID`；v0.2.135 起的中继改用 `DROPPEN_RELAY_ID`。只影响运营者。
 6. 永远不去掉对 `RH1-`/`RHP1-`/`RHR1-` 的接受。
 
@@ -1187,7 +1187,7 @@ droppen.app 网页适合随手打开；要高保障的人用本机界面或 Taur
 - **发版**（`scripts/release-public.sh`）：每个平台两个包。新包 `droppen-…` 里 `droppen` 是实体、`remote-hand-server` 是它的硬链接（tar 里只存一份数据；单独解出任何一个都是完整文件，符号链接单独解出来是悬空的）；旧包 `remote-hand-…` 和以前一样只有 `remote-hand-server`。`SHA256SUMS` 列全部。每个包都解开再查一遍：成员不多不少、每个程序与前面检查和冒烟过的二进制逐字节相同、标记/glibc/`$HOME` 路径等检查再跑一遍；新包里的 `droppen` 再冒烟一次（以新名字运行）。旧名资产至少发到 2027-01-31（`OLD_ASSETS_UNTIL`）。
 - **安装脚本**：先读 `SHA256SUMS`，列了新包就下新包（取 `droppen` 成员），否则（或下载失败）下旧包（取 `remote-hand-server`）。装出来的仍是 `<数据>/bin/remote-hand-server`，与以前完全相同；plist、systemd unit、数据目录一律不动。旁边建 `droppen -> remote-hand-server`（相对链接，自升级换文件后照样指向新的；已有一个不是链接的 `droppen` 就不动它，并提示）。打印给人敲的命令（改密码、最后的 `Command:`）用 `droppen`；手动启动的 `up -- serve` 命令仍用旧路径，脚本靠这个路径认出手动启动的监督进程。卸载时连这个链接一起删。只认旧资产名的旧版脚本照常能装，所以旧资产要继续发。
 - **网页里让人敲的命令**：`GET /api/auth/status` 加 `droppenPath`——运行中二进制旁边的 `droppen`（是同一个文件才算），否则二进制本身；家目录写成 `~`，因为这个接口不登录也能读，不把账户名放出去。登录页的提示与「设置 → 访问」里的 `user add` 用它（需要时加引号）；旧服务器没有这个字段，网页说 `remote-hand-server`。
-- **droppen.app「已经用别的方式装了」的 stdin 命令**：一直是 `~/.local/share/remote-hand/bin/remote-hand-server`。对面服务器的版本和来历都未知（还没进账户）；`<数据>/bin/droppen` 只由 0.2.125 起的安装脚本建，更早安装、之后只靠自升级的服务器没有它，不论现在是什么版本。这条路径每个安装都有，数据目录也不改名（`web/src/features/landing/get-droppen.ts`）。
+- **手动安装设备的 stdin 入网命令（`docs/install.md#join-a-device-set-up-by-hand`）**：页面不再直接展示这条命令，而是链接到安装文档的对应小节，命令仍一直写完整的 `~/.local/share/remote-hand/bin/remote-hand-server`。对面服务器的版本和来历都未知（还没进账户），手动安装通常也不在 `PATH` 上；`<数据>/bin/droppen` 只由 0.2.125 起的安装脚本建，更早安装、之后只靠自升级的服务器没有它，不论现在是什么版本。这条路径每个安装都有，数据目录也不改名。
 - **会话里的通知命令**：`PATH` 上只有 `droppen-notify`；脚本 `exec` 本服务器的 `notify` 子命令，技能写在 `$CLAUDE_CONFIG_DIR/skills/droppen-notify`。0.2.125 写下的旧 `rh-notify` 脚本按绝对路径调用同一个子命令，仍然可用，只是下次启动会话时不再重写。
 - **没做**：设置页的 `setup-code`、`open` 也改用 `droppenPath`；数据目录、`DROPPEN_*` 环境变量别名、`droppen service install` 留给以后。
 

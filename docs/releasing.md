@@ -128,16 +128,18 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    ```
 
    The run's commit (`gh run view <run-id> --json headSha`) should be the one
-   you tag. Hosted macOS runners are scarce at busy hours: a job left waiting
-   for one for about 15 minutes is cancelled by GitHub, which says nothing
-   about the checks. The hours before about 08:00 UTC have been quiet. If a
-   job is cancelled that way, start the run again later; if a check fails,
-   fix main before tagging.
+   you tag. Hosted macOS runners are scarce: a job left waiting for one for
+   about 15 minutes is cancelled by GitHub, which says nothing about the
+   checks. Start releases, dry runs, and manual `macos-nightly` runs during
+   00:00–07:00 UTC, which has had the lowest cancellation rate (virtually zero
+   before late December 2026, and still lower than 08:00–23:59 UTC during
+   capacity tight spots). If a release or pre-release job is cancelled for
+   runner capacity, wait at least 20 minutes before starting a re-run; if a
+   check fails, fix main before tagging.
 
-   The workflow also has a daily schedule (02:37 UTC in the file), but
-   GitHub starts this repository's scheduled runs many hours late, often more
-   than half a day, so that run tends to land in the busy hours, where it may
-   be cancelled, and can lag behind main. Its latest result
+   The workflow also has a daily schedule (18:37 UTC in the file, shifted
+   earlier because GitHub starts this repository's scheduled runs 6–7 hours
+   late, so most runs land in 00:00–07:00 UTC). Its latest result
    (`gh run list --workflow macos-nightly.yml --branch main --event schedule
    --limit 1`) is a hint at most, not a substitute for the run above. Once
    that run is green, tag:
@@ -248,13 +250,13 @@ request to a branch other than main is refused too.
 | job | runner | holds | what |
 |---|---|---|---|
 | `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's) |
-| `web` | Linux | nothing | the public web build, once, for every binary to embed |
+| `web` | Linux | nothing | the public web build, once, for every binary to embed; and the site host's build of the same source (`www.droppen.app`'s pages), which no binary embeds and `web-manifest.json` lists |
 | `tools` | Linux | nothing | cargo-about and tauri-cli for the build jobs: upstream's release files, each checked against `.github/release-tools.lock` (nothing built) |
 | `signer` | macOS | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests) and `droppen-update-manifest`, built from this repository's locked sources, for the `release` job |
 | `server-macos` | macOS ×2 | nothing | the server for aarch64 and x86_64, as `scripts/release-public.sh` builds it |
 | `server-linux` | Linux ×2 | nothing | the server for x86_64 and aarch64 (glibc 2.28): `scripts/build-linux-in-container.sh` in the image `scripts/build-linux.sh` pins |
 | `notices` | macOS | nothing | `THIRD_PARTY_NOTICES` of the server's files (`scripts/third-party-notices.sh`) and of the app (`desktop/third-party-notices.sh`, and `--platform linux` for the Linux app), beside the builds: cargo-about reads the locked dependency graph, not the binaries; then the web app built once more, on macOS, which must be `web`'s build byte for byte |
-| `stage` | macOS | nothing | `scripts/release-public.sh --prebuilt --web-dist --notices` with `web`'s build (not built again here: CI's `web-reproducible` checks that the build is reproducible, and `notices` that a macOS build gives the same bytes) and `notices`' file: macOS smoke tests (Apple silicon and Intel, under Rosetta), the universal binary, the tarballs and their checks (the binary checks on the programs in them, the tarballs in parallel), `SHA256SUMS`, `install.sh`, the INSTALL texts, `NOTES.md`, `web-manifest.json` (checked against the web build the binaries embed) |
+| `stage` | macOS | nothing | `scripts/release-public.sh --prebuilt --web-dist --site-dist --notices` with `web`'s builds (not built again here: CI's `web-reproducible` checks that the build is reproducible, and `notices` that a macOS build gives the same bytes) and `notices`' file: macOS smoke tests (Apple silicon and Intel, under Rosetta), the universal binary, the tarballs and their checks (the binary checks on the programs in them, the tarballs in parallel), `SHA256SUMS`, `install.sh`, the INSTALL texts, `NOTES.md`, `web-manifest.json` (checked against the web build the binaries embed) |
 | `smoke-linux` | Linux x86_64, Linux arm64 | nothing | both Linux tarballs, unpacked, on Debian 10 |
 | `desktop-arch` | macOS ×2 | nothing | `desktop/build.sh --arch aarch64` and `--arch x86_64`, each with that architecture's server from `server-macos` and the app's notices from `notices`, beside `stage` (unsigned, no DMG) |
 | `desktop` | macOS | nothing | `desktop/build.sh --from-apps`: the two apps' main programs fused with `lipo`, the staged universal server put in, sealed ad hoc and checked as a build (unsigned; nothing compiled) |

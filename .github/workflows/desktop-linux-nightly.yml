@@ -6,10 +6,10 @@ name: desktop-linux-nightly
 # then the smoke tests). What release.yml hands that workflow is made here the
 # same way: the web app and the Linux server of this commit for each
 # architecture (release.yml's web and server-linux), and the Linux app's
-# THIRD_PARTY_NOTICES (its notices job, on macOS, where cargo-about is pinned).
-# Kept out of ci.yml so pull requests do not wait 30+ minutes for uncached
-# multi-arch container builds; release.yml still runs desktop-linux.yml on
-# releases. Unsigned; nothing is published.
+# THIRD_PARTY_NOTICES (generated on ubuntu-latest with the pinned Linux
+# cargo-about). Kept out of ci.yml so pull requests do not wait 30+ minutes
+# for uncached multi-arch container builds; release.yml still runs
+# desktop-linux.yml on releases. Unsigned; nothing is published.
 on:
   schedule:
     - cron: "0 0 * * *"
@@ -70,7 +70,7 @@ jobs:
           retention-days: 3
 
   desktop-linux-notices:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
       sha: ${{ steps.pack.outputs.sha }}
@@ -86,7 +86,7 @@ jobs:
         id: pack
         run: |
           set -euo pipefail
-          .github/scripts/fetch-release-tool.sh cargo-about "$RUNNER_TEMP/tools"
+          .github/scripts/fetch-release-tool.sh cargo-about "$RUNNER_TEMP/tools" x86_64-unknown-linux-musl
           export PATH="$RUNNER_TEMP/tools/bin:$PATH"
           npm install -g "pnpm@$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' package.json)"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
@@ -95,8 +95,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out/desktop-linux"
           desktop/third-party-notices.sh --platform linux "$GITHUB_WORKSPACE" "$RUNNER_TEMP/out/desktop-linux/THIRD_PARTY_NOTICES" \
             "$crate" "$crate" "$(git rev-parse --short HEAD)"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/notices.tar" -C "$RUNNER_TEMP/out" desktop-linux/THIRD_PARTY_NOTICES
-          echo "sha=$(shasum -a 256 "$RUNNER_TEMP/notices.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+          tar -cf "$RUNNER_TEMP/notices.tar" -C "$RUNNER_TEMP/out" desktop-linux/THIRD_PARTY_NOTICES
+          sha=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$RUNNER_TEMP/notices.tar"; else shasum -a 256 "$RUNNER_TEMP/notices.tar"; fi | cut -d' ' -f1)
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notices

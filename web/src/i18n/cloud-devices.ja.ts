@@ -133,8 +133,13 @@ export const cloudDevicesJa: Record<string, string> = {
   "Not available yet: update Droppen on {{hosts}} first.": "まだ使えません：先に {{hosts}} の Droppen を更新してください。",
   "Not available yet: Droppen turns this on once it is updated on every device of the account that runs AI.": "まだ使えません：アカウントの AI を実行できるすべてのデバイスの Droppen が更新されると使えるようになります。",
   "show a one-time code": "ワンタイムコードを表示",
-  "It installs or updates Droppen there and adds that device to your account with this code.": "そのデバイスに Droppen をインストール（または更新）し、このコードでデバイスをアカウントに追加します。",
-  "Droppen already running there, installed some other way? Give it the code on standard input instead:": "別の方法でインストールした Droppen がすでに動いていますか？代わりに標準入力でコードを渡してください：",
+  "Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service.":
+    "そのデバイスにインストールスクリプトで導入済みの場合は、このコマンドを実行してください。Droppen を更新し、アカウントに追加して、データを残したままサービスを再起動します。",
+  "Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.":
+    "そのデバイスで Droppen アプリを使っている場合は、アプリの 設定 → アクセス → Droppen → Droppen にサインイン からサインインしてください。",
+  "Set up by hand there? Follow the steps in the {{guide}}.":
+    "手動でセットアップした場合は、{{guide}}の手順に従ってください。",
+  "install guide": "インストールガイド",
   "The install command starts Droppen there by itself; a server started some other way connects once it restarts.": "インストールコマンドがそのデバイスで Droppen を自動的に起動します。別の方法で起動したサーバーは、再起動すると接続します。",
   "Limit reached for devices that can run AI ({{n}})": "AI を実行できるデバイスが上限（{{n}} 台）に達しています",
   "update Droppen on these devices first: {{hosts}}": "先にこれらのデバイスの Droppen を更新してください：{{hosts}}",
@@ -189,7 +194,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "届いた鍵を検証できませんでした。使用しません",
   "pairing stopped": "ペアリングを中止しました",
   "start again": "やり直す",
-  "On a device already in this account, open my devices → add a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで「マイデバイス → ブラウザかスマートフォンを追加 → コードを入力」を開き、次を入力してください：",
+  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 → コードを入力 を開き、次を入力してください：",
   "code entered on the other device; waiting for it to confirm…": "もう一方のデバイスでコードが入力されました。確認を待っています…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "コードの入力を待っています：残り {{time}}、1 回限り",
@@ -231,7 +236,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen はこのメールアドレスを受け付けませんでした。確認してもう一度お試しください",
   "Droppen did not accept what was typed: check it and try again": "Droppen が入力を受け付けませんでした。確認してもう一度お試しください",
   "the other device said the code was wrong? start again": "もう一方のデバイスでコードが違うと表示されましたか？やり直す",
-  "On a device already in this account, open my devices → add a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで「マイデバイス → ブラウザかスマートフォンを追加」を開き、このコードを読み取るか、テキストを貼り付けてください。",
+  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 を開き、このコードを読み取るか、テキストを貼り付けてください。",
   "pairing code for this device": "このデバイスのペアリング用 QR コード",
   "copy the text": "テキストをコピー",
   "waiting for the other device…": "もう一方のデバイスを待っています…",

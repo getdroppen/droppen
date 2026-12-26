@@ -13,8 +13,8 @@ holds a key that can decrypt your sessions, terminals or files: the design
 assumes a malicious Hub, and the guarantees that matter are checked by the open
 code in this repository. [`docs/hub-api/`](hub-api/README.md) documents the
 whole API this code uses, and the code relies on nothing else of the Hub.
-droppen.app also serves the web app, built from `web/`; [What holds](#what-holds)
-says how to check it.
+[What holds](#what-holds) says who delivers the web app and the installer, and
+how to check them.
 
 ## What holds
 
@@ -76,10 +76,29 @@ says how to check it.
 
   It never sees keys, transcripts, terminal input or output, or file names and
   contents.
-- **The web app at droppen.app is delivered by the Hub.** It is a reproducible
-  build of `web/` with a per-file hash manifest on every release, and
-  `node scripts/verify-web.mjs` checks what the site serves. That cannot rule out a targeted one-off delivery; for high
-  assurance use the local web app or the desktop app.
+- **Whoever delivers the web app could change it.** Cloudflare builds
+  `my.droppen.app` and `www.droppen.app` from this repository's `main` branch on
+  GitHub and serves them ([web-deploy.md](web-deploy.md), in Chinese).
+  `droppen.app` is the Hub's own address: it sends visitors on to
+  `www.droppen.app`, and still answers some of the app's older addresses with the
+  web app of a release. A page changed at any of these places, or by someone with
+  access to our accounts there, could use the keys your browser holds, and
+  end-to-end encryption does not prevent that. The web app is a reproducible
+  build of `web/`, and `node scripts/verify-web.mjs` compares what a site serves
+  at that moment with a release, or with your own build of `main`
+  ([web-integrity.md](web-integrity.md), in Chinese). It cannot rule out a
+  changed page sent once to one person; for high assurance use the local web app
+  or the desktop app.
+- **The one-line installer comes from the Hub.** `droppen.app/install.sh` is
+  served by the Hub, and the release key it checks downloads with is written
+  inside that script, so whoever replaces the script replaces the check.
+  `/.well-known/droppen-build` comes from the same Hub and proves nothing against
+  it. The Hub's download links, `droppen.app/dl/…`, redirect to GitHub and could
+  be pointed elsewhere.
+  [Install without trusting Droppen Hub](install.md#install-without-trusting-droppen-hub)
+  takes the script from the GitHub release instead. The Hub cannot change a
+  desktop app that is already installed, or its updates: the Mac app and the
+  AppImage take updates from GitHub and check them with a key built into the app.
 - **Releases are attested.** Every release file has a build provenance
   attestation that ties it to this repository's release workflow and its tag:
   [Verify a download](install.md#verify-a-download).
@@ -88,16 +107,94 @@ Droppen is in beta: its encryption design has had internal security reviews,
 not an external audit. Report a flaw privately, as
 [SECURITY.md](../SECURITY.md) describes.
 
+## Sessions that approve for you
+
+Droppen gives every session it runs tools to work with the other sessions on
+the same computer (`droppen-agents`). By default they let a session approve in
+your place:
+
+- it can answer another session's permission prompt or question. It can allow
+  a prompt once or deny it, never for good, and never one of its own;
+- it can start a session in a permission mode that skips every check
+  (`bypassPermissions`, `full-access`, `turbo` and the like) by naming that
+  mode.
+
+Changing this needs a version newer than v0.2.162. Older versions, v0.2.162
+included, ignore the setting below and give no error. After the restart, look
+for `[agents] approvals is off` in the server log: without that line, nothing
+has changed.
+
+To keep both for people, create `~/configurations/application.toml` on that
+computer, or add this to it:
+
+```toml
+[agents]
+approvals = "off"
+```
+
+Then restart Droppen there. Terminals and Claude Code and Codex sessions keep
+running through that; a turn of any other agent is cut short, and its session
+goes on with your next message.
+
+| Installed with | Restart |
+|---|---|
+| the desktop app (macOS, Linux) | choose *Quit Droppen* in its menu bar or tray menu, then open it again; closing the window is not enough where that icon is there |
+| `install.sh` on macOS | `launchctl kickstart -k gui/$(id -u)/app.droppen.server` |
+| `install.sh` on Linux | `systemctl --user restart droppen` |
+| `install.sh --system` on Linux | `sudo systemctl restart droppen` |
+
+The server log then says `[agents] approvals is off`. The server reads the file
+from the directory it starts in, which is your home directory with each of
+these, so it holds for every Droppen server you run from there.
+`APP_AGENTS__APPROVALS=off` in the server's environment does the same and wins
+over the file, but the desktop app hands no `APP_*` variable on to its server.
+The booleans `true` and `false` do as well. Any other word counts as `off`, with
+a warning in the log. Keep the quotes: `approvals = off` is not valid TOML, and
+the server does not start with it.
+
+While it is off:
+
+- a session that answers another's prompt, to allow or to deny, is refused and
+  told that a person has to do it. The prompt stays open, sessions can still
+  see it, and you answer it in Droppen from any device, as before;
+- a session cannot start one in a mode that skips checks, or in one Droppen
+  does not know. Naming no mode gives a safe default, as before;
+- a session that starts an ACP agent cannot name a mode at all. An agent's
+  modes are its own, and Droppen does not know which of them ask: in some,
+  `auto` asks before nothing. Naming no mode leaves the agent in the one it
+  starts in by itself;
+- each refusal is in the audit log (`agent_audit_log` in the instance's
+  `state.db`), up to 20 a minute for one session.
+
+A schedule that a session makes with such a mode waits for a person's approval
+whether this is on or off. One that names no mode does not, and still starts an
+ACP agent in the agent's own `auto` mode where it has one.
+
+This is not a sandbox. It does not stop:
+
+- a message to a session that skips its checks already, because you started it
+  that way or a session did before you turned this off: it still acts on what
+  other sessions send it;
+- an ACP agent whose own settings have it start without asking: it does not
+  ask in a session started here either;
+- a session that interrupts or archives another. That withdraws the other's
+  open prompts, and allows nothing;
+- a program that runs as you, a session's own commands included, from changing
+  this file or Droppen's database.
+
 ## Design documents
 
-In Chinese, apart from the Hub API:
+The current description of the key model, the protocol and the threat model is
+[droppen.app/security](https://www.droppen.app/security).
+[hub-api/](hub-api/README.md) documents, in English, every Hub route and message
+this code uses. The rest of the design notes are in Chinese:
 
 - [local-aggregator.md](local-aggregator.md): the three programs, the
   open-source boundary, signing in from the local settings, the local gateway.
-- [cross-machine-architecture.md](cross-machine-architecture.md): the key
-  model, the protocol, what the Hub can see, and the threat model (§7).
 - [passkeys.md](passkeys.md): signing in to the Hub with a passkey, and the
   optional passkey unlock for new devices.
 - [web-integrity.md](web-integrity.md): what the web app check proves and what
   it does not.
-- [hub-api/](hub-api/README.md): every Hub route and message this code uses.
+- [cross-machine-architecture.md](cross-machine-architecture.md): the first
+  design draft, from October 2026. Parts of it are out of date; it is kept for
+  the implementation notes that the code refers to.

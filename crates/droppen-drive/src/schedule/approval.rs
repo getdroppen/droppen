@@ -56,7 +56,8 @@
 //! somebody talked it into it. It is no sandbox: a process that runs as the
 //! same user can write to the instance's database, or use `crontab`. Nor does
 //! it look into prompts: a schedule with a safe permission may still ask its
-//! session to call `start_session` with a dangerous one, as any session may.
+//! session to call `start_session` with a dangerous one, as any session may
+//! unless `[agents] approvals` is off.
 //!
 //! [`Models::permission_is_known`]: droppen_provider::models::Models::permission_is_known
 
@@ -64,6 +65,7 @@ use std::time::SystemTime;
 
 use droppen_http::error::ApiError;
 use droppen_provider::ProviderRegistry;
+use droppen_sessions::Source;
 
 use super::model::{Body, ScheduleAction, ScheduleApproval, ScheduleApprovedRun, ScheduleStatus, ScheduleTrigger, StartSessionAction};
 use super::store::{iso_ms, ms, ms_of, Stored};
@@ -106,6 +108,13 @@ pub(crate) struct Write<'a> {
     providers: &'a ProviderRegistry,
 }
 
+/// Whether `permission` is a mode the CLI of `source` is known to have, and
+/// not one that drops the guard rails.
+pub(crate) fn permission_is_safe(providers: &ProviderRegistry, source: Source, permission: &str) -> bool {
+    let known = providers.models(source).is_some_and(|models| models.permission_is_known(permission));
+    known && !crate::composer_prefs::is_dangerous(permission)
+}
+
 /// Whether the sessions of `body` are known to keep their CLI's guard rails
 /// (see the [module](self)). Those of an action this binary does not know are
 /// not.
@@ -116,12 +125,7 @@ fn is_safe(body: &Body, providers: &ProviderRegistry) -> bool {
         None => return false,
     };
     match start.permission.0.as_deref() {
-        Some(permission) => {
-            let known = providers
-                .models(start.source)
-                .is_some_and(|models| models.permission_is_known(permission));
-            known && !crate::composer_prefs::is_dangerous(permission)
-        }
+        Some(permission) => permission_is_safe(providers, start.source, permission),
         None => !body.legacy_start,
     }
 }

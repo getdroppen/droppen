@@ -29,6 +29,8 @@ use crate::composer_prefs::ComposerChoice;
 use crate::routes::{answer_question, send_message, AnswerQuestion, AnswerValue, QuestionPath, SendMessage};
 use crate::Drive;
 
+/// `[agents] approvals`, on and off.
+mod approvals;
 /// A send's delivery, settled whatever becomes of its caller.
 mod delivery;
 /// Who hears that a schedule's runs fail, and what archiving a session leaves
@@ -104,6 +106,8 @@ struct HarnessConfig {
     live_block: Option<String>,
     interrupted_sessions: Vec<(Source, String)>,
     acp_permissions: HashMap<String, Vec<String>>,
+    /// The modes of an ACP agent its provider claims to know; the real one, none.
+    acp_known: Vec<String>,
     open_questions: HashMap<String, String>,
     fail_send: bool,
     fail_start: bool,
@@ -397,9 +401,22 @@ impl Models for MockProvider {
     fn accepted_efforts<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
         Box::pin(std::future::ready(None))
     }
-    // An ACP agent's modes are its own: nothing here knows them.
+    // As each CLI's own provider names them, so that a test here sees what a
+    // server does: Claude's without `default`, an ACP agent's not at all.
     fn permission_is_known(&self, permission: &str) -> bool {
-        self.source != Source::Acp && permission != "unheard-of"
+        if self.source == Source::Acp {
+            return self.cfg.lock().unwrap().acp_known.iter().any(|known| known == permission);
+        }
+        let known: &[&str] = match self.source {
+            Source::Claude => &["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"],
+            Source::Codex => &["auto", "workspace-write", "read-only", "full-access", "danger-full-access", "bypass-all"],
+            Source::Agy => &["accept-edits", "auto", "plan", "default", "turbo"],
+            Source::Acp => &[],
+        };
+        known.contains(&permission)
+    }
+    fn permission_asks_every_time(&self, permission: &str) -> bool {
+        self.source == Source::Claude && permission == "default"
     }
     fn account_model<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
@@ -755,7 +772,7 @@ fn register_mock(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegis
     let cfg = PENDING_CFG
         .with(|slot| slot.borrow_mut().take())
         .expect("test harness cfg installed before Drive::new");
-    for source in [Source::Claude, Source::Codex, Source::Acp] {
+    for source in [Source::Claude, Source::Codex, Source::Agy, Source::Acp] {
         providers.register(Arc::new(MockProvider {
             source,
             runs: Arc::new(MockRuns {
@@ -786,7 +803,7 @@ fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>)
     let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, LoopbackCredentials::none());
     let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
     let mut sources = TranscriptSources::default();
-    for source in [Source::Claude, Source::Codex, Source::Acp] {
+    for source in [Source::Claude, Source::Codex, Source::Agy, Source::Acp] {
         sources.register(Arc::new(MockReader { source, cfg: cfg.clone() }));
     }
     PENDING_CFG.with(|slot| *slot.borrow_mut() = Some(cfg.clone()));
@@ -1226,6 +1243,7 @@ async fn start_session_ignores_hops_and_each_caller_stays_held_to_its_start_quot
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     state.drive.agents.record_hop_for_test(Source::Claude, "boss", 40, Instant::now());
     let start = |caller: String| {
@@ -1908,6 +1926,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
 
     cfg.lock().unwrap().fail_start = true;
@@ -2310,6 +2329,7 @@ async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     for i in 2..=5 {
         let req_id = format!("q-rate-{i}");
@@ -2869,6 +2889,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     let env = |block: &str| Credential::Env(droppen_base::env_block::parse_env_block(block).expect("env block"));
     let accounts = &state.drive.accounts;

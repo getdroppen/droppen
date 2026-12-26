@@ -192,6 +192,34 @@ fn a_source_no_provider_runs_is_refused() {
     assert_eq!(claude.send_block(&row("acp", Some("fake"))).as_deref(), Some("no provider runs acp sessions"));
 }
 
+/// The permission modes a session may start another in while
+/// `[agents] approvals` is off, by the lists the CLIs' own providers have: each
+/// one that keeps the CLI's checks, and no other.
+#[test]
+fn with_approvals_off_a_session_starts_another_only_in_a_mode_that_keeps_the_checks() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let providers = providers(home.path());
+    let modes = [
+        "default", "auto", "plan", "acceptEdits", "dontAsk", "bypassPermissions", "workspace-write", "read-only", "full-access",
+        "danger-full-access", "bypass-all", "accept-edits", "turbo", "yolo", "Default", "",
+    ];
+    let starts: [(Source, &[&str]); 4] = [
+        (Source::Claude, &["default", "auto", "plan", "acceptEdits", "dontAsk"]),
+        (Source::Codex, &["auto", "workspace-write", "read-only"]),
+        (Source::Agy, &["default", "auto", "plan", "accept-edits"]),
+        (Source::Acp, &[]),
+    ];
+    for (source, expected) in starts {
+        let allowed: Vec<&str> =
+            modes.into_iter().filter(|mode| droppen_drive::testing::starts_with_approvals_off(&providers, source, mode)).collect();
+        assert_eq!(allowed, expected, "{source}");
+    }
+    // No schedule may name Claude's `default` still: nobody would be there to
+    // answer.
+    let claude = providers.models(Source::Claude).expect("Claude Code's models");
+    assert!(!claude.permission_is_known("default"));
+}
+
 /// An instant chat turns attachments away when no provider runs its source,
 /// and when a provider runs chats that cannot read them (none of the CLIs does
 /// now: Claude Code reads them with its one Read tool, Codex with its own

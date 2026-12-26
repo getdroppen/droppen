@@ -161,5 +161,19 @@ refused "an AppImage tool for macOS" linuxdeploy "$(lock linuxdeploy 07333c6 aar
 refused "apprun from another release" apprun "$(lock apprun old $L64 "$AR_X" "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/AppRun-x86_64")" $L64
 expect refused "a runtime that is not the pinned file" appimage-runtime "$(lock appimage-runtime 20251108 $A64 "$RT_X" "$RT/20251108/runtime-aarch64")" $A64
 
+# cargo-about on Linux uses upstream's x86_64-unknown-linux-musl archive; other tools and targets stay refused.
+LMUSL=x86_64-unknown-linux-musl
+ABOUT_LINUX_URL=https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.2/cargo-about-0.9.2-$LMUSL.tar.gz
+mkdir -p "$TMP/mk/cargo-about-0.9.2-$LMUSL"
+echo about-linux > "$TMP/mk/cargo-about-0.9.2-$LMUSL/cargo-about"
+tar -czf "$FILES/cargo-about-0.9.2-$LMUSL.tar.gz" -C "$TMP/mk" "cargo-about-0.9.2-$LMUSL"
+ABOUT_LINUX_SHA=$(sha "$FILES/cargo-about-0.9.2-$LMUSL.tar.gz")
+expect ok "cargo-about for Linux (x86_64-unknown-linux-musl)" cargo-about "$(lock cargo-about 0.9.2 $LMUSL "$ABOUT_LINUX_SHA" "$ABOUT_LINUX_URL")" $LMUSL
+installed cargo-about about-linux
+[ "$(downloaded)" = "$ABOUT_LINUX_URL" ] && pass || fail "downloaded $(downloaded), not $ABOUT_LINUX_URL"
+refused "cargo-about on x86_64-unknown-linux-gnu" cargo-about "$(lock cargo-about 0.9.2 $L64 "$ABOUT_LINUX_SHA" "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.2/cargo-about-0.9.2-$L64.tar.gz")" $L64
+refused "cargo-about on aarch64-unknown-linux-musl" cargo-about "$(lock cargo-about 0.9.2 aarch64-unknown-linux-musl "$ABOUT_LINUX_SHA" "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.2/cargo-about-0.9.2-aarch64-unknown-linux-musl.tar.gz")" aarch64-unknown-linux-musl
+refused "tauri-cli on x86_64-unknown-linux-musl" tauri-cli "$(lock tauri-cli 2.12.3 $LMUSL "$TGZ_SHA" "$TGZ_URL")" $LMUSL
+
 echo "fetch-release-tool: $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]
