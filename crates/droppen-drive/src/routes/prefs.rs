@@ -114,27 +114,17 @@ pub async fn put_composer_default(
         .map_err(|error| ApiError::bad_request(error.to_string()))
 }
 
-/// Query for `PUT /api/composer-prefs/{source}/{id}`.
-#[derive(Debug, Clone, Deserialize, Serialize, Schematic)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposerSessionQuery {
-    /// Change this session alone, and leave what a new one starts with as it is.
-    pub session_only: Option<bool>,
-}
-
-/// Update one session's entry, and the source default with it unless
-/// `sessionOnly` is set.
+/// Update one session's entry, and the source default with it.
 #[api(
     id = "put_composer_session",
     group = "prefs",
     summary = "Set a session's composer choice",
-    responses(200 = "Updated composer prefs (session entry + source default, unless `sessionOnly`)"),
+    responses(200 = "Updated composer prefs (session entry + source default)"),
     drop_default
 )]
 pub async fn put_composer_session(
     State(state): State<DriveState>,
     ApiPath((source, id)): ApiPath<(Source, String)>,
-    ApiQuery(query): ApiQuery<ComposerSessionQuery>,
     ApiJson(body): ApiJson<ComposerChoice>,
 ) -> Result<Json<ComposerPrefs>, ApiError> {
     if id.chars().count() > 200 {
@@ -142,12 +132,49 @@ pub async fn put_composer_session(
     }
     // Validate and persist BEFORE notifying the provider (L2): an invalid
     // permission (400) must never mutate a live process or offline transcript.
-    let (composer, rule) = (&state.drive.composer, state.drive.providers.model_rule(source));
-    let updated = match query.session_only {
-        Some(true) => composer.update_session(source, rule, &id, &body).await,
-        Some(false) | None => composer.update(source, rule, Some(&id), &body).await,
+    let updated = state
+        .drive
+        .composer
+        .update(source, state.drive.providers.model_rule(source), Some(&id), &body)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    session_picked(&state, source, &id, &body, &updated);
+    Ok(Json(updated))
+}
+
+/// Update one session's entry alone: what a new session starts with stays as
+/// it is.
+///
+/// A path of its own, not a query on `PUT /api/composer-prefs/{source}/{id}`:
+/// a server from before it refuses a path it does not have, and would ignore a
+/// query and change the default too.
+#[api(
+    id = "put_composer_session_only",
+    group = "prefs",
+    summary = "Set a session's composer choice, and no default",
+    responses(200 = "Updated composer prefs (session entry)"),
+    drop_default
+)]
+pub async fn put_composer_session_only(
+    State(state): State<DriveState>,
+    ApiPath((source, id)): ApiPath<(Source, String)>,
+    ApiJson(body): ApiJson<ComposerChoice>,
+) -> Result<Json<ComposerPrefs>, ApiError> {
+    if id.chars().count() > 200 {
+        return Err(ApiError::bad_request("session id is too long"));
     }
-    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let updated = state
+        .drive
+        .composer
+        .update_session(source, state.drive.providers.model_rule(source), &id, &body)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    session_picked(&state, source, &id, &body, &updated);
+    Ok(Json(updated))
+}
+
+/// Act on `body`, picked for session `id` and stored by now, as `updated` says.
+fn session_picked(state: &DriveState, source: Source, id: &str, body: &ComposerChoice, updated: &ComposerPrefs) {
     // Told to the session's process as well as stored: an ACP session going
     // into Turbo or out of it restarts its process with or without the
     // agent's skip-all flag, between turns, without waiting for a message.
@@ -155,7 +182,7 @@ pub async fn put_composer_session(
     // own pick, else the source default — so a Claude process is not switched
     // to the mode in place when that message restarts it anyway.
     if let Some(permission) = body.permission.as_deref() {
-        let session = state.drive.composer.session(source, &id);
+        let session = state.drive.composer.session(source, id);
         let default = updated.defaults.get(source.as_str());
         let picked = |field: fn(&ComposerChoice) -> Option<&str>| session.as_ref().and_then(field).or_else(|| default.and_then(field));
         let choice = droppen_provider::PickedChoice {
@@ -163,7 +190,7 @@ pub async fn put_composer_session(
             model: picked(|choice| choice.model.as_deref()),
             effort: picked(|choice| choice.effort.as_deref()),
         };
-        state.drive.providers.choice_picked(source, &id, choice);
+        state.drive.providers.choice_picked(source, id, choice);
     }
     // N6 + R3-G: a valid composer preference save clears ONLY the stale-setting
     // notice banners matching the fields actually updated, preserving unrelated
@@ -173,9 +200,8 @@ pub async fn put_composer_session(
             .drive
             .injections
             .host
-            .clear_notices_matching(source, &id, |msg| notice_cleared_by_choice(msg, &body));
+            .clear_notices_matching(source, id, |msg| notice_cleared_by_choice(msg, body));
     }
-    Ok(Json(updated))
 }
 
 /// Whether saving `choice` resolves notice `msg` (R3-G: never clears unrelated

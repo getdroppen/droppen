@@ -55,6 +55,8 @@ class Device {
   /** What stands in the way of the next change; the device's own answer without it. */
   onPut: () => Promise<Response | undefined> = async () => undefined;
   onMessage: () => Response = () => Response.json({});
+  /** Whether it can change a session alone, which came with a path of its own. */
+  sessionOnly = true;
   /** Whether the kept picks have come yet. */
   onPrefs: () => Promise<void> = async () => undefined;
   posted: Record<string, unknown>[] = [];
@@ -67,9 +69,10 @@ class Device {
         this.puts.push(`${url.pathname}${url.search} ${permission}`);
         const refusal = await this.onPut();
         if (refusal) return refusal;
-        const session = url.pathname.replace("/api/composer-prefs/", "");
+        const [, session, alone] = /^\/api\/composer-prefs\/(claude\/[^/]+)(\/session-only)?$/.exec(url.pathname) ?? [];
+        if (!session || (alone && !this.sessionOnly)) return Response.json({ error: "not found" }, { status: 404 });
         this.prefs = {
-          defaults: url.searchParams.get("sessionOnly") === "true" ? this.prefs.defaults : { claude: { permission } },
+          defaults: alone ? this.prefs.defaults : { claude: { permission } },
           sessions: { ...this.prefs.sessions, [session]: { permission } },
         };
         return Response.json(this.prefs);
@@ -185,7 +188,7 @@ test("pressing it changes this session alone, and says so once the device has", 
   await until("the offer", () => words(notice()).includes(OFFER));
 
   await press("use acceptEdits");
-  assert.deepEqual(device.puts, [`/api/composer-prefs/claude/${SESSION}?sessionOnly=true acceptEdits`]);
+  assert.deepEqual(device.puts, [`/api/composer-prefs/claude/${SESSION}/session-only acceptEdits`]);
   assert.equal(button("saving…")?.disabled, true);
   assert.doesNotMatch(words(notice()), /The permission is now/, "not before the device has it");
   assert.equal(prefs()?.defaults.claude?.permission, "auto", "a new session's, while it is on its way");
@@ -234,6 +237,31 @@ for (const [how, refuse, reason] of [
     await press("use acceptEdits");
     await until("the change", () => words(notice()).includes("The permission is now acceptEdits."));
     assert.equal(notice()!.querySelector("[data-permission-save-error]"), null);
+  });
+}
+
+for (const [how, answer] of [
+  ["does not have the path", async () => undefined],
+  // Its agent lets no path by that it does not know.
+  ["does not offer it", async () => Response.json({ error: "not_offered", message: "the device you reach does not offer that to other devices" }, { status: 403 })],
+] as const) {
+  test(`a device from before a session's mode could be changed alone, which ${how}, is left as it was and said to be too old`, async (t) => {
+    const device = new Device();
+    device.sessionOnly = false;
+    device.onPut = answer;
+    const before = structuredClone(device.prefs);
+    const { prefs } = await show(t, after(UNCHECKED_ERROR), device);
+    await until("the offer", () => button("use acceptEdits") !== undefined);
+    await press("use acceptEdits");
+    await until("the failure", () => notice()?.querySelector("[data-permission-save-error]") != null);
+    assert.equal(
+      words(notice()!.querySelector("[data-permission-save-error]")),
+      "The permission was not changed and is still auto: Droppen on this device is too old for this setting; update it first",
+    );
+    assert.deepEqual(device.prefs, before, "no other way was tried");
+    assert.deepEqual(prefs(), before);
+    assert.equal(device.puts.length, 1);
+    assert.ok(button("use acceptEdits"));
   });
 }
 

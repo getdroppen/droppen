@@ -478,7 +478,7 @@ function slowDevice(id: string) {
     /** The changes it was asked for, in order. */
     asked: [] as string[],
     /** The changes it has not answered. */
-    waiting: [] as { save: () => void; refuse: (reason: string) => void }[],
+    waiting: [] as { save: () => void; refuse: (reason: string, status?: number) => void }[],
     most: 0,
     /** Whether a change is saved as soon as it is asked for. */
     fast: false,
@@ -503,7 +503,7 @@ function slowDevice(id: string) {
               device.permission = permission;
               resolve(Response.json(device.prefs()));
             },
-            refuse: (reason) => resolve(Response.json({ error: reason }, { status: 500 })),
+            refuse: (reason, status = 500) => resolve(Response.json({ error: reason }, { status })),
           });
           device.most = Math.max(device.most, device.waiting.length);
         });
@@ -548,7 +548,7 @@ async function mountMenu(t: import("node:test").TestContext, id: string) {
 }
 
 /** The device's answer to the change it was asked for first, and what the page does with it. */
-async function answer(device: ReturnType<typeof slowDevice>, how: (change: { save: () => void; refuse: (reason: string) => void }) => void) {
+async function answer(device: ReturnType<typeof slowDevice>, how: (change: ReturnType<typeof slowDevice>["waiting"][number]) => void) {
   await act(async () => {
     how(device.waiting.shift()!);
     await sleep(60);
@@ -742,6 +742,16 @@ test("the mode another device chose meanwhile is what a failed pick goes back to
   await until("the failure", () => menu.error() !== null);
   assert.equal(menu.shown(), "plan");
   assert.match(menu.error()!, /reverted to plan: disk full/);
+});
+
+test("a 404 for a pick in the menu is told in the device's words", async (t) => {
+  const device = slowDevice("s-words");
+  const menu = await mountMenu(t, "s-words");
+  await menu.pick("auto");
+  await until("auto on its way", () => device.asked.length === 1);
+  await answer(device, (change) => change.refuse("no such agent", 404));
+  await until("the failure", () => menu.error() !== null);
+  assert.match(menu.error()!, /reverted to acceptEdits: no such agent/);
 });
 
 test("a pick the device made, its answer lost on the way, is not said to have failed", async (t) => {

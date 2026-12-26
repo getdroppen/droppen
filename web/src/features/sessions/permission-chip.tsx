@@ -64,6 +64,7 @@ export function usePermissionSave({
   liveTurbo?: TurboLive | null;
   residentPhase?: components["schemas"]["ResidentPhase"] | null;
 }) {
+  const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
@@ -107,16 +108,19 @@ export function usePermissionSave({
     networkMode: "always",
     mutationFn: async ({ permission, sessionOnly }: PermissionPick) => {
       const patch: ComposerChoice = { permission };
-      const res = scope
-        ? await api.PUT("/api/composer-prefs/{source}/{id}", {
-            params: { path: { source, id: scope }, ...(sessionOnly ? { query: { sessionOnly } } : {}) },
-            body: patch,
-          })
-        : await api.PUT("/api/composer-prefs/{source}", {
-            params: { path: { source } },
-            body: patch,
-          });
+      const ofSession = { params: { path: { source, id: scope ?? "" } }, body: patch };
+      const res = !scope
+        ? await api.PUT("/api/composer-prefs/{source}", { params: { path: { source } }, body: patch })
+        : sessionOnly
+          ? await api.PUT("/api/composer-prefs/{source}/{id}/session-only", ofSession)
+          : await api.PUT("/api/composer-prefs/{source}/{id}", ofSession);
       const rawError = "error" in res ? (res as { error?: unknown }).error : undefined;
+      // A device from before this path does not have it, and over the account's
+      // relay offers none it does not know. Its other path would set what a new
+      // session starts with too, so it is not tried.
+      if (sessionOnly && (res.response.status === 404 || new ApiError(rawError).code === "not_offered")) {
+        throw new Error(t("Droppen on this device is too old for this setting; update it first"));
+      }
       if (rawError) throw new ApiError(rawError);
       if (!res.response.ok) throw new Error(`HTTP ${res.response.status}`);
       return res.data;

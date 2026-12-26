@@ -1280,28 +1280,28 @@ async fn http_agent_post(addr: std::net::SocketAddr, path: &str, token: &str, bo
     (status, body.to_string())
 }
 
-/// 4. `sessionOnly` sets a mode for the one session: a new one starts as it
+/// 4. `…/session-only` sets a mode for the one session: a new one starts as it
 ///    would have, and another session is as it was.
 #[tokio::test]
 async fn a_mode_set_for_one_session_alone_changes_nothing_else() {
     let probe = Probe::start().await;
-    let put = |id: &'static str, query: &'static str, mode: &'static str| {
+    let put = |id: &'static str, rest: &'static str, mode: &'static str| {
         let probe = &probe;
         async move {
-            let path = format!("/api/composer-prefs/claude/{id}{query}");
+            let path = format!("/api/composer-prefs/claude/{id}{rest}");
             probe.send_ok("PUT", &path, json!({ "permission": mode }), 200).await
         }
     };
     put(CALLER_ID, "", "plan").await;
     put(OLD_SESSION_ID, "", "auto").await;
-    let answered = put(OLD_SESSION_ID, "?sessionOnly=true", "acceptEdits").await;
+    let answered = put(OLD_SESSION_ID, "/session-only", "acceptEdits").await;
     for prefs in [answered, probe.get_json("/api/composer-prefs").await] {
         let mode_of = |id: &str| prefs["sessions"][format!("claude/{id}")]["permission"].clone();
         assert_eq!(mode_of(OLD_SESSION_ID), "acceptEdits", "{prefs}");
         assert_eq!(mode_of(CALLER_ID), "plan", "{prefs}");
         assert_eq!(prefs["defaults"]["claude"]["permission"], "auto", "{prefs}");
     }
-    let prefs = put(OLD_SESSION_ID, "?sessionOnly=false", "acceptEdits").await;
-    assert_eq!(prefs["defaults"]["claude"]["permission"], "acceptEdits", "said out loud, as without it: {prefs}");
+    let prefs = put(OLD_SESSION_ID, "", "acceptEdits").await;
+    assert_eq!(prefs["defaults"]["claude"]["permission"], "acceptEdits", "the other path sets both: {prefs}");
     probe.stop().await;
 }
