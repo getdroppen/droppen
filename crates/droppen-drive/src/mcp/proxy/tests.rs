@@ -1450,30 +1450,110 @@ async fn a_hosted_answer_past_the_size_cap_ends_its_stream_with_an_error() {
     let hosting = Hosting::new("EXAMPLE_TOKEN=example-hosted-aaaaaaaa", 5);
     let (sid, _) = hosting.initialize(0).await;
     let hosted = hosting.hosts().get(&sid).expect("running");
-    let marker = hosting.dir.path().join("flooded");
-    let flood = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "flood", "arguments": {"count": 20, "size": 10 * 1024, "marker": marker}}});
-    let answers = hosted.exchange(&flood).await.expect("sent");
-    let limits = ProxyLimits {
-        max_response_bytes: 64 * 1024,
-        ..ProxyLimits::default()
-    };
-    let events = StdioEvents {
-        id: json!(7),
-        redactor: hosted_redactor(&hosting.state, &hosted),
-        permit: hosting.drive.mcp.proxy_permit("example-local").expect("a slot"),
-        server_id: "example-local".into(),
-        idle: Duration::from_secs(10),
-        limits,
-    };
-    let body = gotcha::axum::body::to_bytes(events.stream(answers), 1 << 20).await.expect("body");
-    let text = String::from_utf8_lossy(&body);
-    assert!(text.len() < 64 * 1024 + 20 * 1024, "{}", text.len());
-    assert!(
-        text.trim_end()
-            .ends_with(r#""error":{"code":-32603,"message":"the MCP server's answer is too large"}}"#),
-        "{}",
-        &text[text.len().saturating_sub(200)..]
-    );
+    let cases = [
+        (
+            json!(7),
+            concat!(
+                "event: message\n",
+                r#"data: {"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"the MCP server's answer is too large"}}"#,
+                "\n\n",
+            ),
+        ),
+        (
+            json!("req-\"中文\""),
+            concat!(
+                "event: message\n",
+                r#"data: {"jsonrpc":"2.0","id":"req-\"中文\"","error":{"code":-32603,"message":"the MCP server's answer is too large"}}"#,
+                "\n\n",
+            ),
+        ),
+        (
+            Value::Null,
+            concat!(
+                "event: message\n",
+                r#"data: {"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"the MCP server's answer is too large"}}"#,
+                "\n\n",
+            ),
+        ),
+    ];
+    for (idx, (id, expected_event)) in cases.into_iter().enumerate() {
+        let marker = hosting.dir.path().join(format!("flooded-{idx}"));
+        let flood = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "flood", "arguments": {"count": 20, "size": 10 * 1024, "marker": marker}}});
+        let answers = hosted.exchange(&flood).await.expect("sent");
+        let limits = ProxyLimits {
+            max_response_bytes: 64 * 1024,
+            ..ProxyLimits::default()
+        };
+        let events = StdioEvents {
+            id,
+            redactor: hosted_redactor(&hosting.state, &hosted),
+            permit: hosting.drive.mcp.proxy_permit("example-local").expect("a slot"),
+            server_id: "example-local".into(),
+            idle: Duration::from_secs(10),
+            limits,
+        };
+        let body = gotcha::axum::body::to_bytes(events.stream(answers), 1 << 20).await.expect("body");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.len() < 64 * 1024 + 20 * 1024, "{}", text.len());
+        let last_event = text
+            .strip_suffix("\n\n")
+            .expect("SSE trailing blank line")
+            .rsplit("\n\n")
+            .next()
+            .expect("last SSE event");
+        assert_eq!(format!("{last_event}\n\n"), expected_event);
+        hosting.until("flood to finish", |_| marker.exists()).await;
+        // Drain any remaining flood notifications before the next request opens.
+        let _ = hosting.call(&sid, "echo", json!({})).await.expect("drained");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hosted_request_that_times_out_ends_its_stream_with_an_error() {
+    let hosting = Hosting::new("EXAMPLE_TOKEN=example-hosted-aaaaaaaa", 5);
+    let (sid, _) = hosting.initialize(0).await;
+    let hosted = hosting.hosts().get(&sid).expect("running");
+    let cases = [
+        (
+            json!(7),
+            concat!(
+                "event: message\n",
+                r#"data: {"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"the MCP server did not answer in time"}}"#,
+                "\n\n",
+            ),
+        ),
+        (
+            json!("req-\"中文\""),
+            concat!(
+                "event: message\n",
+                r#"data: {"jsonrpc":"2.0","id":"req-\"中文\"","error":{"code":-32603,"message":"the MCP server did not answer in time"}}"#,
+                "\n\n",
+            ),
+        ),
+        (
+            Value::Null,
+            concat!(
+                "event: message\n",
+                r#"data: {"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"the MCP server did not answer in time"}}"#,
+                "\n\n",
+            ),
+        ),
+    ];
+    for (id, expected) in cases {
+        let silent = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "silent", "arguments": {}}});
+        let answers = hosted.exchange(&silent).await.expect("sent");
+        let events = StdioEvents {
+            id,
+            redactor: hosted_redactor(&hosting.state, &hosted),
+            permit: hosting.drive.mcp.proxy_permit("example-local").expect("a slot"),
+            server_id: "example-local".into(),
+            idle: Duration::from_millis(50),
+            limits: ProxyLimits::default(),
+        };
+        let body = gotcha::axum::body::to_bytes(events.stream(answers), 1 << 20).await.expect("body");
+        assert_eq!(String::from_utf8_lossy(&body), expected);
+    }
 }
 
 /// r1 M2: a `DELETE` whose client goes before it is done still stops the

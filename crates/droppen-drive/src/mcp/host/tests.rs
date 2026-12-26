@@ -243,10 +243,37 @@ async fn a_server_that_exits_answers_its_open_request_and_is_forgotten() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &["sess-1"]);
     let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
-    let quit = call(&one, 1, "quit", json!({})).await;
-    assert_eq!(quit.len(), 1);
-    assert_eq!(quit[0]["error"]["message"], "the MCP server exited");
-    assert_eq!(quit[0]["id"], 1);
+    let cases = [
+        (
+            json!(1),
+            "silent",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"the MCP server exited"}}"#,
+        ),
+        (
+            json!("req-\"中文\""),
+            "silent",
+            r#"{"jsonrpc":"2.0","id":"req-\"中文\"","error":{"code":-32603,"message":"the MCP server exited"}}"#,
+        ),
+        (
+            Value::Null,
+            "quit",
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"the MCP server exited"}}"#,
+        ),
+    ];
+    let mut open = Vec::with_capacity(cases.len());
+    for (id, tool, expected) in cases {
+        let req = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": {}}});
+        open.push((one.exchange(&req).await.expect("sent"), expected));
+    }
+    for (mut answers, expected) in open {
+        let reply = tokio::time::timeout(Duration::from_secs(10), answers.recv())
+            .await
+            .expect("in time")
+            .expect("exit error");
+        assert!(reply.last);
+        assert_eq!(reply.text, expected);
+        assert!(answers.recv().await.is_none());
+    }
     until("it to be forgotten", || hosts.len() == 0).await;
 }
 
