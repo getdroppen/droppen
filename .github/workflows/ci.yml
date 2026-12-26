@@ -251,7 +251,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install mold linker
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mold
+        timeout-minutes: 8
+        run: bash .github/scripts/apt-install.sh mold
       # The action has no releases: pinned to a commit of its master branch,
       # which takes the toolchain as an input (the `@stable` branch only
       # fills in that input).
@@ -389,6 +390,7 @@ jobs:
       - run: bash .github/scripts/release-linux.test.sh
       - run: bash desktop/linux/build-in-container.test.sh
       - run: bash .github/scripts/release-rc-commit.test.sh
+      - run: bash .github/scripts/apt-install.test.sh
       - run: bash .github/scripts/install-playwright.test.sh
       - run: bash scripts/cut-rc.test.sh
 
@@ -432,10 +434,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Tauri 2's Linux prerequisites (https://v2.tauri.app/start/prerequisites/#linux).
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Install Tauri Linux prerequisites
+        timeout-minutes: 8
+        run: >-
+          bash .github/scripts/apt-install.sh
+          libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
         with:
           toolchain: stable
