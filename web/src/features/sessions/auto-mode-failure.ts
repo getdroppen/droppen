@@ -1,5 +1,5 @@
 /*
- * A Claude turn that failed because auto mode could not check its tool calls:
+ * A Claude turn that failed after auto mode could not check its tool calls:
  * how the failure text of a turn or of a scheduled run is known to say so, how
  * the page says it, and which task goes on to fail the same way.
  */
@@ -11,9 +11,15 @@ import type { Schedule, TranslateFn } from "@/features/schedule/approval-model";
  */
 const SERVER_TEXT = "Some actions did not run: auto mode's safety check was unavailable.";
 
-/** Whether `error`, of a turn or of a run, is that a call went unchecked in auto mode. */
-export function leftUnchecked(error: string | null | undefined): boolean {
-  return !!error?.startsWith(SERVER_TEXT);
+/**
+ * What `error`, of a turn or of a run, says: whether a call went unchecked in
+ * auto mode, and what else the turn failed on. The server gives the first a
+ * line of its own, the last.
+ */
+export function failureParts(error: string | null | undefined): { unchecked: boolean; other: string | null } {
+  const lines = (error ?? "").split("\n");
+  if (!lines[lines.length - 1]!.startsWith(SERVER_TEXT)) return { unchecked: false, other: error || null };
+  return { unchecked: true, other: lines.slice(0, -1).join("\n") || null };
 }
 
 export function uncheckedText(t: TranslateFn): string {

@@ -333,6 +333,56 @@ test("runs are asked for when a row opens, ten at a time, each with its way into
   assert.doesNotMatch(text('[data-schedule-details="sched-standup-note"]'), /took|running|first turn/, "a message has no end to tell of");
 });
 
+test("how to change the mode stands by the last run auto mode could not check, while the task still runs in it", async (t) => {
+  const id = "sched-changelog-draft";
+  const hints = () => [...document.querySelectorAll("[data-run-hint]")].map((hint) => hint.closest("[data-schedule-run]")?.getAttribute("data-schedule-run"));
+  const reason = /^.*Some actions did not run: auto mode's safety check was unavailable\. This account or gateway may not support it\./;
+  await t.test("the last run alone", async (t) => {
+    await open(t, "settings-schedules");
+    await listed();
+    await expand(id);
+    await until("its runs", () => document.querySelectorAll("[data-schedule-run]").length === 2);
+    assert.deepEqual(hints(), [`run-${id}-2`]);
+    for (const n of [1, 2]) assert.match(text(`[data-schedule-run="run-${id}-${n}"]`), reason);
+    assert.doesNotMatch(text(`[data-schedule-details="${id}"]`), /Set the task's or session's/, "the page's own advice, not the server's too");
+    assert.ok(button("[data-run-hint]", /^edit task$/));
+  });
+  await t.test("beside what else the run failed on", async (t) => {
+    await open(t, "settings-schedules", {
+      prepare: (state) => {
+        const schedule = state.schedules.schedules.find((one) => one?.id === id)!;
+        const last = state.scheduleRuns.get(id)![0]!;
+        last.error = `API Error: Connection error.\n${last.error}`;
+        schedule.lastRun = last;
+      },
+    });
+    await listed();
+    await expand(id);
+    await until("its runs", () => document.querySelectorAll("[data-schedule-run]").length === 2);
+    const said = text(`[data-schedule-run="run-${id}-2"]`);
+    assert.match(said, /API Error: Connection error\. ?Some actions did not run: auto mode's/);
+    assert.doesNotMatch(said, /U\+000A/);
+    assert.deepEqual(hints(), [`run-${id}-2`]);
+  });
+  for (const [name, change] of [
+    ["changed since", (schedule: Schedule) => void ((schedule.action as { permission?: string }).permission = "acceptEdits")],
+    ["over", (schedule: Schedule) => void (schedule.state = "completed")],
+  ] as const) {
+    await t.test(name, async (t) => {
+      await open(t, "settings-schedules", {
+        prepare: (state) => change(state.schedules.schedules.find((one) => one?.id === id) as Schedule),
+      });
+      await listed();
+      if (name === "over") await click(button('[data-schedules-page="list"]', /finished/i) ?? $("[data-finished-schedules] button"));
+      await until("the task", () => $(`${row(id)} button[aria-expanded]`) !== null);
+      await expand(id);
+      await until("its runs", () => document.querySelectorAll("[data-schedule-run]").length === 2);
+      assert.deepEqual(hints(), []);
+      assert.match(text(`[data-schedule-run="run-${id}-2"]`), reason, "why it failed is still there");
+    });
+  }
+});
+
 test("a phone shows five runs first, and turning it does not start them over", async (t) => {
   const wide = window.matchMedia;
   let phone = true;

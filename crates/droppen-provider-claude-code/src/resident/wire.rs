@@ -9,7 +9,8 @@ use droppen_provider::questions::{self, PermissionRequest};
 use droppen_provider::shim::Output;
 use droppen_provider::RunEntry;
 
-use super::{auto_mode, Cmd, TaskProgress, TaskSeen, LOG_LINE_CAP};
+use super::auto_mode::{Unchecked, UNCHECKED};
+use super::{Cmd, TaskProgress, TaskSeen, LOG_LINE_CAP};
 
 /// One prompt, in the shape claude reads it: a single line of stream-json.
 ///
@@ -248,9 +249,9 @@ pub(super) struct ResultEvent {
     /// Whether the model wrote anything this turn: `usage.output_tokens` above
     /// zero.
     pub(super) has_output: bool,
-    /// Whether the turn failed only because `auto` mode's safety check was
-    /// unavailable ([`auto_mode`]).
-    pub(super) unchecked: bool,
+    /// Whether `auto` mode could not check some of the turn's calls, and
+    /// whether that is what it failed on.
+    pub(super) unchecked: Unchecked,
 }
 
 impl ResultEvent {
@@ -268,15 +269,22 @@ impl ResultEvent {
     /// failed on a call that went unchecked. It is the model's then, which may
     /// well speak of limits and logins that nothing failed on.
     pub(super) fn said(&self) -> Option<&str> {
-        self.detail.as_deref().filter(|_| !self.unchecked)
+        self.detail.as_deref().filter(|_| self.unchecked != Unchecked::Cause)
     }
 
     /// What a turn that ended with this error failed on, its own words made
-    /// safe to show with `redact`.
+    /// safe to show with `redact`. Calls that went unchecked before it failed
+    /// on something else are a line of their own, the last.
     pub(super) fn failure(&self, redact: impl Fn(&str) -> String) -> String {
-        if self.unchecked {
-            return auto_mode::UNCHECKED.to_string();
+        match self.unchecked {
+            Unchecked::Cause => UNCHECKED.to_string(),
+            Unchecked::Beside => format!("{}\n{UNCHECKED}", self.own_failure(redact)),
+            Unchecked::Nothing => self.own_failure(redact),
         }
+    }
+
+    /// The failure as claude put it.
+    fn own_failure(&self, redact: impl Fn(&str) -> String) -> String {
         // `result.result` carries only the first text block of the last
         // message, which makes a poor transcript and a perfectly good
         // explanation of a failure.
@@ -531,7 +539,7 @@ pub(super) fn classify_value(value: &Value) -> Event {
                 .pointer("/usage/output_tokens")
                 .and_then(Value::as_u64)
                 .is_some_and(|tokens| tokens > 0),
-            unchecked: auto_mode::left_unchecked(value),
+            unchecked: Unchecked::of(value),
         }),
         // `allowed` and `allowed_warning` are readings, and a line with no
         // status is not a refusal either; either one is worth something only

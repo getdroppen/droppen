@@ -13,6 +13,7 @@ mod retire_tests;
 mod rotation_tests;
 mod state_machine;
 
+use super::auto_mode::{Unchecked, UNCHECKED};
 use super::*;
 use super::test_harness::*;
 use background_and_recovery::{a_settings_change, die_when_released, history_with_an_orphan_task, long_ago};
@@ -684,7 +685,7 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
             detail: Some("hi".into()),
             api_status: None,
             has_output: false,
-            unchecked: false,
+            unchecked: Unchecked::Nothing,
         })
     );
     assert_eq!(
@@ -695,7 +696,7 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
             detail: None,
             api_status: None,
             has_output: false,
-            unchecked: false,
+            unchecked: Unchecked::Nothing,
         }),
         "a result stripped of every field is still the end of the turn"
     );
@@ -747,7 +748,7 @@ fn a_limit_result_and_a_refused_rate_limit_event_are_read_for_the_log() {
             detail: Some("You've hit your session limit · resets 2:30am (Asia/Tokyo)".into()),
             api_status: Some(429),
             has_output: false,
-            unchecked: false,
+            unchecked: Unchecked::Nothing,
         })
     );
 
@@ -765,6 +766,30 @@ fn a_limit_result_and_a_refused_rate_limit_event_are_read_for_the_log() {
         );
         assert_eq!(classify(&line), Event::Housekeeping, "a reading with no windows is housekeeping: {status}");
     }
+}
+
+/// A turn can lose its connection, or hit a limit, after `auto` mode left a
+/// call unchecked. Both are told, what it failed on first; and claude's own
+/// words still count for the limit log.
+#[test]
+fn a_turn_that_broke_off_after_an_unchecked_call_tells_both() {
+    let words = "API Error: Connection error.";
+    let ended = |mark: &str| {
+        let line = format!(
+            r#"{{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"terminal_reason":"api_error","result":"{words}","permission_denials":[{{"tool_name":"Bash","tool_use_id":"toolu_1","tool_input":{{"command":"make"}}{mark}}}]}}"#
+        );
+        match classify(&line) {
+            Event::Result(result) => result,
+            other => panic!("a result, got {other:?}"),
+        }
+    };
+    let both = ended(r#","auto_mode_unchecked":"no_verdict""#);
+    assert_eq!(both.failure(str::to_string), format!("{words}\n{UNCHECKED}"));
+    assert_eq!(both.said(), Some(words));
+
+    let unmarked = ended("");
+    assert_eq!(unmarked.failure(str::to_string), words, "an older claude marks nothing");
+    assert_eq!(unmarked.said(), Some(words));
 }
 
 /// Verbatim: the `allowed` event claude writes before nearly every turn.

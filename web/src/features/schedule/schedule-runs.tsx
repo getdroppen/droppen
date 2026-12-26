@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ListState } from "@/components/ui/list";
 import { cn } from "@/lib/cn";
 import { formatExactTime, shortenHome } from "@/lib/format";
-import { leftUnchecked, runsInAutoMode } from "@/features/sessions/auto-mode-failure";
+import { failureParts, runsInAutoMode } from "@/features/sessions/auto-mode-failure";
 import { useApi, useMachine } from "@/lib/machines/context";
 import {
   classifyScheduleFailure,
@@ -184,7 +184,7 @@ function RunList({ schedule }: { schedule: StartSessionSchedule | SendMessageSch
   if (runs.length === 0) return <ListState kind="empty">{t("has not run yet")}</ListState>;
   // One still going says nothing yet; a task changed since is as it should be.
   const last = runs.find((run) => run.outcome !== null);
-  const hinted = last && leftUnchecked(last.error) && runsInAutoMode(schedule) ? last.runId : null;
+  const hinted = last && failureParts(last.error).unchecked && runsInAutoMode(schedule) ? last.runId : null;
   return (
     <>
       <ul aria-label={t("recent runs")}>

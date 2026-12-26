@@ -114,17 +114,27 @@ pub async fn put_composer_default(
         .map_err(|error| ApiError::bad_request(error.to_string()))
 }
 
-/// Update one session's entry, and the source default with it.
+/// Query for `PUT /api/composer-prefs/{source}/{id}`.
+#[derive(Debug, Clone, Deserialize, Serialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerSessionQuery {
+    /// Change this session alone, and leave what a new one starts with as it is.
+    pub session_only: Option<bool>,
+}
+
+/// Update one session's entry, and the source default with it unless
+/// `sessionOnly` is set.
 #[api(
     id = "put_composer_session",
     group = "prefs",
     summary = "Set a session's composer choice",
-    responses(200 = "Updated composer prefs (session entry + source default)"),
+    responses(200 = "Updated composer prefs (session entry + source default, unless `sessionOnly`)"),
     drop_default
 )]
 pub async fn put_composer_session(
     State(state): State<DriveState>,
     ApiPath((source, id)): ApiPath<(Source, String)>,
+    ApiQuery(query): ApiQuery<ComposerSessionQuery>,
     ApiJson(body): ApiJson<ComposerChoice>,
 ) -> Result<Json<ComposerPrefs>, ApiError> {
     if id.chars().count() > 200 {
@@ -132,12 +142,12 @@ pub async fn put_composer_session(
     }
     // Validate and persist BEFORE notifying the provider (L2): an invalid
     // permission (400) must never mutate a live process or offline transcript.
-    let updated = state
-        .drive
-        .composer
-        .update(source, state.drive.providers.model_rule(source), Some(&id), &body)
-        .await
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let (composer, rule) = (&state.drive.composer, state.drive.providers.model_rule(source));
+    let updated = match query.session_only {
+        Some(true) => composer.update_session(source, rule, &id, &body).await,
+        Some(false) | None => composer.update(source, rule, Some(&id), &body).await,
+    }
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
     // Told to the session's process as well as stored: an ACP session going
     // into Turbo or out of it restarts its process with or without the
     // agent's skip-all flag, between turns, without waiting for a message.

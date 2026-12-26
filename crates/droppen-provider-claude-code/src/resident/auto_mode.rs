@@ -1,4 +1,4 @@
-//! A turn that failed because `auto` mode could not check its tool calls.
+//! A turn that failed after `auto` mode could not check its tool calls.
 //!
 //! In `auto` mode claude asks a second model whether a tool call is safe. An
 //! account or a gateway that does not serve that request leaves it without an
@@ -20,14 +20,27 @@ use serde_json::Value;
 /// it in the reader's language.
 pub(super) const UNCHECKED: &str = "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it. Set the task's or session's permission to acceptEdits: commands then wait for approval.";
 
+/// What calls that went unchecked have to do with how a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unchecked {
+    /// Nothing: there were none, or the turn did not fail.
+    Nothing,
+    /// They are what it failed on.
+    Cause,
+    /// It failed on something else, a limit or a lost connection, after some
+    /// went unchecked: two things for a person to see to, neither of which
+    /// says anything about the other.
+    Beside,
+}
+
 /// The fields of a `result` line that say so.
 #[derive(Deserialize)]
 struct Ending {
     is_error: bool,
     subtype: String,
-    /// How the turn came to its end. A limit or an API error that broke it off
-    /// is what it failed on, whatever was refused before.
-    terminal_reason: String,
+    /// How the turn came to its end: `completed`, unless something broke it
+    /// off.
+    terminal_reason: Option<String>,
     permission_denials: Vec<Denial>,
 }
 
@@ -51,19 +64,24 @@ enum Why {
     Other,
 }
 
-/// Whether `result`, claude's line of that name, is of a turn that failed only
-/// because `auto` mode's check was unavailable.
-pub(super) fn left_unchecked(result: &Value) -> bool {
-    let Ok(ending) = Ending::deserialize(result) else {
-        return false;
-    };
-    ending.is_error
-        && ending.subtype == "success"
-        && ending.terminal_reason == "completed"
-        && ending
+impl Unchecked {
+    /// What `result`, claude's line of that name, says of it.
+    pub(super) fn of(result: &Value) -> Self {
+        let Ok(ending) = Ending::deserialize(result) else {
+            return Self::Nothing;
+        };
+        let any = ending
             .permission_denials
             .iter()
-            .any(|denial| matches!(denial.auto_mode_unchecked, Some(Why::NoVerdict | Why::NoCheckInSession)))
+            .any(|denial| matches!(denial.auto_mode_unchecked, Some(Why::NoVerdict | Why::NoCheckInSession)));
+        if !ending.is_error || !any {
+            Self::Nothing
+        } else if ending.subtype == "success" && ending.terminal_reason.as_deref() == Some("completed") {
+            Self::Cause
+        } else {
+            Self::Beside
+        }
+    }
 }
 
 #[cfg(test)]

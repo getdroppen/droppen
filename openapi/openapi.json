@@ -12077,7 +12077,7 @@
       },
       "put": {
         "deprecated": false,
-        "description": "Update one session's entry, and the source default with it.",
+        "description": "Update one session's entry, and the source default with it unless\n`sessionOnly` is set.",
         "operationId": "put_composer_session",
         "parameters": [
           {
@@ -12095,6 +12095,23 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Change this session alone, and leave what a new one starts with as it is.",
+            "in": "query",
+            "name": "sessionOnly",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Change this session alone, and leave what a new one starts with as it is."
             }
           }
         ],
@@ -12118,7 +12135,7 @@
                 }
               }
             },
-            "description": "Updated composer prefs (session entry + source default)"
+            "description": "Updated composer prefs (session entry + source default, unless `sessionOnly`)"
           }
         },
         "summary": "Set a session's composer choice",

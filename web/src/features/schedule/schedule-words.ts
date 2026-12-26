@@ -9,7 +9,7 @@
  * of a first turn the session itself is still in (`first-turn.ts`).
  */
 import type { components } from "@/api/schema";
-import { leftUnchecked, uncheckedText } from "@/features/sessions/auto-mode-failure";
+import { failureParts, uncheckedText } from "@/features/sessions/auto-mode-failure";
 import type { Schedule, ScheduleTrigger, TranslateFn } from "./approval-model";
 import { describeCron } from "./cron-model";
 import { formatCronSummary } from "./cron-format";
@@ -214,7 +214,9 @@ export function runNotes(run: ScheduleRun, t: TranslateFn): string[] {
 export function runWarnings(run: ScheduleRun, t: TranslateFn): Words[] {
   const out: Words[] = [];
   if (run.error && run.status !== "failed") {
-    out.push({ text: leftUnchecked(run.error) ? uncheckedText(t) : run.error, tone: "danger" });
+    const { unchecked, other } = failureParts(run.error);
+    if (other) out.push({ text: other, tone: "danger" });
+    if (unchecked) out.push({ text: uncheckedText(t), tone: "danger" });
   }
   // A busy skip's reason is its warning, and is in the sentence already.
   if (run.warning && run.status !== "skipped_busy") {

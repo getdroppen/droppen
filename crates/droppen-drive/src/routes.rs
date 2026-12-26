@@ -56,7 +56,8 @@ pub use lifecycle::{
 #[cfg(test)]
 use lifecycle::{queue_result, register_archive_task_done_waiter};
 pub use prefs::{
-    composer_prefs, get_composer_session, gone_cwds, put_composer_default, put_composer_session, recent_cwds, GoneCwds, RecentCwds, RecentCwdsQuery,
+    composer_prefs, get_composer_session, gone_cwds, put_composer_default, put_composer_session, recent_cwds, ComposerSessionQuery, GoneCwds,
+    RecentCwds, RecentCwdsQuery,
 };
 pub use transcript::*;
 #[cfg(test)]

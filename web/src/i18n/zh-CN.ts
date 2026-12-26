@@ -1843,6 +1843,8 @@ export const zhCN: Record<string, string> = {
   "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
     "acceptEdits 不需要这个检查，但遇到要批准的命令会停下来等你：",
   "use acceptEdits": "改用 acceptEdits",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "权限没有改成，仍是 {{mode}}：{{reason}}",
   "The permission is now {{mode}}. Ask it to try again.": "权限现在是 {{mode}}，可以让它重试了。",
   "A scheduled task started this session. Change the permission under the task's prompt too:":
     "这个会话是定时任务开的。任务提示词下方的权限也要改：",

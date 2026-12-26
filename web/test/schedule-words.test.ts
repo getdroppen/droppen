@@ -117,6 +117,13 @@ test("a warning can come with any status, and a busy skip's is not said twice", 
   ]);
   assert.deepEqual(runWarnings(run({ status: "skipped_busy", warning: "still working" }), t), []);
   assert.deepEqual(runWarnings(run({ outcome: "error", error: "out of quota" }), t), [{ text: "out of quota", tone: "danger" }]);
+  const unchecked = "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.";
+  const fromServer = `${unchecked} Set the task's or session's permission to acceptEdits: commands then wait for approval.`;
+  assert.deepEqual(runWarnings(run({ outcome: "error", error: fromServer }), t), [{ text: unchecked, tone: "danger" }]);
+  assert.deepEqual(runWarnings(run({ outcome: "error", error: `API Error: Connection error.\n${fromServer}` }), t), [
+    { text: "API Error: Connection error.", tone: "danger" },
+    { text: unchecked, tone: "danger" },
+  ]);
   assert.deepEqual(runWarnings(run({ archive: "gave_up", archiveError: "a task still runs" }), t), [
     { text: "the session was not archived: a task still runs", tone: "warn" },
   ]);

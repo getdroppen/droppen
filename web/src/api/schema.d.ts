@@ -1115,7 +1115,8 @@ export interface paths {
         get: operations["get_composer_session"];
         /**
          * Set a session's composer choice
-         * @description Update one session's entry, and the source default with it.
+         * @description Update one session's entry, and the source default with it unless
+         *     `sessionOnly` is set.
          */
         put: operations["put_composer_session"];
         post?: never;
@@ -10367,7 +10368,10 @@ export interface operations {
     };
     put_composer_session: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Change this session alone, and leave what a new one starts with as it is. */
+                sessionOnly?: boolean | null;
+            };
             header?: never;
             path: {
                 /** @description Which CLI a session belongs to. */
@@ -10383,7 +10387,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Updated composer prefs (session entry + source default) */
+            /** @description Updated composer prefs (session entry + source default, unless `sessionOnly`) */
             200: {
                 headers: {
                     [name: string]: unknown;

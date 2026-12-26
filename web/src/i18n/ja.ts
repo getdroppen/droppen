@@ -1848,6 +1848,8 @@ export const ja: Record<string, string> = {
   "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
     "acceptEdits ならこのチェックは不要ですが、承認が必要なコマンドでは止まって待ちます：",
   "use acceptEdits": "acceptEdits を使う",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "権限を変更できませんでした。{{mode}} のままです：{{reason}}",
   "The permission is now {{mode}}. Ask it to try again.": "権限は {{mode}} になりました。もう一度試すよう伝えてください。",
   "A scheduled task started this session. Change the permission under the task's prompt too:":
     "このセッションは定期タスクが開始しました。タスクのプロンプトの下にある権限も変えてください：",

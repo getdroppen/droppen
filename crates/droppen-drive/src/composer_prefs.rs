@@ -223,6 +223,37 @@ fn sent_patch(model: Option<&str>, effort: Option<&str>, permission: Option<&str
     }
 }
 
+/// Merge what a person picked for a session into its row, and into `prefs`.
+fn write_session_pick(db: &Db, prefs: &mut StoredPrefs, source: Source, session_id: &str, patch: &ComposerChoice, stamp: &str) {
+    // Server-free: which model and effort a person picked for a session
+    // is theirs, not one server's, and these rows are already set on
+    // both servers sharing this machine's state database.
+    // Rows survive while the session exists (deleted on purge or boot
+    // orphan pruning); only the bulk `to_public()` snapshot is trimmed
+    // to `MAX_SESSION_ENTRIES`.
+    let key = local_key(source, session_id);
+    let fields = [(patch.model.0.is_some(), Field::Model), (patch.effort.0.is_some(), Field::Effort)]
+        .into_iter()
+        .filter_map(|(picked, field)| picked.then_some(field))
+        .collect::<Vec<_>>();
+    // With the marks of a message on its way to the session, which
+    // keeps the pick, in the same transaction.
+    let merged = db.write_immediate(|tx| {
+        let merged = merge(parse_row(kv_get_in(tx, scope::COMPOSER, &key)?.as_deref()).as_ref(), patch, stamp);
+        kv_set_in(tx, scope::COMPOSER, &key, &encoded_row(&merged))?;
+        if let Some(marks) = Marks::after_pick(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref(), &fields) {
+            kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?;
+        }
+        Ok(merged)
+    });
+    match merged {
+        Ok(merged) => {
+            prefs.sessions.insert(key, merged);
+        }
+        Err(error) => tracing::warn!(key = %key, %error, "cannot record a session's pick"),
+    }
+}
+
 impl ComposerPrefsStore {
     /// A store rooted at the given path set.
     pub fn new(paths: Arc<Paths>) -> Self {
@@ -277,6 +308,8 @@ impl ComposerPrefsStore {
     /// that could read as a flag leaves no trace at all — not a row, not a file,
     /// not a database where there was none.
     ///
+    /// [`Self::update_session`] leaves the default out.
+    ///
     /// Turbo is never a default: the default keeps the permission it had. Turbo
     /// is offered on every ACP agent and the `acp` default is shared by all of
     /// them, so a Turbo default would start every agent's next session in it.
@@ -299,35 +332,26 @@ impl ComposerPrefsStore {
         write_row(&db, DEFAULTS_KEY, &prefs.defaults);
 
         if let Some(session_id) = session_id {
-            // Server-free: which model and effort a person picked for a session
-            // is theirs, not one server's, and these rows are already set on
-            // both servers sharing this machine's state database.
-            // Rows survive while the session exists (deleted on purge or boot
-            // orphan pruning); only the bulk `to_public()` snapshot is trimmed
-            // to `MAX_SESSION_ENTRIES`.
-            let key = local_key(source, session_id);
-            let fields = [(patch.model.0.is_some(), Field::Model), (patch.effort.0.is_some(), Field::Effort)]
-                .into_iter()
-                .filter_map(|(picked, field)| picked.then_some(field))
-                .collect::<Vec<_>>();
-            // With the marks of a message on its way to the session, which
-            // keeps the pick, in the same transaction.
-            let merged = db.write_immediate(|tx| {
-                let merged = merge(parse_row(kv_get_in(tx, scope::COMPOSER, &key)?.as_deref()).as_ref(), patch, &stamp);
-                kv_set_in(tx, scope::COMPOSER, &key, &encoded_row(&merged))?;
-                if let Some(marks) = Marks::after_pick(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref(), &fields) {
-                    kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?;
-                }
-                Ok(merged)
-            });
-            match merged {
-                Ok(merged) => {
-                    prefs.sessions.insert(key, merged);
-                }
-                Err(error) => tracing::warn!(key = %key, %error, "cannot record a session's pick"),
-            }
+            write_session_pick(&db, &mut prefs, source, session_id, patch, &stamp);
         }
 
+        Ok(prefs.to_public())
+    }
+
+    /// Merge a choice into the session's entry alone: what the next new
+    /// session starts with stays as it is.
+    pub async fn update_session(
+        &self,
+        source: Source,
+        rule: ModelRule,
+        session_id: &str,
+        patch: &ComposerChoice,
+    ) -> Result<ComposerPrefs, ComposerPrefsError> {
+        validate(rule, patch)?;
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut prefs = self.read_stored();
+        let stamp = iso8601(std::time::SystemTime::now());
+        write_session_pick(&self.db(), &mut prefs, source, session_id, patch, &stamp);
         Ok(prefs.to_public())
     }
 

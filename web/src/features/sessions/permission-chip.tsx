@@ -74,11 +74,11 @@ export function usePermissionSave({
 
   const mutation = useMutation({
     networkMode: "always",
-    mutationFn: async ({ permission }: { permission: string; previous?: string }) => {
+    mutationFn: async ({ permission, sessionOnly }: { permission: string; previous?: string; sessionOnly: boolean }) => {
       const patch: ComposerChoice = { permission };
       const res = scope
         ? await api.PUT("/api/composer-prefs/{source}/{id}", {
-            params: { path: { source, id: scope } },
+            params: { path: { source, id: scope }, ...(sessionOnly ? { query: { sessionOnly } } : {}) },
             body: patch,
           })
         : await api.PUT("/api/composer-prefs/{source}", {
@@ -90,7 +90,7 @@ export function usePermissionSave({
       if (!res.response.ok) throw new Error(`HTTP ${res.response.status}`);
       return res.data;
     },
-    onMutate: ({ permission, previous }) => {
+    onMutate: ({ permission, previous, sessionOnly }) => {
       setPermErrorState(null);
       const prevBulk = queryClient.getQueryData<ComposerPrefs>(mq(machine, "composer-prefs"));
       const prevSingle = scope
@@ -104,7 +104,9 @@ export function usePermissionSave({
       queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) => {
         const doc = old ?? { defaults: {}, sessions: {} };
         return {
-          defaults: { ...doc.defaults, [source]: { ...doc.defaults[source], ...forDefault } },
+          defaults: sessionOnly
+            ? doc.defaults
+            : { ...doc.defaults, [source]: { ...doc.defaults[source], ...forDefault } },
           sessions: prefsKey
             ? { ...doc.sessions, [prefsKey]: { ...doc.sessions[prefsKey], ...stamped } }
             : doc.sessions,
@@ -162,11 +164,12 @@ export function usePermissionSave({
     },
   });
 
-  const save = (permission: string, previous?: string) => {
+  /** `sessionOnly`: a pick for this session, which the next new one does not start with. */
+  const save = (permission: string, previous?: string, sessionOnly = false) => {
     if (scope && liveTurbo && residentPhase === "idle" && (permission === TURBO_PERMISSION) !== liveTurbo.on) {
       setTurboRestartState({ key: scopeKey, wantTurbo: permission === TURBO_PERMISSION });
     }
-    mutation.mutate({ permission, previous });
+    mutation.mutate({ permission, previous, sessionOnly });
   };
 
   return {
