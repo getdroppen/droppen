@@ -16,15 +16,20 @@ import test from "node:test";
 import { installLiveDom, until, walk } from "./live-dom.js";
 
 // The page is droppen.app's `/link`.
-(globalThis as { location?: unknown }).location = { origin: "https://droppen.app", pathname: "/link", hash: "", search: "", href: "https://droppen.app/link" };
+(globalThis as { location?: unknown }).location = { origin: "https://droppen.app", host: "droppen.app", pathname: "/link", hash: "", search: "", href: "https://droppen.app/link" };
 const container = installLiveDom();
 const flush = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
+const { I18nextProvider, initReactI18next } = await import("react-i18next");
 await i18next.use(initReactI18next).init({ lng: "en", resources: {}, keySeparator: false, nsSeparator: false, interpolation: { escapeValue: false } });
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRoot } = await import("react-dom/client");
 const { handoffHandshake, LinkFlow, setHandshakeForTest } = await import("../src/features/link/link-popup.js");
+const { cloudKey, DroppenSection } = await import("../src/features/link/link-settings.js");
+const { linkFlowFor } = await import("../src/features/link/link-flow.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+const { apiFor } = await import("../src/lib/machines/registry.js");
 type HandoffRequest = import("../src/features/link/handoff.js").HandoffRequest;
 type CloudAccount = import("../src/lib/hub/account.js").CloudAccount;
 type HubLink = import("../src/lib/hub/link.js").HubLink;
@@ -154,4 +159,186 @@ test("cancelled while the code is issued: the code goes nowhere and the tab clos
   assert.equal(tabs.length, 1);
   assert.deepEqual(tabs[0].sentTo, [], "nothing handed over after the cancel");
   assert.equal(tabs[0].closed, true);
+});
+
+test("popup finish posts rh-link/done immediately, stays open, and restores done on reload for the same nonce", async (t) => {
+  sessionStorage.clear();
+  const posted: { message: { t: string }; origin: string }[] = [];
+  let closed = 0;
+  const savedOpener = Object.getOwnPropertyDescriptor(window, "opener");
+  const savedClose = window.close;
+  const savedSetTimeout = globalThis.setTimeout;
+  const scheduledDelays: number[] = [];
+  Object.defineProperty(window, "opener", {
+    configurable: true,
+    value: { postMessage: (message: { t: string }, origin: string) => void posted.push({ message, origin }) },
+  });
+  window.close = () => {
+    closed++;
+  };
+  const fp = new Uint8Array(16).fill(0xaa);
+  const signKey = new Uint8Array(32).fill(0x11);
+  const dhKey = new Uint8Array(32).fill(0x22);
+  const enrolledAccount = {
+    account: "a-1",
+    api: { me: async () => ({ account: "a-1", email: { address: "me@example.com", verified: true }, plan: plan(0, 3), chainSeq: 1, chainV3: null, machines: [], devices: [] }) },
+    session: { token: "t" },
+    chain: null,
+    fingerprint: async () => fp,
+    machine: (id: string) => (id === "m-1" ? { signKey, dhKey } : undefined),
+  } as unknown as CloudAccount;
+  const nonce = "f".repeat(32);
+  const handshake = {
+    state: "ready" as const,
+    handoff: null,
+    cb: "http://127.0.0.1:51234",
+    request: {
+      t: "rh-link/request" as const,
+      v: 1 as const,
+      nonce,
+      machine: {
+        hostname: "laptop",
+        signKey: "11".repeat(32),
+        dhKey: "22".repeat(32),
+        enrolled: { accountFp: "aa".repeat(16), id: "m-1" },
+      },
+      aggregator: null,
+      aggregate: false,
+    },
+    opener: null,
+  };
+  setHandshakeForTest(handshake);
+  let root = createRoot(container as never);
+  t.after(() => {
+    globalThis.setTimeout = savedSetTimeout;
+    root.unmount();
+    sessionStorage.clear();
+    window.close = savedClose;
+    if (savedOpener) Object.defineProperty(window, "opener", savedOpener);
+    else delete (window as unknown as Record<string, unknown>).opener;
+  });
+  root.render(<LinkFlow account={enrolledAccount} link={null as unknown as HubLink} />);
+  await until("the confirm button", () => !!byTestId("link-confirm"));
+  // Spy on setTimeout only around the finish click to confirm no auto-close timer is armed.
+  globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (typeof delay === "number" && delay >= 1000) scheduledDelays.push(delay);
+    return savedSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  click("link-confirm");
+  await until("done screen", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
+  globalThis.setTimeout = savedSetTimeout;
+  assert.ok(posted.some((p) => p.message.t === "rh-link/done" && p.origin === "http://127.0.0.1:51234"), "posts rh-link/done to opener");
+  assert.deepEqual(scheduledDelays, [], "no auto-close timeout scheduled");
+  assert.equal(closed, 0, "popup stays open until user clicks open my devices or close");
+  assert.ok(byTestId("link-open-devices"));
+  assert.ok(byTestId("link-close"));
+  // Only nonce, machine name, and already flag are persisted in sessionStorage (no keys or secrets).
+  const stored = sessionStorage.getItem("rh.cloud.link-done");
+  assert.deepEqual(stored ? JSON.parse(stored) : null, { nonce, machine: "m-1", already: true });
+
+  // Simulating a reload of the popup: opener re-sends the same nonce, popup goes straight back to done.
+  root.unmount();
+  setHandshakeForTest(handshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={enrolledAccount} link={null as unknown as HubLink} />);
+  await until("reloaded done screen", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
+  assert.equal(byTestId("link-confirm"), undefined, "must not ask to add the same device again after reload");
+
+  // Reloading with a different nonce (new sign-in attempt) returns to the consent screen.
+  root.unmount();
+  setHandshakeForTest({ ...handshake, request: { ...handshake.request, nonce: "e".repeat(32) } });
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={enrolledAccount} link={null as unknown as HubLink} />);
+  await until("consent screen for different nonce", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "different nonce must not restore previous done screen");
+
+  // Reloading after switching to another account returns to the consent screen.
+  const freshHandshake = {
+    ...handshake,
+    request: { ...handshake.request, machine: { ...handshake.request.machine, enrolled: null } },
+  };
+  const otherAccount = {
+    ...enrolledAccount,
+    account: "b-2",
+    api: { me: async () => ({ account: "b-2", email: { address: "other@example.com", verified: true }, plan: plan(0, 3), chainSeq: 1, chainV3: null, machines: [], devices: [] }) },
+    fingerprint: async () => new Uint8Array(16).fill(0xbb),
+    machine: (id: string) => (id === "m-1" ? { signKey: new Uint8Array(32).fill(0x99), dhKey } : undefined),
+  } as unknown as CloudAccount;
+  root.unmount();
+  setHandshakeForTest(freshHandshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={otherAccount} link={null as unknown as HubLink} />);
+  await until("consent screen after switching account", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "switched account must not restore done screen");
+
+  // Reloading after the device was removed from the same account returns to the consent screen.
+  const removedDeviceAccount = {
+    ...enrolledAccount,
+    machine: () => undefined,
+  } as unknown as CloudAccount;
+  root.unmount();
+  setHandshakeForTest(freshHandshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={removedDeviceAccount} link={null as unknown as HubLink} />);
+  await until("consent screen after device removal", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "removed device must not restore done screen");
+
+  // While account data is still loading, do not flash done and do not clear sessionStorage; restore once loaded.
+  let loaded = false;
+  const listeners = new Set<() => void>();
+  const loadingAccount = {
+    ...enrolledAccount,
+    machine: (id: string) => (loaded && id === "m-1" ? { signKey, dhKey } : undefined),
+    onChange: (fn: () => void) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  } as unknown as CloudAccount;
+  root.unmount();
+  setHandshakeForTest(freshHandshake);
+  root = createRoot(container as never);
+  root.render(<LinkFlow account={loadingAccount} link={null as unknown as HubLink} />);
+  await until("consent while account loads", () => !!byTestId("link-confirm"));
+  assert.equal(byTestId("link-done"), undefined, "must not flash done before account data loads");
+  assert.ok(sessionStorage.getItem("rh.cloud.link-done"), "must not erase remembered done result while account loads");
+  loaded = true;
+  for (const fn of listeners) fn();
+  await until("done once account loads", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
+  assert.equal(byTestId("link-confirm"), undefined);
+});
+
+test("DroppenSection resets a done link flow to idle once cloud status is linked", async (t) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(cloudKey(LOCAL), {
+    state: "linked",
+    localAuth: true,
+    canManage: true,
+    hub: "wss://hub.example",
+    hubWeb: "https://my.example.test",
+    owner: "me",
+    remoteAccess: [],
+    aggregator: { enabled: false },
+    account: { id: "a-1", email: "me@example.com", fingerprint: "aa bb" },
+    machine: { hostname: "laptop", id: "m-1", fingerprint: "cc dd" },
+    link: { running: true, connected: true, sinceMs: null, error: null, refused: null, alarms: [], machines: 1, devices: 1 },
+  });
+  const flow = linkFlowFor(LOCAL, apiFor(LOCAL), client);
+  flow.state.set({ kind: "done", email: "me@example.com", machine: "m-1" });
+  const root = createRoot(container as never);
+  t.after(() => {
+    root.unmount();
+    flow.state.set({ kind: "idle" });
+    flow.opener.close();
+    client.clear();
+  });
+  root.render(
+    <I18nextProvider i18n={i18next}>
+      <QueryClientProvider client={client}>
+        <DroppenSection />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  await until("done flow reset to idle", () => flow.state.get().kind === "idle" && byTestId("droppen-section")?.getAttribute("data-flow") === "idle");
+  assert.ok(byTestId("droppen-linked"), "shows linked table immediately");
+  assert.equal(byTestId("droppen-progress"), undefined, "does not spin while popup stays open");
 });
