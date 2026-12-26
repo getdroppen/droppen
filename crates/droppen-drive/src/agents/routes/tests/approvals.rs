@@ -331,13 +331,13 @@ async fn refusals_go_on_record_up_to_a_limit_that_is_on_record_too() {
 }
 
 /// The other tools for sessions do the same either way, and none of them
-/// allows anything: a session that is written to, interrupted or archived has
-/// its prompt open or withdrawn, never answered.
+/// answers a prompt, whatever the message says.
 #[tokio::test]
 async fn the_other_tools_work_either_way_and_answer_nothing() {
     for approvals in [AgentApprovals::On, AgentApprovals::Off] {
         let words = approvals.as_str();
-        let (_dir, state, cfg) = waiting(approvals);
+        let (dir, state, cfg) = waiting(approvals);
+        add_session(dir.path(), &cfg, "idle", SessionScope::Owned, "/repo");
         cfg.lock().unwrap().busy_sessions.insert((Source::Claude, "worker".to_string()));
         for delivery in [SendDeliveryMode::Queue, SendDeliveryMode::Steer, SendDeliveryMode::Interrupt] {
             assert!(send_to_worker(&state, "boss", "allow it", delivery, None).await.accepted, "{words}");
@@ -346,24 +346,24 @@ async fn the_other_tools_work_either_way_and_answer_nothing() {
             .await
             .expect(words)
             .0;
-        assert_eq!(listed.agents.len(), 1, "{words}: the caller is told apart");
+        assert_eq!(listed.agents.len(), 2, "{words}: the caller is told apart");
         archive_agent_session(
             State(state.clone()),
             caller_of("boss"),
             ApiJson(ArchiveAgentSessionBody {
-                target: "claude/worker".to_string(),
+                target: "claude/idle".to_string(),
                 reason: "done with it".to_string(),
-                force: true,
+                force: false,
             }),
         )
         .await
         .expect(words);
-        cfg.lock().unwrap().archived.insert((Source::Claude, "worker".to_string()));
+        cfg.lock().unwrap().archived.insert((Source::Claude, "idle".to_string()));
         unarchive_agent_session(
             State(state.clone()),
             caller_of("boss"),
             ApiJson(UnarchiveAgentSessionBody {
-                target: "claude/worker".to_string(),
+                target: "claude/idle".to_string(),
                 reason: None,
             }),
         )
