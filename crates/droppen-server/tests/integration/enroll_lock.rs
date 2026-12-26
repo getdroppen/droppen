@@ -596,7 +596,9 @@ async fn cli_enroll_and_status_print_the_my_devices_fingerprint() {
     let enrolling_status_out = String::from_utf8_lossy(&enrolling_status.stdout);
     assert!(enrolling_status_out.contains("instance enrollfp: enrolling"), "{enrolling_status_out}");
     assert!(
-        enrolling_status_out.contains(&format!("  fingerprint  {expected_device_fp}  (as my devices shows it)")),
+        enrolling_status_out.contains(&format!(
+            "  fingerprint  {expected_device_fp}  (compare with this device's fingerprint in my devices)"
+        )),
         "enrolling status must show my devices fingerprint:\n{enrolling_status_out}"
     );
     assert!(
@@ -622,7 +624,9 @@ async fn cli_enroll_and_status_print_the_my_devices_fingerprint() {
     let status_out = String::from_utf8_lossy(&status.stdout);
     assert!(status_out.contains("instance enrollfp: enrolled"), "{status_out}");
     assert!(
-        status_out.contains(&format!("  fingerprint  {expected_device_fp}  (as my devices shows it)")),
+        status_out.contains(&format!(
+            "  fingerprint  {expected_device_fp}  (compare with this device's fingerprint in my devices)"
+        )),
         "status must show my devices fingerprint on the fingerprint line:\n{status_out}"
     );
     assert!(

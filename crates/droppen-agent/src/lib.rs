@@ -324,6 +324,15 @@ mod tests {
         let said = rotation_lines(&foreign, 0).join("\n");
         assert!(said.contains("replaced elsewhere") && said.contains("backup") && said.contains("new identity"), "{said}");
         assert!(!said.to_lowercase().contains("impersonat") && !said.to_lowercase().contains("hijack"));
+        let renewed = rotation::Status {
+            state: "renewed".into(),
+            previous_fingerprint: Some("d4c7 841d 009c f90b 2395 fcd4 4a5a 52fd".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            rotation_lines(&renewed, 0),
+            vec!["renewal      identity key renewed (its local print was d4c7 841d 009c f90b 2395 fcd4 4a5a 52fd)"]
+        );
         assert!(rotation_lines(&rotation::Status::default(), 0).is_empty());
     }
 
@@ -361,7 +370,7 @@ mod tests {
         assert!(
             status
                 .iter()
-                .any(|l| l == &format!("  fingerprint  {expected_fp}  (as my devices shows it)")),
+                .any(|l| l == &format!("  fingerprint  {expected_fp}  (compare with this device's fingerprint in my devices)")),
             "{status:?}"
         );
         assert!(

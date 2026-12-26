@@ -9,6 +9,13 @@ use super::{enroll, fingerprint, rotation, state, status, AgentFiles};
 use droppen_instance::paths::Paths;
 use droppen_base::time::now_ms_u64;
 
+pub(super) fn device_fingerprint_line(identity: &MachineIdentity) -> String {
+    format!(
+        "  device fingerprint  {}  (must match this device's fingerprint in my devices)",
+        device_fingerprint_text(&identity.sign_public(), &identity.dh_public())
+    )
+}
+
 pub(super) fn describe_lines(paths: &Paths, identity: &MachineIdentity, created: bool) -> Vec<String> {
     vec![
         format!("Droppen agent — instance {}", paths.instance()),
@@ -17,10 +24,7 @@ pub(super) fn describe_lines(paths: &Paths, identity: &MachineIdentity, created:
             if created { "created at" } else { "loaded from" },
             AgentFiles::of(paths).machine_key().display()
         ),
-        format!(
-            "  device fingerprint  {}  (must match this device's fingerprint in my devices)",
-            device_fingerprint_text(&identity.sign_public(), &identity.dh_public())
-        ),
+        device_fingerprint_line(identity),
         format!(
             "  signing key    {}  (Ed25519: hub sign-in, stream manifests, push payloads)",
             fingerprint_text(&identity.sign_public())
@@ -83,7 +87,7 @@ pub(super) fn status_lines(paths: &Paths, now: u64) -> Vec<String> {
         show(
             "fingerprint",
             Some(format!(
-                "{}  (as my devices shows it)",
+                "{}  (compare with this device's fingerprint in my devices)",
                 device_fingerprint_text(&identity.sign_public(), &identity.dh_public())
             )),
         );
@@ -125,7 +129,7 @@ pub(super) fn rotation_lines(rotation: &rotation::Status, now: u64) -> Vec<Strin
             rotation
                 .previous_fingerprint
                 .as_ref()
-                .map(|fp| format!(" (it was {fp})"))
+                .map(|fp| format!(" (its local print was {fp})"))
                 .unwrap_or_default()
         )],
         "foreign" => vec![
