@@ -99,6 +99,7 @@ mod account_rotation;
 mod apply;
 mod archive;
 mod attach;
+mod auto_mode;
 mod background;
 use droppen_provider::children;
 mod driver;

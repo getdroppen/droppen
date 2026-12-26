@@ -165,6 +165,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("PUT", "/api/composer-prefs/{source}", Use),
         ("GET", "/api/composer-prefs/{source}/{id}", Use),
         ("PUT", "/api/composer-prefs/{source}/{id}", Use),
+        ("PUT", "/api/composer-prefs/{source}/{id}/session-only", Use),
         ("GET", "/api/events", Use),
         // Claude accounts: reading them uses the computer; adding, changing,
         // removing them and their credentials is posture — and so is polling

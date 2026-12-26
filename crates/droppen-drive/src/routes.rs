@@ -56,7 +56,8 @@ pub use lifecycle::{
 #[cfg(test)]
 use lifecycle::{queue_result, register_archive_task_done_waiter};
 pub use prefs::{
-    composer_prefs, get_composer_session, gone_cwds, put_composer_default, put_composer_session, recent_cwds, GoneCwds, RecentCwds, RecentCwdsQuery,
+    composer_prefs, get_composer_session, gone_cwds, put_composer_default, put_composer_session, put_composer_session_only, recent_cwds, GoneCwds,
+    RecentCwds, RecentCwdsQuery,
 };
 pub use transcript::*;
 #[cfg(test)]
@@ -750,6 +751,7 @@ impl DriveState {
             .put("/api/composer-prefs/{source}", put_composer_default)
             .get("/api/composer-prefs/{source}/{id}", get_composer_session)
             .put("/api/composer-prefs/{source}/{id}", put_composer_session)
+            .put("/api/composer-prefs/{source}/{id}/session-only", put_composer_session_only)
             .get("/api/agents", crate::agents::list_agents)
             .post("/api/agents/send", crate::agents::send_agent_message)
             .get("/api/agents/transcript", crate::agents::read_agent_transcript_by_target)

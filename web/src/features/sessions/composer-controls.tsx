@@ -493,7 +493,7 @@ export function useComposerChoice(
   const dynamic = isDynamicCatalogSource(source);
   const cli: StaticCliSource = isDynamicCatalogSource(source) ? "codex" : source;
 
-  const { data: prefs, refetch: refetchPrefs } = useQuery({
+  const { data: prefs, isPending: prefsPending, refetch: refetchPrefs } = useQuery({
     queryKey: mq(machine, "composer-prefs"),
     queryFn: async () => (await api.GET("/api/composer-prefs")).data,
     // Written through this cache by the one control that changes it. The other
@@ -562,7 +562,7 @@ export function useComposerChoice(
   // instead of falling back to defaults and overwriting server state.
   // Falls back to refetching the bulk snapshot if talking to an older server
   // without the single-session GET endpoint.
-  const { data: singleEntry, refetch: refetchSingleEntry } = useQuery({
+  const { data: singleEntry, isLoading: singleLoading, refetch: refetchSingleEntry } = useQuery({
     queryKey: mq(machine, "composer-prefs-session", source, scope ?? ""),
     queryFn: async (): Promise<ComposerChoice> => {
       const res = await api.GET("/api/composer-prefs/{source}/{id}", {
@@ -582,6 +582,8 @@ export function useComposerChoice(
     staleTime: 5 * 60_000,
   });
   const entry = bulkEntry ?? singleEntry;
+  // Until then `activePermission` is a stand-in: not to be said to be the session's.
+  const permissionLoading = prefsPending || singleLoading;
   // Turbo, as the session's process runs it when one does; else as the
   // transcript last said.
   const turboOn = liveTurbo ? liveTurbo.on : cliChoice?.permission === TURBO_PERMISSION;
@@ -669,9 +671,9 @@ export function useComposerChoice(
     }));
     const resolvedPermission = resolveAcpPermission({
       existing: !!scope,
-      stored: entry?.permission,
+      stored: permSave.picked ?? entry?.permission,
       observed: cliChoice?.permission,
-      sourceDefault: sourceDefault?.permission,
+      sourceDefault: permSave.picked ?? sourceDefault?.permission,
       options: acpPermissionOptions,
       defaultPermission: modelData?.defaultPermission,
     });
@@ -682,7 +684,7 @@ export function useComposerChoice(
         setTurboHere(v === TURBO_PERMISSION);
         if (v === TURBO_PERMISSION) return;
       }
-      permSave.save(v, acpActivePermission);
+      permSave.save(v);
     };
     return {
       models,
@@ -697,10 +699,9 @@ export function useComposerChoice(
       permissionOptions: acpPermissionOptions,
       activePermission: acpActivePermission,
       setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
-      permissionSaving: permSave.permissionSaving,
-      permissionSaveError: permSave.permissionSaveError,
-      permissionSaveRevertedTo: permSave.permissionSaveRevertedTo,
-      clearPermissionSaveError: permSave.clearPermissionSaveError,
+      setSessionPermission: (v: string) => permSave.save(v, true),
+      permissionLoading,
+      ...permSave.outcome(acpActivePermission),
       turboStillOn: !!scope && turboOn && acpActivePermission !== TURBO_PERMISSION,
       turboPending: !!scope && !turboOn && !turboFellBack && acpActivePermission === TURBO_PERMISSION && (liveTurbo ? true : !!cliChoice),
       turboUnavailable: turboFellBack,
@@ -710,9 +711,9 @@ export function useComposerChoice(
 
   const activePermission = resolvePermission({
     existing: !!scope,
-    stored: entry?.permission,
+    stored: permSave.picked ?? entry?.permission,
     observed: cliChoice?.permission,
-    sourceDefault: sourceDefault?.permission,
+    sourceDefault: permSave.picked ?? sourceDefault?.permission,
     cli,
   });
   return {
@@ -727,11 +728,11 @@ export function useComposerChoice(
     setEffort,
     permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
     activePermission,
-    setPermission: (v: string) => permSave.save(v, activePermission),
-    permissionSaving: permSave.permissionSaving,
-    permissionSaveError: permSave.permissionSaveError,
-    permissionSaveRevertedTo: permSave.permissionSaveRevertedTo,
-    clearPermissionSaveError: permSave.clearPermissionSaveError,
+    setPermission: (v: string) => permSave.save(v),
+    /** For this session alone: what a new one starts with stays. */
+    setSessionPermission: (v: string) => permSave.save(v, true),
+    permissionLoading,
+    ...permSave.outcome(activePermission),
     turboStillOn: false,
     turboPending: false,
     turboUnavailable: false,
