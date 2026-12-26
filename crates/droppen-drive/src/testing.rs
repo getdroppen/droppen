@@ -1,11 +1,14 @@
 //! What the server's tests reach of the drive that production code does not:
 //! two of the routes' helpers, as [`Drive`] methods, for the tests that read a
 //! session the providers the entry registers wrote, the list feed's
-//! broadcast capacity, for the test of a list client that never reads, and a
-//! recording of the shape voice input sends ([`voice_wav`]). Only built for
-//! tests and with the `test-support` feature.
+//! broadcast capacity, for the test of a list client that never reads, a
+//! recording of the shape voice input sends ([`voice_wav`]), and which
+//! permission modes a session may start another in while `[agents] approvals`
+//! is off ([`starts_with_approvals_off`]), for the test over the CLIs' own
+//! lists. Only built for tests and with the `test-support` feature.
 
 use droppen_http::error::ApiError;
+use droppen_provider::ProviderRegistry;
 use droppen_sessions::attention::FirstUnread;
 use droppen_sessions::Source;
 
@@ -33,6 +36,12 @@ impl Drive {
         };
         crate::routes::first_unread_of(self, source, id, &query).await
     }
+}
+
+/// Whether a session may start one of `source` in `permission` while
+/// `[agents] approvals` is off.
+pub fn starts_with_approvals_off(providers: &ProviderRegistry, source: Source, permission: &str) -> bool {
+    crate::agents::routes::approvals::keeps_checks(providers, source, permission)
 }
 
 /// A recording as voice input sends one: `millis` milliseconds of 16 kHz
