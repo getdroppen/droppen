@@ -678,6 +678,7 @@ export const zhTW: Record<string, string> = {
   username: "使用者名稱",
   password: "密碼",
   "wrong username or password": "使用者名稱或密碼不對",
+  "Use the password you set, or were given, in the terminal during install.": "請使用安裝時在終端機設定或產生的密碼。",
   "Accounts are created on the server with `{{command}} user add <name>`.":
     "帳號在伺服器端建立：`{{command}} user add <名字>`。",
   /* settings › access: this device's login first, then its Droppen link */

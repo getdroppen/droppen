@@ -678,6 +678,7 @@ export const zhCN: Record<string, string> = {
   username: "用户名",
   password: "密码",
   "wrong username or password": "用户名或密码不对",
+  "Use the password you set, or were given, in the terminal during install.": "请使用安装时在终端里设置或生成的密码。",
   "Accounts are created on the server with `{{command}} user add <name>`.":
     "账号在服务端创建：`{{command}} user add <名字>`。",
   /* settings › access: this device's login first, then its Droppen link */
