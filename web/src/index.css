@@ -83,27 +83,6 @@
 }
 @container (max-width: 759px) { .has-preview > .files-list { display: none; } }
 
-/* The landing hero's wall of agent marks (`agent-marks.tsx`): four columns over
-   five on a phone, six from 30rem, ten from 40rem. The rows stay five and the
-   columns close at the same widths the component hides cells at; a wider window
-   adds columns instead of stretching the cells, so the marks keep their air. */
-[data-burst] {
-  --burst-columns: 4;
-}
-@media (width >= 30rem) {
-  [data-burst] {
-    --burst-columns: 6;
-  }
-}
-@media (width >= 40rem) {
-  [data-burst] {
-    --burst-columns: 10;
-  }
-}
-[data-burst] > div {
-  grid-template-columns: repeat(var(--burst-columns), minmax(0, 1fr));
-}
-
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* The visual system (docs/ui-spec.md §1): layered neutral surfaces with

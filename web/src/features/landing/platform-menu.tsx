@@ -14,19 +14,14 @@ import { DOWNLOAD_PATH } from "./route";
 export const PLATFORMS = ["macos", "linux", "windows"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-/** Which systems have an app build of their own today. */
-const APP_BUILD: Record<Platform, "current" | "soon"> = { macos: "current", linux: "soon", windows: "soon" };
+/** How each platform is distributed today: direct macOS download, GitHub release Linux desktop + CLI, or CLI only (WSL). */
+const APP_BUILD: Record<Platform, "current" | "release" | "cli"> = { macos: "current", linux: "release", windows: "cli" };
 const MENU_LABELS: Record<Platform, string> = { macos: "macOS", linux: "Linux", windows: "Windows" };
 
-/**
- * A system's requirement, when it has one worth saying. "Coming soon" already
- * says why Linux and Windows cannot be picked, and the browser needs nothing
- * installed, so those rows say nothing more; a row without a note is one line.
- */
-const MENU_NOTES: Record<Platform, string | null> = {
+const MENU_NOTES: Record<Platform, string> = {
   macos: "macOS 13 or later",
-  linux: null,
-  windows: null,
+  linux: "Desktop app & command line",
+  windows: "Command line",
 };
 
 const MENU_ITEM = "gap-2.5 py-2 text-left text-sm";
@@ -38,25 +33,33 @@ export function PlatformMark({ os, className, ...props }: { os: Platform } & SVG
   return <WindowsLogoIcon aria-hidden="true" className={className} {...props} weight="fill" />;
 }
 
-function jumpToSection(id: string) {
+function jumpToSection(id: string, onSelect?: () => void) {
   return (event: MouseEvent<HTMLAnchorElement>) => {
     const section = document.getElementById(id);
     if (!section) return;
     event.preventDefault();
+    onSelect?.();
     section.scrollIntoView();
     history.replaceState(null, "", `#${id}`);
   };
 }
 
 /**
- * The caret half of the segmented download button: macOS has the desktop app,
- * Linux and Windows jump straight to the command-line install instructions, and
- * the browser needs nothing installed.
+ * The caret half of the segmented download button: macOS has the primary direct
+ * download, Linux opens the Linux section (which links the desktop AppImage/.deb
+ * alongside the command-line install), Windows opens the WSL command-line steps,
+ * and the browser needs nothing installed.
  *
  * `anchor` is the whole control, not the caret: the list then opens from the
  * button's left edge instead of hanging under the narrow caret segment.
  */
-export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | null> }) {
+export function PlatformMenu({
+  anchor,
+  onSelectPlatform,
+}: {
+  anchor?: RefObject<HTMLDivElement | null>;
+  onSelectPlatform?: (platform: Platform) => void;
+}) {
   const { t } = useTranslation();
   return (
     <DropdownMenu>
@@ -77,7 +80,7 @@ export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | n
                 <PlatformMark os={id} className="mt-0.5 size-4 shrink-0" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate font-medium">{t(MENU_LABELS[id])}</span>
-                  {note && <span className="text-xs leading-4 text-muted">{t(note)}</span>}
+                  <span className="text-xs leading-4 text-muted">{t(note)}</span>
                 </span>
                 <CheckIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
               </DropdownMenuItem>
@@ -86,14 +89,14 @@ export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | n
           return (
             <DropdownMenuItem
               key={id}
-              render={<a href={`${DOWNLOAD_PATH}?os=${id}#server`} onClick={jumpToSection("server")} />}
+              render={<a href={`${DOWNLOAD_PATH}?os=${id}#server`} onClick={jumpToSection("server", onSelectPlatform ? () => onSelectPlatform(id) : undefined)} />}
               data-testid={`hero-os-${id}`}
               className={cn(MENU_ITEM, "items-start")}
             >
               <PlatformMark os={id} className="mt-0.5 size-4 shrink-0" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate">{t(MENU_LABELS[id])}</span>
-                <span className="text-xs leading-4 text-muted">{t("Command line")}</span>
+                <span className="text-xs leading-4 text-muted">{t(note)}</span>
               </span>
               <ArrowRightIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted" />
             </DropdownMenuItem>

@@ -15,7 +15,7 @@ import { atLimit, HOSTS_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
 import { CapsLabel } from "@/components/ui/caps-label";
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
-import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, MANUAL_JOIN_GUIDE_URL, otherHub } from "@/features/landing/get-droppen";
+import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, MANUAL_JOIN_GUIDE_URL, otherHub, RELEASES_URL } from "@/features/landing/get-droppen";
 import { freshLimit } from "@/lib/hub/me";
 import { fileLink, useLatestRelease } from "@/features/landing/release-files";
 import { publicHref } from "@/features/landing/route";
@@ -395,13 +395,23 @@ export function AddComputer({
             <>
               <CapsLabel>{t("01 · install the Droppen App on that device")}</CapsLabel>
               <p className="text-xs leading-5 text-muted">
-                {t("On the device your AI runs on (a Mac, for now), download the Droppen App and open it: Droppen starts there by itself, with no login page.")}
+                {t("On the Mac or Linux desktop your AI runs on, download the Droppen App and open it: Droppen starts there by itself, with no login page.")}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 {/* The latest release's .dmg itself when the hub names it, downloaded in place; else the release page. */}
                 <a {...fileLink(latest?.files.macos)} data-testid="add-app-download" className={cn(secondary, "inline-flex items-center gap-1.5")}>
                   <DownloadSimpleIcon className="size-3.5" />
                   {t("Download Droppen App (macOS)")}
+                </a>
+                <a
+                  href={latest?.releasesPage ?? RELEASES_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="add-app-download-linux"
+                  className={cn(secondary, "inline-flex items-center gap-1.5")}
+                >
+                  <DownloadSimpleIcon className="size-3.5" />
+                  {t("Linux desktop (AppImage / .deb)")}
                 </a>
                 <a href={publicHref(downloadHref("macos-app"))} target="_blank" rel="noopener" data-testid="add-download-link" className={cn(quiet, "inline-flex items-center gap-1.5")}>
                   {t("download page")}
@@ -417,7 +427,7 @@ export function AddComputer({
                   ? t("The Droppen App cannot sign in to Droppen yet (that is coming in an update): to add a Mac now, run Droppen in the background.")
                   : t("The Droppen App for Mac is coming soon; until then, Droppen runs in the background.")}
               </p>
-              <p className="text-xs leading-5 text-muted">{t("On the device your AI runs on (a Mac, for now), open Terminal and run:")}</p>
+              <p className="text-xs leading-5 text-muted">{t("On the Mac or Linux device your AI runs on, open a terminal and run:")}</p>
               <code data-testid="install-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs whitespace-pre-wrap text-fg select-all [overflow-wrap:anywhere]">
                 {INSTALL_COMMAND}
               </code>

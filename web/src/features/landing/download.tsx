@@ -19,6 +19,7 @@ import {
   INSTALL_COMMAND,
   LINGER_COMMAND,
   osOfSearch,
+  RELEASES_URL,
   UNINSTALL_COMMAND,
   VERIFY_DOWNLOAD_URL,
   WSL_SYSTEMD_URL,
@@ -66,7 +67,15 @@ const SERVER_TAB: Record<Platform, { label: string; requirement: string; linger:
   windows: { label: "Windows / WSL", requirement: "Windows · WSL 2", linger: true },
 };
 
-function AppDownload({ availability, release }: { availability: Availability; release: LatestRelease | null | undefined }) {
+function AppDownload({
+  availability,
+  release,
+  onSelectPlatform,
+}: {
+  availability: Availability;
+  release: LatestRelease | null | undefined;
+  onSelectPlatform?: (platform: Platform) => void;
+}) {
   const { t } = useTranslation();
   if (!availability.app) {
     return (
@@ -91,7 +100,7 @@ function AppDownload({ availability, release }: { availability: Availability; re
         mark={<AppleMark className="size-4 shrink-0" />}
         testId="app-download"
         label={t("Download for Mac")}
-        menu={(anchor) => <PlatformMenu anchor={anchor} />}
+        menu={(anchor) => <PlatformMenu anchor={anchor} onSelectPlatform={onSelectPlatform} />}
       />
       <p className="text-xs leading-5 text-muted">
         {facts && (
@@ -100,6 +109,12 @@ function AppDownload({ availability, release }: { availability: Availability; re
           </span>
         )}
         {t("macOS 13 or later · Apple silicon and Intel")}
+      </p>
+      <p className="text-xs leading-5 text-muted">
+        {t("Linux desktop (AppImage and .deb, x86_64 or aarch64, glibc 2.35+):")}{" "}
+        <TextLink href={release?.releasesPage ?? RELEASES_URL} target="_blank" rel="noopener noreferrer" data-testid="linux-desktop-release">
+          {t("download from the latest GitHub release")}
+        </TextLink>
       </p>
       {!availability.appSignIn && (
         <p data-testid="app-sign-in-soon" className="text-xs leading-5 text-muted">
@@ -110,7 +125,15 @@ function AppDownload({ availability, release }: { availability: Availability; re
   );
 }
 
-function Hero({ availability, release }: { availability: Availability; release: LatestRelease | null | undefined }) {
+function Hero({
+  availability,
+  release,
+  onSelectPlatform,
+}: {
+  availability: Availability;
+  release: LatestRelease | null | undefined;
+  onSelectPlatform?: (platform: Platform) => void;
+}) {
   const { t } = useTranslation();
   return (
     <header className={cn(COLUMN, "px-6 pt-16 pb-12 max-md:px-4 max-md:pt-12 max-md:pb-10")}>
@@ -119,7 +142,7 @@ function Hero({ availability, release }: { availability: Availability; release: 
           <h1 className="max-w-[18em] text-5xl leading-display font-normal tracking-tight text-balance text-fg cjk-wrap md:cjk-keep max-md:text-4xl">
             {t("Download Droppen")}
           </h1>
-          <AppDownload availability={availability} release={release} />
+          <AppDownload availability={availability} release={release} onSelectPlatform={onSelectPlatform} />
         </div>
         <div className="w-full max-w-[38rem] justify-self-end max-lg:justify-self-center">
           <AppWindow>
@@ -162,7 +185,7 @@ function serverSteps(t: TFunction, linger: boolean): Step[] {
     },
     {
       title: t("Install it"),
-      body: t("Replace <code> with the one-time code."),
+      body: t("Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."),
       action: <CommandLine command={codeInstallCommand(t("<code>"))} testId="install-command" />,
     },
     {
@@ -175,9 +198,20 @@ function serverSteps(t: TFunction, linger: boolean): Step[] {
   ];
 }
 
-function ServerSection({ availability, os, arch }: { availability: Availability; os: DownloadOs; arch: string | null }) {
+function ServerSection({
+  availability,
+  tab,
+  onTabChange,
+  arch,
+  release,
+}: {
+  availability: Availability;
+  tab: Platform;
+  onTabChange: (tab: Platform) => void;
+  arch: string | null;
+  release: LatestRelease | null | undefined;
+}) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Platform>(() => serverTabForOs(os));
   const tabs = serverTabs(t);
   const tabSpec = tabs.find((entry) => entry.id === tab)!;
   const built = (LINUX_CPUS as readonly string[]).includes(arch ?? "");
@@ -204,6 +238,14 @@ function ServerSection({ availability, os, arch }: { availability: Availability;
             </>
           )}
         </p>
+        {tab === "linux" && availability.app && (
+          <p className="text-xs leading-5 text-muted">
+            {t("Linux desktop (AppImage and .deb, x86_64 or aarch64, glibc 2.35+):")}{" "}
+            <TextLink href={release?.releasesPage ?? RELEASES_URL} target="_blank" rel="noopener noreferrer" data-testid="linux-tab-desktop-release">
+              {t("download from the latest GitHub release")}
+            </TextLink>
+          </p>
+        )}
         {tab === "linux" && arch && (
           <p data-testid="linux-cpu" className="text-xs leading-5 font-semibold text-faint">
             {t("This browser reports Linux on {{arch}}.", { arch })}
@@ -218,7 +260,7 @@ function ServerSection({ availability, os, arch }: { availability: Availability;
     <Section id="server">
       <div className={cn(COLUMN, "py-12 max-md:py-10")}>
         <SectionHead title={t("Command-line install")} className="pb-7" />
-        <Tabs value={tab} onValueChange={(value) => setTab(value as Platform)}>
+        <Tabs value={tab} onValueChange={(value) => onTabChange(value as Platform)}>
           <TabsList aria-label={t("Server")} activateOnFocus className="mx-6 h-auto w-fit max-w-full max-md:mx-4">
             {tabs.map(({ id, label }) => (
               <TabsTab
@@ -249,7 +291,7 @@ function BrowserSection() {
     { title: t("Sign in"), body: t("Sign in with the account your other devices use.") },
     {
       title: t("Approve this browser"),
-      body: t("On a device already in your account, open my devices → add a browser or phone, then scan the QR code this browser shows, or enter its number code."),
+      body: t("On a device already in your account, open my devices → add a device → a browser or phone, then scan the QR code this browser shows, or enter its number code."),
     },
   ];
   return (
@@ -295,7 +337,7 @@ function Manage({ availability }: { availability: Availability }) {
         <div className="flex flex-col gap-4 px-6 py-5 max-md:px-4">
           <p className="max-w-[44rem] text-base leading-6 text-muted">
             {availability.app
-              ? t("The Mac app updates itself. For a command-line install, run the install command again: it upgrades in place and keeps your data.")
+              ? t("The Mac app and Linux AppImage update themselves (for .deb, install the newer package). For a command-line install, run the install command again: it upgrades in place and keeps your data.")
               : t("Run the install command again: it upgrades in place and keeps your data.")}
           </p>
           <div className="max-w-[44rem]">
@@ -328,7 +370,16 @@ function Manage({ availability }: { availability: Availability }) {
               title: t("Remove the program"),
               body: (
                 <span className="flex flex-col gap-3">
-                  {availability.app && <span>{t("Mac app: quit Droppen and drag it from Applications to the Trash.")}</span>}
+                  {availability.app && (
+                    <span>
+                      {t("Mac app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then drag it from Applications to the Trash. Your data stays on this Mac.")}
+                    </span>
+                  )}
+                  {availability.app && (
+                    <span>
+                      {t("Linux desktop app: end your running sessions and terminals, turn off Start at Login, and quit Droppen. Then delete the AppImage, or run sudo apt remove droppen. Your data stays on this device.")}
+                    </span>
+                  )}
                   <span>
                     {availability.app
                       ? t("Command-line install (Mac or Linux): run this on that device, as the user who installed it:")
@@ -352,7 +403,7 @@ function Manage({ availability }: { availability: Availability }) {
         <div className="flex flex-col gap-5 px-6 py-5 max-md:px-4">
           <div className="flex max-w-[44rem] flex-col gap-2">
             <h4 className={SUBHEAD}>{t("Check the file before you open it")}</h4>
-            <p className="text-base leading-6 text-muted">{t("Before you open the .dmg or extract the .tar.gz, check it in a terminal:")}</p>
+            <p className="text-base leading-6 text-muted">{t("Before you open the .dmg, .AppImage, .deb or .tar.gz, check it in a terminal:")}</p>
             <CommandLine command={CHECKSUM_COMMAND} testId="checksum-command" />
             <p className="text-base leading-6 text-muted">
               {t("The checksum must match that file's line in the release's SHA256SUMS. If it does not, do not install the file. The install script runs the same check first.")}
@@ -385,7 +436,7 @@ function Manage({ availability }: { availability: Availability }) {
               {t("A command-line install runs as a launchd user agent on macOS, or a systemd user service on Linux. On Linux, --system makes it a system service that starts at boot and still runs as you; sudo only sets up and manages that service.")}
             </Row>
             <Row term={t("Network")}>
-              {t("Listens only on 127.0.0.1 and connects out to Droppen, so there is no inbound port to open. A command-line install uses port 8700, or the next free port.")}
+              {t("The local page listens on 127.0.0.1 only: a command-line install uses TCP 8700 or the next free port, and the desktop app picks its own. Once the device has joined an account, a direct connection opens short-lived UDP ports on its network address, admitted by the same end-to-end handshake. For a command-line install, DROPPEN_AGENT_DIRECT=0 in the server's environment opens none; the desktop app has no such switch.")}
             </Row>
             <Row term={t("Encryption")}>
               <span className="flex flex-col gap-2">
@@ -438,7 +489,7 @@ export default function DownloadPage({
   const { t } = useTranslation();
   usePageMeta(
     t("Download Droppen"),
-    t("Install Droppen where Claude Code or Codex runs: the Mac app, or one command on Linux, macOS, or WSL. Your phone needs only the browser."),
+    t("Install Droppen where your coding agents run: the Mac or Linux desktop app, or one command on Linux, macOS, or WSL. Your phone needs only the browser."),
   );
   const detected = useMemo(() => osForKind(detectKind(hints ?? browserHints() ?? { userAgent: "" })), [hints]);
   const search = typeof location === "undefined" ? "" : location.search;
@@ -447,6 +498,7 @@ export default function DownloadPage({
   const onLinux = detected === "linux";
   const latest = useLatestRelease(release);
   const arch = useBrowserCpu({ ask: os === "linux" && onLinux && !hints, cpu, hints });
+  const [serverTab, setServerTab] = useState<Platform>(() => serverTabForOs(os));
 
   return (
     <PublicLayout
@@ -456,8 +508,8 @@ export default function DownloadPage({
       mainData={{ "data-os": os, "data-detected": detected ?? undefined }}
       hashFallback={() => sectionOf(explicit)}
     >
-      <Hero availability={availability} release={latest} />
-      <ServerSection availability={availability} os={os} arch={onLinux ? arch : null} />
+      <Hero availability={availability} release={latest} onSelectPlatform={setServerTab} />
+      <ServerSection availability={availability} tab={serverTab} onTabChange={setServerTab} arch={onLinux ? arch : null} release={latest} />
       <BrowserSection />
       <Manage availability={availability} />
     </PublicLayout>

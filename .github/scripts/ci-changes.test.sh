@@ -52,6 +52,7 @@ expect() { # description, the paths (one per line), the areas that must be true
 expect "the lock file" "Cargo.lock" server
 expect "the root manifest" "Cargo.toml" server desktop_core
 expect "the ACP file guard" "crates/droppen-acp/src/client.rs" server fs_guard_macos
+expect "the ACP file guard, split" "crates/droppen-acp/src/client/fs_guard.rs" server fs_guard_macos
 expect "the ACP file guard's tests" "crates/droppen-acp/src/client/tests.rs" server fs_guard_macos
 expect "the file tools' requests" "crates/droppen-acp/src/protocol.rs" server fs_guard_macos
 expect "the ACP crate's manifest" "crates/droppen-acp/Cargo.toml" server fs_guard_macos

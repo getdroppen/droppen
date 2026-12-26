@@ -6,7 +6,7 @@ import type { SignupMode } from "@/lib/hub/api";
  * sentence a mode draws.
  */
 const ACCOUNT_PRICING_DESCRIPTION =
-  "Use Droppen on one device with no account, free with an account, or Pro for more devices and longer offline reading. Every plan is end-to-end encrypted.";
+  "Use Droppen on one device with no account, free with an account, or Pro (planned) for more devices and longer offline reading. Every plan is end-to-end encrypted.";
 
 type SignupCopy = {
   heroNote: string | null;
@@ -39,7 +39,7 @@ export const SIGNUP_COPY: Record<SignupMode, SignupCopy> = {
     joined: "You're on the list: we'll e-mail you an invite.",
     freeCta: "Start free",
     pricingDescription:
-      "Use Droppen on one device with no account, free with an invite, or Pro for more devices and longer offline reading. Every plan is end-to-end encrypted.",
+      "Use Droppen on one device with no account, free with an invite, or Pro (planned) for more devices and longer offline reading. Every plan is end-to-end encrypted.",
   },
   closed: {
     heroNote: "Sign-up is closed for now.",

@@ -11,6 +11,7 @@ import DownloadPage from "../src/features/landing/download.js";
 import LandingPage from "../src/features/landing/landing.js";
 import PricingPage, { planOfSearch } from "../src/features/landing/pricing.js";
 import { gb, PLAN_NUMBERS, PRO_PRICE, THROTTLED_KB_PER_SEC, yearlySaving } from "../src/features/landing/pricing-plans.js";
+import { SIGNUP_COPY } from "../src/features/landing/signup-copy.js";
 import PrivacyPage, { PRIVACY_UPDATED, PROVIDER_LOG_DAYS, UNVERIFIED_ACCOUNT_DAYS } from "../src/features/landing/privacy.js";
 import { PLAN_TABLE } from "../src/lib/hub/plan.js";
 import { bootRoute, frontPage, isAuthPath, isFrontPath, PRICING_PATH, PRIVACY_PATH, publicPage } from "../src/features/landing/route.js";
@@ -91,10 +92,13 @@ test("the pricing page leads with what you get, in zh-CN first", () => {
     "离线天数",
     "最近 7 天",
     "最近 30 天",
+    "离线副本存储",
+    "5 GiB",
+    "100 GiB",
     "每月流量",
     "10 GB，超出后限速至 256 KB/s",
     "100 GB，超出部分按量计费",
-    "或每年 $96，省 20%",
+    "尚未开售 · 计划年付 $96（省 20%）",
     "加入等候名单",
     "留下邮箱，Pro 开放时通知",
     "常见问题",
@@ -118,17 +122,21 @@ test("in English, and every number on the page is a plan's own", () => {
     "Local only",
     "Devices that run AI",
     "All your devices",
-    "That device, and browsers on the same network",
+    "That device (other devices through an SSH tunnel or Tailscale)",
     "Offline days",
     "Sessions your phone can read",
     `${free.retentionDays} days`,
     `${pro.retentionDays} days`,
+    "Offline copy storage",
+    "Near the limit, the oldest copies are removed; when full, copies stop updating.",
+    `${gb(free.storageBytes)} GiB`,
+    `${gb(pro.storageBytes)} GiB`,
     "A month's transfer",
     "Through our servers",
     `${gb(free.transferBytes)} GB, then ${THROTTLED_KB_PER_SEC} KB/s`,
     `${gb(pro.transferBytes)} GB, then billed by use`,
     `$${PRO_PRICE.monthly} USD / month`,
-    `or $${PRO_PRICE.yearly} a year: save ${yearlySaving()}%`,
+    `Not on sale yet · planned $${PRO_PRICE.yearly} a year (save ${yearlySaving()}%)`,
     `past ${gb(free.transferBytes)} GB that traffic slows to ${THROTTLED_KB_PER_SEC} KB/s`,
     `past ${gb(pro.transferBytes)} GB is billed by use`,
     "End-to-end encrypted",
@@ -136,12 +144,18 @@ test("in English, and every number on the page is a plan's own", () => {
     "What if a device stays offline for longer?",
     // Only the client is open source: Droppen Hub is not.
     "The Droppen client is open source under the AGPL-3.0",
+    "is not open source and cannot be self-hosted.",
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
   }
   // The user's decision of 2026-10-19: $10 a month, $96 a year.
   assert.deepEqual(PRO_PRICE, { monthly: 10, yearly: 96 });
   assert.equal(yearlySaving(), 20);
+  // Pro is not on sale yet, so it carries no "Recommended" badge and page descriptions mark it planned.
+  assert.doesNotMatch(words, /\bRecommended\b/);
+  for (const mode of ["open", "invite", "closed"] as const) {
+    assert.ok(SIGNUP_COPY[mode].pricingDescription.includes("Pro (planned)"), mode);
+  }
   // Every plan says it is end-to-end encrypted: the compare table's last row has a mark in each column.
   const compare = part(html, "compare", "waitlist");
   const encrypted = compare.slice(compare.indexOf("End-to-end encrypted"));

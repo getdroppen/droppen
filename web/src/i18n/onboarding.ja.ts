@@ -4,8 +4,9 @@
 export const onboardingJa: Record<string, string> = {
   // The App first, the server way second
   "01 · install the Droppen App on that device": "01 · そのデバイスに Droppen アプリをインストール",
-  "On the device your AI runs on (a Mac, for now), download the Droppen App and open it: Droppen starts there by itself, with no login page.": "AI を動かすデバイス（現在は Mac）で Droppen アプリをダウンロードして開きます。Droppen は自動で起動し、ログイン画面はありません。",
+  "On the Mac or Linux desktop your AI runs on, download the Droppen App and open it: Droppen starts there by itself, with no login page.": "AI を動かす Mac または Linux デスクトップで Droppen アプリをダウンロードして開きます。Droppen は自動で起動し、ログイン画面はありません。",
   "Download Droppen App (macOS)": "Droppen アプリをダウンロード（macOS）",
+  "Linux desktop (AppImage / .deb)": "Linux デスクトップ版（AppImage / .deb）",
   "The Droppen App for Mac is coming soon; until then, Droppen runs in the background.": "Mac 版 Droppen アプリは近日公開です。それまではバックグラウンドで動かします。",
   "The Droppen App cannot sign in to Droppen yet (that is coming in an update): to add a Mac now, run Droppen in the background.":
     "Droppen アプリからの Droppen へのサインインは、今後のアップデートで対応します。今 Mac を追加するには、Droppen をバックグラウンドで動かします。",
@@ -17,7 +18,7 @@ export const onboardingJa: Record<string, string> = {
   "Linux server": "Linux サーバー",
   "— no browser on it? Add it with a one-time code:": "ブラウザがなければ、ワンタイムコードで追加：",
   "01 · install Droppen on that device": "01 · そのデバイスに Droppen をインストール",
-  "On the device your AI runs on (a Mac, for now), open Terminal and run:": "AI を動かすデバイス（現在は Mac）で「ターミナル」を開き、次を実行します：",
+  "On the Mac or Linux device your AI runs on, open a terminal and run:": "AI を動かす Mac または Linux デバイスでターミナルを開き、次を実行します：",
   "download page": "ダウンロードページ",
   "It starts Droppen there, makes a local login for it, and opens its page.": "そのデバイスで Droppen を起動し、ローカルログインを作って、ページを開きます。",
   "02 · on its page, sign in to Droppen": "02 · そのページで Droppen にサインイン",

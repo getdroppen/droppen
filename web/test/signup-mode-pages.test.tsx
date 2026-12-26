@@ -20,6 +20,7 @@ const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
 const { default: i18n } = await import("../src/i18n/index.js");
 const { FrontPageView } = await import("../src/features/landing/front-pages.js");
+const { default: DownloadPage } = await import("../src/features/landing/download.js");
 const { default: PricingPage } = await import("../src/features/landing/pricing.js");
 
 await i18n.changeLanguage("en");
@@ -105,4 +106,35 @@ test("the waitlist form joins Pro where sign-up is open, whatever the address sa
   assert.equal((await joinWith("closed", "")).plan, "free");
   assert.ok(words().includes("You're on the list: we'll e-mail you when sign-up opens."));
   assert.equal((await joinWith("closed", "?plan=pro")).plan, "pro");
+});
+
+test("choosing Linux in the download page's platform menu switches the server section to the Linux tab", async () => {
+  history.replaceState(null, "", "/download");
+  const macHints = {
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
+    platform: "macOS",
+    mobile: false,
+    maxTouchPoints: 0,
+  };
+  await draw(<DownloadPage availability={{ app: true, appSignIn: true, linux: true }} hints={macHints} release={null} />);
+  assert.equal(byTestId("server-tab-macos")?.getAttribute("aria-selected"), "true");
+  assert.equal(byTestId("server-tab-linux")?.getAttribute("aria-selected"), "false");
+  assert.equal(byTestId("linux-tab-desktop-release"), null);
+
+  const server = document.getElementById("server");
+  assert.ok(server, "#server section exists");
+  server.scrollIntoView = () => undefined;
+
+  const trigger = byTestId("platform-menu-trigger") as HTMLButtonElement | null;
+  assert.ok(trigger, "platform menu trigger");
+  await act(async () => void trigger.click());
+  await until(() => document.querySelector('[data-testid="hero-os-linux"]') !== null);
+
+  const linuxItem = document.querySelector('[data-testid="hero-os-linux"]') as HTMLAnchorElement | null;
+  assert.ok(linuxItem, "Linux menu item");
+  await act(async () => void linuxItem.click());
+
+  assert.equal(byTestId("server-tab-linux")?.getAttribute("aria-selected"), "true");
+  assert.equal(byTestId("server-tab-macos")?.getAttribute("aria-selected"), "false");
+  assert.ok(byTestId("linux-tab-desktop-release"), "Linux tab links the desktop AppImage/.deb release");
 });

@@ -4,7 +4,13 @@ const GIB = 1024 ** 3;
 
 function publicPlan(id: "free" | "pro") {
   const plan = PLAN_TABLE[id]!;
-  return { hosts: plan.hosts, devices: plan.devices, retentionDays: plan.retentionDays, transferBytes: plan.transferBytes! };
+  return {
+    hosts: plan.hosts,
+    devices: plan.devices,
+    retentionDays: plan.retentionDays,
+    storageBytes: plan.storageBytes,
+    transferBytes: plan.transferBytes!,
+  };
 }
 
 export const PLAN_NUMBERS = { free: publicPlan("free"), pro: publicPlan("pro") };
