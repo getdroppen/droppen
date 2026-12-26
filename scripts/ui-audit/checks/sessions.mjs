@@ -2273,8 +2273,17 @@ async function auditComposerLayout(theme, view, context) {
   if (!endScroll || endScroll.scrollTop <= 0 || !endScroll.inView || !typeaheadScroll || typeaheadScroll.scrollTop <= 0 || !typeaheadScroll.inView) {
     fail("composer.model-picker.keyboard-scroll", { endScroll, typeaheadScroll }, "End and typeahead scroll the focused option into the visible Select popup viewport");
   }
+  // The low height was for the scrolling alone, and the same element opens again below. Left on, the last
+  // option is out of view there: the click scrolls the whole page to reach it, the list jumps back to its
+  // place, and when that comes between the press and the release the option is not picked.
+  await page.evaluate(() => {
+    for (const pop of document.querySelectorAll('[role="listbox"]')) {
+      pop.style.removeProperty("max-height");
+      pop.style.removeProperty("overflow-y");
+    }
+  });
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(100);
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="listbox"]')].every((el) => el.closest("[hidden]")), null, { timeout: 5_000 });
 
   // 3. New-session toolbar with custom model input open: zero overlap between any visible controls.
   await modelBtn.click();
