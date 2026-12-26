@@ -96,24 +96,26 @@ export function LoginPage({ next, initialUser }: { next?: string; initialUser?: 
             className={field}
           />
         </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-2xs text-faint">{t("password")}</span>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            data-testid="login-password"
-            autoComplete="current-password"
-            autoFocus={hasPrefill}
-            aria-describedby={hasPrefill ? installHintId : undefined}
-            className={field}
-          />
+        <div className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1">
+            <span className="text-2xs text-faint">{t("password")}</span>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              data-testid="login-password"
+              autoComplete="current-password"
+              autoFocus={hasPrefill}
+              aria-describedby={hasPrefill ? installHintId : undefined}
+              className={field}
+            />
+          </label>
           {hasPrefill && (
-            <span id={installHintId} data-testid="login-install-hint" className="text-2xs text-muted">
+            <p id={installHintId} data-testid="login-install-hint" className="text-2xs text-muted">
               {t("Use the password you set, or were given, in the terminal during install.")}
-            </span>
+            </p>
           )}
-        </label>
+        </div>
         {error && <div data-signal="failed" className="font-mono text-2xs break-words text-danger">{error}</div>}
         <button
           type="submit"

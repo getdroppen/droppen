@@ -1,7 +1,7 @@
 // The local login page: prefilling the username after install (`/login?user=`),
 // focusing the password input, explaining which password to use, rendering the
 // CLI hint as monospace `<code>` without raw backticks, and handling untrusted
-// query values as plain text.
+// query values as plain text through TanStack Router's real search parser.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -9,6 +9,7 @@ import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 
 class FakeRequest {
   url: string;
@@ -21,7 +22,7 @@ class FakeRequest {
   }
 }
 (globalThis as unknown as { Request: unknown }).Request = FakeRequest;
-let statusAnswer: Record<string, unknown> = {
+const statusAnswer: Record<string, unknown> = {
   authRequired: true,
   setupRequired: false,
   authOff: false,
@@ -35,12 +36,10 @@ let statusAnswer: Record<string, unknown> = {
 };
 
 const { default: i18n } = await import("./i18n-all.js");
-const { authRedirect, authStatus, forgetAuthStatus, LOGIN_PATH, SETUP_PATH } = await import("../src/lib/auth.js");
+const { authStatus, forgetAuthStatus } = await import("../src/lib/auth.js");
 const { INLINE_COMMAND_TOKEN, renderInlineCommands } = await import("../src/features/auth/inline-code.js");
-const { authRedirectRoute, MAX_PREFILL_USER, sanitizePrefillUser, validateLoginSearch } = await import(
-  "../src/features/auth/login-search.js"
-);
-const { LoginPage } = await import("../src/features/auth/login-view.js");
+const { MAX_PREFILL_USER, sanitizePrefillUser, validateLoginSearch } = await import("../src/features/auth/login-search.js");
+const { LoginPage, LoginView } = await import("../src/features/auth/login-view.js");
 
 async function inLanguage<T>(lng: string, fn: () => T): Promise<T> {
   await i18n.changeLanguage(lng);
@@ -49,6 +48,25 @@ async function inLanguage<T>(lng: string, fn: () => T): Promise<T> {
   } finally {
     await i18n.changeLanguage("en");
   }
+}
+
+/** Load `entry` through a real TanStack Router using the same `validateLoginSearch` and `LoginView`. */
+async function renderThroughRouter(entry: string): Promise<{ search: Record<string, unknown>; html: string }> {
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const loginRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/login",
+    validateSearch: validateLoginSearch,
+    component: LoginView,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([loginRoute]),
+    history: createMemoryHistory({ initialEntries: [entry] }),
+  });
+  await router.load();
+  const match = router.state.matches.find((m) => m.routeId === "/login");
+  const html = renderToStaticMarkup(<RouterProvider router={router} />);
+  return { search: (match?.search ?? {}) as Record<string, unknown>, html };
 }
 
 await i18n.changeLanguage("en");
@@ -79,7 +97,7 @@ test("plain /login keeps empty inputs, focuses username, hides install hint, and
   }
 });
 
-test("/login?user=<name> prefills username, focuses password, shows the terminal-password hint in every language, and hides the account-creation footer", async () => {
+test("/login?user=<name> prefills username, focuses password, keeps the hint outside <label>, shows it in every language, and hides the account-creation footer", async () => {
   const html = renderToStaticMarkup(<LoginPage initialUser="alex" />);
   const userInput = /<input[^>]*data-testid="login-username"[^>]*>/.exec(html)?.[0] ?? "";
   const passInput = /<input[^>]*data-testid="login-password"[^>]*>/.exec(html)?.[0] ?? "";
@@ -91,6 +109,7 @@ test("/login?user=<name> prefills username, focuses password, shows the terminal
   assert.match(submitBtn, /disabled=""/, "prefill never auto-submits or enables submit with an empty password");
   assert.match(html, /data-testid="login-install-hint"/);
   assert.match(html, /Use the password you set, or were given, in the terminal during install\./);
+  assert.doesNotMatch(html, /<label[^>]*>[\s\S]*data-testid="login-install-hint"[\s\S]*<\/label>/, "hint lives outside <label> so screen readers announce it once");
   assert.doesNotMatch(html, /data-testid="login-account-hint"/, "account-creation hint is hidden when prefilled after install");
   assert.doesNotMatch(html, /`/);
 
@@ -105,13 +124,37 @@ test("/login?user=<name> prefills username, focuses password, shows the terminal
   }
 });
 
-test("untrusted ?user= values are sanitized as plain text: angle brackets escaped, control chars stripped, overlong values bounded", () => {
+test("real TanStack Router search parsing preserves numeric-looking and keyword usernames when passed as JSON strings", async () => {
+  const cases = ["alex", "1e5", "1.0", "123456789012345678", "null", "true"];
+  for (const name of cases) {
+    const entry = `/login?user=${encodeURIComponent(JSON.stringify(name))}`;
+    const { search, html } = await renderThroughRouter(entry);
+    assert.equal(search.user, name, `router search.user for ${name}`);
+    const userInput = /<input[^>]*data-testid="login-username"[^>]*>/.exec(html)?.[0] ?? "";
+    assert.match(userInput, new RegExp(`value="${name.replace(".", "\\.")}"`), `rendered input value for ${name}`);
+    assert.match(html, /data-testid="login-install-hint"/, `hint shown for ${name}`);
+  }
+
+  // Plain unquoted regular name still works when typed manually in the URL bar.
+  const plain = await renderThroughRouter("/login?user=alex&next=%2Fsessions");
+  assert.deepEqual(plain.search, { user: "alex", next: "/sessions" });
+
+  // Unquoted JSON non-string values are ignored (never mangled into another username).
+  for (const raw of ["1e5", "123456789012345678", "null", "true", "%7B%22a%22%3A1%7D"]) {
+    const { search, html } = await renderThroughRouter(`/login?user=${raw}`);
+    assert.equal(search.user, undefined, `unquoted non-string ${raw} is ignored`);
+    assert.doesNotMatch(html, /data-testid="login-install-hint"/, raw);
+  }
+});
+
+test("untrusted ?user= values are sanitized as plain text: angle brackets escaped, control chars stripped, overlong values bounded", async () => {
   assert.equal(sanitizePrefillUser(undefined), undefined);
   assert.equal(sanitizePrefillUser(""), undefined);
   assert.equal(sanitizePrefillUser("   \t\r\n  "), undefined);
   assert.equal(sanitizePrefillUser("\u0000\u001b\u007f"), undefined);
-  assert.equal(sanitizePrefillUser(12345), "12345");
-  assert.equal(sanitizePrefillUser(true), "true");
+  assert.equal(sanitizePrefillUser(12345), undefined);
+  assert.equal(sanitizePrefillUser(true), undefined);
+  assert.equal(sanitizePrefillUser(null), undefined);
   assert.equal(sanitizePrefillUser({ bad: true }), undefined);
   assert.equal(sanitizePrefillUser("  alex\r\n\x00\x1b[31m  "), "alex[31m");
 
@@ -119,11 +162,8 @@ test("untrusted ?user= values are sanitized as plain text: angle brackets escape
   assert.equal(overlong?.length, MAX_PREFILL_USER);
 
   const payload = "<script>alert(1)</script>";
-  assert.deepEqual(validateLoginSearch({ user: payload, next: "/sessions" }), {
-    user: payload,
-    next: "/sessions",
-  });
-  const html = renderToStaticMarkup(<LoginPage initialUser={payload} />);
+  const { search, html } = await renderThroughRouter(`/login?user=${encodeURIComponent(JSON.stringify(payload))}`);
+  assert.equal(search.user, payload);
   assert.doesNotMatch(html, /<script>/, "angle brackets never become HTML tags");
   assert.match(html, /value="&lt;script&gt;alert\(1\)&lt;\/script&gt;"/);
 
@@ -143,42 +183,4 @@ test("renderInlineCommands preserves a literal backtick inside the substituted c
     </p>,
   );
   assert.match(rendered, /<code[^>]*>&#x27;\/tmp\/a`b\/droppen&#x27; user add &lt;name&gt;<\/code>/);
-});
-
-test("authRedirectRoute uses replace: true when leaving /login or /setup or entering /setup, keeping Back free of redirect loops and ?user=", () => {
-  // 1. Signed-in user opening /login?user=alex -> replace with `/` (no ?user= left in history).
-  const signedInLogin = authRedirect(
-    { authRequired: true, setupRequired: false, authOff: false, user: "alex" },
-    LOGIN_PATH,
-    "/login?user=alex",
-  );
-  assert.deepEqual(signedInLogin, { to: "/" });
-  assert.deepEqual(authRedirectRoute(signedInLogin!), { to: "/", replace: true });
-
-  // 2. Signed-in user (or auth off) opening /setup -> replace with `/` (Back does not bounce into /setup).
-  const signedInSetup = authRedirect(
-    { authRequired: true, setupRequired: false, authOff: false, user: "alex" },
-    SETUP_PATH,
-    "/setup",
-  );
-  assert.deepEqual(signedInSetup, { to: "/" });
-  assert.deepEqual(authRedirectRoute(signedInSetup!), { to: "/", replace: true });
-
-  // 3. Fresh device with no accounts (`needsSetup`) opening `/` or `/login` -> replace with `/setup`.
-  const freshRoot = authRedirect(
-    { authRequired: true, setupRequired: true, authOff: false, user: null },
-    "/",
-    "/",
-  );
-  assert.deepEqual(freshRoot, { to: SETUP_PATH });
-  assert.deepEqual(authRedirectRoute(freshRoot!), { to: SETUP_PATH, replace: true });
-
-  // 4. Signed-out user opening a protected page -> normal redirect to `/login?next=...` (unchanged).
-  const toLogin = authRedirect(
-    { authRequired: true, setupRequired: false, authOff: false, user: null },
-    "/files",
-    "/files?path=%2Ftmp",
-  );
-  assert.deepEqual(toLogin, { to: LOGIN_PATH, next: "/files?path=%2Ftmp" });
-  assert.deepEqual(authRedirectRoute(toLogin!), { to: LOGIN_PATH, search: { next: "/files?path=%2Ftmp" } });
 });

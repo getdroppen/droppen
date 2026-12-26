@@ -606,6 +606,14 @@ nothing_changed() {
   fi
 }
 
+has_tty() {
+  (: </dev/tty) 2>/dev/null
+}
+
+run_user_add_tty() { # username
+  run_bin user add "$1" --instance "$INSTANCE" </dev/tty
+}
+
 # The local page has its own login (accounts of this server, kept in its
 # instance). Enrolling refuses an instance without one, and the page would
 # otherwise wait in its setup state, so the first one is made before the
@@ -623,11 +631,11 @@ ensure_account() {
       return 0 ;;
   esac
   USER_NAME=$(default_user)
-  if (: </dev/tty) 2>/dev/null; then
+  if has_tty; then
     say "Choose a password for this server's local page (user: $USER_NAME, at least 12 characters)."
     say_zh "为这台设备上的 Droppen 本地页面设置密码（用户名 ${USER_NAME}，至少 12 个字符）。"
     tries=0
-    until run_bin user add "$USER_NAME" --instance "$INSTANCE" </dev/tty; do
+    until run_user_add_tty "$USER_NAME"; do
       tries=$((tries + 1))
       [ "$tries" -lt 3 ] || die "no account was created (the page would wait in its setup state, and adding this device to Droppen needs one). $(nothing_changed) Run the installer again."
       if is_zh_locale; then
@@ -1234,11 +1242,26 @@ url_encode() {
   '
 }
 
+# Wrap a string as a JSON string literal so TanStack Router's default
+# JSON-based query parser keeps numeric-looking usernames (`1e5`, `1.0`,
+# 18-digit numbers, `null`, `true`) verbatim as strings.
+json_string() {
+  JSON_STR_IN="$1" LC_ALL=C awk '
+    BEGIN {
+      s = ENVIRON["JSON_STR_IN"]
+      gsub(/\\/, "\\\\", s)
+      gsub(/"/, "\\\"", s)
+      printf "\"%s\"", s
+      exit
+    }
+  '
+}
+
 # The local page URL to open after install: prefill the newly created account
-# on `/login?user=<name>` when this run created one and did not enrol via code.
+# on `/login?user=%22<name>%22` when this run created one and did not enrol via code.
 open_url() {
   if [ -n "${CREATED_USER:-}" ] && [ -z "${CODE:-}" ] && [ -z "${ENROLLED:-}" ]; then
-    printf '%s/login?user=%s' "$URL" "$(url_encode "$CREATED_USER")"
+    printf '%s/login?user=%s' "$URL" "$(url_encode "$(json_string "$CREATED_USER")")"
   else
     printf '%s/' "$URL"
   fi

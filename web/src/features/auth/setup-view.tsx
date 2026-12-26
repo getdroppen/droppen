@@ -188,11 +188,20 @@ function CommandBox({ text }: { text: string }) {
 /** A refusal or a broken rule, and the way on when there is one. */
 export function SetupProblemLine({ problem, testId = "setup-error" }: { problem: SetupProblem; testId?: string }) {
   const { t } = useTranslation();
-  const text = "text" in problem ? problem.text : t(problem.key, problem.values);
+  const content =
+    "text" in problem
+      ? problem.text
+      : typeof problem.values?.command === "string"
+        ? renderInlineCommands(
+            t(problem.key, { ...problem.values, command: INLINE_COMMAND_TOKEN }),
+            problem.values.command,
+            "rounded-xs bg-fg/10 px-1 py-px font-mono [box-decoration-break:slice] [overflow-wrap:anywhere]",
+          )
+        : t(problem.key, problem.values);
   return (
     <div className="flex flex-col gap-2">
       <div data-signal="failed" data-testid={testId} className="font-mono text-2xs break-words text-danger">
-        {text}
+        {content}
       </div>
       {problem.action && (
         // A document load, not a router navigation: the status this page
