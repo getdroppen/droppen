@@ -1,18 +1,24 @@
-# Droppen for macOS
+# Droppen desktop app (macOS and Linux)
 
 Install it, open it, and Droppen runs on this device: the app starts the
 Droppen server it carries, logs in for you and shows the web app in its window.
 This device is then both a device that runs AI and the place you use it from.
 There is no setup and no login page.
 
-This is the **local mode** of `docs/local-aggregator.md` §7.3, and nothing
-more yet, apart from signing in to Droppen through the system browser: no
-signing (see [What is not here yet](#what-is-not-here-yet)). It keeps itself
-up to date, quietly ([Updates](#updates)).
+This is the **local mode** of `docs/local-aggregator.md` §7.3 (in Chinese), and
+nothing more yet, apart from signing in to Droppen through the system browser
+(see [What is not here yet](#what-is-not-here-yet)). The Mac app and the AppImage
+keep themselves up to date, quietly ([Updates](#updates)); the `.deb` does not.
 
-It needs **macOS 13 (Ventura) or later** (`minimumSystemVersion` in
+On a Mac it needs **macOS 13 (Ventura) or later** (`minimumSystemVersion` in
 `src-tauri/tauri.conf.json`): Claude Code's official installer, the one the
-app's first-run guide offers, does not run on anything older.
+app's first-run guide offers, does not run on anything older. On Linux it needs
+**glibc 2.35 or later** (Ubuntu 22.04, Debian 12 or newer), on x86_64 or 64-bit
+Arm.
+
+Released Mac apps are signed with the Developer ID and notarised by Apple, by the
+release workflow ([docs/releasing.md](../docs/releasing.md)). An app you build
+yourself carries only an ad hoc signature ([SIGNING.md](SIGNING.md)).
 
 ## What it does
 
@@ -662,13 +668,6 @@ older droppen.app only says to open the sign-in from the device's settings.
 
 ## What is not here yet
 
-- **Signing and notarisation**: `desktop/notarise.sh` does it, once the
-  release Mac has the Developer ID certificate and the `droppen-notary`
-  profile back (`SIGNING.md`, "What the release Mac needs";
-  `desktop/notarise.sh --check` says what is missing). Until then users open
-  the app with right-click → Open (macOS 15+: System Settings → Privacy &
-  Security → Open Anyway), and no update can be released: the updater ships
-  only notarised apps.
 - **Signing in from a phone** (TODO(cloud sign-in, phone)): a phone that
   scans the device's code needs the hub rendezvous of
   `docs/local-aggregator.md` §4.9. 「登录 Droppen」 in the window itself works

@@ -32,8 +32,8 @@ In scope:
 - the code in this repository: the local program (including the agent and the
   local gateway), the web app (including its cloud mode), the desktop app, the
   relay, the protocol and client crates, and the plugin SDKs;
-- the hosted service at droppen.app: the Hub, the web app it serves and the
-  relays it lists;
+- the hosted service: Droppen Hub at droppen.app, the web app at my.droppen.app
+  and www.droppen.app, and the relays the Hub lists;
 - the installer (`https://droppen.app/install.sh`) and the release files at
   [getdroppen/droppen's releases](https://github.com/getdroppen/droppen/releases)
   (and, up to v0.2.127, [getdroppen/releases](https://github.com/getdroppen/releases)).
@@ -46,13 +46,17 @@ even though the Hub's own code is not in this repository.
 Known limitations, already documented, are not vulnerabilities in themselves
 (new ways to exploit them are welcome):
 
-- the Hub can serve a modified web app to a targeted user; this is why the
-  local web app and the desktop app exist
-  ([docs/web-integrity.md](docs/web-integrity.md));
-- the Hub sees metadata such as which device talks to which computer, and the
-  sizes and timing of traffic
-  ([docs/cross-machine-architecture.md](docs/cross-machine-architecture.md) §2
-  and §7);
+- whoever delivers the web app can serve a modified one to a targeted user:
+  Cloudflare, which builds it from this repository and hosts it, or the Hub, at
+  droppen.app itself. This is why the local web app and the desktop app exist
+  ([docs/security-model.md](docs/security-model.md#what-holds));
+- the Hub can serve a modified `install.sh`, the release key inside it included;
+  the script can be taken from the GitHub release and checked instead
+  ([docs/security-model.md](docs/security-model.md#what-holds));
+- the Hub sees metadata such as which device reads which computer's data, and a
+  relay sees the sizes and timing of the traffic it carries
+  ([docs/security-model.md](docs/security-model.md#what-holds), and the
+  [threat model](https://www.droppen.app/security#threats));
 - the local program runs AI agents and shells as your user, so anyone who can
   reach its port, or run code as your user on that computer, can act as you.
 
