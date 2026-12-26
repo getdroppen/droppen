@@ -85,10 +85,11 @@ curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall
 
 This stops the service, removes the server and keeps your data. The script from
 v0.2.162 or later also ends the terminals and agent sessions this server was
-running; an older script leaves them running. It also stops VS Code
-(`code-server`) opened from Droppen; if one cannot be stopped, or if you run
-uninstall from inside it, the script tells you first that it stays open with no
-password and prints the command to stop it.
+running; an older script leaves them running. A script newer than v0.2.162 also
+stops VS Code (`code-server`) opened from Droppen; if it cannot stop one, or if
+you uninstall from inside it, it tells you first that VS Code stays open with no
+password and prints the command to stop it. An older script leaves VS Code
+running on 127.0.0.1 until you stop it yourself.
 
 `droppen.app/install.sh` serves the `install.sh` of the release Droppen Hub was
 built from, which can be older than the latest release. It is byte for byte that
@@ -131,9 +132,10 @@ gh attestation verify install.sh --repo getdroppen/droppen \
   DROPPEN_VERSION="$tag" sh install.sh
 ```
 
-This trusts GitHub, Sigstore (`gh` gets its trust root from `tuf-repo-cdn.sigstore.dev`) and this repository's release workflow instead. Upgrade the
-same way, with the new tag: the one-line command the installer prints for
-upgrades goes to droppen.app again.
+This trusts GitHub, Sigstore (`gh` gets its trust root from
+`tuf-repo-cdn.sigstore.dev`) and this repository's release workflow instead.
+Upgrade the same way, with the new tag: the one-line command the installer
+prints for upgrades goes to droppen.app again.
 
 ### Where it listens
 
