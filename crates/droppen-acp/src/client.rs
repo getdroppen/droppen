@@ -20,9 +20,12 @@
 //! because `terminal/wait_for_exit` is answered when the command ends —
 //! minutes later, perhaps.
 
-use std::collections::{HashMap, HashSet};
+mod fs_guard;
+
+pub use fs_guard::FsGuard;
+
+use std::collections::HashMap;
 use std::future::Future;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};

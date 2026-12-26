@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-fn client(dir: &Path) -> Arc<Client> {
+pub(super) fn client(dir: &Path) -> Arc<Client> {
     Client::new(dir.to_path_buf(), droppen_base::process_env::clean_env_bare(), FsGuard::default())
 }
 

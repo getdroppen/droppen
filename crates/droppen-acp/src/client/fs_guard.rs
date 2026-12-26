@@ -1,3 +1,18 @@
+//! File-request guard for the ACP client ([`FsGuard`]).
+//!
+//! Keeps ACP `fs/*` requests out of Droppen's own state directories (aside
+//! from uploads), `/dev`, `/proc`, and non-regular files.
+
+use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use super::{Error, INTERNAL_ERROR, INVALID_PARAMS, RESOURCE_NOT_FOUND};
+
 /// Where an agent's file requests may not reach: Droppen's own state, its
 /// config directory and its data directory, all of them but the uploads a
 /// session is pointed at, wherever the session works (one working in a state
@@ -521,3 +536,6 @@ fn resolve_within(path: &Path, depth: u8) -> PathBuf {
     }
     real
 }
+
+#[cfg(test)]
+mod tests;

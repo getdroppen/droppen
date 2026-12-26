@@ -1,3 +1,8 @@
+use super::super::tests::client;
+use super::super::Client;
+use super::*;
+use serde_json::json;
+
 #[tokio::test]
 async fn the_file_tools_never_reach_droppens_own_state() {
     let home = tempfile::tempdir().unwrap();
