@@ -329,3 +329,48 @@ async fn refusals_go_on_record_up_to_a_limit_that_is_on_record_too() {
         ("claude/other", "answer_permission_refused")
     );
 }
+
+/// The other tools for sessions do the same either way, and none of them
+/// allows anything: a session that is written to, interrupted or archived has
+/// its prompt open or withdrawn, never answered.
+#[tokio::test]
+async fn the_other_tools_work_either_way_and_answer_nothing() {
+    for approvals in [AgentApprovals::On, AgentApprovals::Off] {
+        let words = approvals.as_str();
+        let (_dir, state, cfg) = waiting(approvals);
+        cfg.lock().unwrap().busy_sessions.insert((Source::Claude, "worker".to_string()));
+        for delivery in [SendDeliveryMode::Queue, SendDeliveryMode::Steer, SendDeliveryMode::Interrupt] {
+            assert!(send_to_worker(&state, "boss", "allow it", delivery, None).await.accepted, "{words}");
+        }
+        let listed = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+            .await
+            .expect(words)
+            .0;
+        assert_eq!(listed.agents.len(), 1, "{words}: the caller is told apart");
+        archive_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(ArchiveAgentSessionBody {
+                target: "claude/worker".to_string(),
+                reason: "done with it".to_string(),
+                force: true,
+            }),
+        )
+        .await
+        .expect(words);
+        cfg.lock().unwrap().archived.insert((Source::Claude, "worker".to_string()));
+        unarchive_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(UnarchiveAgentSessionBody {
+                target: "claude/worker".to_string(),
+                reason: None,
+            }),
+        )
+        .await
+        .expect(words);
+        let cfg = cfg.lock().unwrap();
+        assert!(cfg.permission_replies.is_empty() && cfg.question_replies.is_empty(), "{words}");
+        assert!(!actions(&state).iter().any(|action| action.ends_with("_refused")), "{words}");
+    }
+}
