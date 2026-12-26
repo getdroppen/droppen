@@ -33,6 +33,7 @@ const { I18nextProvider } = await import("react-i18next");
 const { default: i18n } = await import("./i18n-all.js");
 const { default: langZhCN } = await import("../src/i18n/lang-zh-CN.js");
 const { ComposerChoiceChips, EFFORT_FALLBACK, PERMISSION_OPTIONS } = await import("../src/features/sessions/composer-controls.js");
+const { permissionModeHint } = await import("../src/features/sessions/permission-hints.js");
 
 const LANGS = ["en", "zh-CN", "zh-TW", "ja"] as const;
 
@@ -165,7 +166,7 @@ test("the permission picker says each CLI mode's identifier in every language, a
       await render(<ComposerChoiceChips source={cli} choice={cliChoice(cli, ["low", "medium"], "low", PERMISSION_OPTIONS[cli][0]!)} />);
       assert.deepEqual(
         await rows(chip(i18n.t("permission"))),
-        PERMISSION_OPTIONS[cli].map((label) => ({ label, hint: null })),
+        PERMISSION_OPTIONS[cli].map((label) => ({ label, hint: permissionModeHint(cli, label, i18n.t) ?? null })),
         `${lang} ${cli}: the open list`,
       );
     }

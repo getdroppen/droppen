@@ -102,11 +102,17 @@ export function SelectContent({
   );
 }
 
-export function SelectItem({ className, children, ...props }: React.ComponentProps<typeof BaseSelect.Item>) {
+export function SelectItem({
+  className,
+  children,
+  multiline = false,
+  ...props
+}: React.ComponentProps<typeof BaseSelect.Item> & { multiline?: boolean }) {
   return (
     <BaseSelect.Item
       className={cn(
         "flex min-h-8 cursor-pointer items-center gap-3 rounded-sm px-[11px] py-1 outline-none select-none",
+        multiline && "py-1.5 max-md:min-h-11",
         "pointer-coarse:min-h-11",
         "data-[highlighted]:bg-hover data-[selected]:bg-selected data-[selected]:font-medium data-[selected]:text-fg",
         "data-[disabled]:cursor-default data-[disabled]:opacity-40",
@@ -114,7 +120,7 @@ export function SelectItem({ className, children, ...props }: React.ComponentPro
       )}
       {...props}
     >
-      <BaseSelect.ItemText className="min-w-0 flex-1 truncate">{children}</BaseSelect.ItemText>
+      <BaseSelect.ItemText className={cn("min-w-0 flex-1", !multiline && "truncate")}>{children}</BaseSelect.ItemText>
       <BaseSelect.ItemIndicator keepMounted className="flex shrink-0 text-fg not-data-[selected]:invisible">
         <CheckIcon className="size-3.5" />
       </BaseSelect.ItemIndicator>

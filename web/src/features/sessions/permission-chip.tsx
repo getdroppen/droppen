@@ -15,6 +15,7 @@ import type { components } from "@/api/schema";
 import { LiveDot } from "@/components/live-dot";
 import { isDynamicCatalogSource } from "@/features/accounts/providers";
 import { ComposerSelect, type useComposerChoice } from "@/features/sessions/composer-controls";
+import { withCliPermissionHint } from "@/features/sessions/permission-hints";
 import {
   DANGER_PERMISSIONS,
   formatPermissionNotice,
@@ -257,7 +258,7 @@ export function ComposerPermissionChip({
 
   const baseOptions = dynamic
     ? choice.permissionOptions.map((option) => turboWords(option, t))
-    : choice.permissionOptions;
+    : choice.permissionOptions.map((option) => withCliPermissionHint(source, option, t));
 
   const permissionOptions =
     (status.pending || status.unavailable) && status.effective !== null
@@ -324,6 +325,7 @@ export function ComposerPermissionChip({
       : activeOptionShown && "hint" in activeOptionShown && typeof activeOptionShown.hint === "string"
         ? activeOptionShown.hint
         : undefined);
+  const hasHints = shownOptions.some((o) => "hint" in o && typeof o.hint === "string" && o.hint.length > 0);
   const fullLabel = `${permissionLabel}: ${activeLabel}`;
   const fullTitle = activeDetail ? `${fullLabel} — ${activeDetail}` : fullLabel;
 
@@ -345,11 +347,11 @@ export function ComposerPermissionChip({
       )}
       valueClassName={iconOnlyNarrow ? "@max-[25rem]/tray:sr-only" : undefined}
       iconClassName="max-md:hidden"
-      // Wider than a select's own 20rem, which cuts the running-commands hint
-      // short beside the longest mode name, "Pending" included; never past the
-      // viewport. Where the viewport is narrower still, the hint wraps.
-      listClassName={runningNote ? "max-w-[min(var(--available-width),26rem)]" : undefined}
-      wrapHints={runningNote !== null}
+      // Wider than a select's own 20rem when options carry plain-language hints
+      // or running-command status notes; never past the viewport, and hints
+      // wrap cleanly onto their own line below each mode name.
+      listClassName={hasHints ? "max-w-[min(var(--available-width),26rem)]" : undefined}
+      wrapHints={hasHints}
       note={note}
     />
   );
