@@ -7,6 +7,14 @@ declare global {
       release(): void;
       waitingCount(): number;
     };
+    __previewTerminalCreate?: {
+      hold(): void;
+      release(): void;
+      waitingCount(): number;
+      receivedInput(): string;
+      clearReceivedInput(): void;
+      dropConnections(): void;
+    };
   }
 }
 
@@ -89,6 +97,101 @@ test("typing a full command before the first frame is released executes whole on
     { timeout: 15_000 },
   );
   await expect(page.locator("[data-terminal-row]")).toHaveCount(1);
+});
+
+test("typing continuously while terminal creation is held delivers either the full command or nothing", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop auto-focus behavior");
+  await useDomTerminalRenderer(page);
+  await openTerminals(page, "empty-fresh");
+
+  await page.evaluate(() => {
+    window.__previewTerminalCreate?.clearReceivedInput();
+    window.__previewTerminalCreate?.hold();
+  });
+
+  await plusButton(page).click();
+  await expect.poll(() => page.evaluate(() => window.__previewTerminalCreate?.waitingCount() ?? 0)).toBe(1);
+
+  // Start typing while POST /api/terminals is still in flight, then release creation mid-command.
+  // Hold the first frame across the release so the tail finishes before attach (no < 1 s CI timing dependency).
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.hold());
+  await page.keyboard.type("echo pause400 ");
+  await page.evaluate(() => window.__previewTerminalCreate?.release());
+
+  const pane = page.locator('[data-terminal-pane][data-visible="true"]');
+  await expect(pane.locator(".xterm-helper-textarea")).toBeFocused({ timeout: 15_000 });
+  await page.keyboard.type("one two three");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.release());
+
+  await expect(pane.locator(".xterm-rows")).toContainText("$ ", { timeout: 15_000 });
+  await expect(page.locator("[data-terminal-row]")).toHaveCount(1);
+
+  const received = await page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? "");
+  expect(["", "echo pause400 one two three\r"]).toContain(received);
+  expect(received).toBe("");
+  await expect(pane.locator(".xterm-rows")).not.toContainText("preview-shell: echoed");
+
+  // Once the suppressed line ended with Enter, the next command runs whole.
+  await page.keyboard.type("echo next intact");
+  await page.keyboard.press("Enter");
+  await expect(pane.locator(".xterm-rows")).toContainText('preview-shell: echoed "echo next intact"', {
+    timeout: 15_000,
+  });
+  expect(await page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? "")).toBe("echo next intact\r");
+});
+
+test("reconnecting mid-line does not splice dropped commands and lets post-attach Ctrl-C clear and resume", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop auto-focus behavior");
+  await useDomTerminalRenderer(page);
+  await openTerminals(page, "empty-fresh");
+
+  await plusButton(page).click();
+  const pane = page.locator('[data-terminal-pane][data-visible="true"]');
+  await expect(pane.locator(".xterm-helper-textarea")).toBeFocused({ timeout: 15_000 });
+  await expect(pane.locator(".xterm-rows")).toContainText("$ ", { timeout: 15_000 });
+
+  await page.evaluate(() => window.__previewTerminalCreate?.clearReceivedInput());
+
+  // Send half a line to the shell without Enter.
+  await page.keyboard.type("echo h00 alph");
+  await expect
+    .poll(() => page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? ""))
+    .toBe("echo h00 alph");
+
+  // Drop the terminal socket and hold the reconnect's first frame while the user keeps typing.
+  await page.evaluate(() => {
+    window.__previewTerminalFirstFrame?.hold();
+    window.__previewTerminalCreate?.dropConnections();
+  });
+
+  await page.keyboard.type("a beta");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("echo h02 alpha beta gamma");
+  await page.keyboard.press("Enter");
+
+  // Wait for the reconnect dial to open and pause on its first frame while typing keeps dropping.
+  await expect.poll(() => page.evaluate(() => window.__previewTerminalFirstFrame?.waitingCount() ?? 0)).toBe(1);
+  await page.keyboard.type("echo h03");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.__previewTerminalFirstFrame?.release());
+
+  // Wait for reconnect replay; nothing extra was spliced onto the residual line.
+  await expect(pane.locator(".xterm-rows")).toContainText("$ ", { timeout: 15_000 });
+  expect(await page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? "")).toBe("echo h00 alph");
+
+  // Pressing Ctrl-C once attached passes through to clear the residual line, and the next command runs whole.
+  await page.keyboard.press("Control+c");
+  await expect
+    .poll(() => page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? ""))
+    .toBe("echo h00 alph\x03");
+
+  await page.keyboard.type("echo clean");
+  await page.keyboard.press("Enter");
+  await expect(pane.locator(".xterm-rows")).toContainText('preview-shell: echoed "echo clean"', { timeout: 15_000 });
+  expect(await page.evaluate(() => window.__previewTerminalCreate?.receivedInput() ?? "")).toBe(
+    "echo h00 alph\x03echo clean\r",
+  );
 });
 
 test("slow lazy-loaded xterm ignores Space/Enter while loading and receives typed command once ready", async ({ page, isMobile }) => {

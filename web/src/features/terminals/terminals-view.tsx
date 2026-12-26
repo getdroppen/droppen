@@ -17,6 +17,10 @@ import { requestPrompt } from "@/components/confirm-dialog";
 import { NoticeBar } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import {
+  createPreMountInputTracker,
+  type PreMountInputTracker,
+} from "@/features/terminals/early-input";
+import {
   canRestoreButtonFocus,
   hasBlockingOverlay,
   isTerminalEscapeChord,
@@ -68,12 +72,23 @@ export function TerminalsView() {
 
   const [createError, setCreateError] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState<string | null>(null);
-  const [focusRequest, setFocusRequest] = useState<{ id: string; machine: MachineKey; token: number } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{
+    id: string;
+    machine: MachineKey;
+    token: number;
+    preMount?: PreMountInputTracker;
+  } | null>(null);
   const [restoreCreateFocus, setRestoreCreateFocus] = useState(false);
   const paneTreeVisible = usePaneTreeVisible();
+  const paneTreeVisibleRef = useRef(paneTreeVisible);
+  paneTreeVisibleRef.current = paneTreeVisible;
   const focusSeqRef = useRef(0);
   const machineRef = useRef(machine);
   machineRef.current = machine;
+  const pendingCreatePreMountRef = useRef<PreMountInputTracker | null>(null);
+  const focusRequestRef = useRef(focusRequest);
+  focusRequestRef.current = focusRequest;
+  const unmountedRef = useRef(false);
   const creatingRef = useRef(false);
   const createButtonRef = useRef<HTMLButtonElement>(null);
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -86,13 +101,14 @@ export function TerminalsView() {
   });
 
   const create = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (preMount: PreMountInputTracker | null) => {
       const targetMachine = machine;
       const res = await api.POST("/api/terminals", { body: {} });
       if (res.error) throw new ApiError(res.error);
-      return { terminal: res.data, machine: targetMachine };
+      return { terminal: res.data, machine: targetMachine, preMount };
     },
-    onSuccess: ({ terminal: t, machine: targetMachine }) => {
+    onSuccess: ({ terminal: t, machine: targetMachine, preMount }) => {
+      if (pendingCreatePreMountRef.current === preMount) pendingCreatePreMountRef.current = null;
       setCreateError(null);
       setRestoreCreateFocus(false);
       queryClient.setQueryData(
@@ -106,13 +122,27 @@ export function TerminalsView() {
             : { terminals: [t] },
       );
       void queryClient.invalidateQueries({ queryKey: mq(targetMachine, "terminals") });
-      if (machineRef.current === targetMachine) {
-        setFocusRequest({ id: t.id, machine: targetMachine, token: ++focusSeqRef.current });
+      if (machineRef.current === targetMachine && !unmountedRef.current && paneTreeVisibleRef.current) {
+        if (preMount?.isCancelled()) {
+          setFocusRequest((prev) => {
+            prev?.preMount?.cancel();
+            return null;
+          });
+        } else {
+          setFocusRequest((prev) => {
+            prev?.preMount?.cancel();
+            return { id: t.id, machine: targetMachine, token: ++focusSeqRef.current, preMount: preMount ?? undefined };
+          });
+        }
         void navigate({ to: "/terminals", search: { id: t.id } });
+      } else {
+        preMount?.cancel();
       }
     },
     // The server's own sentence when it wrote one (`hint`), else its code.
-    onError: (err: Error) => {
+    onError: (err: Error, preMount) => {
+      if (pendingCreatePreMountRef.current === preMount) pendingCreatePreMountRef.current = null;
+      preMount?.cancel();
       setCreateError(tr("create failed: {{msg}}", { msg: errorText(err) }));
       setRestoreCreateFocus(true);
     },
@@ -124,7 +154,10 @@ export function TerminalsView() {
     // Drop focus from "+" immediately so Space/Enter typed while creating or
     // lazy-loading xterm never re-triggers the button.
     e.currentTarget.blur();
-    create.mutate(undefined, {
+    pendingCreatePreMountRef.current?.cancel();
+    const preMount = !isTouchOrMobile() && paneTreeVisibleRef.current ? createPreMountInputTracker() : null;
+    pendingCreatePreMountRef.current = preMount;
+    create.mutate(preMount, {
       onSettled: () => {
         creatingRef.current = false;
       },
@@ -134,7 +167,13 @@ export function TerminalsView() {
   const handleSelect = (id: string, e: MouseEvent<HTMLButtonElement>) => {
     if (!isTouchOrMobile()) {
       e.currentTarget.blur();
-      setFocusRequest({ id, machine, token: ++focusSeqRef.current });
+      pendingCreatePreMountRef.current?.cancel();
+      pendingCreatePreMountRef.current = null;
+      const preMount = paneTreeVisibleRef.current ? createPreMountInputTracker() : undefined;
+      setFocusRequest((prev) => {
+        prev?.preMount?.cancel();
+        return { id, machine, token: ++focusSeqRef.current, preMount };
+      });
     }
     void navigate({ to: "/terminals", search: { id } });
   };
@@ -175,19 +214,49 @@ export function TerminalsView() {
   const active = terminals.find((t) => t.id === activeId);
   const missing = Boolean(activeId && data && !active);
 
-  // Drop any unconsumed focus request if the route moved to another terminal or device.
+  // Drop any unconsumed focus request and pre-mount tracker if the route moved to another terminal or device.
   useEffect(() => {
     const prev = prevSelectionRef.current;
     prevSelectionRef.current = { machine, activeId };
     if (prev.machine !== machine) {
-      setFocusRequest(null);
+      pendingCreatePreMountRef.current?.cancel();
+      pendingCreatePreMountRef.current = null;
+      setFocusRequest((cur) => {
+        cur?.preMount?.cancel();
+        return null;
+      });
       setRestoreCreateFocus(false);
       return;
     }
     if (prev.activeId !== activeId && focusRequest && focusRequest.id !== activeId) {
-      setFocusRequest(null);
+      setFocusRequest((cur) => {
+        cur?.preMount?.cancel();
+        return null;
+      });
     }
   }, [machine, activeId, focusRequest]);
+
+  // Void any pending pre-mount tracker when this view is hidden behind another screen or overlay.
+  useEffect(() => {
+    if (paneTreeVisible) return;
+    pendingCreatePreMountRef.current?.cancel();
+    pendingCreatePreMountRef.current = null;
+    setFocusRequest((cur) => {
+      cur?.preMount?.cancel();
+      return null;
+    });
+  }, [paneTreeVisible]);
+
+  // Cancel any pending pre-mount tracker when leaving the page.
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      pendingCreatePreMountRef.current?.cancel();
+      pendingCreatePreMountRef.current = null;
+      focusRequestRef.current?.preMount?.cancel();
+    };
+  }, []);
 
   // Restore focus to "+" once creation fails and the button is enabled again.
   useEffect(() => {
@@ -388,6 +457,11 @@ export function TerminalsView() {
               focusToken={
                 id === activeId && focusRequest?.id === id && focusRequest.machine === machine
                   ? focusRequest.token
+                  : undefined
+              }
+              preMountInput={
+                id === activeId && focusRequest?.id === id && focusRequest.machine === machine
+                  ? focusRequest.preMount
                   : undefined
               }
               onFocusHandled={handleFocusHandled}
