@@ -162,7 +162,9 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package.json', 'pnpm-lock.yaml') }}
-      - run: pnpm --filter @droppen/e2e exec playwright install --with-deps chromium
+      - name: Install Playwright Chromium
+        timeout-minutes: 7
+        run: bash .github/scripts/install-playwright.sh chromium
       - run: pnpm test:ui-audit
       - run: pnpm ui-audit --check --no-screenshots
 
@@ -387,6 +389,7 @@ jobs:
       - run: bash .github/scripts/release-linux.test.sh
       - run: bash desktop/linux/build-in-container.test.sh
       - run: bash .github/scripts/release-rc-commit.test.sh
+      - run: bash .github/scripts/install-playwright.test.sh
       - run: bash scripts/cut-rc.test.sh
 
   # The desktop workspace's tests, without Tauri: `desktop/core` builds on

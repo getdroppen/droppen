@@ -256,7 +256,7 @@ function PairShot() {
       <Panel title={t("add this browser to your account")}>
         <Tabs value="qr" onChange={noop} options={options} />
         <div className="flex flex-col gap-2">
-          <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open my devices → add a browser or phone, and scan this code — or paste its text there.")}</p>
+          <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.", { app: "my.droppen.app" })}</p>
           <QrCode text={OFFER} label={t("pairing code for this device")} />
           <code data-testid="pairing-text" className="max-h-16 overflow-y-auto border border-border bg-raised p-2 font-mono text-2xs break-all text-fg select-all">
             {OFFER}

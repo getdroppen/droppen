@@ -1,12 +1,17 @@
 name: preview-wrangler-audit
 
 # Audit the locked preview Wrangler CLI manifest (`.github/preview-wrangler/`)
-# whenever it changes so high/critical vulnerabilities cannot merge silently.
+# on pull requests that touch it and once a week on `main`, so high/critical
+# vulnerabilities surface without relying on Dependabot (GitHub refuses
+# Dependabot pull requests that modify files under `.github/`).
 on:
   pull_request:
     paths:
       - ".github/preview-wrangler/**"
       - ".github/workflows/preview-wrangler-audit.yml"
+  schedule:
+    # Weekly on Monday at 04:17 UTC (off the top of the hour).
+    - cron: "17 4 * * 1"
   workflow_dispatch:
 
 permissions: {}

@@ -43,6 +43,10 @@ async function tapTranscriptOutside(page: Page): Promise<void> {
  * trailing `click`: Chromium drives native touch input through CDP so the
  * browser itself scrolls and dispatches `pointercancel`/`touchend`; WebKit
  * dispatches the matching touch/pointer scroll sequence directly on the element.
+ *
+ * Resolves once the transcript is at rest. A finger lifted while it moves leaves
+ * the list coasting, and a tap during the coast only stops it: browsers send no
+ * `click` for that tap, so a caller that taps next would tap for nothing.
  */
 async function touchDragTranscript(page: Page, browserName: string): Promise<void> {
   const scroller = page.locator(".transcript-scroll").first();
@@ -53,6 +57,15 @@ async function touchDragTranscript(page: Page, browserName: string): Promise<voi
   const endY = Math.round(box!.y + box!.height * 0.7);
 
   if (browserName === "chromium") {
+    const coast = await scroller.evaluateHandle((el) => {
+      const state = { ended: false };
+      const onScrollEnd = () => {
+        state.ended = true;
+      };
+      const onLift = () => el.addEventListener("scrollend", onScrollEnd, { once: true });
+      window.addEventListener("touchend", onLift, { capture: true, once: true });
+      return state;
+    });
     const cdp = await page.context().newCDPSession(page);
     try {
       await cdp.send("Input.dispatchTouchEvent", {
@@ -74,6 +87,7 @@ async function touchDragTranscript(page: Page, browserName: string): Promise<voi
     } finally {
       await cdp.detach();
     }
+    await page.waitForFunction((state) => state.ended, coast, { timeout: 10_000 });
     return;
   }
 
