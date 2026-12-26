@@ -211,15 +211,43 @@ test("every localized beta caveat says there has been no external audit", () => 
 test("the web-delivery gap is said plainly: a modified page can do anything the browser can, and export its keys", () => {
   const words = text(draw("en"));
   assert.ok(words.includes("WebCrypto's non-extractable keys do not stop code on the same origin"));
-  assert.ok(words.includes("Served to you once, it can do anything this browser can: read all history"));
+  assert.ok(words.includes("Served to you once, a modified page can do anything this browser can: read all history"));
   assert.ok(words.includes("export this browser's private keys and user keys"));
-  // The Hub's own row says it serves the page, and its Cannot list holds only through the protocol.
-  assert.ok(words.includes("Serve a modified page to a browser that uses my.droppen.app"));
+  // The Hub's own row says it serves the page, installer and download links, and its Cannot list holds only through the protocol.
+  assert.ok(words.includes("Cloudflare builds and hosts the web app at my.droppen.app and the public site at www.droppen.app from this repository's main branch on GitHub."));
+  assert.ok(words.includes("Serve a modified page on droppen.app itself, or through our GitHub or Cloudflare accounts, which build and host my.droppen.app"));
+  assert.ok(words.includes("Serve a modified installer (droppen.app/install.sh comes from the Hub"));
+  assert.ok(words.includes("Point a download button at another file (the buttons go through droppen.app/dl/…"));
+  assert.ok(words.includes("Publish a signed release or update of their own, if they also control our GitHub account and its release keys"));
   assert.ok(words.includes("Through the protocol alone: decrypt content"));
-  assert.ok(words.includes("use the desktop app, signed with Apple's Developer ID and notarised, or the local web app that the droppen program serves from its own binary: neither loads code from Droppen Hub"));
+  assert.ok(words.includes("change an installed desktop app or its updates from Droppen Hub (the Mac app and the AppImage take updates from GitHub and check them against a key built into the app)"));
+  assert.ok(words.includes("Cloudflare builds my.droppen.app and www.droppen.app from this repository's main branch on GitHub and hosts them (docs/web-deploy.md, in Chinese)."));
+  assert.ok(words.includes("not from a page changed at Cloudflare, GitHub or Droppen Hub, or by anyone with access to our accounts there, us included"));
+  assert.ok(words.includes("api.droppen.app is the canonical address devices that run AI and relays connect to; droppen.app is the Hub's own address, still answers older installs"));
+  assert.ok(words.includes("Installing without trusting Droppen Hub: droppen.app/install.sh comes from the Hub"));
+  assert.ok(words.includes("This trusts GitHub, Sigstore and this repository's release workflow instead."));
+  assert.ok(words.includes("use the desktop app, signed with Apple's Developer ID and notarised on macOS (attested releases on Linux), or the local web app that the droppen program serves from its own binary: neither loads code from Droppen Hub or Cloudflare"));
   // The 7-day control bound and its documented limit.
   assert.ok(words.includes("if the Hub also freezes every other full device on that same head, they keep vouching for it, and a removed device keeps control until one of them notices it is frozen"));
   assert.ok(words.includes("and longer if it also freezes every other full device on the same head until one of them notices"));
+  // Overview diagram states the relay forwards ciphertext only (not "keeps nothing").
+  for (const [lng, want] of [
+    ["en", "forwards ciphertext only"],
+    ["zh-CN", "只转发密文"],
+    ["zh-TW", "只轉送密文"],
+    ["ja", "暗号文を中継するだけ"],
+  ] as const) {
+    const rendered = text(draw(lng));
+    assert.ok(rendered.includes(want), `${lng}: overview relay card missing ${want}`);
+    assert.doesNotMatch(rendered, /copies frames, keeps nothing|只转发帧，不留存任何内容|只轉送幀，不留存任何內容|中継するだけ、何も残さない/, `${lng}: stale overview relay wording`);
+  }
+  // §4.3 names the three relay locations, explains probing to all listed relays, and notes Guangzhou access logs.
+  assert.ok(words.includes("Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay holds no key to your data. The web server in front of the Guangzhou relay logs the IP address and User-Agent of each connection; the privacy notice has the details."));
+  assert.ok(words.includes("Random account and device ids, both ends' IP addresses, and your browser's User-Agent."));
+  assert.ok(text(draw("zh-CN")).includes("Droppen 运行三台中继，分别位于 Railway（新加坡）、Vultr（东京）和阿里云（中国广州）"));
+  assert.ok(text(draw("zh-CN")).includes("广州中继前面的网页服务器会记录每次连接的 IP 地址和 User-Agent，详情见隐私说明。"));
+  assert.ok(text(draw("zh-TW")).includes("廣州中繼前面的網頁伺服器會記錄每次連線的 IP 位址和 User-Agent，詳情見隱私權聲明。"));
+  assert.ok(text(draw("ja")).includes("広州の中継の前段にあるウェブサーバーは各接続の IP アドレスと User-Agent を記録します。詳しくは「プライバシーについて」をご覧ください。"));
 });
 
 test("the labels it quotes are the protocol's own, and it names no Hub setting or private path", () => {
@@ -299,7 +327,7 @@ test("enumerations render as lists and key terms in bold: the Hub's Cannot cell,
     // The whole of a table cell, which is a block, not a span: its (narrow-screen) head, then the lead-in and the list.
     assert.match(html.slice(html.lastIndexOf('<div role="cell"', at), at), /^<div role="cell"[^>]*><span[^>]*>[^<]+<\/span><div class="flex flex-col gap-1\.5">$/, lng);
     const list = html.slice(at, html.indexOf("</ul>", at));
-    assert.equal(list.match(/<li\b/g)?.length, 6, `${lng}: six items`);
+    assert.equal(list.match(/<li\b/g)?.length, 7, `${lng}: seven items`);
     assert.match(list, new RegExp(`<li[^>]*><span[^>]*></span><span[^>]*><strong[^>]*>${first}</strong></span></li>`), `${lng}: ${first}`);
     const reason = why.trimStart();
     assert.ok(list.includes(`>${term}</strong>${why.startsWith(" ") ? " " : ""}<span class="font-normal text-muted">${reason}</span>`), `${lng}: ${term}, its reason muted`);
@@ -340,6 +368,7 @@ test("every repository path on the page links to it on GitHub, at `main` until t
   // A commit the answer does not tie to this repository (a Hub's own, say) would lead nowhere: `main` instead.
   for (const repo of [undefined, "someone/fork", "getdroppen/droppen-fork"]) assert.equal(buildCommit({ commit: "0123abcd", repo }), null, String(repo));
   assert.equal(repoHref("scripts/verify-web.mjs", "0123abcd"), `${REPO}/blob/0123abcd/scripts/verify-web.mjs`);
+  assert.equal(repoHref("docs/install.md#install-without-trusting-droppen-hub", "main"), `${REPO}/blob/main/docs/install.md#install-without-trusting-droppen-hub`);
   assert.equal(repoHref("crates/droppen-proto", "main"), `${REPO}/tree/main/crates/droppen-proto`);
   assert.equal(repoHref("/", "0123abcd"), REPO);
 
@@ -350,20 +379,38 @@ test("every repository path on the page links to it on GitHub, at `main` until t
     const page = html.slice(0, html.lastIndexOf("<a ", html.indexOf('data-testid="footer-source"')));
     const links = [...page.matchAll(/<a href="(https:\/\/github\.com\/[^"]*)"[^>]*>([^<]*)<\/a>/g)].map(([, href, label]) => ({ href: href!, label: label! }));
     const paths = links.filter((l) => l.href !== REPO);
-    assert.ok(paths.length >= 11, `${lng}: ${paths.length} paths`);
+    assert.ok(paths.length >= 13, `${lng}: ${paths.length} paths`);
     for (const { href, label } of paths) {
       // A static render never asks the server: `main`; `tree/` for a directory, `blob/` for a file, that exists.
       const [, kind, path] = href.match(/^https:\/\/github\.com\/getdroppen\/droppen\/(tree|blob)\/main\/(.+)$/) ?? [];
       assert.ok(kind && path, `${lng}: ${href}`);
-      assert.ok(path.endsWith(label), `${lng}: "${label}" links ${path}`);
-      assert.equal(kind, statSync(new URL(path, root)).isDirectory() ? "tree" : "blob", path);
+      const [filePath, hash] = path.split("#");
+      if (!hash) assert.ok(filePath!.endsWith(label), `${lng}: "${label}" links ${path}`);
+      const target = new URL(filePath!, root);
+      assert.equal(kind, statSync(target).isDirectory() ? "tree" : "blob", path);
+      if (hash) {
+        const counts = new Map<string, number>();
+        const anchors = new Set(
+          [...readFileSync(target, "utf8").matchAll(/^#{1,6}\s+(.+?)\s*$/gm)].map(([, heading]) => {
+            const base = heading!
+              .toLowerCase()
+              .replace(/[^\p{L}\p{N}\s-]/gu, "")
+              .trim()
+              .replace(/\s+/g, "-");
+            const seen = counts.get(base) ?? 0;
+            counts.set(base, seen + 1);
+            return seen === 0 ? base : `${base}-${seen}`;
+          }),
+        );
+        assert.ok(anchors.has(hash), `${lng}: #${hash} in ${filePath}`);
+      }
     }
     // The repository's name, wherever the page gives it (the source in 8.3, its Security tab in 8.6).
     const repo = links.filter((l) => l.href === REPO);
     assert.equal(repo.length, 2, lng);
     assert.ok(repo.every((l) => l.label === "github.com/getdroppen/droppen"), lng);
-    // No path-looking word left unlinked: only the protocol's labels and a release's asset, which are not paths in it.
-    const words = text(page.replace(/<a href="https:\/\/github\.com\/[^"]*"[^>]*>[^<]*<\/a>/g, " "));
+    // No path-looking word left unlinked: only the protocol's labels, a release's asset, and the Hub's own installer URL.
+    const words = text(page.replace(/<a href="https:\/\/github\.com\/[^"]*"[^>]*>[^<]*<\/a>/g, " ")).replace(/droppen\.app\/install\.sh/g, " ");
     const left = [...words.matchAll(/(?<![\w./-])(?:[\w-]+\/)+[\w.-]+|[\w-]+\.(?:md|mjs|sh|json|rs|tsx?)\b|github\.com\/\S+/g)].map((m) => m[0]);
     assert.deepEqual([...new Set(left)].filter((w) => w !== "rh/v1" && w !== "web-manifest.json"), [], lng);
   }
