@@ -183,8 +183,8 @@ fn claude_env_models(vars: &BTreeMap<String, String>) -> Option<Vec<ModelInfo>> 
     }
     let mapped: Vec<ModelInfo> = CLAUDE_ALIAS_VARS
         .iter()
-        .filter_map(|(alias, _)| {
-            let target = mapped_alias(alias)?;
+        .filter_map(|(alias, var)| {
+            let target = vars.get(*var).map(|model| model.trim()).filter(|model| !model.is_empty())?;
             let mut info = claude_model((*alias).to_string(), Some(format!("{alias} → {target}")));
             if info.efforts.0.as_ref().is_some_and(|ladder| !ladder.is_empty()) {
                 info.default_effort = Nullable(Some(effort.clone()));

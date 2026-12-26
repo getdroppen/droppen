@@ -82,7 +82,7 @@ function makeTransport(state: ServerState): Transport {
       if (url.pathname === "/api/models") {
         return Response.json({
           models: [{ id: "opus", label: "claude-opus-5-6", efforts: ["low", "medium", "high"], defaultEffort: "medium" }],
-          source: "probe",
+          source: "cache",
         });
       }
       if (url.pathname === "/api/composer-prefs") {
@@ -321,4 +321,72 @@ test("Adding an account in Settings updates the cache immediately so returning t
   assert.equal(sendButton()?.hasAttribute("disabled"), false, "send button is enabled immediately");
   state.holdNextAccountGet?.();
   state.holdNextAccountGet = null;
+});
+
+test("slow GET /api/accounts (> 5s) is not aborted by the next 5s poll tick and clears the banner when it resolves", async (t) => {
+  localStorage.clear();
+  let getCount = 0;
+  let releaseSlow: (() => void) | null = null;
+  let accounts: ReturnType<typeof makeLocalAccount>[] = [];
+
+  openLocalMachine({
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/accounts" && request.method === "GET") {
+        getCount++;
+        if (getCount === 2) {
+          await new Promise<void>((resolve) => {
+            releaseSlow = resolve;
+          });
+        }
+        return Response.json({ accounts, defaultAccountId: null, defaultCodexAccountId: null });
+      }
+      if (url.pathname === "/api/accounts/start") {
+        return Response.json(
+          accounts[0]
+            ? { accountId: accounts[0].id, reason: "auto", model: null, placed: true }
+            : { accountId: null, reason: "no_account", model: null, placed: false },
+        );
+      }
+      if (url.pathname === "/api/models") {
+        return Response.json({
+          models: [{ id: "opus", label: "claude-opus-5-6", efforts: ["low", "medium", "high"], defaultEffort: "medium" }],
+          source: "cache",
+        });
+      }
+      if (url.pathname === "/api/composer-prefs") return Response.json({ defaults: {}, sessions: {} });
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter" });
+      if (url.pathname === "/api/stats/quota") return Response.json({ accounts: [], claude: null, codex: null });
+      if (url.pathname === "/api/sessions/recent-cwds") return Response.json({ cwds: ["/home/demo/app"] });
+      if (url.pathname === "/api/sessions/gone-cwds") return Response.json({ gone: [] });
+      if (url.pathname === "/api/acp/agents") return Response.json({ agents: [] });
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: noopSocket,
+  });
+
+  t.mock.timers.enable({ apis: ["setInterval"] });
+
+  const { root } = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "slow link" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => root.unmount());
+
+  await until("no-accounts banner", () => !!banner());
+
+  // First 5s poll starts a slow GET /api/accounts that takes > 15s (3 more ticks pass while it is in flight).
+  accounts = [makeLocalAccount()];
+  t.mock.timers.tick(EMPTY_ACCOUNTS_POLL_MS);
+  await until("slow poll started", () => releaseSlow !== null);
+  const inFlightCount = getCount;
+  t.mock.timers.tick(EMPTY_ACCOUNTS_POLL_MS * 3);
+  await flush(30);
+  assert.equal(getCount, inFlightCount, "overlapping 5s ticks do not cancel or stack over the in-flight fetch");
+
+  // Once the slow response arrives, the banner clears and send enables.
+  releaseSlow!();
+  await until("banner cleared by slow response", () => !banner() && !!accountChip());
+  assert.equal(sendButton()?.hasAttribute("disabled"), false);
 });

@@ -125,7 +125,8 @@ export function useScheduleChoice({
   const atDefault = followsModel && !wantedModel;
   const continuity = useAccountModelContinuity({
     source,
-    accountKey: acp ? (acpAgent ?? "") : (modelAccount ?? "__local__"),
+    agentKey: acp ? `acp:${acpAgent ?? ""}` : source,
+    accountKey: acp ? "" : (modelAccount ?? "__local__"),
     accountReady,
     catalog,
     modelSource,
@@ -181,7 +182,7 @@ export function useScheduleChoice({
 
   const effortOptions = rungs.length > 0 && followsEffort ? [ownEffort, ...rungs] : rungs;
   const pickModel = (id: string) => {
-    continuity.dismissModelChange();
+    continuity.markUserPick();
     const next = models.find((m) => m.id === id);
     const nextRungs = effortsOf(id ? next : undefined, source);
     const keeps = effort === null ? followsEffort : nextRungs.includes(effort);

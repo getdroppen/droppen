@@ -6,13 +6,17 @@ import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ModelSourceHint, useAccountModelContinuity } from "./model-continuity";
 export {
+  classifyModelTransition,
   displayedModelId,
+  isModelSetByAccount,
   modelDisplayName,
   ModelChangeNotice,
   ModelSourceHint,
   useAccountModelContinuity,
   type ModelAccountChange,
   type ModelAccountChangeReason,
+  type ModelSnapshot,
+  type ModelTransitionCause,
 } from "./model-continuity";
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
@@ -254,13 +258,16 @@ export function resolveModel(
 ): { options: ModelInfo[]; active: ModelInfo; custom: boolean } {
   const exact = wanted ? models.find((m) => m.id === wanted) : undefined;
   if (exact) return { options: models, active: exact, custom: false };
-  const alias = !options?.preserveExact && source === "claude" && wanted ? claudeAliasFor(models, wanted) : undefined;
-  if (alias) return { options: models, active: alias, custom: false };
+  const alias = source === "claude" && wanted ? claudeAliasFor(models, wanted) : undefined;
+  if (alias && !options?.preserveExact) return { options: models, active: alias, custom: false };
   // Nothing is wanted yet (a brand new session): the freshest model leads. An
   // id the send routes would refuse resolves the same way — naming the list's
   // head is a smaller lie than offering a model that cannot be sent.
   if (!wanted || !isSendable(wanted)) return { options: models, active: models[0]!, custom: false };
-  const template = options?.carriedModel;
+  // When preserving a concrete id on a fallback list (e.g. `claude-haiku-4-5`),
+  // inherit the effort ladder from its tier alias so haiku keeps `efforts: []`
+  // instead of offering unsupported `--effort` rungs.
+  const template = options?.carriedModel ?? alias ?? null;
   const unknown: ModelInfo = {
     id: wanted,
     label: null,
@@ -659,9 +666,11 @@ export function useComposerChoice(
     modelsAreFallback,
     modelChange,
     dismissModelChange,
+    markUserPick,
   } = useAccountModelContinuity({
     source,
-    accountKey: acp ? (modelAgent ?? "") : (modelAccount ?? "__local__"),
+    agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
+    accountKey: acp ? "" : (modelAccount ?? "__local__"),
     accountReady,
     catalog,
     modelSource,
@@ -679,7 +688,7 @@ export function useComposerChoice(
     : defaultEffortOf(activeModel, effortOptions);
   // The one field an existing session never inherits from the source default:
   const pickModel = (id: string) => {
-    dismissModelChange();
+    markUserPick();
     const next = models.find((m) => m.id === id);
     const opts = effortsOf(next, source);
     const patch: ComposerChoice = { model: id };

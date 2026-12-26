@@ -61,7 +61,10 @@ function makeDevice(
   accounts: ReturnType<typeof makeAccount>[],
   modelMap: Record<string, { models: unknown[]; source: string }>,
   defaultStartId: string | null = accounts[0]?.id ?? null,
+  initialPrefs: { defaults: Record<string, { model?: string; effort?: string }>; sessions: Record<string, unknown> } = { defaults: {}, sessions: {} },
+  acpAgents: unknown[] = [],
 ): Transport {
+  let savedPrefs = initialPrefs;
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
@@ -78,14 +81,16 @@ function makeDevice(
         );
       }
       if (url.pathname === "/api/models") {
-        const acc = url.searchParams.get("accountId") ?? "__local__";
-        return Response.json(modelMap[acc] ?? { models: MODEL_FALLBACK.claude, source: "fallback" });
+        const key = url.searchParams.get("acpAgent") ?? url.searchParams.get("accountId") ?? "__local__";
+        return Response.json(modelMap[key] ?? { models: MODEL_FALLBACK.claude, source: "fallback" });
       }
       if (url.pathname === "/api/composer-prefs") {
-        return Response.json({ defaults: {}, sessions: {} });
+        return Response.json(savedPrefs);
       }
       if (url.pathname.startsWith("/api/composer-prefs/") && request.method === "PUT") {
-        return Response.json({ defaults: {}, sessions: {} });
+        const src = url.pathname.split("/")[3] ?? "claude";
+        savedPrefs = { ...savedPrefs, defaults: { ...savedPrefs.defaults, [src]: { ...savedPrefs.defaults[src], ...(body as object) } } };
+        return Response.json(savedPrefs);
       }
       if (url.pathname === "/api/prefs") {
         return Response.json({ composerSend: "enter" });
@@ -112,7 +117,7 @@ function makeDevice(
         return Response.json({ tasks: [] });
       }
       if (url.pathname === "/api/acp/agents") {
-        return Response.json({ agents: [] });
+        return Response.json({ agents: acpAgents });
       }
       return Response.json({ error: "not found" }, { status: 404 });
     },
@@ -146,7 +151,7 @@ const PROBED_OPUS = {
     { id: "opus", label: "claude-opus-5-6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
     { id: "sonnet", label: "claude-sonnet-5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
   ],
-  source: "probe",
+  source: "cache",
 };
 
 const FALLBACK_LIST = {
@@ -167,7 +172,7 @@ const TEAM_SONNET_ONLY = {
     { id: "sonnet", label: "claude-sonnet-5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
     { id: "haiku", label: "claude-haiku-4-5", efforts: [], defaultEffort: null },
   ],
-  source: "probe",
+  source: "cache",
 };
 
 test("NewSessionView: switching to fallback gateway preserves visible model, never writes composer-prefs, shows visible hint + popover, and sends the displayed model", async (t) => {
@@ -413,8 +418,18 @@ test("ScheduleEditor and LegacyScheduleSection follow the same model continuity 
   await until("ScheduleEditor fallback hint", () => !!fallbackHint());
   assert.equal(modelTrigger()?.textContent.trim(), "claude-opus-5-6");
 
+  // With form.model still empty (following account default), switching to ENV_NAMED_ID selects glm-5 (`account_sets`).
   pickAccountViaFiber(ENV_NAMED_ID);
   await until("ScheduleEditor account_sets notice", () => changeNotice()?.getAttribute("data-model-change") === "account_sets");
+
+  // In ScheduleEditor: switch back to Local login -> fallback gateway, then explicitly pick `opus` -> replaces carried model.
+  pickAccountViaFiber(LOCAL_ID);
+  await until("ScheduleEditor restored claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  pickAccountViaFiber(GATEWAY_ID);
+  await until("ScheduleEditor fallback carried claude-opus-5-6", () => !!fallbackHint() && modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  pickModelViaFiber("opus");
+  await until("ScheduleEditor switched to opus (latest)", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  assert.equal(changeNotice(), undefined);
   editor.root.unmount();
 
   // LegacyScheduleSection shows the fallback hint when its account's list is fallback.
@@ -471,4 +486,226 @@ test("all four locales translate the fallback warning and both model-change reas
     assert.match(first((n) => n.getAttribute("data-model-change") === "account_sets")!.textContent, pat.sets, `${lang} account_sets`);
     assert.match(first((n) => n.getAttribute("data-model-change") === "not_in_list")!.textContent, pat.missing, `${lang} not_in_list`);
   }
+});
+
+function pickModelViaFiber(modelId: string) {
+  const trigger = modelTrigger();
+  assert.ok(trigger, "model picker trigger exists");
+  const key = Object.keys(trigger).find((k) => k.startsWith("__reactFiber$"));
+  assert.ok(key, "rendered by React");
+  let fiber = (trigger as unknown as Record<string, { type?: { name?: string }; return?: unknown; memoizedProps?: Record<string, unknown> }>)[key];
+  while (fiber && fiber.type?.name !== "ModelSelect") fiber = fiber.return as typeof fiber;
+  assert.ok(fiber, "ModelSelect fiber found");
+  const onChange = fiber.memoizedProps?.onChange as ((id: string) => void) | undefined;
+  assert.ok(onChange, "onChange prop present");
+  onChange(modelId);
+}
+
+test("on a fallback gateway, explicitly picking the original tier alias switches display and sent model to that alias", async (t) => {
+  localStorage.clear();
+  const sent: Sent[] = [];
+  let savedPrefs: { defaults: Record<string, { model?: string; effort?: string }>; sessions: Record<string, unknown> } = {
+    defaults: { claude: { model: "opus" } },
+    sessions: {},
+  };
+  openLocalMachine({
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      const body = request.method === "GET" ? null : ((await request.json().catch(() => null)) as Record<string, unknown> | null);
+      sent.push({ method: request.method, path: url.pathname, body });
+      if (url.pathname === "/api/accounts") {
+        return Response.json({
+          accounts: [makeAccount(LOCAL_ID, "Local login", "local"), makeAccount(GATEWAY_ID, "my gateway", "env")],
+          defaultAccountId: LOCAL_ID,
+          defaultCodexAccountId: null,
+        });
+      }
+      if (url.pathname === "/api/accounts/start") {
+        return Response.json({ accountId: LOCAL_ID, reason: "default", model: null, placed: true });
+      }
+      if (url.pathname === "/api/models") {
+        const acc = url.searchParams.get("accountId") ?? "__local__";
+        return Response.json(acc === GATEWAY_ID ? FALLBACK_LIST : PROBED_OPUS);
+      }
+      if (url.pathname === "/api/composer-prefs") return Response.json(savedPrefs);
+      if (url.pathname === "/api/composer-prefs/claude" && request.method === "PUT") {
+        savedPrefs = { ...savedPrefs, defaults: { ...savedPrefs.defaults, claude: { ...savedPrefs.defaults.claude, ...(body as object) } } };
+        return Response.json(savedPrefs);
+      }
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter" });
+      if (url.pathname === "/api/stats/quota") return Response.json({ accounts: [], claude: null, codex: null });
+      if (url.pathname === "/api/sessions/recent-cwds") return Response.json({ cwds: ["/home/demo/app"] });
+      if (url.pathname === "/api/sessions/gone-cwds") return Response.json({ gone: [] });
+      if (url.pathname === "/api/sessions/new" && request.method === "POST") return Response.json({ id: "new-m1" });
+      if (url.pathname === "/api/acp/agents") return Response.json({ agents: [] });
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: noopSocket,
+  });
+
+  const { root } = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "pick alias" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => root.unmount());
+
+  await until("initial model claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  pickAccountViaFiber(GATEWAY_ID);
+  await until("fallback hint appears", () => !!fallbackHint());
+  assert.equal(modelTrigger()?.textContent.trim(), "claude-opus-5-6");
+
+  // Explicitly choose `opus` (`opus (latest)`) from the fallback list: must replace carried `claude-opus-5-6`.
+  pickModelViaFiber("opus");
+  await until("model switched to opus (latest)", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  assert.equal(changeNotice(), undefined);
+
+  propsOf(sendButton()!).onClick!();
+  await until("session created", () => sent.some((s) => s.path === "/api/sessions/new"));
+  assert.equal(sent.find((s) => s.path === "/api/sessions/new")!.body!.model, "opus");
+});
+
+test("picking a model under automatic rotation that moves the session to another account does not show a model-changed notice", async (t) => {
+  localStorage.clear();
+  const sent: Sent[] = [];
+  let savedPrefs: { defaults: Record<string, { model?: string; effort?: string }>; sessions: Record<string, unknown> } = {
+    defaults: { claude: { model: "opus" } },
+    sessions: {},
+  };
+  openLocalMachine({
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      const body = request.method === "GET" ? null : ((await request.json().catch(() => null)) as Record<string, unknown> | null);
+      sent.push({ method: request.method, path: url.pathname, body });
+      if (url.pathname === "/api/accounts") {
+        return Response.json({
+          accounts: [makeAccount(LOCAL_ID, "Local login", "local"), makeAccount(TEAM_OAUTH_ID, "team oauth", "oauth_token")],
+          defaultAccountId: null,
+          defaultCodexAccountId: null,
+        });
+      }
+      if (url.pathname === "/api/accounts/start") {
+        // Opus routes to LOCAL_ID; sonnet routes to TEAM_OAUTH_ID.
+        const model = url.searchParams.get("model");
+        const target = model === "sonnet" ? TEAM_OAUTH_ID : LOCAL_ID;
+        return Response.json({ accountId: target, reason: "auto", model: null, placed: true });
+      }
+      if (url.pathname === "/api/models") {
+        const acc = url.searchParams.get("accountId") ?? "__local__";
+        return Response.json(acc === TEAM_OAUTH_ID ? TEAM_SONNET_ONLY : PROBED_OPUS);
+      }
+      if (url.pathname === "/api/composer-prefs") return Response.json(savedPrefs);
+      if (url.pathname === "/api/composer-prefs/claude" && request.method === "PUT") {
+        savedPrefs = { ...savedPrefs, defaults: { ...savedPrefs.defaults, claude: { ...savedPrefs.defaults.claude, ...(body as object) } } };
+        return Response.json(savedPrefs);
+      }
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter" });
+      if (url.pathname === "/api/stats/quota") return Response.json({ accounts: [], claude: null, codex: null });
+      if (url.pathname === "/api/sessions/recent-cwds") return Response.json({ cwds: ["/home/demo/app"] });
+      if (url.pathname === "/api/sessions/gone-cwds") return Response.json({ gone: [] });
+      if (url.pathname === "/api/acp/agents") return Response.json({ agents: [] });
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: noopSocket,
+  });
+
+  const { root } = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "auto rotate" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => root.unmount());
+
+  await until("initial model claude-opus-5-6 on Local login", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  // User picks `sonnet`, causing automatic rotation to place the session on TEAM_OAUTH_ID.
+  pickModelViaFiber("sonnet");
+  await until("routed to team oauth with claude-sonnet-5", () => modelTrigger()?.textContent.trim() === "claude-sonnet-5" && /team oauth/.test(accountChip()?.textContent ?? ""));
+  await flush(40);
+  assert.equal(changeNotice(), undefined, "user-initiated model pick must not trigger an account-switch model-changed notice");
+});
+
+test("fallback alias resolution suppresses notice; unmapped account_env alias uses not_in_list; ACP agent switch suppresses notice", async (t) => {
+  localStorage.clear();
+  openLocalMachine(
+    makeDevice(
+      [],
+      [makeAccount(GATEWAY_ID, "my gateway", "env"), makeAccount(LOCAL_ID, "Local login", "local")],
+      { [GATEWAY_ID]: FALLBACK_LIST, [LOCAL_ID]: PROBED_OPUS },
+      GATEWAY_ID,
+    ),
+  );
+
+  const l1 = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "l1 check" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => l1.root.unmount());
+
+  await until("solo gateway fallback", () => !!fallbackHint());
+  pickModelViaFiber("opus");
+  await until("opus (latest) picked", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  pickAccountViaFiber(LOCAL_ID);
+  await until("resolved to claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6" && !fallbackHint());
+  await flush(30);
+  assert.equal(changeNotice(), undefined, "same alias resolving from (latest) to concrete label is not a model change");
+  l1.root.unmount();
+
+  // Saved model is `claude-opus-5-6`; switching to account_env with ANTHROPIC_MODEL=glm-5 where opus is unmapped `opus (latest)` must report `not_in_list`, never `account_sets`.
+  localStorage.clear();
+  openLocalMachine(
+    makeDevice(
+      [],
+      [makeAccount(LOCAL_ID, "Local login", "local"), makeAccount(ENV_NAMED_ID, "named gateway", "env")],
+      { [LOCAL_ID]: PROBED_OPUS, [ENV_NAMED_ID]: ENV_NAMED_LIST },
+      LOCAL_ID,
+      { defaults: { claude: { model: "claude-opus-5-6" } }, sessions: {} },
+    ),
+  );
+  const m3 = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "m3 check" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => m3.root.unmount());
+  await until("m3 initial claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  pickAccountViaFiber(ENV_NAMED_ID);
+  await until("m3 resolves to unmapped opus (latest)", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  await until("m3 notice uses not_in_list", () => changeNotice()?.getAttribute("data-model-change") === "not_in_list");
+  assert.match(changeNotice()!.textContent, /claude-opus-5-6 is not in this account's list/);
+  m3.root.unmount();
+
+  // Switching between two ACP agents must not show an account-switch model-changed notice.
+  localStorage.clear();
+  const acpAgents = [
+    { id: "alpha", name: "Alpha", command: "alpha", args: [], available: true, status: { kind: "ok", checkedAt: "2026-10-18T00:00:00Z" } },
+    { id: "beta", name: "Beta", command: "beta", args: [], available: true, status: { kind: "ok", checkedAt: "2026-10-18T00:00:00Z" } },
+  ];
+  openLocalMachine(
+    makeDevice(
+      [],
+      [],
+      {
+        alpha: { models: [{ id: "alpha-m1", label: "Alpha M1", efforts: [], defaultEffort: null }], source: "cache" },
+        beta: { models: [{ id: "beta-m1", label: "Beta M1", efforts: [], defaultEffort: null }], source: "cache" },
+      },
+      null,
+      { defaults: {}, sessions: {} },
+      acpAgents,
+    ),
+  );
+  const l2 = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "l2 check", source: "acp", acpAgent: "alpha" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => l2.root.unmount());
+  await until("alpha model", () => modelTrigger()?.textContent.trim() === "Alpha M1");
+  const agentBtn = first((n) => n.nodeName === "BUTTON" && n.getAttribute("aria-label") === "agent");
+  assert.ok(agentBtn, "agent selector exists");
+  const fiberKey = Object.keys(agentBtn).find((k) => k.startsWith("__reactFiber$"))!;
+  let fiber = (agentBtn as unknown as Record<string, { type?: { name?: string }; return?: unknown; memoizedProps?: Record<string, unknown> }>)[fiberKey];
+  while (fiber && fiber.type?.name !== "AgentSelect") fiber = fiber.return as typeof fiber;
+  assert.ok(fiber, "AgentSelect fiber found");
+  (fiber.memoizedProps!.onChange as (v: string) => void)("acp:beta");
+  await until("beta model", () => modelTrigger()?.textContent.trim() === "Beta M1");
+  await flush(30);
+  assert.equal(changeNotice(), undefined, "switching ACP agents must not emit a model-changed notice");
 });

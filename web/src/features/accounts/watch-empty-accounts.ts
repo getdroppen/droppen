@@ -41,10 +41,10 @@ export function useWatchEmptyAccounts(active: boolean) {
     wasVisibleRef.current = visible;
     if (!active || !visible) return;
     if (becameVisible) {
-      void queryClient.refetchQueries({ queryKey: mq(machine, "accounts"), exact: true });
+      void queryClient.refetchQueries({ queryKey: mq(machine, "accounts"), exact: true }, { cancelRefetch: false });
     }
     const timer = setInterval(() => {
-      void queryClient.refetchQueries({ queryKey: mq(machine, "accounts"), exact: true });
+      void queryClient.refetchQueries({ queryKey: mq(machine, "accounts"), exact: true }, { cancelRefetch: false });
     }, EMPTY_ACCOUNTS_POLL_MS);
     return () => clearInterval(timer);
   }, [active, visible, machine, queryClient]);

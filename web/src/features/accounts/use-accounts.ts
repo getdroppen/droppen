@@ -10,6 +10,9 @@ import type { MachineKey, SessionRef } from "@/lib/machines/key";
 import { apiFor } from "@/lib/machines/registry";
 import { mq } from "@/lib/machines/query";
 import { usePaneVisible } from "@/lib/pane-visibility";
+import { useRefreshIfStartNamesUnlistedAccount } from "./watch-empty-accounts";
+
+export { EMPTY_ACCOUNTS_POLL_MS, useWatchEmptyAccounts, withAddedAccount } from "./watch-empty-accounts";
 
 export type Account = components["schemas"]["Account"];
 export type AccountKind = components["schemas"]["AccountKind"];
@@ -47,9 +50,6 @@ export const accountsKey = (machine: MachineKey) => mq(machine, "accounts");
 
 /** Shared query key for a machine's quota poll, which the composer and settings both read. */
 export const quotaKey = (machine: MachineKey) => mq(machine, "quota");
-
-import { useRefreshIfStartNamesUnlistedAccount } from "./watch-empty-accounts";
-export { EMPTY_ACCOUNTS_POLL_MS, useWatchEmptyAccounts, withAddedAccount } from "./watch-empty-accounts";
 
 /**
  * Stored accounts for both CLIs, plus the one each defaults to. Cached briefly:
