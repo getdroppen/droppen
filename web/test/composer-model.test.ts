@@ -93,7 +93,6 @@ test("classifyModelTransition table covers every cause and model-pair combinatio
     modelId: "opus",
     display: "claude-opus-5-6",
     label: "claude-opus-5-6",
-    modelSource: "cache",
     setByAccount: false,
     ...over,
   });
@@ -104,14 +103,12 @@ test("classifyModelTransition table covers every cause and model-pair combinatio
     next: ModelSnapshot;
     userPicked?: boolean;
     currentNotice?: { from: string; to: string; reason: "account_sets" | "not_in_list" } | null;
-    wantCause: string;
     wantNotice: { from: string; to: string; reason: "account_sets" | "not_in_list" } | null;
   }[] = [
     {
       name: "initial mount emits no notice",
       prev: null,
       next: snap(),
-      wantCause: "initial",
       wantNotice: null,
     },
     {
@@ -119,71 +116,61 @@ test("classifyModelTransition table covers every cause and model-pair combinatio
       prev: snap(),
       next: snap({ accountKey: "acct-b", modelId: "sonnet", display: "claude-sonnet-5", label: "claude-sonnet-5" }),
       userPicked: true,
-      wantCause: "user_pick",
       wantNotice: null,
     },
     {
       name: "switching ACP agent emits no notice",
       prev: snap({ source: "acp", agentKey: "acp:alpha", accountKey: "", modelId: "alpha-m1", display: "alpha-m1", label: null }),
       next: snap({ source: "acp", agentKey: "acp:beta", accountKey: "", modelId: "beta-m1", display: "beta-m1", label: null }),
-      wantCause: "agent_switch",
       wantNotice: null,
     },
     {
       name: "switching CLI source emits no notice",
       prev: snap(),
       next: snap({ source: "codex", agentKey: "codex", accountKey: "__local__", modelId: "gpt-5.5", display: "gpt-5.5", label: null }),
-      wantCause: "agent_switch",
       wantNotice: null,
     },
     {
       name: "late catalog update on same account preserves existing notice without creating a new one",
-      prev: snap({ modelId: "fable", display: "fable (latest)", label: "fable (latest)", modelSource: "fallback" }),
-      next: snap({ modelId: "opus", display: "claude-opus-5-6", label: "claude-opus-5-6", modelSource: "cache" }),
-      wantCause: "late_catalog",
+      prev: snap({ modelId: "fable", display: "fable (latest)", label: "fable (latest)" }),
+      next: snap({ modelId: "opus", display: "claude-opus-5-6", label: "claude-opus-5-6" }),
       wantNotice: null,
     },
     {
       name: "account switch to account_env named model reports account_sets",
       prev: snap(),
-      next: snap({ accountKey: "acct-env", modelId: "glm-5", display: "glm-5", label: "glm-5", modelSource: "account_env", setByAccount: true }),
-      wantCause: "account_switch",
+      next: snap({ accountKey: "acct-env", modelId: "glm-5", display: "glm-5", label: "glm-5", setByAccount: true }),
       wantNotice: { from: "claude-opus-5-6", to: "glm-5", reason: "account_sets" },
     },
     {
       name: "account switch to account_env unmapped alias reports not_in_list, not account_sets",
       prev: snap(),
-      next: snap({ accountKey: "acct-env", modelId: "opus", display: "opus (latest)", label: "opus (latest)", modelSource: "account_env", setByAccount: false }),
-      wantCause: "account_switch",
+      next: snap({ accountKey: "acct-env", modelId: "opus", display: "opus (latest)", label: "opus (latest)", setByAccount: false }),
       wantNotice: { from: "claude-opus-5-6", to: "opus (latest)", reason: "not_in_list" },
     },
     {
       name: "account switch from fallback opus (latest) to cached opus claude-opus-5-6 suppresses notice",
-      prev: snap({ accountKey: "acct-gw", modelId: "opus", display: "opus (latest)", label: "opus (latest)", modelSource: "fallback" }),
-      next: snap({ accountKey: "acct-a", modelId: "opus", display: "claude-opus-5-6", label: "claude-opus-5-6", modelSource: "cache", setByAccount: false }),
-      wantCause: "account_switch",
+      prev: snap({ accountKey: "acct-gw", modelId: "opus", display: "opus (latest)", label: "opus (latest)" }),
+      next: snap({ accountKey: "acct-a", modelId: "opus", display: "claude-opus-5-6", label: "claude-opus-5-6", setByAccount: false }),
       wantNotice: null,
     },
     {
       name: "account switch from fallback opus (latest) to remapped opus -> glm-5-max still announces account_sets",
-      prev: snap({ accountKey: "acct-gw", modelId: "opus", display: "opus (latest)", label: "opus (latest)", modelSource: "fallback" }),
-      next: snap({ accountKey: "acct-env", modelId: "opus", display: "opus → glm-5-max", label: "opus → glm-5-max", modelSource: "account_env", setByAccount: true }),
-      wantCause: "account_switch",
+      prev: snap({ accountKey: "acct-gw", modelId: "opus", display: "opus (latest)", label: "opus (latest)" }),
+      next: snap({ accountKey: "acct-env", modelId: "opus", display: "opus → glm-5-max", label: "opus → glm-5-max", setByAccount: true }),
       wantNotice: { from: "opus (latest)", to: "opus → glm-5-max", reason: "account_sets" },
     },
     {
       name: "account switch to cache list missing previous model reports not_in_list",
       prev: snap(),
-      next: snap({ accountKey: "acct-team", modelId: "sonnet", display: "claude-sonnet-5", label: "claude-sonnet-5", modelSource: "cache", setByAccount: false }),
-      wantCause: "account_switch",
+      next: snap({ accountKey: "acct-team", modelId: "sonnet", display: "claude-sonnet-5", label: "claude-sonnet-5", setByAccount: false }),
       wantNotice: { from: "claude-opus-5-6", to: "claude-sonnet-5", reason: "not_in_list" },
     },
     {
       name: "switching back to the original model clears an active notice",
-      prev: snap({ accountKey: "acct-env", modelId: "glm-5", display: "glm-5", label: "glm-5", modelSource: "account_env", setByAccount: true }),
+      prev: snap({ accountKey: "acct-env", modelId: "glm-5", display: "glm-5", label: "glm-5", setByAccount: true }),
       next: snap(),
       currentNotice: { from: "claude-opus-5-6", to: "glm-5", reason: "account_sets" },
-      wantCause: "account_switch",
       wantNotice: null,
     },
   ];
@@ -195,8 +182,7 @@ test("classifyModelTransition table covers every cause and model-pair combinatio
       userPicked: c.userPicked ?? false,
       currentNotice: c.currentNotice ?? null,
     });
-    assert.equal(got.cause, c.wantCause, `${c.name}: cause`);
-    assert.deepEqual(got.notice, c.wantNotice, `${c.name}: notice`);
+    assert.deepEqual(got, c.wantNotice, `${c.name}: notice`);
   }
 });
 

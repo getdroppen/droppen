@@ -709,3 +709,75 @@ test("fallback alias resolution suppresses notice; unmapped account_env alias us
   await flush(30);
   assert.equal(changeNotice(), undefined, "switching ACP agents must not emit a model-changed notice");
 });
+
+test("NewSessionView: entering an equivalent custom model id does not swallow the next account-switch model-change notice", async (t) => {
+  localStorage.clear();
+  openLocalMachine(
+    makeDevice(
+      [],
+      [makeAccount(LOCAL_ID, "Local login", "local"), makeAccount(ENV_NAMED_ID, "named gateway", "env")],
+      { [LOCAL_ID]: PROBED_OPUS, [ENV_NAMED_ID]: ENV_NAMED_LIST },
+      LOCAL_ID,
+    ),
+  );
+  const view = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "custom noop" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => view.root.unmount());
+
+  await until("NewSessionView initial claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  // Pin Account A explicitly (so `/api/accounts/start` is not re-queried on custom input),
+  // then enter an equivalent custom id (`claude-opus-5-6`) that resolves to the exact same item.
+  pickAccountViaFiber(LOCAL_ID);
+  await flush(30);
+  pickModelViaFiber("claude-opus-5-6");
+  await flush(40);
+  assert.equal(modelTrigger()?.textContent.trim(), "claude-opus-5-6");
+
+  pickAccountViaFiber(ENV_NAMED_ID);
+  await until("NewSessionView switched to opus (latest)", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  await flush(40);
+  assert.equal(changeNotice()?.getAttribute("data-model-change"), "not_in_list");
+  assert.match(changeNotice()!.textContent, /Model changed from claude-opus-5-6 to opus \(latest\)/);
+});
+
+test("ScheduleEditor: entering an equivalent custom model id does not swallow the next account-switch model-change notice", async (t) => {
+  localStorage.clear();
+  openLocalMachine(
+    makeDevice(
+      [],
+      [makeAccount(LOCAL_ID, "Local login", "local"), makeAccount(ENV_NAMED_ID, "named gateway", "env")],
+      { [LOCAL_ID]: PROBED_OPUS, [ENV_NAMED_ID]: ENV_NAMED_LIST },
+      LOCAL_ID,
+    ),
+  );
+  const editor = await mountTree(
+    <ScheduleEditor
+      title="New scheduled task"
+      initial={{ form: { ...newForm({ source: "claude", acpAgent: null }), prompt: "nightly" }, cwd: "/home/demo/app" }}
+      opened={null}
+      replaces={null}
+      support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+      clockDiff={0}
+      onLeave={() => {}}
+      onReload={() => {}}
+      onReplace={() => {}}
+    />,
+    { initialEntries: ["/settings"], queryOptions: { retry: false } },
+  );
+  t.after(() => editor.root.unmount());
+
+  await until("ScheduleEditor initial claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  pickAccountViaFiber(LOCAL_ID);
+  await flush(30);
+  pickModelViaFiber("claude-opus-5-5");
+  await flush(40);
+  assert.equal(modelTrigger()?.textContent.trim(), "claude-opus-5-6");
+
+  pickAccountViaFiber(ENV_NAMED_ID);
+  await until("ScheduleEditor switched to opus (latest)", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  await flush(40);
+  assert.equal(changeNotice()?.getAttribute("data-model-change"), "not_in_list");
+  assert.match(changeNotice()!.textContent, /Model changed from claude-opus-5-6 to opus \(latest\)/);
+});

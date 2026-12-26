@@ -16,7 +16,6 @@ export {
   type ModelAccountChange,
   type ModelAccountChangeReason,
   type ModelSnapshot,
-  type ModelTransitionCause,
 } from "./model-continuity";
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
@@ -688,7 +687,7 @@ export function useComposerChoice(
     : defaultEffortOf(activeModel, effortOptions);
   // The one field an existing session never inherits from the source default:
   const pickModel = (id: string) => {
-    markUserPick();
+    markUserPick(id);
     const next = models.find((m) => m.id === id);
     const opts = effortsOf(next, source);
     const patch: ComposerChoice = { model: id };

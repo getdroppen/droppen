@@ -45,22 +45,6 @@ export interface ModelAccountChange {
   reason: ModelAccountChangeReason;
 }
 
-/**
- * Who caused the settled model snapshot to move from `prev` to `next`:
- * - `"initial"`: first settled snapshot, nothing to compare against yet.
- * - `"agent_switch"`: CLI source or ACP agent changed (not an account switch).
- * - `"user_pick"`: the user explicitly picked a model (including when automatic
- *   rotation subsequently moves accounts to serve that picked model).
- * - `"late_catalog"`: same account, model list settled/refreshed later.
- * - `"account_switch"`: the account changed without a user model pick.
- */
-export type ModelTransitionCause =
-  | "initial"
-  | "agent_switch"
-  | "user_pick"
-  | "late_catalog"
-  | "account_switch";
-
 /** Settled model state captured once the account and its model list are ready. */
 export interface ModelSnapshot {
   source: Source;
@@ -74,8 +58,6 @@ export interface ModelSnapshot {
   display: string;
   /** Raw `ModelInfo.label` (`null` when `id` is shown verbatim). */
   label: string | null;
-  /** Where the catalog came from (`"cache"` | `"account_env"` | `"fallback"`). */
-  modelSource: ModelListSource;
   /** True only when the account's env block explicitly configured this entry. */
   setByAccount: boolean;
 }
@@ -96,8 +78,9 @@ export function isModelSetByAccount(
 }
 
 /**
- * Pure classifier for a settled model transition: decides who caused the
- * transition and what (if any) model-change notice should be displayed.
+ * Pure classifier for a settled model transition: decides what (if any)
+ * model-change notice should be displayed across initial mount, agent switch,
+ * user pick (including auto-rotation), late catalog arrival, and account switch.
  */
 export function classifyModelTransition({
   prev,
@@ -109,38 +92,24 @@ export function classifyModelTransition({
   next: ModelSnapshot;
   userPicked: boolean;
   currentNotice: ModelAccountChange | null;
-}): { cause: ModelTransitionCause; notice: ModelAccountChange | null } {
-  if (!prev) return { cause: "initial", notice: null };
-  if (prev.source !== next.source || prev.agentKey !== next.agentKey) {
-    return { cause: "agent_switch", notice: null };
-  }
-  if (userPicked) {
-    return { cause: "user_pick", notice: null };
-  }
-  if (prev.accountKey === next.accountKey) {
-    return { cause: "late_catalog", notice: currentNotice };
-  }
+}): ModelAccountChange | null {
+  if (!prev) return null;
+  if (prev.source !== next.source || prev.agentKey !== next.agentKey) return null;
+  if (userPicked) return null;
+  if (prev.accountKey === next.accountKey) return currentNotice;
   // Account switched without a user pick.
   if (prev.display === next.display) {
-    return {
-      cause: "account_switch",
-      notice: currentNotice && currentNotice.from === next.display ? null : currentNotice,
-    };
+    return currentNotice && currentNotice.from === next.display ? null : currentNotice;
   }
   // Same tier alias resolving from `(latest)` on fallback to its concrete name
   // on a live account is not a model change — both send the same alias — unless
   // the new account explicitly remapped that alias (e.g. `opus → glm-5-max`).
   if (prev.modelId === next.modelId && prev.label === `${prev.modelId} (latest)` && !next.setByAccount) {
-    return { cause: "account_switch", notice: null };
+    return null;
   }
-  if (currentNotice && currentNotice.from === next.display) {
-    return { cause: "account_switch", notice: null };
-  }
+  if (currentNotice && currentNotice.from === next.display) return null;
   const reason: ModelAccountChangeReason = next.setByAccount ? "account_sets" : "not_in_list";
-  return {
-    cause: "account_switch",
-    notice: { from: prev.display, to: next.display, reason },
-  };
+  return { from: prev.display, to: next.display, reason };
 }
 
 type ResolveModelFn = (
@@ -193,14 +162,8 @@ export function useAccountModelContinuity({
   const carryRef = useRef<{ agentKey: string; id: string; fromId: string; model: ModelInfo } | null>(null);
   const settledRef = useRef<ModelSnapshot | null>(null);
   const userPickedRef = useRef(false);
-  const [modelChange, setModelChange] = useState<ModelAccountChange | null>(null);
+  const [noticeEntry, setNoticeEntry] = useState<{ agentKey: string; change: ModelAccountChange } | null>(null);
   const [, bumpCarry] = useState(0);
-
-  if (carryRef.current && carryRef.current.agentKey !== agentKey) carryRef.current = null;
-  if (settledRef.current && (settledRef.current.source !== source || settledRef.current.agentKey !== agentKey)) {
-    settledRef.current = null;
-    userPickedRef.current = false;
-  }
 
   const carried = carryRef.current;
   const matchesCarriedSourcePick = !wanted || (carried !== null && wanted === carried.fromId);
@@ -214,16 +177,21 @@ export function useAccountModelContinuity({
   const effectiveWanted = useCarried ? carried!.id : wanted;
   const preserveExact = !dynamic && (modelsAreFallback || modelsPending);
 
-  const resolved = catalog.length
-    ? resolve(catalog, effectiveWanted, cli, {
-        preserveExact,
-        carriedModel: useCarried ? carried!.model : null,
-      })
-    : { options: [], active: NO_MODEL, custom: false };
-  // An ACP/Antigravity agent takes only what it published: a stored pick it no
-  // longer offers falls back to its first model rather than becoming a typed-in one.
-  const { options: models, active: activeModel, custom: modelIsCustom } =
-    dynamic && resolved.custom ? { options: catalog, active: catalog[0]!, custom: false } : resolved;
+  const resolveEffective = useCallback(
+    (target: string | undefined, carriedModel: ModelInfo | null) => {
+      if (!catalog.length) return { options: [] as ModelInfo[], active: NO_MODEL, custom: false };
+      const r = resolve(catalog, target, cli, { preserveExact, carriedModel });
+      // An ACP/Antigravity agent takes only what it published: a stored pick it no
+      // longer offers falls back to its first model rather than becoming a typed-in one.
+      return dynamic && r.custom ? { options: catalog, active: catalog[0]!, custom: false } : r;
+    },
+    [catalog, cli, dynamic, preserveExact, resolve],
+  );
+
+  const { options: models, active: activeModel, custom: modelIsCustom } = resolveEffective(
+    effectiveWanted,
+    useCarried ? carried!.model : null,
+  );
 
   const activeDisplay = activeModel.id ? modelDisplayName(activeModel) : "";
   const activeSendable = activeModel.id ? displayedModelId(activeModel) : null;
@@ -234,10 +202,6 @@ export function useAccountModelContinuity({
   const setByAccount = isModelSetByAccount(activeModel, catalog, modelSource);
 
   useEffect(() => {
-    setModelChange(null);
-  }, [source, agentKey]);
-
-  useEffect(() => {
     if (!accountReady || modelsPending || atDefault || !activeId) return;
     const next: ModelSnapshot = {
       source,
@@ -246,13 +210,16 @@ export function useAccountModelContinuity({
       modelId: activeId,
       display: activeDisplay,
       label: activeLabel,
-      modelSource,
       setByAccount,
     };
     const userPicked = userPickedRef.current;
     userPickedRef.current = false;
     const prev = settledRef.current;
-    setModelChange((cur) => classifyModelTransition({ prev, next, userPicked, currentNotice: cur }).notice);
+    setNoticeEntry((cur) => {
+      const currentNotice = cur?.agentKey === agentKey ? cur.change : null;
+      const nextNotice = classifyModelTransition({ prev, next, userPicked, currentNotice });
+      return nextNotice ? { agentKey, change: nextNotice } : null;
+    });
     settledRef.current = next;
     if (!modelsAreFallback && activeSendable) {
       carryRef.current = {
@@ -275,7 +242,6 @@ export function useAccountModelContinuity({
     source,
     agentKey,
     accountKey,
-    modelSource,
     setByAccount,
     activeId,
     activeLabel,
@@ -285,19 +251,33 @@ export function useAccountModelContinuity({
     activeDefaultEffort,
   ]);
 
-  const dismissModelChange = useCallback(() => setModelChange(null), []);
-  const markUserPick = useCallback(() => {
-    // An explicit pick drops any carried fallback model so choosing the same
-    // alias in the fallback list takes effect immediately, and marks this
-    // transition as user-initiated even if auto-rotation subsequently moves
-    // the session onto another account for the chosen model.
-    if (carryRef.current) {
-      carryRef.current = null;
-      bumpCarry((n) => n + 1);
-    }
-    userPickedRef.current = true;
-    setModelChange(null);
-  }, []);
+  const dismissModelChange = useCallback(() => setNoticeEntry(null), []);
+  const markUserPick = useCallback(
+    (nextId: string) => {
+      // An explicit pick drops any carried fallback model so choosing the same
+      // alias in the fallback list takes effect immediately. Only mark the
+      // transition as user-initiated when the pick actually resolves to a
+      // different active model than what is already shown — otherwise the
+      // settling effect will not re-run and a stale flag would swallow the
+      // next real account-switch notice.
+      if (carryRef.current) {
+        carryRef.current = null;
+        bumpCarry((n) => n + 1);
+      }
+      setNoticeEntry(null);
+      const nextActive = nextId ? resolveEffective(nextId, null).active : NO_MODEL;
+      const nextDisplay = nextActive.id ? modelDisplayName(nextActive) : "";
+      const sameActive =
+        !atDefault &&
+        nextActive.id === activeId &&
+        nextDisplay === activeDisplay &&
+        (nextActive.label ?? null) === activeLabel;
+      if (nextActive.id && !sameActive) {
+        userPickedRef.current = true;
+      }
+    },
+    [atDefault, activeId, activeDisplay, activeLabel, resolveEffective],
+  );
 
   return {
     models,
@@ -305,7 +285,7 @@ export function useAccountModelContinuity({
     modelIsCustom,
     modelIsCarried: useCarried && modelIsCustom,
     modelsAreFallback,
-    modelChange,
+    modelChange: noticeEntry?.agentKey === agentKey ? noticeEntry.change : null,
     dismissModelChange,
     markUserPick,
   };

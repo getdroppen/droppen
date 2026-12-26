@@ -182,7 +182,7 @@ export function useScheduleChoice({
 
   const effortOptions = rungs.length > 0 && followsEffort ? [ownEffort, ...rungs] : rungs;
   const pickModel = (id: string) => {
-    continuity.markUserPick();
+    continuity.markUserPick(id);
     const next = models.find((m) => m.id === id);
     const nextRungs = effortsOf(id ? next : undefined, source);
     const keeps = effort === null ? followsEffort : nextRungs.includes(effort);
