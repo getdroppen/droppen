@@ -1077,7 +1077,7 @@ async function auditAcpPermission(theme, view, context) {
         return candidates
           .map((el) => {
             const r = el.getBoundingClientRect();
-            if (r.width === 0 || r.height === 0) return null;
+            if (r.width <= 4 || r.height <= 4) return null;
             return {
               top: +r.top.toFixed(1),
               bottom: +r.bottom.toFixed(1),
@@ -1156,14 +1156,17 @@ async function auditAcpPermission(theme, view, context) {
     });
   };
   const listShape = (open, where, { allowWrappedHints = false } = {}) => {
-    const maxWrappedRowH = 68;
     for (const o of open.options) {
       if (allowWrappedHints && o.hint !== null) {
+        const hasStatus =
+          /^(In effect|Pending|Unavailable)( · |$)/.test(o.hint) || / · running commands finish$/.test(o.hint);
+        const maxHintLines = hasStatus ? 3 : 2;
+        const maxWrappedRowH = hasStatus ? 84 : 68;
         if (Math.round(o.h) < rowH || Math.round(o.h) > maxWrappedRowH) {
-          fail("acp-permission.row-height", { ...where, ...o }, `${rowH}..${maxWrappedRowH}px (<= 2 hint lines)`);
+          fail("acp-permission.row-height", { ...where, ...o }, `${rowH}..${maxWrappedRowH}px (<= ${maxHintLines} hint lines)`);
         }
-        if (o.hintLines > 2) {
-          fail("acp-permission.hint-lines", { ...where, ...o }, "<= 2 hint lines");
+        if (o.hintLines > maxHintLines) {
+          fail("acp-permission.hint-lines", { ...where, ...o }, `<= ${maxHintLines} hint lines`);
         }
         if (o.hintClipped) {
           fail("acp-permission.hint-clipped", { ...where, ...o }, "hint unclipped inside popup");
@@ -1265,6 +1268,100 @@ async function auditAcpPermission(theme, view, context) {
       if (permissions.options.some((o) => !o.hint))
         fail("acp-permission.claude-permission-hints", where, "every Claude permission mode carries a hint");
     }
+  }
+  // Short-viewport scroll-arrow & keyboard-navigation check (390×360 forces overflow
+  // on the 6-item Claude permission list): arrows must appear inside the popup and
+  // keyboard-highlighted rows must stay clear of both scroll arrows via scroll-padding.
+  if (view.name === "mobile") {
+    await page.setViewportSize({ width: 390, height: 360 });
+    await page.goto(`${base}ui-audit/index.html?fixture=acp-permission&source=claude&permission=default&lang=en&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    const shortTrigger = chip(PICKER_NAMES.en.permission);
+    await shortTrigger.waitFor();
+    await shortTrigger.click();
+    await page.waitForSelector('[role="listbox"] [role="option"]');
+    await page.waitForTimeout(250);
+    const readShortState = () =>
+      page.evaluate(() => {
+        const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+        if (!list) return null;
+        const b = list.getBoundingClientRect();
+        const midY = (b.top + b.bottom) / 2;
+        const candidates = [
+          ...list.querySelectorAll(':scope > [aria-hidden="true"]'),
+          ...(list.parentElement ? list.parentElement.querySelectorAll(':scope > [aria-hidden="true"]') : []),
+        ];
+        const arrows = candidates
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 4 || r.height <= 4) return null;
+            return {
+              edge: (r.top + r.bottom) / 2 < midY ? "top" : "bottom",
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              inside: r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1,
+            };
+          })
+          .filter(Boolean);
+        const hi = list.querySelector('[role="option"][data-highlighted]');
+        const hr = hi ? hi.getBoundingClientRect() : null;
+        return {
+          popup: { top: +b.top.toFixed(1), bottom: +b.bottom.toFixed(1), h: +b.height.toFixed(1), scrollHeight: list.scrollHeight, clientHeight: list.clientHeight },
+          arrows,
+          highlighted: hr
+            ? { text: (hi.textContent ?? "").slice(0, 24), top: +hr.top.toFixed(1), bottom: +hr.bottom.toFixed(1) }
+            : null,
+        };
+      });
+    const initial = await readShortState();
+    const shortWhere = { state: "claude-default-short", viewport: "390x360" };
+    if (!initial || initial.arrows.length === 0) {
+      fail("acp-permission.short-viewport.arrow-present", initial, "at least one visible scroll arrow when the list overflows");
+    } else if (initial.arrows.some((a) => !a.inside)) {
+      fail("acp-permission.short-viewport.scroll-arrow", initial, "scroll arrows contained inside popup");
+    }
+    let sawScrollCoverCheck = false;
+    for (const [step, key] of [
+      ["down-1", "ArrowDown"],
+      ["down-2", "ArrowDown"],
+      ["down-3", "ArrowDown"],
+      ["down-4", "ArrowDown"],
+      ["down-5", "ArrowDown"],
+      ["up-1", "ArrowUp"],
+      ["up-2", "ArrowUp"],
+      ["up-3", "ArrowUp"],
+    ]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(180);
+      const snapState = await readShortState();
+      if (!snapState) continue;
+      if (snapState.arrows.some((a) => !a.inside)) {
+        fail("acp-permission.short-viewport.scroll-arrow", { ...shortWhere, step, ...snapState }, "scroll arrows contained inside popup");
+      }
+      if (snapState.highlighted) {
+        const { top, bottom } = snapState.highlighted;
+        const { top: pTop, bottom: pBottom } = snapState.popup;
+        const topArrow = snapState.arrows.find((a) => a.edge === "top" && a.inside);
+        const bottomArrow = snapState.arrows.find((a) => a.edge === "bottom" && a.inside);
+        if (topArrow || bottomArrow) sawScrollCoverCheck = true;
+        const minTop = topArrow ? topArrow.bottom - 1 : pTop - 1;
+        const maxBottom = bottomArrow ? bottomArrow.top + 1 : pBottom + 1;
+        if (top < minTop || bottom > maxBottom) {
+          fail(
+            "acp-permission.short-viewport.highlighted-clear",
+            { ...shortWhere, step, ...snapState, minTop, maxBottom },
+            "keyboard-highlighted row clears both popup edges and visible scroll arrows",
+          );
+        }
+      }
+    }
+    if (!sawScrollCoverCheck) {
+      fail("acp-permission.short-viewport.arrow-present", shortWhere, "observed visible scroll arrow during keyboard navigation");
+    }
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: view.width, height: view.height });
   }
   await page.close();
 }

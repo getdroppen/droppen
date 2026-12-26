@@ -143,7 +143,8 @@ test("ComposerPermissionChip renders wrapped hints without duplicate titles for 
     const { list: fullList, rows: fullRows } = await openPermissionRows();
     assert.match(fullList.className, /26rem/, `${cli} list allows 26rem width for hints`);
     assert.match(fullList.className, /28rem/, `${cli} list raises max-height so the last option fits`);
-    assert.match(fullList.className, /\brelative\b/, `${cli} popup establishes positioning context for scroll arrows`);
+    assert.match(fullList.className, /\brelative\b/, `${cli} popup establishes positioning context`);
+    assert.match(fullList.className, /\bscroll-py-7\b/, `${cli} popup reserves scroll padding for scroll arrows`);
     assert.equal(fullRows.length, fullOptions.length);
     for (const row of fullRows) {
       assert.ok(row.hint && row.hint.trim().length > 0, `${cli} composer option ${row.label} must show a hint`);

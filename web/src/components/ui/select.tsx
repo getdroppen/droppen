@@ -46,7 +46,7 @@ export function SelectTrigger({
 }
 
 const ARROW =
-  "z-10 flex h-6 cursor-default items-center justify-center border-border bg-pop text-faint [&>svg]:size-3.5";
+  "popup-motion z-10 flex h-6 cursor-default items-center justify-center border-border bg-pop text-faint group-data-[closed]/select-pop:opacity-0 [&>svg]:size-3.5";
 
 export function SelectContent({
   className,
@@ -74,7 +74,7 @@ export function SelectContent({
         sideOffset={sideOffset}
         alignItemWithTrigger={alignItemWithTrigger}
         collisionPadding={collisionPadding}
-        className="z-50 outline-none"
+        className="group/select-pop z-50 outline-none"
         {...props}
       >
         <BaseSelect.ScrollUpArrow className={cn(ARROW, "top-0.5 inset-x-0.5 rounded-t-sm border-b")}>
@@ -83,7 +83,7 @@ export function SelectContent({
         <BaseSelect.Popup
           className={cn(
             "relative max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)]",
-            "popup-motion overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none",
+            "popup-motion scroll-py-7 overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none",
             variant === "chip" ? "font-mono text-2xs" : "text-[13px]",
             className,
           )}
