@@ -1,8 +1,8 @@
 //! End-to-end Linux headless install tests: verifies that re-running the
 //! one-time-code install command while Droppen is already installed and running
-//! halts the server, enrolls against the hub, preserves existing accounts and
-//! data, and restarts it — and that cleanup never leaks or mis-signals
-//! processes even when server startup fails.
+//! halts the server, enrolls against the hub, preserves existing accounts,
+//! data, and port, and restarts it — and that cleanup never leaks or
+//! mis-signals processes even when server startup fails.
 
 use std::fs::OpenOptions;
 use std::os::unix::fs::PermissionsExt;
@@ -17,7 +17,8 @@ use tokio::net::TcpListener;
 
 use super::FakeHub;
 
-const HEALTH_TIMEOUT: Duration = Duration::from_secs(45);
+const STARTUP_BUDGET: Duration = Duration::from_secs(70);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(35);
 const TEST_VERSION: &str = "v0.2.162";
 
 struct LocalReleaseServer {
@@ -112,11 +113,107 @@ async fn serve_release(
     }
 }
 
+/// Process discovery and cleanup scoped strictly to this test's UID and
+/// installed binary path under its unique temporary `HOME`.
+struct VerifiedProcs {
+    allowed_bins: Vec<PathBuf>,
+}
+
+impl VerifiedProcs {
+    fn for_binary(installed_bin: &Path) -> Self {
+        let mut allowed_bins = vec![installed_bin.to_path_buf()];
+        if let Ok(canonical) = std::fs::canonicalize(installed_bin) {
+            if !allowed_bins.contains(&canonical) {
+                allowed_bins.push(canonical);
+            }
+        }
+        Self { allowed_bins }
+    }
+
+    fn matches(&self, args: &[String]) -> bool {
+        let Some(argv0) = args.first() else { return false };
+        self.allowed_bins.iter().any(|bin| argv0.starts_with(&bin.to_string_lossy().into_owned()))
+    }
+
+    fn find_matching(&self) -> Vec<(u32, bool)> {
+        let my_uid = current_uid();
+        let my_pid = std::process::id();
+        let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            if pid == my_pid || proc_uid(&entry.path().join("status")) != Some(my_uid) {
+                continue;
+            }
+            let Some(args) = cmdline_args(pid) else { continue };
+            if self.matches(&args) {
+                let is_supervisor = args.iter().any(|a| a == "up");
+                found.push((pid, is_supervisor));
+            }
+        }
+        found
+    }
+
+    fn signal(&self, pid: u32, sig: libc::c_int) {
+        let status_path = PathBuf::from(format!("/proc/{pid}/status"));
+        if proc_uid(&status_path) != Some(current_uid()) {
+            return;
+        }
+        let Some(args) = cmdline_args(pid) else { return };
+        if !self.matches(&args) {
+            return;
+        }
+        // SAFETY: `pid` was just verified in `/proc` to belong to our own UID and
+        // have `argv[0]` starting with this test's unique TempDir binary path.
+        unsafe {
+            libc::kill(pid as libc::pid_t, sig);
+        }
+    }
+
+    fn wait_until_gone(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.find_matching().is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.find_matching().is_empty()
+    }
+
+    fn stop_all(&self) {
+        let initial = self.find_matching();
+        if initial.is_empty() {
+            return;
+        }
+        // Stop supervisors (`up`) first so they do not respawn `serve`.
+        for &(pid, is_supervisor) in &initial {
+            if is_supervisor {
+                self.signal(pid, libc::SIGTERM);
+            }
+        }
+        if self.wait_until_gone(Duration::from_secs(5)) {
+            return;
+        }
+        for (pid, _) in self.find_matching() {
+            self.signal(pid, libc::SIGTERM);
+        }
+        if self.wait_until_gone(Duration::from_secs(2)) {
+            return;
+        }
+        for (pid, _) in self.find_matching() {
+            self.signal(pid, libc::SIGKILL);
+        }
+        let _ = self.wait_until_gone(Duration::from_secs(3));
+    }
+}
+
 struct HeadlessInstallEnv {
     _shim_dir: tempfile::TempDir,
     home: tempfile::TempDir,
     data_dir: PathBuf,
     installed_bin: PathBuf,
+    marker_file: PathBuf,
     lock_file: PathBuf,
     log_file: PathBuf,
     path_env: String,
@@ -129,6 +226,7 @@ impl HeadlessInstallEnv {
         let home = tempfile::tempdir().expect("home dir");
         let data_dir = home.path().join(".local/share/remote-hand");
         let installed_bin = data_dir.join("bin/remote-hand-server");
+        let marker_file = home.path().join(".config/remote-hand/droppen-install.env");
         let lock_file = data_dir.join("instances/default/lock");
         let log_file = home.path().join(".local/state/droppen/default.log");
         let path_env = build_path_env(shim_dir.path());
@@ -137,6 +235,7 @@ impl HeadlessInstallEnv {
             home,
             data_dir,
             installed_bin,
+            marker_file,
             lock_file,
             log_file,
             path_env,
@@ -144,23 +243,46 @@ impl HeadlessInstallEnv {
         }
     }
 
-    fn allowed_bin_paths(&self) -> Vec<PathBuf> {
-        let mut paths = vec![self.installed_bin.clone()];
-        if let Ok(canonical) = std::fs::canonicalize(&self.installed_bin) {
-            if !paths.contains(&canonical) {
-                paths.push(canonical);
-            }
-        }
-        paths
+    fn verified_procs(&self) -> VerifiedProcs {
+        VerifiedProcs::for_binary(&self.installed_bin)
+    }
+
+    fn installed_port(&self) -> u16 {
+        let raw = std::fs::read_to_string(&self.marker_file).expect("read droppen-install.env");
+        raw.lines()
+            .find_map(|line| line.strip_prefix("port="))
+            .and_then(|value| value.trim().parse::<u16>().ok())
+            .expect("port in droppen-install.env")
+    }
+
+    fn set_marker_port(&self, port: u16) {
+        let raw = std::fs::read_to_string(&self.marker_file).expect("read droppen-install.env");
+        let updated: Vec<String> = raw
+            .lines()
+            .map(|line| if line.starts_with("port=") { format!("port={port}") } else { line.to_string() })
+            .collect();
+        std::fs::write(&self.marker_file, format!("{}\n", updated.join("\n"))).expect("update marker port");
+    }
+
+    /// Reap the directly spawned `up` child in the background while `install.sh`
+    /// halts it so `stop_manual`'s `kill -0` loop does not wait 10s on a zombie.
+    fn spawn_initial_up_reaper(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let mut child = self.initial_up.take()?;
+        Some(tokio::task::spawn_blocking(move || {
+            let _ = child.wait();
+        }))
     }
 
     /// Run `install.sh` detached from any controlling terminal (`setsid --wait`)
     /// so `ensure_account` never prompts on `/dev/tty` in interactive shells.
-    async fn run_installer(&self, release: &LocalReleaseServer, port: u16, extra_env: &[(&str, &str)]) -> Output {
+    async fn run_installer(&self, release: &LocalReleaseServer, port: Option<u16>, extra_env: &[(&str, &str)]) -> Output {
         let mut env_prefix = format!(
-            "DROPPEN_RELEASE_BASE={} DROPPEN_VERSION={} DROPPEN_ALLOW_UNSIGNED=1 DROPPEN_PORT={port} DROPPEN_NO_OPEN=1",
+            "DROPPEN_RELEASE_BASE={} DROPPEN_VERSION={} DROPPEN_ALLOW_UNSIGNED=1 DROPPEN_NO_OPEN=1",
             release.release_base, release.version
         );
+        if let Some(p) = port {
+            env_prefix.push_str(&format!(" DROPPEN_PORT={p}"));
+        }
         for (k, v) in extra_env {
             env_prefix.push_str(&format!(" {k}={v}"));
         }
@@ -210,12 +332,23 @@ impl HeadlessInstallEnv {
         self.initial_up = Some(child);
     }
 
-    async fn start_manual_server_with_retry(&mut self, max_attempts: usize) -> u16 {
+    async fn start_manual_server_with_retry(&mut self, preferred_port: u16, max_attempts: usize) -> u16 {
+        let budget_deadline = Instant::now() + STARTUP_BUDGET;
         let mut last_reason = String::new();
         for attempt in 1..=max_attempts {
-            let port = pick_free_port();
+            let remaining = budget_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let port = if attempt == 1 {
+                preferred_port
+            } else {
+                let fresh = pick_free_port();
+                self.set_marker_port(fresh);
+                fresh
+            };
             self.spawn_up_on_port(port);
-            match self.wait_for_server_healthy(port, HEALTH_TIMEOUT).await {
+            match self.wait_for_server_healthy(port, remaining.min(ATTEMPT_TIMEOUT)).await {
                 Ok(()) => return port,
                 Err(reason) => {
                     last_reason = format!("attempt {attempt}/{max_attempts} (port {port}): {reason}");
@@ -263,7 +396,7 @@ impl HeadlessInstallEnv {
         if let Some(mut child) = self.initial_up.take() {
             stop_direct_child(&mut child);
         }
-        stop_verified_processes(&self.allowed_bin_paths());
+        self.verified_procs().stop_all();
     }
 }
 
@@ -324,49 +457,6 @@ fn cmdline_args(pid: u32) -> Option<Vec<String>> {
     )
 }
 
-fn matches_allowed_bin(args: &[String], allowed_bins: &[PathBuf]) -> bool {
-    let Some(argv0) = args.first() else { return false };
-    allowed_bins.iter().any(|bin| argv0.starts_with(&bin.to_string_lossy().into_owned()))
-}
-
-fn find_matching_pids(allowed_bins: &[PathBuf]) -> Vec<(u32, bool)> {
-    let my_uid = current_uid();
-    let my_pid = std::process::id();
-    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
-    let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        if pid == my_pid {
-            continue;
-        }
-        if proc_uid(&entry.path().join("status")) != Some(my_uid) {
-            continue;
-        }
-        let Some(args) = cmdline_args(pid) else { continue };
-        if matches_allowed_bin(&args, allowed_bins) {
-            let is_supervisor = args.iter().any(|a| a == "up");
-            found.push((pid, is_supervisor));
-        }
-    }
-    found
-}
-
-fn signal_if_verified(pid: u32, sig: libc::c_int, allowed_bins: &[PathBuf]) {
-    let status_path = PathBuf::from(format!("/proc/{pid}/status"));
-    if proc_uid(&status_path) != Some(current_uid()) {
-        return;
-    }
-    let Some(args) = cmdline_args(pid) else { return };
-    if !matches_allowed_bin(&args, allowed_bins) {
-        return;
-    }
-    // SAFETY: `pid` was just verified in `/proc` to belong to our own UID and
-    // have `argv[0]` starting with this test's unique TempDir binary path.
-    unsafe {
-        libc::kill(pid as libc::pid_t, sig);
-    }
-}
-
 fn stop_direct_child(child: &mut Child) {
     if child.try_wait().ok().flatten().is_some() {
         return;
@@ -386,43 +476,6 @@ fn stop_direct_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn wait_until_gone(allowed_bins: &[PathBuf], timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if find_matching_pids(allowed_bins).is_empty() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    find_matching_pids(allowed_bins).is_empty()
-}
-
-fn stop_verified_processes(allowed_bins: &[PathBuf]) {
-    let initial = find_matching_pids(allowed_bins);
-    if initial.is_empty() {
-        return;
-    }
-    // Stop supervisors (`up`) first so they do not respawn `serve`.
-    for &(pid, is_supervisor) in &initial {
-        if is_supervisor {
-            signal_if_verified(pid, libc::SIGTERM, allowed_bins);
-        }
-    }
-    if wait_until_gone(allowed_bins, Duration::from_secs(5)) {
-        return;
-    }
-    for (pid, _) in find_matching_pids(allowed_bins) {
-        signal_if_verified(pid, libc::SIGTERM, allowed_bins);
-    }
-    if wait_until_gone(allowed_bins, Duration::from_secs(2)) {
-        return;
-    }
-    for (pid, _) in find_matching_pids(allowed_bins) {
-        signal_if_verified(pid, libc::SIGKILL, allowed_bins);
-    }
-    let _ = wait_until_gone(allowed_bins, Duration::from_secs(3));
-}
-
 #[tokio::test]
 async fn rerun_install_script_with_code_enrolls_running_server_and_keeps_data() {
     let hub = FakeHub::start(Duration::ZERO).await;
@@ -430,19 +483,19 @@ async fn rerun_install_script_with_code_enrolls_running_server_and_keeps_data() 
     let mut env = HeadlessInstallEnv::new();
 
     // 1. Fresh headless install (no code yet).
-    let install_port = pick_free_port();
-    let step1 = env.run_installer(&release, install_port, &[]).await;
+    let step1 = env.run_installer(&release, Some(pick_free_port()), &[]).await;
     assert!(
         step1.status.success(),
         "step1 failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&step1.stdout),
         String::from_utf8_lossy(&step1.stderr)
     );
+    let install_port = env.installed_port();
 
     // Preserve sentinel data and run the installed server directly (`up -- serve`).
     let sentinel = env.data_dir.join("instances/default/keep.txt");
     std::fs::write(&sentinel, "existing-data-preserved").expect("write sentinel");
-    let running_port = env.start_manual_server_with_retry(3).await;
+    let running_port = env.start_manual_server_with_retry(install_port, 2).await;
 
     // Direct `droppen agent enroll` must refuse with exit 75 and headless instructions.
     let direct = Command::new(env.data_dir.join("bin/droppen"))
@@ -455,10 +508,11 @@ async fn rerun_install_script_with_code_enrolls_running_server_and_keeps_data() 
     assert!(direct_err.contains("On a headless device installed with the install script"), "{direct_err}");
     assert!(direct_err.contains("run this command again, then start it again."), "{direct_err}");
 
-    // 2. Re-run the one-time-code install command while Droppen is already running.
+    // 2. Re-run the one-time-code install command without DROPPEN_PORT while Droppen is running.
     let code_str = hub.code2.to_string();
+    let reaper = env.spawn_initial_up_reaper();
     let step2 = env
-        .run_installer(&release, running_port, &[("DROPPEN_HUB", &hub.url), ("DROPPEN_CODE", &code_str)])
+        .run_installer(&release, None, &[("DROPPEN_HUB", &hub.url), ("DROPPEN_CODE", &code_str)])
         .await;
     let out2 = String::from_utf8_lossy(&step2.stdout).replace(&code_str, "<REDACTED>");
     let err2 = String::from_utf8_lossy(&step2.stderr).replace(&code_str, "<REDACTED>");
@@ -467,11 +521,19 @@ async fn rerun_install_script_with_code_enrolls_running_server_and_keeps_data() 
         "step2 failed:\nstdout={out2}\nstderr={err2}\n--- server log tail ---\n{}",
         env.log_tail(Some(&code_str))
     );
+    if let Some(handle) = reaper {
+        let _ = handle.await;
+    }
     assert!(out2.contains("Sign in with your existing account:"), "{out2}");
     assert!(out2.contains("Stopping the running server to enroll..."), "{out2}");
     assert!(out2.contains("Joined. This device is now in your Droppen account."), "{out2}");
     assert!(out2.contains("Started the server you had started by hand again."), "{out2}");
     assert!(out2.contains("Healthy, and the local page asks for a login"), "{out2}");
+    assert!(
+        out2.contains(&format!("Droppen {TEST_VERSION} is running on 127.0.0.1:{running_port}.")),
+        "expected port {running_port} to stay unchanged:\n{out2}"
+    );
+    assert_eq!(env.installed_port(), running_port, "marker port must stay unchanged");
 
     // Existing data and enrollment state remain intact.
     assert_eq!(std::fs::read_to_string(&sentinel).expect("sentinel"), "existing-data-preserved");
@@ -485,9 +547,9 @@ async fn rerun_install_script_with_code_enrolls_running_server_and_keeps_data() 
     assert!(st_out.contains("device id    m-2"), "{st_out}");
 
     // Explicitly drop the environment and verify zero stray processes remain.
-    let allowed_bins = env.allowed_bin_paths();
+    let procs = env.verified_procs();
     drop(env);
-    assert!(find_matching_pids(&allowed_bins).is_empty(), "leftover server/supervisor processes after drop");
+    assert!(procs.find_matching().is_empty(), "leftover server/supervisor processes after drop");
 }
 
 #[tokio::test]
@@ -495,7 +557,7 @@ async fn failed_manual_server_startup_leaves_no_orphan_processes() {
     let release = LocalReleaseServer::start(TEST_VERSION).await;
     let mut env = HeadlessInstallEnv::new();
 
-    let step1 = env.run_installer(&release, pick_free_port(), &[]).await;
+    let step1 = env.run_installer(&release, Some(pick_free_port()), &[]).await;
     assert!(step1.status.success(), "step1 failed: {}", String::from_utf8_lossy(&step1.stderr));
 
     // Occupy a loopback port so `serve` repeatedly fails to bind while `up` keeps running.
@@ -505,11 +567,15 @@ async fn failed_manual_server_startup_leaves_no_orphan_processes() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!env.lock_file.exists() || env.wait_for_server_healthy(blocked_port, Duration::from_millis(200)).await.is_err());
 
-    let allowed_bins = env.allowed_bin_paths();
+    let procs = env.verified_procs();
+    assert!(
+        !procs.find_matching().is_empty(),
+        "expected supervisor process to remain running on blocked port before cleanup"
+    );
     drop(env);
     drop(occupied);
     assert!(
-        find_matching_pids(&allowed_bins).is_empty(),
+        procs.find_matching().is_empty(),
         "failed startup must leave zero orphan supervisor/server processes"
     );
 }

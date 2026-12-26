@@ -137,8 +137,9 @@ export const cloudDevicesZhTW: Record<string, string> = {
     "已經在那台裝置上用安裝腳本裝過？直接執行這條指令：它會更新 Droppen、加入你的帳號、保留資料，並重新啟動服務。",
   "Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.":
     "在那台裝置上用的是 Droppen 應用程式？請改從它的 設定 → 存取 → Droppen → 登入 Droppen 登入。",
-  "Set up by hand there? Stop Droppen, run {{command}}, enter this code, then start it again.":
-    "手動安裝的？先停止 Droppen，執行 {{command}} 並輸入這個註冊碼，再重新啟動。",
+  "Set up by hand there? Follow the steps in the {{guide}}.":
+    "手動安裝的？請按{{guide}}裡的步驟操作。",
+  "install guide": "安裝說明",
   "The install command starts Droppen there by itself; a server started some other way connects once it restarts.": "安裝指令會自動在那台裝置上啟動 Droppen；用別的方式啟動的伺服器，重新啟動後就會連上。",
   "Limit reached for devices that can run AI ({{n}})": "可執行 AI 的裝置已達上限（{{n}} 台）",
   "update Droppen on these devices first: {{hosts}}": "請先更新這些裝置上的 Droppen：{{hosts}}",

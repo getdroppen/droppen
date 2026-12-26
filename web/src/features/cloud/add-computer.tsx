@@ -15,7 +15,7 @@ import { atLimit, HOSTS_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
 import { CapsLabel } from "@/components/ui/caps-label";
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
-import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, otherHub } from "@/features/landing/get-droppen";
+import { type Availability, AVAILABILITY, codeInstallCommand, downloadHref, INSTALL_COMMAND, MANUAL_JOIN_GUIDE_URL, otherHub } from "@/features/landing/get-droppen";
 import { freshLimit } from "@/lib/hub/me";
 import { fileLink, useLatestRelease } from "@/features/landing/release-files";
 import { publicHref } from "@/features/landing/route";
@@ -225,8 +225,7 @@ export function CodeRoundView({
   // user of that device could read (`ps`); the installer hands it to the
   // server on standard input.
   const command = codeInstallCommand(code, hubUrl);
-  const manualCommand = `droppen agent enroll - --hub ${hubUrl}`;
-  const manualParts = t("Set up by hand there? Stop Droppen, run {{command}}, enter this code, then start it again.", { command: "\0" }).split("\0");
+  const manualGuideParts = t("Set up by hand there? Follow the steps in the {{guide}}.", { guide: "\0" }).split("\0");
   return (
     <div data-testid="enroll-code" data-state={state.kind} className="grid md:grid-cols-2">
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
@@ -245,11 +244,17 @@ export function CodeRoundView({
           {t("Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.")}
         </p>
         <p className="text-2xs leading-4 text-muted">
-          {manualParts[0]}
-          <code data-testid="enroll-manual-command" className="font-mono break-words text-fg select-all">
-            {manualCommand}
-          </code>
-          {manualParts[1]}
+          {manualGuideParts[0]}
+          <a
+            href={MANUAL_JOIN_GUIDE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="enroll-manual-guide"
+            className="inline-flex min-h-[44px] items-center -my-3.5 text-fg underline underline-offset-2 hover:no-underline md:inline md:min-h-0 md:m-0"
+          >
+            {t("install guide")}
+          </a>
+          {manualGuideParts[1]}
         </p>
       </div>
       <div className={cn(pad, "flex flex-col gap-3")}>

@@ -406,6 +406,6 @@ test("a one-time code is never on a command line: the installer takes it from it
   assert.ok(!/--code\s+RH1/.test(codeInstallCommand(code)));
   // The add-device dialog uses the install command alone (which stops and restarts a running service) and never shows `agent enroll`.
   const dialog = readFileSync(new URL("../src/features/cloud/add-computer.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(dialog, /stdinEnrollCommand|enroll-stdin-command|agent enroll \$\{/, "no broken direct agent enroll fallback");
+  assert.doesNotMatch(dialog, /stdinEnrollCommand|enroll-stdin-command|enroll-manual-command|agent enroll \$\{/, "no broken direct agent enroll fallback");
   assert.match(dialog, /codeInstallCommand\(code, hubUrl\)/);
 });

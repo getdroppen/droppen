@@ -22,7 +22,7 @@ import { setHubShell } from "../src/features/machines/shells.js";
 import { addAsked, dismissHint, hintDismissed, openAddDevice, partnerFor, watchNewHost } from "../src/features/cloud/onboarding.js";
 import { AddDeviceHint, SideBySideTip } from "../src/features/cloud/onboarding-hints.js";
 import { makeSideBySide, paneFor, type ScreenMaker, SideBySideError, sideBySideLayout, whenLive, whenReady } from "../src/features/cloud/side-by-side.js";
-import { INSTALL_COMMAND, otherHub, RELEASES_URL, UNINSTALL_COMMAND } from "../src/features/landing/get-droppen.js";
+import { INSTALL_COMMAND, MANUAL_JOIN_GUIDE_URL, otherHub, RELEASES_URL, UNINSTALL_COMMAND } from "../src/features/landing/get-droppen.js";
 import { DOWNLOAD_PATH } from "../src/features/landing/route.js";
 import { LinkFirstRun } from "../src/features/link/first-run.js";
 import { cloudKey } from "../src/features/link/link-flow.js";
@@ -522,17 +522,20 @@ test("headless one-time code screen shows the install command and covers script,
   const enHtml = draw(<CodeRoundView state={waiting} hubUrl="https://hub.example" onNewCode={() => undefined} onCancel={() => undefined} now={0} />);
   const en = text(enHtml);
   assert.match(enHtml, /data-testid="enroll-command"/);
-  assert.doesNotMatch(enHtml, /data-testid="enroll-stdin-command"/, "no broken stdin fallback block");
+  assert.doesNotMatch(enHtml, /data-testid="enroll-stdin-command"|data-testid="enroll-manual-command"/, "no direct agent enroll command on the page");
   assert.ok(en.includes("Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service."), en);
   assert.ok(en.includes("Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead."), en);
-  assert.ok(en.includes("Set up by hand there? Stop Droppen, run droppen agent enroll - --hub https://hub.example , enter this code, then start it again.") || en.includes("Set up by hand there? Stop Droppen, run droppen agent enroll - --hub https://hub.example, enter this code, then start it again."), en);
-  assert.match(enHtml, /data-testid="enroll-manual-command"[^>]*>droppen agent enroll - --hub https:\/\/hub\.example<\/code>/);
+  assert.ok(en.includes("Set up by hand there? Follow the steps in the install guide .") || en.includes("Set up by hand there? Follow the steps in the install guide."), en);
+  assert.match(
+    enHtml,
+    new RegExp(`<a href="${MANUAL_JOIN_GUIDE_URL.replace(/[.?#]/g, "\\$&")}" target="_blank" rel="noopener noreferrer" data-testid="enroll-manual-guide"[^>]*>install guide</a>`),
+  );
 
   const zhHtml = draw(<CodeRoundView state={waiting} hubUrl="https://hub.example" onNewCode={() => undefined} onCancel={() => undefined} now={0} />, "zh-CN");
   const zh = text(zhHtml);
-  assert.doesNotMatch(zhHtml, /data-testid="enroll-stdin-command"/);
+  assert.doesNotMatch(zhHtml, /data-testid="enroll-stdin-command"|data-testid="enroll-manual-command"/);
   assert.ok(zh.includes("已经在那台设备上用安装脚本装过？直接运行这条命令"), zh);
   assert.ok(zh.includes("设置 → 访问 → Droppen → 登录 Droppen"), zh);
-  assert.ok(zh.includes("手动安装的？先停止 Droppen，运行"), zh);
-  assert.ok(zh.includes("droppen agent enroll - --hub https://hub.example"), zh);
+  assert.ok(zh.includes("手动安装的？请按 安装说明 里的步骤操作。") || zh.includes("手动安装的？请按安装说明里的步骤操作。"), zh);
+  assert.match(zhHtml, /data-testid="enroll-manual-guide"[^>]*>安装说明<\/a>/);
 });

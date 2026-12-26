@@ -137,8 +137,9 @@ export const cloudDevicesJa: Record<string, string> = {
     "そのデバイスにインストールスクリプトで導入済みの場合は、このコマンドを実行してください。Droppen を更新し、アカウントに追加して、データを残したままサービスを再起動します。",
   "Using the Droppen app there? Sign in from its Settings → Access → Droppen → Sign in to Droppen instead.":
     "そのデバイスで Droppen アプリを使っている場合は、アプリの 設定 → アクセス → Droppen → Droppen にサインイン からサインインしてください。",
-  "Set up by hand there? Stop Droppen, run {{command}}, enter this code, then start it again.":
-    "手動でセットアップした場合は、Droppen を停止し、{{command}} を実行してこのコードを入力してから再起動してください。",
+  "Set up by hand there? Follow the steps in the {{guide}}.":
+    "手動でセットアップした場合は、{{guide}}の手順に従ってください。",
+  "install guide": "インストールガイド",
   "The install command starts Droppen there by itself; a server started some other way connects once it restarts.": "インストールコマンドがそのデバイスで Droppen を自動的に起動します。別の方法で起動したサーバーは、再起動すると接続します。",
   "Limit reached for devices that can run AI ({{n}})": "AI を実行できるデバイスが上限（{{n}} 台）に達しています",
   "update Droppen on these devices first: {{hosts}}": "先にこれらのデバイスの Droppen を更新してください：{{hosts}}",
