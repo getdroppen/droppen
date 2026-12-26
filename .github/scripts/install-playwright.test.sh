@@ -40,7 +40,7 @@ EOF
 
 run_case() {
   local dir="$TMP/$1"; shift
-  env LOG="$dir/log" COUNT="$dir/count" PLAYWRIGHT_APT_MIRRORS_FILE="$dir/mirrors" \
+  env LOG="$dir/log" COUNT="$dir/count" APT_MIRRORS_FILE="$dir/mirrors" \
     PATH="$dir/bin:$PATH" "$@" bash "$SCRIPT" chromium webkit
 }
 

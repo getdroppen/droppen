@@ -195,11 +195,12 @@ jobs:
       # fontconfig and text rendering, the C++ runtime, a font), as the smoke
       # script installs them in its containers.
       - name: Xvfb, D-Bus, FUSE and the system libraries
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus fuse3 \
-            libgl1 libegl1 libgles2 libgbm1 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 \
-            libwayland-client0 libx11-xcb1 libxcb1 libexpat1 libgmp10 libgpg-error0 libstdc++6 fonts-dejavu-core
+        timeout-minutes: 8
+        run: >-
+          bash .github/scripts/apt-install.sh
+          xvfb xauth dbus fuse3
+          libgl1 libegl1 libgles2 libgbm1 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0
+          libwayland-client0 libx11-xcb1 libxcb1 libexpat1 libgmp10 libgpg-error0 libstdc++6 fonts-dejavu-core
       - name: Smoke tests
         env:
           ARCH: ${{ matrix.arch }}
