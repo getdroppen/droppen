@@ -59,3 +59,37 @@ export function selectedOptionName(permission: SessionPermission): string | null
   if (!permission.selectedOptionId) return null;
   return permission.options.find((option) => option.id === permission.selectedOptionId)?.name ?? permission.selectedOptionId;
 }
+
+/** Whether a settled permission prompt ended in a rejection or cancellation. */
+export function isRejectedPermission(permission: SessionPermission): boolean {
+  if (permission.state === "cancelled") return true;
+  if (permission.state !== "resolved" || !permission.selectedOptionId) return false;
+  const chosen = permission.options.find((option) => option.id === permission.selectedOptionId);
+  return chosen?.kind === "reject_once" || chosen?.kind === "reject_always";
+}
+
+const NO_REJECTED_TOOL_CALLS: ReadonlySet<string> = new Set();
+
+/**
+ * Tool call ids whose interactive permission prompt was rejected or cancelled.
+ *
+ * Evaluated oldest-first (matching the server's order) so a later record for
+ * the same tool call id wins. Returns a shared empty set when none exist.
+ */
+export function rejectedToolCallIdsOf(
+  permissions: readonly SessionPermission[] | null | undefined,
+): ReadonlySet<string> {
+  if (!permissions?.length) return NO_REJECTED_TOOL_CALLS;
+  let ids: Set<string> | null = null;
+  for (const permission of permissions) {
+    const id = permission.toolCallId;
+    if (!id) continue;
+    if (isRejectedPermission(permission)) {
+      ids ??= new Set();
+      ids.add(id);
+    } else if (ids) {
+      ids.delete(id);
+    }
+  }
+  return ids && ids.size > 0 ? ids : NO_REJECTED_TOOL_CALLS;
+}

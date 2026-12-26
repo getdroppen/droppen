@@ -28,7 +28,7 @@ import { MessageHead, ROLE_STYLE } from "@/features/sessions/bubble-run";
 import { dispatchFoldEvent, useLazyFold } from "@/features/sessions/lazy-fold";
 import { SystemLine } from "@/features/sessions/system-line";
 import { DetailPre, ToolLine } from "@/features/sessions/tool-line";
-import { classifyToolStatus, formatToolDuration } from "@/features/sessions/tool-meta";
+import { summarizeStepGroupOutcomes } from "@/features/sessions/tool-meta";
 import {
   BubbleModelContext,
   InBubbleContext,
@@ -37,6 +37,7 @@ import {
   LiveContext,
   PairingContext,
   QuestionsContext,
+  RejectedToolCallsContext,
   RunningCallsContext,
   RunningTasksContext,
   StateLiveContext,
@@ -132,38 +133,21 @@ export const StepGroup = memo(function StepGroup({
       cancelled = true;
     };
   }, [open]);
+  const rejectedToolCalls = useContext(RejectedToolCallsContext);
   const groupPairing = useMemo(() => pairToolResults(items), [items]);
   const { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge } = useMemo(() => {
     const counts = new Map<string, number>();
     // The same rule the fold threshold used, so a group can no longer collapse on
     // one count and then announce another.
     const steps = countSteps(items);
-    let failedCount = 0;
-    let rejectedCount = 0;
-    let minMs = Number.POSITIVE_INFINITY;
-    let maxMs = Number.NEGATIVE_INFINITY;
-    const recordTs = (ts: string | null | undefined) => {
-      if (!ts) return;
-      const ms = Date.parse(ts);
-      if (Number.isNaN(ms)) return;
-      if (ms < minMs) minMs = ms;
-      if (ms > maxMs) maxMs = ms;
-    };
+    const { failedCount, rejectedCount, duration: groupDuration } = summarizeStepGroupOutcomes(
+      items,
+      groupPairing.resultFor,
+      groupPairing.consumed,
+      externalResults,
+      rejectedToolCalls,
+    );
     for (const item of items) {
-      recordTs(item.timestamp);
-      if (item.kind === "tool_use") {
-        const result = item.toolUseId
-          ? (groupPairing.resultFor.get(item.toolUseId) ?? externalResults?.get(item.toolUseId))
-          : undefined;
-        recordTs(result?.timestamp);
-        const status = classifyToolStatus(item, result, false);
-        if (status.kind === "failed") failedCount++;
-        else if (status.kind === "rejected") rejectedCount++;
-      } else if (item.kind === "tool_result" && !groupPairing.consumed.has(item)) {
-        const status = classifyToolStatus(item, undefined, false);
-        if (status.kind === "failed") failedCount++;
-        else if (status.kind === "rejected") rejectedCount++;
-      }
       if (foldClassOf(item) !== "step") continue;
       const key = item.kind === "thinking" ? t("thinking") : (item.toolName ?? t("tool"));
       counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -176,9 +160,6 @@ export const StepGroup = memo(function StepGroup({
       .join(" · ");
     const extraTools = Math.max(0, sortedTools.length - 3);
     const summary = extraTools > 0 ? `${topSummary} · +${extraTools}` : topSummary;
-    const groupDuration = formatToolDuration(
-      Number.isFinite(minMs) && Number.isFinite(maxMs) && maxMs >= minMs ? maxMs - minMs : null,
-    );
     const summarySignal = failedCount > 0 ? "failed" : rejectedCount > 0 ? "rejected" : undefined;
     // 01, 02, … for the rows a reader sees: calls and thinking, not the results
     // that fold into their call.
@@ -186,7 +167,7 @@ export const StepGroup = memo(function StepGroup({
     const stepNumbers = items.map((item) => (item.kind === "tool_use" || item.kind === "thinking" ? ++counter : null));
     const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
     return { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge };
-  }, [items, groupPairing, externalResults, t]);
+  }, [items, groupPairing, externalResults, rejectedToolCalls, t]);
   const allowWrap = runningCount > 0;
   const hasAllThreeBadges = failedCount > 0 && rejectedCount > 0 && runningCount > 0;
   const lead = (
@@ -717,11 +698,13 @@ export function ItemBlock(props: ItemBlockProps) {
   const pairing = useContext(PairingContext);
   const running = useContext(RunningTasksContext);
   const runningCalls = useContext(RunningCallsContext);
+  const rejectedToolCalls = useContext(RejectedToolCallsContext);
   const questions = useContext(QuestionsContext);
   const item = props.item;
   // Its call renders it; a second standalone row would repeat the same output.
   if (item.kind === "tool_result" && pairing.consumed.has(item)) return null;
   const id = item.kind === "tool_use" ? (item.toolUseId ?? null) : null;
+  const toolCallId = id ?? (item.kind === "tool_result" ? (item.resultOf ?? null) : null);
   const result = id ? pairing.resultFor.get(id) : undefined;
   const asks = id !== null && item.toolName === "AskUserQuestion";
   const question = asks ? questions.byToolUse.get(id) : undefined;
@@ -735,6 +718,7 @@ export function ItemBlock(props: ItemBlockProps) {
       taskStatus={id ? pairing.taskStatusFor.get(id) : undefined}
       residentRunning={id ? running.has(id) : false}
       callRunning={id ? runningCalls.has(id) : false}
+      permissionRejected={toolCallId ? rejectedToolCalls.has(toolCallId) : false}
       noticeJoined={pairing.noticeJoined.has(item)}
       // The record itself, held by identity while its list is: only the card
       // whose question moved re-renders when one does.
@@ -820,6 +804,7 @@ const ItemRow = memo(function ItemRow({
   taskStatus,
   residentRunning,
   callRunning = false,
+  permissionRejected = false,
   noticeJoined,
   question,
   questionSession,
@@ -832,6 +817,7 @@ const ItemRow = memo(function ItemRow({
   taskStatus?: string;
   residentRunning?: boolean;
   callRunning?: boolean;
+  permissionRejected?: boolean;
   noticeJoined?: boolean;
   /** The server's record of this `AskUserQuestion`, when it keeps one. */
   question?: SessionQuestion;
@@ -867,7 +853,7 @@ const ItemRow = memo(function ItemRow({
     return <QuestionCard item={item} record={question} session={questionSession} answerable={questionAnswers} held={questionHeld} />;
   }
   if (item.kind === "tool_use" || item.kind === "tool_result") {
-    return <ToolLine item={item} result={result} live={callRunning} />;
+    return <ToolLine item={item} result={result} live={callRunning} permissionRejected={permissionRejected} />;
   }
 
   if (item.kind === "thinking") {

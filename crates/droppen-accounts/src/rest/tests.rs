@@ -106,6 +106,34 @@ fn auth_rests_until_cleared_and_a_credential_change_clears_it() {
     assert!(log.active_rests(now + MINUTE).is_empty());
 }
 
+/// Evidence that a credential worked at one time ends what was seen before it
+/// and nothing seen since.
+#[test]
+fn clearing_a_class_before_a_time_keeps_what_was_seen_since() {
+    let (_dir, log) = log();
+    let now = 1_000 * MINUTE;
+    let refused = seen(ACCOUNT, LimitClass::Auth, "all", None);
+    log.record(&seen(ACCOUNT, LimitClass::Weekly, "opus", None), now).unwrap();
+    log.record(&refused, now).unwrap();
+    // The same hit again: no second entry, and the rest keeps its first time.
+    assert!(log.record(&refused, now + DUPLICATE_WINDOW_MS - 1).unwrap().duplicate);
+    let clear = |before_ms| log.clear_class_before(ACCOUNT, LimitClass::Auth, before_ms).unwrap();
+    for before_ms in [now - MINUTE, now, now + 1, now + DUPLICATE_WINDOW_MS] {
+        assert_eq!(clear(before_ms), 0, "{} ms after it", before_ms - now);
+    }
+
+    // Seen once more, by a session that is not repeating itself.
+    let again = Observation {
+        session_id: Some("session-2".into()),
+        ..seen(ACCOUNT, LimitClass::Auth, "all", None)
+    };
+    log.record(&again, now + MINUTE).unwrap();
+    assert_eq!(clear(now + MINUTE), 0, "the newest sighting counts");
+    assert_eq!(clear(now + 2 * MINUTE), 1);
+    let left: Vec<_> = log.active_for(ACCOUNT, now + 2 * MINUTE).into_iter().map(|rest| rest.class).collect();
+    assert_eq!(left, [LimitClass::Weekly], "a limit is not a credential");
+}
+
 #[test]
 fn other_is_rested_only_once_it_repeats_and_backs_off() {
     let (_dir, log) = log();

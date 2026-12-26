@@ -327,6 +327,7 @@ impl Driver {
             ladder: None,
             provisional: false,
             rotation_attempt: 0,
+            asked_at_ms: None,
         };
         self.close_turn(&turn, InjectionRunState::Failed, Some(why.to_string()));
     }

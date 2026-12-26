@@ -28,12 +28,12 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 69);
+  assert.equal(PREVIEW_SCENARIOS.length, 71);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud === true);
-  assert.equal(cloudScenarios.length, 8);
+  assert.equal(cloudScenarios.length, 10);
   for (const cs of cloudScenarios) {
     assert.equal(typeof cs.createCloudPreset, "function", `${cs.id} must provide createCloudPreset`);
     const preset = cs.createCloudPreset!();
@@ -465,7 +465,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
   assert.equal(localScenarios.length, 61);
-  assert.equal(cloudScenarios.length, 8);
+  assert.equal(cloudScenarios.length, 10);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 
   for (const scenario of PREVIEW_SCENARIOS) {

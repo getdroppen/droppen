@@ -67,10 +67,21 @@ import { RelayPool } from "@/lib/hub/relays";
 import { MemorySeenStore } from "@/lib/hub/seen-store";
 import type { SocketLike } from "@/lib/hub/socket-link";
 import type { FeedCopy, IndexState, StatusState } from "@/lib/hub/streams";
+import { mq } from "@/lib/machines/query";
+import { openMachine, type MachineDriver } from "@/lib/machines/registry";
+import type { MachineInfo } from "@/lib/machines/runtime";
+import { createStore } from "@/lib/machines/store";
+import { SwitchingTransport } from "@/lib/transport/switching";
 import type { CloudHostSpec, CloudScenarioPreset } from "./datasets/cloud-rich";
 import { createClock } from "./datasets/common";
 import { createAccounts, createQuota, createSettings } from "./datasets/settings";
-import type { MockDiagnostic } from "./mock-transport";
+import {
+  createDefaultMockState,
+  createMockServer,
+  sessionRecordKey,
+  type MockDiagnostic,
+  type MockServerHandle,
+} from "./mock-transport";
 import {
   chainActiveCounts,
   createMockHub,
@@ -1028,6 +1039,9 @@ export async function createMockCloud(
   }
 
   let shell: HubShell | null = null;
+  let liveMainServer: MockServerHandle | null = null;
+  let liveMainTimer: ReturnType<typeof setTimeout> | null = null;
+  let onMainPresenceChange: ((next: hubComponents["schemas"]["PresenceState"]) => void) | null = null;
   if (preset.view === "shell") {
     link.start();
     shell = new HubShell({
@@ -1050,6 +1064,146 @@ export async function createMockCloud(
       }),
     );
 
+    if (preset.mainLiveConnectMs !== undefined && mainHost) {
+      const mainMachine = shell.machine(mainHost.id);
+      if (mainMachine) {
+        const mainClock = createClock();
+        const mainState = createDefaultMockState(mainClock);
+        mainState.sessions.clear();
+        for (const rec of mainHost.sessions) {
+          mainState.sessions.set(sessionRecordKey(rec.summary.source, rec.summary.id), rec);
+        }
+        mainState.screens = {
+          listRevision: 1,
+          screens: [
+            {
+              id: "scr-studio-split",
+              title: "Workspace",
+              emoji: "🖥️",
+              revision: 1,
+              layout: { type: "leaf", id: "pane-studio-1", content: { kind: "picker" } },
+              createdAt: mainClock.minutesAgo(60),
+              updatedAt: mainClock.minutesAgo(15),
+            },
+          ],
+        };
+        liveMainServer = createMockServer(mainState, { replyDelayMs: 0 });
+        queryClient.setQueryData(mq(mainHost.id, "screens"), mainState.screens);
+
+        let mainPresence: hubComponents["schemas"]["PresenceState"] = mainHost.presence;
+        let holds = 0;
+        let disposedMain = false;
+        let connectPaused = false;
+        const switching = new SwitchingTransport(
+          { live: liveMainServer.transport, offline: mainMachine.transport },
+          "offline",
+        );
+        const info = createStore<MachineInfo>({
+          ...mainMachine.info.get(),
+          state: mainPresence,
+          live: "copy",
+        });
+        const cancelConnect = () => {
+          if (liveMainTimer !== null) {
+            clearTimeout(liveMainTimer);
+            liveMainTimer = null;
+          }
+        };
+        const finishConnect = () => {
+          liveMainTimer = null;
+          if (disposedMain || mainPresence !== "online") return;
+          switching.setMode("live");
+          info.set({ ...info.get(), state: "online", live: "live", retrying: undefined });
+        };
+        const beginConnect = () => {
+          if (disposedMain || mainPresence !== "online" || switching.current === "live") return;
+          const cur = info.get();
+          if (cur.live === "stale" || cur.live === "refused") {
+            if (!cur.retrying) info.set({ ...cur, state: "online", retrying: true });
+          } else if (cur.live !== "connecting") {
+            info.set({ ...cur, state: "online", live: "connecting", retrying: undefined });
+          }
+          if (connectPaused || liveMainTimer !== null) return;
+          liveMainTimer = setTimeout(finishConnect, preset.mainLiveConnectMs);
+        };
+        const previewControl = {
+          pause: () => {
+            connectPaused = true;
+            cancelConnect();
+          },
+          release: () => {
+            connectPaused = false;
+            if (holds > 0 && switching.current !== "live") {
+              finishConnect();
+            }
+          },
+          fail: (kind: "stale" | "refused" | "offline") => {
+            cancelConnect();
+            if (kind === "offline") {
+              onMainPresenceChange?.("offline");
+              return;
+            }
+            switching.setMode("offline");
+            info.set({
+              ...info.get(),
+              state: "online",
+              live: kind,
+              retrying: undefined,
+              ...(kind === "refused" ? { canManage: false } : {}),
+            });
+          },
+          isWaiting: () => {
+            const cur = info.get();
+            return holds > 0 && (cur.live === "connecting" || cur.retrying === true);
+          },
+        };
+        (globalThis as { __previewMainConnect?: typeof previewControl }).__previewMainConnect = previewControl;
+        const mainDriver: MachineDriver = {
+          info,
+          ensureLive: () => beginConnect(),
+          hold: () => {
+            holds += 1;
+            beginConnect();
+            let released = false;
+            return () => {
+              if (released || disposedMain) return;
+              released = true;
+              holds = Math.max(0, holds - 1);
+              if (holds === 0 && switching.current !== "live") {
+                cancelConnect();
+                const cur = info.get();
+                if (cur.live === "stale" || cur.live === "refused") {
+                  info.set({ ...cur, state: mainPresence, retrying: undefined });
+                } else {
+                  info.set({ ...cur, state: mainPresence, live: "copy", retrying: undefined });
+                }
+              }
+            };
+          },
+          dispose: () => {
+            disposedMain = true;
+            cancelConnect();
+            if ((globalThis as { __previewMainConnect?: typeof previewControl }).__previewMainConnect === previewControl) {
+              delete (globalThis as { __previewMainConnect?: typeof previewControl }).__previewMainConnect;
+            }
+            switching.dispose();
+          },
+        };
+        onMainPresenceChange = (next) => {
+          mainPresence = next;
+          if (next === "offline") {
+            cancelConnect();
+            switching.setMode("offline");
+            info.set({ ...info.get(), state: "offline", live: "copy", retrying: undefined });
+          } else {
+            info.set({ ...info.get(), state: next, live: switching.current === "live" ? "live" : "copy", retrying: undefined });
+            if (holds > 0) beginConnect();
+          }
+        };
+        openMachine(mainHost.id, switching, mainDriver);
+      }
+    }
+
     if (preset.initialFocusHost) {
       const hostSpec = preset.hosts.find((h) => h.id === preset.initialFocusHost);
       const firstSess = hostSpec?.sessions[0]?.summary;
@@ -1061,6 +1215,12 @@ export async function createMockCloud(
   }
 
   const dispose = () => {
+    if (liveMainTimer !== null) {
+      clearTimeout(liveMainTimer);
+      liveMainTimer = null;
+    }
+    liveMainServer?.dispose();
+    liveMainServer = null;
     me.stop();
     if (shell) {
       endHubShell();
@@ -1090,11 +1250,17 @@ export async function createMockCloud(
     isHubOnline: () => hub.isHubOnline(),
     setPairingError: (next) => hub.setPairingError(next),
     getPairingError: () => hub.getPairingError(),
-    setHostPresence: (hostId, next) => hub.setHostPresence(hostId, next),
+    setHostPresence: (hostId, next) => {
+      hub.setHostPresence(hostId, next);
+      if (mainHost && hostId === mainHost.id) onMainPresenceChange?.(next);
+    },
     pushSignInChange: (kind, label, device) => hub.pushSignInChange(kind, label, device),
-    diagnostics: () => hub.diagnostics(),
+    diagnostics: () => [...hub.diagnostics(), ...(liveMainServer?.diagnostics() ?? [])],
     onDiagnostics: (listener) => hub.onDiagnostics(listener),
-    clearDiagnostics: () => hub.clearDiagnostics(),
+    clearDiagnostics: () => {
+      hub.clearDiagnostics();
+      liveMainServer?.clearDiagnostics();
+    },
     dispose,
   };
 }

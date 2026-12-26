@@ -180,8 +180,24 @@ export function contentSecurityPolicy(html: string, config: CloudConfig): string
 }
 
 /**
- * `dist/_headers`, in the format a static host (Cloudflare Pages) reads: the
+ * The addresses each host answers with the plugin frame's page
+ * (`html_handling` in `wrangler.*.jsonc`): the app's by the file's own name
+ * and no other, so that `/plugin-frame` is the app there, like every address
+ * without a file; the site's at `/plugin-frame`, where it sends the file's name.
+ */
+const PLUGIN_FRAME_PATHS: Record<CloudConfig["role"], string[]> = {
+  app: ["/plugin-frame.html"],
+  site: ["/plugin-frame.html", "/plugin-frame"],
+};
+
+/**
+ * `dist/_headers`, in the format a static host (Cloudflare) reads: the
  * policy for every file, the shell's inline scripts allowed by hash.
+ *
+ * Every rule that names a path adds its headers to it, and a browser enforces
+ * each policy it is sent. So the plugin frame's rule takes the app's policy
+ * off (`!`) before it sets its own: with both, the app's `frame-ancestors
+ * 'none'` keeps the frame from loading.
  *
  * `Permissions-Policy` allows WebAuthn only on the app host (`my.droppen.app`):
  * the site role sends `=()` instead (docs/hub-api/README.md, "Hosts").
@@ -199,10 +215,7 @@ export function headersFile(html: string, config: CloudConfig): string {
     "  Strict-Transport-Security: max-age=31536000; includeSubDomains",
     "",
     "# The sandboxed plugin frame runs in an opaque origin with no network access.",
-    "/plugin-frame.html",
-    `  Content-Security-Policy: ${PLUGIN_FRAME_CSP}`,
-    "  Referrer-Policy: no-referrer",
-    "",
+    ...PLUGIN_FRAME_PATHS[config.role].flatMap((path) => [path, "  ! Content-Security-Policy", `  Content-Security-Policy: ${PLUGIN_FRAME_CSP}`, ""]),
     "# The hosts document is JSON: a static host has no extension to guess it from.",
     "/.well-known/droppen-hub",
     "  Content-Type: application/json; charset=utf-8",

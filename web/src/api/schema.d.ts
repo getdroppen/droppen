@@ -4412,9 +4412,13 @@ export interface components {
             hub: string;
             /**
              * @description Where a browser signs in to the hub, which the sign-in popup and the
-             *     browser hand-off open: the app origin the hub's
-             *     `/.well-known/droppen-hub` names (`https://my.droppen.app`), else the
-             *     hub's own origin as `https://`.
+             *     browser hand-off open: when not in an active account membership and no
+             *     sign-in is in flight, the known app origin (`https://my.droppen.app`)
+             *     for the default hub or the hub's own origin without contacting any hub
+             *     (while `removed`, `hub` stays the hub it was on and `hub_web` is the
+             *     default hub's, where signing in again starts); during sign-in or while
+             *     enrolled, the app origin the hub's `/.well-known/droppen-hub` names,
+             *     falling back to that same known origin.
              */
             hubWeb: string;
             /** @description The hub connection, once there is a state. */
@@ -4807,8 +4811,10 @@ export interface components {
              */
             handoffUrl?: string | null;
             /**
-             * @description The popup's origin, where the browser signs in: the hub's app origin
-             *     (`https://my.droppen.app`), else its own (`https://droppen.app`).
+             * @description The popup's origin, where the browser signs in: the app origin the hub's
+             *     `/.well-known/droppen-hub` names (`https://my.droppen.app`), falling
+             *     back to `https://my.droppen.app` for the default hub or the hub's own
+             *     origin otherwise.
              */
             hubWeb: string;
             /** @description This computer as a machine. */
@@ -5821,8 +5827,8 @@ export interface components {
         /**
          * @description Why an account has no windows.
          *
-         *     `not_logged_in` is a verdict — the CLI ran and reported nothing — while
-         *     `probe_failed` only says the reading did not happen, so the UI must not send
+         *     `not_logged_in` is a verdict — the CLI ran and said that nobody is signed in —
+         *     while `probe_failed` only says there is no reading, so the UI must not send
          *     the user back through `claude auth login` for it.
          * @enum {string}
          */

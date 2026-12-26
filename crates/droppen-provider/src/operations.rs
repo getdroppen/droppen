@@ -214,10 +214,11 @@ impl RunHost {
     /// A turn on this login went through, so its credential works: end a
     /// refused-credential (`auth`) rest it carries.
     ///
-    /// Such a rest has no end of its own. The claude local login heals by
-    /// reading (a reading newer than the refusal outweighs it,
-    /// [`droppen_accounts::local_login`]); codex has no reading of its login,
-    /// and a stored account's rest only ended with a new credential. Without
+    /// Such a rest has no end of its own. The state of the claude local login
+    /// heals by reading (a reading newer than the refusal outweighs it,
+    /// [`droppen_accounts::local_login`]), but not its rest, nor a login that
+    /// has no readings; codex has no reading of its login, and a stored
+    /// account's rest only ended with a new credential. Without
     /// this, one passing refusal would mark a login signed out for good — and a
     /// signed-out local login hands every start that names no account to a
     /// stand-in ([`droppen_accounts::rotation::start_choice`]).

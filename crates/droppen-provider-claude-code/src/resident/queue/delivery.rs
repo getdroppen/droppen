@@ -258,6 +258,7 @@ impl Driver {
             ladder: None,
             provisional: false,
             rotation_attempt: pending.rotation_attempt,
+            asked_at_ms: Some(rest::now_ms()),
         };
         // Written *before* the prompt, in one rewrite that both takes this
         // message out of the queue and says where its turn began. A crash in the
@@ -335,6 +336,7 @@ impl Driver {
             ladder: None,
             provisional: true,
             rotation_attempt: pending.rotation_attempt,
+            asked_at_ms: None,
         };
         tracing::info!(session = %self.id, qid = %pending.id, "a steered message reached the front of the queue");
         // Deliberately `None`: the queue moved and has to be written down, but
