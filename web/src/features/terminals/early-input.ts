@@ -1,0 +1,301 @@
+/**
+ * Initial-connect keystroke buffering and partial-command suppression for a
+ * terminal pane, kept apart from socket lifecycle so both can be reasoned
+ * about independently.
+ *
+ * Core invariant: input typed before attach is either delivered whole or not
+ * at all (text already sent to the shell before a disconnect stays on the
+ * shell's line and is redrawn by the attach replay).
+ *
+ * - During a pane's very first dial (while visible, in the foreground, and
+ *   before that dial fails, times out, is replaced, overflows, expires, sees a
+ *   multi-line paste, or finishes its first replay), single-line user input is
+ *   buffered in memory up to {@link EARLY_INPUT_MAX_BYTES} UTF-8 bytes and
+ *   {@link EARLY_INPUT_MAX_AGE_MS} wall-clock ms from the first buffered
+ *   character. Buffered text is never logged or persisted.
+ * - Whenever any user input is dropped (buffer overflow, multi-char input with
+ *   a newline before attach, 5 s expiry, hiding/backgrounding a non-empty
+ *   buffer, first-dial failure/redial, reconnect input, or when xterm's
+ *   user-input signal is unavailable), the gate enters a partial-command
+ *   state.
+ * - While in that state, further user input continues to be dropped even after
+ *   attaching until the user ends the abandoned line with Enter or Ctrl-C
+ *   (that key is dropped too) or pauses typing for
+ *   {@link PARTIAL_COMMAND_IDLE_MS}. Terminal query answers (`isUserInput =
+ *   false`) bypass the partial-command guard once attached.
+ */
+
+/** Maximum UTF-8 bytes held during the initial connect before discarding the whole buffer. */
+export const EARLY_INPUT_MAX_BYTES = 4_096;
+
+/** Maximum wall-clock age (from the first buffered keystroke) before discarding the whole buffer. */
+export const EARLY_INPUT_MAX_AGE_MS = 5_000;
+
+/** Typing pause duration that clears the partial-command suppression state. */
+export const PARTIAL_COMMAND_IDLE_MS = 1_000;
+
+const utf8Encoder = new TextEncoder();
+
+const SGR_MOUSE_BODY = /^\[<\d+;\d+;\d+[Mm]$/;
+
+function isMouseReport(data: string): boolean {
+  if (data.charCodeAt(0) !== 0x1b) return false;
+  // Legacy X10 / VT200 mouse report: ESC [ M + 3 payload characters.
+  if (data.length === 6 && data.charCodeAt(1) === 0x5b && data.charCodeAt(2) === 0x4d) {
+    return true;
+  }
+  // SGR mouse report: ESC [ < button ; col ; row M|m.
+  return SGR_MOUSE_BODY.test(data.slice(1));
+}
+
+function isMultiCharWithLineBreak(data: string): boolean {
+  return data.length > 1 && (data.includes("\r") || data.includes("\n"));
+}
+
+function endsWithCommandTerminator(data: string): boolean {
+  if (data.length === 0) return false;
+  const last = data.charCodeAt(data.length - 1);
+  // Ctrl-C (ETX, \x03) always ends the line.
+  if (last === 0x03) return true;
+  // CR (\r) or LF (\n), except Alt+Enter (ESC \r / ESC \n) which inserts a newline without submitting.
+  if (last === 0x0d || last === 0x0a) {
+    return !(data.length >= 2 && data.charCodeAt(data.length - 2) === 0x1b);
+  }
+  return false;
+}
+
+export interface EarlyInputGateOptions {
+  /** Whether early buffering is allowed (false when xterm cannot distinguish user input from query answers). */
+  canBuffer?: boolean;
+  /** Whether the pane is currently visible for early input. */
+  visible?: boolean;
+  /** Whether the browser tab is currently in the foreground. */
+  foreground?: boolean;
+  /** Monotonic clock for typing-pause checks (default `performance.now`). */
+  now?: () => number;
+  /** Wall clock for 5 s buffer expiry and sleep detection (default `Date.now`). */
+  wall?: () => number;
+}
+
+export interface EarlyInputGate {
+  /**
+   * Handle one piece of terminal output (`onData`).
+   * Returns `"send"` if the caller should send `data` now, or `"drop"` if it
+   * was buffered or suppressed.
+   */
+  receive(data: string, attached: boolean, isUserInput: boolean): "send" | "drop";
+  /**
+   * Called when an attach finishes parsing its replay.
+   * Returns the buffered initial-connect string to flush once (or `null`),
+   * closing the initial-connect buffering window permanently.
+   */
+  takeFlush(): string | null;
+  /**
+   * Called when the first dial fails, times out, is replaced by a redial, or
+   * the terminal is gone. Closes initial buffering permanently; if anything
+   * was buffered, enters the partial-command state.
+   */
+  failInitialDial(): void;
+  /**
+   * Update pane visibility (`visible && paneTreeVisible`). Hiding clears any
+   * buffered keys (entering partial-command state if non-empty); showing
+   * re-opens an empty buffer if still on the initial dial.
+   */
+  setVisible(next: boolean): void;
+  /**
+   * Update page foreground state (`document.visibilityState !== "hidden"`).
+   * Going to background clears any buffered keys (entering partial-command
+   * state if non-empty).
+   */
+  setForeground(next: boolean): void;
+  /** Dispose / unmount: clear buffered keys without flushing. */
+  dispose(): void;
+}
+
+export function createEarlyInputGate({
+  canBuffer = true,
+  visible = true,
+  foreground = true,
+  now = () => performance.now(),
+  wall = Date.now,
+}: EarlyInputGateOptions = {}): EarlyInputGate {
+  /** Still on the pane's very first dial (never attached, never failed/redialed/overflowed/expired/rejected). */
+  let initialDial = true;
+  let paneVisible = visible;
+  let pageForeground = foreground;
+
+  let buffer: string[] = [];
+  let bufferedBytes = 0;
+  let firstBufferedWall: number | null = null;
+  let lastBufferedMono: number | null = null;
+  let lastBufferedWall: number | null = null;
+
+  /** True after any user input was dropped until Enter / Ctrl-C or a 1 s pause. */
+  let partial = false;
+  let lastDroppedMono: number | null = null;
+  let lastDroppedWall: number | null = null;
+
+  const isExpired = (w: number): boolean =>
+    firstBufferedWall !== null && (w < firstBufferedWall || w - firstBufferedWall >= EARLY_INPUT_MAX_AGE_MS);
+
+  const isIdlePast = (m: number, w: number): boolean =>
+    lastDroppedMono !== null &&
+    lastDroppedWall !== null &&
+    (m - lastDroppedMono >= PARTIAL_COMMAND_IDLE_MS || w - lastDroppedWall >= PARTIAL_COMMAND_IDLE_MS);
+
+  const clearBuffer = () => {
+    buffer = [];
+    bufferedBytes = 0;
+    firstBufferedWall = null;
+    lastBufferedMono = null;
+    lastBufferedWall = null;
+  };
+
+  const markPartial = (mono: number, w: number) => {
+    partial = true;
+    lastDroppedMono = mono;
+    lastDroppedWall = w;
+  };
+
+  const clearPartial = () => {
+    partial = false;
+    lastDroppedMono = null;
+    lastDroppedWall = null;
+  };
+
+  /**
+   * Discard buffered keys; if non-empty and not already ended by Enter or
+   * Ctrl-C, anchor partial-command state to the last buffered keystroke.
+   */
+  const discardBuffered = () => {
+    if (buffer.length === 0) return;
+    const ended = endsWithCommandTerminator(buffer[buffer.length - 1]!);
+    const mono = lastBufferedMono ?? now();
+    const w = lastBufferedWall ?? wall();
+    clearBuffer();
+    if (!ended) markPartial(mono, w);
+  };
+
+  const maybeExpire = (w: number) => {
+    if (buffer.length > 0 && isExpired(w)) {
+      initialDial = false;
+      discardBuffered();
+    }
+  };
+
+  return {
+    receive(data, attached, isUserInput) {
+      if (data.length === 0) return "drop";
+
+      // Terminal query answers and mouse reports never enter the early buffer or
+      // partial-command guard, and never reset the idle timer.
+      if (!isUserInput || isMouseReport(data)) {
+        return attached ? "send" : "drop";
+      }
+
+      const m = now();
+      const w = wall();
+
+      if (attached) {
+        if (!partial) return "send";
+        if (isIdlePast(m, w)) {
+          clearPartial();
+          return "send";
+        }
+        if (endsWithCommandTerminator(data)) {
+          clearPartial();
+        } else {
+          markPartial(m, w);
+        }
+        return "drop";
+      }
+
+      // Not attached yet (initial dial, reconnect, or mid-replay).
+      maybeExpire(w);
+
+      if (partial) {
+        if (isIdlePast(m, w)) {
+          clearPartial();
+        } else {
+          if (endsWithCommandTerminator(data)) {
+            clearPartial();
+          } else {
+            markPartial(m, w);
+          }
+          return "drop";
+        }
+      }
+
+      // Multi-char input containing CR/LF before attach (unbracketed paste risk): discard whole and enter partial state.
+      if (isMultiCharWithLineBreak(data)) {
+        initialDial = false;
+        clearBuffer();
+        markPartial(m, w);
+        return "drop";
+      }
+
+      // Buffering is only allowed on an active, visible, foreground initial dial with xterm's user-input signal.
+      if (!canBuffer || !initialDial || !paneVisible || !pageForeground) {
+        clearBuffer();
+        if (endsWithCommandTerminator(data)) {
+          clearPartial();
+        } else {
+          markPartial(m, w);
+        }
+        return "drop";
+      }
+
+      const bytes = utf8Encoder.encode(data).byteLength;
+      if (bufferedBytes + bytes > EARLY_INPUT_MAX_BYTES) {
+        initialDial = false;
+        clearBuffer();
+        markPartial(m, w);
+        return "drop";
+      }
+
+      if (buffer.length === 0) firstBufferedWall = w;
+      buffer.push(data);
+      bufferedBytes += bytes;
+      lastBufferedMono = m;
+      lastBufferedWall = w;
+      return "drop";
+    },
+
+    takeFlush() {
+      initialDial = false;
+      const w = wall();
+      maybeExpire(w);
+      if (buffer.length === 0) return null;
+      if (!canBuffer || !paneVisible || !pageForeground) {
+        discardBuffered();
+        return null;
+      }
+      const joined = buffer.join("");
+      clearBuffer();
+      return joined;
+    },
+
+    failInitialDial() {
+      initialDial = false;
+      discardBuffered();
+    },
+
+    setVisible(next) {
+      if (next === paneVisible) return;
+      paneVisible = next;
+      if (!next) discardBuffered();
+    },
+
+    setForeground(next) {
+      if (next === pageForeground) return;
+      pageForeground = next;
+      if (!next) discardBuffered();
+    },
+
+    dispose() {
+      initialDial = false;
+      clearBuffer();
+      clearPartial();
+    },
+  };
+}

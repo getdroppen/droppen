@@ -714,29 +714,41 @@ export class MockTerminalSocket implements SocketLike {
   onclose: ((event: unknown) => void) | null = null;
 
   private lineBuffer = "";
+  private releaseHold: (() => void) | null = null;
 
   constructor(
     private readonly cwd: string,
     private readonly title: string,
     private readonly exists: boolean = true,
+    private readonly holdGate?: (emit: () => void) => (() => void) | null,
   ) {
     queueMicrotask(() => {
       if (this.readyState !== CONNECTING) return;
       this.readyState = OPEN;
       this.onopen?.({});
-      if (!this.exists) {
-        this.onmessage?.({ data: "[terminal not found]\r\n" });
-        this.close();
-        return;
+      const emitFirstFrame = () => {
+        this.releaseHold = null;
+        if (this.readyState !== OPEN) return;
+        if (!this.exists) {
+          this.onmessage?.({ data: "[terminal not found]\r\n" });
+          this.close();
+          return;
+        }
+        const replay = [
+          `\x1b[36m${this.title}\x1b[0m (${SYNTHETIC_HOST.hostname}) ${this.cwd}`,
+          "\x1b[90m$ pnpm test src/retry.test.ts\x1b[0m",
+          "\x1b[32mPASS\x1b[0m src/retry.test.ts (4 passed · 118ms)",
+          "\x1b[90mType `help`, `ls`, `git status`, or `clear`.\x1b[0m",
+          "$ ",
+        ].join("\r\n");
+        this.onmessage?.({ data: replay });
+      };
+      const cancelHold = this.holdGate?.(emitFirstFrame) ?? null;
+      if (cancelHold) {
+        this.releaseHold = cancelHold;
+      } else {
+        emitFirstFrame();
       }
-      const replay = [
-        `\x1b[36m${this.title}\x1b[0m (${SYNTHETIC_HOST.hostname}) ${this.cwd}`,
-        "\x1b[90m$ pnpm test src/retry.test.ts\x1b[0m",
-        "\x1b[32mPASS\x1b[0m src/retry.test.ts (4 passed · 118ms)",
-        "\x1b[90mType `help`, `ls`, `git status`, or `clear`.\x1b[0m",
-        "$ ",
-      ].join("\r\n");
-      this.onmessage?.({ data: replay });
     });
   }
 
@@ -766,26 +778,44 @@ export class MockTerminalSocket implements SocketLike {
     } catch {
       // plain terminal keystroke
     }
-    if (payload === "\r" || payload === "\n") {
-      const out = this.runCommand(this.lineBuffer);
-      this.lineBuffer = "";
-      if (out === "\x1b[2J\x1b[H") {
-        this.onmessage?.({ data: `${out}$ ` });
+    let pendingEcho = "";
+    const flushEcho = () => {
+      if (!pendingEcho) return;
+      const chunk = pendingEcho;
+      pendingEcho = "";
+      this.onmessage?.({ data: chunk });
+    };
+    for (let i = 0; i < payload.length; i += 1) {
+      const ch = payload[i]!;
+      if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && payload[i + 1] === "\n") i += 1;
+        flushEcho();
+        const out = this.runCommand(this.lineBuffer);
+        this.lineBuffer = "";
+        if (out === "\x1b[2J\x1b[H") {
+          this.onmessage?.({ data: `${out}$ ` });
+        } else {
+          this.onmessage?.({ data: `${out}\r\n$ ` });
+        }
+      } else if (ch === "\x7f" || ch === "\b") {
+        flushEcho();
+        if (this.lineBuffer.length > 0) {
+          this.lineBuffer = this.lineBuffer.slice(0, -1);
+          this.onmessage?.({ data: "\b \b" });
+        }
       } else {
-        this.onmessage?.({ data: `${out}\r\n$ ` });
+        this.lineBuffer += ch;
+        pendingEcho += ch;
       }
-    } else if (payload === "\x7f" || payload === "\b") {
-      if (this.lineBuffer.length > 0) {
-        this.lineBuffer = this.lineBuffer.slice(0, -1);
-        this.onmessage?.({ data: "\b \b" });
-      }
-    } else {
-      this.lineBuffer += payload;
-      this.onmessage?.({ data: payload });
     }
+    flushEcho();
   }
 
   close(): void {
+    if (this.releaseHold) {
+      this.releaseHold();
+      this.releaseHold = null;
+    }
     if (this.readyState === CLOSED) return;
     this.readyState = CLOSED;
     queueMicrotask(() => this.onclose?.({}));
@@ -878,6 +908,23 @@ export function createMockServer(
 ): MockServerHandle {
   const sockets = new Set<MockMuxSocket>();
   const termSockets = new Set<MockTerminalSocket>();
+  let holdTerminalFirstFrame = false;
+  const heldTerminalFirstFrames = new Set<() => void>();
+  const terminalFirstFrameControl = {
+    hold: () => {
+      holdTerminalFirstFrame = true;
+    },
+    release: () => {
+      holdTerminalFirstFrame = false;
+      const pending = [...heldTerminalFirstFrames];
+      heldTerminalFirstFrames.clear();
+      for (const emit of pending) emit();
+    },
+    waitingCount: () => heldTerminalFirstFrames.size,
+  };
+  (
+    globalThis as { __previewTerminalFirstFrame?: typeof terminalFirstFrameControl }
+  ).__previewTerminalFirstFrame = terminalFirstFrameControl;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const replyDelayMs = options.replyDelayMs ?? 320;
   const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
@@ -3095,6 +3142,11 @@ export function createMockServer(
           found?.cwd ?? SYNTHETIC_PROJECTS.shopApi,
           found?.title ?? "preview-shell",
           Boolean(found),
+          (emit) => {
+            if (!holdTerminalFirstFrame) return null;
+            heldTerminalFirstFrames.add(emit);
+            return () => void heldTerminalFirstFrames.delete(emit);
+          },
         );
         termSockets.add(term);
         return term;
@@ -3127,6 +3179,11 @@ export function createMockServer(
     sockets.clear();
     for (const ts of [...termSockets]) ts.close();
     termSockets.clear();
+    heldTerminalFirstFrames.clear();
+    const g = globalThis as { __previewTerminalFirstFrame?: typeof terminalFirstFrameControl };
+    if (g.__previewTerminalFirstFrame === terminalFirstFrameControl) {
+      delete g.__previewTerminalFirstFrame;
+    }
   };
 
   const driver: MachineDriver = {
