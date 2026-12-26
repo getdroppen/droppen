@@ -127,7 +127,10 @@ export function Panel({
           between them or along the panel's edge, the canvas beside them is a
           surface of its own (docs/ui-spec.md §1). */}
       {isCollapsed && (
-        <aside className="hidden w-7 shrink-0 flex-col items-center bg-app pt-3.5 pb-1.5 md:flex">
+        <aside
+          data-panel-collapsed={collapseKey}
+          className="hidden w-7 shrink-0 flex-col items-center bg-app pt-3.5 pb-1.5 md:flex"
+        >
           <button
             type="button"
             title={t("expand panel")}

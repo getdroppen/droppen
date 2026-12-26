@@ -218,6 +218,8 @@ export const ja: Record<string, string> = {
   "new session here": "このディレクトリで新規セッション",
   "new tab": "新しいタブ",
   "new terminal": "新しいターミナル",
+  "{{shortcut}} moves between terminal and list": "{{shortcut}} でターミナルと一覧を切り替え",
+  "{{shortcut}} moves between terminal and pane controls": "{{shortcut}} でターミナルとペイン操作を切り替え",
   "no API provider configured —": "API プロバイダが未設定です —",
   "no chats yet — start one →": "チャットはまだありません — 始めましょう →",
   "no known directory matches — the typed path is used as-is": "一致する既知のディレクトリはありません — 入力したパスをそのまま使用します",

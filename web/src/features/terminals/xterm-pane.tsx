@@ -3,8 +3,10 @@ import { useTranslation } from "react-i18next";
 import { LazyChunk } from "@/components/lazy-boundary";
 import { LiveDot } from "@/components/live-dot";
 import { useShowingCopy } from "@/features/machines/copy-mode";
+import { canClaimTerminalFocus } from "@/features/terminals/focus";
 import { isTerminalGoneFrame, RECONNECT_STABLE_MS, reconnectDelay, terminalInput } from "@/features/terminals/reconnect";
 import { useEnsureLive, useMachineRuntime } from "@/lib/machines/context";
+import { usePaneTreeVisible } from "@/lib/pane-visibility";
 import type { SocketLike, Transport } from "@/lib/transport";
 import { noteWsFailure } from "@/lib/ws-url";
 import { holdInView } from "@/lib/kb-native";
@@ -468,9 +470,16 @@ export function linkTerminal({
 }
 
 type XtermKit = typeof import("./xterm-kit");
-type XtermPaneProps = { id: string; visible: boolean };
+export type XtermPaneProps = {
+  id: string;
+  visible: boolean;
+  /** Monotonic one-shot token requesting keyboard focus once the terminal is open and visible. */
+  focusToken?: number;
+  /** Called once `focusToken` has been consumed (whether focused or declined). */
+  onFocusHandled?: (token: number) => void;
+};
 
-function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
+function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPaneProps & { kit: XtermKit }) {
   const { t: tr } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<InstanceType<XtermKit["Terminal"]> | null>(null);
@@ -481,12 +490,16 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
   // an endless "reconnecting…".
   const machineAway = useShowingCopy();
   const runtime = useMachineRuntime();
+  const paneTreeVisible = usePaneTreeVisible();
   // A terminal is the machine itself in use: live, never its copy.
   useEnsureLive();
   const linkRef = useRef<TerminalLink | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const wasHiddenRef = useRef(!visible);
+  const handledFocusRef = useRef<{ term: InstanceType<XtermKit["Terminal"]>; token: number } | null>(null);
+  const onFocusHandledRef = useRef(onFocusHandled);
+  onFocusHandledRef.current = onFocusHandled;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -592,6 +605,20 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
     return () => cancelAnimationFrame(raf);
   }, [visible]);
 
+  // Honor a one-shot focus request once xterm is mounted and on screen, without
+  // ever stealing focus from overlays, other controls, touch devices, or hidden panes.
+  useEffect(() => {
+    if (focusToken === undefined) return;
+    const term = termRef.current;
+    if (!term) return;
+    if (handledFocusRef.current?.token === focusToken && handledFocusRef.current.term === term) return;
+    handledFocusRef.current = { term, token: focusToken };
+    onFocusHandledRef.current?.(focusToken);
+    if (!visible || !paneTreeVisible) return;
+    if (!canClaimTerminalFocus(containerRef.current)) return;
+    term.focus();
+  }, [id, runtime, kit, visible, paneTreeVisible, focusToken]);
+
   const note =
     machineAway && link !== "attached"
       ? tr("the device is offline — terminals need it")
@@ -605,7 +632,11 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
     // The padding lives on the wrapper: FitAddon sizes rows from the mount
     // element's full height, so padding there would overcount by a row and
     // clip the bottom line.
-    <div className={visible ? "relative h-full w-full bg-[#0f1115] p-1.5" : "hidden"}>
+    <div
+      data-terminal-pane={id}
+      data-visible={visible ? "true" : "false"}
+      className={visible ? "relative h-full w-full bg-[#0f1115] p-1.5" : "hidden"}
+    >
       <div ref={containerRef} className="h-full w-full" />
       {note && (
         // Hard-coded colors, like the theme above: this badge sits on the
