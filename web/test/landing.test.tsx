@@ -398,12 +398,12 @@ test("sign-up has its own page: /signup opens the form on its sign-up tab, with 
   assert.match(signin, /<a href="\/"[^>]*>What is Droppen\?<\/a>/);
 });
 
-test("a shared link shows English metadata by default: the share image is committed at 2400×1260 (<=1 MiB) and the shell names it by its content hash", async () => {
+test("a shared link shows English metadata by default: the share image is committed at 1560×819 (<=300 KB) and the shell names it by its content hash", async () => {
   const { createHash } = await import("node:crypto");
   const png = readFileSync(new URL("../public/og.png", import.meta.url));
   assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [2400, 1260]);
-  assert.ok(png.length <= 1024 * 1024, `og.png is ${png.length} bytes, exceeding 1 MiB`);
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1560, 819]);
+  assert.ok(png.length <= 300_000, `og.png is ${png.length} bytes, exceeding 300,000 byte budget`);
   const hash = createHash("sha256").update(png).digest("hex").slice(0, 12);
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const head = /<head>[\s\S]*?<\/head>/.exec(html)?.[0] ?? "";
@@ -418,8 +418,8 @@ test("a shared link shows English metadata by default: the share image is commit
   assert.match(head, /<meta\s+property="og:description"\s+content="[^"]+"\s*\/>/);
   const ogV = /<meta property="og:image" content="https:\/\/www\.droppen\.app\/og\.png\?v=([a-f0-9]{12})" \/>/.exec(head)?.[1];
   assert.equal(ogV, hash);
-  assert.match(head, /<meta property="og:image:width" content="2400" \/>/);
-  assert.match(head, /<meta property="og:image:height" content="1260" \/>/);
+  assert.match(head, /<meta property="og:image:width" content="1560" \/>/);
+  assert.match(head, /<meta property="og:image:height" content="819" \/>/);
   assert.match(head, /<meta\s+property="og:image:alt"\s+content="[^"]+"\s*\/>/);
   assert.match(head, /<meta property="og:locale" content="en_US" \/>/);
   assert.match(head, /<meta name="twitter:card" content="summary_large_image" \/>/);

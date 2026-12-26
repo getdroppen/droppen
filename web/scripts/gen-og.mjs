@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Regenerates web/public/og.png (2400x1260 @2x Retina, <= 1 MiB) and updates
+// Regenerates web/public/og.png (1560x819 @1.3x, <= 300 KB) and updates
 // the ?v=<sha256-12> content hash in web/index.html.
 //
 // Uses only fonts and English tour screenshots bundled in this repository
@@ -21,8 +21,8 @@ const repoDir = resolve(webDir, "..");
 
 const WIDTH = 1200;
 const HEIGHT = 630;
-const DPR = 2;
-const MAX_BYTES = 1024 * 1024;
+const DPR = 1.3;
+const MAX_BYTES = 300_000;
 
 const DEFAULT_HEADLINE = "Drive Claude Code, Codex, and other\ncoding agents from your phone.";
 const DEFAULT_SUBTITLE = "On your own Mac or Linux machine. Works with API keys and custom gateways.";
@@ -190,8 +190,10 @@ async function main() {
 
   const w = png.readUInt32BE(16);
   const h = png.readUInt32BE(20);
-  if (w !== WIDTH * DPR || h !== HEIGHT * DPR) throw new Error(`expected ${WIDTH * DPR}x${HEIGHT * DPR}, got ${w}x${h}`);
-  if (png.length > MAX_BYTES) throw new Error(`${png.length} bytes exceeds ${MAX_BYTES} byte budget (1 MiB)`);
+  const expectedW = Math.round(WIDTH * DPR);
+  const expectedH = Math.round(HEIGHT * DPR);
+  if (w !== expectedW || h !== expectedH) throw new Error(`expected ${expectedW}x${expectedH}, got ${w}x${h}`);
+  if (png.length > MAX_BYTES) throw new Error(`${png.length} bytes exceeds ${MAX_BYTES} byte budget (300 KB)`);
 
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, png);
