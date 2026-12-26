@@ -50,7 +50,7 @@ export const onboardingZhCN: Record<string, string> = {
   "Connect the device your AI runs on": "连接跑 AI 的那台设备",
   "Install Droppen on the Mac or Linux device where you use Claude Code or Codex. Then you can watch and answer your AI from here, and from your phone.": "在你用 Claude Code 或 Codex 的那台 Mac 或 Linux 设备上装好 Droppen，之后就能在这里和手机上看 AI 干活、回答它的问题。",
   "You need:": "需要：",
-  "Claude Code or Codex, installed and signed in on that device.": "那台设备上已安装并登录 Claude Code 或 Codex。",
+  "Claude Code or Codex installed on that device, and a sign-in, an API key or a gateway to use with it.": "那台设备上已安装 Claude Code 或 Codex，并有可用的登录、API key 或自建网关。",
   "Download Droppen for Mac": "下载 Mac 版 Droppen",
   "macOS 13 or later": "macOS 13 或更高版本",
   "macOS 13 or later, Apple silicon or Intel": "macOS 13 或更高版本，Apple 芯片或 Intel",

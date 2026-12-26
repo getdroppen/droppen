@@ -314,4 +314,16 @@ mod tests {
         assert_eq!(text.split('-').count(), 7);
         assert!(text.split('-').all(|g| g.len() <= 4));
     }
+
+    /// `device_fingerprint_text(&[1; 32], &[2; 32])`, also in `web/test/e2e-host-rotation.test.ts`.
+    const DEVICE_FINGERPRINT_VECTOR: &str = "A7KS-GO2O-76QL-QIOS";
+
+    #[test]
+    fn device_fingerprint_matches_the_web_vector() {
+        let fp = device_fingerprint_text(&[1; 32], &[2; 32]);
+        assert_eq!(fp, DEVICE_FINGERPRINT_VECTOR);
+        assert_eq!(fp.split('-').count(), 4);
+        assert!(fp.split('-').all(|g| g.len() == 4));
+        assert_ne!(fp, device_fingerprint_text(&[2; 32], &[1; 32]));
+    }
 }

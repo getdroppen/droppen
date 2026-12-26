@@ -114,16 +114,24 @@ device that runs AI* if it asks), then *show a one-time code*:
 curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
 ```
 
+With a release newer than v0.2.162, you can verify that the device on
+my.droppen.app is this server: run `droppen agent status` on the server (at
+`~/.local/share/remote-hand/bin/droppen`) and check that its `fingerprint`
+matches the `fingerprint` shown when you expand that device in *my devices*.
+(On v0.2.162 or older, that `fingerprint` line prints a different 8-group hex
+format used by the local page and does not match *my devices*.)
+
 ### Install without trusting Droppen Hub
 
 `droppen.app/install.sh` comes from Droppen Hub, and the key it checks downloads
 with is written inside that script. To take the Hub out of it, get the script
 from the GitHub release, check who built it, and run that copy. You need the
 [GitHub CLI](https://cli.github.com); with `--bundle` it needs no login. Set
-`tag` to the release you want:
+`tag` to the release you want (find the latest tag on the
+[releases](https://github.com/getdroppen/droppen/releases) page):
 
 ```sh
-tag=v0.2.162
+tag=<version>
 base=https://github.com/getdroppen/droppen/releases/download/$tag
 curl -fsSLO "$base/install.sh"
 curl -fsSLO "$base/droppen-$tag.sigstore.json"
