@@ -5,12 +5,14 @@
 use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use droppen_instance::instance::DEFAULT_INSTANCE;
 use serde_json::{json, Value};
 use support::{common, Probe};
+
+mod acp;
 
 const BOSS: &str = "eeeeeeee-1111-4111-8111-eeeeeeeeeeee";
 
@@ -62,6 +64,20 @@ fn answered(dir: &Path) -> Vec<Value> {
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|message| message["type"] == "control_response")
         .collect()
+}
+
+/// The home directory of a test, with the session `boss` of the CLI's own in
+/// it: `boss`'s token, and where the CLI's transcripts are.
+async fn home_of_boss(home: &Path) -> (String, PathBuf) {
+    let probe = Probe::start_at(home).await;
+    let root = probe.managed_root();
+    let dir = home.join("boss");
+    std::fs::create_dir_all(&dir).expect("a directory");
+    probe.seed_session(&root, BOSS, &dir);
+    let secret = probe.bus_secret().await;
+    probe.stop().await;
+    let token = droppen_drive::agents::mint_token_with_secret(&secret, DEFAULT_INSTANCE, droppen_sessions::Source::Claude, BOSS);
+    (token, root)
 }
 
 struct Server {
@@ -125,17 +141,12 @@ impl Server {
 async fn sessions_from_before_a_restart_cannot_answer_once_approvals_is_off() {
     let home = tempfile::tempdir().expect("tempdir");
     let _cleanup = common::RunsCleanupGuard::new(home.path());
-    let probe = Probe::start_at(home.path()).await;
     let dir = |name: &str| {
         let dir = home.path().join(name);
         std::fs::create_dir_all(&dir).expect("a directory");
         dir
     };
-    let root = probe.managed_root();
-    probe.seed_session(&root, BOSS, &dir("boss"));
-    let secret = probe.bus_secret().await;
-    probe.stop().await;
-    let token = droppen_drive::agents::mint_token_with_secret(&secret, DEFAULT_INSTANCE, droppen_sessions::Source::Claude, BOSS);
+    let (token, root) = home_of_boss(home.path()).await;
 
     let bin = dir("asking-bin");
     std::fs::write(bin.join("claude"), ASKING_CLAUDE).expect("the CLI");

@@ -173,13 +173,15 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
         (Source::Agy, None, Some("default"), true),
         (Source::Agy, None, Some("accept-edits"), true),
         (Source::Agy, None, Some("turbo"), false),
-        // An ACP agent's modes are its own: only what naming none gives.
+        // An ACP agent's modes are its own: only the one it starts in.
         (Source::Acp, Some("agy"), None, true),
-        (Source::Acp, Some("agy"), Some("auto"), true),
-        (Source::Acp, Some("agy"), Some("plan"), false),
+        (Source::Acp, Some("agy"), Some("plan"), true),
+        (Source::Acp, Some("agy"), Some("Plan"), false),
+        (Source::Acp, Some("agy"), Some("auto"), false),
         (Source::Acp, Some("agy"), Some("turbo"), false),
+        (Source::Acp, Some("gemini"), None, true),
         (Source::Acp, Some("gemini"), Some("yolo"), false),
-        (Source::Acp, Some("gemini"), Some("accept-edits"), true),
+        (Source::Acp, Some("gemini"), Some("accept-edits"), false),
         (Source::Acp, Some("silent"), None, true),
         (Source::Acp, Some("silent"), Some("anything"), false),
     ];
@@ -193,6 +195,8 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
                 let mut cfg = cfg.lock().unwrap();
                 cfg.acp_permissions.insert("agy".to_string(), modes(&["plan", "auto", "turbo"]));
                 cfg.acp_permissions.insert("gemini".to_string(), modes(&["accept-edits", "yolo"]));
+                cfg.acp_starts_in.insert("agy".to_string(), "plan".to_string());
+                cfg.acp_starts_in.insert("gemini".to_string(), "yolo".to_string());
             }
             let state = DriveState {
                 paths: state.paths.clone(),
@@ -215,8 +219,19 @@ async fn a_session_starts_one_without_checks_only_while_approvals_is_on() {
             };
             let started = ask(permission).await;
             if approvals == AgentApprovals::On || safe {
-                started.expect(&case);
+                let started = started.expect(&case);
                 assert_eq!(actions(&state), ["start_session"], "{case}");
+                // Named or not, the mode the CLI is given: for an ACP agent
+                // that names none, none while approvals is off.
+                let given = match (permission, agent) {
+                    (Some(named), _) => Some(named.trim()),
+                    (None, None) => Some("auto"),
+                    (None, Some("agy")) if approvals == AgentApprovals::On => Some("auto"),
+                    (None, Some("gemini")) if approvals == AgentApprovals::On => Some("accept-edits"),
+                    (None, Some(_)) => None,
+                };
+                assert_eq!(started.permission.as_deref(), given, "{case}");
+                assert_eq!(cfg.lock().unwrap().starts[0].permission.as_deref(), given, "{case}");
                 continue;
             }
             let error = started.expect_err(&case);

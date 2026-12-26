@@ -134,20 +134,26 @@ While it is off:
   told that a person has to do it. The prompt stays open, sessions can still
   see it, and you answer it in Droppen from any device, as before;
 - a session cannot start one in a mode that skips checks, or in one Droppen
-  does not know. That goes for any mode an ACP agent has of its own, except the
-  one its sessions start in anyway. Naming no mode gives a safe default, as
-  before;
+  does not know. Naming no mode gives a safe default, as before;
+- an ACP agent's modes are its own, and Droppen knows none of them: `auto` asks
+  before nothing in some. So a session can start such an agent only in the mode
+  the agent starts in by itself. Naming no mode leaves it there, and naming any
+  other is refused, `auto` included, as is any at all if the agent does not say
+  which one it starts in;
 - each refusal is in the audit log (`agent_audit_log` in the instance's
   `state.db`), up to 20 a minute for one session.
 
 A schedule that a session makes with such a mode waits for a person's approval
-whether this is on or off.
+whether this is on or off. One that names no mode does not, and still starts an
+ACP agent in the agent's own `auto` mode where it has one.
 
 This is not a sandbox. It does not stop:
 
 - a message to a session that skips its checks already, because you started it
   that way or a session did before you turned this off: it still acts on what
   other sessions send it;
+- an ACP agent whose own settings have it start without asking: it does not
+  ask in a session started here either;
 - a session that interrupts or archives another. That withdraws the other's
   open prompts, and allows nothing;
 - a program that runs as you, a session's own commands included, from changing
