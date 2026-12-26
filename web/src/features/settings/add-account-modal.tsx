@@ -56,7 +56,8 @@ export type AddEntryType =
   | "acp";
 
 type AccountStep = Exclude<AddEntryType, "acp">;
-type Step = "pick" | AccountStep;
+export type AddAccountStep = "pick" | AccountStep;
+type Step = AddAccountStep;
 /**
  * How a Claude OAuth credential gets here. The wizard is not a separate server
  * kind — it is the OAuth mode driven from this app instead of from a token the
@@ -93,6 +94,7 @@ export function AddAccountModal({
   open,
   onOpenChange,
   initialStep = "pick",
+  allowBack,
   onSelectAcp,
   onAdded,
   onStartAgyLogin,
@@ -102,6 +104,8 @@ export function AddAccountModal({
   onOpenChange: (open: boolean) => void;
   /** Skip the type picker and open straight onto a single flow (e.g. `/welcome` setup-token). */
   initialStep?: Step;
+  /** Show the back button to return to the type picker even when opened directly onto a flow. */
+  allowBack?: boolean;
   /** Hand off to ACP's existing add-agent flow when the person picks "ACP agent". */
   onSelectAcp?: () => void;
   /** Called with the newly added account id (when known) so the list can highlight it. */
@@ -217,6 +221,7 @@ export function AddAccountModal({
     if (!open) return;
     handingOffRef.current = false;
     setStep(initialStep);
+    if (initialStep !== "pick") lastChoiceRef.current = initialStep;
     returningToPickRef.current = false;
     resetFormState(kindOfStep(initialStep) === "local" ? t("Local login") : "");
   }, [open, initialStep]);
@@ -301,14 +306,14 @@ export function AddAccountModal({
         {
           id: "claude-local",
           method: t("local login"),
-          description: t("Use your existing Claude Code login on this device (~/.claude)."),
+          badge: t("Recommended"),
+          description: t("Use your existing Claude Code login on this device (~/.claude). API key or gateway in your shell? Use env instead."),
           capabilities: t("quota · auto-rotation"),
           existingLocalLabel: localAccountFor(accounts, "claude")?.label,
         },
         {
           id: "claude-oauth",
           method: t("account login"),
-          badge: t("Recommended"),
           description: t("Authorize via setup wizard or paste an OAuth token."),
           capabilities: t("quota · auto-rotation"),
         },
@@ -348,7 +353,7 @@ export function AddAccountModal({
         {
           id: "codex-local",
           method: t("local login"),
-          description: t("Use your existing Codex login on this device (~/.codex)."),
+          description: t("Use your existing Codex login on this device (~/.codex). API key or custom endpoint in your shell? Use env instead."),
           capabilities: t("quota"),
           existingLocalLabel: localAccountFor(accounts, "codex")?.label,
         },
@@ -488,7 +493,7 @@ export function AddAccountModal({
           </div>
         ) : (
           <div data-add-modal-step={step} className="flex flex-col gap-3">
-            {initialStep === "pick" && (
+            {(allowBack ?? initialStep === "pick") && (
               <div>
                 <Button variant="ghost" data-add-back="" onClick={goBack} className="-ml-1.5 px-1.5">
                   <ArrowLeftIcon className="size-3.5" />
@@ -586,7 +591,26 @@ export function AddAccountModal({
                   />
                 </SettingField>
                 {kind === "local" ? (
-                  <SettingsHint>{localHintText}</SettingsHint>
+                  <>
+                    <SettingsHint>{localHintText}</SettingsHint>
+                    {(provider === "claude" || provider === "codex") && (
+                      <SettingsHint>
+                        {provider === "codex"
+                          ? t("API key or custom endpoint set in your shell? Droppen doesn't take keys from your shell settings — ")
+                          : t("API key or gateway set in your shell? Droppen doesn't take keys from your shell settings — ")}
+                        <span className="inline max-md:block">
+                          <button
+                            type="button"
+                            data-switch-to-env={provider}
+                            onClick={() => pickType(provider === "codex" ? "codex-env" : "claude-env")}
+                            className="inline-flex cursor-pointer items-center font-medium text-fg underline underline-offset-2 hover:text-fg/80 pointer-coarse:min-h-11 max-md:min-h-11"
+                          >
+                            {provider === "codex" ? t("add a Codex · env account") : t("add a Claude Code · env account")}
+                          </button>
+                        </span>
+                      </SettingsHint>
+                    )}
+                  </>
                 ) : kind === "native_login" ? (
                   <SettingsHint>
                     {t(

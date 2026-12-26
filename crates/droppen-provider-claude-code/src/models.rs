@@ -337,6 +337,10 @@ impl Models for ClaudeModels {
         CLAUDE_PERMISSIONS.contains(&permission)
     }
 
+    fn permission_asks_every_time(&self, permission: &str) -> bool {
+        permission == "default"
+    }
+
     // An env account's `ANTHROPIC_MODEL`, the one [`claude_env_models`] puts
     // first: the CLI runs it whenever no `--model` says otherwise.
     fn account_model<'a>(&'a self, account_id: &'a str) -> BoxFuture<'a, Option<String>> {

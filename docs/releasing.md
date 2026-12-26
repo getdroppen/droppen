@@ -128,16 +128,18 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    ```
 
    The run's commit (`gh run view <run-id> --json headSha`) should be the one
-   you tag. Hosted macOS runners are scarce at busy hours: a job left waiting
-   for one for about 15 minutes is cancelled by GitHub, which says nothing
-   about the checks. The hours before about 08:00 UTC have been quiet. If a
-   job is cancelled that way, start the run again later; if a check fails,
-   fix main before tagging.
+   you tag. Hosted macOS runners are scarce: a job left waiting for one for
+   about 15 minutes is cancelled by GitHub, which says nothing about the
+   checks. Start releases, dry runs, and manual `macos-nightly` runs during
+   00:00–07:00 UTC, which has had the lowest cancellation rate (virtually zero
+   before late December 2026, and still lower than 08:00–23:59 UTC during
+   capacity tight spots). If a release or pre-release job is cancelled for
+   runner capacity, wait at least 20 minutes before starting a re-run; if a
+   check fails, fix main before tagging.
 
-   The workflow also has a daily schedule (02:37 UTC in the file), but
-   GitHub starts this repository's scheduled runs many hours late, often more
-   than half a day, so that run tends to land in the busy hours, where it may
-   be cancelled, and can lag behind main. Its latest result
+   The workflow also has a daily schedule (18:37 UTC in the file, shifted
+   earlier because GitHub starts this repository's scheduled runs 6–7 hours
+   late, so most runs land in 00:00–07:00 UTC). Its latest result
    (`gh run list --workflow macos-nightly.yml --branch main --event schedule
    --limit 1`) is a hint at most, not a substitute for the run above. Once
    that run is green, tag:

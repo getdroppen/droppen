@@ -16,6 +16,7 @@ use crate::routes::{from_answer, to_answer, DriveState};
 
 use super::super::store::{self, AgentAccount};
 use super::super::token::AgentsCaller;
+use super::approvals;
 use super::resolve::{preferred_agent_name, validate_caller, validate_idempotency_key, AgentRequestCtx};
 use super::start::{self, ui_default_model};
 use super::types::{AgentAccountEntry, ListAgentAccountsResponse, StartAgentSessionBody, StartAgentSessionResponse, StartPermissionSource};
@@ -51,13 +52,15 @@ pub async fn start_agent_session(
         },
     )
     .await?;
+    let caller_ref = caller.key();
+    // Before a key is claimed or a slot taken: a refused start leaves nothing.
+    approvals::check_start(drive, &caller_ref, &checked)?;
 
     let idempotency_key = match body.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(validate_idempotency_key(raw)?),
         None => None,
     };
     let status_receipts = body.status_receipts.unwrap_or(true);
-    let caller_ref = caller.key();
     let origin = |qid| start::Origin::Agent {
         caller,
         caller_summary,

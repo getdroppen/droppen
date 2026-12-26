@@ -69,11 +69,13 @@ use gotcha::axum::http::header::{self, HeaderValue};
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 use gotcha::axum::response::{IntoResponse, Response};
 use gotcha::State;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
 use droppen_http::error::ApiError;
 use droppen_http::extract::ApiPath;
+
+use crate::mcp_io::RpcResponse;
 
 use super::host::{Answers, HostError, Hosted, Reply, STDIO_START_TIMEOUT};
 use super::redact::Redactor;
@@ -538,7 +540,7 @@ impl StdioEvents {
         tokio::spawn(async move {
             let _permit = self.permit;
             let deadline = tokio::time::Instant::now() + self.limits.sse_max_duration;
-            let fail = |message: &str| json!({"jsonrpc": "2.0", "id": self.id, "error": {"code": -32603, "message": message}}).to_string();
+            let fail = |message: &str| RpcResponse::error(self.id.clone(), -32603, message).to_json_string();
             let mut sent = 0usize;
             loop {
                 let wait = self.idle.min(deadline.saturating_duration_since(tokio::time::Instant::now()));

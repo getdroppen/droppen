@@ -380,6 +380,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         max_scheduled_starts_per_hour: Some(0),
         max_scheduled_messages_per_hour: Some(0),
         schedules: None,
+        approvals: None,
         status_waiting_minutes: Some(0),
         status_waiting_threshold_minutes: None,
         status_turn_end_hold_minutes: None,
@@ -407,6 +408,7 @@ fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
         max_scheduled_starts_per_hour: Some(90),
         max_scheduled_messages_per_hour: Some(45),
         schedules: None,
+        approvals: None,
         status_waiting_minutes: Some(2),
         status_waiting_threshold_minutes: None,
         status_turn_end_hold_minutes: None,
@@ -596,5 +598,86 @@ fn an_unknown_word_for_the_schedules_switch_allows_nothing() {
     assert_eq!(says(Some("off")), (AgentSchedules::Off, None));
     for word in ["", "none", "false", "readonly"] {
         assert_eq!(says(Some(word)), (AgentSchedules::Off, Some(word.to_string())), "{word:?}");
+    }
+}
+
+/// Whether sessions may approve for a person is one of two words, or the
+/// boolean for it, whatever the case; a word that is neither is `off` and can
+/// be told.
+#[test]
+fn an_unknown_word_for_the_approvals_switch_turns_it_off() {
+    let says = |word: Option<&str>| {
+        let settings = AgentsSettings {
+            approvals: word.map(str::to_string),
+            ..AgentsSettings::default()
+        };
+        (settings.approvals(), settings.unknown_approvals().map(str::to_string))
+    };
+    assert_eq!(says(None), (AgentApprovals::On, None));
+    assert_eq!(says(Some("on")), (AgentApprovals::On, None));
+    assert_eq!(says(Some(" OFF ")), (AgentApprovals::Off, None));
+    assert_eq!(says(Some("true")), (AgentApprovals::On, None));
+    assert_eq!(says(Some("False")), (AgentApprovals::Off, None));
+    for word in ["", "allow", "1", "0", "manage"] {
+        assert_eq!(says(Some(word)), (AgentApprovals::Off, Some(word.to_string())), "{word:?}");
+    }
+}
+
+/// The switch is read from the file in the working directory, which is the
+/// home directory for every way Droppen is installed, and from the
+/// environment, which wins.
+#[test]
+fn the_approvals_switch_loads_from_toml_and_env() {
+    const NAME: &str = "config::tests::the_approvals_switch_loads_from_toml_and_env";
+    if !in_isolated_process(NAME, &[]) {
+        return;
+    }
+    let approvals = || load(None).expect("loads").agents.approvals();
+    assert_eq!(approvals(), AgentApprovals::On, "nothing set");
+    std::fs::create_dir_all("configurations").expect("config dir");
+    std::fs::write("configurations/application.toml", "[agents]\n").expect("toml");
+    assert_eq!(approvals(), AgentApprovals::On, "a table that does not say");
+    std::fs::write("configurations/application.toml", "[agents]\napprovals = \"off\"\n").expect("toml");
+    assert_eq!(approvals(), AgentApprovals::Off, "the file");
+    std::env::set_var("APP_AGENTS__APPROVALS", "on");
+    assert_eq!(approvals(), AgentApprovals::On, "the environment over the file");
+    std::env::set_var("APP_AGENTS__APPROVALS", "nonsense");
+    assert_eq!(approvals(), AgentApprovals::Off, "a word that is neither");
+}
+
+/// The booleans mean the words, in each place the switch is read from, and
+/// whichever of the two another place uses.
+#[test]
+fn the_approvals_switch_is_a_word_or_a_boolean_in_every_source() {
+    const NAME: &str = "config::tests::the_approvals_switch_is_a_word_or_a_boolean_in_every_source";
+    if !in_isolated_process(NAME, &[]) {
+        return;
+    }
+    let (on, off) = (AgentApprovals::On, AgentApprovals::Off);
+    let written = [("\"on\"", on), ("true", on), ("\"off\"", off), ("false", off)];
+    let file = |name: &str, value: &str| {
+        let text = format!("instance = \"kept\"\n[agents]\nschedules = \"read\"\napprovals = {value}\n");
+        std::fs::write(format!("configurations/{name}.toml"), text).expect("toml");
+    };
+    let expect = |means: AgentApprovals, case: &str| {
+        let config = load(Some("p".to_string())).unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!((config.agents.approvals(), config.agents.unknown_approvals()), (means, None), "{case}");
+        assert_eq!(config.instance(), "kept", "{case}: the rest of the file");
+        assert_eq!(config.agents.schedules(), AgentSchedules::Read, "{case}: the rest of the table");
+    };
+    std::fs::create_dir_all("configurations").expect("config dir");
+    for (below, means) in written {
+        file("application", below);
+        expect(means, &format!("{below} in the file"));
+        for (above, means) in written {
+            file("application_p", above);
+            expect(means, &format!("{below} in the file, {above} in the profile's"));
+            std::fs::remove_file("configurations/application_p.toml").expect("removed");
+
+            let word = above.trim_matches('"');
+            std::env::set_var("APP_AGENTS__APPROVALS", word);
+            expect(means, &format!("{below} in the file, {word} in the environment"));
+            std::env::remove_var("APP_AGENTS__APPROVALS");
+        }
     }
 }
