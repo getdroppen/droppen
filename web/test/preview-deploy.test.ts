@@ -700,13 +700,13 @@ test("publish step in web-preview-deploy.yml fails loudly when wrangler exits no
   assert.ok(ok.output.includes("www_preview_url=https://pr-123-www-droppen-preview.example.workers.dev"));
 });
 
-test("locked .github/preview-wrangler lockfile pins only wrangler@4.171.0 with integrity hashes and zero scripts", () => {
+test("locked .github/preview-wrangler lockfile pins only wrangler@4.177.0 with integrity hashes and zero scripts", () => {
   const pkg = JSON.parse(readFileSync(LOCK_PKG_PATH, "utf8")) as {
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
     scripts?: Record<string, string>;
   };
-  assert.deepEqual(pkg.dependencies, { wrangler: "4.171.0" });
+  assert.deepEqual(pkg.dependencies, { wrangler: "4.177.0" });
   assert.equal(pkg.devDependencies, undefined);
   assert.equal(pkg.scripts, undefined);
 
@@ -715,7 +715,7 @@ test("locked .github/preview-wrangler lockfile pins only wrangler@4.171.0 with i
     packages?: Record<string, { version?: string; integrity?: string }>;
   };
   assert.equal(lock.lockfileVersion, 3);
-  assert.equal(lock.packages?.["node_modules/wrangler"]?.version, "4.171.0");
+  assert.equal(lock.packages?.["node_modules/wrangler"]?.version, "4.177.0");
   const entries = Object.entries(lock.packages ?? {}).filter(([k]) => k !== "");
   assert.ok(entries.length > 10, "expected resolved transitive packages in lockfile");
   for (const [pkgPath, entry] of entries) {
