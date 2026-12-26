@@ -7,17 +7,17 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { digestOf, filesOf, FORMAT, workerProblems as manifestWorkerProblems } from "./web-manifest.mjs";
+import { digestOf, filesOf, FORMAT, siteOf, workerProblems as manifestWorkerProblems } from "./web-manifest.mjs";
 
 const script = process.env.VERIFY_WEB_SCRIPT ?? fileURLToPath(new URL("./verify-web.mjs", import.meta.url));
 const manifestScript = fileURLToPath(new URL("./web-manifest.mjs", import.meta.url));
-const { CANONICAL_HUB, checkedRedirect, indexToRoot, markerProblem, pagePolicy, pluginFramePolicy, RETIRING_WORKER, scriptPolicy, siteApiOrigin, siteHubOrigin, unmark, workerProblems, workerTable } = await import(pathToFileURL(script).href);
+const { CANONICAL_HUB, checkedRedirect, fileToPage, indexToRoot, markerProblem, pagePolicy, pluginFramePolicy, RETIRING_WORKER, scriptPolicy, siteApiOrigin, siteHubOrigin, unmark, workerProblems, workerTable } = await import(pathToFileURL(script).href);
 
 /** `text` as a regular expression that matches it literally: every special escaped. */
 const escapeRegExp = (text) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
@@ -121,6 +121,30 @@ describe("a redirect", () => {
     ]) {
       assert.equal(indexToRoot(location, "https://my.droppen.app", path), false, `${path} → ${location}`);
     }
+  });
+});
+
+describe("a page's file name on a site host", () => {
+  const site = "https://www.droppen.app";
+  test("redirects to the page's own address", () => {
+    assert.equal(fileToPage("/download", site, "/download.html"), "/download");
+    assert.equal(fileToPage("https://www.droppen.app/download", site, "/download.html"), "/download");
+    assert.equal(fileToPage("/", site, "/index.html"), "/");
+    assert.equal(fileToPage("/404", site, "/404.html"), "/404");
+  });
+  test("and nowhere else", () => {
+    for (const [location, path] of [
+      ["/pricing", "/download.html"],
+      ["/download/", "/download.html"],
+      ["/download?x=1", "/download.html"],
+      ["/download#x", "/download.html"],
+      ["https://my.droppen.app/download", "/download.html"],
+      ["https://u@www.droppen.app/download", "/download.html"],
+      ["/index", "/index.html"],
+      ["/assets/app", "/assets/app.js"],
+      [null, "/download.html"],
+      ["https://[bad", "/download.html"],
+    ]) assert.equal(fileToPage(location, site, path), null, `${path} → ${location}`);
   });
 });
 
@@ -267,6 +291,7 @@ describe("the service worker's integrity table", () => {
 // ------------------------------------------------------------- end to end
 
 const root = mkdtempSync(join(tmpdir(), "verify-web-test-"));
+after(() => rmSync(root, { recursive: true, force: true }));
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const SHELL = `<!doctype html><html><head><title>Droppen</title><script>${INLINE}</script></head><body><script type="module" src="/assets/app-1.js"></script></body></html>`;
 
@@ -313,9 +338,13 @@ const { dist, files, manifest, manifestFile } = build;
  * another `/sw.js` (`null`: the build's); `buildInfo`: the body of
  * `/.well-known/droppen-build` (`null`: a 404; default: the build it serves).
  */
-function fakeHub({ marker = "self", markerName = "droppen-hub", csp = () => HUB_CSP, serves = build, redirect = () => null, redirectStatus = 308, page = () => null, worker = () => null, buildInfo } = {}) {
+function fakeHub({ marker = "self", markerName = "droppen-hub", csp = () => HUB_CSP, serves = build, redirect = () => null, redirectStatus = 308, page = () => null, worker = () => null, missing = () => false, buildInfo } = {}) {
   const server = createServer((req, res) => {
     const path = new URL(req.url, "http://x").pathname.slice(1);
+    if (missing(`/${path}`)) {
+      res.statusCode = 404;
+      return res.end("not found");
+    }
     const sw = path === "sw.js" ? worker(req) : null;
     if (sw !== null) {
       res.setHeader("content-type", "text/javascript");
@@ -471,7 +500,6 @@ describe("verify-web.mjs against a hub", () => {
   });
   after(() => {
     for (const s of servers) s.close();
-    rmSync(root, { recursive: true, force: true });
   });
 
   test("a cloud build is the attested build still: its marker is stripped and its extra files are ignored", async () => {
@@ -900,5 +928,290 @@ describe("verify-web.mjs against a hub", () => {
         assert.match(lax.out, /release v9\.9\.9 of o\/r \(attestation not checked\)/);
       }
     });
+  });
+});
+
+/**
+ * The same source built for a site host (`DROPPEN_WEB_ROLE=site`): the build's
+ * files, the public pages each drawn into a file of its own with a marker, and
+ * what only a static host reads.
+ */
+function makeSite(name, edit = () => {}) {
+  const dir = join(root, name);
+  cpSync(dist, dir, { recursive: true });
+  const page = (title) => SHELL.replace("<head>", '<head><meta name="droppen-hub" content="wss://hub.example" />').replace("Droppen", title).replace("<body>", `<body><h1>${title}</h1>`);
+  const write = (path, body) => writeFileSync(join(dir, path), body);
+  write("index.html", page("Front"));
+  write("download.html", page("Download"));
+  write("404.html", "<!doctype html><html><head><title>Not found</title></head><body><h1>Page not found</h1></body></html>");
+  write("assets/site-1.js", "takeOver()");
+  write("sitemap.xml", "<urlset/>");
+  write("sw.js", RETIRING_WORKER);
+  write("_headers", "/*\n");
+  write("_redirects", "/link https://app.example/link 302\n");
+  mkdirSync(join(dir, ".well-known"));
+  write(HOSTS_PATH.slice(1), "{}");
+  edit(dir, write);
+  return dir;
+}
+
+/**
+ * A static host serving that build as Cloudflare's assets do: a page's file
+ * name redirects to its address, the app's routes to `app`, and an address
+ * that is none is a 404. `answer(path)`: another answer there
+ * (`{status, body, location, csp}`, each in place of its own).
+ */
+function fakeSite(dir, app, answer = () => ({})) {
+  const names = new Map(filesOf(dir).map((f) => [`/${f.path}`, join(dir, f.path)]));
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, "http://x").pathname;
+    const file = path === "/" ? "/index.html" : names.has(`${path}.html`) ? `${path}.html` : path;
+    const found = names.has(file) && !["/_headers", "/_redirects"].includes(file);
+    const named = path.endsWith(".html") && found ? path.slice(0, -5).replace(/^\/index$/, "/") : null;
+    const sent = ["/link", "/signin", "/sessions", "/move"].includes(path) ? `${app}${path}` : null;
+    const own = {
+      status: named ? 307 : sent ? 302 : found ? 200 : 404,
+      location: named ?? sent,
+      body: named || sent ? "" : readFileSync(found ? names.get(file) : names.get("/404.html")),
+      csp: `default-src 'self'; script-src 'self' ${INLINE_HASH}; frame-ancestors 'none'; object-src 'none'`,
+      ...answer(path),
+    };
+    if (own.refresh) res.setHeader("refresh", own.refresh);
+    if (own.location) res.setHeader("location", own.location);
+    if (own.csp) res.setHeader("content-security-policy", own.csp);
+    res.statusCode = own.status;
+    res.end(own.body);
+  });
+  return listen(server);
+}
+
+describe("verify-web.mjs against a site host", () => {
+  const servers = [];
+  const dir = makeSite("site");
+  const siteManifest = { ...manifest, site: siteOf(dir, files) };
+  const siteManifestFile = join(root, "site.json");
+  writeFileSync(siteManifestFile, JSON.stringify(siteManifest));
+  let app;
+  before(async () => {
+    const s = await fakeHub({ marker: "wss://hub.example" });
+    servers.push(s.server);
+    app = s.url;
+  });
+  after(() => {
+    for (const s of servers) s.close();
+  });
+  /** The site host with `answer`, and the app's, checked in one run. */
+  const check = async (answer, { manifest: file = siteManifestFile, only = false } = {}) => {
+    const s = await fakeSite(dir, app, answer);
+    servers.push(s.server);
+    return verify(["--site", s.url, ...(only ? [] : ["--site", app]), "--manifest", file, "--hub-origin", "wss://hub.example"]);
+  };
+
+  test("every page at its address, its file's name, a 404 and the app's routes pass", async () => {
+    const r = await check();
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /role: +a site host: every public page is a file of its own/);
+    // The build's 5 files (its shell is the site's front page), the site's 5 more; 4 pages; a 404; the worker again; 4 routes sent on.
+    assert.match(r.out, /files: +16 of 20 match, 4 redirect to http:\/\/127\.0\.0\.1:\d+, checked there \(10 files, 4 pages at their addresses, the 404 page/);
+    assert.match(r.out, /worker: +\/sw\.js is the retiring worker/);
+    assert.match(r.out, /policy: +5 of 5 pages/);
+    assert.match(r.out, /4 pages' file names redirect to the pages' addresses on this site, checked there/);
+  });
+
+  const changed = Buffer.from(SHELL.replace("<body>", "<body><h1>Download</h1><p>and more</p>"));
+  for (const [what, answer, why] of [
+    ["a page that is not as built", (path) => (path === "/download" ? { body: changed } : {}), /- \/download: sha256 [0-9a-f]{64}, attested [0-9a-f]{64}[\s\S]*- \/download\.html: redirects to \/download on this site, which does not serve the attested page/],
+    ["a script of the pages that is not as built", (path) => (path === "/assets/site-1.js" ? { body: "evil()" } : {}), /- \/assets\/site-1\.js: sha256/],
+    ["a page's file name sent to another page", (path) => (path === "/download.html" ? { location: "/" } : {}), /- \/download\.html: .*HTTP 307 → \/ /],
+    ["the shell, or anything, for an address that is none", (path) => (path.startsWith("/no-such-page-") ? { status: 200 } : {}), /- \/no-such-page-[0-9a-f]{16}: HTTP 200 for an address that is none \(it must be a 404\)/],
+    ["another page of a 404", (path) => (path.startsWith("/no-such-page-") ? { body: "sign in here" } : {}), /- \/no-such-page-[0-9a-f]{16}: sha256/],
+    ["a route of the app served here", (path) => (path === "/signin" ? { status: 200, location: null, body: SHELL } : {}), /- \/signin: served here \(a site host sends the app's routes on to the app's\)/],
+    ["a route of the app sent elsewhere", (path) => (path === "/signin" ? { location: "https://evil.example/signin" } : {}), /- \/signin: .*HTTP 302 → https:\/\/evil\.example\/signin \(not the same path on another site this run checks\)/],
+    ["a page with no policy", (path) => (path === "/download" ? { csp: null } : {}), /- \/download: Content-Security-Policy: no Content-Security-Policy header/],
+    ["a 404 with no policy", (path) => (path.startsWith("/no-such-page-") ? { csp: null } : {}), /- \/no-such-page-[0-9a-f]{16}: Content-Security-Policy: no Content-Security-Policy header/],
+    ["a page pointed at another hub", (path) => (path === "/download" ? { body: readFileSync(join(dir, "download.html"), "utf8").replace("wss://hub.example", "wss://evil.example") } : {}), /- \/download: the page is pointed at the hub wss:\/\/evil\.example/],
+    ["the app's own worker", (path) => (path === "/sw.js" ? { body: readFileSync(join(dist, "sw.js")) } : {}), /- \/sw\.js: sha256/],
+    ["a front page that is not as built", (path) => (path === "/" ? { body: changed } : {}), /FAIL: http/],
+  ]) {
+    test(`${what} fails`, async () => {
+      const r = await check(answer);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, why);
+    });
+  }
+
+  // A host that would be believed: every kind of address it is asked for, with every way to answer there. Only what the table names may pass.
+  const KINDS = {
+    "the front page": "/",
+    "a page": "/download",
+    "the 404 page": "/404",
+    "the front page's file": "/index.html",
+    "a page's file": "/download.html",
+    "the 404 page's file": "/404.html",
+    "a script of the pages": "/assets/site-1.js",
+    "a file of every build": "/p2p-probe.js",
+    "the worker": "/sw.js",
+    "an address that is none": "/no-such-page-",
+    "a route of the app": "/signin",
+  };
+  const FILES = Object.keys(KINDS).filter((kind) => kind.endsWith("'s file"));
+  const NONE = "an address that is none";
+  const ROUTE = "a route of the app";
+  const asBuilt = (path) => readFileSync(path === "/signin" ? join(dist, "index.html") : join(dir, path === "/" ? "index.html" : path.startsWith("/no-such-page-") ? "404.html" : existsSync(join(dir, `${path}.html`)) ? `${path}.html` : path));
+  const pageOf = (path) => (path === "/index.html" ? "/" : path.replace(/\.html$/, ""));
+  const evil = "<!doctype html><script src=/evil.js></script>";
+  const to = (status, location, body = evil) => ({ status, location, body, csp: null });
+  const ANSWERS = [
+    ["200, as built", (path) => ({ status: 200, location: null, body: asBuilt(path) }), Object.keys(KINDS).filter((kind) => kind !== NONE && kind !== ROUTE)],
+    ["200, something else", () => to(200, null), []],
+    ["200, as built, with a Refresh to another address", (path) => ({ status: 200, location: null, body: asBuilt(path), refresh: "0; url=https://evil.example/" }), []],
+    ["203, something else", () => to(203, null), []],
+    ["404, as built", (path) => ({ status: 404, location: null, body: asBuilt(path) }), [NONE]],
+    ["404, something else", () => to(404, null), []],
+    ["404, as built, with a Refresh to another address", (path) => ({ status: 404, location: null, body: asBuilt(path), refresh: "0; url=https://evil.example/" }), []],
+    ["500, as built", (path) => ({ status: 500, location: null, body: asBuilt(path) }), []],
+    ...[301, 302, 303, 307, 308].flatMap((status) => [
+      [`${status} to the same path on the app's host`, (path) => to(status, `${app}${path}`), [ROUTE]],
+      [`${status} to the page of that file, here`, (path) => to(status, pageOf(path)), FILES],
+    ]),
+    // Statuses a browser does not follow: it shows the body.
+    ...[300, 304, 305].flatMap((status) => [
+      [`${status} to the same path on the app's host`, (path) => to(status, `${app}${path}`), []],
+      [`${status} to the page of that file, here`, (path) => to(status, pageOf(path)), []],
+    ]),
+    ["302 to itself", (path) => to(302, path), []],
+    ["302 to the front page", () => to(302, "/"), ["the front page's file"]],
+    ["302 to another page", () => to(302, "/404"), ["the 404 page's file"]],
+    ["302 to the page of that file with a query", (path) => to(302, `${pageOf(path)}?x`), []],
+    ["302 to the same path on the app's host with a query", (path) => to(302, `${app}${path}?x`), []],
+    ["302 to another path on the app's host", () => to(302, `${app}/link`), []],
+    ["302 to the same path on a host this run does not check", (path) => to(302, `https://evil.example${path}`), []],
+    ["302 to nowhere", () => to(302, null), []],
+  ];
+  for (const [what, answer, passing] of ANSWERS) {
+    test(`answered ${what}: ${passing.length ? `only ${passing.join(", ")} may be` : "nothing may be"}`, async () => {
+      const passed = await Promise.all(
+        Object.entries(KINDS).map(async ([kind, asked]) => {
+          const hit = (path) => (asked.endsWith("-") ? path.startsWith(asked) : path === asked);
+          const r = await check((path) => (hit(path) ? answer(path) : {}));
+          assert.ok(r.code === 0 || r.code === 1, `${kind}: ${r.out}`);
+          return r.code === 0 ? kind : null;
+        }),
+      );
+      assert.deepEqual(passed.filter(Boolean), Object.keys(KINDS).filter((kind) => passing.includes(kind)));
+    });
+  }
+
+  for (const [what, app] of [
+    ["is not there", () => to(404, null)],
+    ["is sent back", (path, site) => to(302, `${site}${path}`)],
+    ["is sent to itself", (path) => to(302, path)],
+    ["is sent anywhere else", () => to(302, "https://evil.example/")],
+  ]) {
+    test(`a route of the app fails when, on the app's host, it ${what}`, async () => {
+      const urls = {};
+      const host = await fakeHub({ marker: "wss://hub.example", redirect: (path) => (path === "/signin" ? app(path, urls.site).location : null), redirectStatus: 302, missing: (path) => path === "/signin" && app(path, urls.site).status === 404 });
+      const site = await fakeSite(dir, host.url);
+      servers.push(host.server, site.server);
+      urls.site = site.url;
+      for (const order of [[site.url, host.url], [host.url, site.url]]) {
+        const r = await verify([...order.flatMap((url) => ["--site", url]), "--manifest", siteManifestFile, "--hub-origin", "wss://hub.example"]);
+        assert.equal(r.code, 1, r.out);
+        assert.match(r.out, /- \/signin: sent on to http:\/\/127\.0\.0\.1:\d+, which does not answer it itself: .*HTTP (404|302)/);
+      }
+    });
+  }
+
+  describe("droppen.app's own names", () => {
+    /** The CLI with `hosts` (`{name: url}`) in the place of the names; nothing else is reached. */
+    const names = join(root, "names.mjs");
+    writeFileSync(names, `const real = globalThis.fetch;
+const hosts = JSON.parse(process.env.TEST_HOSTS);
+globalThis.fetch = (url, init) => {
+  const u = new URL(url);
+  if (!hosts[u.host]) throw new TypeError("no host " + u.host);
+  return real(hosts[u.host] + u.pathname + u.search, init);
+};
+`);
+    const run = (hosts) =>
+      verify([...Object.keys(hosts).flatMap((name) => ["--site", `https://${name}`]), "--manifest", siteManifestFile, "--hub-origin", "wss://hub.example"], { TEST_HOSTS: JSON.stringify(hosts), NODE_OPTIONS: `--import=${pathToFileURL(names)}` });
+    const start = async (made) => {
+      const s = await made;
+      servers.push(s.server);
+      return s.url;
+    };
+    const MY = "https://my.droppen.app";
+    const WWW = "https://www.droppen.app";
+
+    test("the app's host and the site's pass", async () => {
+      const r = await run({ "my.droppen.app": app, "www.droppen.app": await start(fakeSite(dir, MY)) });
+      assert.equal(r.code, 0, r.out);
+    });
+
+    test("the app's host is held to the app, whatever it serves", async () => {
+      // Two site hosts that send the app's routes to each other: the app is nowhere.
+      const r = await run({ "my.droppen.app": await start(fakeSite(dir, WWW)), "www.droppen.app": await start(fakeSite(dir, MY)) });
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /FAIL: https:\/\/my\.droppen\.app does not serve the attested build:[\s\S]*- \/: sha256/);
+      assert.equal(r.out.match(/role: +a site host/g)?.length, 1, "www alone");
+    });
+
+    test("the site's host is held to the site's pages, the app's shell at / or not", async () => {
+      const r = await run({ "my.droppen.app": app, "www.droppen.app": app });
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /FAIL: https:\/\/www\.droppen\.app does not serve the attested build:[\s\S]*- \/download: sha256/);
+    });
+  });
+
+  test("the app's routes need the app's host in the same run", async () => {
+    const r = await check(undefined, { only: true });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /- \/link: .*\(not the same path on another site this run checks\)/);
+  });
+
+  test("a manifest that lists no site host's files passes no such host", async () => {
+    const r = await check(undefined, { manifest: manifestFile });
+    assert.equal(r.code, 1, r.out);
+  });
+
+  test("the site's list is held to its own digest, and must name the pages checked by it", async () => {
+    const m = siteManifest;
+    for (const [name, list, why] of [
+      ["digest", { ...m.site, digest: m.digest }, /its digest does not match its own file list \(the site host's\)/],
+      ["none", null, /no files \(the site host's\)/],
+      ["no-404", (() => { const files404 = m.site.files.filter((f) => f.path !== "404.html"); return { files: files404, digest: digestOf(files404) }; })(), /no 404\.html \(the site host's\)/],
+    ]) {
+      const file = join(root, `site-bad-${name}.json`);
+      writeFileSync(file, JSON.stringify({ ...m, site: list }));
+      const r = await check(undefined, { manifest: file });
+      assert.equal(r.code, 2, r.out);
+      assert.match(r.out, why);
+    }
+  });
+
+  test("web-manifest.mjs --site lists the site's own files, compares them, and takes only a site host's build", async () => {
+    const run = (args) =>
+      new Promise((resolve) => execFile(process.execPath, [manifestScript, ...args], (error, stdout, stderr) => resolve({ code: error ? error.code : 0, out: stdout + stderr })));
+    const out = join(root, "written.json");
+    const wrote = await run([dist, "--site", dir, "--out", out]);
+    assert.equal(wrote.code, 0, wrote.out);
+    const m = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(m.digest, manifest.digest, "the build is named by the same digest");
+    assert.deepEqual(m.site.files.map((f) => f.path), [HOSTS_PATH.slice(1), "404.html", "assets/site-1.js", "download.html", "index.html", "sitemap.xml"]);
+    assert.equal(m.site.files.find((f) => f.path === "download.html").sha256, sha(unmark(readFileSync(join(dir, "download.html"))).body), "a page is listed without its marker");
+    assert.equal((await run([dist, "--site", dir, "--check", out])).code, 0);
+    assert.match((await run([dist, "--check", out])).out, /OK[\s\S]*also lists 6 files of the site host's build, not compared here/);
+
+    const other = makeSite("site-other", (_, write) => write("download.html", "another"));
+    const differs = await run([dist, "--site", other, "--check", out]);
+    assert.equal(differs.code, 1, differs.out);
+    assert.match(differs.out, /site host: differs +download\.html/);
+    const older = await run([dist, "--site", dir, "--check", manifestFile]);
+    assert.equal(older.code, 1, older.out);
+    assert.match(older.out, /lists no site host's files/);
+
+    const noFile = makeSite("site-short", (at) => rmSync(join(at, "p2p-probe.js")));
+    assert.match((await run([dist, "--site", noFile])).out, /missing: p2p-probe\.js/);
+    assert.match((await run([dist, "--site", dist])).out, /sw\.js is not the retiring worker/);
   });
 });

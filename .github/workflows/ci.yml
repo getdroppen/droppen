@@ -170,7 +170,8 @@ jobs:
 
   # The public web build (what droppen.app serves) is reproducible: two fresh
   # checkouts in different directories, built apart under different time
-  # zones, give a byte-identical `web/dist`.
+  # zones, give a byte-identical `web/dist`, and so does the site host's build
+  # of the same source (www.droppen.app: the public pages drawn ahead of time).
   # A release's web-manifest.json is only worth checking the site against
   # while this holds (docs/web-integrity.md).
   web-reproducible:
@@ -204,6 +205,7 @@ jobs:
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
           pnpm install --frozen-lockfile --filter "@droppen/web..."
           pnpm --filter @droppen/web build
+          DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site pnpm --filter @droppen/web build --outDir "$RUNNER_TEMP/site-first"
       - name: Build in the second checkout
         working-directory: second-checkout
         env:
@@ -212,12 +214,15 @@ jobs:
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
           pnpm install --frozen-lockfile --filter "@droppen/web..."
           pnpm --filter @droppen/web build
+          DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site LANG=de_DE.UTF-8 pnpm --filter @droppen/web build --outDir "$RUNNER_TEMP/site-second"
       - name: The two builds are identical
-        run: diff -r first/web/dist second-checkout/web/dist
+        run: |
+          diff -r first/web/dist second-checkout/web/dist
+          diff -r "$RUNNER_TEMP/site-first" "$RUNNER_TEMP/site-second"
       - name: The manifest a release would publish
         run: |
-          node first/scripts/web-manifest.mjs first/web/dist --commit "$GITHUB_SHA" --out web-manifest.json
-          node first/scripts/web-manifest.mjs second-checkout/web/dist --check web-manifest.json
+          node first/scripts/web-manifest.mjs first/web/dist --site "$RUNNER_TEMP/site-first" --commit "$GITHUB_SHA" --out web-manifest.json
+          node first/scripts/web-manifest.mjs second-checkout/web/dist --site "$RUNNER_TEMP/site-second" --check web-manifest.json
 
   # The same build on macOS (`web-reproducible-macos`) is not here but in
   # macos-nightly.yml: at busy hours a macOS runner can stay unassigned until
