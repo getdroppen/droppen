@@ -60,7 +60,7 @@ On a Mac, the Droppen desktop App (\`Droppen-<version>.dmg\`, when it is attache
 to a release) is the recommended way for everyday use. The files below are the
 server, for running Droppen in the background or on a device with no screen.
 Install or upgrade it, and add the device to your account with a one-time code
-(on droppen.app: my devices → add a device → a device that runs AI → show a one-time code):
+(on droppen.app: my devices → add a device, choose a device that runs AI if it asks, then show a one-time code):
 
     curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
 

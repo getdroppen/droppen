@@ -4,8 +4,8 @@ Droppen server — Linux (@ARCH@, glibc 2.28 or newer)
 This is the Droppen server, for a Linux device you use from elsewhere: a
 server, a VM, a desktop that stays on. The one-line installer does everything
 below, runs it as a systemd user service, and adds the device to your Droppen
-account with a one-time code (on droppen.app: my devices → add a device that
-runs AI → show a one-time code):
+account with a one-time code (on droppen.app: my devices → add a device, choose
+a device that runs AI if it asks, then show a one-time code):
 
     curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
 

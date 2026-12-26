@@ -20,10 +20,10 @@
 #   2. creates the first account for the server's local page (you choose the
 #      password; without a terminal one is generated and shown once, or saved
 #      to a file only you can read when nobody is watching the output);
-#   3. with a one-time code from my.droppen.app (my devices → add a device →
-#      a device that runs AI → show a one-time code), joins this device to
-#      your Droppen account (`droppen agent enroll`), so it can be used from
-#      my.droppen.app with no browser here at all;
+#   3. with a one-time code from my.droppen.app (my devices → add a device,
+#      choose a device that runs AI if it asks, then show a one-time code),
+#      joins this device to your Droppen account (`droppen agent enroll`), so
+#      it can be used from my.droppen.app with no browser here at all;
 #   4. installs the server to ~/.local/share/remote-hand/bin/remote-hand-server,
 #      with the command `droppen` beside it (a link to the same file),
 #      and runs it as a service on 127.0.0.1:8700 or the next free port,
@@ -102,7 +102,7 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKiXmd8sCxPhHUEj7l8xW4trDDzmA
 vQUo/A0its92E59ESxQu3XmYy8OpeVOYANxJqvWXFY5ndAA5WVrfAi35aw==
 -----END PUBLIC KEY-----'
 # Where my.droppen.app shows a one-time code.
-WHERE_CODES="my devices → add a device → a device that runs AI → show a one-time code"
+WHERE_CODES="my devices → add a device, choose a device that runs AI if it asks, then show a one-time code"
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }
@@ -142,8 +142,9 @@ Options:
 
 Settings (environment):
   DROPPEN_CODE=<code>       join the account the code is from
-                            (my.droppen.app: my devices → add a device →
-                            a device that runs AI → show a one-time code)
+                            (my.droppen.app: my devices → add a device, choose
+                            a device that runs AI if it asks, then show a
+                            one-time code)
   DROPPEN_HUB=wss://...     the Droppen hub to join (default wss://api.droppen.app)
   DROPPEN_VERSION=v...      install this release instead of the latest
   DROPPEN_PORT=8700         the first port to try on a new install
@@ -1355,6 +1356,16 @@ proc_stat_file() { # pid
   printf '/proc/%s/stat' "$1"
 }
 
+# Path to Linux /proc/<pid>/cmdline. Derived from proc_stat_file so test
+# harnesses that redirect /proc/<pid>/stat do not read unrelated real PIDs.
+proc_cmdline_file() { # pid
+  pc_stat=$(proc_stat_file "$1")
+  case "$pc_stat" in
+    */stat) printf '%s/cmdline' "${pc_stat%/stat}" ;;
+    *) printf '%s.cmdline' "$pc_stat" ;;
+  esac
+}
+
 # Process start-time token:
 # - Linux: field 22 of /proc/<pid>/stat (ticks since boot, immune to wall-clock
 #   steps, matching droppen-base's procs::start_token), parsed after the last
@@ -1396,9 +1407,51 @@ proc_pgid() { # pid
   ps -o pgid=,ppid= -p "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'
 }
 
-# Live args of `pid` (trimmed identically to the awk snapshot: ASCII spaces/tabs only).
+# Live args of `pid` (untruncated even when COLUMNS is exported, trimmed
+# identically to the awk snapshot: ASCII spaces/tabs only).
 proc_args() { # pid
-  ps -o args= -p "$1" 2>/dev/null | awk '{ sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print }'
+  (ps -o args= -p "$1" -ww 2>/dev/null || ps -o args= -p "$1" 2>/dev/null) | awk '{ sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print }'
+}
+
+# Verify a Linux code-server process's live /proc/<pid>/cmdline NUL-delimited
+# argv: executable must be code-server (or node/nodejs/sh/bash/dash running a
+# code-server path) before the first `--` option, with `--auth none`,
+# `--bind-addr 127.0.0.1:<port>`, and `--user-data-dir <inst>/apps/<id>`.
+verify_cs_cmdline() { # cmdline_file, inst1, inst2
+  [ -r "$1" ] || return 1
+  tr '\0\n' '\n\037' <"$1" 2>/dev/null | VCS_INST1="$2" VCS_INST2="$3" awk '
+    function valid_udd(v, p,    t) {
+      if (p == "" || substr(v, 1, length(p)) != p) return 0
+      t = substr(v, length(p) + 1)
+      return (t != "" && t != "." && t != ".." && index(t, "/") == 0 && index(t, "\037") == 0)
+    }
+    BEGIN {
+      p1 = ENVIRON["VCS_INST1"] "/apps/"
+      p2 = (ENVIRON["VCS_INST2"] != "" && ENVIRON["VCS_INST2"] != ENVIRON["VCS_INST1"]) ? (ENVIRON["VCS_INST2"] "/apps/") : ""
+    }
+    { argv[++argc] = $0 }
+    END {
+      if (argc < 2) exit 1
+      for (k = 1; k <= argc && argv[k] !~ /^--/; k++) ;
+      if (k < 2 || k > 3 || k > argc) exit 1
+      base = argv[1]; sub(/^.*\//, "", base)
+      if (k == 2) { if (base != "code-server") exit 1 }
+      else if (base !~ /^(node|nodejs|code-server|sh|bash|dash)$/ || argv[2] !~ /(^|[\/._-])code-server([\/._-]|$)/) exit 1
+      auth = 0; bind = 0; inst = 0
+      for (i = k; i <= argc && argv[i] != "--"; i++) {
+        a = argv[i]
+        if (a == "--auth") { auth = (++i <= argc && argv[i] == "none") ? 1 : 0 }
+        else if (substr(a, 1, 7) == "--auth=") { auth = (a == "--auth=none") ? 1 : 0 }
+        else if (a == "--bind-addr") { bind = (++i <= argc && argv[i] ~ /^127\.0\.0\.1:[0-9]+$/) ? 1 : 0 }
+        else if (substr(a, 1, 12) == "--bind-addr=") { bind = (substr(a, 13) ~ /^127\.0\.0\.1:[0-9]+$/) ? 1 : 0 }
+        else if (a == "--user-data-dir" || substr(a, 1, 16) == "--user-data-dir=") {
+          val = (a == "--user-data-dir") ? (++i <= argc ? argv[i] : "") : substr(a, 17)
+          inst = (valid_udd(val, p1) || valid_udd(val, p2)) ? 1 : 0
+        }
+      }
+      exit (auth && bind && inst) ? 0 : 1
+    }
+  '
 }
 
 # Whether `path` names the executable this installer's server runs (including
@@ -1475,23 +1528,150 @@ signal_verified_pid() { # signal, pid, recorded_start
   SIGNALS_SENT=$((SIGNALS_SENT + 1))
 }
 
-# Whether any confirmed shim, child, or recorded group member is still alive
-# with its original start-time identity.
-any_verified_alive() { # shims_file, children_file, members_file
+# Whether any recorded process across the given 3-column (pid, pgid, start)
+# files (optionally prefixed with `group:` or `pid:`) is still alive with its
+# original start-time identity.
+any_verified_alive() { # [group:|pid:]file...
   ava_tab=$(printf '\t')
-  while IFS="$ava_tab" read -r ava_pid ava_start; do
-    [ -n "$ava_pid" ] || continue
-    same_proc_strict "$ava_pid" "$ava_start" && return 0
-  done <"$1"
-  while IFS="$ava_tab" read -r ava_pid ava_pgid ava_start; do
-    [ -n "$ava_pid" ] || continue
-    same_proc_strict "$ava_pid" "$ava_start" && return 0
-  done <"$2"
-  while IFS="$ava_tab" read -r ava_pid ava_pgid ava_start; do
-    [ -n "$ava_pid" ] || continue
-    same_proc_strict "$ava_pid" "$ava_start" && return 0
-  done <"$3"
+  for ava_arg in "$@"; do
+    case "$ava_arg" in
+      group:* | pid:*) ava_path=${ava_arg#*:} ;;
+      *) ava_path=$ava_arg ;;
+    esac
+    while IFS="$ava_tab" read -r ava_pid ava_pgid ava_start; do
+      [ -n "$ava_pid" ] || continue
+      same_proc_strict "$ava_pid" "$ava_start" && return 0
+    done <"$ava_path"
+  done
   return 1
+}
+
+# Record verified children and group members of `parent_pid` into 3-column
+# (pid, pgid, start) files. Re-checks live ppid/pgid AFTER reading each start
+# time, and only records group members whose group leader passed verification.
+record_family() { # parent_pid, children_spec, members_spec, children_file, members_file, initial_groups
+  rf_parent=$1; rf_children=$2; rf_members=$3; rf_cfile=$4; rf_mfile=$5; rf_groups=$6
+  if [ -n "$rf_children" ]; then
+    rf_old_ifs=$IFS
+    IFS=,
+    for rf_spec in $rf_children; do
+      [ -n "$rf_spec" ] || continue
+      rf_cpid=${rf_spec%%:*}
+      rf_cpgid=${rf_spec#*:}
+      rf_cstart=$(proc_start "$rf_cpid" || true)
+      [ -n "$rf_cstart" ] || continue
+      # Re-verify parent and process group AFTER reading start time.
+      rf_pair=$(proc_ppid_pgid "$rf_cpid" || true)
+      if [ "$rf_pair" = "$rf_parent $rf_cpgid" ]; then
+        printf '%s\t%s\t%s\n' "$rf_cpid" "$rf_cpgid" "$rf_cstart" >>"$rf_cfile"
+        if [ -n "$rf_cpgid" ] && [ "$rf_cpgid" = "$rf_cpid" ] && [ "$rf_cpgid" -gt 1 ] && [ "$rf_cpgid" != "$MY_PGID" ]; then
+          rf_groups="${rf_groups} ${rf_cpgid} "
+        fi
+      fi
+    done
+    IFS=$rf_old_ifs
+  fi
+  if [ -n "$rf_members" ]; then
+    rf_old_ifs=$IFS
+    IFS=,
+    for rf_mspec in $rf_members; do
+      [ -n "$rf_mspec" ] || continue
+      rf_mpid=${rf_mspec%%:*}
+      rf_mpgid=${rf_mspec#*:}
+      # Only record group members whose group leader passed verification.
+      case "$rf_groups" in *" $rf_mpgid "*) ;; *) continue ;; esac
+      rf_mstart=$(proc_start "$rf_mpid" || true)
+      [ -n "$rf_mstart" ] || continue
+      # Re-verify process group AFTER reading start time.
+      rf_cur_pgid=$(proc_pgid "$rf_mpid" || true)
+      if [ "$rf_cur_pgid" = "$rf_mpgid" ]; then
+        printf '%s\t%s\t%s\n' "$rf_mpid" "$rf_mpgid" "$rf_mstart" >>"$rf_mfile"
+      fi
+    done
+    IFS=$rf_old_ifs
+  fi
+}
+
+# One signal pass (TERM or KILL) over tagged 3-column files (`group:<file>`
+# signals verified group leaders as `-pgid`, `pid:<file>` signals individual
+# pids while skipping groups already signalled in this pass).
+signal_recorded_pass() { # signal, tagged_file...
+  srp_sig=$1
+  shift
+  srp_tab=$(printf '\t')
+  SIGNALED_GROUPS=""
+  for srp_spec in "$@"; do
+    srp_mode=${srp_spec%%:*}
+    srp_path=${srp_spec#*:}
+    while IFS="$srp_tab" read -r srp_pid srp_pgid srp_start; do
+      [ -n "$srp_pid" ] || continue
+      case "$SIGNALED_GROUPS" in *" $srp_pgid "*) continue ;; esac
+      if [ "$srp_mode" = group ]; then
+        signal_verified_child "$srp_sig" "$srp_pid" "$srp_pgid" "$srp_start" "$MY_PGID"
+      else
+        signal_verified_pid "$srp_sig" "$srp_pid" "$srp_start"
+      fi
+    done <"$srp_path"
+  done
+}
+
+warn_cs_left_running() { # pids, note
+  wcl_cmd=kill; wcl_note=${2:+; $2}
+  warn "VS Code (code-server) is still running (pid $1$wcl_note) and has no password: anyone using this computer can open it. Stop it with: $wcl_cmd $1"
+}
+
+warn_cs_check_failed() { # reason
+  wcf_ps=ps
+  warn "VS Code opened from Droppen may still be running ($1) and has no password; find it with: $wcf_ps -ww -eo pid,args | grep code-server"
+}
+
+# Stop recorded processes in the caller-supplied order: TERM, wait up to 2s,
+# escalate to KILL if any verified process remains, wait up to 1s, and report.
+stop_recorded() { # desc, kind(shim|code-server), tagged_file...
+  sr_desc=$1; sr_kind=$2
+  shift 2
+  say "Stopping $sr_desc from instance $INSTANCE..."
+  SIGNALS_SENT=0
+
+  signal_recorded_pass TERM "$@"
+
+  sr_i=0
+  while [ "$sr_i" -lt 20 ]; do
+    any_verified_alive "$@" || break
+    sr_i=$((sr_i + 1))
+    sleep 0.1
+  done
+
+  if any_verified_alive "$@"; then
+    signal_recorded_pass KILL "$@"
+    sr_i=0
+    while [ "$sr_i" -lt 10 ]; do
+      any_verified_alive "$@" || break
+      sr_i=$((sr_i + 1))
+      sleep 0.1
+    done
+  fi
+
+  sr_tab=$(printf '\t')
+  still_alive=""
+  for sr_spec in "$@"; do
+    sr_path=${sr_spec#*:}
+    while IFS="$sr_tab" read -r sr_pid sr_pgid sr_start; do
+      [ -n "$sr_pid" ] || continue
+      if same_proc_strict "$sr_pid" "$sr_start"; then still_alive="${still_alive:+$still_alive }$sr_pid"; fi
+    done <"$sr_path"
+  done
+  if [ -n "$still_alive" ]; then
+    if [ "$sr_kind" = code-server ]; then
+      warn_cs_left_running "$still_alive" ""
+    else
+      warn "some processes from instance $INSTANCE did not exit (pids: $still_alive)"
+    fi
+  elif [ "$SIGNALS_SENT" -eq 0 ]; then
+    warn "could not verify or signal $sr_desc from instance $INSTANCE (already exited or changed identity)"
+  else
+    say "Stopped $sr_desc from instance $INSTANCE"
+  fi
 }
 
 # Stop detached `pty-shim` (terminals) and `session-shim` (agent sessions) that
@@ -1794,47 +1974,8 @@ stop_instance_shims() {
             continue
           fi
         fi
-        printf '%s\t%s\n' "$pid" "$sstart" >>"$shims_file"
-        confirmed_groups=""
-        if [ -n "$children_spec" ]; then
-          old_ifs=$IFS
-          IFS=,
-          for spec in $children_spec; do
-            [ -n "$spec" ] || continue
-            cpid=${spec%%:*}
-            cpgid=${spec#*:}
-            cstart=$(proc_start "$cpid" || true)
-            [ -n "$cstart" ] || continue
-            # Re-verify parent and process group AFTER reading start time.
-            cur_pair=$(proc_ppid_pgid "$cpid" || true)
-            if [ "$cur_pair" = "$pid $cpgid" ]; then
-              printf '%s\t%s\t%s\n' "$cpid" "$cpgid" "$cstart" >>"$children_file"
-              if [ -n "$cpgid" ] && [ "$cpgid" = "$cpid" ] && [ "$cpgid" -gt 1 ] && [ "$cpgid" != "$MY_PGID" ]; then
-                confirmed_groups="${confirmed_groups} ${cpgid} "
-              fi
-            fi
-          done
-          IFS=$old_ifs
-        fi
-        if [ -n "$members_spec" ]; then
-          old_ifs=$IFS
-          IFS=,
-          for mspec in $members_spec; do
-            [ -n "$mspec" ] || continue
-            mpid=${mspec%%:*}
-            mpgid=${mspec#*:}
-            # Only record group members whose group leader passed verification.
-            case "$confirmed_groups" in *" $mpgid "*) ;; *) continue ;; esac
-            mstart=$(proc_start "$mpid" || true)
-            [ -n "$mstart" ] || continue
-            # Re-verify process group AFTER reading start time.
-            cur_mpgid=$(proc_pgid "$mpid" || true)
-            if [ "$cur_mpgid" = "$mpgid" ]; then
-              printf '%s\t%s\t%s\n' "$mpid" "$mpgid" "$mstart" >>"$members_file"
-            fi
-          done
-          IFS=$old_ifs
-        fi
+        printf '%s\t0\t%s\n' "$pid" "$sstart" >>"$shims_file"
+        record_family "$pid" "$children_spec" "$members_spec" "$children_file" "$members_file" ""
         if [ "$kind" = pty ]; then
           pty_count=$((pty_count + 1))
         else
@@ -1849,81 +1990,10 @@ stop_instance_shims() {
 
   if [ -s "$shims_file" ]; then
     desc=$(shim_count_label "$pty_count" "$ses_count")
-    say "Stopping $desc from instance $INSTANCE..."
-    SIGNALS_SENT=0
-
     # Signal verified children first (while shims are still alive and before any
     # reparenting), then recorded group members ONLY when their group leader was
-    # not signalled as a group (avoiding double TERM), then the shims themselves
-    # so they do not linger 15s. Re-check start-time identity before every signal.
-    SIGNALED_GROUPS=""
-    while IFS="$TAB" read -r cpid cpgid cstart; do
-      [ -n "$cpid" ] || continue
-      signal_verified_child TERM "$cpid" "$cpgid" "$cstart" "$MY_PGID"
-    done <"$children_file"
-    while IFS="$TAB" read -r mpid mpgid mstart; do
-      [ -n "$mpid" ] || continue
-      case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
-      signal_verified_pid TERM "$mpid" "$mstart"
-    done <"$members_file"
-    while IFS="$TAB" read -r spid sstart; do
-      [ -n "$spid" ] || continue
-      signal_verified_pid TERM "$spid" "$sstart"
-    done <"$shims_file"
-
-    # Wait up to 2s for graceful exit, then escalate to SIGKILL (interactive
-    # login shells ignore SIGTERM), re-checking start-time identity before every
-    # KILL so a reused pid is never signalled.
-    i=0
-    while [ "$i" -lt 20 ]; do
-      any_verified_alive "$shims_file" "$children_file" "$members_file" || break
-      i=$((i + 1))
-      sleep 0.1
-    done
-
-    if any_verified_alive "$shims_file" "$children_file" "$members_file"; then
-      SIGNALED_GROUPS=""
-      while IFS="$TAB" read -r cpid cpgid cstart; do
-        [ -n "$cpid" ] || continue
-        signal_verified_child KILL "$cpid" "$cpgid" "$cstart" "$MY_PGID"
-      done <"$children_file"
-      while IFS="$TAB" read -r mpid mpgid mstart; do
-        [ -n "$mpid" ] || continue
-        case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
-        signal_verified_pid KILL "$mpid" "$mstart"
-      done <"$members_file"
-      while IFS="$TAB" read -r spid sstart; do
-        [ -n "$spid" ] || continue
-        signal_verified_pid KILL "$spid" "$sstart"
-      done <"$shims_file"
-      i=0
-      while [ "$i" -lt 10 ]; do
-        any_verified_alive "$shims_file" "$children_file" "$members_file" || break
-        i=$((i + 1))
-        sleep 0.1
-      done
-    fi
-
-    still_alive=""
-    while IFS="$TAB" read -r spid sstart; do
-      [ -n "$spid" ] || continue
-      if same_proc_strict "$spid" "$sstart"; then still_alive="${still_alive:+$still_alive }$spid"; fi
-    done <"$shims_file"
-    while IFS="$TAB" read -r cpid cpgid cstart; do
-      [ -n "$cpid" ] || continue
-      if same_proc_strict "$cpid" "$cstart"; then still_alive="${still_alive:+$still_alive }$cpid"; fi
-    done <"$children_file"
-    while IFS="$TAB" read -r mpid mpgid mstart; do
-      [ -n "$mpid" ] || continue
-      if same_proc_strict "$mpid" "$mstart"; then still_alive="${still_alive:+$still_alive }$mpid"; fi
-    done <"$members_file"
-    if [ -n "$still_alive" ]; then
-      warn "some processes from instance $INSTANCE did not exit (pids: $still_alive)"
-    elif [ "$SIGNALS_SENT" -eq 0 ]; then
-      warn "could not verify or signal any of the $desc from instance $INSTANCE (they may have already exited or changed identity)"
-    else
-      say "Stopped $desc from instance $INSTANCE"
-    fi
+    # not signalled as a group, then the shims themselves so they do not linger 15s.
+    stop_recorded "$desc" shim "group:$children_file" "pid:$members_file" "pid:$shims_file"
   fi
 
   while IFS="$TAB" read -r kind pid; do
@@ -1939,19 +2009,6 @@ stop_instance_shims() {
   cleanup_uninstall_tmp
 }
 
-# Whether any confirmed code-server leader, child, or recorded group member is
-# still alive with its original start-time identity.
-any_verified_cs_alive() { # leaders_file, children_file, members_file
-  avc_tab=$(printf '\t')
-  for avc_file in "$1" "$2" "$3"; do
-    while IFS="$avc_tab" read -r avc_pid avc_pgid avc_start; do
-      [ -n "$avc_pid" ] || continue
-      same_proc_strict "$avc_pid" "$avc_start" && return 0
-    done <"$avc_file"
-  done
-  return 1
-}
-
 # Stop detached `code-server` (VS Code) instances that outlive the service by
 # design (`process_group(0)` + `kill_on_drop(false)` in droppen-workbench) —
 # only for THIS user and THIS instance (`--user-data-dir <inst>/apps/<id>`,
@@ -1960,17 +2017,26 @@ any_verified_cs_alive() { # leaders_file, children_file, members_file
 # proven are left alone (and unverified matches for this instance are reported
 # via warning). Best-effort and non-interactive, matching `stop_instance_shims`.
 stop_instance_code_servers() {
-  command -v ps >/dev/null 2>&1 || return 0
+  if ! command -v ps >/dev/null 2>&1; then
+    warn_cs_check_failed "ps is not available"
+    return 0
+  fi
   MY_UID=$(id -u)
   MY_PGID=$(ps -o pgid= -p "$$" 2>/dev/null | tr -dc '0-9' || true)
   INSTANCE_DIR=$DATA_DIR/instances/$INSTANCE
   REAL_DATA_DIR=$(real_dir "$DATA_DIR" || printf '%s' "$DATA_DIR")
   REAL_INSTANCE_DIR=$REAL_DATA_DIR/instances/$INSTANCE
+  CS_HOME1=${HOME:-}
+  CS_HOME2=$(real_dir "$CS_HOME1" 2>/dev/null || true)
+  CS_HOME3=""
+  case "$DATA_DIR" in
+    */.local/share/remote-hand) CS_HOME3=${DATA_DIR%/.local/share/remote-hand} ;;
+  esac
 
   UNINSTALL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/droppen-uninstall-apps.XXXXXX" 2>/dev/null || true)
   if [ -z "$UNINSTALL_TMP" ] || [ ! -d "$UNINSTALL_TMP" ]; then
     UNINSTALL_TMP=""
-    warn "could not create a temporary directory to check running VS Code (code-server) instances; continuing uninstall"
+    warn_cs_check_failed "could not create a temporary directory"
     return 0
   fi
 
@@ -1981,7 +2047,7 @@ stop_instance_code_servers() {
   uncertain_tmp=$UNINSTALL_TMP/uncertain
   self_tmp=$UNINSTALL_TMP/self
   if ! (printf '' >"$leaders_file" && printf '' >"$children_file" && printf '' >"$members_file" && printf '' >"$uncertain_tmp" && printf '' >"$self_tmp") 2>/dev/null; then
-    warn "could not create temporary files to check running VS Code (code-server) instances; continuing uninstall"
+    warn_cs_check_failed "could not create temporary files"
     cleanup_uninstall_tmp
     return 0
   fi
@@ -1993,7 +2059,24 @@ stop_instance_code_servers() {
     CS_INST1="$INSTANCE_DIR" \
     CS_INST2="$REAL_INSTANCE_DIR" \
     CS_INSTANCE="$INSTANCE" \
+    CS_HOME1="$CS_HOME1" \
+    CS_HOME2="$CS_HOME2" \
+    CS_HOME3="$CS_HOME3" \
     awk '
+    function valid_tail(after, pref,    t) {
+      if (pref == "" || substr(after, 1, length(pref)) != pref) return 0
+      t = substr(after, length(pref) + 1); sub(/[ \t].*$/, "", t)
+      return (t != "" && t != "." && t != ".." && index(t, "/") == 0)
+    }
+    function add_uncertain(p, msg) { uncertain[p] = msg; uncertain_order[++n_uncertain] = p }
+    function replace_prefix(str, pref,    pos, p) {
+      if (pref == "" || pref == "/") return str
+      p = pref; sub(/\/+$/, "", p)
+      if (p == "") return str
+      p = p "/"
+      while ((pos = index(str, p)) > 0) str = substr(str, 1, pos - 1) "/H/" substr(str, pos + length(p))
+      return str
+    }
     BEGIN {
       my_uid = ENVIRON["CS_MY_UID"]
       my_pid = ENVIRON["CS_MY_PID"]
@@ -2001,6 +2084,9 @@ stop_instance_code_servers() {
       inst1 = ENVIRON["CS_INST1"]
       inst2 = ENVIRON["CS_INST2"]
       inst_name = ENVIRON["CS_INSTANCE"]
+      home1 = ENVIRON["CS_HOME1"]
+      home2 = ENVIRON["CS_HOME2"]
+      home3 = ENVIRON["CS_HOME3"]
       pref1 = inst1 "/apps/"
       pref2 = (inst2 != "" && inst2 != inst1) ? (inst2 "/apps/") : ""
       rel_suf = "/.local/share/remote-hand/instances/" inst_name "/apps/"
@@ -2044,58 +2130,52 @@ stop_instance_code_servers() {
         if (udd_pos == 0) continue
 
         after = substr(padded, udd_pos + udd_len)
-        inst_ok = 0
+        inst_ok = (valid_tail(after, pref1) || valid_tail(after, pref2)) ? 1 : 0
         mangled_inst = 0
-        if (substr(after, 1, length(pref1)) == pref1) {
-          tail = substr(after, length(pref1) + 1)
-          sub(/[ \t].*$/, "", tail)
-          if (tail != "" && tail != "." && tail != ".." && index(tail, "/") == 0) inst_ok = 1
-        } else if (pref2 != "" && substr(after, 1, length(pref2)) == pref2) {
-          tail = substr(after, length(pref2) + 1)
-          sub(/[ \t].*$/, "", tail)
-          if (tail != "" && tail != "." && tail != ".." && index(tail, "/") == 0) inst_ok = 1
-        } else {
+        if (!inst_ok) {
           next_opt = index(after, " --")
           udd_chunk = (next_opt > 0) ? substr(after, 1, next_opt - 1) : after
           sub(/[ \t]+$/, "", udd_chunk)
           suf_pos = index(udd_chunk, rel_suf)
-          if (suf_pos > 0) {
-            suf_tail = substr(udd_chunk, suf_pos + length(rel_suf))
-            sub(/[ \t].*$/, "", suf_tail)
-            if (suf_tail != "" && suf_tail != "." && suf_tail != ".." && index(suf_tail, "/") == 0) {
-              mangled_inst = 1
-            }
-          }
+          if (suf_pos > 0 && valid_tail(substr(udd_chunk, suf_pos), rel_suf)) mangled_inst = 1
         }
         if (!inst_ok && !mangled_inst) continue
 
-        opt_pos = index(padded, " --")
-        head = (opt_pos > 0) ? substr(padded, 1, opt_pos) : padded
-        has_cs_name = (head ~ /(^|[\/ \t])code-server([\/ \t.-]|$)/) ? 1 : 0
+        # Strip HOME prefixes before finding the first ` --` option so a HOME
+        # with spaces or ` --` still parses as at most two leading tokens.
+        norm_args = replace_prefix(args, home1)
+        norm_args = replace_prefix(norm_args, home2)
+        norm_args = replace_prefix(norm_args, home3)
+        norm_padded = " " norm_args " "
+        opt_pos = index(norm_padded, " --")
+        head = (opt_pos > 0) ? substr(norm_padded, 1, opt_pos - 1) : norm_padded
+        sub(/^[ \t]+/, "", head)
+        sub(/[ \t]+$/, "", head)
+        n_head = split(head, htok, /[ \t]+/)
+        has_cs_name = 0
+        if (n_head == 1 || n_head == 2) {
+          base = htok[1]
+          sub(/^.*\//, "", base)
+          if (n_head == 1) {
+            if (base == "code-server") has_cs_name = 1
+          } else if ((base == "node" || base == "nodejs" || base == "code-server" || base == "sh" || base == "bash" || base == "dash") && htok[2] ~ /(^|[\/._-])code-server([\/._-]|$)/) {
+            has_cs_name = 1
+          }
+        }
         has_auth_none = (index(padded, " --auth none ") > 0 || index(padded, " --auth=none ") > 0) ? 1 : 0
         has_loopback = (padded ~ /[ \t]--bind-addr([ \t]+|=)127\.0\.0\.1:[0-9]+[ \t]/) ? 1 : 0
         flags_ok = (has_auth_none && has_loopback) ? 1 : 0
 
         if (inst_ok && has_cs_name && flags_ok && conflict == "") {
-          matched[pid] = 1
-          n_matched++
-          matched_order[n_matched] = pid
+          matched[pid] = 1; matched_order[++n_matched] = pid
         } else if (inst_ok && has_cs_name && flags_ok && conflict != "") {
-          uncertain[pid] = conflict
-          n_uncertain++
-          uncertain_order[n_uncertain] = pid
+          add_uncertain(pid, conflict)
         } else if (inst_ok && has_cs_name && !flags_ok) {
-          uncertain[pid] = "missing expected --bind-addr 127.0.0.1:<port> or --auth none flags"
-          n_uncertain++
-          uncertain_order[n_uncertain] = pid
+          add_uncertain(pid, "missing expected --bind-addr 127.0.0.1:<port> or --auth none flags")
         } else if (inst_ok && !has_cs_name && flags_ok) {
-          uncertain[pid] = "could not confirm code-server executable"
-          n_uncertain++
-          uncertain_order[n_uncertain] = pid
-        } else if (mangled_inst && has_cs_name && flags_ok) {
-          uncertain[pid] = "could not verify full path"
-          n_uncertain++
-          uncertain_order[n_uncertain] = pid
+          add_uncertain(pid, "could not confirm code-server executable")
+        } else if (mangled_inst) {
+          add_uncertain(pid, "could not verify full path")
         }
       }
 
@@ -2159,7 +2239,7 @@ stop_instance_code_servers() {
       }
     }
   ' >"$cs_tmp"; then
-    warn "could not inspect running VS Code (code-server) instances; continuing uninstall"
+    warn_cs_check_failed "could not inspect running processes"
     cleanup_uninstall_tmp
     return 0
   fi
@@ -2176,14 +2256,31 @@ stop_instance_code_servers() {
         snap_args=$f6
         [ "$children_spec" != - ] || children_spec=""
         [ "$members_spec" != - ] || members_spec=""
-        # Record start time FIRST, then re-verify live command line and pgid
-        # so a pid reused between the snapshot and here is never signalled.
+        # Record start time FIRST, then re-verify live command line (and NUL-
+        # delimited /proc/<pid>/cmdline on Linux) and pgid so a pid reused
+        # between the snapshot and here is never signalled.
         sstart=$(proc_start "$pid" || true)
         if [ -z "$sstart" ]; then
           if pid_alive "$pid"; then
             printf '%s\tcould not read start time\n' "$pid" >>"$uncertain_tmp"
           fi
           continue
+        fi
+        if [ "$OS" = linux ]; then
+          cs_cmdline=$(proc_cmdline_file "$pid")
+          if [ -r "$cs_cmdline" ]; then
+            if ! verify_cs_cmdline "$cs_cmdline" "$INSTANCE_DIR" "$REAL_INSTANCE_DIR"; then
+              if pid_alive "$pid"; then
+                printf '%s\tcould not confirm code-server executable from /proc/%s/cmdline\n' "$pid" "$pid" >>"$uncertain_tmp"
+              fi
+              continue
+            fi
+          elif [ "$cs_cmdline" = "/proc/$pid/cmdline" ] && [ -e "/proc/$pid" ]; then
+            if pid_alive "$pid"; then
+              printf '%s\tcould not read /proc/%s/cmdline\n' "$pid" "$pid" >>"$uncertain_tmp"
+            fi
+            continue
+          fi
         fi
         cur_args=$(proc_args "$pid" || true)
         if [ -z "$cur_args" ] || [ "$cur_args" != "$snap_args" ]; then
@@ -2200,46 +2297,11 @@ stop_instance_code_servers() {
           continue
         fi
         printf '%s\t%s\t%s\n' "$pid" "$spgid" "$sstart" >>"$leaders_file"
-        confirmed_groups=""
+        leader_group=""
         if [ -n "$spgid" ] && [ "$spgid" = "$pid" ] && [ "$spgid" -gt 1 ] && [ "$spgid" != "$MY_PGID" ]; then
-          confirmed_groups="${confirmed_groups} ${spgid} "
+          leader_group=" ${spgid} "
         fi
-        if [ -n "$children_spec" ]; then
-          old_ifs=$IFS
-          IFS=,
-          for spec in $children_spec; do
-            [ -n "$spec" ] || continue
-            cpid=${spec%%:*}
-            cpgid=${spec#*:}
-            cstart=$(proc_start "$cpid" || true)
-            [ -n "$cstart" ] || continue
-            cur_pair=$(proc_ppid_pgid "$cpid" || true)
-            if [ "$cur_pair" = "$pid $cpgid" ]; then
-              printf '%s\t%s\t%s\n' "$cpid" "$cpgid" "$cstart" >>"$children_file"
-              if [ -n "$cpgid" ] && [ "$cpgid" = "$cpid" ] && [ "$cpgid" -gt 1 ] && [ "$cpgid" != "$MY_PGID" ]; then
-                confirmed_groups="${confirmed_groups} ${cpgid} "
-              fi
-            fi
-          done
-          IFS=$old_ifs
-        fi
-        if [ -n "$members_spec" ]; then
-          old_ifs=$IFS
-          IFS=,
-          for mspec in $members_spec; do
-            [ -n "$mspec" ] || continue
-            mpid=${mspec%%:*}
-            mpgid=${mspec#*:}
-            case "$confirmed_groups" in *" $mpgid "*) ;; *) continue ;; esac
-            mstart=$(proc_start "$mpid" || true)
-            [ -n "$mstart" ] || continue
-            cur_mpgid=$(proc_pgid "$mpid" || true)
-            if [ "$cur_mpgid" = "$mpgid" ]; then
-              printf '%s\t%s\t%s\n' "$mpid" "$mpgid" "$mstart" >>"$members_file"
-            fi
-          done
-          IFS=$old_ifs
-        fi
+        record_family "$pid" "$children_spec" "$members_spec" "$children_file" "$members_file" "$leader_group"
         cs_count=$((cs_count + 1)) ;;
       SELF)
         printf '%s\n' "$pid" >>"$self_tmp" ;;
@@ -2249,85 +2311,21 @@ stop_instance_code_servers() {
   done <"$cs_tmp"
 
   if [ -s "$leaders_file" ]; then
-    if [ "$cs_count" -eq 1 ]; then
-      desc="1 VS Code (code-server) instance"
-    else
-      desc="$cs_count VS Code (code-server) instances"
-    fi
-    say "Stopping $desc from instance $INSTANCE..."
-    SIGNALS_SENT=0
-
-    SIGNALED_GROUPS=""
-    while IFS="$TAB" read -r spid spgid sstart; do
-      [ -n "$spid" ] || continue
-      signal_verified_child TERM "$spid" "$spgid" "$sstart" "$MY_PGID"
-    done <"$leaders_file"
-    while IFS="$TAB" read -r cpid cpgid cstart; do
-      [ -n "$cpid" ] || continue
-      case "$SIGNALED_GROUPS" in *" $cpgid "*) continue ;; esac
-      signal_verified_child TERM "$cpid" "$cpgid" "$cstart" "$MY_PGID"
-    done <"$children_file"
-    while IFS="$TAB" read -r mpid mpgid mstart; do
-      [ -n "$mpid" ] || continue
-      case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
-      signal_verified_pid TERM "$mpid" "$mstart"
-    done <"$members_file"
-
-    i=0
-    while [ "$i" -lt 20 ]; do
-      any_verified_cs_alive "$leaders_file" "$children_file" "$members_file" || break
-      i=$((i + 1))
-      sleep 0.1
-    done
-
-    if any_verified_cs_alive "$leaders_file" "$children_file" "$members_file"; then
-      SIGNALED_GROUPS=""
-      while IFS="$TAB" read -r spid spgid sstart; do
-        [ -n "$spid" ] || continue
-        signal_verified_child KILL "$spid" "$spgid" "$sstart" "$MY_PGID"
-      done <"$leaders_file"
-      while IFS="$TAB" read -r cpid cpgid cstart; do
-        [ -n "$cpid" ] || continue
-        case "$SIGNALED_GROUPS" in *" $cpgid "*) continue ;; esac
-        signal_verified_child KILL "$cpid" "$cpgid" "$cstart" "$MY_PGID"
-      done <"$children_file"
-      while IFS="$TAB" read -r mpid mpgid mstart; do
-        [ -n "$mpid" ] || continue
-        case "$SIGNALED_GROUPS" in *" $mpgid "*) continue ;; esac
-        signal_verified_pid KILL "$mpid" "$mstart"
-      done <"$members_file"
-      i=0
-      while [ "$i" -lt 10 ]; do
-        any_verified_cs_alive "$leaders_file" "$children_file" "$members_file" || break
-        i=$((i + 1))
-        sleep 0.1
-      done
-    fi
-
-    still_alive=""
-    for chk_file in "$leaders_file" "$children_file" "$members_file"; do
-      while IFS="$TAB" read -r chk_pid chk_pgid chk_start; do
-        [ -n "$chk_pid" ] || continue
-        if same_proc_strict "$chk_pid" "$chk_start"; then still_alive="${still_alive:+$still_alive }$chk_pid"; fi
-      done <"$chk_file"
-    done
-    if [ -n "$still_alive" ]; then
-      warn "some VS Code (code-server) processes from instance $INSTANCE did not exit (pids: $still_alive)"
-    elif [ "$SIGNALS_SENT" -eq 0 ]; then
-      warn "could not verify or signal any of the $desc from instance $INSTANCE (they may have already exited or changed identity)"
-    else
-      say "Stopped $desc from instance $INSTANCE"
-    fi
+    desc="$cs_count VS Code (code-server) instances"
+    [ "$cs_count" -ne 1 ] || desc="1 VS Code (code-server) instance"
+    # Signal code-server leaders first (signalling their process group when
+    # they lead one), then children, then any unreached group members.
+    stop_recorded "$desc" code-server "group:$leaders_file" "group:$children_file" "pid:$members_file"
   fi
 
   while IFS="$TAB" read -r pid; do
     [ -n "$pid" ] || continue
-    warn "left VS Code (code-server) pid $pid running (this uninstall is running inside it)"
+    warn_cs_left_running "$pid" "this uninstall is running inside it"
   done <"$self_tmp"
 
   while IFS="$TAB" read -r pid reason; do
     [ -n "$pid" ] || continue
-    warn "left unverified VS Code (code-server) process pid $pid running ($reason); stop it manually if it belongs to this install"
+    warn_cs_left_running "$pid" "left unverified: $reason"
   done <"$uncertain_tmp"
 
   cleanup_uninstall_tmp
@@ -2361,7 +2359,7 @@ do_uninstall() {
   step "Uninstalling $LABEL"
   service_stop
   stop_instance_shims || warn "could not check running terminals/sessions; continuing uninstall"
-  stop_instance_code_servers || warn "could not check running VS Code (code-server) instances; continuing uninstall"
+  stop_instance_code_servers || warn_cs_check_failed "could not inspect running processes"
   if [ -n "$CONFLICT" ] && [ -e "$BIN" ]; then
     say "Kept $BIN: $CONFLICT."
   else
