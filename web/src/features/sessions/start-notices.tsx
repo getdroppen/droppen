@@ -5,7 +5,7 @@
 import { useTranslation } from "react-i18next";
 import { MachineLink } from "@/app/machine-route";
 import { Notice } from "@/components/notice";
-import { localLoginHint } from "@/features/accounts/account-picker";
+import { LocalLoginHint } from "@/features/accounts/account-picker";
 import { agentsSearch, agoKey } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 import type { SessionSource } from "./new-session-flow";
@@ -41,13 +41,10 @@ export function StartNotices({
       )}
       {localSignedOut && source !== "acp" && (
         <Notice signal="warn" local>
-          {localLoginHint(source, t)}
-          {others && (
-            <>
-              {" — "}
-              {t("or pick an account below")}
-            </>
-          )}
+          <LocalLoginHint
+            provider={source}
+            suffix={others ? t("or pick an account below") : undefined}
+          />
         </Notice>
       )}
       {failing && (

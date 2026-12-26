@@ -14,7 +14,7 @@ import { SelectField } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { MachineLink } from "@/app/machine-route";
-import { localLoginHint } from "@/features/accounts/account-picker";
+import { LocalLoginHint } from "@/features/accounts/account-picker";
 import {
   accountsForProvider,
   isLocalAccountSignedOut,
@@ -395,7 +395,7 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
       )}
       {runsSignedOut && (
         <div data-signal="warn" data-local-signed-out="" className="font-mono text-2xs text-warn-fg">
-          {localLoginHint(source, t)}
+          <LocalLoginHint provider={source} />
         </div>
       )}
 
