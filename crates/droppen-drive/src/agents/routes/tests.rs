@@ -29,6 +29,8 @@ use crate::composer_prefs::ComposerChoice;
 use crate::routes::{answer_question, send_message, AnswerQuestion, AnswerValue, QuestionPath, SendMessage};
 use crate::Drive;
 
+/// `[agents] approvals`, on and off.
+mod approvals;
 /// A send's delivery, settled whatever becomes of its caller.
 mod delivery;
 /// Who hears that a schedule's runs fail, and what archiving a session leaves
@@ -1226,6 +1228,7 @@ async fn start_session_ignores_hops_and_each_caller_stays_held_to_its_start_quot
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     state.drive.agents.record_hop_for_test(Source::Claude, "boss", 40, Instant::now());
     let start = |caller: String| {
@@ -1908,6 +1911,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
 
     cfg.lock().unwrap().fail_start = true;
@@ -2310,6 +2314,7 @@ async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     for i in 2..=5 {
         let req_id = format!("q-rate-{i}");
@@ -2869,6 +2874,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         max_scheduled_starts_per_hour: None,
         max_scheduled_messages_per_hour: None,
         schedules: droppen_http::config::AgentSchedules::Manage,
+        approvals: droppen_http::config::AgentApprovals::On,
     });
     let env = |block: &str| Credential::Env(droppen_base::env_block::parse_env_block(block).expect("env block"));
     let accounts = &state.drive.accounts;

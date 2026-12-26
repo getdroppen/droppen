@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use droppen_http::config::{
-    AgentSchedules, AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
+    AgentApprovals, AgentSchedules, AgentsSettings, DEFAULT_AGENT_MAX_ACTIVE_SPAWNED, DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
     DEFAULT_AGENT_MAX_SCHEDULED_MESSAGES_PER_HOUR, DEFAULT_AGENT_MAX_SCHEDULED_STARTS_PER_HOUR, DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
 };
 use droppen_sessions::attention::seen::key_of;
@@ -25,9 +25,13 @@ use super::store::{AgentAccount, LOCAL_LOGIN_MARKER};
 
 mod schedule_envelope;
 mod scheduled_messages;
+mod switches;
 
 pub use schedule_envelope::{wrap_schedule_failure, wrap_schedule_prompt, wrap_scheduled_message, ScheduleEnvelope, ScheduledRun};
 pub(super) use scheduled_messages::ScheduledMessageReservation;
+pub(super) use switches::RefusalRecord;
+#[cfg(test)]
+pub(super) use switches::REFUSALS_KEPT;
 
 /// Maximum messages one caller may send to the same target inside [`RATE_WINDOW`].
 const RATE_LIMIT_MAX: usize = 6;
@@ -61,6 +65,8 @@ pub struct AgentsLimits {
     pub max_scheduled_messages_per_hour: Option<usize>,
     /// What sessions may do with schedules.
     pub schedules: AgentSchedules,
+    /// Whether sessions may approve for a person.
+    pub approvals: AgentApprovals,
 }
 
 impl Default for AgentsLimits {
@@ -77,6 +83,7 @@ impl Default for AgentsLimits {
             max_scheduled_messages_per_hour: (DEFAULT_AGENT_MAX_SCHEDULED_MESSAGES_PER_HOUR > 0)
                 .then_some(DEFAULT_AGENT_MAX_SCHEDULED_MESSAGES_PER_HOUR as usize),
             schedules: AgentSchedules::Manage,
+            approvals: AgentApprovals::On,
         }
     }
 }
@@ -90,6 +97,7 @@ impl From<&AgentsSettings> for AgentsLimits {
             max_scheduled_starts_per_hour: settings.max_scheduled_starts_per_hour(),
             max_scheduled_messages_per_hour: settings.max_scheduled_messages_per_hour(),
             schedules: settings.schedules(),
+            approvals: settings.approvals(),
         }
     }
 }
@@ -132,6 +140,7 @@ impl BusState {
 pub struct AgentsBus {
     state: Mutex<BusState>,
     scheduled_messages: scheduled_messages::ScheduledMessages,
+    refusals: switches::Refusals,
     /// Sends made under an idempotency key.
     pub(crate) keyed: super::routes::KeyedSends,
 }
@@ -451,12 +460,7 @@ impl AgentsBus {
     pub fn configure(&self, settings: &AgentsSettings) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.limits = AgentsLimits::from(settings);
-        if let Some(word) = settings.unknown_schedules() {
-            tracing::warn!(
-                schedules = word,
-                "[agents] schedules is none of manage, read and off; sessions get no schedule tools"
-            );
-        }
+        switches::log(settings);
     }
 
     /// Update runtime quota limits directly.

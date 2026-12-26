@@ -140,6 +140,10 @@ pub struct AgentsSettings {
     /// log. See [`AgentSchedules`].
     #[serde(default)]
     pub schedules: Option<String>,
+    /// Whether sessions may approve for a person: `on` (default) or `off`.
+    /// Anything else is `off`, and is said in the log. See [`AgentApprovals`].
+    #[serde(default)]
+    pub approvals: Option<String>,
 }
 
 /// What sessions may do with schedules, over the MCP tools. Schedules that are
@@ -170,6 +174,36 @@ impl AgentSchedules {
         [Self::Manage, Self::Read, Self::Off]
             .into_iter()
             .find(|access| word.trim().eq_ignore_ascii_case(access.as_str()))
+    }
+}
+
+/// Whether sessions may approve for a person, over the MCP tools: answer the
+/// permission prompts and the questions of other sessions, and start sessions
+/// that skip their CLI's permission checks. What a person answers or starts is
+/// not asked here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentApprovals {
+    /// They may, one prompt at a time.
+    #[default]
+    On,
+    /// They may not: a person does.
+    Off,
+}
+
+impl AgentApprovals {
+    /// The word for it in `[agents] approvals`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    /// What `word` says, or `None` when it is neither.
+    pub fn parse(word: &str) -> Option<Self> {
+        [Self::On, Self::Off]
+            .into_iter()
+            .find(|approvals| word.trim().eq_ignore_ascii_case(approvals.as_str()))
     }
 }
 
@@ -235,6 +269,20 @@ impl AgentsSettings {
     /// A `schedules` that is none of the three words, for the log.
     pub fn unknown_schedules(&self) -> Option<&str> {
         self.schedules.as_deref().filter(|word| AgentSchedules::parse(word).is_none())
+    }
+
+    /// Whether sessions may approve for a person. A word that is neither `on`
+    /// nor `off` is `off`: whoever wrote it wanted something other than the
+    /// default.
+    pub fn approvals(&self) -> AgentApprovals {
+        self.approvals
+            .as_deref()
+            .map_or(AgentApprovals::On, |word| AgentApprovals::parse(word).unwrap_or(AgentApprovals::Off))
+    }
+
+    /// An `approvals` that is neither word, for the log.
+    pub fn unknown_approvals(&self) -> Option<&str> {
+        self.approvals.as_deref().filter(|word| AgentApprovals::parse(word).is_none())
     }
 
     /// Configured per-caller per-minute `answer_*` cap, or `None` when unlimited.

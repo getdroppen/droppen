@@ -394,8 +394,21 @@ ticket 只活 60 秒。
 - `APP_AGENTS__STATUS_TURN_END_HOLD_MINUTES`（配置 `[agents] status_turn_end_hold_minutes`）：`reportTo` 的 `turn_end` 回执在等待子会话稳定时最多扣留多久，单位分钟，范围 `1..=1440`，默认 `5`（设 `0` 回落到默认 `5`；超过 `1440` 时按 `1440` 截断并记录一条 `warn` 日志）。旧键 `[agents] status_waiting_minutes`（`APP_AGENTS__STATUS_WAITING_MINUTES`）继续兼容：只写旧键时，以上两项均取旧键的值（旧键为 `0` 时关闭 `waiting` 回执、扣留上限保持默认 `5`；超过 `1440` 同样按 `1440` 截断并记录 `warn` 日志）。
 - `APP_AGENTS__STATUS_RECEIPT_MAX_DEPTH`（配置 `[agents] status_receipt_max_depth`）：无人参与的自动状态回执与跨会话消息链深度上限，默认 `100`，设 `0` 仅保留每对会话每分钟 6 条的速率限制。`subscribe_status` 的 `target` 传 `"*"` 可一次订阅本实例上所有可 `read_session` 且由 Droppen 驱动的会话（含之后新建的会话，不含自身），支持 `waiting`、`error`、`exit`（不支持 `turn_end`），并与单会话订阅、`reportTo` 默认回执叠加去重，按会话持久化在 `state.db` 中；`"*"` 与单会话订阅相互独立，对单个会话传 `[]` 不会停止通配订阅（需对 `"*"` 传 `[]` 退订）。通配订阅者归档期间不会收到投递尝试，取消归档后自动恢复。
 - `APP_AGENTS__SCHEDULES`（配置 `[agents] schedules`）：会话能对本实例的定时任务做什么。`manage`（默认）可以查看、新建、修改、删除和立即运行；`read` 只能查看任务和运行记录；`off` 完全不能，也不提供这些工具。写成别的词按 `off` 处理并记一条警告。服务端每次请求都会检查，所以对已经打开的会话同样有效；已有的任务照常触发。会话建的循环任务，相邻两次至少隔 5 分钟，插件建的也一样；会话立即运行任务，计入 `max_scheduled_starts_per_hour`（默认每小时 60 次）；发消息的任务不算在内，另有上限，见 `APP_AGENTS__MAX_SCHEDULED_MESSAGES_PER_HOUR`。
-  会话新建的任务，权限模式是危险的（`bypassPermissions`、`full-access`、`turbo`、`yolo` 等），或者 Droppen 不认识，任务会变成「待批准」；会话修改这类任务的提示词、目录、账号、权限、CLI、名称、结束条件，或让已完成、已到期的重新开始，也会退回「待批准」。待批准的任务到点不运行，立即运行也会被拒，直到有人在网页「设置 → 定时任务」顶部的「等你批准」分组里查看并批准，或登录后调用接口批准（`POST /api/schedules/{id}/approve`），或权限改成安全的。ACP agent 的权限模式由它自己定，Droppen 都不认识，所以会话只要写了就要批准，不写则不用。人自己新建或修改的任务不受影响。这一步防的是误建和被诱导，不是沙箱：以同一系统用户运行的进程本来就能改数据库或写 crontab；权限安全的任务，它的提示词仍可以让会话用 `start_session` 开一个危险权限的会话。
+  会话新建的任务，权限模式是危险的（`bypassPermissions`、`full-access`、`turbo`、`yolo` 等），或者 Droppen 不认识，任务会变成「待批准」；会话修改这类任务的提示词、目录、账号、权限、CLI、名称、结束条件，或让已完成、已到期的重新开始，也会退回「待批准」。待批准的任务到点不运行，立即运行也会被拒，直到有人在网页「设置 → 定时任务」顶部的「等你批准」分组里查看并批准，或登录后调用接口批准（`POST /api/schedules/{id}/approve`），或权限改成安全的。ACP agent 的权限模式由它自己定，Droppen 都不认识，所以会话只要写了就要批准，不写则不用。人自己新建或修改的任务不受影响。这一步防的是误建和被诱导，不是沙箱：以同一系统用户运行的进程本来就能改数据库或写 crontab；权限安全的任务，它的提示词仍可以让会话用 `start_session` 开一个危险权限的会话（`APP_AGENTS__APPROVALS` 为 `off` 时不行）。
   给已有会话发消息的任务不需要批准，不论目标是什么权限：任何会话本来就能用 `send_message` 发。待批准的任务改成发消息，就不再等批准；发消息的任务被会话改成危险权限的开会话任务，要重新批准，以前批准过也一样。
+- `APP_AGENTS__APPROVALS`（配置 `[agents] approvals`）：会话能不能替人批准。`on`（默认）时，会话可以回答同一台电脑上别的会话的权限确认和提问（只能允许一次或拒绝，不能回答自己的），也可以用 `start_session` 指明一个跳过检查的权限模式来开会话。`off` 时这两件事都只能由人做。写成别的词按 `off` 处理并记一条警告。
+  - **怎么关**：在那台电脑的 `~/configurations/application.toml` 里写下面两行（没有这个文件就新建），再重启 Droppen。终端、Claude Code 和 Codex 会话不受重启影响；别的 agent 正在跑的一轮会中断，下一条消息接着原会话继续。
+
+    ```toml
+    [agents]
+    approvals = "off"
+    ```
+
+    重启方法：桌面 App（macOS、Linux）在菜单栏或系统托盘的菜单里选「退出 Droppen」再打开，有这个图标时只关窗口不算退出；安装脚本装的，macOS 用 `launchctl kickstart -k gui/$(id -u)/app.droppen.server`，Linux 用 `systemctl --user restart droppen`，带 `--system` 装的用 `sudo systemctl restart droppen`。生效后，服务端日志里有一行 `[agents] approvals is off`。引号不能省：写成 `approvals = off` 或 `approvals = false`，服务端会起不来。
+    服务端从它启动时所在的目录读这个文件，上面几种装法都是你的主目录，所以对你在这台电脑上从主目录启动的每个 Droppen 服务端都有效。环境变量 `APP_AGENTS__APPROVALS=off` 效果相同，并且优先于文件；但桌面 App 不会把任何 `APP_*` 变量交给它的服务端，只能用文件。
+  - **关掉以后**：会话回答别人的权限确认或提问，允许和拒绝都会被拒（`403`），并被告知要由人处理；那条确认仍然开着，`list_pending` 照样能看到，人在网页和手机上照常回答。会话用 `start_session` 指明跳过检查的模式（`bypassPermissions`、`full-access`、`turbo` 等）或 Droppen 不认识的模式，也会被拒，什么都不会启动；不指明模式时照常用安全的默认模式。ACP agent 的模式都是它自己定的，Droppen 不认识，只有和「不指明」时相同的那个能用。服务端每次请求都会检查，所以对重启前就开着的会话同样有效。每次拒绝都记进审计表（实例 `state.db` 的 `agent_audit_log`），一个会话每分钟最多记 20 条，超出时再记一条说明后面的没有记。
+  - **定时任务**：会话建的危险任务，不管这里是开是关，都要等人批准（见上一条）。
+  - **它不是沙箱**，下面三件事拦不住：已经跳过检查的会话（你开的，或关掉之前别的会话开的）仍会照别的会话发来的消息做事；会话仍能中断或归档别的会话，对方开着的确认会随之作废，但不会因此放行；以同一系统用户运行的程序，包括会话自己执行的命令，本来就能改这个文件或数据库。
 - `APP_AGENTS__MAX_SCHEDULED_MESSAGES_PER_HOUR`（配置 `[agents] max_scheduled_messages_per_hour`）：所有定时任务合计，每小时最多给同一个会话发多少条消息，默认 `120`，设 `0` 不限。按收消息的会话计算，一个会话反复叫醒自己，不会占用别人的额度。超过上限的那次记为失败，写明原因，并照常触发手机的失败提醒。失败通知也是这样的一条消息，同样计数。同一个任务给同一个会话另有每分钟 6 条的固定上限。
 - `DROPPEN_ALLOWED_ORIGINS`:逗号分隔的额外可信 Origin;与请求同 host 的 Origin 自动信任。
 - `DROPPEN_ALLOWED_HOSTS`:逗号分隔的额外主机名(端口忽略)。服务端只回答发给这些名字的请求

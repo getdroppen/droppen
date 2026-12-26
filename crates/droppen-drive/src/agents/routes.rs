@@ -6,6 +6,7 @@
 //! rejected without an `AgentsGrant`), not a browser-facing REST API, so they
 //! deliberately stay out of the public `openapi.json` contract.
 
+mod approvals;
 pub(crate) mod deliver;
 mod keyed;
 mod lifecycle;

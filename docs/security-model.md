@@ -88,6 +88,71 @@ Droppen is in beta: its encryption design has had internal security reviews,
 not an external audit. Report a flaw privately, as
 [SECURITY.md](../SECURITY.md) describes.
 
+## Sessions that approve for you
+
+Droppen gives every session it runs tools to work with the other sessions on
+the same computer (`droppen-agents`). By default they let a session approve in
+your place:
+
+- it can answer another session's permission prompt or question. It can allow
+  a prompt once or deny it, never for good, and never one of its own;
+- it can start a session in a permission mode that skips every check
+  (`bypassPermissions`, `full-access`, `turbo` and the like) by naming that
+  mode.
+
+To keep both for people, create `~/configurations/application.toml` on that
+computer, or add this to it:
+
+```toml
+[agents]
+approvals = "off"
+```
+
+Then restart Droppen there. Terminals and Claude Code and Codex sessions keep
+running through that; a turn of any other agent is cut short, and its session
+goes on with your next message.
+
+| Installed with | Restart |
+|---|---|
+| the desktop app (macOS, Linux) | choose *Quit Droppen* in its menu bar or tray menu, then open it again; closing the window is not enough where that icon is there |
+| `install.sh` on macOS | `launchctl kickstart -k gui/$(id -u)/app.droppen.server` |
+| `install.sh` on Linux | `systemctl --user restart droppen` |
+| `install.sh --system` on Linux | `sudo systemctl restart droppen` |
+
+The server log then says `[agents] approvals is off`. The server reads the file
+from the directory it starts in, which is your home directory with each of
+these, so it holds for every Droppen server you run from there.
+`APP_AGENTS__APPROVALS=off` in the server's environment does the same and wins
+over the file, but the desktop app hands no `APP_*` variable on to its server.
+A word other than `on` and `off` counts as `off`, with a warning in the log.
+Keep the quotes: with `approvals = off` or `approvals = false` the server does
+not start.
+
+While it is off:
+
+- a session that answers another's prompt, to allow or to deny, is refused and
+  told that a person has to do it. The prompt stays open, sessions can still
+  see it, and you answer it in Droppen from any device, as before;
+- a session cannot start one in a mode that skips checks, or in one Droppen
+  does not know. That goes for any mode an ACP agent has of its own, except the
+  one its sessions start in anyway. Naming no mode gives a safe default, as
+  before;
+- each refusal is in the audit log (`agent_audit_log` in the instance's
+  `state.db`), up to 20 a minute for one session.
+
+A schedule that a session makes with such a mode waits for a person's approval
+whether this is on or off.
+
+This is not a sandbox. It does not stop:
+
+- a message to a session that skips its checks already, because you started it
+  that way or a session did before you turned this off: it still acts on what
+  other sessions send it;
+- a session that interrupts or archives another. That withdraws the other's
+  open prompts, and allows nothing;
+- a program that runs as you, a session's own commands included, from changing
+  this file or Droppen's database.
+
 ## Design documents
 
 In Chinese, apart from the Hub API:
