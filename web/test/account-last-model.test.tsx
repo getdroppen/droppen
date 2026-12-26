@@ -9,14 +9,26 @@ import { bootLiveTest, flush, noopSocket } from "./live-harness.js";
 
 const { first, openLocalMachine, createRoot, QueryClient, QueryClientProvider, router, MachineProvider, LOCAL, container } =
   await bootLiveTest({ queryBody: true });
+const { default: i18n } = await import("./i18n-all.js");
+const { I18nextProvider } = await import("react-i18next");
 const { createGlobalFeedStore, GlobalFeedContext } = await import("../src/app/global-feed.js");
+const { ACCOUNT_MODEL_LOOKUP_TIMEOUT_MS } = await import("../src/features/sessions/account-last-model.js");
 const { NewSessionView } = await import("../src/features/sessions/new-session-view.js");
 const { ChatHome } = await import("../src/features/chat/chat-home.js");
 const { ScheduleEditor } = await import("../src/features/schedule/editor/schedule-editor.js");
 const { newForm } = await import("../src/features/schedule/editor/editor-model.js");
-const { MODEL_FALLBACK } = await import("../src/features/sessions/composer-controls.js");
+const { MODEL_FALLBACK, ModelChangeNotice } = await import("../src/features/sessions/composer-controls.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
+const realSetTimeout = globalThis.setTimeout;
+const realFlush = (ms = 25) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+async function realUntil(label: string, pred: () => boolean, timeoutMs = 4000) {
+  const start = performance.now();
+  while (!pred()) {
+    if (performance.now() - start > timeoutMs) assert.fail(`timed out waiting for ${label}`);
+    await realFlush(10);
+  }
+}
 type Transport = import("../src/lib/transport/index.js").Transport;
 type SessionSummary = import("../src/api/schema.js").components["schemas"]["SessionSummary"];
 type StartSessionSchedule = import("../src/features/schedule/approval-model.js").StartSessionSchedule;
@@ -290,7 +302,7 @@ async function mountWithFeed(
         </MachineProvider>
       </QueryClientProvider>,
     );
-    await flush();
+    await realFlush();
   };
   await render(node);
   return { root, queryClient, feedStore, errors, render };
@@ -533,8 +545,7 @@ test("NewSessionView: never-run gateway whose local login list is also fallback 
   );
   t.after(() => view1.root.unmount());
 
-  await until("fallback default fable (latest)", () => modelTrigger()?.textContent.trim() === "fable (latest)");
-  assert.ok(fallbackHint(), "fallback warning shown");
+  await until("fallback default fable (latest) with hint", () => modelTrigger()?.textContent.trim() === "fable (latest)" && !!fallbackHint());
   assert.equal(changeNotice(), undefined);
 
   propsOf(sendButton()!).onClick!();
@@ -560,7 +571,7 @@ test("NewSessionView: never-run gateway whose local login list is also fallback 
   );
   t.after(() => view2.root.unmount());
 
-  await until("falls back to fable (latest) when local models fail", () => modelTrigger()?.textContent.trim() === "fable (latest)");
+  await until("falls back to fable (latest) with hint when local models fail", () => modelTrigger()?.textContent.trim() === "fable (latest)" && !!fallbackHint());
   assert.equal(sendButton()?.hasAttribute("disabled"), false);
   propsOf(sendButton()!).onClick!();
   await until("session sent after local models error", () => sentErr.some((s) => s.path === "/api/sessions/new"));
@@ -663,7 +674,7 @@ test("NewSessionView: slow single-session prefs blocks sending wrong model until
   );
   t.after(() => failView.root.unmount());
 
-  await until("falls back to fable (latest) on error", () => modelTrigger()?.textContent.trim() === "fable (latest)");
+  await until("falls back to fable (latest) on error", () => modelTrigger()?.textContent.trim() === "fable (latest)" && !!fallbackHint());
   assert.equal(sendButton()?.hasAttribute("disabled"), false, "send not stuck after prefs failure");
   propsOf(sendButton()!).onClick!();
   await until("session sent after error fallback", () => sentFail.some((s) => s.path === "/api/sessions/new"));
@@ -835,6 +846,14 @@ test("ScheduleEditor: new task on fallback gateway restores last-run model; save
   await until("new schedule restores claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
   assert.ok(fallbackHint());
   assert.equal(changeNotice(), undefined);
+
+  // Saving the new schedule sends the restored model in POST /api/schedules.
+  const saveBtn = first((n) => n.hasAttribute("data-schedule-save"));
+  assert.ok(saveBtn && !saveBtn.hasAttribute("disabled"), "schedule save button enabled");
+  propsOf(saveBtn).onClick!();
+  await until("schedule saved", () => sent.some((s) => s.method === "POST" && s.path === "/api/schedules"));
+  const savedBody = sent.find((s) => s.method === "POST" && s.path === "/api/schedules")!.body!;
+  assert.equal((savedBody.action as Record<string, unknown>)?.model, "claude-opus-5-6");
   newView.root.unmount();
   await flush();
 
@@ -883,4 +902,375 @@ test("ScheduleEditor: new task on fallback gateway restores last-run model; save
   t.after(() => editView.root.unmount());
 
   await until("saved schedule keeps claude-sonnet-5", () => (modelTrigger()?.textContent ?? "").includes("claude-sonnet-5"));
+  editView.root.unmount();
+  await flush();
+});
+
+const hang = () => new Promise<Response>(() => {});
+const interceptTransport = (
+  base: Transport,
+  hook: (path: string, url: URL, method: string) => Promise<Response> | null,
+): Transport => ({
+  ...base,
+  fetch: async (request: Request) => {
+    const url = new URL(request.url);
+    const hit = hook(url.pathname, url, request.method);
+    return hit ? await hit : await base.fetch(request);
+  },
+});
+
+test("H1 (fake clock): hung lookup requests release after the 3-second total cap across NewSessionView, ChatHome, and ScheduleEditor; 500s never block", async (t) => {
+  setViewportWide(true);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const GW = makeAccount(GATEWAY_A_ID, "my gateway", "env");
+  const pump = async () => {
+    t.mock.timers.tick(0);
+    await realFlush(5);
+    t.mock.timers.tick(0);
+  };
+  const waitFake = async (label: string, pred: () => boolean, timeoutMs = 4000) => {
+    const start = performance.now();
+    while (!pred()) {
+      if (performance.now() - start > timeoutMs) assert.fail(`timed out waiting for ${label}`);
+      await pump();
+    }
+  };
+
+  // 1) NewSessionView: every lookup stage hanging hits the single 3-second cap and unlocks Send.
+  for (const which of ["local-models", "gw-models", "composer-prefs", "single-prefs", "sessions"] as const) {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    const s = which === "single-prefs" ? [makeSession("s1", GATEWAY_A_ID, "2026-12-26T12:00:00Z")] : [];
+    const base = makeDevice(sent, {
+      accounts: [GW],
+      modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST, __local__: FALLBACK_LIST },
+      defaultStartId: GATEWAY_A_ID,
+      sessions: s,
+    });
+    openLocalMachine(
+      interceptTransport(base, (p, u) => {
+        if (which === "local-models" && p === "/api/models" && !u.searchParams.get("accountId")) return hang();
+        if (which === "gw-models" && p === "/api/models" && u.searchParams.get("accountId")) return hang();
+        if (which === "composer-prefs" && p === "/api/composer-prefs") return hang();
+        if (which === "single-prefs" && p.startsWith("/api/composer-prefs/")) return hang();
+        if (which === "sessions" && p === "/api/sessions") return hang();
+        return null;
+      }),
+    );
+    const feed = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: which === "sessions" ? null : s });
+    const view = await mountWithFeed(<NewSessionView prefill={{ cwd: "/home/demo/app", text: `hang ${which}` }} onCreated={() => {}} />, {
+      feedStore: feed,
+    });
+    await waitFake(`${which} enters loading`, () => modelTrigger()?.textContent.trim() === "loading…");
+    assert.equal(sendButton()?.hasAttribute("disabled"), true, `${which}: send disabled while loading`);
+
+    t.mock.timers.tick(ACCOUNT_MODEL_LOOKUP_TIMEOUT_MS);
+    await waitFake(`${which} unlocks after 3s`, () => sendButton()?.hasAttribute("disabled") === false);
+    assert.equal(modelTrigger()?.textContent.trim(), "fable (latest)");
+    propsOf(sendButton()!).onClick!();
+    await waitFake(`${which} sends after timeout`, () => sent.some((x) => x.path === "/api/sessions/new"));
+    assert.equal(sent.find((x) => x.path === "/api/sessions/new")!.body?.model, "fable");
+    view.root.unmount();
+    await pump();
+  }
+
+  // 2) /api/accounts hung or 500, and /api/accounts/start 500 never show loading and never block Send.
+  for (const mode of ["accounts-hang", "accounts-500", "start-500"] as const) {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    const base = makeDevice(sent, { accounts: [GW], modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST }, defaultStartId: GATEWAY_A_ID });
+    openLocalMachine(
+      interceptTransport(base, (p) => {
+        if (mode === "accounts-hang" && p === "/api/accounts") return hang();
+        if (mode === "accounts-500" && p === "/api/accounts") return Promise.resolve(Response.json({ error: "x" }, { status: 500 }));
+        if (mode === "start-500" && p === "/api/accounts/start") return Promise.resolve(Response.json({ error: "x" }, { status: 500 }));
+        return null;
+      }),
+    );
+    const feed = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: [] });
+    const view = await mountWithFeed(<NewSessionView prefill={{ cwd: "/home/demo/app", text: mode }} onCreated={() => {}} />, { feedStore: feed });
+    await waitFake(`${mode} shows fable and enables send`, () => modelTrigger()?.textContent.trim() === "fable (latest)" && sendButton()?.hasAttribute("disabled") === false);
+    propsOf(sendButton()!).onClick!();
+    await waitFake(`${mode} sends`, () => sent.some((x) => x.path === "/api/sessions/new"));
+    view.root.unmount();
+    await pump();
+  }
+
+  // 3) ChatHome: hung local-models unlocks at 3s and sends.
+  {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    const base = makeDevice(sent, { accounts: [GW], modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST }, defaultStartId: GATEWAY_A_ID });
+    openLocalMachine(interceptTransport(base, (p, u) => (p === "/api/models" && !u.searchParams.get("accountId") ? hang() : null)));
+    const feed = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: [] });
+    const view = await mountWithFeed(<ChatHome />, { initialEntries: ["/chat"], feedStore: feed });
+    await waitFake("ChatHome enters loading", () => modelTrigger()?.textContent.trim() === "loading…");
+    propsOf(textarea()!).onChange!({ target: { value: "chat after 3s" } });
+    await pump();
+    assert.equal(sendButton()?.hasAttribute("disabled"), true);
+
+    t.mock.timers.tick(ACCOUNT_MODEL_LOOKUP_TIMEOUT_MS);
+    await waitFake("ChatHome unlocks at 3s", () => sendButton()?.hasAttribute("disabled") === false);
+    propsOf(sendButton()!).onClick!();
+    await waitFake("ChatHome sends after 3s", () => sent.some((x) => x.path === "/api/chats/new"));
+    assert.equal(sent.find((x) => x.path === "/api/chats/new")!.body?.model, "fable");
+    view.root.unmount();
+    await pump();
+  }
+
+  // 4) ScheduleEditor: hung local-models unlocks Save at 3s and saves.
+  {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    const base = makeDevice(sent, { accounts: [GW], modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST }, defaultStartId: GATEWAY_A_ID });
+    openLocalMachine(interceptTransport(base, (p, u) => (p === "/api/models" && !u.searchParams.get("accountId") ? hang() : null)));
+    const feed = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: [] });
+    const view = await mountWithFeed(
+      <ScheduleEditor
+        title="New task"
+        initial={{ form: { ...newForm({ source: "claude", acpAgent: null }), prompt: "run after 3s" }, cwd: "/home/demo/app" }}
+        opened={null}
+        replaces={null}
+        support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+        clockDiff={0}
+        onLeave={() => {}}
+        onReload={() => {}}
+        onReplace={() => {}}
+      />,
+      { initialEntries: ["/settings"], feedStore: feed },
+    );
+    const saveBtn = () => first((n) => n.hasAttribute("data-schedule-save"));
+    await waitFake("ScheduleEditor enters loading", () => modelTrigger()?.textContent.trim() === "loading…");
+    assert.equal(saveBtn()?.hasAttribute("disabled"), true);
+
+    t.mock.timers.tick(ACCOUNT_MODEL_LOOKUP_TIMEOUT_MS);
+    await waitFake("ScheduleEditor unlocks Save at 3s", () => saveBtn()?.hasAttribute("disabled") === false);
+    propsOf(saveBtn()!).onClick!();
+    await waitFake("ScheduleEditor saves after 3s", () => sent.some((x) => x.method === "POST" && x.path === "/api/schedules"));
+    view.root.unmount();
+    await pump();
+  }
+});
+
+test("M1: resolved model stays pinned across alternating session ticks, snapshot updates, and failed composer-prefs refetches", async (t) => {
+  setViewportWide(true);
+  localStorage.clear();
+  const sent: Sent[] = [];
+  let failPrefsRefetch = false;
+  const row = (id: string, at: string) => makeSession(id, GATEWAY_A_ID, at);
+  const initialSessions = [row("s1", "2026-12-26T12:00:00Z"), row("s2", "2026-12-26T11:00:00Z")];
+  const base = makeDevice(sent, {
+    accounts: [makeAccount(GATEWAY_A_ID, "gw A", "env")],
+    modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST, __local__: PROBED_OPUS },
+    defaultStartId: GATEWAY_A_ID,
+    sessions: initialSessions,
+    bulkPrefs: { defaults: {}, sessions: { "claude/s1": { model: "glm-5.3" }, "claude/s2": { model: "kimi-k3" } } },
+  });
+  openLocalMachine(
+    interceptTransport(base, (p) =>
+      failPrefsRefetch && p === "/api/composer-prefs" ? Promise.resolve(Response.json({ error: "boom" }, { status: 500 })) : null,
+    ),
+  );
+  const feed = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: initialSessions });
+  const view = await mountWithFeed(<NewSessionView prefill={{ cwd: "/home/demo/app", text: "stay pinned" }} onCreated={() => {}} />, {
+    feedStore: feed,
+  });
+  t.after(() => view.root.unmount());
+
+  await until("resolves glm-5.3", () => modelTrigger()?.textContent.trim() === "glm-5.3");
+
+  // Alternating session ticks and empty/new snapshot must NOT change the pinned model.
+  feed.publish({ sessions: [row("s2", "2026-12-26T12:01:00Z"), row("s1", "2026-12-26T12:00:00Z")] });
+  await flush(40);
+  assert.equal(modelTrigger()?.textContent.trim(), "glm-5.3", "s2 ticking newer does not jump model");
+
+  feed.publish({ sessions: [] });
+  await flush(40);
+  assert.equal(modelTrigger()?.textContent.trim(), "glm-5.3", "snapshot update does not clear pinned model");
+
+  // Background composer-prefs refetch failure must NOT discard cached prefs or switch to local list's model.
+  failPrefsRefetch = true;
+  await view.queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("composer-prefs") });
+  await flush(60);
+  assert.equal(modelTrigger()?.textContent.trim(), "glm-5.3", "failed prefs refetch keeps pinned glm-5.3");
+
+  propsOf(sendButton()!).onClick!();
+  await until("sends pinned glm-5.3", () => sent.some((s) => s.path === "/api/sessions/new"));
+  assert.equal(sent.find((s) => s.path === "/api/sessions/new")!.body?.model, "glm-5.3");
+});
+
+test("M2: pressing Send before model lookup waits without silently dropping; sends if unchanged, holds draft if model changed", async (t) => {
+  setViewportWide(true);
+  const GW = makeAccount(GATEWAY_A_ID, "gw A", "env");
+
+  // Case A: pressed on `fable (latest)`, enters modelLoading, settles to `fable` (same model) -> sends!
+  {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    let holdStart = true;
+    const pendingStarts: Array<(res: Response) => void> = [];
+    let releaseModels: ((res: Response) => void) | null = null;
+    const base = makeDevice(sent, {
+      accounts: [GW],
+      modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST, __local__: FALLBACK_LIST },
+      defaultStartId: GATEWAY_A_ID,
+      sessions: [],
+    });
+    openLocalMachine(
+      interceptTransport(base, (p, u) => {
+        if (p === "/api/accounts/start" && holdStart) {
+          return new Promise<Response>((resolve) => {
+            pendingStarts.push(resolve);
+          });
+        }
+        if (p === "/api/models" && u.searchParams.get("accountId") === GATEWAY_A_ID && !releaseModels) {
+          return new Promise<Response>((resolve) => {
+            releaseModels = resolve;
+          });
+        }
+        return null;
+      }),
+    );
+    const feed = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: [] });
+    const view = await mountWithFeed(<NewSessionView prefill={{ cwd: "/home/demo/app", text: "same model" }} onCreated={() => {}} />, {
+      feedStore: feed,
+    });
+
+    await until("ready to press before start resolves", () => modelTrigger()?.textContent.trim() === "fable (latest)" && sendButton()?.hasAttribute("disabled") === false);
+    propsOf(sendButton()!).onClick!();
+    await until("start requested", () => pendingStarts.length > 0);
+    holdStart = false;
+    while (pendingStarts.length > 0) {
+      pendingStarts.shift()!(Response.json({ accountId: GATEWAY_A_ID, reason: "default", model: null, placed: true }));
+    }
+    await until("enters modelLoading while press held", () => modelTrigger()?.textContent.trim() === "loading…");
+    releaseModels!(Response.json(FALLBACK_LIST));
+    await until("sends fable once loading settles to same model", () => sent.some((s) => s.path === "/api/sessions/new"));
+    assert.equal(sent.find((s) => s.path === "/api/sessions/new")!.body?.model, "fable");
+    view.root.unmount();
+    await flush();
+  }
+
+  // Case B: pressed on `fable (latest)`, resolves to `glm-5.3` (different model) -> does NOT send, keeps text intact!
+  {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    let holdStart = true;
+    const pendingStarts: Array<(res: Response) => void> = [];
+    const sessions = [makeSession("s1", GATEWAY_A_ID, "2026-12-26T12:00:00Z")];
+    const base = makeDevice(sent, {
+      accounts: [GW],
+      modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST, __local__: FALLBACK_LIST },
+      defaultStartId: GATEWAY_A_ID,
+      sessions,
+      bulkPrefs: { defaults: {}, sessions: { "claude/s1": { model: "glm-5.3" } } },
+    });
+    openLocalMachine(
+      interceptTransport(base, (p) => {
+        if (p === "/api/accounts/start" && holdStart) {
+          return new Promise<Response>((resolve) => {
+            pendingStarts.push(resolve);
+          });
+        }
+        return null;
+      }),
+    );
+    const feed = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions });
+    const view = await mountWithFeed(<NewSessionView prefill={{ cwd: "/home/demo/app", text: "hold my draft" }} onCreated={() => {}} />, {
+      feedStore: feed,
+    });
+    t.after(() => view.root.unmount());
+
+    await until("ready to press before start resolves", () => modelTrigger()?.textContent.trim() === "fable (latest)" && sendButton()?.hasAttribute("disabled") === false);
+    propsOf(sendButton()!).onClick!();
+    await until("start requested", () => pendingStarts.length > 0);
+    holdStart = false;
+    while (pendingStarts.length > 0) {
+      pendingStarts.shift()!(Response.json({ accountId: GATEWAY_A_ID, reason: "default", model: null, placed: true }));
+    }
+    await until("resolves to glm-5.3", () => modelTrigger()?.textContent.trim() === "glm-5.3");
+    await flush(100);
+    assert.equal(sent.some((s) => s.path === "/api/sessions/new"), false, "does not send silently when model changed");
+    assert.equal((textarea() as unknown as HTMLTextAreaElement)?.value, "hold my draft", "keeps user's draft intact");
+    assert.equal(sendButton()?.hasAttribute("disabled"), false, "user can send after seeing the updated model");
+  }
+});
+
+test("L1 & L2: single-session prefs 500 falls back immediately to local list's first model; gateway-to-gateway switch announces last_run in all 4 locales", async (t) => {
+  setViewportWide(true);
+  localStorage.clear();
+
+  // L1: account ran before, single-session prefs returns 500, local list is real PROBED_OPUS -> resolves immediately to claude-opus-5-6.
+  const sentL1: Sent[] = [];
+  const sessionsL1 = [makeSession("s-err", GATEWAY_A_ID, "2026-12-26T12:00:00Z")];
+  openLocalMachine(
+    makeDevice(sentL1, {
+      accounts: [makeAccount(GATEWAY_A_ID, "gw A", "env")],
+      modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST, __local__: PROBED_OPUS },
+      defaultStartId: GATEWAY_A_ID,
+      sessions: sessionsL1,
+      bulkPrefs: { defaults: {}, sessions: {} },
+      onSinglePrefs: async () => Response.json({ error: "boom" }, { status: 500 }),
+    }),
+  );
+  const feedL1 = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: sessionsL1 });
+  const vL1 = await mountWithFeed(<NewSessionView prefill={{ cwd: "/home/demo/app", text: "l1 fallback" }} onCreated={() => {}} />, {
+    feedStore: feedL1,
+  });
+  t.after(() => vL1.root.unmount());
+
+  await until("L1 falls back to local list claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6" && !!fallbackHint());
+  propsOf(sendButton()!).onClick!();
+  await until("L1 sends claude-opus-5-6", () => sentL1.some((s) => s.path === "/api/sessions/new"));
+  assert.equal(sentL1.find((s) => s.path === "/api/sessions/new")!.body?.model, "claude-opus-5-6");
+  vL1.root.unmount();
+  await flush();
+
+  // L2: switching from Gateway A (glm-5.3) to Gateway B (kimi-k3) shows reason=last_run.
+  localStorage.clear();
+  const sentL2: Sent[] = [];
+  const sessionsL2 = [
+    makeSession("s-a", GATEWAY_A_ID, "2026-12-26T12:00:00Z"),
+    makeSession("s-b", GATEWAY_B_ID, "2026-12-26T11:00:00Z"),
+  ];
+  openLocalMachine(
+    makeDevice(sentL2, {
+      accounts: [makeAccount(GATEWAY_A_ID, "gw A", "env"), makeAccount(GATEWAY_B_ID, "gw B", "env")],
+      modelMap: { [GATEWAY_A_ID]: FALLBACK_LIST, [GATEWAY_B_ID]: FALLBACK_LIST },
+      defaultStartId: GATEWAY_A_ID,
+      sessions: sessionsL2,
+      bulkPrefs: { defaults: {}, sessions: { "claude/s-a": { model: "glm-5.3" }, "claude/s-b": { model: "kimi-k3" } } },
+    }),
+  );
+  const feedL2 = createGlobalFeedStore(LOCAL, { connected: true, failed: false, settings: null, sessions: sessionsL2 });
+  const vL2 = await mountWithFeed(<NewSessionView prefill={{ cwd: "/home/demo/app", text: "switch gw" }} onCreated={() => {}} />, {
+    feedStore: feedL2,
+  });
+  t.after(() => vL2.root.unmount());
+
+  await until("starts on glm-5.3", () => modelTrigger()?.textContent.trim() === "glm-5.3");
+  pickAccountViaFiber(GATEWAY_B_ID);
+  await until("switches to kimi-k3 with last_run notice", () => changeNotice()?.getAttribute("data-model-change") === "last_run");
+  assert.match(changeNotice()!.textContent, /Model changed from glm-5\.3 to kimi-k3 — kimi-k3 is what this account last ran\./);
+  vL2.root.unmount();
+  await flush();
+
+  // Verify all 4 locales translate the `last_run` notice.
+  for (const [lng, pattern] of [
+    ["en", /kimi-k3 is what this account last ran/],
+    ["zh-CN", /kimi-k3 是此账号上次使用的模型/],
+    ["zh-TW", /kimi-k3 是此帳號上次使用的模型/],
+    ["ja", /前回使用したモデルが kimi-k3/],
+  ] as const) {
+    await i18n.changeLanguage(lng);
+    const vLng = await mountWithFeed(
+      <I18nextProvider i18n={i18n}>
+        <ModelChangeNotice change={{ from: "glm-5.3", to: "kimi-k3", reason: "last_run" }} />
+      </I18nextProvider>,
+    );
+    await until(`locale ${lng}`, () => pattern.test(changeNotice()?.textContent ?? ""));
+    vLng.root.unmount();
+    await flush();
+  }
+  await i18n.changeLanguage("en");
 });

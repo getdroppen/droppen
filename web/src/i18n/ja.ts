@@ -1886,4 +1886,6 @@ export const ja: Record<string, string> = {
     "モデルが {{from}} から {{to}} に変わりました（このアカウントの一覧に {{from}} がありません）。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "モデルが {{from}} から {{to}} に変わりました（このアカウントが {{to}} を指定しています）。",
+  "Model changed from {{from}} to {{to}} — {{to}} is what this account last ran.":
+    "モデルが {{from}} から {{to}} に変わりました（このアカウントが前回使用したモデルが {{to}} です）。",
 };

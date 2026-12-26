@@ -2,29 +2,38 @@
  * Resolves the starting model for a Claude account whose model list cannot be
  * read (`source: "fallback"`), without adding APIs or writing preferences:
  *
- * 1. The model this account last ran on this device (from active sessions +
- *    `composer-prefs` bulk snapshot / single-session GET supplement).
- * 2. If this account has never run (or no sendable model could be read), the
- *    first model from the local login's list (`GET /api/models?source=claude`)
+ * 1. The model this account last ran on this device (from active non-archived
+ *    sessions + `composer-prefs` bulk snapshot / single-session GET supplement).
+ * 2. When the account has never run, its lookup fails, or the lookup times out,
+ *    the first model from the local login's list (`GET /api/models?source=claude`)
  *    when that list is real (not `fallback`), preserving its concrete id and
- *    effort ladder just like an in-page carry.
+ *    effort ladder just like an in-page carry. Otherwise `null` (caller uses
+ *    the first static fallback entry).
+ *
+ * All lookup stages share a single 3-second total budget from the start of
+ * loading, while request failures settle immediately without waiting. Once
+ * settled for a `(page, account)` pair, the result is pinned until the user
+ * switches accounts, picks a model manually, or sends from this page.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "@/api/schema";
 import { useGlobalFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 
+type AccountKind = components["schemas"]["AccountKind"];
 type ComposerChoice = components["schemas"]["ComposerChoice"];
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 type ModelInfo = components["schemas"]["ModelInfo"];
+type ModelList = components["schemas"]["ModelList"];
 type SessionSummary = components["schemas"]["SessionSummary"];
 
 /** `MODEL_PATTERN` in `drive/composer_prefs.rs`, and the same 100-char bound. */
 const SENDABLE_MODEL = /^[A-Za-z0-9][\w.:-]*(?:\[[A-Za-z0-9]+\])?$/;
 
-function isSendableModelId(id: string | null | undefined): id is string {
+/** Would the send routes accept `id` as a `--model`? Shared across composer & continuity modules. */
+export function isSendableModelId(id: string | null | undefined): id is string {
   return typeof id === "string" && id.length > 0 && id.length <= 100 && SENDABLE_MODEL.test(id);
 }
 
@@ -33,6 +42,26 @@ function concreteModelId(model: ModelInfo): string | null {
   if (isSendableModelId(model.label)) return model.label;
   return isSendableModelId(model.id) ? model.id : null;
 }
+
+/** Extract the first concrete model + effort metadata from a non-fallback local model list. */
+function firstLocalModel(data: ModelList | undefined): { model: string; template: ModelInfo } | null {
+  if (!data || data.source === "fallback" || data.models.length === 0) return null;
+  const first = data.models[0]!;
+  const id = concreteModelId(first);
+  if (!id) return null;
+  return {
+    model: id,
+    template: {
+      id,
+      label: null,
+      efforts: first.efforts ?? null,
+      defaultEffort: first.defaultEffort ?? null,
+    },
+  };
+}
+
+/** Total time budget (ms) across all stages of fallback account model lookup. */
+export const ACCOUNT_MODEL_LOOKUP_TIMEOUT_MS = 3_000;
 
 /**
  * Maximum number of single-session `GET /api/composer-prefs/{source}/{id}`
@@ -70,27 +99,39 @@ export interface AccountLastModelResult {
   model: string | null;
   /** Optional model metadata (efforts/defaultEffort) when sourced from the local login's list. */
   template: ModelInfo | null;
+  /** True when `model` came from this account's own last-run session (not local login's list). */
+  fromLastRun: boolean;
   pending: boolean;
 }
 
-/**
- * Resolves the fallback starting model for a Claude account:
- * 1. The account's last-run session model on this device.
- * 2. Failing that, the local login's first listed model when its list is not
- *    fallback (only queried when step 1 finds no model).
- *
- * While `pending` is true the caller must not show or send `fable`. On error or
- * empty results, `pending` settles to false and `model` is `null`.
- */
+interface PinnedResult {
+  pinKey: string;
+  model: string | null;
+  template: ModelInfo | null;
+  fromLastRun: boolean;
+}
+
 export function useAccountLastModel({
-  enabled,
+  eligible,
+  scopeKey,
+  resetToken,
+  accountReady,
   accountId,
+  accountKind,
+  modelsPending,
+  modelsAreFallback,
   prefs,
   prefsPending,
   prefsFailed,
 }: {
-  enabled: boolean;
+  eligible: boolean;
+  scopeKey: string;
+  resetToken: number;
+  accountReady: boolean;
   accountId: string | null;
+  accountKind: AccountKind | null;
+  modelsPending: boolean;
+  modelsAreFallback: boolean;
   prefs: ComposerPrefs | undefined;
   prefsPending: boolean;
   prefsFailed: boolean;
@@ -99,13 +140,35 @@ export function useAccountLastModel({
   const machine = useMachine();
   const queryClient = useQueryClient();
 
+  const pinKey = `${scopeKey}\0${resetToken}`;
+  const [pinned, setPinned] = useState<PinnedResult | null>(null);
+  const [timedOutKey, setTimedOutKey] = useState<string | null>(null);
+  const deadlineRef = useRef<{ pinKey: string; startedAt: number } | null>(null);
+
+  const activePin = eligible && pinned?.pinKey === pinKey ? pinned : null;
+  const timedOut = timedOutKey === pinKey;
+
+  // Only show pre-fallback loading once the account is known to be an `env`
+  // gateway (unknown / loading / failed `/api/accounts` or normal accounts stay
+  // identical to main).
+  const waitingEnvModels =
+    eligible && activePin === null && accountReady && accountKind === "env" && modelsPending;
+  const lookupActive =
+    eligible && activePin === null && accountReady && modelsAreFallback;
+
+  // Keep cached `composer-prefs` even if a background refetch fails.
+  const prefsEffectiveFailed = prefs === undefined && prefsFailed;
+  const prefsEffectivePending = prefs === undefined && prefsPending;
+
+  // Subscribe only while actively resolving so hidden or existing sessions
+  // never re-render on global session-list deltas.
   const feedSessions = useGlobalFeedSelector(
-    useCallback((state: GlobalFeedState) => (state.machine === machine ? state.sessions : null), [machine]),
+    useCallback(
+      (state: GlobalFeedState) => (lookupActive && state.machine === machine ? state.sessions : null),
+      [lookupActive, machine],
+    ),
   );
 
-  // When the live websocket session list has not arrived yet (e.g. cold page
-  // reload with cleared cache), fetch the device's Claude sessions via HTTP so
-  // the last-run model resolves without waiting on the socket handshake.
   const sessionsQuery = useQuery({
     queryKey: mq(machine, "account-last-model-sessions", "claude"),
     queryFn: async () => {
@@ -115,32 +178,32 @@ export function useAccountLastModel({
       if (!res.data) throw new Error("cannot load sessions");
       return res.data.sessions;
     },
-    enabled: enabled && !prefsFailed && feedSessions === null,
+    enabled: lookupActive && !timedOut && !prefsEffectiveFailed && feedSessions === null,
     staleTime: 30_000,
     retry: false,
   });
 
   const sessions = feedSessions ?? sessionsQuery.data ?? null;
-  const sessionsPending = enabled && !prefsFailed && feedSessions === null && sessionsQuery.isPending;
+  const sessionsPending =
+    lookupActive && !timedOut && !prefsEffectiveFailed && feedSessions === null && sessionsQuery.isPending;
 
   const candidates = useMemo(
-    () => (enabled && sessions ? accountSessionsFor(sessions, accountId) : []),
-    [enabled, sessions, accountId],
+    () => (lookupActive && sessions ? accountSessionsFor(sessions, accountId) : []),
+    [lookupActive, sessions, accountId],
   );
 
-  // Fast synchronous hit: the newest session for this account already has a
-  // sendable model in the bulk `composer-prefs` snapshot.
   const newestBulkModel = useMemo(() => {
-    if (!enabled || !prefs || candidates.length === 0) return null;
+    if (!lookupActive || !prefs || candidates.length === 0) return null;
     const newest = candidates[0]!;
     const model = prefs.sessions[`claude/${newest.id}`]?.model;
     return isSendableModelId(model) ? model : null;
-  }, [enabled, prefs, candidates]);
+  }, [lookupActive, prefs, candidates]);
 
   const needsSingleLookup =
-    enabled &&
-    !prefsPending &&
-    !prefsFailed &&
+    lookupActive &&
+    !timedOut &&
+    !prefsEffectivePending &&
+    !prefsEffectiveFailed &&
     prefs !== undefined &&
     !sessionsPending &&
     candidates.length > 0 &&
@@ -191,15 +254,18 @@ export function useAccountLastModel({
   });
 
   const step1Pending =
-    enabled && !prefsFailed && (prefsPending || sessionsPending || (needsSingleLookup && singleQuery.isPending));
+    lookupActive &&
+    !timedOut &&
+    !prefsEffectiveFailed &&
+    (prefsEffectivePending || sessionsPending || (needsSingleLookup && singleQuery.isPending));
   const step1Model =
-    !enabled || prefsFailed || step1Pending
+    !lookupActive || prefsEffectiveFailed || step1Pending
       ? null
       : (newestBulkModel ?? (needsSingleLookup ? (singleQuery.data ?? null) : null));
 
-  // Step 2: only when this managed account has never run (no last-run model
-  // found), check the local login's model list (`GET /api/models?source=claude`).
-  const needsLocalList = enabled && !step1Pending && step1Model === null && accountId !== null;
+  // Step 2: when step 1 finds no model (never ran, lookup failed, or timed out
+  // with remaining budget), use the local login's first non-fallback model.
+  const needsLocalList = lookupActive && !timedOut && !step1Pending && step1Model === null && accountId !== null;
   const localModelsQuery = useQuery({
     queryKey: mq(machine, "models", "claude", null),
     queryFn: async () => {
@@ -212,27 +278,81 @@ export function useAccountLastModel({
     retry: false,
   });
 
-  if (!enabled) return { model: null, template: null, pending: false };
-  if (step1Pending) return { model: null, template: null, pending: true };
-  if (step1Model !== null) return { model: step1Model, template: null, pending: false };
-  if (needsLocalList && localModelsQuery.isPending) return { model: null, template: null, pending: true };
+  const step2Pending = needsLocalList && localModelsQuery.isPending;
+  const rawPending = waitingEnvModels || step1Pending || step2Pending;
+  const pending = rawPending && !timedOut;
 
-  const localData = needsLocalList ? localModelsQuery.data : undefined;
-  if (localData && localData.source !== "fallback" && localData.models.length > 0) {
-    const first = localData.models[0]!;
-    const id = concreteModelId(first);
-    if (id) {
-      return {
-        model: id,
-        template: {
-          id,
-          label: null,
-          efforts: first.efforts ?? null,
-          defaultEffort: first.defaultEffort ?? null,
-        },
-        pending: false,
-      };
+  // Single 3-second total budget covering all stages for this `(page, account)`.
+  useEffect(() => {
+    if (!eligible || activePin !== null) {
+      if (deadlineRef.current?.pinKey === pinKey) deadlineRef.current = null;
+      return;
     }
+    if (!rawPending || timedOut) return;
+    const now = Date.now();
+    if (!deadlineRef.current || deadlineRef.current.pinKey !== pinKey) {
+      deadlineRef.current = { pinKey, startedAt: now };
+    }
+    const remaining = Math.max(0, ACCOUNT_MODEL_LOOKUP_TIMEOUT_MS - (now - deadlineRef.current.startedAt));
+    const timer = setTimeout(() => {
+      setTimedOutKey(pinKey);
+    }, remaining);
+    return () => clearTimeout(timer);
+  }, [eligible, activePin, pinKey, rawPending, timedOut]);
+
+  // Clear stale pin/timeout state when eligibility drops or account/send resets.
+  useEffect(() => {
+    if (pinned !== null && (!eligible || pinned.pinKey !== pinKey)) {
+      setPinned(null);
+    }
+    if (timedOutKey !== null && (!eligible || timedOutKey !== pinKey)) {
+      setTimedOutKey(null);
+    }
+    if (deadlineRef.current !== null && (!eligible || deadlineRef.current.pinKey !== pinKey)) {
+      deadlineRef.current = null;
+    }
+  }, [eligible, pinKey, pinned, timedOutKey]);
+
+  const localCandidate = useMemo(() => {
+    if (!lookupActive && !(waitingEnvModels && timedOut)) return null;
+    if (accountId === null) return null;
+    const data =
+      localModelsQuery.data ?? queryClient.getQueryData<ModelList>(mq(machine, "models", "claude", null));
+    return firstLocalModel(data);
+  }, [lookupActive, waitingEnvModels, timedOut, accountId, localModelsQuery.data, queryClient, machine]);
+
+  const resolved: Omit<PinnedResult, "pinKey"> | null = useMemo(() => {
+    if (activePin !== null) {
+      return { model: activePin.model, template: activePin.template, fromLastRun: activePin.fromLastRun };
+    }
+    if (!eligible || pending) return null;
+    if (!lookupActive && !(waitingEnvModels && timedOut)) return null;
+    if (step1Model !== null) {
+      return { model: step1Model, template: null, fromLastRun: true };
+    }
+    if (localCandidate !== null) {
+      return { model: localCandidate.model, template: localCandidate.template, fromLastRun: false };
+    }
+    return { model: null, template: null, fromLastRun: false };
+  }, [activePin, eligible, pending, lookupActive, waitingEnvModels, timedOut, step1Model, localCandidate]);
+
+  // Pin the settled answer so session deltas or background refetches never
+  // silently swap the model while the user is composing.
+  useEffect(() => {
+    if (activePin !== null || resolved === null) return;
+    setPinned({ pinKey, ...resolved });
+  }, [activePin, resolved, pinKey]);
+
+  if (activePin !== null) {
+    return {
+      model: activePin.model,
+      template: activePin.template,
+      fromLastRun: activePin.fromLastRun,
+      pending: false,
+    };
   }
-  return { model: null, template: null, pending: false };
+  if (!eligible) return { model: null, template: null, fromLastRun: false, pending: false };
+  if (pending) return { model: null, template: null, fromLastRun: false, pending: true };
+  if (resolved !== null) return { ...resolved, pending: false };
+  return { model: null, template: null, fromLastRun: false, pending: false };
 }

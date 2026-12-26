@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Notice } from "@/components/notice";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useAccountLastModel } from "./account-last-model";
+import { isSendableModelId, useAccountLastModel } from "./account-last-model";
+export { isSendableModelId } from "./account-last-model";
 
 type AccountKind = components["schemas"]["AccountKind"];
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
@@ -15,13 +16,6 @@ type StaticCliSource = "claude" | "codex";
 
 /** What the composer holds while an agent's model list is unknown: nothing to send. */
 const NO_MODEL: ModelInfo = { id: "", label: null, efforts: [], defaultEffort: null };
-
-/** `MODEL_PATTERN` in `drive/composer_prefs.rs`, and the same 100-char bound. */
-const SENDABLE_MODEL = /^[A-Za-z0-9][\w.:-]*(?:\[[A-Za-z0-9]+\])?$/;
-
-function isSendableModelId(id: string): boolean {
-  return id.length <= 100 && SENDABLE_MODEL.test(id);
-}
 
 /**
  * The concrete, sendable model id a user sees on screen for `model`: its
@@ -40,7 +34,7 @@ export function modelDisplayName(model: ModelInfo): string {
 }
 
 /** Why switching accounts changed the active model shown to the user. */
-export type ModelAccountChangeReason = "not_in_list" | "account_sets";
+export type ModelAccountChangeReason = "not_in_list" | "account_sets" | "last_run";
 
 export interface ModelAccountChange {
   from: string;
@@ -63,6 +57,8 @@ export interface ModelSnapshot {
   label: string | null;
   /** True only when the account's env block explicitly configured this entry. */
   setByAccount: boolean;
+  /** True when the model came from this fallback account's own last-run session. */
+  fromLastRun?: boolean;
 }
 
 /**
@@ -111,7 +107,11 @@ export function classifyModelTransition({
     return null;
   }
   if (currentNotice && currentNotice.from === next.display) return null;
-  const reason: ModelAccountChangeReason = next.setByAccount ? "account_sets" : "not_in_list";
+  const reason: ModelAccountChangeReason = next.setByAccount
+    ? "account_sets"
+    : next.fromLastRun
+      ? "last_run"
+      : "not_in_list";
   return { from: prev.display, to: next.display, reason };
 }
 
@@ -135,7 +135,6 @@ export function useAccountModelContinuity({
   accountKey,
   accountId = null,
   accountKind = null,
-  waitingForAccount = false,
   accountReady,
   catalog,
   modelSource,
@@ -157,8 +156,6 @@ export function useAccountModelContinuity({
   accountId?: string | null;
   /** Account kind when known (`local` / `env` / `oauth_token`), to avoid flashing fallback before an env account's list answers. */
   accountKind?: AccountKind | null;
-  /** True while an explicitly picked draft account is waiting for `/api/accounts` to resolve. */
-  waitingForAccount?: boolean;
   accountReady: boolean;
   catalog: ModelInfo[];
   modelSource: ModelListSource | "pending";
@@ -185,6 +182,7 @@ export function useAccountModelContinuity({
   const userPickedRef = useRef(false);
   const [noticeEntry, setNoticeEntry] = useState<{ agentKey: string; change: ModelAccountChange } | null>(null);
   const [, bumpCarry] = useState(0);
+  const [rememberResetToken, setRememberResetToken] = useState(0);
 
   const carried = carryRef.current;
   const matchesCarriedSourcePick = !wanted || (carried !== null && wanted === carried.fromId);
@@ -196,24 +194,25 @@ export function useAccountModelContinuity({
     carried.agentKey === agentKey &&
     matchesCarriedSourcePick;
 
-  // Only active when all three hold: fallback list, no stored/server model,
-  // and no in-page carried model (Claude start surfaces only).
+  // Only active when all three hold: fallback list (or known `env` account
+  // loading its list), no stored/server model, and no in-page carried model.
   const eligibleForRemembered =
     rememberAccountModel && source === "claude" && !dynamic && !atDefault && !useCarried && !wanted;
   const remembered = useAccountLastModel({
-    enabled: eligibleForRemembered && accountReady && modelsAreFallback,
+    eligible: eligibleForRemembered,
+    scopeKey: `${agentKey}\0${accountKey}`,
+    resetToken: rememberResetToken,
+    accountReady,
     accountId,
+    accountKind,
+    modelsPending,
+    modelsAreFallback,
     prefs,
     prefsPending,
     prefsFailed,
   });
-  const modelLoading =
-    eligibleForRemembered &&
-    ((modelsAreFallback && (!accountReady || remembered.pending)) ||
-      (modelsPending && accountReady && accountKind === "env") ||
-      (!accountReady && waitingForAccount));
-  const useRemembered =
-    eligibleForRemembered && accountReady && modelsAreFallback && !modelLoading && remembered.model !== null;
+  const modelLoading = eligibleForRemembered && remembered.pending;
+  const useRemembered = eligibleForRemembered && !modelLoading && remembered.model !== null;
 
   const effectiveWanted = useCarried ? carried!.id : useRemembered ? remembered.model! : wanted;
   const preserveExact = !dynamic && (modelsAreFallback || modelsPending);
@@ -240,6 +239,7 @@ export function useAccountModelContinuity({
   const activeEfforts = activeModel.efforts ?? null;
   const activeDefaultEffort = activeModel.defaultEffort ?? null;
   const setByAccount = isModelSetByAccount(activeModel, catalog, modelSource);
+  const fromLastRun = useRemembered && remembered.fromLastRun;
 
   useEffect(() => {
     if (!accountReady || modelsPending || modelLoading || atDefault || !activeId) return;
@@ -251,6 +251,7 @@ export function useAccountModelContinuity({
       display: activeDisplay,
       label: activeLabel,
       setByAccount,
+      fromLastRun,
     };
     const userPicked = userPickedRef.current;
     userPickedRef.current = false;
@@ -284,6 +285,7 @@ export function useAccountModelContinuity({
     agentKey,
     accountKey,
     setByAccount,
+    fromLastRun,
     activeId,
     activeLabel,
     activeDisplay,
@@ -293,6 +295,7 @@ export function useAccountModelContinuity({
   ]);
 
   const dismissModelChange = useCallback(() => setNoticeEntry(null), []);
+  const resetRememberedModel = useCallback(() => setRememberResetToken((n) => n + 1), []);
   const markUserPick = useCallback(
     (nextId: string) => {
       // An explicit pick drops any carried fallback model so choosing the same
@@ -325,10 +328,12 @@ export function useAccountModelContinuity({
     activeModel,
     modelIsCustom,
     modelIsCarried: (useCarried || useRemembered) && modelIsCustom,
+    modelFromFallbackMemory: useRemembered,
     modelLoading,
     modelsAreFallback,
     modelChange: noticeEntry?.agentKey === agentKey ? noticeEntry.change : null,
     dismissModelChange,
+    resetRememberedModel,
     markUserPick,
   };
 }
@@ -394,7 +399,9 @@ export function ModelChangeNotice({
     ? null
     : change.reason === "account_sets"
       ? t("Model changed from {{from}} to {{to}} — this account sets {{to}}.", { from: change.from, to: change.to })
-      : t("Model changed from {{from}} to {{to}} — {{from}} is not in this account's list.", { from: change.from, to: change.to });
+      : change.reason === "last_run"
+        ? t("Model changed from {{from}} to {{to}} — {{to}} is what this account last ran.", { from: change.from, to: change.to })
+        : t("Model changed from {{from}} to {{to}} — {{from}} is not in this account's list.", { from: change.from, to: change.to });
   return (
     <div role="status" aria-live="polite">
       {change && text && (

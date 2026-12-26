@@ -62,7 +62,6 @@ export function useScheduleChoice({
   acpAgent,
   accountId,
   accountKind = null,
-  waitingForAccount = false,
   accountReady = true,
   startModel,
   picks,
@@ -74,7 +73,6 @@ export function useScheduleChoice({
   /** Whose models are offered. */
   accountId: string | null;
   accountKind?: components["schemas"]["AccountKind"] | null;
-  waitingForAccount?: boolean;
   /** False while initial account resolution is still loading. */
   accountReady?: boolean;
   /** The model the device pairs with the login a new task starts on. */
@@ -133,7 +131,6 @@ export function useScheduleChoice({
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
     accountId: modelAccount,
     accountKind,
-    waitingForAccount,
     accountReady,
     catalog,
     modelSource,
@@ -211,8 +208,10 @@ export function useScheduleChoice({
       modelsAreFallback: continuity.modelsAreFallback,
       modelsHidden: dynamic ? (modelData?.hidden ?? 0) : 0,
       modelLoading: continuity.modelLoading,
+      modelFromFallbackMemory: continuity.modelFromFallbackMemory,
       modelChange: continuity.modelChange,
       dismissModelChange: continuity.dismissModelChange,
+      resetRememberedModel: continuity.resetRememberedModel,
       pickModel,
       setEffort: (next) => onPick({ ...picks, effort: next === ownEffort ? "" : next }),
       permissionOptions,

@@ -100,7 +100,7 @@ export function ChatHome() {
     undefined,
     undefined,
     accountReady,
-    { kind: effectiveAccount?.kind ?? null, waiting: false, remember: backend !== "api" },
+    { kind: effectiveAccount?.kind ?? null, remember: backend !== "api" },
   );
   // Running on a stored `local` account (or legacy local login) known to be
   // signed out: allowed, and explained with how to sign in again.
@@ -149,7 +149,10 @@ export function ChatHome() {
               ? { accountId: startAccount.accountId, accountFrom: "start" as const }
               : {}) });
   // What went out leaves the box; what was typed after the press stays.
-  const start = useCreateConversation(chatInput, ({ submitted }) => setText((now) => textAfterSend(now, submitted.text)));
+  const start = useCreateConversation(chatInput, ({ submitted }) => {
+    choice.resetRememberedModel();
+    setText((now) => textAfterSend(now, submitted.text));
+  });
   // The text of the start on its way, as its request carries it.
   const sent = useRef<string | null>(null);
   // What a refused start put back, kept until it is no longer needed.
@@ -165,7 +168,10 @@ export function ChatHome() {
     recheck,
     needsRecheck: leftToServer,
     canPress: canStart,
-    canProceed: !noAccounts && start.canStart && (backend === "api" || !choice.modelLoading),
+    canProceed: !noAccounts && start.canStart,
+    modelLoading: backend !== "api" && choice.modelLoading,
+    modelFromFallbackMemory: backend !== "api" && choice.modelFromFallbackMemory,
+    modelId: backend === "api" ? effectiveApiModel : choice.activeModel.id,
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const request = {
         ...chatInput,

@@ -1881,4 +1881,6 @@ export const zhTW: Record<string, string> = {
     "模型已從 {{from}} 變更為 {{to}}——此帳號的清單裡沒有 {{from}}。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "模型已從 {{from}} 變更為 {{to}}——此帳號指定了 {{to}}。",
+  "Model changed from {{from}} to {{to}} — {{to}} is what this account last ran.":
+    "模型已從 {{from}} 變更為 {{to}}——{{to}} 是此帳號上次使用的模型。",
 };

@@ -150,7 +150,6 @@ export function NewSessionView({
     pickedLegacyLocal,
     effectiveAccountId,
     effectiveAccountKind,
-    waitingForAccount,
     noAccounts,
     localSignedOut,
     picker,
@@ -175,7 +174,7 @@ export function NewSessionView({
     undefined,
     undefined,
     accountReady,
-    { kind: effectiveAccountKind, waiting: waitingForAccount },
+    { kind: effectiveAccountKind },
   );
 
   // The draft, kept as it changes — except while a start is in flight, when
@@ -234,6 +233,7 @@ export function NewSessionView({
 
   const onAccepted = ({ submitted, id, clientMessageId }: AcceptedConversation) => {
     if (submitted.kind !== "session") return;
+    choice.resetRememberedModel();
     // Anything written or added after the press is what the draft keeps now —
     // read as the composer is now, not as it was when the start was sent.
     const laterText = composerNow.current.text;
@@ -277,8 +277,11 @@ export function NewSessionView({
     recheck: startCheck,
     needsRecheck: picked === null && !pickedLegacyLocal,
     canPress: !busy && !empty && !!cwd.trim() && canStart && !noAccounts && !choice.modelLoading,
-    canProceed: !empty && !!cwd.trim() && canStart && !noAccounts && !choice.modelLoading,
+    canProceed: !empty && !!cwd.trim() && canStart && !noAccounts,
     paused: busy,
+    modelLoading: choice.modelLoading,
+    modelFromFallbackMemory: choice.modelFromFallbackMemory,
+    modelId: choice.activeModel.id,
     onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
       const message = pressedText.trim() || t("Please look at the attached file(s).");
       const composer = { text: pressedText, attachments: held };

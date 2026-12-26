@@ -37,7 +37,7 @@ export function useAccountChoice({
   startQuery: ReturnType<typeof useStartAccount>;
 }) {
   const acp = source === "acp";
-  const { data: accountList, isPending: accountsPending } = useAccounts();
+  const { data: accountList } = useAccounts();
   const { data: quota } = useQuota();
   const accounts = acp ? [] : accountsForProvider(accountList?.accounts ?? [], source);
   const { start: startAccount } = startQuery;
@@ -79,7 +79,6 @@ export function useAccountChoice({
       : undefined;
   const accountReady = acp || (accountList !== undefined && (picked !== null || pickedLegacyLocal || startQuery.ready || accounts.length === 0));
   const effectiveAccountKind = effectiveAccount?.kind ?? null;
-  const waitingForAccount = !acp && accountsPending && value !== null;
   return {
     accounts,
     quota,
@@ -87,7 +86,6 @@ export function useAccountChoice({
     pickedLegacyLocal,
     effectiveAccountId,
     effectiveAccountKind,
-    waitingForAccount,
     noAccounts,
     localSignedOut,
     picker,

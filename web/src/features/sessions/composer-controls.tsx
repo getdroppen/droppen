@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ModelSourceHint, useAccountModelContinuity } from "./model-continuity";
+import { isSendableModelId, ModelSourceHint, useAccountModelContinuity } from "./model-continuity";
 export {
   classifyModelTransition,
   displayedModelId,
@@ -219,23 +219,6 @@ function claudeAliasFor(models: ModelInfo[], id: string): ModelInfo | undefined 
   return models.find((m) => m.id === alias) ?? models.find((m) => m.id.startsWith(`${alias}[`));
 }
 
-/** `MODEL_PATTERN` in `drive/composer_prefs.rs`, and the same 100-char bound. */
-const SENDABLE_MODEL = /^[A-Za-z0-9][\w.:-]*(?:\[[A-Za-z0-9]+\])?$/;
-
-/**
- * Would the send routes accept this as a `--model`?
- *
- * Not every id the composer reads is one it may offer. The transcript is one of
- * the sources — and Claude Code writes `<synthetic>` as the model of an entry it
- * composed in the model's own voice, a rate-limit wall or a "Not logged in", so
- * that is exactly what the last turn reports on the sessions a user is most
- * likely to open. Showing it would put a value in the picker that the next send
- * is refused for, which is a composer that cannot send at all.
- */
-function isSendable(id: string): boolean {
-  return id.length <= 100 && SENDABLE_MODEL.test(id);
-}
-
 /**
  * The entry the model picker shows as current, plus the list it offers.
  *
@@ -247,7 +230,7 @@ function isSendable(id: string): boolean {
  * would then send with the next turn would silently switch the model.
  *
  * The one thing not offered as itself is a string that is not a model id at all
- * (see [`isSendable`]), because the id shown here is also the id sent.
+ * (see [`isSendableModelId`]), because the id shown here is also the id sent.
  */
 export function resolveModel(
   models: ModelInfo[],
@@ -262,7 +245,7 @@ export function resolveModel(
   // Nothing is wanted yet (a brand new session): the freshest model leads. An
   // id the send routes would refuse resolves the same way — naming the list's
   // head is a smaller lie than offering a model that cannot be sent.
-  if (!wanted || !isSendable(wanted)) return { options: models, active: models[0]!, custom: false };
+  if (!wanted || !isSendableModelId(wanted)) return { options: models, active: models[0]!, custom: false };
   // When preserving a concrete id on a fallback list (e.g. `claude-haiku-4-5`),
   // inherit the effort ladder from its tier alias so haiku keeps `efforts: []`
   // instead of offering unsupported `--effort` rungs.
@@ -278,7 +261,7 @@ export function resolveModel(
 
 /** What a composer asks [`resolveModel`] for: what is stored, unless it cannot be sent and the server named a model to start on. */
 export function startingModel(stored: string | undefined, startModel: string | null | undefined): string | undefined {
-  return stored && isSendable(stored) ? stored : (startModel ?? stored);
+  return stored && isSendableModelId(stored) ? stored : (startModel ?? stored);
 }
 
 /**
@@ -293,13 +276,13 @@ export const CUSTOM_MODEL = "__custom__";
  * alone.
  *
  * Empty is a cancel — backspacing the box clear is how someone changes their
- * mind — and so is anything the send routes would refuse (see [`isSendable`]):
+ * mind — and so is anything the send routes would refuse (see [`isSendableModelId`]):
  * committing it would store a model every later send is rejected for, which is
  * worse than the box having done nothing.
  */
 export function commitCustomModel(raw: string): string | null {
   const id = raw.trim();
-  return id !== "" && isSendable(id) ? id : null;
+  return id !== "" && isSendableModelId(id) ? id : null;
 }
 
 /**
@@ -460,7 +443,7 @@ export function useComposerDefaultModel(source: CliSource): string | null {
 export function useComposerStart(source: Source) {
   const cli: CliSource = source === "acp" ? "claude" : source;
   const stored = useComposerDefaultModel(cli);
-  const named = stored && isSendable(stored) ? stored : null;
+  const named = stored && isSendableModelId(stored) ? stored : null;
   // An ACP agent has no accounts: nothing to ask the server where a start would land.
   return useStartAccount(cli, named, !named, source !== "acp");
 }
@@ -503,7 +486,7 @@ export function useComposerChoice(
   residentPhase?: components["schemas"]["ResidentPhase"] | null,
   /** False while the initial account resolution is still loading, so mount does not look like an account switch. */
   accountReady = true,
-  accountMeta?: { kind?: components["schemas"]["AccountKind"] | null; waiting?: boolean; remember?: boolean },
+  accountMeta?: { kind?: components["schemas"]["AccountKind"] | null; remember?: boolean },
 ) {
   const api = useApi();
   const machine = useMachine();
@@ -663,23 +646,29 @@ export function useComposerChoice(
     activeModel,
     modelIsCustom,
     modelIsCarried,
+    modelFromFallbackMemory,
     modelLoading,
     modelsAreFallback,
     modelChange,
     dismissModelChange,
+    resetRememberedModel,
     markUserPick,
   } = useAccountModelContinuity({
     source,
     agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
-    accountId: modelAccount, accountKind: accountMeta?.kind ?? null, waitingForAccount: accountMeta?.waiting ?? false,
+    accountId: modelAccount,
+    accountKind: accountMeta?.kind ?? null,
     accountReady,
     catalog,
     modelSource,
     wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
     dynamic,
     cli,
-    rememberAccountModel: accountMeta?.remember ?? !scope, prefs, prefsPending, prefsFailed,
+    rememberAccountModel: accountMeta?.remember ?? !scope,
+    prefs,
+    prefsPending,
+    prefsFailed,
     resolve: resolveModel,
   });
   const effortOptions = effortsOf(activeModel, source);
@@ -733,9 +722,12 @@ export function useComposerChoice(
       effortOptions: models.length ? effortOptions : [],
       activeEffort: models.length ? activeEffort : null,
       modelsAreFallback: false,
-      modelsHidden: modelData?.hidden ?? 0, modelLoading: false,
+      modelsHidden: modelData?.hidden ?? 0,
+      modelLoading: false,
+      modelFromFallbackMemory: false,
       modelChange,
       dismissModelChange,
+      resetRememberedModel,
       pickModel: models.length ? pickModel : () => {},
       setEffort,
       permissionOptions: acpPermissionOptions,
@@ -765,9 +757,12 @@ export function useComposerChoice(
     effortOptions,
     activeEffort,
     modelsAreFallback,
-    modelsHidden: 0, modelLoading,
+    modelsHidden: 0,
+    modelLoading,
+    modelFromFallbackMemory,
     modelChange,
     dismissModelChange,
+    resetRememberedModel,
     pickModel,
     setEffort,
     permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
@@ -801,7 +796,8 @@ export function ModelSelect({
   ghost = false,
   className,
   leading,
-  allowCustom = true, loading = false,
+  allowCustom = true,
+  loading = false,
   icon = ghost ? CpuIcon : undefined,
 }: {
   models: ModelInfo[];
@@ -816,7 +812,8 @@ export function ModelSelect({
   /** An entry before the models, e.g. a form's "CLI default". */
   leading?: { value: string; label: string };
   /** Offer the box a model id can be typed into; off for an agent that takes only what it lists. */
-  allowCustom?: boolean; loading?: boolean;
+  allowCustom?: boolean;
+  loading?: boolean;
   /** Optional leading icon on the closed trigger; defaults to `CpuIcon` in ghost toolbar mode (`null` hides it). */
   icon?: IconComponent | null;
 }) {
@@ -1240,7 +1237,8 @@ const ComposerSelectView = memo(function ComposerSelectView({
   listClassName,
   wrapHints = false,
   icon: Icon,
-  indicator, placeholder,
+  indicator,
+  placeholder,
 }: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
   const active = items.find((o) => o.value === value);
   const activeAbout = note ?? active?.about ?? active?.hint;

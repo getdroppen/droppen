@@ -36,6 +36,9 @@ export function usePressedStart({
   canPress,
   canProceed,
   paused = false,
+  modelLoading = false,
+  modelFromFallbackMemory = false,
+  modelId = "",
   onSend,
 }: {
   text: string;
@@ -45,9 +48,15 @@ export function usePressedStart({
   canPress: boolean;
   canProceed: boolean;
   paused?: boolean;
+  /** True while a fallback account's starting model is still being resolved; holds the press like an upload. */
+  modelLoading?: boolean;
+  /** True when `modelId` came from fallback account memory (last-run or local list). */
+  modelFromFallbackMemory?: boolean;
+  /** Model id currently displayed on screen; if it changes after waiting, the hold cancels without sending. */
+  modelId?: string;
   onSend: (payload: PressedStartPayload) => void;
 }) {
-  const [pressed, setPressed] = useState<{ text: string; keys: string[] } | null>(null);
+  const [pressed, setPressed] = useState<{ text: string; keys: string[]; model: string; waitedModel: boolean } | null>(null);
   const [noRoom, setNoRoom] = useState<string[]>([]);
 
   const drop = () => {
@@ -58,7 +67,7 @@ export function usePressedStart({
   const press = () => {
     setNoRoom([]);
     if (!canPress || attachments.anyFailed) return;
-    setPressed({ text, keys: attachments.attachments.map((a) => a.key) });
+    setPressed({ text, keys: attachments.attachments.map((a) => a.key), model: modelId, waitedModel: false });
   };
 
   const putBack = (held: ComposerAttachment[]) => {
@@ -77,6 +86,14 @@ export function usePressedStart({
       return;
     }
     if (held.some((a) => a.status === "uploading")) return;
+    if (modelLoading) {
+      if (!pressed.waitedModel) setPressed({ ...pressed, waitedModel: true });
+      return;
+    }
+    if ((pressed.waitedModel || modelFromFallbackMemory) && pressed.model !== modelId) {
+      drop();
+      return;
+    }
     let unplaced = false;
     if (needsRecheck) {
       const verdict = recheck.check();

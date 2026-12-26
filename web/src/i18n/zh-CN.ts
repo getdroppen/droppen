@@ -1881,4 +1881,6 @@ export const zhCN: Record<string, string> = {
     "模型已从 {{from}} 变为 {{to}}——此账号的列表里没有 {{from}}。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "模型已从 {{from}} 变为 {{to}}——此账号指定了 {{to}}。",
+  "Model changed from {{from}} to {{to}} — {{to}} is what this account last ran.":
+    "模型已从 {{from}} 变为 {{to}}——{{to}} 是此账号上次使用的模型。",
 };
