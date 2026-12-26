@@ -1000,6 +1000,16 @@ export function createMockServer(
     return state.composerPrefs;
   });
 
+  // The session's entry alone, as on a device: no default changes with it.
+  router.on("put", "/api/composer-prefs/{source}/{id}/session-only", ({ params, body }) => {
+    const key = sessionRecordKey(params.source, params.id);
+    state.composerPrefs = {
+      ...state.composerPrefs,
+      sessions: { ...state.composerPrefs.sessions, [key]: { ...state.composerPrefs.sessions[key], ...body } },
+    };
+    return state.composerPrefs;
+  });
+
   router.on("get", "/api/models", ({ query }) => {
     const source = query.source ?? "claude";
     return state.modelsBySource[source] ?? state.modelsBySource.claude!;

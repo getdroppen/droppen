@@ -6,9 +6,9 @@
  * persisting) and the open dropdown marks the running mode ("In effect") and
  * the picked mode ("Pending") via the select's existing `hint` slot.
  */
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheckIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -29,12 +29,30 @@ import { mq } from "@/lib/machines/query";
 
 type Source = components["schemas"]["Source"];
 type ComposerChoice = components["schemas"]["ComposerChoice"];
-type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 type TurboLive = components["schemas"]["TurboLive"];
 
+/** A permission pick; `of` is the session, or the new-session screen, it was made for. */
+interface PermissionPick {
+  /** Greater than that of any pick made before it, wherever on the page. */
+  n: number;
+  of: string;
+  permission: string;
+  sessionOnly: boolean;
+}
+
+let picksMade = 0;
+
+/** The page's picks, in the order they were made: every one on its way, and the ones made of late. */
+const PICKS = { mutationKey: ["save-permission"] } as const;
+
+/** How long a pick that failed waits to hear from the device which mode it has. */
+const REREAD_MS = 3_000;
+
 /**
- * Persist permission mode picks with optimistic cache update, rollback + error
- * reporting on failure, and idle Turbo restart tracking.
+ * Saves permission picks. One session's go to the device one at a time, in
+ * order, and are kept out of the prefs cache until the device has them: a pick
+ * that fails leaves the device's own value showing. Also tracks the restart an
+ * idle agent makes when Turbo is switched.
  */
 export function usePermissionSave({
   source,
@@ -47,20 +65,11 @@ export function usePermissionSave({
   liveTurbo?: TurboLive | null;
   residentPhase?: components["schemas"]["ResidentPhase"] | null;
 }) {
+  const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
-  const prefsKey = scope ? `${source}/${scope}` : null;
   const scopeKey = `${machine}|${source}|${scope ?? ""}`;
-
-  const [permErrorState, setPermErrorState] = useState<{
-    key: string;
-    message: string;
-    revertedTo: string | null;
-  } | null>(null);
-  const permissionSaveError = permErrorState?.key === scopeKey ? permErrorState.message : null;
-  const permissionSaveRevertedTo = permErrorState?.key === scopeKey ? permErrorState.revertedTo : null;
-  const clearPermissionSaveError = () => setPermErrorState(null);
 
   const [turboRestartState, setTurboRestartState] = useState<{ key: string; wantTurbo: boolean } | null>(null);
   const activeTurboRestart = turboRestartState?.key === scopeKey ? turboRestartState : null;
@@ -71,113 +80,98 @@ export function usePermissionSave({
     }
   }, [activeTurboRestart, liveTurbo]);
 
-  const lastStampMsRef = useRef(0);
+  const pickOf = ({ state }: { state: { variables: unknown; status: string } }) => ({
+    ...(state.variables as PermissionPick),
+    onTheWay: state.status === "pending",
+  });
+  const lastOf = (picks: ReturnType<typeof pickOf>[]) => picks.filter((pick) => pick.of === scopeKey).at(-1);
+  // One at a time and in order: while any is on its way, the last one is.
+  const newest = lastOf(useMutationState({ filters: PICKS, select: pickOf }));
+  const picked = newest?.onTheWay ? newest.permission : null;
+  /** The last pick as of now, which may be later than this render. */
+  const lastPick = () => lastOf(queryClient.getMutationCache().findAll(PICKS).map(pickOf));
+
+  const reread = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") }),
+        queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", source, scope ?? "") }),
+      ]),
+      new Promise((resolve) => (timer = setTimeout(resolve, REREAD_MS))),
+    ]);
+    clearTimeout(timer);
+  };
 
   const mutation = useMutation({
+    mutationKey: [...PICKS.mutationKey, scopeKey],
+    scope: { id: `save-permission|${scopeKey}` },
     networkMode: "always",
-    mutationFn: async ({ permission }: { permission: string; previous?: string }) => {
+    mutationFn: async ({ permission, sessionOnly }: PermissionPick) => {
       const patch: ComposerChoice = { permission };
-      const res = scope
-        ? await api.PUT("/api/composer-prefs/{source}/{id}", {
-            params: { path: { source, id: scope } },
-            body: patch,
-          })
-        : await api.PUT("/api/composer-prefs/{source}", {
-            params: { path: { source } },
-            body: patch,
-          });
+      const ofSession = { params: { path: { source, id: scope ?? "" } }, body: patch };
+      const res = !scope
+        ? await api.PUT("/api/composer-prefs/{source}", { params: { path: { source } }, body: patch })
+        : sessionOnly
+          ? await api.PUT("/api/composer-prefs/{source}/{id}/session-only", ofSession)
+          : await api.PUT("/api/composer-prefs/{source}/{id}", ofSession);
       const rawError = "error" in res ? (res as { error?: unknown }).error : undefined;
+      // A device from before this path does not have it, and over the account's
+      // relay offers none it does not know. Its other path would set what a new
+      // session starts with too, so it is not tried.
+      if (sessionOnly && (res.response.status === 404 || new ApiError(rawError).code === "not_offered")) {
+        throw new Error(t("Droppen on this device is too old for this setting; update it first"));
+      }
       if (rawError) throw new ApiError(rawError);
       if (!res.response.ok) throw new Error(`HTTP ${res.response.status}`);
       return res.data;
     },
-    onMutate: ({ permission, previous }) => {
-      setPermErrorState(null);
-      const prevBulk = queryClient.getQueryData<ComposerPrefs>(mq(machine, "composer-prefs"));
-      const prevSingle = scope
-        ? queryClient.getQueryData<ComposerChoice>(mq(machine, "composer-prefs-session", source, scope))
-        : undefined;
-      const nowMs = Math.max(Date.now(), lastStampMsRef.current + 1);
-      lastStampMsRef.current = nowMs;
-      const stampedAt = new Date(nowMs).toISOString();
-      const stamped: ComposerChoice = { permission, updatedAt: stampedAt };
-      const forDefault: ComposerChoice = permission === TURBO_PERMISSION ? { updatedAt: stampedAt } : stamped;
-      queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) => {
-        const doc = old ?? { defaults: {}, sessions: {} };
-        return {
-          defaults: { ...doc.defaults, [source]: { ...doc.defaults[source], ...forDefault } },
-          sessions: prefsKey
-            ? { ...doc.sessions, [prefsKey]: { ...doc.sessions[prefsKey], ...stamped } }
-            : doc.sessions,
-        };
-      });
-      if (scope) {
-        queryClient.setQueryData<ComposerChoice>(mq(machine, "composer-prefs-session", source, scope), (old) => ({
-          ...old,
-          ...stamped,
-        }));
-      }
-      const revertedTo =
-        previous ??
-        prevSingle?.permission ??
-        (prefsKey ? prevBulk?.sessions[prefsKey]?.permission : prevBulk?.defaults[source]?.permission) ??
-        null;
-      return { prevBulk, prevSingle, key: scopeKey, revertedTo, stampedAt };
+    onSuccess: async (doc) => {
+      if (!doc) return reread();
+      queryClient.setQueryData(mq(machine, "composer-prefs"), doc);
+      const own = scope && doc.sessions[`${source}/${scope}`];
+      if (own) queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), own);
     },
-    onSuccess: (doc) => {
-      if (doc) {
-        queryClient.setQueryData(mq(machine, "composer-prefs"), doc);
-        if (scope && prefsKey && doc.sessions[prefsKey]) {
-          queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), doc.sessions[prefsKey]);
-        }
-      }
-    },
-    onError: (error, vars, ctx) => {
-      if (ctx) {
-        const currentSingle = scope
-          ? queryClient.getQueryData<ComposerChoice>(mq(machine, "composer-prefs-session", source, scope))
-          : undefined;
-        const currentBulk = queryClient.getQueryData<ComposerPrefs>(mq(machine, "composer-prefs"));
-        const currentChoice = scope
-          ? (currentSingle ?? (prefsKey ? currentBulk?.sessions[prefsKey] : undefined))
-          : currentBulk?.defaults[source];
-        const stillShowsFailedPick =
-          currentChoice?.permission === vars.permission && currentChoice?.updatedAt === ctx.stampedAt;
-
-        if (stillShowsFailedPick) {
-          queryClient.setQueryData(mq(machine, "composer-prefs"), ctx.prevBulk);
-          if (scope) {
-            queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), ctx.prevSingle);
-          }
-          setPermErrorState({ key: ctx.key, message: errorText(error), revertedTo: ctx.revertedTo });
-          setTurboRestartState(null);
-        } else {
-          void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
-          if (scope) {
-            void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", source, scope) });
-          }
-        }
-      } else {
-        setTurboRestartState(null);
-      }
+    onError: async (_error, pick) => {
+      if (lastPick()?.n !== pick.n) return;
+      setTurboRestartState(null);
+      await reread();
     },
   });
 
-  const save = (permission: string, previous?: string) => {
+  /** `sessionOnly`: a pick for this session, which the next new one does not start with. */
+  const save = (permission: string, sessionOnly = false) => {
+    const last = lastPick();
+    if (last?.onTheWay && last.permission === permission && last.sessionOnly === sessionOnly) return;
     if (scope && liveTurbo && residentPhase === "idle" && (permission === TURBO_PERMISSION) !== liveTurbo.on) {
       setTurboRestartState({ key: scopeKey, wantTurbo: permission === TURBO_PERMISSION });
     }
-    mutation.mutate({ permission, previous });
+    mutation.mutate({ n: ++picksMade, of: scopeKey, permission, sessionOnly });
   };
 
-  return {
-    save,
-    permissionSaving: mutation.isPending,
-    permissionSaveError,
-    permissionSaveRevertedTo,
-    clearPermissionSaveError,
-    turboRestarting: activeTurboRestart !== null,
+  // A pick made here is void once a later one is made for the session in
+  // another place. It is dropped, so that its failure is not told after all
+  // when the page has forgotten the later one.
+  const { reset } = mutation;
+  const outdated = mutation.variables !== undefined && newest !== undefined && newest.n > mutation.variables.n;
+  useEffect(() => {
+    if (outdated) reset();
+  }, [outdated, reset]);
+
+  /** What became of the last pick, where the mode shown is `active`. */
+  const outcome = (active: string) => {
+    // The answer of a pick that was made can be lost: then `active` is that pick.
+    const failed =
+      mutation.isError && !outdated && mutation.variables.of === scopeKey && mutation.variables.permission !== active;
+    return {
+      permissionSaving: picked !== null,
+      permissionSaveError: failed ? errorText(mutation.error) : null,
+      permissionSaveRevertedTo: failed ? active : null,
+      clearPermissionSaveError: reset,
+    };
   };
+
+  return { save, picked, outcome, turboRestarting: activeTurboRestart !== null };
 }
 
 type PermissionChoice = Pick<

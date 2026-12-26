@@ -12127,6 +12127,59 @@
         ]
       }
     },
+    "/api/composer-prefs/{source}/{id}/session-only": {
+      "put": {
+        "deprecated": false,
+        "description": "Update one session's entry alone: what a new session starts with stays as\nit is.\n\nA path of its own, not a query on `PUT /api/composer-prefs/{source}/{id}`:\na server from before it refuses a path it does not have, and would ignore a\nquery and change the default too.",
+        "operationId": "put_composer_session_only",
+        "parameters": [
+          {
+            "description": "Which CLI a session belongs to.",
+            "in": "path",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Source"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComposerChoice"
+              }
+            }
+          },
+          "description": "One remembered set of composer choices.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComposerPrefs"
+                }
+              }
+            },
+            "description": "Updated composer prefs (session entry)"
+          }
+        },
+        "summary": "Set a session's composer choice, and no default",
+        "tags": [
+          "prefs"
+        ]
+      }
+    },
     "/api/fs/download": {
       "get": {
         "deprecated": false,
