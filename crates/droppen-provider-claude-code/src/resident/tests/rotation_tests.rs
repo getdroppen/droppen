@@ -1299,3 +1299,44 @@ async fn a_near_window_with_no_known_good_account_leaves_the_session_where_it_is
     assert!(harness.spawns().is_empty());
     assert_eq!(harness.injection().map(|run| run.state), Some(InjectionRunState::Ok));
 }
+
+/// The model's last words are not what a turn failed on when `auto` mode could
+/// not check its calls. Here they are about a limit, as a model that was told
+/// of a rate-limited check may put it: the message says what did fail, nothing
+/// is filed against the account, and the session stays on it.
+#[tokio::test]
+async fn a_turn_auto_mode_left_unchecked_says_so_and_is_no_limit() {
+    let words = "You have hit your session limit, so I did not run it.";
+    let unchecked = format!(
+        r#"{{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"terminal_reason":"completed","result":"{words}","permission_denials":[{{"tool_name":"Bash","tool_use_id":"toolu_1","tool_input":{{"command":"make"}},"auto_mode_unchecked":"no_verdict"}}]}}"#
+    );
+    let home = tempfile::tempdir().expect("tempdir");
+    let (accounts, live) = accounts_in(home.path(), &[("a@work", true), ("b@team", true)], None).await;
+    let body = format!(
+        r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in *control_request*) continue ;; esac
+  await_go
+  rm -f "$GO"
+  printf '%s\n' '{unchecked}'
+done
+"#
+    );
+    let harness = Harness::rotating(home, &body, live.clone()).await;
+    harness.plan_claude(&rotated_claude(TURN_OK));
+    until("the init", || harness.state().phase == Phase::Idle).await;
+
+    harness.send_with("first", harness.recipe(live.clone()));
+    until("the first turn", || harness.state().phase == Phase::Working).await;
+    harness.release();
+    until("the turn to end", || harness.state().phase == Phase::Idle).await;
+
+    let ended = harness.injection().expect("the turn");
+    assert_eq!(ended.state, InjectionRunState::Failed);
+    assert_eq!(ended.error.0.as_deref(), Some(crate::resident::auto_mode::UNCHECKED));
+    assert_eq!(harness.latest_rotation(), None, "no other account would do better");
+    assert!(harness.spawns().is_empty(), "{:?}", harness.spawns());
+    let account = harness.registry.host.accounts.session_account_id(SESSION).await;
+    assert!(account.is_none_or(|id| id == accounts[0].id), "the session stays where it was");
+}

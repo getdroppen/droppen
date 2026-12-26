@@ -57,6 +57,11 @@ fn errors_are_classified_limits_first_then_deaths() {
         ("claude was sigkill", ErrorKind::ProcessExit),
         ("claude died and could not be restarted: no binary", ErrorKind::ProcessExit),
         ("API Error: 500 internal server error", ErrorKind::ApiError),
+        // The claude provider's words, which name an account and no limit.
+        (
+            "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it. Use another permission mode, such as acceptEdits; for a scheduled task, edit the task.",
+            ErrorKind::Failed,
+        ),
         ("something else went wrong", ErrorKind::Failed),
     ] {
         assert_eq!(classify_error(text).0, kind, "{text}");

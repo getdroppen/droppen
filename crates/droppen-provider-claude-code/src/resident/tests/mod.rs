@@ -684,6 +684,7 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
             detail: Some("hi".into()),
             api_status: None,
             has_output: false,
+            unchecked: false,
         })
     );
     assert_eq!(
@@ -694,6 +695,7 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
             detail: None,
             api_status: None,
             has_output: false,
+            unchecked: false,
         }),
         "a result stripped of every field is still the end of the turn"
     );
@@ -745,6 +747,7 @@ fn a_limit_result_and_a_refused_rate_limit_event_are_read_for_the_log() {
             detail: Some("You've hit your session limit · resets 2:30am (Asia/Tokyo)".into()),
             api_status: Some(429),
             has_output: false,
+            unchecked: false,
         })
     );
 

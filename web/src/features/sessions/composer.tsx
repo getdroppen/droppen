@@ -74,9 +74,10 @@ import {
 } from "@/features/sessions/send-receipts";
 import { useOutboxResolution } from "@/features/sessions/use-outbox-resolution";
 import { externalRefusal, externalSendBlock, useSpentRefusalReset, useTakenRefusalReset } from "@/features/sessions/send-block";
-import { ContinueOnAccountButton, looksLikeLoginFailure, type OpenSession } from "@/features/sessions/continue-on-account";
-import { agentsSearch } from "@/features/settings/agents/agents-tabs";
-import { MachineLink } from "@/app/machine-route";
+import { leftUnchecked } from "@/features/sessions/auto-mode-failure";
+import { AutoModeNotice } from "@/features/sessions/auto-mode-notice";
+import { looksLikeLoginFailure, type OpenSession } from "@/features/sessions/continue-on-account";
+import { FailedMessage } from "@/features/sessions/failed-message";
 import { activeRests } from "@/features/accounts/account-rest";
 import {
   accountsForProvider,
@@ -615,6 +616,7 @@ export const Composer = memo(function Composer({
   const banner = effectiveActivityBanner(activityBanner(detail.summary, injectionRunning), { source, picked: activePermission, resident: residentOf(detail.summary), turnRunning: injectionRunning, turboRestarting: choice.turboRestarting });
   const interrupted = detail.injection?.state === "failed" && detail.injection.interrupted;
   const failed = injectionFailurePausesQueue(detail.injection);
+  const unchecked = failed && leftUnchecked(detail.injection?.error);
   // A message that failed on the local login, while that login is signed out or
   // resting (or the failure says it was the credential): the session cannot go
   // on as it is, so the failure line offers to carry it onto an account — or,
@@ -634,6 +636,7 @@ export const Composer = memo(function Composer({
     : localLoginSignedOut(localLogin);
   const localLoginStuck =
     failed &&
+    !unchecked &&
     !!onOpenSession &&
     source === "claude" &&
     detail.claudeRoot === "local" &&
@@ -867,25 +870,9 @@ export const Composer = memo(function Composer({
           {t("message cancelled")}
         </div>
       )}
-      {failed && detail.injection?.error && (
-        <div
-          data-signal="failed"
-          className="border-t border-border px-4 py-1 font-mono text-2xs whitespace-pre-wrap text-danger shadow-[inset_2px_0_0_var(--color-danger)]"
-          title="last message failed"
-        >
-          {t("send failed:")} {detail.injection.error}
-          {continueOffered && <ContinueOnAccountButton id={id} onOpenSession={onOpenSession} />}
-          {addAccountOffered && (
-            <span data-add-account="">
-              {" — "}
-              {t("or add an account")}
-              {" · "}
-              <MachineLink to="/settings" search={agentsSearch("claude")} className="underline hover:text-fg">
-                {t("Settings")}
-              </MachineLink>
-            </span>
-          )}
-        </div>
+      {unchecked && <AutoModeNotice source={source} id={id} permission={activePermission} onPermission={canSend ? choice.setPermission : null} />}
+      {failed && !unchecked && detail.injection?.error && (
+        <FailedMessage id={id} error={detail.injection.error} onOpenSession={continueOffered ? onOpenSession : undefined} addAccount={addAccountOffered} />
       )}
       {sendRefused && (
         // `errorText`, not `.message`: an `ApiError`'s message is the bare

@@ -1843,4 +1843,13 @@ export const ja: Record<string, string> = {
     "画面は {{name}} に保存されますが、このデバイスの確認を待っています。アカウントの別のデバイスで Droppen を一度開いてから、もう一度お試しください。",
   "The screen could not be deleted: {{message}}": "画面を削除できませんでした：{{message}}",
   "The screen could not be updated: {{message}}": "画面を更新できませんでした：{{message}}",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "実行されなかった操作があります：auto モードの安全チェックが利用できませんでした。このアカウントまたはゲートウェイが対応していない可能性があります。",
+  "Change this session's permission, then ask it to try again:": "このセッションの権限を変えてから、もう一度試すよう伝えてください：",
+  "use acceptEdits": "acceptEdits を使う",
+  "The permission is now {{mode}}. Ask it to try again.": "権限は {{mode}} になりました。もう一度試すよう伝えてください。",
+  "A scheduled task started this session. Change its permission too:":
+    "このセッションは定期タスクが開始しました。タスクの権限も変えてください：",
+  "Set the task's permission to acceptEdits: it edits files without asking and waits for your approval before it runs commands.":
+    "タスクの権限を acceptEdits に変えてください。ファイルの編集は確認なしで行い、コマンドの実行前には承認を待ちます。",
 };

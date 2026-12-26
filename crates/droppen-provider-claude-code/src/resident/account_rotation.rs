@@ -212,7 +212,7 @@ impl Driver {
 
     /// `result`: the turn is over, whatever else the process goes on to do.
     pub(super) async fn on_result(&mut self, result: ResultEvent) {
-        let (is_error, subtype, detail) = (result.is_error, result.subtype.as_str(), result.detail.as_deref());
+        let (is_error, detail) = (result.is_error, result.detail.as_deref());
         // Whether or not a turn is in flight here: a `result` is claude saying
         // nothing more is coming, which is what closes the draft — no think is
         // in flight after it. See `drafts`.
@@ -226,7 +226,7 @@ impl Driver {
         // asked for. A turn being stopped from here cannot — its failure is the
         // Stop, not the account.
         let limit = if !self.turn.as_ref().is_some_and(|turn| turn.ladder.is_some()) {
-            self.note_result_limit(is_error, detail, result.api_status).await
+            self.note_result_limit(is_error, result.said(), result.api_status).await
         } else {
             None
         };
@@ -250,21 +250,7 @@ impl Driver {
         let (outcome, error) = if turn.ladder.is_some() {
             (InjectionRunState::Failed, Some("interrupted from Droppen".to_string()))
         } else if is_error {
-            // `result.result` carries only the first text block of the last
-            // message, which makes a poor transcript and a perfectly good
-            // explanation of a failure.
-            let detail = detail.unwrap_or_default().trim();
-            let message = if detail.is_empty() {
-                format!("claude ended the turn with {subtype}")
-            } else if subtype == "success" {
-                // An API error before the stream starts, a limit, a refusal:
-                // the subtitle is still `success`, and "ended the turn with
-                // success" on top of an error reads as a contradiction. The
-                // detail is the whole story here.
-                self.runs.host.redact(detail)
-            } else {
-                format!("claude ended the turn with {subtype}\n{}", self.runs.host.redact(detail))
-            };
+            let message = result.failure(|text| self.runs.host.redact(text));
             (InjectionRunState::Failed, Some(message))
         } else {
             (InjectionRunState::Ok, None)

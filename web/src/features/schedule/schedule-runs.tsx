@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ListState } from "@/components/ui/list";
 import { cn } from "@/lib/cn";
 import { formatExactTime, shortenHome } from "@/lib/format";
+import { leftUnchecked, runsInAutoMode } from "@/features/sessions/auto-mode-failure";
 import { useApi, useMachine } from "@/lib/machines/context";
 import {
   classifyScheduleFailure,
@@ -22,6 +23,7 @@ import {
   type StartSessionSchedule,
 } from "./approval-model";
 import { AskedByRef, UntrustedText } from "./approval-parts";
+import { useOpenEditor } from "./editor/use-open-editor";
 import { useFirstTurnGoing } from "./first-turn";
 import {
   formatDayTime,
@@ -79,7 +81,28 @@ function useScheduleRuns(id: string, page: number) {
   });
 }
 
-function RunRow({ run, sends }: { run: ScheduleRun; sends: boolean }) {
+/** What to change so that the next run does not go the same way, beside the last one that did. */
+function OtherModeHint({ scheduleId }: { scheduleId: string }) {
+  const { t } = useTranslation();
+  const openEditor = useOpenEditor();
+  return (
+    <div data-run-hint="" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1 pl-3 text-2xs text-fg">
+      <span className="min-w-0 flex-1 basis-60">
+        {t("Set the task's permission to acceptEdits: it edits files without asking and waits for your approval before it runs commands.")}
+      </span>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="pointer-coarse:h-11"
+        onClick={() => openEditor({ kind: "edit", id: scheduleId })}
+      >
+        {t("edit task")}
+      </Button>
+    </div>
+  );
+}
+
+function RunRow({ run, sends, hint }: { run: ScheduleRun; sends: boolean; hint: boolean }) {
   const { t, i18n } = useTranslation();
   const running = useFirstTurnGoing(run);
   const words = runWords(run, t, { running });
@@ -117,6 +140,7 @@ function RunRow({ run, sends }: { run: ScheduleRun; sends: boolean }) {
             <UntrustedText text={warning.text} />
           </div>
         ))}
+        {hint && <OtherModeHint scheduleId={run.scheduleId} />}
       </div>
       {session && (
         <MachineLink
@@ -158,11 +182,14 @@ function RunList({ schedule }: { schedule: StartSessionSchedule | SendMessageSch
   // Runs that came in between two pages push the older page down: one seen twice is one run.
   const runs = [...new Map((query.data?.pages.flat() ?? []).map((run) => [run.runId, run])).values()];
   if (runs.length === 0) return <ListState kind="empty">{t("has not run yet")}</ListState>;
+  // One still going says nothing yet; a task changed since is as it should be.
+  const last = runs.find((run) => run.outcome !== null);
+  const hinted = last && leftUnchecked(last.error) && runsInAutoMode(schedule) ? last.runId : null;
   return (
     <>
       <ul aria-label={t("recent runs")}>
         {runs.map((run) => (
-          <RunRow key={run.runId} run={run} sends={sends} />
+          <RunRow key={run.runId} run={run} sends={sends} hint={run.runId === hinted} />
         ))}
       </ul>
       {query.isError && (

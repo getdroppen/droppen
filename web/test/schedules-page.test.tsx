@@ -223,7 +223,7 @@ test("every kind of task says when, what and how it last went", async (t) => {
   assert.equal(text(`${row("sched-bad-expression")} [data-schedule-next]`), "will not run");
   assert.equal(text(`${row("sched-paused-docs")} [data-schedule-next]`), "paused");
   assert.equal(news("sched-build-runner"), "running; no result yet", "its session is still in the turn the run started");
-  assert.equal(text("[data-schedule-count]"), "17", "what waits, runs, is over and cannot be read, all of it");
+  assert.equal(text("[data-schedule-count]"), "18", "what waits, runs, is over and cannot be read, all of it");
 });
 
 test("a session the list does not have is said on the row, once the list is there", async (t) => {

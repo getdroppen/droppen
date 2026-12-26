@@ -1838,4 +1838,13 @@ export const zhTW: Record<string, string> = {
     "畫面保存在 {{name}} 上，它正在等待確認這台裝置。請在帳號裡的另一台裝置上開啟一次 Droppen，然後再試。",
   "The screen could not be deleted: {{message}}": "畫面沒能刪除：{{message}}",
   "The screen could not be updated: {{message}}": "畫面沒能更新：{{message}}",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "有些操作沒有執行：auto 模式的安全檢查無法使用，這個帳號或閘道可能不支援它。",
+  "Change this session's permission, then ask it to try again:": "先改這個工作階段的權限，再讓它重試：",
+  "use acceptEdits": "改用 acceptEdits",
+  "The permission is now {{mode}}. Ask it to try again.": "權限現在是 {{mode}}，可以讓它重試了。",
+  "A scheduled task started this session. Change its permission too:":
+    "這個工作階段是排程任務開的，任務裡的權限也要改：",
+  "Set the task's permission to acceptEdits: it edits files without asking and waits for your approval before it runs commands.":
+    "把任務的權限改成 acceptEdits：改檔案不用問，執行指令前等你核准。",
 };

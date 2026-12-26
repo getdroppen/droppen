@@ -9,7 +9,7 @@ use droppen_provider::questions::{self, PermissionRequest};
 use droppen_provider::shim::Output;
 use droppen_provider::RunEntry;
 
-use super::{Cmd, TaskProgress, TaskSeen, LOG_LINE_CAP};
+use super::{auto_mode, Cmd, TaskProgress, TaskSeen, LOG_LINE_CAP};
 
 /// One prompt, in the shape claude reads it: a single line of stream-json.
 ///
@@ -248,6 +248,9 @@ pub(super) struct ResultEvent {
     /// Whether the model wrote anything this turn: `usage.output_tokens` above
     /// zero.
     pub(super) has_output: bool,
+    /// Whether the turn failed only because `auto` mode's safety check was
+    /// unavailable ([`auto_mode`]).
+    pub(super) unchecked: bool,
 }
 
 impl ResultEvent {
@@ -259,6 +262,37 @@ impl ResultEvent {
     /// subtype, not always in `is_error`.
     pub(super) fn is_answer(&self) -> bool {
         !self.is_error && self.subtype == "success" && self.has_output
+    }
+
+    /// The CLI's own words on how the turn ended: `detail`, unless the turn
+    /// failed on a call that went unchecked. It is the model's then, which may
+    /// well speak of limits and logins that nothing failed on.
+    pub(super) fn said(&self) -> Option<&str> {
+        self.detail.as_deref().filter(|_| !self.unchecked)
+    }
+
+    /// What a turn that ended with this error failed on, its own words made
+    /// safe to show with `redact`.
+    pub(super) fn failure(&self, redact: impl Fn(&str) -> String) -> String {
+        if self.unchecked {
+            return auto_mode::UNCHECKED.to_string();
+        }
+        // `result.result` carries only the first text block of the last
+        // message, which makes a poor transcript and a perfectly good
+        // explanation of a failure.
+        let detail = self.detail.as_deref().unwrap_or_default().trim();
+        let subtype = &self.subtype;
+        if detail.is_empty() {
+            format!("claude ended the turn with {subtype}")
+        } else if subtype == "success" {
+            // An API error before the stream starts, a limit, a refusal: the
+            // subtitle is still `success`, and "ended the turn with success"
+            // on top of an error reads as a contradiction. The detail is the
+            // whole story here.
+            redact(detail)
+        } else {
+            format!("claude ended the turn with {subtype}\n{}", redact(detail))
+        }
     }
 }
 
@@ -497,6 +531,7 @@ pub(super) fn classify_value(value: &Value) -> Event {
                 .pointer("/usage/output_tokens")
                 .and_then(Value::as_u64)
                 .is_some_and(|tokens| tokens > 0),
+            unchecked: auto_mode::left_unchecked(value),
         }),
         // `allowed` and `allowed_warning` are readings, and a line with no
         // status is not a refusal either; either one is worth something only
