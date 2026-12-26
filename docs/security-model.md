@@ -119,6 +119,11 @@ your place:
   (`bypassPermissions`, `full-access`, `turbo` and the like) by naming that
   mode.
 
+Changing this needs a version newer than v0.2.162. Older versions, v0.2.162
+included, ignore the setting below and give no error. After the restart, look
+for `[agents] approvals is off` in the server log: without that line, nothing
+has changed.
+
 To keep both for people, create `~/configurations/application.toml` on that
 computer, or add this to it:
 
