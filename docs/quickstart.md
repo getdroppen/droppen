@@ -98,6 +98,15 @@ when you start the session. Modes that skip permission checks, such as
 `bypassPermissions` for Claude Code or `full-access` for Codex, do not ask you
 for permission.
 
+By default, another session on the same computer can answer a session's
+permission prompt or question (allow once or deny, never permanently and never
+its own) and start a session in a mode that skips permission checks. To keep
+both for people, set `approvals = "off"` under `[agents]` in
+`~/configurations/application.toml` and restart Droppen. This needs a version
+newer than v0.2.162 (v0.2.162 and older ignore it); see
+[Sessions that approve for you](security-model.md#sessions-that-approve-for-you)
+for how to restart Droppen and what it covers.
+
 At this point Droppen works on this computer with no account. It does not
 contact any Droppen service until you sign in. The desktop app does check
 GitHub for updates, and your agents still talk to their own providers.

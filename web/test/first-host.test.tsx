@@ -8,8 +8,9 @@
 // code for a device with no browser; Windows says plainly there is no app yet
 // and what works; a phone gets the link to open on the device the AI runs on,
 // shared or copied. Every way says first that the device needs Claude Code or
-// Codex, installed and signed in; each has at most one primary action; another
-// kind of device is a click away; and it reads in en, zh-CN, zh-TW and ja.
+// Codex installed with a sign-in, an API key or a gateway; each has at most
+// one primary action; another kind of device is a click away; and it reads in
+// en, zh-CN, zh-TW and ja.
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -149,12 +150,13 @@ test("the way for each kind of device: a Mac's, Linux's (a Chromebook's too), Wi
   }
 });
 
-test("every way says first what the device needs: Claude Code or Codex, installed and signed in", () => {
+test("every way says first what the device needs: Claude Code or Codex, with a sign-in, an API key or a gateway", () => {
   for (const hints of [HINTS.mac, HINTS.linux, HINTS.windows, HINTS.iphone]) {
     const html = card("en", hints);
     assert.match(html, /data-testid="first-host-needs"/);
     const words = text(html);
-    assert.ok(words.includes("You need: Claude Code or Codex, installed and signed in on that device."), words);
+    assert.ok(words.includes("You need: Claude Code or Codex installed on that device, and a sign-in, an API key or a gateway to use with it."), words);
+    assert.ok(!words.includes("installed and signed in on that device"), words);
     assert.ok(words.indexOf("You need:") < words.indexOf("Another kind of device?"));
     assert.ok(words.includes("Connect the device your AI runs on"));
   }
@@ -297,7 +299,7 @@ test("the card reads in zh-CN, zh-TW and ja, on every kind of device, and says �
     "zh-CN": {
       mac: [
         "连接跑 AI 的那台设备",
-        "那台设备上已安装并登录 Claude Code 或 Codex。",
+        "那台设备上已安装 Claude Code 或 Codex，并有可用的登录、API key 或自建网关。",
         "下载 Mac 版 Droppen",
         "在 App 里点「登录 Droppen」",
         "它会打开一个四步的设置向导。",
@@ -310,13 +312,13 @@ test("the card reads in zh-CN, zh-TW and ja, on every kind of device, and says �
       phone: ["装在跑 AI 的那台设备上。", "不是这台。", "在这里也能看 AI 干活", "复制链接", "那台设备上的 Droppen 会弹出登录窗口"],
     },
     "zh-TW": {
-      mac: ["連接執行 AI 的那台裝置", "那台裝置上已安裝並登入 Claude Code 或 Codex。", "下載 Mac 版 Droppen", "在 App 裡點「登入 Droppen」"],
+      mac: ["連接執行 AI 的那台裝置", "那台裝置上已安裝 Claude Code 或 Codex，並有可用的登入、API key 或自建閘道。", "下載 Mac 版 Droppen", "在 App 裡點「登入 Droppen」"],
       linux: ["在那台裝置的終端機裡執行：", "複製指令", "用一次性註冊碼"],
       windows: ["暫時還沒有 Windows 版 App。", "開啟了 systemd 的 WSL 也可以"],
       phone: ["裝在執行 AI 的那台裝置上。", "複製連結"],
     },
     ja: {
-      mac: ["AI を動かすデバイスをつなぐ", "そのデバイスに Claude Code か Codex がインストール済みで、サインインしていること。", "Mac 版 Droppen をダウンロード", "アプリで「Droppen にサインイン」", "セットアップガイドの「使う場所」で「スマートフォンやほかのデバイスでも使う」を選び", "ここやスマートフォンから"],
+      mac: ["AI を動かすデバイスをつなぐ", "そのデバイスに Claude Code か Codex がインストール済みで、サインイン、API キー、またはゲートウェイが使えること。", "Mac 版 Droppen をダウンロード", "アプリで「Droppen にサインイン」", "セットアップガイドの「使う場所」で「スマートフォンやほかのデバイスでも使う」を選び", "ここやスマートフォンから"],
       linux: ["そのデバイスのターミナルで実行します：", "コマンドをコピー", "ワンタイムコードを使う"],
       windows: ["Windows 版アプリはまだありません。", "systemd を有効にした WSL でも可"],
       phone: ["AI を動かすデバイスに入れましょう。", "リンクをコピー"],
