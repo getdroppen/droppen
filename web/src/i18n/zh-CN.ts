@@ -678,6 +678,7 @@ export const zhCN: Record<string, string> = {
   username: "用户名",
   password: "密码",
   "wrong username or password": "用户名或密码不对",
+  "Use the password you set, or were given, in the terminal during install.": "请使用安装时在终端里设置或生成的密码。",
   "Accounts are created on the server with `{{command}} user add <name>`.":
     "账号在服务端创建：`{{command}} user add <名字>`。",
   /* settings › access: this device's login first, then its Droppen link */
@@ -938,6 +939,18 @@ export const zhCN: Record<string, string> = {
   "Once this is saved, the old one is switched off.": "保存后，旧的那个会关掉。",
   "Every run of this task uses {{permission}}: nothing it does is asked about first.":
     "这个任务每次都会用 {{permission}} 运行，中间不会问你。",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "有些操作没有执行：auto 模式的安全检查不可用，这个账号或网关可能不支持它。",
+  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
+    "acceptEdits 不需要这个检查，但遇到要批准的命令会停下来等你：",
+  "use acceptEdits": "改用 acceptEdits",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "权限没有改成，仍是 {{mode}}：{{reason}}",
+  "The permission is now {{mode}}. Ask it to try again.": "权限现在是 {{mode}}，可以让它重试了。",
+  "A scheduled task started this session. Change the permission under the task's prompt too:":
+    "这个会话是定时任务开的。任务提示词下方的权限也要改：",
+  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
+    "把任务提示词下方的权限改成 acceptEdits。之后改文件不用问，但遇到要批准的命令会停下来等你，你不在时可能跑不完。",
   "save all the same": "仍然保存",
   "go back": "返回",
   "Leave without saving? What you changed here is lost.": "不保存就离开？这里改过的内容会丢掉。",
@@ -1565,9 +1578,9 @@ export const zhCN: Record<string, string> = {
   "Already added as {{label}}": "已添加为 {{label}}",
   "Local login is already added as {{label}}": "本地登录已添加为 {{label}}",
   "Local login is already added for {{provider}}": "{{provider}} 的本地登录已添加",
-  "Use your existing Claude Code login on this device (~/.claude).": "使用这台设备上现有的 Claude Code 登录（~/.claude）。",
+  "Use your existing Claude Code login on this device (~/.claude). API key or gateway in your shell? Use env instead.": "使用这台设备上现有的 Claude Code 登录（~/.claude）。API key 或网关写在 shell 里？请改用 env。",
   "Use your existing Antigravity login on this device (~/.gemini/antigravity-cli).": "使用这台设备上现有的 Antigravity 登录（~/.gemini/antigravity-cli）。",
-  "Use your existing Codex login on this device (~/.codex).": "使用这台设备上现有的 Codex 登录（~/.codex）。",
+  "Use your existing Codex login on this device (~/.codex). API key or custom endpoint in your shell? Use env instead.": "使用这台设备上现有的 Codex 登录（~/.codex）。API key 或自定义端点写在 shell 里？请改用 env。",
   "quota": "额度监控",
   "Uses your existing Claude Code CLI login on this device (~/.claude). Removing this account later only removes it from Droppen and never deletes your local CLI directory.": "使用这台设备上现有的 Claude Code CLI 登录（~/.claude）。后续删除此账号仅从 Droppen 移除，绝不会删除本地 CLI 目录。",
   "Uses your existing Antigravity CLI login on this device (~/.gemini/antigravity-cli). Removing this account later only removes it from Droppen and never deletes your local CLI directory.": "使用这台设备上现有的 Antigravity CLI 登录（~/.gemini/antigravity-cli）。后续删除此账号仅从 Droppen 移除，绝不会删除本地 CLI 目录。",
@@ -1838,16 +1851,14 @@ export const zhCN: Record<string, string> = {
     "屏幕保存在 {{name}} 上，它正在等待确认这台设备。请在账号里的另一台设备上打开一次 Droppen，然后再试。",
   "The screen could not be deleted: {{message}}": "屏幕没能删除：{{message}}",
   "The screen could not be updated: {{message}}": "屏幕没能更新：{{message}}",
-  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
-    "有些操作没有执行：auto 模式的安全检查不可用，这个账号或网关可能不支持它。",
-  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
-    "acceptEdits 不需要这个检查，但遇到要批准的命令会停下来等你：",
-  "use acceptEdits": "改用 acceptEdits",
-  "The permission was not changed and is still {{mode}}: {{reason}}":
-    "权限没有改成，仍是 {{mode}}：{{reason}}",
-  "The permission is now {{mode}}. Ask it to try again.": "权限现在是 {{mode}}，可以让它重试了。",
-  "A scheduled task started this session. Change the permission under the task's prompt too:":
-    "这个会话是定时任务开的。任务提示词下方的权限也要改：",
-  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
-    "把任务提示词下方的权限改成 acceptEdits。之后改文件不用问，但遇到要批准的命令会停下来等你，你不在时可能跑不完。",
+  "API key or gateway set in your shell? Droppen doesn't take keys from your shell settings — ": "API key 或网关写在 shell 里？Droppen 不会从你的 shell 设置中读取密钥——",
+  "API key or custom endpoint set in your shell? Droppen doesn't take keys from your shell settings — ": "API key 或自定义端点写在 shell 里？Droppen 不会从你的 shell 设置中读取密钥——",
+  "add a Claude Code · env account": "添加 Claude Code · env 账号",
+  "add a Codex · env account": "添加 Codex · env 账号",
+  "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell? Add a Claude Code · env account.": "这台设备上你自己的 claude 登录已失效：在这台设备的终端里运行 `claude`，再输入 `/login`。API key 或网关写在 shell 里？请添加 Claude Code · env 账号。",
+  "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell? Add a Codex · env account.": "这台设备上你自己的 codex 登录已失效：在这台设备的终端里运行 `codex login`。API key 或自定义端点写在 shell 里？请添加 Codex · env 账号。",
+  "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell?": "这台设备上你自己的 claude 登录已失效：在这台设备的终端里运行 `claude`，再输入 `/login`。API key 或网关写在 shell 里？",
+  "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell?": "这台设备上你自己的 codex 登录已失效：在这台设备的终端里运行 `codex login`。API key 或自定义端点写在 shell 里？",
+  "Add a Claude Code · env account": "添加 Claude Code · env 账号",
+  "Add a Codex · env account": "添加 Codex · env 账号",
 };

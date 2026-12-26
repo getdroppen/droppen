@@ -678,6 +678,7 @@ export const zhTW: Record<string, string> = {
   username: "使用者名稱",
   password: "密碼",
   "wrong username or password": "使用者名稱或密碼不對",
+  "Use the password you set, or were given, in the terminal during install.": "請使用安裝時在終端機設定或產生的密碼。",
   "Accounts are created on the server with `{{command}} user add <name>`.":
     "帳號在伺服器端建立：`{{command}} user add <名字>`。",
   /* settings › access: this device's login first, then its Droppen link */
@@ -938,6 +939,18 @@ export const zhTW: Record<string, string> = {
   "Once this is saved, the old one is switched off.": "儲存後，舊的那個會關掉。",
   "Every run of this task uses {{permission}}: nothing it does is asked about first.":
     "這個任務每次都會用 {{permission}} 執行，中間不會問你。",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "有些操作沒有執行：auto 模式的安全檢查無法使用，這個帳號或閘道可能不支援它。",
+  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
+    "acceptEdits 不需要這個檢查，但遇到要核准的指令會停下來等你：",
+  "use acceptEdits": "改用 acceptEdits",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "權限沒有改成，仍是 {{mode}}：{{reason}}",
+  "The permission is now {{mode}}. Ask it to try again.": "權限現在是 {{mode}}，可以讓它重試了。",
+  "A scheduled task started this session. Change the permission under the task's prompt too:":
+    "這個工作階段是排程任務開的。任務提示詞下方的權限也要改：",
+  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
+    "把任務提示詞下方的權限改成 acceptEdits。之後改檔案不用問，但遇到要核准的指令會停下來等你，你不在時可能跑不完。",
   "save all the same": "仍然儲存",
   "go back": "返回",
   "Leave without saving? What you changed here is lost.": "不儲存就離開？這裡改過的內容會丟掉。",
@@ -1565,9 +1578,9 @@ export const zhTW: Record<string, string> = {
   "Already added as {{label}}": "已新增為 {{label}}",
   "Local login is already added as {{label}}": "本地登入已新增為 {{label}}",
   "Local login is already added for {{provider}}": "{{provider}} 的本地登入已新增",
-  "Use your existing Claude Code login on this device (~/.claude).": "使用這台裝置上現有的 Claude Code 登入（~/.claude）。",
+  "Use your existing Claude Code login on this device (~/.claude). API key or gateway in your shell? Use env instead.": "使用這台裝置上現有的 Claude Code 登入（~/.claude）。API key 或閘道寫在 shell 裡？請改用 env。",
   "Use your existing Antigravity login on this device (~/.gemini/antigravity-cli).": "使用這台裝置上現有的 Antigravity 登入（~/.gemini/antigravity-cli）。",
-  "Use your existing Codex login on this device (~/.codex).": "使用這台裝置上現有的 Codex 登入（~/.codex）。",
+  "Use your existing Codex login on this device (~/.codex). API key or custom endpoint in your shell? Use env instead.": "使用這台裝置上現有的 Codex 登入（~/.codex）。API key 或自訂端點寫在 shell 裡？請改用 env。",
   "quota": "額度監控",
   "Uses your existing Claude Code CLI login on this device (~/.claude). Removing this account later only removes it from Droppen and never deletes your local CLI directory.": "使用這台裝置上現有的 Claude Code CLI 登入（~/.claude）。後續刪除此帳號僅從 Droppen 移除，絕不會刪除本地 CLI 目錄。",
   "Uses your existing Antigravity CLI login on this device (~/.gemini/antigravity-cli). Removing this account later only removes it from Droppen and never deletes your local CLI directory.": "使用這台裝置上現有的 Antigravity CLI 登入（~/.gemini/antigravity-cli）。後續刪除此帳號僅從 Droppen 移除，絕不會刪除本地 CLI 目錄。",
@@ -1838,16 +1851,14 @@ export const zhTW: Record<string, string> = {
     "畫面保存在 {{name}} 上，它正在等待確認這台裝置。請在帳號裡的另一台裝置上開啟一次 Droppen，然後再試。",
   "The screen could not be deleted: {{message}}": "畫面沒能刪除：{{message}}",
   "The screen could not be updated: {{message}}": "畫面沒能更新：{{message}}",
-  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
-    "有些操作沒有執行：auto 模式的安全檢查無法使用，這個帳號或閘道可能不支援它。",
-  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
-    "acceptEdits 不需要這個檢查，但遇到要核准的指令會停下來等你：",
-  "use acceptEdits": "改用 acceptEdits",
-  "The permission was not changed and is still {{mode}}: {{reason}}":
-    "權限沒有改成，仍是 {{mode}}：{{reason}}",
-  "The permission is now {{mode}}. Ask it to try again.": "權限現在是 {{mode}}，可以讓它重試了。",
-  "A scheduled task started this session. Change the permission under the task's prompt too:":
-    "這個工作階段是排程任務開的。任務提示詞下方的權限也要改：",
-  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
-    "把任務提示詞下方的權限改成 acceptEdits。之後改檔案不用問，但遇到要核准的指令會停下來等你，你不在時可能跑不完。",
+  "API key or gateway set in your shell? Droppen doesn't take keys from your shell settings — ": "API key 或閘道寫在 shell 裡？Droppen 不會從你的 shell 設定中讀取金鑰——",
+  "API key or custom endpoint set in your shell? Droppen doesn't take keys from your shell settings — ": "API key 或自訂端點寫在 shell 裡？Droppen 不會從你的 shell 設定中讀取金鑰——",
+  "add a Claude Code · env account": "新增 Claude Code · env 帳號",
+  "add a Codex · env account": "新增 Codex · env 帳號",
+  "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell? Add a Claude Code · env account.": "這台裝置上你自己的 claude 登入已失效：在這台裝置的終端機裡執行 `claude`，再輸入 `/login`。API key 或閘道寫在 shell 裡？請新增 Claude Code · env 帳號。",
+  "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell? Add a Codex · env account.": "這台裝置上你自己的 codex 登入已失效：在這台裝置的終端機裡執行 `codex login`。API key 或自訂端點寫在 shell 裡？請新增 Codex · env 帳號。",
+  "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell?": "這台裝置上你自己的 claude 登入已失效：在這台裝置的終端機裡執行 `claude`，再輸入 `/login`。API key 或閘道寫在 shell 裡？",
+  "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell?": "這台裝置上你自己的 codex 登入已失效：在這台裝置的終端機裡執行 `codex login`。API key 或自訂端點寫在 shell 裡？",
+  "Add a Claude Code · env account": "新增 Claude Code · env 帳號",
+  "Add a Codex · env account": "新增 Codex · env 帳號",
 };

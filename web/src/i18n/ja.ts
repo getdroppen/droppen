@@ -678,6 +678,7 @@ export const ja: Record<string, string> = {
   username: "ユーザー名",
   password: "パスワード",
   "wrong username or password": "ユーザー名かパスワードが違います",
+  "Use the password you set, or were given, in the terminal during install.": "インストール時にターミナルで設定または発行されたパスワードを使ってください。",
   "Accounts are created on the server with `{{command}} user add <name>`.":
     "アカウントはサーバー側で作成します：`{{command}} user add <名前>`。",
   /* settings › access: this device's login first, then its Droppen link */
@@ -939,6 +940,18 @@ export const ja: Record<string, string> = {
   "Once this is saved, the old one is switched off.": "保存すると、元のタスクはオフになります。",
   "Every run of this task uses {{permission}}: nothing it does is asked about first.":
     "このタスクは毎回 {{permission}} で実行され、途中で確認しません。",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "実行されなかった操作があります：auto モードの安全チェックが利用できませんでした。このアカウントまたはゲートウェイが対応していない可能性があります。",
+  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
+    "acceptEdits ならこのチェックは不要ですが、承認が必要なコマンドでは止まって待ちます：",
+  "use acceptEdits": "acceptEdits を使う",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "権限を変更できませんでした。{{mode}} のままです：{{reason}}",
+  "The permission is now {{mode}}. Ask it to try again.": "権限は {{mode}} になりました。もう一度試すよう伝えてください。",
+  "A scheduled task started this session. Change the permission under the task's prompt too:":
+    "このセッションは定期タスクが開始しました。タスクのプロンプトの下にある権限も変えてください：",
+  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
+    "タスクのプロンプトの下にある権限を acceptEdits に変えてください。ファイルの編集は確認なしで進みますが、承認が必要なコマンドでは止まって待つため、不在の間は終わらないことがあります。",
   "save all the same": "このまま保存",
   "go back": "戻る",
   "Leave without saving? What you changed here is lost.": "保存せずに離れますか？ここでの変更は失われます。",
@@ -1570,9 +1583,9 @@ export const ja: Record<string, string> = {
   "Already added as {{label}}": "{{label}} として追加済み",
   "Local login is already added as {{label}}": "ローカルログインはすでに {{label}} として追加されています",
   "Local login is already added for {{provider}}": "{{provider}} のローカルログインはすでに追加されています",
-  "Use your existing Claude Code login on this device (~/.claude).": "このデバイス上の既存の Claude Code ログイン（~/.claude）を使用します。",
+  "Use your existing Claude Code login on this device (~/.claude). API key or gateway in your shell? Use env instead.": "このデバイス上の既存の Claude Code ログイン（~/.claude）を使用します。シェルに API キーやゲートウェイを設定している場合は env を使ってください。",
   "Use your existing Antigravity login on this device (~/.gemini/antigravity-cli).": "このデバイス上の既存の Antigravity ログイン（~/.gemini/antigravity-cli）を使用します。",
-  "Use your existing Codex login on this device (~/.codex).": "このデバイス上の既存の Codex ログイン（~/.codex）を使用します。",
+  "Use your existing Codex login on this device (~/.codex). API key or custom endpoint in your shell? Use env instead.": "このデバイス上の既存の Codex ログイン（~/.codex）を使用します。シェルに API キーやカスタムエンドポイントを設定している場合は env を使ってください。",
   "quota": "クォータ監視",
   "Uses your existing Claude Code CLI login on this device (~/.claude). Removing this account later only removes it from Droppen and never deletes your local CLI directory.": "このデバイス上の既存の Claude Code CLI ログイン（~/.claude）を使用します。後でこのアカウントを削除しても Droppen の一覧から外れるだけで、ローカル CLI ディレクトリは削除されません。",
   "Uses your existing Antigravity CLI login on this device (~/.gemini/antigravity-cli). Removing this account later only removes it from Droppen and never deletes your local CLI directory.": "このデバイス上の既存の Antigravity CLI ログイン（~/.gemini/antigravity-cli）を使用します。後でこのアカウントを削除しても Droppen の一覧から外れるだけで、ローカル CLI ディレクトリは削除されません。",
@@ -1843,16 +1856,14 @@ export const ja: Record<string, string> = {
     "画面は {{name}} に保存されますが、このデバイスの確認を待っています。アカウントの別のデバイスで Droppen を一度開いてから、もう一度お試しください。",
   "The screen could not be deleted: {{message}}": "画面を削除できませんでした：{{message}}",
   "The screen could not be updated: {{message}}": "画面を更新できませんでした：{{message}}",
-  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
-    "実行されなかった操作があります：auto モードの安全チェックが利用できませんでした。このアカウントまたはゲートウェイが対応していない可能性があります。",
-  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
-    "acceptEdits ならこのチェックは不要ですが、承認が必要なコマンドでは止まって待ちます：",
-  "use acceptEdits": "acceptEdits を使う",
-  "The permission was not changed and is still {{mode}}: {{reason}}":
-    "権限を変更できませんでした。{{mode}} のままです：{{reason}}",
-  "The permission is now {{mode}}. Ask it to try again.": "権限は {{mode}} になりました。もう一度試すよう伝えてください。",
-  "A scheduled task started this session. Change the permission under the task's prompt too:":
-    "このセッションは定期タスクが開始しました。タスクのプロンプトの下にある権限も変えてください：",
-  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
-    "タスクのプロンプトの下にある権限を acceptEdits に変えてください。ファイルの編集は確認なしで進みますが、承認が必要なコマンドでは止まって待つため、不在の間は終わらないことがあります。",
+  "API key or gateway set in your shell? Droppen doesn't take keys from your shell settings — ": "シェルに API キーやゲートウェイを設定していますか？Droppen はシェル設定からキーを読み込みません——",
+  "API key or custom endpoint set in your shell? Droppen doesn't take keys from your shell settings — ": "シェルに API キーやカスタムエンドポイントを設定していますか？Droppen はシェル設定からキーを読み込みません——",
+  "add a Claude Code · env account": "Claude Code · env アカウントを追加",
+  "add a Codex · env account": "Codex · env アカウントを追加",
+  "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell? Add a Claude Code · env account.": "このデバイスでのあなた自身の claude ログインが切れています：このデバイスのターミナルで `claude` を実行し、`/login` を入力してください。シェルに API キーやゲートウェイを設定している場合は、Claude Code · env アカウントを追加してください。",
+  "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell? Add a Codex · env account.": "このデバイスでのあなた自身の codex ログインが切れています：このデバイスのターミナルで `codex login` を実行してください。シェルに API キーやカスタムエンドポイントを設定している場合は、Codex · env アカウントを追加してください。",
+  "your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`. API key or gateway in your shell?": "このデバイスでのあなた自身の claude ログインが切れています：このデバイスのターミナルで `claude` を実行し、`/login` を入力してください。シェルに API キーやゲートウェイを設定していますか？",
+  "your own codex login on this device is signed out: run `codex login` in a terminal on this device. API key or custom endpoint in your shell?": "このデバイスでのあなた自身の codex ログインが切れています：このデバイスのターミナルで `codex login` を実行してください。シェルに API キーやカスタムエンドポイントを設定していますか？",
+  "Add a Claude Code · env account": "Claude Code · env アカウントを追加",
+  "Add a Codex · env account": "Codex · env アカウントを追加",
 };
