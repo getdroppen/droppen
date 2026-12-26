@@ -45,7 +45,7 @@ const COMBINING_MARK = /[\u0300-\u036F\u1AB0-\u1AFF\u1DC0-\u1DFF\u20D0-\u20FF\uF
 
 /**
  * Lookalike letters folded to ASCII by the backend's `fold_char`
- * (`crates/droppen-drive/src/agents/bus.rs`) for `is_reserved_name`.
+ * (`crates/droppen-drive/src/agents/bus/envelope.rs`) for `is_reserved_name`.
  */
 const LOOKALIKE_GROUPS: readonly [string, string][] = [
   ["a", "\u0430\u0410\u03B1\u0391\u1D00"],
