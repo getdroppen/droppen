@@ -1078,8 +1078,18 @@ async function auditAcpPermission(theme, view, context) {
     });
   };
   const listShape = (open, where) => {
-    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
-    if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", { ...where, popup: open.popup }, "<= 20rem");
+    const hasHints = open.options.some((o) => o.hint !== null);
+    for (const o of open.options) {
+      if (o.hint !== null) {
+        if (Math.round(o.h) < rowH) fail("acp-permission.row-height", { ...where, ...o }, `>= ${rowH}px`);
+      } else if (Math.round(o.h) !== rowH) {
+        fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
+      }
+    }
+    const maxW = hasHints ? 416.5 : 320.5;
+    if (!open.popup || open.popup.w > maxW) {
+      fail("acp-permission.popup-width", { ...where, popup: open.popup }, hasHints ? "<= 26rem" : "<= 20rem");
+    }
   };
   const sameList = (id, open, expected, where) => {
     const labels = open.options.map((o) => o.label);
@@ -1153,8 +1163,10 @@ async function auditAcpPermission(theme, view, context) {
       listShape(permissions, { ...where, picker: "permission" });
       sameList("acp-permission.claude-efforts", efforts, CLAUDE_EFFORTS, where);
       sameList("acp-permission.claude-permissions", permissions, CLAUDE_PERMISSIONS, where);
-      if ([...efforts.options, ...permissions.options].some((o) => o.hint !== null))
-        fail("acp-permission.claude-no-hints", where, "the CLI's identifiers alone, nothing after them");
+      if (efforts.options.some((o) => o.hint !== null))
+        fail("acp-permission.claude-no-hints", where, "effort identifiers alone, nothing after them");
+      if (permissions.options.some((o) => !o.hint))
+        fail("acp-permission.claude-permission-hints", where, "every Claude permission mode carries a hint");
     }
   }
   await page.close();
@@ -3471,10 +3483,10 @@ async function auditPermissionPending(theme, view, context) {
   });
   const openVisuals = await inspectVisualInvariants(page);
   if (openHints.length === 0) fail("permission-pending.open.options", openHints, "option rows present");
-  if (!openHints.some((o) => o.text.includes("acceptEdits") && o.hint === "In effect")) {
+  if (!openHints.some((o) => o.text.startsWith("acceptEdits") && (o.hint === "In effect" || o.hint?.startsWith("In effect · ")))) {
     fail("permission-pending.open.in-effect-hint", openHints, 'acceptEdits marked "In effect"');
   }
-  if (!openHints.some((o) => o.text.includes("plan") && o.hint === "Pending")) {
+  if (!openHints.some((o) => o.text.startsWith("plan") && (o.hint === "Pending" || o.hint?.startsWith("Pending · ")))) {
     fail("permission-pending.open.pending-hint", openHints, 'plan marked "Pending"');
   }
   if (openVisuals.invalidRadiusShadow.length) fail("permission-pending.open.radius-shadow", openVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
@@ -3658,10 +3670,10 @@ async function auditPermissionPending(theme, view, context) {
   if (unavailOptions.listOverflowViewport || unavailOptions.overflow || unavailOptions.rows.some((r) => r.rightOverflow)) {
     fail("permission-pending.claude-unavailable.option-overflow", unavailOptions, "options visible within viewport without horizontal overflow");
   }
-  if (!unavailOptions.rows.some((o) => o.text.includes("auto") && o.hint === "Unavailable" && o.visible && o.hintVisible)) {
+  if (!unavailOptions.rows.some((o) => o.text.startsWith("auto") && (o.hint === "Unavailable" || o.hint?.startsWith("Unavailable · ")) && o.visible && o.hintVisible)) {
     fail("permission-pending.claude-unavailable.hint", unavailOptions.rows, 'auto marked "Unavailable" and visible');
   }
-  if (!unavailOptions.rows.some((o) => o.text.includes("default") && o.hint === "In effect" && o.visible && o.hintVisible)) {
+  if (!unavailOptions.rows.some((o) => o.text.startsWith("default") && (o.hint === "In effect" || o.hint?.startsWith("In effect · ")) && o.visible && o.hintVisible)) {
     fail("permission-pending.claude-unavailable.in-effect-default", unavailOptions.rows, 'default marked "In effect" and visible');
   }
   if (unavailOpenVisuals.invalidRadiusShadow.length) {
