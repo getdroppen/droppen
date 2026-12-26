@@ -1,4 +1,9 @@
-pub(super) fn escape_attr(raw: &str) -> String {
+//! Formatting for `<cross-session-message>` envelopes, XML attribute escaping,
+//! and neutralization of lookalike envelope and status-receipt tags in bodies.
+
+use crate::agents::store::{AgentAccount, LOCAL_LOGIN_MARKER};
+
+pub(in crate::agents) fn escape_attr(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -51,7 +56,7 @@ pub(super) fn neutralize_closing_tags(raw: &str) -> String {
 /// opening one is neutralized when its name ends ([`boundary_at`]) or
 /// attributes follow it ([`attributes_follow`]), and a guillemet opens none,
 /// so `«note»` and `＜notes＞` in prose stay as they were written.
-pub(super) fn neutralize_receipt_text(raw: &str) -> String {
+pub(in crate::agents) fn neutralize_receipt_text(raw: &str) -> String {
     neutralize(raw, &RECEIPT_CHILD_TAGS)
 }
 
@@ -253,7 +258,7 @@ static NFKD: icu_normalizer::DecomposingNormalizerBorrowed<'static> = icu_normal
 /// `text` as a reader takes it: NFKD — compatibility forms to their letters,
 /// accented letters to letter and mark — with the combining marks dropped,
 /// then [`fold_char`] on every character.
-pub(super) fn read_text_as(text: &str) -> String {
+pub(in crate::agents) fn read_text_as(text: &str) -> String {
     NFKD.normalize(text).chars().filter(|c| !combining_mark(*c)).map(fold_char).collect()
 }
 
@@ -295,7 +300,7 @@ pub(crate) fn ignorable(c: char) -> bool {
 /// Armenian letters and the small capitals that look Latin, fullwidth forms,
 /// and the dashes — and `_` — that pass for `-`.
 /// Anything else is only lower-cased.
-pub(super) fn fold_char(c: char) -> char {
+fn fold_char(c: char) -> char {
     let folded = match c {
         'а' | 'А' | 'α' | 'Α' | 'ᴀ' => 'a',
         'В' | 'Β' | 'ь' | 'ʙ' => 'b',

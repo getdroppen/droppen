@@ -1,4 +1,4 @@
-//! Anti-loop guardrails and `<cross-session-message>` envelope formatting.
+//! Anti-loop guardrails: rate limits and consecutive hop counting.
 //!
 //! Two autonomous sessions allowed to reply to each other without a ceiling
 //! will burn tokens until one hits a rate limit. Each `(caller, target)` pair
@@ -21,12 +21,15 @@ use droppen_http::config::{
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
-use super::store::{AgentAccount, LOCAL_LOGIN_MARKER};
-
+mod envelope;
 mod schedule_envelope;
 mod scheduled_messages;
 mod switches;
 
+use envelope::neutralize_closing_tags;
+pub(crate) use envelope::{combining_mark, ignorable};
+pub(super) use envelope::{escape_attr, neutralize_receipt_text, read_text_as};
+pub use envelope::{wrap_cross_session_message, wrap_initial_agent_prompt};
 pub use schedule_envelope::{wrap_schedule_failure, wrap_schedule_prompt, wrap_scheduled_message, ScheduleEnvelope, ScheduledRun};
 pub(super) use scheduled_messages::ScheduledMessageReservation;
 pub(super) use switches::RefusalRecord;
