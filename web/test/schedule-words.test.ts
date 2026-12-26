@@ -13,6 +13,7 @@ import {
   whenText,
   type ScheduleRun,
 } from "../src/features/schedule/schedule-words.js";
+import { UNCHECKED_ERROR } from "../fixtures/datasets/schedules.js";
 
 type Schedule = import("../src/api/schema.js").components["schemas"]["Schedule"];
 
@@ -118,9 +119,8 @@ test("a warning can come with any status, and a busy skip's is not said twice", 
   assert.deepEqual(runWarnings(run({ status: "skipped_busy", warning: "still working" }), t), []);
   assert.deepEqual(runWarnings(run({ outcome: "error", error: "out of quota" }), t), [{ text: "out of quota", tone: "danger" }]);
   const unchecked = "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.";
-  const fromServer = `${unchecked} Set the task's or session's permission to acceptEdits: commands then wait for approval.`;
-  assert.deepEqual(runWarnings(run({ outcome: "error", error: fromServer }), t), [{ text: unchecked, tone: "danger" }]);
-  assert.deepEqual(runWarnings(run({ outcome: "error", error: `API Error: Connection error.\n${fromServer}` }), t), [
+  assert.deepEqual(runWarnings(run({ outcome: "error", error: UNCHECKED_ERROR }), t), [{ text: unchecked, tone: "danger" }]);
+  assert.deepEqual(runWarnings(run({ outcome: "error", error: `${UNCHECKED_ERROR}\nAPI Error: Connection error.` }), t), [
     { text: "API Error: Connection error.", tone: "danger" },
     { text: unchecked, tone: "danger" },
   ]);

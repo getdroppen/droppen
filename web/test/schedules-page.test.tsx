@@ -344,7 +344,7 @@ test("how to change the mode stands by the last run auto mode could not check, w
     await until("its runs", () => document.querySelectorAll("[data-schedule-run]").length === 2);
     assert.deepEqual(hints(), [`run-${id}-2`]);
     for (const n of [1, 2]) assert.match(text(`[data-schedule-run="run-${id}-${n}"]`), reason);
-    assert.doesNotMatch(text(`[data-schedule-details="${id}"]`), /Set the task's or session's/, "the page's own advice, not the server's too");
+    assert.doesNotMatch(text(`[data-schedule-details="${id}"]`), /Use acceptEdits/, "the page's own advice, not the server's too");
     assert.ok(button("[data-run-hint]", /^edit task$/));
   });
   await t.test("beside what else the run failed on", async (t) => {
@@ -352,7 +352,7 @@ test("how to change the mode stands by the last run auto mode could not check, w
       prepare: (state) => {
         const schedule = state.schedules.schedules.find((one) => one?.id === id)!;
         const last = state.scheduleRuns.get(id)![0]!;
-        last.error = `API Error: Connection error.\n${last.error}`;
+        last.error = `${last.error}\nAPI Error: Connection error.`;
         schedule.lastRun = last;
       },
     });

@@ -274,11 +274,12 @@ impl ResultEvent {
 
     /// What a turn that ended with this error failed on, its own words made
     /// safe to show with `redact`. Calls that went unchecked before it failed
-    /// on something else are a line of their own, the last.
+    /// on something else are a line of their own, the first: it is short, so
+    /// whatever cuts the text short leaves some of both.
     pub(super) fn failure(&self, redact: impl Fn(&str) -> String) -> String {
         match self.unchecked {
             Unchecked::Cause => UNCHECKED.to_string(),
-            Unchecked::Beside => format!("{}\n{UNCHECKED}", self.own_failure(redact)),
+            Unchecked::Beside => format!("{UNCHECKED}\n{}", self.own_failure(redact)),
             Unchecked::Nothing => self.own_failure(redact),
         }
     }

@@ -29,7 +29,7 @@ export const UNCHECKED_SESSION = "claude/sess-gateway-changelog";
 
 /** What a device writes down for a turn that failed on that. */
 export const UNCHECKED_ERROR =
-  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it. Set the task's or session's permission to acceptEdits: commands then wait for approval.";
+  "Some actions did not run: auto mode's check was unavailable. The account or gateway may not support it. Use acceptEdits: commands wait for approval.";
 
 /** The next time `expr` names, on a clock `aheadMinutes` ahead of this browser's. */
 export function nextRunOf(expr: string, now: number, aheadMinutes = 0): string | null {

@@ -1,7 +1,9 @@
 //! Account rotation and ahead-of-limit tests.
 
 use super::*;
+use droppen_accounts::limits::CREDIT_REST;
 use droppen_accounts::quota::{readings, UsageLogin, UsageProbe};
+use droppen_base::time::parse_iso_ms;
 
 // ------------------------------------------------------ account rotation
 
@@ -1339,4 +1341,59 @@ done
     assert!(harness.spawns().is_empty(), "{:?}", harness.spawns());
     let account = harness.registry.host.accounts.session_account_id(SESSION).await;
     assert!(account.is_none_or(|id| id == accounts[0].id), "the session stays where it was");
+}
+
+/// The move a session made after a turn that `status` and `words` ended, as
+/// they stand in claude's `result`, once a call marked with `mark` was refused.
+async fn moved_after(status: u16, words: &str, mark: &str, resets_at: Option<i64>) -> droppen_sessions::account::SessionRotation {
+    let result = format!(
+        r#"{{"type":"result","subtype":"success","is_error":true,"api_error_status":{status},"terminal_reason":"completed","result":"{words}","permission_denials":[{{"tool_name":"Bash","tool_use_id":"toolu_1","tool_input":{{"command":"make"}}{mark}}}]}}"#
+    );
+    let body = match resets_at {
+        Some(resets_at) => refused_once("five_hour", resets_at, &result, ""),
+        None => hold_until_released().replace(r#"{"type":"result","subtype":"success","is_error":false}"#, &result),
+    };
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, live) = accounts_in(home.path(), &[("a@work", true), ("b@team", true)], None).await;
+    let harness = Harness::rotating(home, &body, live.clone()).await;
+    harness.plan_claude(&rotated_claude(TURN_OK));
+    until("the init", || harness.state().phase == Phase::Idle).await;
+    harness.send_with("first", harness.recipe(live.clone()));
+    harness.release();
+    until("the new account to carry on", || {
+        harness.after().len() == 1 && harness.state().phase == Phase::Idle
+    })
+    .await;
+    assert_eq!(harness.tokens(), vec![fake_token("b@team")], "{status}{mark}");
+    harness.latest_rotation().expect("the decision is on record")
+}
+
+/// An account that refused the turn is left for another, whether or not `auto`
+/// mode had left a call unchecked before: for the same reason, until the same
+/// time. What the turn is reported to have failed on names both
+/// (`a_turn_that_broke_off_after_an_unchecked_call_tells_both`).
+#[tokio::test]
+async fn an_unchecked_call_changes_nothing_about_the_move_to_another_account() {
+    let resets = rest::now_ms() / 1000 + 7200;
+    for (status, words, resets_at, class) in [
+        (429, "You have hit your session limit", Some(resets), LimitClass::Session),
+        (401, "Not logged in · Please run /login", None, LimitClass::Auth),
+        (402, "Credit balance is too low", None, LimitClass::Credit),
+    ] {
+        for mark in ["", r#","auto_mode_unchecked":"no_verdict""#] {
+            let rotation = moved_after(status, words, mark, resets_at).await;
+            assert_eq!(rotation.outcome, RotationOutcome::Switched, "{status}{mark}");
+            let (from, to) = (rotation.from.label.as_str(), rotation.to.label.as_str());
+            assert_eq!((from, to), ("a@work", "b@team"), "{status}{mark}");
+            assert_eq!((rotation.class, rotation.scope.as_str()), (class, "all"), "{status}{mark}");
+            let until = rotation.until_at.0.as_deref().and_then(parse_iso_ms);
+            if class == LimitClass::Credit {
+                // Nobody says when: half an hour from the refusal.
+                let rests = until.expect("a time") - parse_iso_ms(&rotation.at).expect("a time");
+                assert!((rests - CREDIT_REST.as_millis() as i64).abs() < 5_000, "{status}{mark}: {rests} ms");
+            } else {
+                assert_eq!(until, resets_at.map(|at| at * 1000), "{status}{mark}");
+            }
+        }
+    }
 }

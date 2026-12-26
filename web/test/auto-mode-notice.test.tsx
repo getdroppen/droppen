@@ -168,8 +168,8 @@ test("the page knows the server's text by the words the server has", () => {
   const said = /const UNCHECKED: &str = "([^"]+)";/.exec(source)?.[1];
   assert.equal(said, UNCHECKED_ERROR, "the fixtures say what a device does");
   assert.deepEqual(failureParts(said), { unchecked: true, other: null });
-  assert.deepEqual(failureParts(`${LOST}\n${said}`), { unchecked: true, other: LOST });
-  assert.deepEqual(failureParts(`claude ended the turn with error_max_turns\nout of turns\n${said}`), {
+  assert.deepEqual(failureParts(`${said}\n${LOST}`), { unchecked: true, other: LOST });
+  assert.deepEqual(failureParts(`${said}\nclaude ended the turn with error_max_turns\nout of turns`), {
     unchecked: true,
     other: "claude ended the turn with error_max_turns\nout of turns",
   });
@@ -237,6 +237,54 @@ for (const [how, refuse, reason] of [
   });
 }
 
+test("pressed twice before the page has caught up, it is changed once, and a refusal leaves the mode it had", async (t) => {
+  const device = new Device();
+  device.onPut = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return Response.json({ error: "the disk is full" }, { status: 500 });
+  };
+  const { prefs } = await show(t, after(UNCHECKED_ERROR), device);
+  await until("the offer", () => button("use acceptEdits") !== undefined);
+  await React.act(async () => {
+    const { onClick } = propsOf(button("use acceptEdits"));
+    onClick!();
+    onClick!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  await until("the failure", () => notice()?.querySelector("[data-permission-save-error]") != null);
+  await settle(80);
+  assert.ok(words(notice()).includes("The permission was not changed and is still auto: "), words(notice()));
+  assert.doesNotMatch(words(notice()), /The permission is now/);
+  assert.equal(device.puts.length, 1, "one change, asked for once");
+  assert.equal(prefs()?.sessions[`claude/${SESSION}`]?.permission, "auto");
+  assert.ok(button("use acceptEdits"));
+});
+
+test("a change that was made, its answer lost on the way, is said to have been made", async (t) => {
+  const device = new Device();
+  device.onPut = () => {
+    device.prefs = { ...device.prefs, sessions: { ...device.prefs.sessions, [`claude/${SESSION}`]: { permission: "acceptEdits" } } };
+    return Promise.reject(new TypeError("connection lost"));
+  };
+  await show(t, after(UNCHECKED_ERROR), device);
+  await until("the offer", () => button("use acceptEdits") !== undefined);
+  await press("use acceptEdits");
+  await until("the change", () => words(notice()).includes("The permission is now acceptEdits."));
+  await settle(80);
+  assert.equal(notice()!.querySelector("[data-permission-save-error]"), null);
+  assert.equal(page().includes("connection lost"), false);
+});
+
+test("a session that takes no message says why, and offers no change of its mode", async (t) => {
+  const { device } = await show(t, after(UNCHECKED_ERROR, { canSend: false, sendBlockReason: "it was archived" }));
+  await until("the task", () => button("edit task") !== undefined);
+  await settle(80);
+  assert.ok(words(notice()).startsWith(REASON));
+  assert.equal(button("use acceptEdits"), undefined);
+  assert.doesNotMatch(words(notice()), /acceptEdits|The permission/);
+  assert.deepEqual(device.puts, []);
+});
+
 test("the task that started the session is a press away, on the session's own device", async (t) => {
   for (const [machine, path] of [
     [LOCAL, "/settings"],
@@ -277,17 +325,17 @@ test("no way to a task that is gone, that runs in another mode, or that cannot b
 });
 
 test("a turn that also lost its connection says both", async (t) => {
-  await show(t, after(`${LOST}\n${UNCHECKED_ERROR}`));
+  await show(t, after(`${UNCHECKED_ERROR}\n${LOST}`));
   assert.deepEqual(failures(), [`send failed: ${LOST}`]);
   assert.ok(words(notice()).startsWith(REASON));
   await until("the offer", () => button("use acceptEdits") !== undefined);
-  assert.equal(page().split("safety check was unavailable").length - 1, 1, "each said once");
+  assert.equal(page().split("check was unavailable").length - 1, 1, "each said once");
 });
 
 test("a login that failed on the way still offers an account; the check alone does not", async (t) => {
   const onLocal = { claudeRoot: "local" as const };
   await t.test("both", async (t) => {
-    await show(t, after(`API Error: 401 Please run /login\n${UNCHECKED_ERROR}`, onLocal));
+    await show(t, after(`${UNCHECKED_ERROR}\nAPI Error: 401 Please run /login`, onLocal));
     await until("the offer", () => first((n) => n.hasAttribute("data-add-account")) !== undefined);
     assert.ok(notice());
   });

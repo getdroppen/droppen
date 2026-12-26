@@ -768,28 +768,35 @@ fn a_limit_result_and_a_refused_rate_limit_event_are_read_for_the_log() {
     }
 }
 
-/// A turn can lose its connection, or hit a limit, after `auto` mode left a
-/// call unchecked. Both are told, what it failed on first; and claude's own
-/// words still count for the limit log.
+/// A turn can lose its connection, or be refused by the account, after `auto`
+/// mode left a call unchecked. Both are told; and what goes to the limit log
+/// and the account rotation is what goes there without the mark.
 #[test]
 fn a_turn_that_broke_off_after_an_unchecked_call_tells_both() {
-    let words = "API Error: Connection error.";
-    let ended = |mark: &str| {
-        let line = format!(
-            r#"{{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"terminal_reason":"api_error","result":"{words}","permission_denials":[{{"tool_name":"Bash","tool_use_id":"toolu_1","tool_input":{{"command":"make"}}{mark}}}]}}"#
-        );
-        match classify(&line) {
-            Event::Result(result) => result,
-            other => panic!("a result, got {other:?}"),
-        }
-    };
-    let both = ended(r#","auto_mode_unchecked":"no_verdict""#);
-    assert_eq!(both.failure(str::to_string), format!("{words}\n{UNCHECKED}"));
-    assert_eq!(both.said(), Some(words));
-
-    let unmarked = ended("");
-    assert_eq!(unmarked.failure(str::to_string), words, "an older claude marks nothing");
-    assert_eq!(unmarked.said(), Some(words));
+    for (status, terminal_reason, words) in [
+        ("null", "api_error", "API Error: Connection error."),
+        ("429", "api_error", "API Error: Request rejected (429) · Too many requests"),
+        ("401", "api_error", "Not logged in · Please run /login"),
+        ("402", "api_error", "Credit balance is too low"),
+        ("429", "completed", "You've hit your session limit · resets 2:30am (Asia/Tokyo)"),
+        ("401", "completed", "Not logged in · Please run /login"),
+        ("402", "completed", "Credit balance is too low"),
+    ] {
+        let ended = |mark: &str| {
+            let line = format!(
+                r#"{{"type":"result","subtype":"success","is_error":true,"api_error_status":{status},"terminal_reason":"{terminal_reason}","result":"{words}","permission_denials":[{{"tool_name":"Bash","tool_use_id":"toolu_1","tool_input":{{"command":"make"}}{mark}}}]}}"#
+            );
+            match classify(&line) {
+                Event::Result(result) => result,
+                other => panic!("a result, got {other:?}"),
+            }
+        };
+        let (both, unmarked) = (ended(r#","auto_mode_unchecked":"no_verdict""#), ended(""));
+        assert_eq!(unmarked.failure(str::to_string), words, "an older claude marks nothing");
+        assert_eq!(both.failure(str::to_string), format!("{UNCHECKED}\n{words}"));
+        assert_eq!(both.said(), Some(words));
+        assert_eq!((both.said(), both.api_status), (unmarked.said(), unmarked.api_status));
+    }
 }
 
 /// Verbatim: the `allowed` event claude writes before nearly every turn.

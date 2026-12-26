@@ -48,6 +48,38 @@ fn a_call_that_was_checked_or_asked_about_is_another_matter() {
     }
 }
 
+/// One this cannot read, or that is no call at all, takes nothing from the
+/// others.
+#[test]
+fn a_marked_call_is_found_among_ones_that_cannot_be_read() {
+    let marked = format!(r#"{{{REFUSED_CALL},"auto_mode_unchecked":"no_verdict"}}"#);
+    for other in [
+        r#"{"auto_mode_unchecked":true}"#,
+        r#"{"auto_mode_unchecked":{"why":"no_verdict"}}"#,
+        "null",
+        "7",
+        r#""no_verdict""#,
+        "[]",
+    ] {
+        for (denials, says) in [
+            (format!("[{other},{marked}]"), Unchecked::Cause),
+            (format!("[{marked},{other}]"), Unchecked::Cause),
+            (format!("[{other}]"), Unchecked::Nothing),
+        ] {
+            let line = format!(r#"{{"type":"result",{FAILED},"permission_denials":{denials}}}"#);
+            assert_eq!(Unchecked::of(&serde_json::from_str(&line).expect("a line")), says, "{denials}");
+        }
+    }
+    for denials in ["null", "true", r#"{"0":"no_verdict"}"#] {
+        let line = format!(r#"{{"type":"result",{FAILED},"permission_denials":{denials}}}"#);
+        assert_eq!(
+            Unchecked::of(&serde_json::from_str(&line).expect("a line")),
+            Unchecked::Nothing,
+            "{denials}"
+        );
+    }
+}
+
 /// The turn went on after the refusal and broke off on something else: what it
 /// failed on, with the refusal beside it.
 #[test]
@@ -56,9 +88,16 @@ fn a_turn_that_broke_off_after_the_refusal_failed_on_that() {
     for ending in [
         r#""subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"API Error: Request rejected (429) · Too many requests""#,
         r#""subtype":"success","is_error":true,"api_error_status":400,"terminal_reason":"api_error","result":"API Error: 400 messages: too many""#,
-        // Not seen: a limit on turns, and a claude that gives no reason.
+        r#""subtype":"success","is_error":true,"api_error_status":401,"terminal_reason":"api_error","result":"Not logged in · Please run /login""#,
+        r#""subtype":"success","is_error":true,"api_error_status":402,"terminal_reason":"api_error","result":"Credit balance is too low""#,
+        r#""subtype":"success","is_error":true,"api_error_status":null,"terminal_reason":"api_error","result":"API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.""#,
+        // Not seen: a request refused in a turn that is said to have come to
+        // its end, a limit on turns, and a reason that is none or not to be read.
+        r#""subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"completed","result":"You've hit your session limit""#,
+        r#""subtype":"success","is_error":true,"api_error_status":"429","terminal_reason":"completed","result":"You've hit your session limit""#,
         r#""subtype":"error_max_turns","is_error":true,"terminal_reason":"max_turns""#,
         r#""subtype":"success","is_error":true,"result":"Understood.""#,
+        r#""subtype":"success","is_error":true,"terminal_reason":{"kind":"completed"},"result":"Understood.""#,
     ] {
         assert_eq!(left(ending, mark), Unchecked::Beside, "{ending}");
         // As from an older claude, and as after a call that was checked.
@@ -70,7 +109,12 @@ fn a_turn_that_broke_off_after_the_refusal_failed_on_that() {
 /// unchecked on the way.
 #[test]
 fn a_turn_that_did_not_fail_has_nothing_to_say() {
-    assert_eq!(left(FINISHED, r#","auto_mode_unchecked":"no_verdict""#), Unchecked::Nothing);
+    let mark = r#","auto_mode_unchecked":"no_verdict""#;
+    assert_eq!(left(FINISHED, mark), Unchecked::Nothing);
+    for unread in ["null", r#""true""#, "1"] {
+        let ending = format!(r#""subtype":"success","is_error":{unread},"terminal_reason":"completed","result":"Done.""#);
+        assert_eq!(left(&ending, mark), Unchecked::Nothing, "{unread}");
+    }
 }
 
 /// An answer may well be about this very failure, and so may the text of a
@@ -89,9 +133,9 @@ fn words_alone_say_nothing() {
     }
 }
 
-/// A status receipt cuts an error at 200 characters, and the last words say
-/// what to do.
+/// A status receipt cuts an error at 200 characters, and what else the turn
+/// failed on comes after the message: some of it is to be read there too.
 #[test]
-fn the_message_fits_a_status_receipt() {
-    assert!(UNCHECKED.chars().count() <= 200, "{}", UNCHECKED.chars().count());
+fn the_message_leaves_room_in_a_status_receipt() {
+    assert!(UNCHECKED.chars().count() <= 150, "{}", UNCHECKED.chars().count());
 }
