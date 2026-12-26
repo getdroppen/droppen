@@ -89,12 +89,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, watch, Notify, OwnedMutexGuard};
 
 use droppen_base::process_env::{apply_env, clean_env, resolve_on_path};
+
+use crate::mcp_io::RpcResponse;
 
 use super::store::{McpServer, McpTransport};
 
@@ -280,7 +282,7 @@ impl Answers {
             return None;
         }
         let reply = self.rx.recv().await.unwrap_or_else(|| Reply {
-            text: json!({"jsonrpc": "2.0", "id": self.id, "error": {"code": -32603, "message": "the MCP server exited"}}).to_string(),
+            text: RpcResponse::error(self.id.clone(), -32603, "the MCP server exited").to_json_string(),
             last: true,
         });
         self.done = reply.last;
