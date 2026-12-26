@@ -1,5 +1,9 @@
 use super::*;
 
+/// The claude provider's words for a turn that failed once `auto` mode could
+/// not check its calls. What else the turn failed on is on the lines after it.
+const UNCHECKED: &str = "Some actions did not run: auto mode's check was unavailable. The account or gateway may not support it. Use acceptEdits: commands wait for approval.";
+
 /// A message sent to the head of a queue jumps it, and what drove each
 /// turn follows the message rather than the order it was sent in: a turn
 /// takes exactly the inputs no longer queued when it ends. Here the turn a
@@ -57,12 +61,52 @@ fn errors_are_classified_limits_first_then_deaths() {
         ("claude was sigkill", ErrorKind::ProcessExit),
         ("claude died and could not be restarted: no binary", ErrorKind::ProcessExit),
         ("API Error: 500 internal server error", ErrorKind::ApiError),
+        // It names an account and no limit.
+        (UNCHECKED, ErrorKind::Failed),
         ("something else went wrong", ErrorKind::Failed),
     ] {
         assert_eq!(classify_error(text).0, kind, "{text}");
     }
     assert_eq!(classify_error("You've hit your session limit").1, Some(LimitClass::Session));
     assert_eq!(classify_error("API Error: 500").1, None);
+}
+
+/// What a turn failed on is told as the same kind with calls that went
+/// unchecked before it, and a receipt, which cuts an error, says some of both.
+#[test]
+fn a_receipt_of_a_turn_that_failed_on_two_things_says_both() {
+    let long = "API Error: 400 messages.3.content.1.image.source.base64: the image is larger than this model takes; resize it to at most 8000 pixels on its longer side, or send it as a file, and then try the same message once more";
+    for own in [
+        "You've hit your session limit · resets 2:30am (Asia/Tokyo)",
+        "API Error: Request rejected (429) · Too many requests",
+        "Not logged in · Please run /login",
+        "Credit balance is too low",
+        "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment.",
+        "claude ended the turn with error_max_turns",
+        long,
+    ] {
+        let both = format!("{UNCHECKED}\n{own}");
+        assert_eq!(classify_error(&both), classify_error(own), "{own}");
+        let facts = Facts {
+            name: None,
+            last: None,
+            length: None,
+        };
+        let notice = poll::turn_notice(
+            "claude/worker",
+            StatusEvent::Error,
+            Some(classify_error(&both).0),
+            0,
+            Some(&both),
+            facts,
+            0,
+        );
+        let detail = notice.detail.expect("what it failed on");
+        let begins: String = own.chars().take(50).collect();
+        for part in ["auto mode's check was unavailable", "Use acceptEdits", begins.as_str()] {
+            assert!(detail.contains(part), "{part}: {detail}");
+        }
+    }
 }
 
 #[test]

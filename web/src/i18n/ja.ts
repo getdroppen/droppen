@@ -941,6 +941,18 @@ export const ja: Record<string, string> = {
   "Once this is saved, the old one is switched off.": "保存すると、元のタスクはオフになります。",
   "Every run of this task uses {{permission}}: nothing it does is asked about first.":
     "このタスクは毎回 {{permission}} で実行され、途中で確認しません。",
+  "Some actions did not run: auto mode's safety check was unavailable. This account or gateway may not support it.":
+    "実行されなかった操作があります：auto モードの安全チェックが利用できませんでした。このアカウントまたはゲートウェイが対応していない可能性があります。",
+  "acceptEdits works without that check, but stops and waits whenever a command needs your approval:":
+    "acceptEdits ならこのチェックは不要ですが、承認が必要なコマンドでは止まって待ちます：",
+  "use acceptEdits": "acceptEdits を使う",
+  "The permission was not changed and is still {{mode}}: {{reason}}":
+    "権限を変更できませんでした。{{mode}} のままです：{{reason}}",
+  "The permission is now {{mode}}. Ask it to try again.": "権限は {{mode}} になりました。もう一度試すよう伝えてください。",
+  "A scheduled task started this session. Change the permission under the task's prompt too:":
+    "このセッションは定期タスクが開始しました。タスクのプロンプトの下にある権限も変えてください：",
+  "Change the permission under the task's prompt to acceptEdits. Runs then edit files without asking, but stop and wait when a command needs your approval, so they may not finish while you are away.":
+    "タスクのプロンプトの下にある権限を acceptEdits に変えてください。ファイルの編集は確認なしで進みますが、承認が必要なコマンドでは止まって待つため、不在の間は終わらないことがあります。",
   "save all the same": "このまま保存",
   "go back": "戻る",
   "Leave without saving? What you changed here is lost.": "保存せずに離れますか？ここでの変更は失われます。",

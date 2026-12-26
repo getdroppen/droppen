@@ -65,6 +65,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `session-long-history` | Sessions | `/sessions/claude/sess-long-history` | 840 items with bidirectional pagination, `CompactDivider`, `CommandChip`, search jump (`needle-canary-42`), and interrupted turn |
 | `session-many-inputs` | Sessions | `/sessions/claude/sess-many-inputs` | 1,100 answered prompts: the input rail's count of earlier inputs passes a thousand and reads `+1K`; the same session in the left pane of a split screen at `/screens/scr-shard-sweep-split` |
 | `session-errors` | Sessions | `/sessions/claude/sess-cli-error` | CLI error banner & failed tool, plus sidebar sessions for `<SessionOpening>` progress (`sess-opening`), offline copy (`sess-offline-copy`), and missing copy (`sess-no-copy`) |
+| `session-auto-mode` | Sessions | `/sessions/claude/sess-gateway-changelog` | The line over the composer after a turn auto mode could not check: the reason, the mode to choose, and the way to the scheduled task that started the session |
 | `session-new` | Sessions | `/sessions/new` | New session composer with synthetic directories, models, efforts, permissions, and accounts |
 | `voice-idle` | Sessions | `/sessions/claude/sess-checkout-retry` | The composer's microphone button at rest beside send, with a default speech-to-text provider |
 | `voice-recording` | Sessions | `/sessions/claude/sess-checkout-retry` | The recording modal over the synthetic microphone: live waveform, running time against the 2:00 limit, cancel beside the large stop button, and × |

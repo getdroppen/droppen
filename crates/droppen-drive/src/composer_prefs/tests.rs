@@ -72,6 +72,37 @@ async fn a_session_pick_also_becomes_the_source_default() {
     assert!(store.read().await.sessions.contains_key("claude/abc"), "and it is on disk");
 }
 
+/// Picked for one session alone, a mode is that session's: neither what the
+/// next one starts with nor another session's.
+#[tokio::test]
+async fn a_pick_for_a_session_alone_leaves_the_default_and_the_others() {
+    let (_home, store) = store();
+    let rule = ModelRule::NAMED;
+    let update = |id: &'static str, mode: &'static str| {
+        let store = &store;
+        async move { store.update(Source::Claude, rule, Some(id), &permission(mode)).await.expect("picked") }
+    };
+    update("other", "plan").await;
+    update("s", "auto").await;
+    let before = store.read().await;
+
+    let after = store
+        .update_session(Source::Claude, rule, "s", &permission("acceptEdits"))
+        .await
+        .expect("picked");
+    for prefs in [after, store.read().await] {
+        assert_eq!(prefs.sessions["claude/s"].permission.as_deref(), Some("acceptEdits"));
+        assert_eq!(prefs.defaults["claude"].permission.as_deref(), Some("auto"));
+        assert_eq!(
+            prefs.defaults["claude"].updated_at, before.defaults["claude"].updated_at,
+            "not touched at all"
+        );
+        assert_eq!(prefs.sessions["claude/other"].permission.as_deref(), Some("plan"));
+    }
+    let refused = store.update_session(Source::Claude, rule, "s", &permission("--yolo")).await;
+    assert!(refused.is_err(), "the same words are refused");
+}
+
 #[tokio::test]
 async fn a_default_without_a_session_touches_only_the_default_bucket() {
     let (_dir, store) = store();
