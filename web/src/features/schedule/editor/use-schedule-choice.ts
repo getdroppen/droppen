@@ -181,7 +181,9 @@ export function useScheduleChoice({
       permissionOptions,
       activePermission: permission,
       setPermission: (next) => onPick({ ...picks, permission: next }),
+      setSessionPermission: (next) => onPick({ ...picks, permission: next }),
       // Nothing is saved until the form is, and no process runs that a pick could restart.
+      permissionLoading: false,
       permissionSaving: false,
       permissionSaveError: null,
       permissionSaveRevertedTo: null,

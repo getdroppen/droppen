@@ -469,39 +469,46 @@ test("visual timeout keeps apply request alive so a late 409 or 200 settles time
   await until("applied auto-dismissed", () => bar() === null);
 });
 
-test("out-of-order failure of an earlier pick does not overwrite a newer successful pick and invalidates prefs", async (t) => {
-  let putCalls = 0;
-  let resolveFirstPut!: (res: Response) => void;
-  let prefsGetCalls = 0;
-  let serverSavedPermission = "acceptEdits";
-
+/** A device whose session `id` is in `acceptEdits`; each change waits there until the test answers it. */
+function slowDevice(id: string) {
+  const path = `/api/composer-prefs/claude/${id}`;
+  const device = {
+    /** What the device has. */
+    permission: "acceptEdits",
+    /** The changes it was asked for, in order. */
+    asked: [] as string[],
+    /** The changes it has not answered. */
+    waiting: [] as { save: () => void; refuse: (reason: string, status?: number) => void }[],
+    most: 0,
+    /** Whether a change is saved as soon as it is asked for. */
+    fast: false,
+    prefs: () => ({
+      defaults: { claude: { permission: device.permission } },
+      sessions: { [`claude/${id}`]: { permission: device.permission } },
+    }),
+  };
   const transport: Transport = {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
-      if (request.method === "PUT" && url.pathname === "/api/composer-prefs/claude/s-race") {
-        putCalls += 1;
-        const body = (await request.json()) as { permission?: string };
-        if (putCalls === 1) {
-          return new Promise<Response>((resolve) => {
-            resolveFirstPut = resolve;
-          });
+      if (request.method === "PUT" && url.pathname === path) {
+        const { permission } = (await request.json()) as { permission: string };
+        device.asked.push(permission);
+        if (device.fast) {
+          device.permission = permission;
+          return Response.json(device.prefs());
         }
-        serverSavedPermission = body.permission ?? serverSavedPermission;
-        return Response.json({
-          defaults: { claude: { permission: serverSavedPermission } },
-          sessions: { "claude/s-race": { permission: serverSavedPermission, updatedAt: new Date().toISOString() } },
+        return new Promise<Response>((resolve) => {
+          device.waiting.push({
+            save: () => {
+              device.permission = permission;
+              resolve(Response.json(device.prefs()));
+            },
+            refuse: (reason, status = 500) => resolve(Response.json({ error: reason }, { status })),
+          });
+          device.most = Math.max(device.most, device.waiting.length);
         });
       }
-      if (request.method === "GET" && url.pathname === "/api/composer-prefs") {
-        prefsGetCalls += 1;
-        return Response.json({
-          defaults: { claude: { permission: serverSavedPermission } },
-          sessions: { "claude/s-race": { permission: serverSavedPermission } },
-        });
-      }
-      if (request.method === "GET" && url.pathname === "/api/composer-prefs/claude/s-race") {
-        return Response.json({ permission: serverSavedPermission });
-      }
+      if (url.pathname === "/api/composer-prefs") return Response.json(device.prefs());
       if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
       return Response.json({}, { status: 404 });
     },
@@ -509,7 +516,11 @@ test("out-of-order failure of an earlier pick does not overwrite a newer success
     openSocket: harness.noopSocket,
   };
   harness.openLocalMachine(transport);
+  return device;
+}
 
+/** The menu of a session that is idle in `acceptEdits`. */
+async function mountMenu(t: import("node:test").TestContext, id: string) {
   const resident: PermissionResident = {
     phase: "idle",
     permissionMode: "acceptEdits",
@@ -518,48 +529,241 @@ test("out-of-order failure of an earlier pick does not overwrite a newer success
     asking: false,
     awaitingBackground: false,
   };
-  const page = await harness.mountTree(<HarnessView id="s-race" resident={resident} />, {
-    withRouter: false,
-    flushMs: 40,
-    seed: (q) =>
-      q.setQueryData(mq(harness.LOCAL, "composer-prefs"), {
-        defaults: { claude: { permission: "acceptEdits" } },
-        sessions: { "claude/s-race": { permission: "acceptEdits" } },
-      }),
-  });
+  const page = await harness.mountTree(<HarnessView id={id} resident={resident} />, { withRouter: false, flushMs: 40 });
   t.after(() => page.unmount());
-
   const trigger = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
-  await until("initial acceptEdits", () => trigger()?.textContent === "acceptEdits");
-
-  const pickOption = async (name: string) => {
-    await press(trigger()!);
-    await until("options open", () => document.querySelectorAll('[role="option"]').length > 0);
-    const opt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
-      o.textContent?.includes(name),
-    );
-    assert.ok(opt, `option ${name} exists`);
-    await press(opt);
+  await until("the menu", () => trigger()?.textContent === "acceptEdits");
+  return {
+    shown: () => trigger()?.textContent,
+    saving: () => document.querySelector("[data-permission-saving-dot]") !== null,
+    error: () => document.querySelector("[data-permission-save-error]")?.textContent ?? null,
+    async pick(name: string) {
+      await press(trigger()!);
+      await until("options open", () => document.querySelectorAll('[role="option"]').length > 0);
+      const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.includes(name));
+      assert.ok(option, `option ${name} exists`);
+      await press(option);
+    },
   };
+}
 
-  // Pick 1: "plan" (PUT stays pending).
-  await pickOption("plan");
-  await until("optimistic plan", () => trigger()?.textContent === "plan");
-
-  // Pick 2: "auto" (PUT succeeds immediately).
-  await pickOption("auto");
-  await until("settled auto", () => trigger()?.textContent === "auto" && putCalls === 2);
-
-  const getsBeforeFail = prefsGetCalls;
-  // Now Pick 1 fails late: must NOT roll back to acceptEdits or show a revert error; must invalidate prefs.
+/** The device's answer to the change it was asked for first, and what the page does with it. */
+async function answer(device: ReturnType<typeof slowDevice>, how: (change: ReturnType<typeof slowDevice>["waiting"][number]) => void) {
   await act(async () => {
-    resolveFirstPut(Response.json({ error: "stale write failed" }, { status: 500 }));
-    await sleep(50);
+    how(device.waiting.shift()!);
+    await sleep(60);
   });
+}
 
-  await until("prefs invalidated after stale error", () => prefsGetCalls > getsBeforeFail);
-  assert.equal(trigger()?.textContent, "auto", "newer successful pick preserved");
-  assert.equal(document.querySelector("[data-permission-save-error]"), null, "no misleading revert error");
+test("a pick made while another is on its way goes after it, and the first one's failure is not said to be the second's", async (t) => {
+  const device = slowDevice("s-queue");
+  const menu = await mountMenu(t, "s-queue");
+  await menu.pick("plan");
+  await until("plan on its way", () => menu.shown() === "plan" && device.asked.length === 1);
+  await menu.pick("auto");
+  await until("auto shown", () => menu.shown() === "auto");
+  assert.deepEqual(device.asked, ["plan"], "one at a time");
+
+  await answer(device, (change) => change.refuse("stale write failed"));
+  await until("auto on its way", () => device.asked.length === 2);
+  assert.deepEqual(device.asked, ["plan", "auto"]);
+  assert.equal(menu.shown(), "auto");
+  assert.ok(menu.saving());
+  assert.equal(menu.error(), null);
+
+  await answer(device, (change) => change.save());
+  await until("saved", () => !menu.saving());
+  assert.equal(menu.shown(), "auto");
+  assert.equal(menu.error(), null);
+  assert.equal(device.most, 1);
+});
+
+test("two picks that both fail leave the mode the device has", async (t) => {
+  const device = slowDevice("s-both");
+  const menu = await mountMenu(t, "s-both");
+  await menu.pick("plan");
+  await menu.pick("auto");
+  await until("auto shown", () => menu.shown() === "auto");
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("auto on its way", () => device.asked.length === 2);
+  await answer(device, (change) => change.refuse("disk still full"));
+  await until("the failure", () => menu.error() !== null);
+  assert.equal(menu.shown(), "acceptEdits");
+  assert.match(menu.error()!, /Could not save permission, reverted to acceptEdits: disk still full/);
+  assert.equal(menu.saving(), false);
+  assert.equal(device.most, 1);
+});
+
+test("a pick that fails after one that was saved goes back to the saved one", async (t) => {
+  const device = slowDevice("s-second");
+  const menu = await mountMenu(t, "s-second");
+  await menu.pick("plan");
+  await menu.pick("auto");
+  await answer(device, (change) => change.save());
+  await until("auto on its way", () => device.asked.length === 2);
+  assert.equal(menu.shown(), "auto", "the pick on its way, not the one just saved");
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("the failure", () => menu.error() !== null);
+  assert.equal(menu.shown(), "plan");
+  assert.match(menu.error()!, /reverted to plan: disk full/);
+});
+
+/** The session `id` shown in two places at once, and what each says of its mode. */
+async function inTwoPlaces(t: import("node:test").TestContext, id: string) {
+  const choices: ReturnType<typeof useComposerChoice>[] = [];
+  /** Every failure either place has said, at any moment. */
+  const said: string[] = [];
+  function Place({ n }: { n: number }) {
+    const choice = useComposerChoice("claude", id, null, null, null, null, null, "idle");
+    choices[n] = choice;
+    if (choice.permissionSaveError) said.push(choice.permissionSaveError);
+    return null;
+  }
+  const page = await harness.mountTree(<><Place n={0} /><Place n={1} /></>, { withRouter: false, flushMs: 40 });
+  t.after(() => page.unmount());
+  const both = (active: string, saving: boolean) =>
+    choices.every((one) => one.activePermission === active && one.permissionSaving === saving);
+  await until("the mode", () => both("acceptEdits", false));
+  return {
+    page,
+    both,
+    said,
+    errors: () => choices.map((one) => one.permissionSaveError),
+    choose: (n: number, mode: string) => act(async () => choices[n]!.setPermission(mode)),
+    putAway: (n: number) =>
+      act(async () => {
+        choices[n]!.clearPermissionSaveError();
+        await sleep(20);
+      }),
+  };
+}
+
+test("a session shown twice says of a pick on its way the same in both places", async (t) => {
+  const device = slowDevice("s-twice");
+  const { page, both, errors, choose } = await inTwoPlaces(t, "s-twice");
+  await choose(0, "plan");
+  await until("plan in both", () => both("plan", true));
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("back in both", () => both("acceptEdits", false));
+  assert.deepEqual(errors(), ["disk full", null], "told where it was picked");
+
+  await choose(1, "auto");
+  await until("auto in both", () => both("auto", true));
+  assert.deepEqual(errors(), [null, null], "nothing went back to auto");
+  await choose(0, "auto");
+  await answer(device, (change) => change.save());
+  await until("saved in both", () => both("auto", false));
+  assert.deepEqual(device.asked, ["plan", "auto"], "the same pick from the other place is that pick");
+  assert.deepEqual(errors(), [null, null], "plan's failure is over, now that auto was picked");
+  // What the page remembers of auto goes after a while; what it knows of plan stays gone.
+  await act(async () => {
+    const cache = page.queryClient.getMutationCache();
+    for (const pick of cache.getAll()) cache.remove(pick);
+    await sleep(40);
+  });
+  assert.deepEqual(errors(), [null, null]);
+});
+
+test("a pick that fails while a later one waits in another place is said in neither", async (t) => {
+  const device = slowDevice("s-behind");
+  const { both, errors, choose } = await inTwoPlaces(t, "s-behind");
+  await choose(0, "plan");
+  await until("plan in both", () => both("plan", true));
+  await choose(1, "auto");
+  await until("auto in both", () => both("auto", true));
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("auto on its way", () => device.asked.length === 2);
+  await answer(device, (change) => change.save());
+  await until("saved in both", () => both("auto", false));
+  await act(() => sleep(60));
+  assert.deepEqual(errors(), [null, null]);
+});
+
+test("a failure is not said once more when the later pick is saved at once", async (t) => {
+  const device = slowDevice("s-fast");
+  const { both, errors, said, choose } = await inTwoPlaces(t, "s-fast");
+  await choose(0, "plan");
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("the failure", () => errors()[0] === "disk full");
+  said.length = 0;
+  device.fast = true;
+  await choose(1, "auto");
+  await until("saved in both", () => both("auto", false));
+  assert.deepEqual(said, []);
+});
+
+test("a failure is not said of the session shown next in the same place", async (t) => {
+  const device = slowDevice("s-here");
+  let choice!: ReturnType<typeof useComposerChoice>;
+  let show!: (id: string) => void;
+  const said: (string | null)[] = [];
+  function Place() {
+    const [id, setId] = React.useState("s-here");
+    show = setId;
+    choice = useComposerChoice("claude", id, null, null, null, null, null, "idle");
+    if (id === "s-there") said.push(choice.permissionSaveError);
+    return null;
+  }
+  const page = await harness.mountTree(<Place />, { withRouter: false, flushMs: 40 });
+  t.after(() => page.unmount());
+  await act(async () => choice.setPermission("plan"));
+  await until("plan on its way", () => device.asked.length === 1);
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("the failure", () => choice.permissionSaveError === "disk full");
+  await act(async () => {
+    show("s-there");
+    await sleep(40);
+  });
+  assert.ok(said.length > 0);
+  assert.deepEqual(said.filter(Boolean), []);
+});
+
+test("the last pick's failure is said where it was made, until it is put away", async (t) => {
+  const device = slowDevice("s-last");
+  const { both, errors, choose, putAway } = await inTwoPlaces(t, "s-last");
+  await choose(0, "plan");
+  await choose(1, "auto");
+  await answer(device, (change) => change.save());
+  await until("auto on its way", () => device.asked.length === 2);
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("back to plan in both", () => both("plan", false));
+  assert.deepEqual(errors(), [null, "disk full"]);
+  await putAway(1);
+  assert.deepEqual(errors(), [null, null]);
+});
+
+test("the mode another device chose meanwhile is what a failed pick goes back to", async (t) => {
+  const device = slowDevice("s-elsewhere");
+  const menu = await mountMenu(t, "s-elsewhere");
+  await menu.pick("auto");
+  await until("auto on its way", () => device.asked.length === 1);
+  device.permission = "plan";
+  await answer(device, (change) => change.refuse("disk full"));
+  await until("the failure", () => menu.error() !== null);
+  assert.equal(menu.shown(), "plan");
+  assert.match(menu.error()!, /reverted to plan: disk full/);
+});
+
+test("a 404 for a pick in the menu is told in the device's words", async (t) => {
+  const device = slowDevice("s-words");
+  const menu = await mountMenu(t, "s-words");
+  await menu.pick("auto");
+  await until("auto on its way", () => device.asked.length === 1);
+  await answer(device, (change) => change.refuse("no such agent", 404));
+  await until("the failure", () => menu.error() !== null);
+  assert.match(menu.error()!, /reverted to acceptEdits: no such agent/);
+});
+
+test("a pick the device made, its answer lost on the way, is not said to have failed", async (t) => {
+  const device = slowDevice("s-lost");
+  const menu = await mountMenu(t, "s-lost");
+  await menu.pick("auto");
+  await until("auto on its way", () => device.asked.length === 1);
+  device.permission = "auto";
+  await answer(device, (change) => change.refuse("the connection was lost"));
+  await until("over", () => !menu.saving());
+  assert.equal(menu.shown(), "auto");
+  assert.equal(menu.error(), null);
 });
 
 test("hanging apply request hits request timeout cap and enters retryable failed state with localized reason", async (t) => {

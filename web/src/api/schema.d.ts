@@ -1125,6 +1125,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/composer-prefs/{source}/{id}/session-only": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a session's composer choice, and no default
+         * @description Update one session's entry alone: what a new session starts with stays as
+         *     it is.
+         *
+         *     A path of its own, not a query on `PUT /api/composer-prefs/{source}/{id}`:
+         *     a server from before it refuses a path it does not have, and would ignore a
+         *     query and change the default too.
+         */
+        put: operations["put_composer_session_only"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fs/download": {
         parameters: {
             query?: never;
@@ -10384,6 +10409,35 @@ export interface operations {
         };
         responses: {
             /** @description Updated composer prefs (session entry + source default) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposerPrefs"];
+                };
+            };
+        };
+    };
+    put_composer_session_only: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which CLI a session belongs to. */
+                source: components["schemas"]["Source"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description One remembered set of composer choices. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComposerChoice"];
+            };
+        };
+        responses: {
+            /** @description Updated composer prefs (session entry) */
             200: {
                 headers: {
                     [name: string]: unknown;
