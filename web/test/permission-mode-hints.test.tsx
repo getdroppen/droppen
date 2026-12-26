@@ -59,17 +59,27 @@ async function press(el: HTMLElement): Promise<void> {
   await settle();
 }
 
-async function openPermissionRows(): Promise<{ label: string; hint: string | null }[]> {
+async function openPermissionRows(): Promise<{
+  list: HTMLElement;
+  rows: { label: string; hint: string | null; title: string | null; hintClass: string | null }[];
+}> {
   const trigger = container.querySelector<HTMLElement>('[role="combobox"]');
   assert.ok(trigger, "permission combobox is rendered");
   await press(trigger);
   const list = [...document.querySelectorAll<HTMLElement>('[role="listbox"]')].find((l) => !l.closest("[hidden]"));
   assert.ok(list, "permission listbox opened");
-  return [...list.querySelectorAll<HTMLElement>('[role="option"]')].map((row) => {
+  const rows = [...list.querySelectorAll<HTMLElement>('[role="option"]')].map((row) => {
     const text = row.textContent ?? "";
-    const hint = row.querySelector("[data-option-hint]")?.textContent ?? null;
-    return { label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text, hint };
+    const hintEl = row.querySelector<HTMLElement>("[data-option-hint]");
+    const hint = hintEl?.textContent ?? null;
+    return {
+      label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text,
+      hint,
+      title: row.getAttribute("title"),
+      hintClass: hintEl?.className ?? null,
+    };
   });
+  return { list, rows };
 }
 
 test("every Claude Code and Codex permission option has a non-empty hint in all four languages", async () => {
@@ -92,12 +102,31 @@ test("every Claude Code and Codex permission option has a non-empty hint in all 
   }
 });
 
+test("dangerous modes and plan carry accurate wording without overclaiming", async () => {
+  await i18n.changeLanguage("en");
+  const bypass = permissionModeHint("claude", "bypassPermissions", i18n.t) ?? "";
+  assert.match(bypass, /never asks/i);
+  assert.match(bypass, /skips safety checks/i);
+
+  const fullAccess = permissionModeHint("codex", "full-access", i18n.t) ?? "";
+  assert.match(fullAccess, /no sandbox/i);
+  assert.match(fullAccess, /never asks/i);
+
+  const planEn = permissionModeHint("claude", "plan", i18n.t) ?? "";
+  assert.doesNotMatch(planEn, /approv/i, "plan must not promise an approval step");
+  for (const lang of ["zh-CN", "zh-TW", "ja"] as const) {
+    await i18n.changeLanguage(lang);
+    const planLocalized = permissionModeHint("claude", "plan", i18n.t) ?? "";
+    assert.doesNotMatch(planLocalized, /批准|核准|承認/, `plan (${lang}) must not promise an approval step`);
+  }
+});
+
 test("defaults stay unchanged: Claude defaults to acceptEdits and Codex defaults to auto", () => {
   assert.equal(PERMISSION_DEFAULT.claude, "acceptEdits");
   assert.equal(PERMISSION_DEFAULT.codex, "auto");
 });
 
-test("ComposerPermissionChip renders a hint for every Claude Code and Codex option in both composer and schedule editor", async () => {
+test("ComposerPermissionChip renders wrapped hints without duplicate titles for Claude Code and Codex in composer and schedule editor", async () => {
   for (const cli of ["claude", "codex"] as const) {
     // Full composer list
     const fullOptions = PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p }));
@@ -111,10 +140,15 @@ test("ComposerPermissionChip renders a hint for every Claude Code and Codex opti
         }}
       />,
     );
-    const fullRows = await openPermissionRows();
+    const { list: fullList, rows: fullRows } = await openPermissionRows();
+    assert.match(fullList.className, /26rem/, `${cli} list allows 26rem width for hints`);
+    assert.match(fullList.className, /28rem/, `${cli} list raises max-height so the last option fits`);
+    assert.match(fullList.className, /\brelative\b/, `${cli} popup establishes positioning context for scroll arrows`);
     assert.equal(fullRows.length, fullOptions.length);
     for (const row of fullRows) {
       assert.ok(row.hint && row.hint.trim().length > 0, `${cli} composer option ${row.label} must show a hint`);
+      assert.equal(row.title, null, `${cli} option ${row.label} omits duplicate title when inline hint is shown`);
+      assert.match(row.hintClass ?? "", /\bblock\b/, `${cli} hint wraps onto its own line`);
     }
 
     // Schedule editor list (filters out Claude's interactive `default` mode)
@@ -134,7 +168,7 @@ test("ComposerPermissionChip renders a hint for every Claude Code and Codex opti
         }}
       />,
     );
-    const scheduleRows = await openPermissionRows();
+    const { rows: scheduleRows } = await openPermissionRows();
     assert.equal(scheduleRows.length, scheduleOptions.length);
     for (const row of scheduleRows) {
       assert.ok(row.hint && row.hint.trim().length > 0, `${cli} schedule option ${row.label} must show a hint`);
@@ -142,7 +176,7 @@ test("ComposerPermissionChip renders a hint for every Claude Code and Codex opti
   }
 });
 
-test("ACP and Antigravity sessions show agent-reported descriptions only and never add static CLI hints", async () => {
+test("ACP, Antigravity, and Turbo stay on the standard 20rem single-line list and never add static CLI hints", async () => {
   assert.equal(permissionModeHint("acp", "auto", i18n.t), undefined);
   assert.equal(permissionModeHint("agy", "auto", i18n.t), undefined);
 
@@ -154,16 +188,26 @@ test("ACP and Antigravity sessions show agent-reported descriptions only and nev
           permissionOptions: [
             { value: "default", label: "Default", hint: "Agent's own description", about: "Agent's own description" },
             { value: "auto", label: "Auto" },
+            { value: "turbo", label: "Turbo" },
           ],
           activePermission: "default",
           setPermission: () => {},
         }}
       />,
     );
-    const rows = await openPermissionRows();
-    assert.deepEqual(rows, [
-      { label: "Default", hint: "Agent's own description" },
-      { label: "Auto", hint: null },
-    ]);
+    const { list, rows } = await openPermissionRows();
+    assert.doesNotMatch(list.className, /26rem/, `${source} stays on standard 20rem list width`);
+    assert.doesNotMatch(list.className, /28rem/, `${source} stays on standard 20rem list height`);
+    assert.deepEqual(
+      rows.map(({ label, hint }) => ({ label, hint })),
+      [
+        { label: "Default", hint: "Agent's own description" },
+        { label: "Auto", hint: null },
+        { label: "Turbo", hint: "restarts agent, skips all prompts" },
+      ],
+    );
+    assert.doesNotMatch(rows[0].hintClass ?? "", /\bblock\b/, `${source} agent description stays single-line`);
+    assert.equal(rows[0].title, "Agent's own description", `${source} keeps hover title for single-line truncated hint`);
+    assert.doesNotMatch(rows[2].hintClass ?? "", /\bblock\b/, `${source} Turbo hint stays single-line`);
   }
 });

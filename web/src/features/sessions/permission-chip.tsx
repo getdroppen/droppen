@@ -325,7 +325,7 @@ export function ComposerPermissionChip({
       : activeOptionShown && "hint" in activeOptionShown && typeof activeOptionShown.hint === "string"
         ? activeOptionShown.hint
         : undefined);
-  const hasHints = shownOptions.some((o) => "hint" in o && typeof o.hint === "string" && o.hint.length > 0);
+  const cliHints = !dynamic && shownOptions.some((o) => "hint" in o && typeof o.hint === "string" && o.hint.length > 0);
   const fullLabel = `${permissionLabel}: ${activeLabel}`;
   const fullTitle = activeDetail ? `${fullLabel} — ${activeDetail}` : fullLabel;
 
@@ -347,11 +347,12 @@ export function ComposerPermissionChip({
       )}
       valueClassName={iconOnlyNarrow ? "@max-[25rem]/tray:sr-only" : undefined}
       iconClassName="max-md:hidden"
-      // Wider than a select's own 20rem when options carry plain-language hints
-      // or running-command status notes; never past the viewport, and hints
-      // wrap cleanly onto their own line below each mode name.
-      listClassName={hasHints ? "max-w-[min(var(--available-width),26rem)]" : undefined}
-      wrapHints={hasHints}
+      // Built-in Claude Code and Codex permission menus wrap plain-language
+      // hints onto their own line and raise the list cap so the last option
+      // remains visible without clipping; ACP, Antigravity, and Turbo stay on
+      // the standard 20rem single-line list.
+      listClassName={cliHints ? "max-w-[min(var(--available-width),26rem)] max-h-[min(var(--available-height),28rem)]" : undefined}
+      wrapHints={cliHints}
       note={note}
     />
   );

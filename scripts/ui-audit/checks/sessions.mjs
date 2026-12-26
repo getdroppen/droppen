@@ -1063,32 +1063,125 @@ async function auditAcpPermission(theme, view, context) {
     await trigger.click();
     await page.waitForSelector('[role="listbox"] [role="option"]');
     await page.waitForTimeout(250);
-    return page.evaluate(() => {
+    return page.evaluate(async () => {
       const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
       const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])];
       const box = list?.getBoundingClientRect();
+      const readArrows = () => {
+        if (!list) return [];
+        const b = list.getBoundingClientRect();
+        return [...list.querySelectorAll(':scope > [aria-hidden="true"]')]
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) return null;
+            return {
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              inside: r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1,
+            };
+          })
+          .filter(Boolean);
+      };
+      const arrowsTop = readArrows();
+      const options = rows.map((row) => {
+        const text = row.textContent ?? "";
+        const hintEl = row.querySelector("[data-option-hint]");
+        const hint = hintEl?.textContent ?? null;
+        const rowRect = row.getBoundingClientRect();
+        const wrapped = hintEl ? getComputedStyle(hintEl).display === "block" : false;
+        let hintClipped = false;
+        let hintLines = 0;
+        if (hintEl && wrapped) {
+          const hr = hintEl.getBoundingClientRect();
+          const lh = parseFloat(getComputedStyle(hintEl).lineHeight) || 16;
+          hintLines = Math.round(hr.height / lh);
+          hintClipped =
+            hintEl.scrollHeight > hintEl.clientHeight + 1 ||
+            hintEl.scrollWidth > hintEl.clientWidth + 1 ||
+            (box ? hr.right > box.right + 1 : false);
+        }
+        return {
+          text,
+          label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text,
+          h: rowRect.height,
+          hint,
+          wrapped,
+          hintLines,
+          hintClipped,
+        };
+      });
+      let lastVisibleAtTop = true;
+      let lastReachable = true;
+      let arrowsBottom = [];
+      if (list && box && rows.length > 0) {
+        const last = rows.at(-1);
+        const lastTopRect = last.getBoundingClientRect();
+        lastVisibleAtTop = lastTopRect.top >= box.top - 1 && lastTopRect.bottom <= box.bottom + 1;
+        if (!lastVisibleAtTop && list.scrollHeight > list.clientHeight + 1) {
+          const prevScroll = list.scrollTop;
+          list.scrollTop = list.scrollHeight;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const lb = list.getBoundingClientRect();
+          const lastBottomRect = last.getBoundingClientRect();
+          lastReachable = lastBottomRect.top >= lb.top - 1 && lastBottomRect.bottom <= lb.bottom + 1;
+          arrowsBottom = readArrows();
+          list.scrollTop = prevScroll;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        } else {
+          lastReachable = lastVisibleAtTop;
+        }
+      }
       return {
-        options: rows.map((row) => {
-          const text = row.textContent ?? "";
-          const hint = row.querySelector("[data-option-hint]")?.textContent ?? null;
-          return { text, label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text, h: row.getBoundingClientRect().height, hint };
-        }),
-        popup: box ? { w: box.width, h: box.height } : null,
+        options,
+        popup: box
+          ? {
+              w: box.width,
+              h: box.height,
+              top: +box.top.toFixed(1),
+              bottom: +box.bottom.toFixed(1),
+              scrollHeight: list.scrollHeight,
+              clientHeight: list.clientHeight,
+            }
+          : null,
+        arrows: [...arrowsTop, ...arrowsBottom],
+        lastVisibleAtTop,
+        lastReachable,
       };
     });
   };
-  const listShape = (open, where) => {
-    const hasHints = open.options.some((o) => o.hint !== null);
+  const listShape = (open, where, { allowWrappedHints = false } = {}) => {
+    const maxWrappedRowH = 68;
     for (const o of open.options) {
-      if (o.hint !== null) {
-        if (Math.round(o.h) < rowH) fail("acp-permission.row-height", { ...where, ...o }, `>= ${rowH}px`);
-      } else if (Math.round(o.h) !== rowH) {
-        fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
+      if (allowWrappedHints && o.hint !== null) {
+        if (Math.round(o.h) < rowH || Math.round(o.h) > maxWrappedRowH) {
+          fail("acp-permission.row-height", { ...where, ...o }, `${rowH}..${maxWrappedRowH}px (<= 2 hint lines)`);
+        }
+        if (o.hintLines > 2) {
+          fail("acp-permission.hint-lines", { ...where, ...o }, "<= 2 hint lines");
+        }
+        if (o.hintClipped) {
+          fail("acp-permission.hint-clipped", { ...where, ...o }, "hint unclipped inside popup");
+        }
+      } else {
+        if (o.wrapped) fail("acp-permission.unexpected-wrap", { ...where, ...o }, "single-line option row");
+        if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
       }
     }
-    const maxW = hasHints ? 416.5 : 320.5;
+    const maxW = allowWrappedHints ? 416.5 : 320.5;
     if (!open.popup || open.popup.w > maxW) {
-      fail("acp-permission.popup-width", { ...where, popup: open.popup }, hasHints ? "<= 26rem" : "<= 20rem");
+      fail("acp-permission.popup-width", { ...where, popup: open.popup }, allowWrappedHints ? "<= 26rem" : "<= 20rem");
+    }
+    const badArrows = (open.arrows ?? []).filter((a) => !a.inside);
+    if (badArrows.length > 0) {
+      fail("acp-permission.scroll-arrow", { ...where, popup: open.popup, badArrows }, "scroll arrows contained inside popup");
+    }
+    if (!open.lastReachable) {
+      fail("acp-permission.last-option-reachable", { ...where, popup: open.popup }, "last option reachable inside popup");
+    }
+    if (allowWrappedHints && !open.lastVisibleAtTop && open.popup && open.popup.h < 380) {
+      fail("acp-permission.last-option-visible", { ...where, popup: open.popup }, "all built-in CLI permission options visible when viewport allows");
     }
   };
   const sameList = (id, open, expected, where) => {
@@ -1160,7 +1253,7 @@ async function auditAcpPermission(theme, view, context) {
       await page.keyboard.press("Escape");
       results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, efforts, permissions });
       listShape(efforts, { ...where, picker: "effort" });
-      listShape(permissions, { ...where, picker: "permission" });
+      listShape(permissions, { ...where, picker: "permission" }, { allowWrappedHints: true });
       sameList("acp-permission.claude-efforts", efforts, CLAUDE_EFFORTS, where);
       sameList("acp-permission.claude-permissions", permissions, CLAUDE_PERMISSIONS, where);
       if (efforts.options.some((o) => o.hint !== null))

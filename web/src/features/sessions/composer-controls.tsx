@@ -1263,7 +1263,12 @@ const ComposerSelectView = memo(function ComposerSelectView({
           composer opens upward, over the message box. */}
       <SelectContent variant={ghost ? "chip" : "field"} className={listClassName}>
         {items.map((o) => (
-          <SelectItem key={o.value} value={o.value} title={o.about ?? o.hint} multiline={wrapHints && Boolean(o.hint)}>
+          <SelectItem
+            key={o.value}
+            value={o.value}
+            title={wrapHints && o.hint && (!o.about || o.about === o.hint) ? undefined : (o.about ?? o.hint)}
+            multiline={wrapHints && Boolean(o.hint)}
+          >
             <OptionLabel label={o.label} glyph={o.glyph} />
             {/* One line, as every row is: cut short where the list is too
                 narrow for it, and whole in the tooltip — unless it wraps onto

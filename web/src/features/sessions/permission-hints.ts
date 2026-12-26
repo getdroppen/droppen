@@ -1,13 +1,19 @@
 /*
- * Plain-language one-line descriptions for built-in CLI permission modes.
+ * Plain-language descriptions for built-in CLI permission modes.
  *
- * Each hint answers whether the CLI prompts for approval, whether it edits
- * files unasked, and whether it runs commands unasked — matching the exact
- * flags Droppen passes to Claude Code (`--permission-mode`, per
- * https://code.claude.com/docs/en/permission-modes) and Codex
- * (`SandboxPolicy` / `ApprovalPolicy` in `crates/droppen-provider-codex`,
- * where shell/patch prompts are never shown and only MCP tools may ask under
- * `auto` and `read-only`).
+ * Each hint matches what Droppen actually passes to the CLI:
+ * - Claude Code (`--permission-mode`, per
+ *   https://code.claude.com/docs/en/permission-modes): `acceptEdits` edits,
+ *   moves and deletes project files without asking; `auto` runs without asking
+ *   while a safety check blocks what it judges risky (not guaranteed); `plan`
+ *   does not edit files directly, has no ExitPlanMode approval step in Droppen
+ *   (`resident/spawn.rs:45`), and commands run during planning can still
+ *   change files; `dontAsk` reads files and runs pre-allowed actions, denying
+ *   the rest.
+ * - Codex (`SandboxPolicy` / `ApprovalPolicy` in `crates/droppen-provider-codex`
+ *   and `droppen-drive/src/mcp/host.rs`): the sandbox covers Codex commands;
+ *   MCP tools run outside the sandbox and only some ask first under `auto` and
+ *   `read-only`.
  *
  * ACP and Antigravity sessions publish their own modes and descriptions via
  * `/api/models`, so this helper intentionally returns `undefined` for them.
@@ -19,17 +25,17 @@ type Source = components["schemas"]["Source"];
 /** English i18n keys for Claude Code's `--permission-mode` values. */
 export const CLAUDE_PERMISSION_HINTS: Readonly<Record<string, string>> = {
   default: "Asks before editing files and before most commands",
-  acceptEdits: "Edits project files without asking; asks before most commands",
-  auto: "Edits files and runs commands without asking; a safety check blocks risky ones",
-  plan: "Explores the code and writes a plan; file edits wait for your approval",
-  dontAsk: "Never asks; anything not allowed in advance is denied",
+  acceptEdits: "Edits, moves and deletes project files without asking; asks before most other commands",
+  auto: "Edits files and runs commands without asking; blocks what a safety check judges risky, which can miss things",
+  plan: "Explores and writes a plan; doesn't edit files directly, but commands it runs can still change them",
+  dontAsk: "Never asks; reads files and runs what you allowed in advance, denies the rest",
   bypassPermissions: "Never asks and skips safety checks; can edit any file and run any command",
 };
 
 /** English i18n keys for Codex's sandbox / approval permission modes. */
 export const CODEX_PERMISSION_HINTS: Readonly<Record<string, string>> = {
-  auto: "Edits files and runs commands in the workspace sandbox without asking; some MCP tools may ask",
-  "read-only": "Read-only sandbox: can read and run commands but not change files; some MCP tools may ask",
+  auto: "Edits files and runs commands in the workspace sandbox without asking; MCP tools run outside it, and only some ask first",
+  "read-only": "Commands can read but not change files; MCP tools run outside the sandbox, and only some ask first",
   "full-access": "No sandbox, never asks; edits any file and runs any command",
   "bypass-all": "Same as full-access here: no sandbox and never asks",
 };
