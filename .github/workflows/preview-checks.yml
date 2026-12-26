@@ -28,6 +28,7 @@ on:
       - ".nvmrc"
       - "e2e/package.json"
       - "e2e/preview-tests/**"
+      - "e2e/server/static.mjs"
       - "scripts/preview-shots.mjs"
       - "scripts/check-preview-boundary.mjs"
       - ".github/scripts/install-playwright.sh"

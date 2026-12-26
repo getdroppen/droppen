@@ -34,11 +34,42 @@ Root 必须是仓库根：`web/package.json` 依赖 workspace 包
 - `pnpm deploy:web:my` — 清理 `web/dist`、`pnpm install --frozen-lockfile`、
   以 `DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=app` 和 `SOURCE_DATE_EPOCH`
   构建、用 `wrangler@4.171.0` 部署到 `droppen-my`；
-- `pnpm deploy:web:www` — 同上，`DROPPEN_WEB_ROLE=site`，部署到 `droppen-www`；
+- `pnpm deploy:web:www` — 同上，`DROPPEN_WEB_ROLE=site`，部署到 `droppen-www`
+  （这个角色还把公开页面各画成一个文件，见下文「www. 的页面」）；
 - `pnpm build:preview` / `pnpm check:preview:dist` — 构建并校验隔离 PR 主应用预览产物（`web/dist-preview`）；
 - `pnpm build:preview:www` / `pnpm check:preview:www:dist` — 构建并校验隔离 PR 官网预览产物（`web/dist-preview-www`）。
 
 每个生产部署命令各自完整，Workers Builds 的 Deploy command 填对应的一个。本仓库**不在 GitHub Actions 中保留生产 Cloudflare 部署 workflow 或生产 Cloudflare secrets**；PR 预览一律走独立的预览账号与 `droppen-preview` Worker（见下文「PR 纯前端预览」）。
+
+## www. 的页面
+
+`www.` 不是单页应用。`DROPPEN_WEB_ROLE=site` 的构建（`web/build/site-build.ts`，
+原理见 [`docs/web-integrity.md`](web-integrity.md) §3「站点主机的页面」）给出：
+
+| 地址 | 回答 |
+|---|---|
+| `/`、`/download`、`/pricing`、`/security`、`/privacy`、`/terms`，带不带查询串、斜杠结尾都一样 | `200`，这一页自己的 HTML（`download.html` 等） |
+| `/download.html` 这样的文件名 | `307` 到 `/download` |
+| 应用的路径（`/signin`、`/sessions/…`、`/settings/…` 等，名单是 `web/build/site-paths.ts` 的 `APP_PATHS`） | `302` 到 `my.droppen.app` 的同一路径，查询串保留 |
+| `/robots.txt`、`/sitemap.xml`、`/THIRD_PARTY_NOTICES.txt`、`/sw.js`、`/assets/*`、`/.well-known/droppen-hub` | `200`，文件本身 |
+| 其他任何地址 | `404`，`404.html` |
+
+`404.html` 靠 `web/wrangler.www.jsonc` 的 `not_found_handling: "404-page"`，跳转靠
+构建写出的 `_redirects`。应用新增一条顶层路径时，要把它加进 `APP_PATHS`：漏了的话
+`web/test/site-build.test.ts` 会失败。
+
+**回滚。** 把那次合并 revert 掉、合进 `main`，Workers Builds 会照常重新构建部署；急的
+时候先在 Dashboard 的 Deployments 里 Rollback 到上一个版本（`not_found_handling` 和
+`_redirects` 属于版本，会一起回去）。两种做法都不会留下坏的缓存：
+
+- HTML 的响应是 `Cache-Control: public, max-age=0, must-revalidate`，浏览器和
+  Cloudflare 每次都回来核对，回滚后的下一次打开就是旧外壳；
+- `www.` 从来没有应用的 Service Worker，`/sw.js` 在回滚前后都是同一个退役 Worker，
+  没有它留下的缓存；
+- 跳转用的是 `302`，浏览器不记住它；
+- `/assets/*` 的文件名带内容哈希，同名必同字节。回滚前打开的标签页要用的
+  `assets/site-*` 在回滚后没有了：英文页面照样能看、链接能点，换语言之类还没取到的
+  脚本会失败，刷新即可。这与任何一次发布换掉脚本时一样。
 
 ## 应急手动发布（本机）
 

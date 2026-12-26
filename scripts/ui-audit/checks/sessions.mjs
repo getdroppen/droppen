@@ -1063,23 +1063,133 @@ async function auditAcpPermission(theme, view, context) {
     await trigger.click();
     await page.waitForSelector('[role="listbox"] [role="option"]');
     await page.waitForTimeout(250);
-    return page.evaluate(() => {
+    return page.evaluate(async () => {
       const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
       const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])];
       const box = list?.getBoundingClientRect();
+      const readArrows = () => {
+        if (!list) return [];
+        const b = list.getBoundingClientRect();
+        const candidates = [
+          ...list.querySelectorAll(':scope > [aria-hidden="true"]'),
+          ...(list.parentElement ? list.parentElement.querySelectorAll(':scope > [aria-hidden="true"]') : []),
+        ];
+        return candidates
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 4 || r.height <= 4) return null;
+            return {
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              inside: r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1,
+            };
+          })
+          .filter(Boolean);
+      };
+      const arrowsTop = readArrows();
+      const options = rows.map((row) => {
+        const text = row.textContent ?? "";
+        const hintEl = row.querySelector("[data-option-hint]");
+        const hint = hintEl?.textContent ?? null;
+        const rowRect = row.getBoundingClientRect();
+        const wrapped = hintEl ? getComputedStyle(hintEl).display === "block" : false;
+        let hintClipped = false;
+        let hintLines = 0;
+        if (hintEl && wrapped) {
+          const hr = hintEl.getBoundingClientRect();
+          const lh = parseFloat(getComputedStyle(hintEl).lineHeight) || 16;
+          hintLines = Math.round(hr.height / lh);
+          hintClipped =
+            hintEl.scrollHeight > hintEl.clientHeight + 1 ||
+            hintEl.scrollWidth > hintEl.clientWidth + 1 ||
+            (box ? hr.right > box.right + 1 : false);
+        }
+        return {
+          text,
+          label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text,
+          h: rowRect.height,
+          hint,
+          wrapped,
+          hintLines,
+          hintClipped,
+        };
+      });
+      let lastVisibleAtTop = true;
+      let lastReachable = true;
+      let arrowsBottom = [];
+      if (list && box && rows.length > 0) {
+        const last = rows.at(-1);
+        const lastTopRect = last.getBoundingClientRect();
+        lastVisibleAtTop = lastTopRect.top >= box.top - 1 && lastTopRect.bottom <= box.bottom + 1;
+        if (!lastVisibleAtTop && list.scrollHeight > list.clientHeight + 1) {
+          const prevScroll = list.scrollTop;
+          list.scrollTop = list.scrollHeight;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const lb = list.getBoundingClientRect();
+          const lastBottomRect = last.getBoundingClientRect();
+          lastReachable = lastBottomRect.top >= lb.top - 1 && lastBottomRect.bottom <= lb.bottom + 1;
+          arrowsBottom = readArrows();
+          list.scrollTop = prevScroll;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        } else {
+          lastReachable = lastVisibleAtTop;
+        }
+      }
       return {
-        options: rows.map((row) => {
-          const text = row.textContent ?? "";
-          const hint = row.querySelector("[data-option-hint]")?.textContent ?? null;
-          return { text, label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text, h: row.getBoundingClientRect().height, hint };
-        }),
-        popup: box ? { w: box.width, h: box.height } : null,
+        options,
+        popup: box
+          ? {
+              w: box.width,
+              h: box.height,
+              top: +box.top.toFixed(1),
+              bottom: +box.bottom.toFixed(1),
+              scrollHeight: list.scrollHeight,
+              clientHeight: list.clientHeight,
+            }
+          : null,
+        arrows: [...arrowsTop, ...arrowsBottom],
+        lastVisibleAtTop,
+        lastReachable,
       };
     });
   };
-  const listShape = (open, where) => {
-    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
-    if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", { ...where, popup: open.popup }, "<= 20rem");
+  const listShape = (open, where, { allowWrappedHints = false } = {}) => {
+    for (const o of open.options) {
+      if (allowWrappedHints && o.hint !== null) {
+        const hasStatus =
+          /^(In effect|Pending|Unavailable)( · |$)/.test(o.hint) || / · running commands finish$/.test(o.hint);
+        const maxHintLines = hasStatus ? 3 : 2;
+        const maxWrappedRowH = hasStatus ? 84 : 68;
+        if (Math.round(o.h) < rowH || Math.round(o.h) > maxWrappedRowH) {
+          fail("acp-permission.row-height", { ...where, ...o }, `${rowH}..${maxWrappedRowH}px (<= ${maxHintLines} hint lines)`);
+        }
+        if (o.hintLines > maxHintLines) {
+          fail("acp-permission.hint-lines", { ...where, ...o }, `<= ${maxHintLines} hint lines`);
+        }
+        if (o.hintClipped) {
+          fail("acp-permission.hint-clipped", { ...where, ...o }, "hint unclipped inside popup");
+        }
+      } else {
+        if (o.wrapped) fail("acp-permission.unexpected-wrap", { ...where, ...o }, "single-line option row");
+        if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
+      }
+    }
+    const maxW = allowWrappedHints ? 416.5 : 320.5;
+    if (!open.popup || open.popup.w > maxW) {
+      fail("acp-permission.popup-width", { ...where, popup: open.popup }, allowWrappedHints ? "<= 26rem" : "<= 20rem");
+    }
+    const badArrows = (open.arrows ?? []).filter((a) => !a.inside);
+    if (badArrows.length > 0) {
+      fail("acp-permission.scroll-arrow", { ...where, popup: open.popup, badArrows }, "scroll arrows contained inside popup");
+    }
+    if (!open.lastReachable) {
+      fail("acp-permission.last-option-reachable", { ...where, popup: open.popup }, "last option reachable inside popup");
+    }
+    if (allowWrappedHints && !open.lastVisibleAtTop && open.popup && open.popup.h < 380) {
+      fail("acp-permission.last-option-visible", { ...where, popup: open.popup }, "all built-in CLI permission options visible when viewport allows");
+    }
   };
   const sameList = (id, open, expected, where) => {
     const labels = open.options.map((o) => o.label);
@@ -1150,12 +1260,108 @@ async function auditAcpPermission(theme, view, context) {
       await page.keyboard.press("Escape");
       results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, efforts, permissions });
       listShape(efforts, { ...where, picker: "effort" });
-      listShape(permissions, { ...where, picker: "permission" });
+      listShape(permissions, { ...where, picker: "permission" }, { allowWrappedHints: true });
       sameList("acp-permission.claude-efforts", efforts, CLAUDE_EFFORTS, where);
       sameList("acp-permission.claude-permissions", permissions, CLAUDE_PERMISSIONS, where);
-      if ([...efforts.options, ...permissions.options].some((o) => o.hint !== null))
-        fail("acp-permission.claude-no-hints", where, "the CLI's identifiers alone, nothing after them");
+      if (efforts.options.some((o) => o.hint !== null))
+        fail("acp-permission.claude-no-hints", where, "effort identifiers alone, nothing after them");
+      if (permissions.options.some((o) => !o.hint))
+        fail("acp-permission.claude-permission-hints", where, "every Claude permission mode carries a hint");
     }
+  }
+  // Short-viewport scroll-arrow & keyboard-navigation check (390×360 forces overflow
+  // on the 6-item Claude permission list): arrows must appear inside the popup and
+  // keyboard-highlighted rows must stay clear of both scroll arrows via scroll-padding.
+  if (view.name === "mobile") {
+    await page.setViewportSize({ width: 390, height: 360 });
+    await page.goto(`${base}ui-audit/index.html?fixture=acp-permission&source=claude&permission=default&lang=en&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    const shortTrigger = chip(PICKER_NAMES.en.permission);
+    await shortTrigger.waitFor();
+    await shortTrigger.click();
+    await page.waitForSelector('[role="listbox"] [role="option"]');
+    await page.waitForTimeout(250);
+    const readShortState = () =>
+      page.evaluate(() => {
+        const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+        if (!list) return null;
+        const b = list.getBoundingClientRect();
+        const midY = (b.top + b.bottom) / 2;
+        const candidates = [
+          ...list.querySelectorAll(':scope > [aria-hidden="true"]'),
+          ...(list.parentElement ? list.parentElement.querySelectorAll(':scope > [aria-hidden="true"]') : []),
+        ];
+        const arrows = candidates
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 4 || r.height <= 4) return null;
+            return {
+              edge: (r.top + r.bottom) / 2 < midY ? "top" : "bottom",
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              inside: r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1,
+            };
+          })
+          .filter(Boolean);
+        const hi = list.querySelector('[role="option"][data-highlighted]');
+        const hr = hi ? hi.getBoundingClientRect() : null;
+        return {
+          popup: { top: +b.top.toFixed(1), bottom: +b.bottom.toFixed(1), h: +b.height.toFixed(1), scrollHeight: list.scrollHeight, clientHeight: list.clientHeight },
+          arrows,
+          highlighted: hr
+            ? { text: (hi.textContent ?? "").slice(0, 24), top: +hr.top.toFixed(1), bottom: +hr.bottom.toFixed(1) }
+            : null,
+        };
+      });
+    const initial = await readShortState();
+    const shortWhere = { state: "claude-default-short", viewport: "390x360" };
+    if (!initial || initial.arrows.length === 0) {
+      fail("acp-permission.short-viewport.arrow-present", initial, "at least one visible scroll arrow when the list overflows");
+    } else if (initial.arrows.some((a) => !a.inside)) {
+      fail("acp-permission.short-viewport.scroll-arrow", initial, "scroll arrows contained inside popup");
+    }
+    let sawScrollCoverCheck = false;
+    for (const [step, key] of [
+      ["down-1", "ArrowDown"],
+      ["down-2", "ArrowDown"],
+      ["down-3", "ArrowDown"],
+      ["down-4", "ArrowDown"],
+      ["down-5", "ArrowDown"],
+      ["up-1", "ArrowUp"],
+      ["up-2", "ArrowUp"],
+      ["up-3", "ArrowUp"],
+    ]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(180);
+      const snapState = await readShortState();
+      if (!snapState) continue;
+      if (snapState.arrows.some((a) => !a.inside)) {
+        fail("acp-permission.short-viewport.scroll-arrow", { ...shortWhere, step, ...snapState }, "scroll arrows contained inside popup");
+      }
+      if (snapState.highlighted) {
+        const { top, bottom } = snapState.highlighted;
+        const { top: pTop, bottom: pBottom } = snapState.popup;
+        const topArrow = snapState.arrows.find((a) => a.edge === "top" && a.inside);
+        const bottomArrow = snapState.arrows.find((a) => a.edge === "bottom" && a.inside);
+        if (topArrow || bottomArrow) sawScrollCoverCheck = true;
+        const minTop = topArrow ? topArrow.bottom - 1 : pTop - 1;
+        const maxBottom = bottomArrow ? bottomArrow.top + 1 : pBottom + 1;
+        if (top < minTop || bottom > maxBottom) {
+          fail(
+            "acp-permission.short-viewport.highlighted-clear",
+            { ...shortWhere, step, ...snapState, minTop, maxBottom },
+            "keyboard-highlighted row clears both popup edges and visible scroll arrows",
+          );
+        }
+      }
+    }
+    if (!sawScrollCoverCheck) {
+      fail("acp-permission.short-viewport.arrow-present", shortWhere, "observed visible scroll arrow during keyboard navigation");
+    }
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: view.width, height: view.height });
   }
   await page.close();
 }
@@ -3471,10 +3677,10 @@ async function auditPermissionPending(theme, view, context) {
   });
   const openVisuals = await inspectVisualInvariants(page);
   if (openHints.length === 0) fail("permission-pending.open.options", openHints, "option rows present");
-  if (!openHints.some((o) => o.text.includes("acceptEdits") && o.hint === "In effect")) {
+  if (!openHints.some((o) => o.text.startsWith("acceptEdits") && (o.hint === "In effect" || o.hint?.startsWith("In effect · ")))) {
     fail("permission-pending.open.in-effect-hint", openHints, 'acceptEdits marked "In effect"');
   }
-  if (!openHints.some((o) => o.text.includes("plan") && o.hint === "Pending")) {
+  if (!openHints.some((o) => o.text.startsWith("plan") && (o.hint === "Pending" || o.hint?.startsWith("Pending · ")))) {
     fail("permission-pending.open.pending-hint", openHints, 'plan marked "Pending"');
   }
   if (openVisuals.invalidRadiusShadow.length) fail("permission-pending.open.radius-shadow", openVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
@@ -3658,10 +3864,10 @@ async function auditPermissionPending(theme, view, context) {
   if (unavailOptions.listOverflowViewport || unavailOptions.overflow || unavailOptions.rows.some((r) => r.rightOverflow)) {
     fail("permission-pending.claude-unavailable.option-overflow", unavailOptions, "options visible within viewport without horizontal overflow");
   }
-  if (!unavailOptions.rows.some((o) => o.text.includes("auto") && o.hint === "Unavailable" && o.visible && o.hintVisible)) {
+  if (!unavailOptions.rows.some((o) => o.text.startsWith("auto") && (o.hint === "Unavailable" || o.hint?.startsWith("Unavailable · ")) && o.visible && o.hintVisible)) {
     fail("permission-pending.claude-unavailable.hint", unavailOptions.rows, 'auto marked "Unavailable" and visible');
   }
-  if (!unavailOptions.rows.some((o) => o.text.includes("default") && o.hint === "In effect" && o.visible && o.hintVisible)) {
+  if (!unavailOptions.rows.some((o) => o.text.startsWith("default") && (o.hint === "In effect" || o.hint?.startsWith("In effect · ")) && o.visible && o.hintVisible)) {
     fail("permission-pending.claude-unavailable.in-effect-default", unavailOptions.rows, 'default marked "In effect" and visible');
   }
   if (unavailOpenVisuals.invalidRadiusShadow.length) {

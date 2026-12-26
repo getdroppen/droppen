@@ -150,6 +150,40 @@ whatever the network's own name resolution says, so a device on the same
 network that controls it can still reach the routes that answer without a
 session (sign-in, first-run setup, status); everything else needs a session.
 
+## Join a device set up by hand
+
+If you installed Droppen yourself (not with the install script or the desktop
+app), make sure the instance has a local account first (if not, run
+`~/.local/share/remote-hand/bin/remote-hand-server user add "$(id -un)" --instance default`),
+then add the device to your account from its command line while the
+*show a one-time code* page on droppen.app stays open:
+
+1. Stop the running Droppen server for that instance (`agent enroll` takes the
+   instance lock so a running server cannot overwrite the new state).
+2. Run:
+
+   ```sh
+   ~/.local/share/remote-hand/bin/remote-hand-server agent enroll - --hub wss://api.droppen.app --instance default
+   ```
+
+   Replace `default` if you run another instance name (or omit `--instance` for
+   `default`).
+3. At the prompt, paste the one-time code (the value after `DROPPEN_CODE=` in
+   the install command on droppen.app). Passing `-` reads the code from
+   standard input with terminal echo turned off so it never appears on the
+   command line or in `ps` for other users on that device to read.
+4. Start Droppen again.
+
+The command uses the full path
+`~/.local/share/remote-hand/bin/remote-hand-server` because manual installs are
+not usually on `PATH`, and older installs that only self-updated may not have
+the `droppen` symlink beside `remote-hand-server`, whereas `remote-hand-server`
+exists in every install.
+
+`agent enroll` exits `0` once the device is added. Exit status `76` means the
+hub accepted the code while the page has not added the device yet; the server
+finishes joining once it does.
+
 ## Windows
 
 Droppen does not run on Windows yet. A browser on Windows can already use
@@ -170,7 +204,9 @@ launchd agent or the systemd user service) and the desktop app's server have
 (`--method=standalone`) puts it; `DROPPEN_SERVICE_PATH` sets another `PATH`
 when you run the installer. The server looks for `code-server` each time an
 editor is opened, so it needs no restart. Without it, opening VS Code says that
-code-server is missing and links to the guide.
+code-server is missing and links to the guide. Embedded VS Code is not available
+on [my.droppen.app](https://my.droppen.app) yet — open it in the desktop app or
+at the device's local web address.
 
 ## Verify a download
 

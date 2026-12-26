@@ -6,13 +6,11 @@
 //
 // - `my.droppen.test`  the app role (WebAuthn, API and socket in `connect-src`)
 // - `www.droppen.test` the site role (public pages, no WebAuthn, `'self'`)
-// - `droppen.test`     the same site role, with the hub's `apex_mode: move`
-//                      answer, so the real move notice runs
+// - `droppen.test`     the same site role
 //
 // The only edits are the fixture's: a deliberate break for the mutation run,
 // and `apex_mode` in `/.well-known/droppen-hub` (the build writes the hosts
-// file; a hub adds `apex_mode`, and the legacy page needs it to run the move
-// notice instead of the app).
+// file; a hub adds `apex_mode`).
 //
 // On a tree without the cloud build (or without roles), the fallback is a
 // normal build plus a marker and a small fetch shim on `my.`, and hand-written

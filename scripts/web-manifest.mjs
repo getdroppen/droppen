@@ -2,11 +2,17 @@
 // The manifest of a public web build (docs/web-integrity.md). Node >= 20, no
 // dependencies.
 //
-//   node scripts/web-manifest.mjs web/dist [--commit SHA] [--ref REF] [--out FILE]
+//   node scripts/web-manifest.mjs web/dist [--site DIR] [--commit SHA] [--ref REF] [--out FILE]
 //       write the manifest: every file's path, size and sha256, the digest
 //       that names the build, and what it was built from
-//   node scripts/web-manifest.mjs web/dist --check web-manifest.json
+//   node scripts/web-manifest.mjs web/dist [--site DIR] --check web-manifest.json
 //       compare a build with a manifest; exit 1 and list what differs
+//
+// `--site DIR`, with either: the site host's build of the same source
+// (`DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site`, docs/web-deploy.md), whose
+// own files the manifest then lists too, under `site`: the public pages, each
+// drawn into its own HTML, their scripts, and `404.html`, `sitemap.xml`, …
+// Everything else in it must be the build's own file, byte for byte.
 //
 // The digest is the sha256 of one `<sha256>  <path>\n` line per file, sorted
 // by path bytewise — what `sha256sum` prints — so it can be recomputed with
@@ -27,7 +33,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inlineHashes as inlineScriptSources, workerProblems as checkWorkerTable, workerTable } from "./verify-web.mjs";
+import { inlineHashes as inlineScriptSources, RETIRING_WORKER, SITE_HOST_FILES, unmark, workerProblems as checkWorkerTable, workerTable } from "./verify-web.mjs";
 
 export { inlineScriptSources, workerTable };
 
@@ -79,13 +85,37 @@ function distWorkerProblems(dist, files) {
   return workerProblems(files, readFileSync(join(dist, "sw.js"), "utf8"), readFileSync(join(dist, "index.html")));
 }
 
+/**
+ * What the site host's build in `dir` has besides the build's own `files`,
+ * and what it has in their place: `{digest, files}`. A page is listed without
+ * the hub's marker, as the verifier compares it. Not listed: the worker,
+ * which must be the retiring one, and what no address serves
+ * (`_headers`, `_redirects`): the verifier checks what those do.
+ */
+export function siteOf(dir, files) {
+  const plain = new Map(files.map((f) => [f.path, f.sha256]));
+  const site = filesOf(dir);
+  const have = new Set(site.map((f) => f.path));
+  const missing = [...plain.keys()].filter((path) => !have.has(path));
+  if (missing.length) throw new Error(`${dir}: a site host's build has every file of the build; missing: ${missing.join(", ")}`);
+  if (readFileSync(join(dir, "sw.js"), "utf8") !== RETIRING_WORKER) throw new Error(`${dir}: sw.js is not the retiring worker: not a site host's build`);
+  const own = [];
+  for (const f of site) {
+    if (f.path === "sw.js" || SITE_HOST_FILES.includes(f.path)) continue;
+    const body = f.path.endsWith(".html") ? unmark(readFileSync(join(dir, f.path))).body : null;
+    const file = body ? { path: f.path, size: body.length, sha256: sha256(body) } : f;
+    if (plain.get(file.path) !== file.sha256) own.push(file);
+  }
+  return { digest: digestOf(own), files: own };
+}
+
 function inputHash(name) {
   const file = join(repo, name);
   return existsSync(file) ? sha256(readFileSync(file)) : null;
 }
 
-/** The manifest of the build in `dist`. */
-export function manifestOf(dist, { commit = null, ref = null } = {}) {
+/** The manifest of the build in `dist`, and of the site host's in `site`. */
+export function manifestOf(dist, { commit = null, ref = null, site = null } = {}) {
   const files = filesOf(dist);
   const worker = distWorkerProblems(dist, files);
   if (worker.length) throw new Error(`${dist}: the service worker's integrity table does not match the build:\n  ${worker.join("\n  ")}`);
@@ -104,6 +134,9 @@ export function manifestOf(dist, { commit = null, ref = null } = {}) {
     },
     digest: digestOf(files),
     files,
+    ...(site && {
+      site: { command: "DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site pnpm --filter @droppen/web build", ...siteOf(site, files) },
+    }),
   };
 }
 
@@ -122,12 +155,12 @@ export function compare(files, manifest) {
 }
 
 function main(argv) {
-  const usage = "usage: node scripts/web-manifest.mjs <dist> [--commit SHA] [--ref REF] [--out FILE] | <dist> --check <manifest.json>";
+  const usage = "usage: node scripts/web-manifest.mjs <dist> [--site DIR] [--commit SHA] [--ref REF] [--out FILE] | <dist> [--site DIR] --check <manifest.json>";
   const opts = {};
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (["--commit", "--ref", "--out", "--check"].includes(a)) {
+    if (["--site", "--commit", "--ref", "--out", "--check"].includes(a)) {
       if (argv[i + 1] === undefined) throw new Error(usage);
       opts[a.slice(2)] = argv[++i];
     } else if (a === "-h" || a === "--help") {
@@ -147,19 +180,28 @@ function main(argv) {
     const diffs = compare(files, manifest);
     diffs.push(...distWorkerProblems(dist, files).map((p) => `worker    ${p}`));
     if (digestOf(manifest.files) !== manifest.digest) diffs.push(`the manifest's digest does not match its own file list`);
+    if (opts.site) {
+      if (!manifest.site) diffs.push(`the manifest lists no site host's files to compare ${opts.site} with`);
+      else {
+        diffs.push(...compare(siteOf(resolve(opts.site), files).files, manifest.site).map((d) => `site host: ${d}`));
+        if (digestOf(manifest.site.files) !== manifest.site.digest) diffs.push(`the manifest's digest of the site host's files does not match its own list`);
+      }
+    }
     if (diffs.length) {
       console.error(`FAIL: ${dist} is not the build in ${opts.check} (${manifest.digest}):`);
       for (const d of diffs) console.error(`  ${d}`);
       return 1;
     }
     console.log(`OK: ${dist} is byte-identical to ${opts.check}: ${files.length} files, ${manifest.digest}`);
+    if (opts.site) console.log(`OK: so is the site host's build ${opts.site}: ${manifest.site.files.length} files of its own, ${manifest.site.digest}`);
+    else if (manifest.site) console.log(`note: the manifest also lists ${manifest.site.files.length} files of the site host's build, not compared here (--site DIR)`);
     return 0;
   }
-  const manifest = manifestOf(dist, { commit: opts.commit ?? null, ref: opts.ref ?? null });
+  const manifest = manifestOf(dist, { commit: opts.commit ?? null, ref: opts.ref ?? null, site: opts.site ? resolve(opts.site) : null });
   const text = JSON.stringify(manifest, null, 2) + "\n";
   if (opts.out) {
     writeFileSync(opts.out, text);
-    console.log(`${opts.out}: ${manifest.files.length} files, ${manifest.digest}`);
+    console.log(`${opts.out}: ${manifest.files.length} files, ${manifest.digest}${manifest.site ? `; the site host's own ${manifest.site.files.length}, ${manifest.site.digest}` : ""}`);
   } else process.stdout.write(text);
   return 0;
 }
