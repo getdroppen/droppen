@@ -882,7 +882,7 @@ test("Claude unavailable mode hides pending dot and Apply now, marks dropdown hi
     hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
   }));
   assert.ok(
-    optionsAfterDowngrade.some((o) => o.text.includes("auto") && o.hint === "Unavailable"),
+    optionsAfterDowngrade.some((o) => o.text.startsWith("auto") && o.hint?.startsWith("Unavailable · ")),
     `expected auto marked Unavailable, got ${JSON.stringify(optionsAfterDowngrade)}`,
   );
 
@@ -900,15 +900,17 @@ test("Claude unavailable mode hides pending dot and Apply now, marks dropdown hi
   );
   await until("acceptEdits marked In effect", () =>
     [...document.querySelectorAll<HTMLElement>('[role="option"]')].some(
-      (o) => (o.textContent ?? "").includes("acceptEdits") && o.querySelector("[data-option-hint]")?.textContent === "In effect",
+      (o) =>
+        (o.textContent ?? "").startsWith("acceptEdits") &&
+        (o.querySelector("[data-option-hint]")?.textContent ?? "").startsWith("In effect · "),
     ),
   );
   const optionsWithBoth = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
     text: o.textContent ?? "",
     hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
   }));
-  assert.ok(optionsWithBoth.some((o) => o.text.includes("auto") && o.hint === "Unavailable"));
-  assert.ok(optionsWithBoth.some((o) => o.text.includes("acceptEdits") && o.hint === "In effect"));
+  assert.ok(optionsWithBoth.some((o) => o.text.startsWith("auto") && o.hint?.startsWith("Unavailable · ")));
+  assert.ok(optionsWithBoth.some((o) => o.text.startsWith("acceptEdits") && o.hint?.startsWith("In effect · ")));
 
   // Choosing another mode ("plan") transitions cleanly to pending + Apply now.
   const planOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
@@ -981,15 +983,15 @@ test("with background tasks running, the Claude dropdown says running commands f
 
   const note = "running commands finish";
   const options = hints();
-  assert.ok(options.some((o) => o.text.startsWith("plan") && o.hint === note), JSON.stringify(options));
-  assert.ok(options.some((o) => o.text.startsWith("dontAsk") && o.hint === note), JSON.stringify(options));
-  assert.ok(options.some((o) => o.text.startsWith("acceptEdits") && o.hint === null), JSON.stringify(options));
+  assert.ok(options.some((o) => o.text.startsWith("plan") && o.hint?.endsWith(` · ${note}`)), JSON.stringify(options));
+  assert.ok(options.some((o) => o.text.startsWith("dontAsk") && o.hint?.endsWith(` · ${note}`)), JSON.stringify(options));
+  assert.ok(options.some((o) => o.text.startsWith("acceptEdits") && !o.hint?.includes(note)), JSON.stringify(options));
 
   await stopTasks();
-  await until("no note once nothing runs", () => hints().length > 1 && hints().every((o) => o.hint === null));
+  await until("no note once nothing runs", () => hints().length > 1 && hints().every((o) => !o.hint?.includes(note)));
 });
 
-test("the Claude dropdown is wider than a select's own only while it carries the running-commands hint", async (t) => {
+test("the Claude dropdown widens to 26rem to fit plain-language mode hints without clipping", async (t) => {
   const { hints, stopTasks } = await openRunningDropdown(t, "s-wide");
   // The open list is the one element sized against the space left in the viewport.
   const listClass = () => document.querySelector<HTMLElement>('[class*="var(--available-width)"]')?.className ?? "";
@@ -998,11 +1000,11 @@ test("the Claude dropdown is wider than a select's own only while it carries the
   assert.ok(!listClass().includes("max-w-[min(var(--available-width),20rem)]"), listClass());
 
   await stopTasks();
-  await until("no note once nothing runs", () => hints().length > 1 && hints().every((o) => o.hint === null));
-  assert.ok(listClass().includes("max-w-[min(var(--available-width),20rem)]"), listClass());
+  await until("running note cleared while mode hints stay", () => hints().length > 1 && hints().every((o) => !o.hint?.includes("running")));
+  assert.ok(listClass().includes("max-w-[min(var(--available-width),26rem)]"), listClass());
 });
 
-test("while it carries the running-commands hint, a Claude dropdown hint wraps rather than being cut short", async (t) => {
+test("Claude dropdown hints wrap cleanly onto their own line with and without running commands", async (t) => {
   const { stopTasks } = await openRunningDropdown(t, "s-wrap", "bypassPermissions");
   const hints = () =>
     [...document.querySelectorAll<HTMLElement>("[data-option-hint]")].map((hint) => ({
@@ -1010,13 +1012,16 @@ test("while it carries the running-commands hint, a Claude dropdown hint wraps r
       wraps: hint.classList.contains("whitespace-normal"),
     }));
 
-  // The longest a row gets: a mode picked and not yet in force, beside the running commands.
-  assert.ok(hints().some((hint) => hint.text === "Pending · running commands finish"), JSON.stringify(hints()));
+  // The longest a row gets: a mode picked and not yet in force, beside its description and the running commands note.
+  assert.ok(
+    hints().some((hint) => hint.text.startsWith("Pending · ") && hint.text.endsWith(" · running commands finish")),
+    JSON.stringify(hints()),
+  );
   assert.ok(hints().every((hint) => hint.wraps), JSON.stringify(hints()));
 
   await stopTasks();
   await until("the note gone once nothing runs", () => hints().length > 0 && hints().every((hint) => !hint.text.includes("running")));
-  assert.ok(hints().every((hint) => !hint.wraps), JSON.stringify(hints()));
+  assert.ok(hints().every((hint) => hint.wraps), JSON.stringify(hints()));
 });
 
 test("downgraded Claude marks default In effect alongside auto Unavailable, and picking default clears notice without restarting", async (t) => {
@@ -1078,11 +1083,11 @@ test("downgraded Claude marks default In effect alongside auto Unavailable, and 
     hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
   }));
   assert.ok(
-    rowsBefore.some((o) => o.text.includes("default") && o.hint === "In effect"),
+    rowsBefore.some((o) => o.text.startsWith("default") && o.hint?.startsWith("In effect · ")),
     `expected default marked In effect, got ${JSON.stringify(rowsBefore)}`,
   );
   assert.ok(
-    rowsBefore.some((o) => o.text.includes("auto") && o.hint === "Unavailable"),
+    rowsBefore.some((o) => o.text.startsWith("auto") && o.hint?.startsWith("Unavailable · ")),
     `expected auto marked Unavailable, got ${JSON.stringify(rowsBefore)}`,
   );
 
@@ -1098,7 +1103,7 @@ test("downgraded Claude marks default In effect alongside auto Unavailable, and 
   assert.equal(dot(), null, "no pending dot after picking default");
   assert.equal(trigger()?.getAttribute("data-signal"), null, "default is not dangerous");
 
-  // Reopen dropdown: no option carries a status hint anymore.
+  // Reopen dropdown: no option carries a status prefix anymore (only its base mode hint).
   await press(trigger()!);
   await until("options reopened", () => document.querySelectorAll('[role="option"]').length > 0);
   const rowsAfter = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => ({
@@ -1106,8 +1111,8 @@ test("downgraded Claude marks default In effect alongside auto Unavailable, and 
     hint: o.querySelector("[data-option-hint]")?.textContent ?? null,
   }));
   assert.ok(
-    rowsAfter.every((o) => o.hint === null),
-    `expected no hints once default is selected, got ${JSON.stringify(rowsAfter)}`,
+    rowsAfter.every((o) => o.hint && !o.hint.startsWith("In effect") && !o.hint.startsWith("Unavailable") && !o.hint.startsWith("Pending")),
+    `expected only base hints once default is selected, got ${JSON.stringify(rowsAfter)}`,
   );
 });
 
@@ -1239,9 +1244,9 @@ test("a Claude process taken over in another mode than picked is pending with Ap
   assert.ok(dot() !== null, "the pick is marked pending");
   await press(trigger()!);
   await until("options reopened", () => options().length > 0);
-  assert.ok(options().some((o) => o.text.startsWith("acceptEdits") && o.hint === "In effect"), JSON.stringify(options()));
-  assert.ok(options().some((o) => o.text.startsWith("plan") && o.hint === "Pending"), JSON.stringify(options()));
-  assert.ok(options().every((o) => o.hint !== "Unavailable"), JSON.stringify(options()));
+  assert.ok(options().some((o) => o.text.startsWith("acceptEdits") && o.hint?.startsWith("In effect · ")), JSON.stringify(options()));
+  assert.ok(options().some((o) => o.text.startsWith("plan") && o.hint?.startsWith("Pending · ")), JSON.stringify(options()));
+  assert.ok(options().every((o) => !o.hint?.startsWith("Unavailable")), JSON.stringify(options()));
   await press(planOption()!);
 
   // Naming plan as asked for is how the server marks the CLI's own downgrade,
