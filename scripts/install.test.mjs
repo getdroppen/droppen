@@ -1021,7 +1021,11 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
       .filter((line) => !/^\s*#/.test(line))
       .join("\n")
       .replace(/(^|[^A-Za-z0-9_-])(kill|ps|sleep) (["0-9-])/g, "$1fake_$2 $3");
-    assert.doesNotMatch(section, /(^|[^A-Za-z0-9_-])(kill|sleep) /, "no real kill/sleep remains in stubbed section");
+    const codeOnly = section
+      .split("\n")
+      .filter((line) => !/^\s*(warn|say)\s+"/.test(line))
+      .join("\n");
+    assert.doesNotMatch(codeOnly, /(^|[^A-Za-z0-9_-])(kill|sleep) /, "no real kill/sleep remains in stubbed section");
     const libPath = join(work, "stub-lib.sh");
     writeFileSync(libPath, `${section}\n`);
 
@@ -1181,7 +1185,7 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
     assert.equal(unreadable.code, 0, unreadable.stderr);
     assert.equal(unreadable.log.trim(), "", "no signals sent when start times are unreadable");
     assert.doesNotMatch(unreadable.stdout, /Stopped 1 terminal/);
-    assert.match(unreadable.stderr, /could not verify or signal any of the/);
+    assert.match(unreadable.stderr, /could not verify or signal 1 terminal and 1 agent session from instance default \(already exited or changed identity\)/);
   });
 
   test("parses Linux /proc/<pid>/stat field 22 even when comm contains spaces, parentheses, or newlines", () => {
@@ -1469,6 +1473,729 @@ describe("install.sh uninstall hardening (PID reuse, best-effort uninstall, stag
       });
     }, "must refuse to run when data dir already exists");
     assert.equal(readFileSync(sentinel, "utf8"), "precious user data", "pre-existing user data must remain untouched");
+  });
+});
+
+describe("install.sh / docs / release-notes / enroll / INSTALL-linux one-time code button names match my.droppen.app UI", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+  // Extract the exact English label rendered inside t("...") for a UI element,
+  // so renaming any button in the web UI makes this test fail immediately.
+  function uiLabel(relPath, pattern, description) {
+    const src = readFileSync(join(repoRoot, relPath), "utf8");
+    const m = src.match(pattern);
+    assert.ok(m && m[1], `could not locate ${description} in ${relPath}`);
+    return m[1];
+  }
+
+  test("all installer, docs, release-notes, enroll, and Linux tarball instructions name the four current UI buttons", () => {
+    const devicesTitle = uiLabel(
+      "web/src/features/cloud/devices.tsx",
+      /data-testid="devices-title"[^>]*>[\s\S]*?\{t\("([^"]+)"\)\}/,
+      "devices page title",
+    );
+    const addDeviceBtn = uiLabel(
+      "web/src/features/cloud/devices.tsx",
+      /data-testid="add-device"[\s\S]*?\{t\("([^"]+)"\)\}/,
+      "add a device button",
+    );
+    const addComputerChoice = uiLabel(
+      "web/src/features/cloud/devices.tsx",
+      /testId:\s*"add-computer"[\s\S]*?title:\s*t\("([^"]+)"\)/,
+      "AddChooser AI device choice",
+    );
+    const showCodeBtn = uiLabel(
+      "web/src/features/cloud/add-computer.tsx",
+      /data-testid="add-computer-code"[^>]*>[\s\S]*?\{t\("([^"]+)"\)\}/,
+      "show a one-time code button",
+    );
+
+    const labels = [devicesTitle, addDeviceBtn, addComputerChoice, showCodeBtn];
+    const stale = `${devicesTitle} → add a device that runs AI → ${showCodeBtn}`;
+    const normalize = (text) => text.replace(/\*/g, "").replace(/\s+/g, " ");
+
+    const whereCodes = execFileSync(
+      "sh",
+      ["-c", '. "$1"; printf "%s" "$WHERE_CODES"', "sh", libraryOfRepo()],
+      { env: { PATH: process.env.PATH, HOME: join(root, "home") }, encoding: "utf8" },
+    );
+    const installSrc = readFileSync(INSTALL, "utf8");
+    const headerText = installSrc
+      .split("\n")
+      .slice(0, 40)
+      .map((l) => l.replace(/^#\s*/, ""))
+      .join(" ");
+    const helpText = execFileSync("sh", [INSTALL, "--help"], { encoding: "utf8" });
+
+    const surfaces = [
+      ["scripts/install.sh WHERE_CODES", whereCodes],
+      ["scripts/install.sh header", headerText],
+      ["scripts/install.sh --help", helpText],
+      ["docs/install.md", readFileSync(join(repoRoot, "docs/install.md"), "utf8")],
+      ["scripts/release-notes.sh", readFileSync(join(repoRoot, "scripts/release-notes.sh"), "utf8")],
+      ["crates/droppen-agent/src/enroll.rs", readFileSync(join(repoRoot, "crates/droppen-agent/src/enroll.rs"), "utf8")],
+      [".github/scripts/INSTALL-linux.txt.in", readFileSync(join(repoRoot, ".github/scripts/INSTALL-linux.txt.in"), "utf8")],
+    ];
+
+    for (const [name, raw] of surfaces) {
+      const text = normalize(raw);
+      assert.ok(!text.includes(stale), `${name} must not keep stale 3-step button path`);
+      let cursor = -1;
+      for (const label of labels) {
+        const idx = text.indexOf(label, cursor + 1);
+        assert.ok(idx > cursor, `${name} must include UI button "${label}" in order`);
+        cursor = idx;
+      }
+      assert.match(text, /if it asks/, `${name} must note that "${addComputerChoice}" only appears when asked`);
+    }
+  });
+});
+
+describe("install.sh uninstall code-server cleanup", () => {
+  const isAlive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+      return stat !== "" && !stat.startsWith("Z");
+    } catch {
+      return false;
+    }
+  };
+
+  function makeStubCodeServer(dir, name = "code-server") {
+    const file = join(dir, name);
+    writeFileSync(
+      file,
+      [
+        "#!/bin/sh",
+        'if [ "${CS_IGNORE_TERM:-0}" = 1 ]; then trap "" TERM; fi',
+        'if [ "${CS_SPAWN_CHILD:-0}" = 1 ]; then',
+        '  sleep 60 &',
+        '  printf "%s\\n" "$!" > "${CS_CHILD_PID_FILE}"',
+        "fi",
+        "while :; do sleep 1; done",
+      ].join("\n") + "\n",
+    );
+    chmodSync(file, 0o755);
+    return file;
+  }
+
+  test("stops confirmed code-server instances (even with exported COLUMNS=80 and SIGTERM-ignoring/children) while leaving other instances, user code-server, and unrelated processes alone", async () => {
+    const home = mkdtempSync(join(root, "cs home "));
+    const stubDir = join(home, "stubs");
+    mkdirSync(stubDir, { recursive: true });
+    const stub = makeStubCodeServer(stubDir, "code-server");
+    const otherBin = makeStubCodeServer(stubDir, "unrelated-tool");
+
+    const defApp1 = join(home, ".local/share/remote-hand/instances/default/apps/app-1-long-id-for-columns-check");
+    const defApp2 = join(home, ".local/share/remote-hand/instances/default/apps/app-2");
+    const otherInstApp = join(home, ".local/share/remote-hand/instances/other/apps/app-3");
+    const userApp = join(home, "my-own-vscode-data");
+    for (const d of [defApp1, defApp2, otherInstApp, userApp]) mkdirSync(d, { recursive: true });
+
+    const childPidFile = join(home, "cs-child.pid");
+    const spawned = [];
+    const launch = (cmd, args, extraEnv = {}) => {
+      const p = spawn(cmd, args, {
+        detached: true,
+        stdio: "ignore",
+        env: { PATH: process.env.PATH, ...extraEnv },
+      });
+      spawned.push(p);
+      return p;
+    };
+
+    try {
+      // 1. Confirmed default-instance code-server (graceful TERM + child + >200-char cmdline for COLUMNS=80 check)
+      const cs1 = launch(
+        stub,
+        [
+          "--bind-addr", "127.0.0.1:18801",
+          "--auth", "none",
+          "--disable-telemetry",
+          "--disable-update-check",
+          "--disable-workspace-trust",
+          "--user-data-dir", defApp1,
+          "--extensions-dir", join(home, ".local/share/code-server/extensions"),
+          home,
+        ],
+        { CS_SPAWN_CHILD: "1", CS_CHILD_PID_FILE: childPidFile },
+      );
+      // 2. Confirmed default-instance code-server that ignores SIGTERM (must be SIGKILLed)
+      const cs2 = launch(
+        stub,
+        ["--bind-addr=127.0.0.1:18802", "--auth=none", "--user-data-dir=" + defApp2, home],
+        { CS_IGNORE_TERM: "1" },
+      );
+      // 3. Another Droppen instance's code-server (must stay alive)
+      const otherInst = launch(stub, [
+        "--bind-addr", "127.0.0.1:18803", "--auth", "none", "--user-data-dir", otherInstApp, home,
+      ]);
+      // 4. User's own code-server (different --user-data-dir, must stay alive)
+      const userOwn = launch(stub, [
+        "--bind-addr", "127.0.0.1:18804", "--auth", "none", "--user-data-dir", userApp, home,
+      ]);
+      // 5. User's own code-server with password auth pointing into default apps dir (uncertain -> left alone + warned)
+      const missingFlags = launch(stub, [
+        "--bind-addr", "127.0.0.1:18805", "--auth", "password", "--user-data-dir", defApp1, home,
+      ]);
+      // 6. Unrelated process mentioning the same flags/path without code-server name (uncertain -> left alone + warned)
+      const unknownExe = launch(otherBin, [
+        "--bind-addr", "127.0.0.1:18806", "--auth", "none", "--user-data-dir", defApp1, home,
+      ]);
+
+      // Wait for cs1's child pid file to appear.
+      const deadline = Date.now() + 5000;
+      while (!existsSync(childPidFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(existsSync(childPidFile), "cs1 child pid file created");
+      const childPid = Number(readFileSync(childPidFile, "utf8").trim());
+      assert.ok(childPid > 1 && isAlive(childPid), "cs1 child is running");
+
+      const out = execFileSync(
+        "sh",
+        ["-c", '. "$1"; set_paths; CONFLICT=""; stop_instance_code_servers 2>&1', "sh", libraryOfRepo()],
+        { env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", COLUMNS: "80" }, encoding: "utf8" },
+      );
+
+      assert.match(out, /Stopping 2 VS Code \(code-server\) instances from instance default\.\.\./);
+      assert.match(out, /Stopped 2 VS Code \(code-server\) instances from instance default/);
+      assert.match(out, new RegExp(`Left pid ${missingFlags.pid} running: it may be VS Code opened from Droppen, but this could not be confirmed \\(missing expected --bind-addr.*Check it with: ps -ww -o pid,args -p ${missingFlags.pid}`));
+      assert.match(out, new RegExp(`Left pid ${unknownExe.pid} running: it may be VS Code opened from Droppen, but this could not be confirmed \\(could not confirm code-server executable\\)\\. Check it with: ps -ww -o pid,args -p ${unknownExe.pid}`));
+      assert.doesNotMatch(out, /Stop it with: kill/, "unverified processes must not suggest kill");
+      assert.doesNotMatch(out, /has no password/, "unverified processes must not assert no password");
+
+      assert.equal(isAlive(cs1.pid), false, "cs1 must be stopped even when COLUMNS=80 is exported");
+      assert.equal(isAlive(childPid), false, "cs1 child must be stopped");
+      assert.equal(isAlive(cs2.pid), false, "SIGTERM-ignoring cs2 must be stopped via SIGKILL");
+      assert.equal(isAlive(otherInst.pid), true, "other Droppen instance code-server must stay running");
+      assert.equal(isAlive(userOwn.pid), true, "user's own code-server must stay running");
+      assert.equal(isAlive(missingFlags.pid), true, "unverified (auth=password) code-server must stay running");
+      assert.equal(isAlive(unknownExe.pid), true, "unverified (unknown exe) process must stay running");
+    } finally {
+      for (const p of spawned) {
+        try { process.kill(-p.pid, "SIGKILL"); } catch {}
+        try { process.kill(p.pid, "SIGKILL"); } catch {}
+      }
+    }
+  });
+
+  test("never signals unrelated commands that mention code-server in arguments, and verifies NUL-delimited /proc/<pid>/cmdline on Linux", () => {
+    const uid = process.getuid();
+    const home = mkdtempSync(join(root, "cs-m1-"));
+    const appDir = join(home, ".local/share/remote-hand/instances/default/apps/0b7c");
+    mkdirSync(appDir, { recursive: true });
+    const sigLog = join(home, "m1-sig.log");
+
+    // 1. Counterexamples: codex exec, grep, node gemini -p, claude -p, and >2-token head (bash script.sh arg)
+    //    must NEVER be signalled; unverified warnings must not suggest kill or assert no password;
+    //    unverified PIDs that already exited (57006) must stay silent.
+    const fakeProc = join(home, "no-proc");
+    const counterOut = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          pid_alive() { [ "$1" != 57006 ]; }
+          list_procs() {
+            printf '57001 1 %s 57001 codex exec why is /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s still running\\n' "${uid}" "$APP_DIR"
+            printf '57002 1 %s 57002 grep /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s /tmp/log\\n' "${uid}" "$APP_DIR"
+            printf '57003 1 %s 57003 node /usr/local/bin/gemini -p why is /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s still running\\n' "${uid}" "$APP_DIR"
+            printf '57004 1 %s 57004 claude -p why is /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s still running\\n' "${uid}" "$APP_DIR"
+            printf '57005 1 %s 57005 bash /x/code-server-notes.sh why --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s\\n' "${uid}" "$APP_DIR"
+            printf '57006 1 %s 57006 grep /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir %s /tmp/gone\\n' "${uid}" "$APP_DIR"
+          }
+          kill() { printf '%s\\n' "$*" >> "$SIG_LOG"; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_DIR: appDir, SIG_LOG: sigLog, NO_PROC: fakeProc }, encoding: "utf8" },
+    );
+    assert.equal(existsSync(sigLog), false, "none of codex/grep/gemini/claude/3-token bash may be signalled");
+    for (const pid of ["57001", "57002", "57003", "57004", "57005"]) {
+      assert.match(counterOut, new RegExp(`Left pid ${pid} running: it may be VS Code opened from Droppen, but this could not be confirmed \\(could not confirm code-server executable\\)\\. Check it with: ps -ww -o pid,args -p ${pid}`));
+    }
+    assert.doesNotMatch(counterOut, /57006/, "already-exited unverified pid must not be warned");
+    assert.doesNotMatch(counterOut, /\bkill\b/, "unverified warning must not mention kill");
+    assert.doesNotMatch(counterOut, /has no password/, "unverified warning must not assert no password");
+
+    // 1b. HOME=/H must not infinite-loop in replace_prefix and still matches genuine code-server.
+    const slashHLog = join(home, "slash-h.log");
+    const slashHArgs = "/H/.local/lib/code-server/lib/node /H/.local/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir /H/.local/share/remote-hand/instances/default/apps/0b7c /H";
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          HOME=/H
+          set_paths
+          CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() { printf '57099 1 %s 57099 %s\\n' "${uid}" "$SLASH_H_ARGS"; }
+          proc_start() { printf 'tok-57099\\n'; }
+          proc_args() { printf '%s\\n' "$SLASH_H_ARGS"; }
+          proc_pgid() { echo 57099; }
+          alive_57099=1
+          pid_alive() { [ "$alive_57099" = 1 ]; }
+          kill() { printf '%s\\n' "$*" >> "$SLASH_H_LOG"; alive_57099=0; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, SLASH_H_ARGS: slashHArgs, SLASH_H_LOG: slashHLog, NO_PROC: fakeProc }, encoding: "utf8", timeout: 5000 },
+    );
+    assert.deepEqual(readFileSync(slashHLog, "utf8").trim().split("\n"), ["-TERM -57099"], "HOME=/H terminates and matches genuine code-server");
+
+    // 2. Linux /proc/<pid>/cmdline NUL-delimited verification rejects spoofed space-embedded args
+    //    while accepting real NUL-separated code-server argv.
+    const goodCmdline = join(home, "good.cmdline");
+    writeFileSync(
+      goodCmdline,
+      ["/usr/lib/code-server/lib/node", "/usr/lib/code-server", "--bind-addr", "127.0.0.1:41000", "--auth", "none", "--user-data-dir", appDir, home].join("\0") + "\0",
+    );
+    const badCmdline = join(home, "bad.cmdline");
+    writeFileSync(
+      badCmdline,
+      ["/usr/lib/code-server/lib/node", "/usr/lib/code-server", "--user-data-dir", `${appDir} --auth none --bind-addr 127.0.0.1:41000`].join("\0") + "\0",
+    );
+    const cmdSigLog = join(home, "cmdline-sig.log");
+    const goodSnap = `/usr/lib/code-server/lib/node /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir ${appDir} ${home}`;
+    const badSnap = `/usr/lib/code-server/lib/node /usr/lib/code-server --user-data-dir ${appDir} --auth none --bind-addr 127.0.0.1:41000`;
+    const cmdOut = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          OS=linux
+          CONFLICT=""
+          proc_cmdline_file() {
+            if [ "$1" = 57101 ]; then printf '%s' "$GOOD_CMDLINE"; else printf '%s' "$BAD_CMDLINE"; fi
+          }
+          list_procs() {
+            printf '57101 1 %s 57101 %s\\n' "${uid}" "$GOOD_SNAP"
+            printf '57102 1 %s 57102 %s\\n' "${uid}" "$BAD_SNAP"
+          }
+          proc_start() { printf 'tok-%s\\n' "$1"; }
+          proc_args() {
+            if [ "$1" = 57101 ]; then printf '%s\\n' "$GOOD_SNAP"; else printf '%s\\n' "$BAD_SNAP"; fi
+          }
+          proc_pgid() { printf '%s\\n' "$1"; }
+          alive_57101=1
+          pid_alive() { if [ "$1" = 57101 ]; then [ "$alive_57101" = 1 ]; else return 0; fi; }
+          kill() {
+            printf '%s\\n' "$*" >> "$CMD_SIG_LOG"
+            alive_57101=0
+            return 0
+          }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          GOOD_CMDLINE: goodCmdline,
+          BAD_CMDLINE: badCmdline,
+          GOOD_SNAP: goodSnap,
+          BAD_SNAP: badSnap,
+          CMD_SIG_LOG: cmdSigLog,
+        },
+        encoding: "utf8",
+      },
+    );
+    assert.deepEqual(readFileSync(cmdSigLog, "utf8").trim().split("\n"), ["-TERM -57101"], "only genuine NUL-delimited code-server is signalled");
+    assert.match(cmdOut, /Left pid 57102 running: it may be VS Code opened from Droppen, but this could not be confirmed \(could not confirm code-server executable from \/proc\/57102\/cmdline\)\. Check it with: ps -ww -o pid,args -p 57102/);
+    assert.doesNotMatch(cmdOut, /\bkill\b/, "unverified cmdline warning must not mention kill");
+  });
+
+  test("deduplicates child code-server workers, avoids double TERM, warns clearly on left-running / mangled / failed checks, and enforces all four family-verification guards", () => {
+    const uid = process.getuid();
+    const home = mkdtempSync(join(root, "cs-edge-"));
+    const appDir = join(home, ".local/share/remote-hand/instances/default/apps/app-x");
+    mkdirSync(appDir, { recursive: true });
+    const args = `/usr/lib/code-server/lib/node /usr/lib/code-server --bind-addr 127.0.0.1:8710 --auth none --user-data-dir ${appDir} ${home}`;
+    const noProc = join(home, "no-proc");
+
+    // 1. Leader (51000, pgid 51000) + child worker (51001, ppid 51000, pgid 51000, same args)
+    //    + grandchild (51002, ppid 51001, pgid 51000): counted as 1 instance, single -TERM -51000!
+    const sigLog = join(home, "sig.log");
+    const singleTermOut = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() {
+            printf '51000 1 %s 51000 %s\\n' "${uid}" "$APP_ARGS"
+            printf '51001 51000 %s 51000 %s\\n' "${uid}" "$APP_ARGS"
+            printf '51002 51001 %s 51000 /usr/lib/code-server/lib/node worker.js\\n' "${uid}"
+          }
+          proc_start() { printf 'tok-%s\\n' "$1"; }
+          proc_args() { printf '%s\\n' "$APP_ARGS"; }
+          proc_pgid() { printf '51000\\n'; }
+          proc_ppid_pgid() { printf '51000 51000\\n'; }
+          alive_51000=1
+          pid_alive() { [ "$alive_51000" = 1 ]; }
+          kill() {
+            printf '%s\\n' "$*" >> "$SIG_LOG"
+            alive_51000=0
+            return 0
+          }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, SIG_LOG: sigLog, NO_PROC: noProc }, encoding: "utf8" },
+    );
+    assert.match(singleTermOut, /Stopping 1 VS Code \(code-server\) instance from instance default\.\.\./);
+    assert.match(singleTermOut, /Stopped 1 VS Code \(code-server\) instance from instance default/);
+    const signals = readFileSync(sigLog, "utf8").trim().split("\n");
+    assert.deepEqual(signals, ["-TERM -51000"], "group leader signalled once as process group, no double TERM on child/member");
+
+    // 2. PID reuse: proc_args changed after snapshot -> unverified warning, ZERO signals
+    const reuseLog = join(home, "reuse.log");
+    const reuseOut = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() { printf '52000 1 %s 52000 %s\\n' "${uid}" "$APP_ARGS"; }
+          proc_start() { printf 'tok-new\\n'; }
+          proc_args() { printf '/usr/bin/sleep 999\\n'; }
+          pid_alive() { return 0; }
+          kill() { printf '%s\\n' "$*" >> "$REUSE_LOG"; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, REUSE_LOG: reuseLog, NO_PROC: noProc }, encoding: "utf8" },
+    );
+    assert.match(reuseOut, /Left pid 52000 running: it may be VS Code opened from Droppen, but this could not be confirmed \(command line no longer matches snapshot\)\. Check it with: ps -ww -o pid,args -p 52000/);
+    assert.doesNotMatch(reuseOut, /\bkill\b/, "reused-PID warning must not suggest kill");
+    assert.doesNotMatch(reuseOut, /has no password/, "reused-PID warning must not assert no password");
+    assert.equal(existsSync(reuseLog), false, "reused PID must never be signalled");
+
+    // 3. CONFLICT, SELF, mangled non-ASCII HOME (even when exe name is unrecognizable), and empty snapshot / check failure
+    const guardOut = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          pid_alive() { return 0; }
+          CONFLICT="another service owns bin"
+          list_procs() { printf '53000 1 %s 53000 %s\\n' "${uid}" "$APP_ARGS"; }
+          kill() { echo "MUST_NOT_KILL $*"; return 0; }
+          stop_instance_code_servers 2>&1
+          CONFLICT=""
+          list_procs() {
+            printf '54000 1 %s 54000 %s\\n' "${uid}" "$APP_ARGS"
+            printf '%s 54000 %s 54000 sh -c uninstall\\n' "$$" "${uid}"
+            printf '55000 1 %s 55000 /home/???/unrecognized-bin --user-data-dir /home/???/.local/share/remote-hand/instances/default/apps/mangled\\n' "${uid}"
+          }
+          stop_instance_code_servers 2>&1
+          list_procs() { :; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, LC_ALL: "C", NO_PROC: noProc }, encoding: "utf8" },
+    );
+    assert.doesNotMatch(guardOut, /MUST_NOT_KILL/);
+    assert.match(guardOut, /Left pid 53000 running: it may be VS Code opened from Droppen, but this could not be confirmed \(another service owns bin\)\. Check it with: ps -ww -o pid,args -p 53000/);
+    assert.match(guardOut, /VS Code \(code-server\) is still running \(pid 54000; this uninstall is running inside it\) and has no password: anyone using this computer can open it\. Stop it with: kill 54000/);
+    assert.match(guardOut, /Left pid 55000 running: it may be VS Code opened from Droppen, but this could not be confirmed \(could not verify full path\)\. Check it with: ps -ww -o pid,args -p 55000/);
+    assert.match(guardOut, /VS Code opened from Droppen may still be running \(could not inspect running processes\).*find it with: ps -ww -eo pid,args \| grep code-server/);
+
+    // 4. Four family-verification protections (deleting ANY one of these guards must turn this test red):
+    // 4a. Child ppid/pgid re-verification: 56001 changed ppid before recording -> must NOT be signalled.
+    const g1Log = join(home, "g1.log");
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"; set_paths; CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() {
+            printf '56000 1 %s 4000 %s\\n' "${uid}" "$APP_ARGS"
+            printf '56001 56000 %s 56001 /usr/lib/code-server/lib/node worker.js\\n' "${uid}"
+          }
+          proc_start() { printf 'tok-%s\\n' "$1"; }
+          proc_args() { printf '%s\\n' "$APP_ARGS"; }
+          proc_pgid() { if [ "$1" = 56000 ]; then echo 4000; else echo 56001; fi; }
+          proc_ppid_pgid() { echo "1 56001"; }
+          dead_56000=0
+          pid_alive() { [ "$1" = 56000 ] && [ "$dead_56000" = 1 ] && return 1; return 0; }
+          kill() { printf '%s\\n' "$*" >> "$LOG"; [ "$2" = 56000 ] && dead_56000=1; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, LOG: g1Log, NO_PROC: noProc }, encoding: "utf8" },
+    );
+    assert.deepEqual(readFileSync(g1Log, "utf8").trim().split("\n"), ["-TERM 56000"], "child failing ppid/pgid check must not be signalled");
+
+    // 4b. Group leader must pass verification before group members are recorded:
+    //     child 56101 fails ppid check, while member 56102 still reports pgid 56101 -> 56102 must NOT be signalled.
+    const g2Log = join(home, "g2.log");
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"; set_paths; CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() {
+            printf '56100 1 %s 4000 %s\\n' "${uid}" "$APP_ARGS"
+            printf '56101 56100 %s 56101 /usr/lib/code-server/lib/node child-leader\\n' "${uid}"
+            printf '56102 56101 %s 56101 /usr/lib/code-server/lib/node member\\n' "${uid}"
+          }
+          proc_start() { printf 'tok-%s\\n' "$1"; }
+          proc_args() { printf '%s\\n' "$APP_ARGS"; }
+          proc_pgid() { if [ "$1" = 56100 ]; then echo 4000; else echo 56101; fi; }
+          proc_ppid_pgid() { echo "1 56101"; }
+          dead_56100=0
+          pid_alive() { [ "$1" = 56100 ] && [ "$dead_56100" = 1 ] && return 1; return 0; }
+          kill() { printf '%s\\n' "$*" >> "$LOG"; [ "$2" = 56100 ] && dead_56100=1; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, LOG: g2Log, NO_PROC: noProc }, encoding: "utf8" },
+    );
+    assert.deepEqual(readFileSync(g2Log, "utf8").trim().split("\n"), ["-TERM 56100"], "member of unverified group leader must not be signalled");
+
+    // 4c. Member pgid re-verification: leader 56200 is verified (so pgid 56200 is confirmed),
+    //     but member 56202 now reports pgid 9999; leader then exits before TERM so members_file runs -> 56202 must NOT be signalled.
+    const g3Log = join(home, "g3.log");
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"; set_paths; CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() {
+            printf '56200 1 %s 56200 %s\\n' "${uid}" "$APP_ARGS"
+            printf '56201 56200 %s 56200 /usr/lib/code-server/lib/node child\\n' "${uid}"
+            printf '56202 56201 %s 56200 /usr/lib/code-server/lib/node member\\n' "${uid}"
+          }
+          rec_done=0
+          proc_start() { printf 'tok-%s\\n' "$1"; }
+          proc_args() { printf '%s\\n' "$APP_ARGS"; }
+          proc_pgid() {
+            if [ "$1" = 56200 ]; then echo 56200
+            else : > "$HOME/rec_done"; echo 9999
+            fi
+          }
+          proc_ppid_pgid() { echo "1 1"; }
+          pid_alive() {
+            if [ "$1" = 56200 ] && [ -f "$HOME/rec_done" ]; then return 1; fi
+            return 0
+          }
+          kill() { printf '%s\\n' "$*" >> "$LOG"; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, LOG: g3Log, NO_PROC: noProc }, encoding: "utf8" },
+    );
+    assert.equal(existsSync(g3Log), false, "member whose pgid changed must not be signalled");
+
+    // 4d. Leader pgid re-verification: 56300 matches args, but pgid changed from 56300 to 9999 -> must NOT be signalled.
+    const g4Log = join(home, "g4.log");
+    const g4Out = execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"; set_paths; CONFLICT=""
+          proc_stat_file() { printf '%s' "$NO_PROC"; }
+          proc_cmdline_file() { printf '%s' "$NO_PROC"; }
+          list_procs() { printf '56300 1 %s 56300 %s\\n' "${uid}" "$APP_ARGS"; }
+          proc_start() { printf 'tok-56300\\n'; }
+          proc_args() { printf '%s\\n' "$APP_ARGS"; }
+          proc_pgid() { echo 9999; }
+          pid_alive() { return 0; }
+          kill() { printf '%s\\n' "$*" >> "$LOG"; return 0; }
+          stop_instance_code_servers 2>&1
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      { env: { PATH: process.env.PATH, HOME: home, APP_ARGS: args, LOG: g4Log, NO_PROC: noProc }, encoding: "utf8" },
+    );
+    assert.equal(existsSync(g4Log), false, "leader whose pgid changed must not be signalled");
+    assert.match(g4Out, /Left pid 56300 running: it may be VS Code opened from Droppen, but this could not be confirmed \(process group changed since snapshot\)\. Check it with: ps -ww -o pid,args -p 56300/);
+    assert.doesNotMatch(g4Out, /\bkill\b/, "unverified leader warning must not suggest kill");
+  });
+
+  test("do_uninstall warns before service_stop when running inside this instance's VS Code or terminal, and stays silent for other instances, AI parents, spaced code-server binary paths, neither, or broken ps", () => {
+    const runUninstallCase = (mode) => {
+      const prefix = mode === "spaces_home" ? "pre stop spaces " : `pre-stop-${mode}-`;
+      const home = mkdtempSync(join(root, prefix));
+      const dataDir = join(home, ".local/share/remote-hand");
+      const binDir = join(dataDir, "bin");
+      const appDir = join(dataDir, "instances/default/apps/v1");
+      const otherAppDir = join(dataDir, "instances/other/apps/v1");
+      const ptyDir = join(dataDir, "instances/default/pty-shims");
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(appDir, { recursive: true });
+      mkdirSync(otherAppDir, { recursive: true });
+      mkdirSync(ptyDir, { recursive: true });
+      const bin = join(binDir, "remote-hand-server");
+      writeFileSync(bin, "#!/bin/sh\n");
+      chmodSync(bin, 0o755);
+      const csArgs = `/usr/lib/code-server/lib/node /usr/lib/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir ${appDir} ${home}`;
+      const ptyArgs = `${bin} pty-shim --socket /tmp/t.sock --exit-file ${ptyDir}/t1.exit -- /bin/sh`;
+      const otherInstArgs = `/usr/lib/code-server/lib/node /usr/lib/code-server --bind-addr 127.0.0.1:41001 --auth none --user-data-dir ${otherAppDir} ${home}`;
+      const spacedBinArgs = `/opt/my apps/code-server/lib/node /opt/my apps/code-server --bind-addr 127.0.0.1:41000 --auth none --user-data-dir ${appDir} ${home}`;
+      const aiCsArgs = `codex exec why is ${csArgs} running? uninstall Droppen`;
+      const aiPtyArgs = `codex exec why is ${ptyArgs} running? uninstall Droppen`;
+
+      // Stub `ps` directly for the per-ancestor `ps -o ppid= -p` and `ps -ww -o args= -p` lookups.
+      let psBody = `return 1;`;
+      let parentArgs = "/bin/bash";
+      if (mode === "vscode" || mode === "spaces_home") {
+        // Two matched code-server ancestors (58000 top leader -> 58001 child -> 58002 shell -> $$):
+        // must pick the topmost pid (58000).
+        psBody = `
+          case "$*" in
+            *"ppid="*)
+              case "$4" in
+                "$$") echo 58002 ;; 58002) echo 58001 ;; 58001) echo 58000 ;; *) echo 1 ;;
+              esac ;;
+            *"args="*)
+              p=$4; [ "$1" = -ww ] && p=$5
+              case "$p" in
+                58000|58001) printf '%s\\n' "$CS_ARGS" ;;
+                58002) echo "/bin/bash" ;;
+              esac ;;
+          esac
+        `;
+      } else if (mode === "terminal") {
+        psBody = `
+          case "$*" in
+            *"ppid="*)
+              case "$4" in
+                "$$") echo 58101 ;; 58101) echo 58100 ;; *) echo 1 ;;
+              esac ;;
+            *"args="*)
+              p=$4; [ "$1" = -ww ] && p=$5
+              case "$p" in
+                58100) printf '%s\\n' "$PTY_ARGS" ;;
+                58101) echo "-bash" ;;
+              esac ;;
+          esac
+        `;
+      } else if (mode !== "broken_ps") {
+        if (mode === "other_instance") parentArgs = otherInstArgs;
+        else if (mode === "spaces_cs_bin") parentArgs = spacedBinArgs;
+        else if (mode === "ai_parent_cs") parentArgs = aiCsArgs;
+        else if (mode === "ai_parent_pty") parentArgs = aiPtyArgs;
+        psBody = `
+          case "$*" in
+            *"ppid="*)
+              case "$4" in "$$") echo 58900 ;; *) echo 1 ;; esac ;;
+            *"args="*) printf '%s\\n' "$PARENT_ARGS" ;;
+          esac
+        `;
+      }
+
+      const raw = execFileSync(
+        "sh",
+        [
+          "-c",
+          `
+            . "$1"
+            set_paths
+            OS=macos
+            LABEL=app.droppen.server
+            PLIST="$HOME/fake.plist"
+            printf 'plist' > "$PLIST"
+            check_platform() { :; }
+            find_others() { CONFLICT=""; }
+            ours() { return 0; }
+            our_link() { return 1; }
+            report_others() { :; }
+            write_marker() { :; }
+            marker_get() { echo ""; }
+            log_paths_note() { echo "$LOG_DIR"; }
+            ps() { ${psBody} }
+            sleep() { printf 'SLEEP %s\\n' "$*"; }
+            service_stop() { printf 'SERVICE_STOP\\n'; }
+            stop_instance_shims() { :; }
+            stop_instance_code_servers() { :; }
+            do_uninstall 2>&1
+          `,
+          "sh",
+          libraryOfRepo(),
+        ],
+        {
+          env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", CS_ARGS: csArgs, PTY_ARGS: ptyArgs, PARENT_ARGS: parentArgs },
+          encoding: "utf8",
+        },
+      );
+      return raw.replaceAll(home, "<HOME>");
+    };
+
+    const vsMsg = "This is running in a VS Code opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This VS Code (pid 58000) stays open and has no password. When the uninstall is done, stop it from another terminal: kill 58000";
+    for (const mode of ["vscode", "spaces_home"]) {
+      const out = runUninstallCase(mode);
+      assert.ok(out.includes(vsMsg), `expected VS Code pre-stop warning for ${mode}:\n${out}`);
+      assert.ok(out.indexOf(vsMsg) < out.indexOf("SLEEP 1"), `${mode} warning must precede sleep 1`);
+      assert.ok(out.indexOf("SLEEP 1") < out.indexOf("SERVICE_STOP"), `${mode} sleep 1 must precede service_stop`);
+    }
+
+    const termOut = runUninstallCase("terminal");
+    const termMsg = "This is running in a terminal opened from Droppen. Its page disconnects as soon as Droppen stops, but the uninstall goes on. This terminal (pid 58100) stays open; when the uninstall is done, stop it from another terminal: kill 58100";
+    assert.ok(termOut.includes(termMsg), `expected terminal pre-stop warning:\n${termOut}`);
+    assert.ok(termOut.indexOf(termMsg) < termOut.indexOf("SLEEP 1"), "terminal warning must precede sleep 1");
+    assert.ok(termOut.indexOf("SLEEP 1") < termOut.indexOf("SERVICE_STOP"), "sleep 1 must precede service_stop");
+
+    const neitherOut = runUninstallCase("neither");
+    assert.doesNotMatch(neitherOut, /This is running in a/);
+    assert.doesNotMatch(neitherOut, /SLEEP 1/);
+    for (const silentMode of ["broken_ps", "other_instance", "spaces_cs_bin", "ai_parent_cs", "ai_parent_pty"]) {
+      assert.equal(runUninstallCase(silentMode), neitherOut, `${silentMode} output must be byte-for-byte identical to neither`);
+    }
   });
 });
 
