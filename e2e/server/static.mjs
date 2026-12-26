@@ -110,14 +110,14 @@ export function createStatic(root) {
       return res.end();
     }
     if (redirect) decoded = redirect.to;
-    if (existsSync(notFound) && decoded.endsWith(".html") && existsSync(join(rootPath, normalize(decoded)))) {
-      res.writeHead(307, { location: `${decoded.slice(0, -".html".length).replace(/^\/index$/, "/")}${new URL(req.url, "http://x").search}` });
-      return res.end();
-    }
     let file = normalize(join(rootPath, decoded));
     if (!file.startsWith(rootPath + sep) && file !== rootPath) {
       res.writeHead(403);
       return res.end("outside the root");
+    }
+    if (existsSync(notFound) && decoded.endsWith(".html") && existsSync(file)) {
+      res.writeHead(307, { location: `${decoded.slice(0, -".html".length).replace(/^\/index$/, "/")}${new URL(req.url, "http://x").search}` });
+      return res.end();
     }
     if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
     let status = 200;

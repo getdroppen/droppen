@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { fold, type Folding } from "../build/site-fold.js";
-import { pageHead } from "../build/site-head.js";
+import { pageHead, shareCard } from "../build/site-head.js";
 import { APP_PATHS, redirectsFile, robotsFile, sitemapFile } from "../build/site-paths.js";
 import { ACCOUNT_PATH, DEVICES_PATH } from "../src/features/cloud/devices-route.js";
 import { APP_PATH, frontPage, isAuthPath, SIGN_IN_PATH, SIGN_UP_PATH } from "../src/features/landing/route.js";
@@ -62,26 +62,29 @@ describe("a page's head", () => {
   const words = { title: 'A "page" & more', description: "What it's <about>" };
 
   test("says its own title, description and address, once each", () => {
-    const head = of(pageHead(shell, { url: `${SITE}/download`, ...words, front: false }));
+    const head = of(pageHead(shell, { url: `${SITE}/download`, ...words }));
     assert.equal(head.title, words.title);
     assert.deepEqual(head.canonical, [`${SITE}/download`]);
     assert.deepEqual(head.meta("og:url"), [`${SITE}/download`]);
     assert.deepEqual(head.meta("description"), [words.description]);
-    assert.deepEqual(head.meta("og:title"), [words.title]);
-    assert.deepEqual(head.meta("og:description"), [words.description]);
+    for (const key of ["og:title", "twitter:title"]) assert.deepEqual(head.meta(key), [words.title], key);
+    for (const key of ["og:description", "twitter:description"]) assert.deepEqual(head.meta(key), [words.description], key);
     assert.deepEqual(head.meta("robots"), []);
   });
 
-  test("the front page keeps the shell's own share card", () => {
+  test("the front page's title and description are those of the shell's share card, which stays as it is", () => {
+    const card = shareCard(shell);
     const before = of(shell);
-    const head = of(pageHead(shell, { url: `${SITE}/`, ...words, front: true }));
-    assert.equal(head.title, words.title);
-    assert.deepEqual(head.meta("description"), [words.description]);
-    for (const key of ["og:title", "og:description", "og:image"]) assert.deepEqual(head.meta(key), before.meta(key), key);
+    const head = of(pageHead(shell, { url: before.meta("og:url")[0]!, ...card }));
+    assert.deepEqual([head.title, ...head.meta("description")], [before.meta("og:title")[0], before.meta("og:description")[0]]);
+    assert.deepEqual(head.shared, before.shared);
+    const written = pageHead(shell, { url: `${SITE}/`, ...words });
+    assert.deepEqual(shareCard(written), words, "read as it was written");
+    assert.throws(() => shareCard("<head></head>"), /0 matches/);
   });
 
   test("the page of an address that is none is not to be listed, and names no address", () => {
-    const head = of(pageHead(shell, { url: null, ...words, front: false }));
+    const head = of(pageHead(shell, { url: null, ...words }));
     assert.deepEqual(head.meta("robots"), ["noindex"]);
     assert.deepEqual(head.canonical, []);
     // Nor anything a card is made of: `og:url` would make it the front page's.
@@ -91,7 +94,7 @@ describe("a page's head", () => {
   });
 
   test("a shell without one of them fails the build", () => {
-    assert.throws(() => pageHead(shell.replace("og:url", "og:link"), { url: `${SITE}/`, ...words, front: true }), /0 matches/);
+    assert.throws(() => pageHead(shell.replace("og:url", "og:link"), { url: `${SITE}/`, ...words }), /0 matches/);
   });
 });
 

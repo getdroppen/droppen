@@ -11,6 +11,11 @@ import { HOLD_ATTR } from "./reader";
  */
 export const HOLD_LIMIT_MS = 20_000;
 
+/** Whether the first address in `text`, where an error was thrown, is one of a browser extension's: its trouble is not the page's. */
+function foreign(text: string): boolean {
+  return /[\w-]+:\/\//.exec(text)?.[0].endsWith("-extension://") === true;
+}
+
 /**
  * Keep the page unseen, and the tab under `title` if one is given, until what
  * this returns is called or the page's script has the page (`forget`). An
@@ -28,8 +33,15 @@ export function holdPage(title?: string): () => void {
     document.title = own;
   };
   setTimeout(show, HOLD_LIMIT_MS);
-  // Of what does not load, only scripts: a picture that is missing does not keep the page from its reader.
-  addEventListener("error", (event) => (event.target === window || event.target instanceof HTMLScriptElement) && show(), true);
-  addEventListener("unhandledrejection", show);
+  addEventListener(
+    "error",
+    (event) => {
+      // Of what does not load, only scripts: a picture that is missing does not keep the page from its reader.
+      const from = event.target === window ? (event as ErrorEvent).filename : event.target instanceof HTMLScriptElement ? event.target.src : null;
+      if (from !== null && !foreign(from)) show();
+    },
+    true,
+  );
+  addEventListener("unhandledrejection", (event) => foreign(String((event.reason as Partial<Error> | null | undefined)?.stack)) || show());
   return show;
 }

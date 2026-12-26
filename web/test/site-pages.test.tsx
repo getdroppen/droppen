@@ -135,6 +135,8 @@ test("a page kept unseen shows as it came when a script fails or takes too long,
   const html = document.documentElement;
   const image = document.body.appendChild(document.createElement("img"));
   const script = document.body.appendChild(document.createElement("script"));
+  const foreign = document.body.appendChild(document.createElement("script"));
+  foreign.src = "moz-extension://abcdef/inject.js";
   const held = () => [html.hasAttribute(HOLD_ATTR), document.title];
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
@@ -144,14 +146,27 @@ test("a page kept unseen shows as it came when a script fails or takes too long,
       assert.deepEqual(held(), [true, "Droppen"]);
       return show;
     };
+    const theirs = "chrome-extension://abcdef/content.js";
+    const thrown = (filename: string) => window.dispatchEvent(new window.ErrorEvent("error", { filename }));
+    const refused = (reason: unknown) => window.dispatchEvent(Object.assign(new window.Event("unhandledrejection"), { reason }));
+    const harmless = [
+      ["a picture that did not load", () => image.dispatchEvent(new window.Event("error"))],
+      ["an extension's script that did not load", () => foreign.dispatchEvent(new window.Event("error"))],
+      ["an error in an extension", () => thrown(theirs)],
+      ["a rejection in an extension", () => refused({ stack: `Error: no\n    at run (${theirs}:1:2)\n    at https://www.droppen.app/assets/site-1.js:3:4` })],
+    ] as const;
     for (const [what, fail] of [
-      ["an error nobody caught", () => window.dispatchEvent(new window.Event("error"))],
-      ["a rejection nobody caught", () => window.dispatchEvent(new window.Event("unhandledrejection"))],
+      ["an error nobody caught", () => thrown("https://www.droppen.app/assets/site-1.js")],
+      ["an error from nowhere", () => thrown("")],
+      ["a rejection nobody caught", () => refused({ stack: `Error: no\n    at https://www.droppen.app/assets/site-1.js:3:4\n    at run (${theirs}:1:2)` })],
+      ["a rejection with no error", () => refused(undefined)],
       ["a script that did not load", () => script.dispatchEvent(new window.Event("error"))],
     ] as const) {
       start();
-      image.dispatchEvent(new window.Event("error"));
-      assert.deepEqual(held(), [true, "Droppen"], "a picture that did not load");
+      for (const [what, pass] of harmless) {
+        pass();
+        assert.deepEqual(held(), [true, "Droppen"], what);
+      }
       fail();
       assert.deepEqual(held(), [false, "Download Droppen"], what);
       mock.timers.tick(HOLD_LIMIT_MS);
@@ -174,5 +189,6 @@ test("a page kept unseen shows as it came when a script fails or takes too long,
     mock.timers.reset();
     image.remove();
     script.remove();
+    foreign.remove();
   }
 });

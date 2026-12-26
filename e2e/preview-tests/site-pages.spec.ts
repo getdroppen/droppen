@@ -7,7 +7,7 @@
 // - the theme and the system of the reader are right in the first frame
 // - an address that is none is a 404 with a page of its own
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -105,6 +105,29 @@ test("an English reader's page is finished before its script runs, and the scrip
       }),
     );
   }
+});
+
+test("a page's head is in English and says one thing: in its title, its description and what a link to it shows", async ({ request, browser }) => {
+  const home = /<meta property="og:title" content="([^"]+)" \/>/.exec(readFileSync(join(webDir, "index.html"), "utf8"))![1]!;
+  for (const path of PAGES) {
+    const [head] = (await (await request.get(`${origin}${path}`)).text()).split("</head>");
+    expect(head!.match(/[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]+|zh_CN/g), path).toBeNull();
+    const said = (tag: RegExp) => [...head!.matchAll(tag)].map((match) => match[1]);
+    const [title] = said(/<title>([^<]+)<\/title>/g);
+    expect(said(/<meta (?:property="og|name="twitter):title" content="([^"]*)"/g), path).toEqual([title, title]);
+    const [description] = said(/<meta name="description" content="([^"]+)"/g);
+    expect(said(/<meta (?:property="og|name="twitter):description" content="([^"]*)"/g), path).toEqual([description, description]);
+    expect(description).toBeTruthy();
+    if (path === "/") expect(title, "the front page's is the one every link preview has").toBe(home);
+  }
+  // And the page's script leaves it so.
+  const { page } = await open(browser, "/");
+  await expect(page).toHaveTitle(home);
+  await page.locator("header, nav").getByRole("link", { name: "Pricing" }).first().click();
+  await expect(page).toHaveTitle(/pricing/);
+  await page.goBack();
+  await expect(page).toHaveTitle(home);
+  await page.context().close();
 });
 
 test("a reader of another language is shown nothing until the page is in theirs", async ({ browser }) => {

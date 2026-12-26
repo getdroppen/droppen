@@ -12,7 +12,7 @@ import { phosphorTrim } from "./phosphor-trim";
 import { guardPreviewIsolation } from "./preview-isolation";
 import { inlineScriptSources } from "./service-worker";
 import { fold } from "./site-fold";
-import { pageHead, replaceOne } from "./site-head";
+import { pageHead, replaceOne, shareCard } from "./site-head";
 import { redirectsFile, robotsFile, sitemapFile } from "./site-paths";
 import { BUILD_TARGET } from "./target";
 import { collect, NOTICES_FILE, recorder } from "./third-party-notices.mjs";
@@ -61,7 +61,10 @@ function sharedConfig(hosts: Hosts): InlineConfig {
     mode: "site",
     logLevel: "warn",
     publicDir: false,
-    define: { "import.meta.env.SITE_HOSTS": JSON.stringify(hosts) },
+    define: {
+      "import.meta.env.SITE_HOSTS": JSON.stringify(hosts),
+      "import.meta.env.SITE_CARD": JSON.stringify(shareCard(readFileSync(join(webRoot, "index.html"), "utf8"))),
+    },
     resolve: { alias: [{ find: "@", replacement: join(webRoot, "src") }] },
   };
 }
@@ -268,12 +271,12 @@ export async function writeSite(dist: string, config: CloudConfig): Promise<void
           ...own.styles.filter((file) => !entry.styles.includes(file)).map((file) => link("stylesheet", file)),
           ...own.scripts.filter((file) => !entry.scripts.includes(file)).map((file) => link("modulepreload", file)),
         ];
-        const head = pageHead(shell, { url: `${config.siteOrigin}${path}`, title, description: description ?? lead ?? "", front: path === "/" });
+        const head = pageHead(shell, { url: `${config.siteOrigin}${path}`, title, description: description ?? lead ?? "" });
         return { path, file: fileOf(path), html: compose(head, first, links, html.replaceAll('loading="eager"', `loading="lazy" ${site.EAGER_ATTR}=""`)) };
       });
       visit("/");
       const missing = site.drawNotFound();
-      const head = pageHead(shell, { url: null, title: missing.title, description: missing.description ?? "", front: false });
+      const head = pageHead(shell, { url: null, title: missing.title, description: missing.description ?? "" });
       return { drawn, missing: withoutScripts(compose(head, "", [], missing.html)) };
     });
 

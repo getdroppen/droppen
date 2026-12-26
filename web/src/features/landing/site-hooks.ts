@@ -12,6 +12,15 @@ import type { FrontPage } from "./route";
  */
 export const drawnMeta: { title?: string; description?: string } = {};
 
+/**
+ * What the page says of itself on the site host. In English the front page
+ * says what every link to the site shows (`web/index.html`), so that a search
+ * result, the tab and the link's preview read the same.
+ */
+export function siteMeta(language: string, title: string, description?: string): { title: string; description?: string } {
+  return language === "en" && location.pathname === "/" ? import.meta.env.SITE_CARD : { title, description };
+}
+
 /** Each page's view (`front-pages.tsx`), to be loaded before the page is drawn or taken over. */
 export const pageViews = {} as Record<FrontPage, { preload(): Promise<void> }>;
 
