@@ -1838,13 +1838,5 @@ export const zhCN: Record<string, string> = {
     "屏幕保存在 {{name}} 上，它正在等待确认这台设备。请在账号里的另一台设备上打开一次 Droppen，然后再试。",
   "The screen could not be deleted: {{message}}": "屏幕没能删除：{{message}}",
   "The screen could not be updated: {{message}}": "屏幕没能更新：{{message}}",
-  "{{name}} runs VS Code and cannot be reached right now. Try again once it is online.": "VS Code 运行在 {{name}} 上，目前连不上。等它上线后再试。",
-  "{{name}} runs VS Code and is online, but could not be reached right now. Try again.": "VS Code 运行在 {{name}} 上，它在线但暂时连不上。请再试一次。",
-  "{{name}} runs VS Code and does not accept changes from this device.": "VS Code 运行在 {{name}} 上，它不接受这台设备的更改。",
-  "{{name}} runs VS Code and does not accept changes from this device. On another of your devices, open my devices and make this device a full device, then try again.":
-    "VS Code 运行在 {{name}} 上，它不接受这台设备的更改。请在你的另一台设备上打开「我的设备」，把这台设备设为完整设备，然后再试。",
-  "{{name}} runs VS Code and is waiting for this device to be confirmed. Open Droppen once on another device of the account, then try again.":
-    "VS Code 运行在 {{name}} 上，它正在等待确认这台设备。请在账号里的另一台设备上打开一次 Droppen，然后再试。",
-  "VS Code could not be started: {{message}}": "VS Code 没能启动：{{message}}",
-  "VS Code could not be closed: {{message}}": "VS Code 没能关闭：{{message}}",
+  "VS Code opens only in Droppen on the device itself: in the desktop app or at its local address.": "VS Code 只能在设备本地的 Droppen 中打开：使用桌面应用或本地地址。",
 };

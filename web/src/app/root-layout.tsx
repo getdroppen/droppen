@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   ChartBarIcon,
   ChatsCircleIcon,
@@ -35,7 +35,7 @@ import { viewHeld } from "@/lib/view-hold";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "@/api/errors";
 import { AppFrames } from "@/features/apps/app-frames";
-import { appActionErrorText, appLaunchErrorText, CodeServerMissingDialog, isCodeServerMissing } from "@/features/apps/code-server-missing";
+import { appLaunchErrorText, CodeServerMissingDialog, isCodeServerMissing } from "@/features/apps/code-server-missing";
 import { ScreenFrames } from "@/features/screens/screen-frames";
 import { ScreensRail } from "@/features/screens/screens-rail";
 import { applyLanguage, storedLanguagePref } from "@/i18n";
@@ -60,8 +60,7 @@ import { PluginRegistryProvider } from "@/plugins/registry";
 import { PluginNav } from "@/plugins/plugin-nav";
 import { NewSessionHotkey, useNewSessionShortcut, useOpenNewSession } from "@/features/sessions/new-session-open";
 import { removeCallDrafts, sweepRequestDrafts } from "@/features/sessions/question-draft";
-import { MachineProvider, useApi, useHomeMachine, useInfoOf, useMachine, useMachineInfo, useMachineRuntime } from "@/lib/machines/context";
-import { acquireMachineLive } from "@/lib/machines/live";
+import { MachineProvider, useApi, useHomeMachine, useInfoOf, useMachine, useMachineInfo } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { useApps, usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
@@ -103,52 +102,29 @@ const APP_ICONS = { vscode: CodeIcon } as const;
 
 type AppInfo = components["schemas"]["AppInfo"];
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === "AbortError";
-}
-
 /**
  * Embedded app instances (VSCode etc.) live in the rail below the main nav:
  * each instance gets its own icon that can be closed via right-click menu or
  * the hover badge; creation happens via the shared rail plus button.
  */
-function AppsRail({ onAppError }: { onAppError: (message: string | null) => void }) {
+function AppsRail() {
   const api = useApi();
   const machine = useMachine();
-  const runtime = useMachineRuntime();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const unmountRef = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    unmountRef.current = controller;
-    return () => controller.abort();
-  }, []);
 
   const { data: apps } = useApps();
 
   const close = useMutation({
     mutationFn: async (id: string) => {
-      const release = await acquireMachineLive(runtime, { signal: unmountRef.current?.signal });
-      try {
-        const res = await api.DELETE("/api/apps/{id}", { params: { path: { id } } });
-        if (res.error && res.response.status !== 404) {
-          throw new ApiError(res.error);
-        }
-        return id;
-      } finally {
-        release();
-      }
+      await api.DELETE("/api/apps/{id}", { params: { path: { id } } });
+      return id;
     },
     onSuccess: (id) => {
-      onAppError(null);
       void queryClient.invalidateQueries({ queryKey: mq(machine, "apps") });
       if (pathname === `/apps/${id}`) void navigate({ to: "/sessions" });
-    },
-    onError: (error) => {
-      if (!isAbortError(error)) onAppError(appActionErrorText(error, t, "close"));
     },
   });
 
@@ -194,101 +170,49 @@ function AppsRail({ onAppError }: { onAppError: (message: string | null) => void
  * The single rail plus button: everything creatable from the rail — screens
  * and embedded app instances — hangs off one menu.
  */
-function RailNew({
-  routeMachine,
-  appError,
-  onAppError,
-}: {
-  routeMachine: MachineKey;
-  appError: string | null;
-  onAppError: (message: string | null) => void;
-}) {
+function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
   const api = useApi();
   const machine = useMachine();
-  const runtime = useMachineRuntime();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const router = useRouter();
   const queryClient = useQueryClient();
-  const { createScreen, creating, dismissActionError } = useScreenActions();
+  const { createScreen, creating } = useScreenActions();
   const openNewSession = useOpenNewSession(routeMachine);
   const newSessionKeys = useNewSessionShortcut();
-
-  const unmountRef = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    unmountRef.current = controller;
-    return () => controller.abort();
-  }, []);
-  const createPendingRef = useRef(false);
 
   // A device without code-server says so in a dialog that says what to install
   // and links to how, instead of a red 「+」 whose tooltip quotes an OS error.
   const [codeServerMissing, setCodeServerMissing] = useState(false);
 
   const create = useMutation({
-    mutationFn: async ({ type, startedAt }: { type: "vscode"; startedAt: string }) => {
-      const release = await acquireMachineLive(runtime, { signal: unmountRef.current?.signal });
-      try {
-        const res = await api.POST("/api/apps", { body: { type } });
-        if (!res.data) {
-          const status = res.response.status;
-          throw new ApiError(res.error ?? { error: `HTTP ${status}` });
-        }
-        return { info: res.data, startedAt };
-      } finally {
-        release();
-      }
+    mutationFn: async (type: "vscode") => {
+      const res = await api.POST("/api/apps", { body: { type } });
+      if (res.error) throw new ApiError(res.error);
+      return res.data;
     },
     onError: (error) => {
-      if (isAbortError(error)) return;
-      if (isCodeServerMissing(error)) {
-        setCodeServerMissing(true);
-        return;
-      }
-      onAppError(appActionErrorText(error, t));
+      if (isCodeServerMissing(error)) setCodeServerMissing(true);
     },
-    onSuccess: ({ info, startedAt }) => {
-      onAppError(null);
+    onSuccess: (info) => {
       // Write-through so the keep-alive frame can mount before the refetch.
-      queryClient.setQueryData<AppInfo[]>(mq(machine, "apps"), (old) => [
-        ...(old ?? []).filter((a) => a.id !== info.id),
-        info,
-      ]);
+      queryClient.setQueryData<AppInfo[]>(mq(machine, "apps"), (old) => [...(old ?? []), info]);
       void queryClient.invalidateQueries({ queryKey: mq(machine, "apps") });
-      if (router.state.location.href === startedAt) {
-        void navigate({ to: "/apps/$id", params: { id: info.id } });
-      }
+      void navigate({ to: "/apps/$id", params: { id: info.id } });
     },
   });
 
-  const startApp = (type: "vscode") => {
-    if (createPendingRef.current || creating) return;
-    createPendingRef.current = true;
-    onAppError(null);
-    dismissActionError();
-    const startedAt = router.state.location.href;
-    void create
-      .mutateAsync({ type, startedAt })
-      .catch(() => undefined)
-      .finally(() => {
-        createPendingRef.current = false;
-      });
-  };
-
   const pending = creating || create.isPending;
-  const triggerError = appError ?? (create.isError && isCodeServerMissing(create.error) ? appLaunchErrorText(create.error, t) : null);
 
   return (
     <div className="flex flex-col items-center max-md:hidden">
       <div className="my-1 h-px w-5 bg-border" />
       <DropdownMenu>
         <DropdownMenuTrigger
-          title={triggerError ?? t("new…")}
+          title={create.isError ? appLaunchErrorText(create.error, t) : t("new…")}
           aria-busy={pending || undefined}
           className={cn(
             "flex size-8 items-center justify-center rounded-sm hover:bg-hover hover:text-fg",
-            triggerError ? "text-danger" : "text-muted",
+            create.isError ? "text-danger" : "text-muted",
           )}
         >
           {pending ? <CircleNotchIcon className="size-4 animate-spin" /> : <PlusIcon className="size-4" />}
@@ -300,26 +224,21 @@ function RailNew({
             <span className="flex-1">{t("session")}</span>
             <kbd className="font-mono text-[10px] text-faint">{newSessionKeys}</kbd>
           </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={pending}
-            onClick={() => {
-              onAppError(null);
-              void createScreen();
-            }}
-            className="gap-2"
-          >
+          <DropdownMenuItem disabled={pending} onClick={() => void createScreen()} className="gap-2">
             {creating ? <CircleNotchIcon className="size-3.5 animate-spin text-muted" /> : <SquaresFourIcon className="size-3.5 text-muted" />}
             {t("screen")}
           </DropdownMenuItem>
-          {(Object.keys(APP_ICONS) as (keyof typeof APP_ICONS)[]).map((type) => {
-            const Icon = APP_ICONS[type];
-            return (
-              <DropdownMenuItem key={type} disabled={pending} onClick={() => startApp(type)} className="gap-2">
-                {create.isPending ? <CircleNotchIcon className="size-3.5 animate-spin text-muted" /> : <Icon className="size-3.5 text-muted" />}
-                {create.isPending ? t("starting…") : "vscode"}
-              </DropdownMenuItem>
-            );
-          })}
+          {/* Embedded app frames (`/embed/<id>/`) are not bridged through the cloud tunnel yet. */}
+          {!isCloud() &&
+            (Object.keys(APP_ICONS) as (keyof typeof APP_ICONS)[]).map((type) => {
+              const Icon = APP_ICONS[type];
+              return (
+                <DropdownMenuItem key={type} disabled={pending} onClick={() => create.mutate(type)} className="gap-2">
+                  <Icon className="size-3.5 text-muted" />
+                  {create.isPending ? t("starting…") : "vscode"}
+                </DropdownMenuItem>
+              );
+            })}
         </DropdownMenuContent>
       </DropdownMenu>
       <CodeServerMissingDialog open={codeServerMissing} onOpenChange={setCodeServerMissing} />
@@ -338,18 +257,11 @@ function SideBySideTipBar() {
   return SideBySideTip ? <SideBySideTip onScreen={createScreen} creating={creating} /> : null;
 }
 
-/** Surfaces screen or embedded-app failures (e.g. main device offline or unreachable) without covering panes. */
-function ScreenActionErrorBar({
-  appError,
-  onDismissAppError,
-}: {
-  appError: string | null;
-  onDismissAppError: () => void;
-}) {
+/** Surfaces screen create/delete failures (e.g. main device offline or unreachable) without covering panes. */
+function ScreenActionErrorBar() {
   const { t } = useTranslation();
   const { actionError, dismissActionError } = useScreenActions();
-  const message = actionError ?? appError;
-  if (!message) return null;
+  if (!actionError) return null;
   return (
     <div
       role="alert"
@@ -357,15 +269,12 @@ function ScreenActionErrorBar({
       data-testid="screen-action-error"
       className="flex min-h-8 shrink-0 items-center gap-2.5 border-b border-border bg-danger/10 px-3 py-1.5 font-mono text-2xs leading-4 text-danger"
     >
-      <span className="min-w-0 flex-1 break-words">{message}</span>
+      <span className="min-w-0 flex-1 break-words">{actionError}</span>
       <button
         type="button"
         aria-label={t("dismiss")}
         title={t("dismiss")}
-        onClick={() => {
-          dismissActionError();
-          onDismissAppError();
-        }}
+        onClick={dismissActionError}
         className="flex size-5 shrink-0 items-center justify-center rounded-sm text-danger hover:bg-hover"
       >
         <XIcon className="size-3" />
@@ -436,16 +345,17 @@ function UnreadTitle() {
 }
 
 /** Whether a keep-alive screen or app iframe overlays the routed main outlet. */
-export function isMainOutletCovered(pathname: string): boolean {
-  return /^\/(?:screens|apps)\/[\w-]+/.test(pathname);
+export function isMainOutletCovered(pathname: string, cloud = isCloud()): boolean {
+  return cloud ? /^\/screens\/[\w-]+/.test(pathname) : /^\/(?:screens|apps)\/[\w-]+/.test(pathname);
 }
 
 /** The routed view plus the keep-alive app iframes and screens layered over it. */
 function MainOutlet() {
+  const cloud = isCloud();
   // When an app iframe or persistent screen overlays the routed view, mark the
   // underlying route hidden so backgrounded transcripts pause timers and renders.
   const overlayActive = useRouterState({
-    select: (s) => isMainOutletCovered(s.location.pathname),
+    select: (s) => isMainOutletCovered(s.location.pathname, cloud),
   });
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -454,7 +364,8 @@ function MainOutlet() {
           <Outlet />
         </RoutedViewBoundary>
       </PaneVisibilityProvider>
-      <AppFrames />
+      {/* Embedded app frames (`/embed/<id>/`) are not bridged through the cloud tunnel yet. */}
+      {!cloud && <AppFrames />}
       <ScreenFrames />
     </div>
   );
@@ -595,7 +506,6 @@ function RootLayoutInner() {
   // So is a scheduled task's form, which is a settings page of its own.
   const formOpen = useRouterState({ select: (s) => showsForm(s.location.search as { section?: unknown; schedule?: unknown }) });
   const deepView = (formOpen && pathname === "/settings") || /^\/(?:sessions\/[^/]+\/[^/]+|sessions\/new\/?$|chat\/(?:claude|codex|api)\/)/.test(pathname);
-  const [appActionError, setAppActionError] = useState<string | null>(null);
   const CloudBar = cloudParts()?.CloudBar;
   return (
     <div className="flex h-full flex-col">
@@ -609,7 +519,7 @@ function RootLayoutInner() {
       <VersionBanner />
       {CloudBar && <CloudBar />}
       <SideBySideTipBar />
-      <ScreenActionErrorBar appError={appActionError} onDismissAppError={() => setAppActionError(null)} />
+      <ScreenActionErrorBar />
       {/* On desktop the whole shell is `app`: the canvas floats on it (`CANVAS`). */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:bg-app">
         <nav
@@ -670,8 +580,9 @@ function RootLayoutInner() {
               <GearIcon className="size-4" />
             </RailHint>
             <ScreensRail />
-            <AppsRail onAppError={setAppActionError} />
-            <RailNew routeMachine={routeMachine} appError={appActionError} onAppError={setAppActionError} />
+            {/* Embedded app frames (`/embed/<id>/`) are not bridged through the cloud tunnel yet. */}
+            {!isCloud() && <AppsRail />}
+            <RailNew routeMachine={routeMachine} />
           </div>
           <div className="flex items-center max-[480px]:gap-[4px] max-md:flex-row min-[480px]:max-md:gap-2 md:flex-col">
             <DesktopUpdate />

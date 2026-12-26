@@ -475,6 +475,7 @@ cargo-zigbuild 构建（对 glibc 2.28 链接）：发版时由 `release.yml` �
 服务端，`PATH` 里都有 `~/.local/bin`，code-server 的独立安装（`--method=standalone`）正好装在这里；
 运行安装脚本时用 `DROPPEN_SERVICE_PATH=…` 可以指定别的 `PATH`。服务端每次打开编辑器时才去找
 `code-server`，装好后不用重启；找不到时，网页会提示缺少 code-server，并给出安装说明的链接。
+目前 my.droppen.app 上还不能使用嵌入式 VS Code，请在桌面应用或设备本地地址里打开。
 
 手动安装：前端已经嵌进可执行文件里，**整个服务端就是这一个文件**，不装
 运行时、不装依赖。从 [Releases](https://github.com/getdroppen/droppen/releases) 下载
