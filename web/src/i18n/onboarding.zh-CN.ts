@@ -16,7 +16,6 @@ export const onboardingZhCN: Record<string, string> = {
   "Install it with one line:": "一行命令安装：",
   "Mac in the background": "Mac 后台运行",
   "Linux server": "Linux 服务器",
-  "— no browser on it? Add it with a one-time code:": "没有浏览器？用一次性注册码添加：",
   // The guide
   "01 · install Droppen on that device": "01 · 在那台设备上安装 Droppen",
   "On the Mac or Linux device your AI runs on, open a terminal and run:": "在跑 AI 的那台 Mac 或 Linux 设备上，打开终端运行：",
@@ -105,10 +104,24 @@ export const onboardingZhCN: Record<string, string> = {
   "Droppen is not on that device yet?": "那台设备上还没装 Droppen？",
 
   // The one-time code
-  "For a Linux server, or any device with no browser: it joins your account from its command line.": "适用于 Linux 服务器，或任何没有浏览器的设备：它从命令行加入你的账号。",
   "The code expires in {{time}}.": "注册码有效期还剩 {{time}}。",
   "Keep this page open: it is what adds the device once the command runs there.": "请保持这个页面打开：命令在那台设备上运行后，由这个页面完成添加。",
   "This code has expired.": "这个注册码已过期。",
   "No device used it in time. Get a new code, and run the new command on that device.": "没有设备及时用上它。换一个新注册码，再在那台设备上运行新的命令。",
   "new code": "换个新注册码",
+
+  // Two ways side by side: the App, or a one-time code
+  "With the Droppen App": "用 Droppen App",
+  "From its own page": "在它自己的页面上",
+  "For a Mac or a Linux desktop. You sign in to Droppen in a browser on that device.": "适合 Mac 或 Linux 桌面设备。要在那台设备的浏览器里登录 Droppen。",
+  "With a one-time code": "用一次性注册码",
+  "For Linux, a server, or any device whose browser you would rather not sign in on.": "适合 Linux、服务器，或你不想在它的浏览器里登录的设备。",
+  "You get one command to run in that device's terminal. It installs Droppen and joins your account: no browser and no sign-in there.":
+    "你会得到一条命令，在那台设备的终端里运行。它会装好 Droppen 并加入你的账号，那边不用浏览器，也不用登录。",
+  "The code works once, within 10 minutes.": "注册码 10 分钟内有效，只能用一次。",
+  "For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line.":
+    "适合 Linux、服务器，或你不想在它的浏览器里登录的设备：它从命令行加入你的账号。",
+  "share command": "分享命令",
+  "Send it only to yourself: until it is used, whoever runs it adds their device to your account.": "只发给你自己：在它被用掉之前，谁运行它，谁的设备就会加入你的账号。",
+  "A server, or rather not sign in to Droppen in its browser?": "那台设备是服务器，或者不想在它的浏览器里登录 Droppen？",
 };

@@ -75,7 +75,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "add a device that runs AI": "新增可執行 AI 的裝置",
   // 「我的设备」 as one page (features/cloud/devices.tsx, device-row.tsx, plan.tsx): adding, this device, the usage, a row's badges, details and menu.
   "a browser or phone": "瀏覽器或手機",
-  "Sign in to this account on it, then scan its QR code, paste its text or type the code it shows.": "在它上面登入這個帳號，再掃它的 QR 碼、貼上它的文字，或輸入它顯示的代碼。",
   "a device that runs AI": "可執行 AI 的裝置",
   "The device your AI CLIs run on, with Droppen installed: your sessions run there, and you open it from here.": "裝好 Droppen、執行你的 AI CLI 的裝置：工作階段在它上面執行，你在這裡開啟它。",
   "This device": "這台裝置",
@@ -177,7 +176,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "the text under its QR code": "QR 碼下方的文字",
   "read it": "讀取",
   "paste from clipboard": "從剪貼簿貼上",
-  "On the new browser, choose “use a code instead”, then type the 8 digits it shows.": "在新瀏覽器上選擇「改用數字碼」，然後輸入它顯示的 8 位數字。",
   "no device is showing a code yet…": "還沒有裝置在顯示數字碼…",
   "That did not work, and the code is spent. On the new device, start again for a new code.": "驗證失敗，這個數字碼已作廢。請在新裝置上重新開始，取得新的數字碼。",
   "check the code": "驗證數字碼",
@@ -194,7 +192,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的金鑰驗證未通過，不會使用",
   "pairing stopped": "配對已中止",
   "start again": "重新開始",
-  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:": "在已加入此帳號的裝置上，開啟 {{app}} → 我的裝置 → 新增裝置 → 新增瀏覽器或手機 → 輸入數字碼，輸入：",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:": "在已加入此帳號的裝置上，開啟 {{app}} → <devices>我的裝置</devices> → 新增裝置 → 瀏覽器或手機 → 輸入數字碼，輸入：",
   "code entered on the other device; waiting for it to confirm…": "另一台裝置已輸入數字碼，等待它確認…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待輸入數字碼：還剩 {{time}}，僅限一次",
@@ -236,13 +234,12 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen 沒有接受這個電子郵件地址：請檢查後再試",
   "Droppen did not accept what was typed: check it and try again": "Droppen 沒有接受這次輸入：請檢查後再試",
   "the other device said the code was wrong? start again": "另一台裝置提示數字碼錯誤？重新開始",
-  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.": "在已加入此帳號的裝置上，開啟 {{app}} → 我的裝置 → 新增裝置 → 新增瀏覽器或手機，掃描這個 QR 碼，或貼上它的文字。",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, and scan this code — or paste its text there.": "在已加入此帳號的裝置上，開啟 {{app}} → <devices>我的裝置</devices> → 新增裝置 → 瀏覽器或手機，掃描這個 QR 碼，或貼上它的文字。",
   "pairing code for this device": "本裝置的配對 QR 碼",
   "copy the text": "複製文字",
   "waiting for the other device…": "等待另一台裝置…",
   "add this browser to your account": "將這個瀏覽器加入你的帳號",
   "QR code": "QR 碼",
-  "use a code instead": "改用數字碼",
   "recovery words": "復原詞",
   "Write these words down, in order, and keep them somewhere safe. They are shown only now; with them you can get back in if you lose every device.":
     "請依序抄下這些詞，並妥善保管。它們只顯示這一次；遺失所有裝置時，可以憑它們找回帳號。",
@@ -270,7 +267,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "it can activate itself from {{time}}": "從 {{time}} 起可以自行啟用",
   "Type the recovery words again to activate this device.": "再次輸入復原詞以啟用本裝置。",
   "activate this device": "啟用本裝置",
-  "this browser cannot use a camera here": "這個瀏覽器在此無法使用相機",
   "point the camera at the QR code on the new device": "將相機對準新裝置上的 QR 碼",
   "scan again": "再掃一次",
   "this device was removed from the account": "本裝置已從帳號中移除",
@@ -466,7 +462,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "Account keys": "帳號金鑰",
   "Cloud storage {{used}} used: the oldest session copies are cleaned up first": "雲端儲存已用 {{used}}，最舊的會話副本會先被清理",
   "A device offline for more than {{days}} days has its offline copy in the cloud deleted; what is on the device is not affected.": "裝置離線超過 {{days}} 天，雲端的離線副本會被刪除；裝置上的紀錄不受影響。",
-  "A new device signed in with your password ({{device}}, {{time}}). If it was not you, change your password.": "有新裝置用你的密碼登入了（{{device}}，{{time}}）。如果不是你，請修改密碼。",
   "The cloud keeps the last {{days}} days; the {{count}} earlier entries are on the device, readable while it is online": "雲端只保留最近 {{days}} 天；更早的 {{count}} 條在裝置上，裝置在線時可看",
   "The {{count}} earlier entries are on the device, readable while it is online": "更早的 {{count}} 條在裝置上，裝置在線時可看",
   "upgrade the account first": "請先升級帳號",
@@ -541,7 +536,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "{{id}} ran AI before, and its agent kept its key in a file: it cannot be a full device. Add a new browser or phone instead.": "{{id}} 執行過 AI，它的 agent 把金鑰存在了檔案裡：它不能成為完整裝置。請改為新增一個新的瀏覽器或手機。",
   // The account's settings (account-settings.tsx) and joining with a passkey (passkey-join.tsx).
   "my account": "我的帳號",
-  "account settings": "帳號設定",
   "verified": "已驗證",
   "not verified yet": "尚未驗證",
   "add a passkey": "新增通行金鑰",
@@ -553,7 +547,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "No passkeys yet. With one you sign in with Face ID, Touch ID or your device's PIN — and new devices can use it to ask to join the account.": "還沒有通行金鑰。有了它，就能用 Face ID、Touch ID 或裝置 PIN 登入——新裝置也能用它申請加入帳號。",
   "Set: you can sign in with your e-mail and this password.": "已設定：可以用電子郵件和這個密碼登入。",
   "Not set: you sign in with a passkey only. Set one to sign in with your e-mail and a password too.": "未設定：目前只能用通行金鑰登入。設定密碼後，也可以用電子郵件和密碼登入。",
-  "setting a password asks for one of your passkeys, which this browser cannot use": "設定密碼需要先用你的通行金鑰驗證，但這個瀏覽器用不了通行金鑰",
+  "Setting a password asks for one of your passkeys, which this browser cannot use. Set it in a browser that can.": "設定密碼需要先用你的一個通行金鑰驗證，但這個瀏覽器用不了通行金鑰。請換一個能用的瀏覽器來設定。",
   "set a password": "設定密碼",
   "use the current password instead": "改用目前密碼驗證",
   "use a passkey instead": "改用通行金鑰驗證",
@@ -600,7 +594,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "that passkey is in an account already": "這個通行金鑰已經屬於一個帳號",
   "this account has no passkey: give its current password": "這個帳號沒有通行金鑰：請輸入目前密碼",
   "that passkey could not be checked: try again": "無法核驗這個通行金鑰：請再試一次",
-  "“New devices can join”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.": "「新裝置可加入」：在新手機或新瀏覽器上用這個通行金鑰登入，它就會申請加入帳號。它會先等待——讀不到任何內容，也控制不了你的任何裝置——直到你在另一台裝置上掃描它顯示的 QR 碼或輸入它的數字碼來核准；任何一台完整裝置都可以拒絕它。部分瀏覽器或密碼管理器不支援。",
+  "“New devices can join with it”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.": "「新裝置可用它加入」：在新手機或新瀏覽器上用這個通行金鑰登入，它就會申請加入帳號。它會先等待——讀不到任何內容，也控制不了你的任何裝置——直到你在另一台裝置上掃描它顯示的 QR 碼或輸入它的數字碼來核准；任何一台完整裝置都可以拒絕它。部分瀏覽器或密碼管理器不支援。",
   "A new phone or browser that signs in with this passkey asks to join, and waits until you approve it from another of your devices with the QR code or code it shows.": "用這個通行金鑰登入的新手機或新瀏覽器會申請加入，並等待你在另一台裝置上用它顯示的 QR 碼或數字碼核准。",
   "not synced: on this device or security key only": "不同步：只在這台裝置或這把安全金鑰上",
   "It then waits: it reads nothing and controls none of your devices until you approve it from another device of the account, with the code or QR code it shows. Any full device of the account can refuse it.": "之後它會等待：直到你在帳號的另一台裝置上用它顯示的數字碼或 QR 碼核准之前，它讀不到任何內容，也控制不了你的任何裝置。帳號的任何一台完整裝置都可以拒絕它。",
@@ -641,7 +635,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "{{id}} activated itself sooner than this device allows: approve it or remove it first. Until then this device adds no device and pairs none again.": "{{id}} 自行啟用得比這台裝置允許的更早：請先核准或移除它。在此之前，這台裝置不新增任何裝置，也不與任何裝置重新配對。",
   "approve {{id}}, which asked to join with a passkey?": "核准用通行金鑰申請加入的 {{id}}？",
   "the fingerprints match: approve it": "指紋一致，核准",
-  "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a browser or phone": "{{id}} 是用通行金鑰申請加入的：請在「我的裝置」→「新增瀏覽器或手機」裡掃描它的 QR 碼或輸入它的數字碼來核准",
+  "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a device → a browser or phone": "{{id}} 是用通行金鑰申請加入的：請在 我的裝置 → 新增裝置 → 瀏覽器或手機 裡掃描它的 QR 碼或輸入它的數字碼來核准",
   "the device that showed this code is not the one that asked to join as {{id}}: nothing was approved": "顯示這個碼的裝置不是以 {{id}} 申請加入的那一台：什麼都沒有核准",
   "the device that showed this code is not the one that asked to join with a passkey: nothing was approved": "顯示這個碼的裝置不是用通行金鑰申請加入的那一台：什麼都沒有核准",
   "new devices cannot join with this passkey in this browser (some browsers and password managers do not support it): try another browser, or another passkey": "在這個瀏覽器裡，新裝置不能用這個通行金鑰加入（部分瀏覽器或密碼管理器不支援）：請換一個瀏覽器或另一個通行金鑰再試",
@@ -848,4 +842,65 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "Turn on automatic date and time (NTP) in your device's system settings, then try again. Your device keys and session stay saved in this browser.":
     "請在裝置的系統設定中開啟自動日期與時間（NTP），然後重試。這台裝置的金鑰與登入工作階段仍安全保留在目前瀏覽器中。",
   "this device's clock is too far off from server time: sync system time and try again": "這台裝置的系統時間與伺服器相差過大：請校準系統時間後重試",
+
+  // Can't sign in (`auth-screen.tsx`)
+  "Can't sign in?": "無法登入？",
+  "See what to do": "看看怎麼辦",
+  "A passkey may be on another device only.": "通行金鑰可能只在你的另一台裝置上。",
+  "An account made with a passkey has no password until one is set.": "用通行金鑰註冊的帳號，在設定密碼之前沒有密碼。",
+  "Passkey not on this device?": "通行金鑰不在這台裝置上？",
+  "On a device where you are already signed in, open <devices>my devices</devices> → <account>my account</account> and set a password (or add a passkey), then sign in here with it. On a phone, look for these icons at the top right.":
+    "在你已經登入的裝置上，開啟 <devices>我的裝置</devices> → <account>我的帳號</account>，設定一個密碼（或新增一個通行金鑰），再用它在這裡登入。在手機上，請找右上角的這兩個圖示。",
+  "Forgot your password?": "忘記密碼？",
+  "Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.":
+    "Droppen 暫時不能透過電子郵件重設密碼。你已經登入的裝置可以照常使用。如果你還有通行金鑰，請用它登入。",
+
+  // A password for a device without the account's passkey (`phone-password.tsx`, `account-settings.tsx`)
+  "set a password for your phone": "為手機設定密碼",
+  "set a password for your other devices": "為其他裝置設定密碼",
+  "You sign in with a passkey only. Your phone may have it already if it uses the same iCloud or Google account as this device. If not, set a password here first, and sign in there with your e-mail and that password.":
+    "你現在只能用通行金鑰登入。如果手機和這台裝置用的是同一個 iCloud 或 Google 帳號，通行金鑰可能已經在手機上了。如果沒有，請先在這裡設定一個密碼，再到手機上用電子郵件和這個密碼登入。",
+  "You sign in with a passkey only. Your other devices may have it already if they use the same iCloud or Google account. If not, set a password here first, and sign in there with your e-mail and that password.":
+    "你現在只能用通行金鑰登入。如果你的其他裝置用的是同一個 iCloud 或 Google 帳號，通行金鑰可能已經在上面了。如果沒有，請先在這裡設定一個密碼，再到那台裝置上用電子郵件和這個密碼登入。",
+  "Choose a password to sign in with on your phone. Next, this page helps you add the phone.": "設定一個密碼，用來在手機上登入。下一步，這個頁面會帶你新增手機。",
+  "Choose a password to sign in with on your other device. Next, this page helps you add that device.": "設定一個密碼，用來在另一台裝置上登入。下一步，這個頁面會帶你新增那台裝置。",
+
+  // Letting a browser or phone in, step by step (`devices.tsx`, `add-device.tsx`)
+  "On the new device, open {{app}} and sign in to this account with your e-mail and password, or your passkey.": "在新裝置上開啟 {{app}}，用電子郵件和密碼，或通行金鑰，登入這個帳號。",
+  "On the new device, open {{app}} and sign in to this account with your e-mail and password.": "在新裝置上開啟 {{app}}，用電子郵件和密碼登入這個帳號。",
+  "On the new device, open {{app}} and sign in to this account with your passkey. If your passkey is not on it, set a password here first.":
+    "在新裝置上開啟 {{app}}，用通行金鑰登入這個帳號。如果通行金鑰不在那台裝置上，請先在這裡設定一個密碼。",
+  "It then shows an 8-digit code, or a QR code.": "登入後，它會顯示一個 8 位數字碼，或一個 QR 碼。",
+  "Back here, type the code or scan the QR code. Check that both devices show the same fingerprint, then add it.":
+    "回到這裡，輸入數字碼或掃描 QR 碼。核對兩台裝置顯示的指紋一致，再新增它。",
+  "8-digit code": "8 位數字碼",
+  "Type the 8 digits the new device shows. If it shows a QR code, choose “8-digit code” there.": "輸入新裝置上顯示的 8 位數字。如果它顯示的是 QR 碼，請在它上面選「8 位數字碼」。",
+  "the 8 digits the new device shows": "新裝置上顯示的 8 位數字",
+
+  // No camera to scan with (`qr.tsx`)
+  "no camera found": "找不到相機",
+  "This device has no camera this page can use.": "這台裝置沒有這個頁面能用的相機。",
+  "the camera is not allowed": "沒有相機權限",
+  "This browser does not let this page use the camera. Allow the camera for this site in the browser's settings, then try again.":
+    "瀏覽器沒有允許這個頁面使用相機。請在瀏覽器設定裡允許本站使用相機，再試一次。",
+  "the camera did not start": "相機沒有啟動",
+  "Another app may be using it. Close that app, then try again.": "可能有別的應用程式正在使用它。關掉那個應用程式，再試一次。",
+  "Something kept the camera from starting.": "相機因為某種原因沒能啟動。",
+  "This browser cannot use a camera on this page.": "這個瀏覽器在這個頁面上無法使用相機。",
+  "You can type a code instead: on the new device, choose “8-digit code”, then type it here.": "也可以改為輸入數字碼：在新裝置上選「8 位數字碼」，再在這裡輸入。",
+  "enter the 8-digit code": "輸入 8 位數字碼",
+
+  // A new device signed in (`plan.tsx`)
+  "A new device signed in to your account ({{device}}, {{time}}). It can read nothing until you add it. If it was not you, do not add it, and change your password.":
+    "有新裝置登入了你的帳號（{{device}}，{{time}}）。在你新增它之前，它什麼都讀不到。如果不是你，請不要新增它，並修改密碼。",
+  "add it": "新增它",
+  "hide this": "隱藏這則提示",
+
+  // Signed out before it was added: the password changed meanwhile (`cloud-app.tsx`, `password-settings.tsx`)
+  "this device was signed out": "這台裝置已登出",
+  "signed out before it was added to the account": "還沒加入帳號，就已登出",
+  "This happens when the account's password is set, changed or removed on another device, when that device turns this one away, or when this one waited too long. Nothing is lost. Sign in again here, with the new password if there is one, then add this device from the other one.":
+    "在另一台裝置上設定、修改或刪除了帳號密碼，那台裝置沒有讓這台加入，或者這台等得太久，都會這樣。沒有遺失任何內容。請在這裡重新登入（設了新密碼就用新密碼），再從另一台裝置新增這台。",
+  "Devices still waiting to be added ({{devices}}) are signed out when the password is set, changed or removed. Add them first, or sign in on them again afterwards.":
+    "設定、修改或刪除密碼時，還在等待新增的裝置（{{devices}}）會被登出。請先新增它們，或者之後在它們上面重新登入。",
 };

@@ -121,7 +121,7 @@ const LINES: readonly CopyRow[] = [
     "On a device already in your account, open my devices → add a device → a browser or phone, then scan the QR code this browser shows, or enter its number code.",
     "在已加入账号的设备上打开「我的设备 → 添加设备 → 浏览器或手机」，扫描这个浏览器显示的二维码，或输入配对数字码。",
     "在已加入帳號的裝置上打開「我的裝置 → 新增裝置 → 瀏覽器或手機」，掃描這個瀏覽器顯示的 QR 碼，或輸入配對數字碼。",
-    "アカウントに追加済みのデバイスで「マイデバイス → デバイスを追加 → ブラウザまたはスマホ」を開き、このブラウザに表示された QR コードをスキャンするか、数字コードを入力します。",
+    "アカウントに追加済みのデバイスで「マイデバイス → デバイスを追加 → ブラウザかスマートフォン」を開き、このブラウザに表示された QR コードをスキャンするか、数字コードを入力します。",
   ],
   ["Use it on any other device", "在手机或任意其他设备上使用", "在手機或任意其他裝置上使用", "スマホなどほかのデバイスで使う"],
   [

@@ -179,9 +179,14 @@ open it from there before you sign in. Notifications need this, and Safari and
 the Home Screen app do not share a sign-in, so you would otherwise connect the
 phone twice.
 
-Sign in on the phone. It shows a QR code, or a number code if you prefer. In a
+Sign in on the phone. It shows an 8-digit code, or a QR code if you prefer. In a
 browser that is already in your account, go to **my devices → add a device → a
-browser or phone** and scan or enter that code.
+browser or phone** and enter or scan that code.
+
+If you signed up with a passkey and the phone does not have it, set a password
+first: in the browser that is already in your account, go to **my devices → my
+account → password**, then sign in on the phone with your e-mail and that
+password.
 
 **Turn on notifications.** On the phone, open the computer you want to hear from
 in **my devices**. Then go to **Settings → general → notifications** and turn on

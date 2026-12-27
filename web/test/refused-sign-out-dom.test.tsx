@@ -1,4 +1,4 @@
-// The screen of a device the hub refuses (`RefusedScreen`, `features/cloud/cloud-app.tsx`),
+// The screen of a device the hub refuses (`RefusedScreen`, `features/cloud/ended-screens.tsx`),
 // driven in a real DOM: its "sign out" ends the refused account's sign-in in
 // this browser (`life/v1`, `lib/hub/account/life.ts`), as any sign-out does,
 // and goes to the sign-in page.

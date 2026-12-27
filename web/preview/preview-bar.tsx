@@ -93,7 +93,7 @@ export interface PreviewBarProps {
   voiceAnswer: VoiceAnswerPreset;
   desktopUpdatePreset: PreviewDesktopUpdatePreset | null;
   cloudHubOnline: boolean;
-  cloudView: "shell" | "pairing" | null;
+  cloudView: "shell" | "pairing" | "signIn" | null;
   cloudPairingError: MockPairingErrorPreset;
   diagnostics: readonly MockDiagnostic[];
   currentRoute: string;

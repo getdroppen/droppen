@@ -368,9 +368,10 @@ export async function openAccount<T extends OpenableAccount>(
       } catch (e) {
         console.warn("cloud account: could not read the chain to check the removal:", e);
       }
-      // Not a device of the chain, and the hub no longer has it: what the sign-in is for is a new one. Not
-      // registered, the sign-in this open began ends with it: no session is kept for it.
-      if (mayRegisterAfresh && refused === "denied" && unjoined()) {
+      // Not a device of the chain, and the hub no longer has it, or signed it out before it was added (the account's
+      // password changed, a full device turned it away): what the sign-in is for is a new one, which waits to be
+      // added as any does. Not registered, the sign-in this open began ends with it: no session is kept for it.
+      if (mayRegisterAfresh && (refused === "denied" || refused === "removed") && unjoined()) {
         const fresh = await registerAfresh(false).catch(async (error: unknown) => {
           await life.end().catch(() => undefined);
           throw error;

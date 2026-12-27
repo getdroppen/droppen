@@ -100,7 +100,7 @@ export interface MockCloudHandle {
   readonly relays: RelayPool;
   readonly shell: HubShell | null;
   readonly store: MemoryKeyStore;
-  readonly view: "shell" | "pairing";
+  readonly view: "shell" | "pairing" | "signIn";
   setHubOnline(online: boolean): void;
   isHubOnline(): boolean;
   setPairingError(preset: MockPairingErrorPreset): void;
@@ -483,9 +483,9 @@ export async function createMockCloud(
     return entry;
   };
 
-  // In pairing view, this browser is NOT in the chain yet: another device ("d-anchor-admin") owns genesis.
-  const anchorPair = preset.view === "pairing" ? await generateSyntheticKeyPair() : null;
-  const genesisDeviceId = preset.view === "pairing" ? "d-anchor-admin" : preset.thisDeviceId;
+  // In the pairing and sign-in views, this browser is NOT in the chain yet: another device ("d-anchor-admin") owns genesis.
+  const anchorPair = preset.view === "shell" ? null : await generateSyntheticKeyPair();
+  const genesisDeviceId = preset.view === "shell" ? preset.thisDeviceId : "d-anchor-admin";
   const genesisSignPublic = anchorPair ? anchorPair.signPublic : thisKeys.signPublic;
   const genesisDhPublic = anchorPair ? anchorPair.dhPublic : thisKeys.dhPublic;
   const genesisDevice: DeviceV3 = {
@@ -958,6 +958,7 @@ export async function createMockCloud(
         last_used_ms: nowMs - pk.lastUsedAgoHours * 3_600_000,
       })),
     },
+    password: null,
     keys: hubKeys,
     mailbox: [],
     pairings: new Map(),

@@ -927,7 +927,7 @@ test("the form: a passkey first only where both the browser and the hub can; the
   assert.equal(authMethod(false, null, false), "password", "no WebAuthn: the password form at once");
 });
 
-test("a browser without WebAuthn gets the password form as it was, with no word of passkeys", () => {
+test("a browser without WebAuthn gets the password form as it was: passkeys are not offered, only named in the folded help", () => {
   const draw = (mode: "signin" | "signup") =>
     renderToStaticMarkup(
       <I18nextProvider i18n={i18next}>
@@ -936,7 +936,13 @@ test("a browser without WebAuthn gets the password form as it was, with no word 
     );
   for (const mode of ["signin", "signup"] as const) {
     const html = draw(mode);
-    assert.doesNotMatch(html, /passkey/i, mode);
+    // An account that signs in with a passkey alone is stuck here most of all: the help says what to do, and nothing else speaks of passkeys.
+    const help = html.indexOf('<div id="sign-in-help"');
+    assert.equal(help >= 0, mode === "signin", mode);
+    if (mode === "signin") assert.match(html, /<div id="[^"]*" hidden="" data-testid="signin-help-body"/, "folded");
+    const form = html.slice(0, html.indexOf("</form>"));
+    assert.ok(form.includes('data-testid="password-submit"'), mode);
+    assert.doesNotMatch(help < 0 ? html : form, /passkey/i, mode);
     assert.doesNotMatch(html, /webauthn/, mode);
     assert.match(html, /data-testid="auth-email"/);
     assert.match(html, /data-testid="auth-password"/);

@@ -86,7 +86,7 @@ export const mainMachineKey = (account: string) => `rh.hub.home.${account}`;
 export const signInChangesKey = (account: string) => `rh.hub.sign-in-changes.${account}`;
 export const registeredDismissedKey = (account: string) => `rh.hub.registered.dismissed.${account}`;
 /** The onboarding hints (`features/cloud/onboarding.ts`), and where one put away for `account` is noted. */
-export const HINTS = ["add-device", "side-by-side"] as const;
+export const HINTS = ["add-device", "side-by-side", "phone-password"] as const;
 export type Hint = (typeof HINTS)[number];
 export const hintKey = (hint: Hint, account: string) => `rh.hub.hint.${hint}.${account}`;
 /** The Web Lock a page holds while it renews `host` (asking, waiting for the window, writing): across this browser's tabs. */

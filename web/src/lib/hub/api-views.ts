@@ -347,6 +347,8 @@ export interface RegisteredDevice {
   createdMs: number | null;
   lastSeenMs: number | null;
   inChain: boolean;
+  /** The hub signed it out for good (`removed_ms`): off the chain, or never on it (turned away, or the account's password changed as it waited). */
+  removed: boolean;
   /**
    * What it said it is when it registered (metadata only, never a reason to
    * allow anything): `host` for a computer that runs AI and signed in as a
@@ -405,8 +407,29 @@ export interface AccountView {
   relayStandby: boolean | null;
   /** The account's ways to sign in changed lately (the last 30 days, oldest first; `[]` from a hub that does not say). */
   signInChanges: SignInChange[];
+  /** Whether it has a password, and how many passkeys (`null`, or absent, from a hub from before passkeys). */
+  credentials?: CredentialsView | null;
   /** Identity key renewals (`null` from a hub that predates them: none are taken). */
   rotations?: RotationsSummary | null;
+}
+
+/** The account's ways to sign in, counted (`/v1/me` `credentials`): what a new device can sign in with. */
+export interface CredentialsView {
+  password: boolean;
+  passkeys: number;
+}
+
+/** `/v1/me`'s `credentials` as this page reads it: `null` when it says nothing usable. */
+export function credentialsView(raw: unknown): CredentialsView | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { password, passkeys } = raw as { password?: unknown; passkeys?: unknown };
+  if (typeof password !== "boolean" || typeof passkeys !== "number" || !Number.isFinite(passkeys)) return null;
+  return { password, passkeys };
+}
+
+/** Whether the account signs in with passkeys alone: a device without one of them has no way in until a password is set. `false` while it is not known. */
+export function passkeyOnly(credentials: CredentialsView | null | undefined): boolean {
+  return !!credentials && !credentials.password && credentials.passkeys > 0;
 }
 
 /** What changed in how the account signs in: a passkey added, renamed or removed, the password set, changed or removed. */
@@ -794,6 +817,7 @@ export function registeredDevices(raw: unknown): RegisteredDevice[] {
         createdMs: num(r.created_ms),
         lastSeenMs: num(r.last_seen_ms),
         inChain: r.in_chain === true,
+        removed: num(r.removed_ms) !== null,
         kind: str(r.kind),
         uaLabel: str(r.ua_label),
         replaces: str(r.replaces),

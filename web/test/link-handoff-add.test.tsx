@@ -301,6 +301,8 @@ test("popup finish posts rh-link/done immediately, stays open, and restores done
   await until("consent while account loads", () => !!byTestId("link-confirm"));
   assert.equal(byTestId("link-done"), undefined, "must not flash done before account data loads");
   assert.ok(sessionStorage.getItem("rh.cloud.link-done"), "must not erase remembered done result while account loads");
+  // Drawn is not yet listening: said before the page's effects have run, the change would go unheard.
+  await until("the page follows the account", () => listeners.size > 0);
   loaded = true;
   for (const fn of listeners) fn();
   await until("done once account loads", () => !!byTestId("link-done") && !!byTestId("link-next-step"));
