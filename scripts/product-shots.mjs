@@ -300,4 +300,5 @@ try {
   await browser.close();
 }
 if (!out) run("pnpm", "--filter", "@droppen/web", "gen:og");
-if (!out && wanted.length === ALL.length) fs.writeFileSync(TAKEN, `${JSON.stringify({ on: new Date().toISOString().slice(0, 10), ui: uiDigests().sort().join(" ") }, null, 2)}\n`);
+// A part of the set leaves the others as old as they were.
+if (!out && wanted.length * options.lang.length * options.theme.length === ALL.length * LANGS.length * THEMES.length) fs.writeFileSync(TAKEN, `${JSON.stringify({ on: new Date().toISOString().slice(0, 10), ui: uiDigests().sort().join(" ") }, null, 2)}\n`);
