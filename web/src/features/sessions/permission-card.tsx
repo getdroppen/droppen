@@ -27,8 +27,11 @@ import {
   type Unconfirmed,
 } from "./decision-flight";
 import {
+  alwaysAllowNote,
   effectivePermission,
   hasRejectOption,
+  permissionOptionLabel,
+  permissionReasonText,
   selectedOptionName,
   settledPermissionOf,
   type PermissionOptionKind,
@@ -226,7 +229,9 @@ export function PermissionCardView({
   const { t } = useTranslation();
   const open = permission.state === "pending" && onSelect !== undefined;
   const showCancel = open && onCancel !== undefined && !hasRejectOption(permission.options);
-  const chosen = selectedOptionName(permission);
+  const chosen = selectedOptionName(permission, t);
+  const reason = permissionReasonText(permission, t);
+  const alwaysNote = open ? alwaysAllowNote(permission.options, t) : null;
 
   return (
     <div
@@ -263,7 +268,7 @@ export function PermissionCardView({
 
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="font-mono text-xs leading-5 font-medium break-words text-fg">{permission.title}</div>
-        {permission.reason && <div className="text-2xs leading-4 break-words text-muted">{permission.reason}</div>}
+        {reason && <div className="text-2xs leading-4 break-words text-muted">{reason}</div>}
         {permission.input && (
           <pre className="max-h-36 overflow-y-auto rounded-sm border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg select-text">
             {permission.input}
@@ -271,38 +276,45 @@ export function PermissionCardView({
         )}
 
         {open ? (
-          <fieldset
-            disabled={busy || hold !== null || unconfirmed !== null}
-            data-held={hold !== null || unconfirmed !== null || undefined}
-            className="mt-0.5 flex flex-wrap items-center gap-1.5"
-          >
-            {permission.options.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                data-permission-option={option.id}
-                data-permission-kind={option.kind}
-                onClick={() => onSelect!(option.id)}
-                className={cn(
-                  "h-7 rounded-sm px-2.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-9",
-                  optionClass(option.kind),
-                )}
-              >
-                {option.name}
-              </button>
-            ))}
-            {showCancel && (
-              <button
-                type="button"
-                data-permission-cancel=""
-                onClick={onCancel}
-                className="h-7 rounded-sm px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40 pointer-coarse:h-9"
-              >
-                {t("cancel")}
-              </button>
+          <>
+            <fieldset
+              disabled={busy || hold !== null || unconfirmed !== null}
+              data-held={hold !== null || unconfirmed !== null || undefined}
+              className="mt-0.5 flex flex-wrap items-center gap-1.5"
+            >
+              {permission.options.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-permission-option={option.id}
+                  data-permission-kind={option.kind}
+                  onClick={() => onSelect!(option.id)}
+                  className={cn(
+                    "h-7 rounded-sm px-2.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-9",
+                    optionClass(option.kind),
+                  )}
+                >
+                  {permissionOptionLabel(option, t)}
+                </button>
+              ))}
+              {showCancel && (
+                <button
+                  type="button"
+                  data-permission-cancel=""
+                  onClick={onCancel}
+                  className="h-7 rounded-sm px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40 pointer-coarse:h-9"
+                >
+                  {t("cancel")}
+                </button>
+              )}
+              {busy && <CircleNotchIcon className="size-3 animate-spin text-muted" />}
+            </fieldset>
+            {alwaysNote && (
+              <p data-permission-always-note="" className="text-2xs leading-4 text-muted">
+                {alwaysNote}
+              </p>
             )}
-            {busy && <CircleNotchIcon className="size-3 animate-spin text-muted" />}
-          </fieldset>
+          </>
         ) : permission.state === "pending" ? (
           // Open, with nowhere here to send a decision: said so, not drawn as settled.
           <div data-settled="pending" className="font-mono text-[10px] text-warn-fg">

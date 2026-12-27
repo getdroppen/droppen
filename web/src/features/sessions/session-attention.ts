@@ -98,11 +98,15 @@ export interface ActivityChip {
  * `now` is passed in rather than read, so the duration is testable and a
  * caller on a ticker re-renders it.
  */
-export function activityChip(row: AttentionRow, now: number = Date.now()): ActivityChip | null {
+export function activityChip(
+  row: AttentionRow,
+  now: number = Date.now(),
+  options?: { approvalPending?: boolean },
+): ActivityChip | null {
   const badge = activityBadge(row);
   switch (badge.kind) {
     case "asking":
-      return { kind: "asking", label: "asking you", detail: null };
+      return { kind: "asking", label: options?.approvalPending ? "needs approval" : "asking you", detail: null };
     case "working": {
       // How long this turn has run, when the resident says when it began.
       // A turn under a minute says nothing rather than `<1m`: the dot already

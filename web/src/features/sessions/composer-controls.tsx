@@ -4,15 +4,25 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ModelSourceHint, useAccountModelContinuity } from "./model-continuity";
+import {
+  claudeDefaultModelOption,
+  isStaticFallbackCatalog,
+  ModelSourceHint,
+  useAccountModelContinuity,
+} from "./model-continuity";
 export {
+  claudeDefaultModelOption,
   classifyModelTransition,
   displayedModelId,
   isModelSetByAccount,
+  isStaticFallbackCatalog,
+  isVerifiedFallbackModel,
   modelDisplayName,
   ModelChangeNotice,
   ModelSourceHint,
+  recordVerifiedFallbackModel,
   useAccountModelContinuity,
+  useVerifiedFallbackModel,
   type ModelAccountChange,
   type ModelAccountChangeReason,
   type ModelSnapshot,
@@ -255,6 +265,10 @@ export function resolveModel(
   source: "claude" | "codex",
   options?: { preserveExact?: boolean; carriedModel?: ModelInfo | null },
 ): { options: ModelInfo[]; active: ModelInfo; custom: boolean } {
+  if (wanted === "") {
+    const ownDefault = models.find((m) => m.id === "");
+    if (ownDefault) return { options: models, active: ownDefault, custom: false };
+  }
   const exact = wanted ? models.find((m) => m.id === wanted) : undefined;
   if (exact) return { options: models, active: exact, custom: false };
   const alias = source === "claude" && wanted ? claudeAliasFor(models, wanted) : undefined;
@@ -504,6 +518,7 @@ export function useComposerChoice(
   /** False while the initial account resolution is still loading, so mount does not look like an account switch. */
   accountReady = true,
 ) {
+  const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
@@ -650,13 +665,29 @@ export function useComposerChoice(
     enabled: !acp || modelAgent !== null,
   });
   // An ACP/Antigravity agent's list is the agent's own (its `model` option);
-  // there is no static guess to fall back on.
-  const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
+  // there is no static guess to fall back on. For Claude on a fallback list
+  // (e.g. a self-hosted gateway that publishes no model list), offer "Claude
+  // Code's own default" (omits `--model`) as the default when nothing was
+  // promoted or explicitly picked, instead of guessing `fable (latest)`.
+  const rawCatalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
   const modelSource: components["schemas"]["ModelListSource"] | "pending" = modelData
     ? modelData.source
     : modelsFailed
       ? "fallback"
       : "pending";
+  const ownDefaultOption = useMemo(
+    () => claudeDefaultModelOption(t("Claude Code's own default")),
+    [t],
+  );
+  const catalog = useMemo(() => {
+    if (source !== "claude" || modelSource !== "fallback") return rawCatalog;
+    return isStaticFallbackCatalog(rawCatalog)
+      ? [ownDefaultOption, ...rawCatalog]
+      : [...rawCatalog, ownDefaultOption];
+  }, [source, modelSource, rawCatalog, ownDefaultOption]);
+  const accountSlotKey = `${machine}:${source}:${acp ? (modelAgent ?? "") : (modelAccount ?? "__local__")}`;
+  const [ownDefaultForSlot, setOwnDefaultForSlot] = useState<string | null>(null);
+  const ownDefaultSelected = source === "claude" && modelSource === "fallback" && ownDefaultForSlot === accountSlotKey;
   const {
     models,
     activeModel,
@@ -674,7 +705,7 @@ export function useComposerChoice(
     accountReady: accountReady && !prefsPending && !singleLoading,
     catalog,
     modelSource,
-    wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
+    wanted: ownDefaultSelected ? "" : (dynamic ? pick("model") : startingModel(pick("model"), startModel)),
     dynamic,
     cli,
     resolve: resolveModel,
@@ -689,6 +720,11 @@ export function useComposerChoice(
   // The one field an existing session never inherits from the source default:
   const pickModel = (id: string) => {
     markUserPick(id);
+    if (id === "") {
+      setOwnDefaultForSlot(accountSlotKey);
+      return;
+    }
+    setOwnDefaultForSlot(null);
     const next = models.find((m) => m.id === id);
     const opts = effortsOf(next, source);
     const patch: ComposerChoice = { model: id };
@@ -923,7 +959,11 @@ export function ComposerChoiceChips({
           hideIcon={hideModelIcon}
         />
       )}
-      <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} />
+      <ModelSourceHint
+        fallback={choice.modelsAreFallback}
+        hidden={choice.modelsHidden}
+        isDefault={source === "claude" && !choice.activeModel.id}
+      />
       {choice.activeEffort !== null && choice.effortOptions.length > 0 && (
         <ComposerEffortChip value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
       )}

@@ -1886,4 +1886,52 @@ export const ja: Record<string, string> = {
     "モデルが {{from}} から {{to}} に変わりました（このアカウントの一覧に {{from}} がありません）。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "モデルが {{from}} から {{to}} に変わりました（このアカウントが {{to}} を指定しています）。",
+
+  // Offline copy upfront notice (`ui.tsx`, `cloud-app.tsx`, `first-host.tsx`, `add-computer.tsx`)
+  "Once signed in, a device that runs AI saves encrypted copies of recent sessions to Droppen Hub so your phone can read them while it is offline. We cannot read them, and there is no switch to turn this off.":
+    "サインイン後、AI を実行できるデバイスは最近のセッションの暗号化コピーを Droppen Hub に保存し、オフライン時でもスマートフォンから読めるようにします。Droppen が内容を読むことはできず、現在はこれをオフにする設定はありません。",
+  "Learn more": "詳しく見る",
+
+  // Model fallback default (`composer-controls.tsx`, `model-continuity.tsx`, `use-schedule-choice.ts`)
+  "Claude Code's own default": "Claude Code の既定",
+  "This account does not publish a model list, so Claude Code will use its own default from your environment or settings (such as ANTHROPIC_MODEL or ~/.claude/settings.json). Confirm that matches your account or gateway, or choose custom to enter a model ID.":
+    "このアカウントはモデル一覧を公開していないため、Claude Code は環境変数や設定（ANTHROPIC_MODEL や ~/.claude/settings.json など）の既定モデルを使います。アカウントやゲートウェイの設定に合っているか確認するか、「カスタム…」でモデル ID を入力してください。",
+  "1 of the agent's models is not shown: its id looks like a credential": "エージェントのモデル 1 件は表示していません（ID が認証情報に見えるため）",
+
+  // Permission approval card & status (`permission-card.tsx`, `session-permissions.ts`, `session-attention.ts`, `attention-badges.tsx`)
+  "Allow": "許可",
+  "Always allow": "常に許可",
+  "Allow for this session": "このセッション中は許可",
+  "Deny": "拒否",
+  "This command requires approval": "このコマンドの実行には承認が必要です",
+  "Allow {{server}} to run {{tool}}": "{{server}} が {{tool}} を実行することを許可",
+  "“Always allow” applies Claude Code's suggested rule for this session or project (.claude/settings.local.json).":
+    "「常に許可」は Claude Code が提案したルールを適用します（このセッション内、またはこのプロジェクトの .claude/settings.local.json に保存されます）。",
+  "“Allow for this session” applies only until this session ends and is not saved to Codex config.":
+    "「このセッション中は許可」はこのセッションが終了するまで有効で、Codex の設定ファイルには保存されません。",
+  "needs approval": "承認待ち",
+  "waiting for your approval": "あなたの承認を待っています",
+
+  // Singular count forms
+  "1 background subtask was interrupted": "バックグラウンドのサブタスク 1 件が中断されました",
+  "1 item": "1 件",
+  "1 unread message": "未読メッセージ 1 件",
+  "1 message queued": "キュー待ち 1 件",
+  "1 session is asking you": "1 件のセッションが質問中",
+  "1 session is working": "1 件のセッションが作業中",
+  "1 background task running": "バックグラウンドタスク 1 件が実行中",
+  "1 earlier input": "前の入力 1 件",
+  "1 later input": "後の入力 1 件",
+  "1 subagent": "サブエージェント 1 件",
+  "1 subagent working": "サブエージェント 1 件が作業中",
+  "1 subagent asking you": "サブエージェント 1 件が質問中",
+  "1 subagent unread": "サブエージェント 1 件に未読あり",
+  "…1 more line": "…残り 1 行",
+  "1 step": "1 ステップ",
+  "…1 earlier step omitted": "…前の 1 ステップを省略",
+  "1 message": "1 件のメッセージ",
+  "Delete {{name}}? Its 1 session stays readable; sending to it needs an agent with this id again.":
+    "{{name}} を削除しますか？1 件のセッションは引き続き閲覧できますが、再び送信するには同じ ID のエージェントが必要です。",
+  "1 model unpriced": "価格未設定のモデル 1 件",
+  "1 hour": "1 時間",
 };

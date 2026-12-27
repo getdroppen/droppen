@@ -1,5 +1,5 @@
 import { WarningIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Notice } from "@/components/notice";
@@ -9,6 +9,115 @@ type ModelInfo = components["schemas"]["ModelInfo"];
 type ModelListSource = components["schemas"]["ModelListSource"];
 type Source = components["schemas"]["Source"];
 type StaticCliSource = "claude" | "codex";
+
+/**
+ * Model id representing "omit `--model` and let Claude Code choose from its
+ * own environment/settings". Never sent over the wire.
+ */
+export const CLAUDE_OWN_DEFAULT_ID = "";
+
+const VERIFIED_FALLBACK_KEY = "rh.verifiedFallbackModels";
+const MAX_VERIFIED_FALLBACK_ENTRIES = 200;
+const verifiedListeners = new Set<() => void>();
+let verifiedMemoryFallback: string[] | null = null;
+
+function verifiedKey(machine: string, source: string, accountKey: string, modelId: string): string {
+  return `${machine}\0${source}\0${accountKey}\0${modelId}`;
+}
+
+function readVerifiedEntries(): string[] {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(VERIFIED_FALLBACK_KEY) : null;
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return verifiedMemoryFallback ?? [];
+  }
+}
+
+function writeVerifiedEntries(entries: string[]): void {
+  const trimmed = entries.slice(-MAX_VERIFIED_FALLBACK_ENTRIES);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(VERIFIED_FALLBACK_KEY, JSON.stringify(trimmed));
+      verifiedMemoryFallback = null;
+    } else {
+      verifiedMemoryFallback = trimmed;
+    }
+  } catch {
+    verifiedMemoryFallback = trimmed;
+  }
+  for (const listener of verifiedListeners) listener();
+}
+
+function subscribeVerified(listener: () => void): () => void {
+  verifiedListeners.add(listener);
+  return () => {
+    verifiedListeners.delete(listener);
+  };
+}
+
+/**
+ * Record that a fallback account's `(machine, source, accountKey, modelId)`
+ * produced a successful assistant reply so the yellow fallback warning does
+ * not linger for a model already proven to work.
+ */
+export function recordVerifiedFallbackModel(
+  machine: string,
+  source: string,
+  accountKey: string,
+  modelId: string,
+): void {
+  const key = verifiedKey(machine, source, accountKey, modelId);
+  const current = readVerifiedEntries();
+  if (current.includes(key)) return;
+  writeVerifiedEntries([...current, key]);
+}
+
+/** Whether `(machine, source, accountKey, modelId)` has already replied successfully. */
+export function isVerifiedFallbackModel(
+  machine: string,
+  source: string,
+  accountKey: string,
+  modelId: string,
+): boolean {
+  const key = verifiedKey(machine, source, accountKey, modelId);
+  return readVerifiedEntries().includes(key);
+}
+
+/** Reactive check for whether this fallback model has already succeeded once. */
+export function useVerifiedFallbackModel(
+  machine: string,
+  source: string,
+  accountKey: string,
+  modelId: string,
+): boolean {
+  return useSyncExternalStore(
+    subscribeVerified,
+    () => isVerifiedFallbackModel(machine, source, accountKey, modelId),
+    () => false,
+  );
+}
+
+/**
+ * True when `catalog` is the raw static fallback list (starting with an
+ * unpromoted `(latest)` tier alias like `fable (latest)`), rather than a
+ * fallback list whose index 0 was promoted to a real previously used model.
+ */
+export function isStaticFallbackCatalog(catalog: readonly ModelInfo[]): boolean {
+  return catalog.length > 0 && catalog[0]!.label === `${catalog[0]!.id} (latest)`;
+}
+
+/** Synthetic option that omits `--model` so Claude Code uses its own default. */
+export function claudeDefaultModelOption(label: string): ModelInfo {
+  return {
+    id: CLAUDE_OWN_DEFAULT_ID,
+    label,
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "medium",
+  };
+}
 
 /** What the composer holds while an agent's model list is unknown: nothing to send. */
 const NO_MODEL: ModelInfo = { id: "", label: null, efforts: [], defaultEffort: null };
@@ -157,7 +266,7 @@ export function useAccountModelContinuity({
   resolve: ResolveModelFn;
 }) {
   const modelsPending = modelSource === "pending";
-  const modelsAreFallback = !dynamic && modelSource === "fallback";
+  const rawModelsAreFallback = !dynamic && modelSource === "fallback";
 
   // In-memory only (never persisted to composer-prefs): what the last
   // authoritative account showed for this agent, so switching to a fallback
@@ -176,16 +285,16 @@ export function useAccountModelContinuity({
   const [, bumpCarry] = useState(0);
 
   const carried = carryRef.current;
-  const matchesCarriedSourcePick = !wanted || (carried !== null && wanted === carried.fromId);
+  const matchesCarriedSourcePick = wanted === undefined || (carried !== null && wanted === carried.fromId);
   const useCarried =
     !dynamic &&
     !atDefault &&
-    (modelsAreFallback || modelsPending) &&
+    (rawModelsAreFallback || modelsPending) &&
     carried !== null &&
     carried.agentKey === agentKey &&
     matchesCarriedSourcePick;
   const effectiveWanted = useCarried ? carried!.id : wanted;
-  const preserveExact = !dynamic && (modelsAreFallback || modelsPending);
+  const preserveExact = !dynamic && (rawModelsAreFallback || modelsPending);
 
   const resolveEffective = useCallback(
     (target: string | undefined, carriedModel: ModelInfo | null) => {
@@ -203,16 +312,18 @@ export function useAccountModelContinuity({
     useCarried ? carried!.model : null,
   );
 
-  const activeDisplay = activeModel.id ? modelDisplayName(activeModel) : "";
+  const activeDisplay = activeModel.id || activeModel.label ? modelDisplayName(activeModel) : "";
   const activeSendable = activeModel.id ? displayedModelId(activeModel) : null;
   const activeId = activeModel.id;
   const activeLabel = activeModel.label ?? null;
   const activeEfforts = activeModel.efforts ?? null;
   const activeDefaultEffort = activeModel.defaultEffort ?? null;
   const setByAccount = isModelSetByAccount(activeModel, catalog, modelSource);
+  const fallbackVerified = useVerifiedFallbackModel(machine, source, accountKey, activeId);
+  const modelsAreFallback = rawModelsAreFallback && !fallbackVerified;
 
   useEffect(() => {
-    if (!accountReady || modelsPending || atDefault || !activeId) return;
+    if (!accountReady || modelsPending || atDefault || !activeDisplay) return;
     const next: ModelSnapshot = {
       source,
       agentKey,
@@ -231,7 +342,7 @@ export function useAccountModelContinuity({
       return nextNotice ? { machine, agentKey, change: nextNotice } : null;
     });
     settledRef.current = next;
-    if (!modelsAreFallback && activeSendable) {
+    if (!rawModelsAreFallback && activeSendable) {
       carryRef.current = {
         agentKey,
         id: activeSendable,
@@ -248,7 +359,7 @@ export function useAccountModelContinuity({
     machine,
     accountReady,
     modelsPending,
-    modelsAreFallback,
+    rawModelsAreFallback,
     atDefault,
     source,
     agentKey,
@@ -276,18 +387,20 @@ export function useAccountModelContinuity({
         bumpCarry((n) => n + 1);
       }
       setNoticeEntry(null);
-      const nextActive = nextId ? resolveEffective(nextId, null).active : NO_MODEL;
-      const nextDisplay = nextActive.id ? modelDisplayName(nextActive) : "";
+      const nextActive = nextId
+        ? resolveEffective(nextId, null).active
+        : (catalog.find((m) => m.id === "") ?? NO_MODEL);
+      const nextDisplay = nextActive.id || nextActive.label ? modelDisplayName(nextActive) : "";
       const sameActive =
         !atDefault &&
         nextActive.id === activeId &&
         nextDisplay === activeDisplay &&
         (nextActive.label ?? null) === activeLabel;
-      if (nextActive.id && !sameActive) {
+      if (nextDisplay && !sameActive) {
         userPickedRef.current = true;
       }
     },
-    [atDefault, activeId, activeDisplay, activeLabel, resolveEffective],
+    [atDefault, activeId, activeDisplay, activeLabel, catalog, resolveEffective],
   );
 
   return {
@@ -307,11 +420,14 @@ export function useAccountModelContinuity({
  * or leaves out `hidden` of an ACP agent's models: ones whose ids look like a
  * credential, which the device does not show or send back.
  */
-export function ModelSourceHint({ fallback, hidden = 0 }: { fallback: boolean; hidden?: number }) {
+export function ModelSourceHint({ fallback, hidden = 0, isDefault = false }: { fallback: boolean; hidden?: number; isDefault?: boolean }) {
   const { t } = useTranslation();
   if (!fallback && hidden === 0) return null;
   if (hidden > 0) {
-    const said = t("{{n}} of the agent's models are not shown: their ids look like credentials", { n: hidden });
+    const said =
+      hidden === 1
+        ? t("1 of the agent's models is not shown: its id looks like a credential")
+        : t("{{n}} of the agent's models are not shown: their ids look like credentials", { n: hidden });
     return (
       <span data-signal="warn" className="flex shrink-0 items-center text-warn-fg/70" title={said} aria-label={said}>
         <WarningIcon className="size-3 shrink-0" />
@@ -319,9 +435,13 @@ export function ModelSourceHint({ fallback, hidden = 0 }: { fallback: boolean; h
     );
   }
   const short = t("Model list unavailable: check the model before you send");
-  const detail = t(
-    "This account does not publish a model list, so the options here are a fallback list. Confirm the model ID is supported by your account or gateway before sending, or choose custom to enter one.",
-  );
+  const detail = isDefault
+    ? t(
+        "This account does not publish a model list, so Claude Code will use its own default from your environment or settings (such as ANTHROPIC_MODEL or ~/.claude/settings.json). Confirm that matches your account or gateway, or choose custom to enter a model ID.",
+      )
+    : t(
+        "This account does not publish a model list, so the options here are a fallback list. Confirm the model ID is supported by your account or gateway before sending, or choose custom to enter one.",
+      );
   return (
     <Popover>
       <PopoverTrigger

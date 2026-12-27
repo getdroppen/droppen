@@ -161,7 +161,7 @@ export function rotationNotice(
   // Said whatever the outcome: a subagent the move cut short is work the user
   // may have to start again, and only the server knows it happened.
   if (rotation.interruptedTasks > 0) {
-    text += ` · ${t("{{n}} background subtasks were interrupted", { n: rotation.interruptedTasks })}`;
+    text += ` · ${rotation.interruptedTasks === 1 ? t("1 background subtask was interrupted") : t("{{n}} background subtasks were interrupted", { n: rotation.interruptedTasks })}`;
   }
   const title = t("{{from}}: {{limit}} · {{at}}", {
     from,

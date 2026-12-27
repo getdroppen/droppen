@@ -12,6 +12,7 @@ import { PairingError } from "@/lib/e2e/pairing";
 import { AccountError, RenewalError, renewalRefusal } from "@/lib/hub/account";
 import { ChannelIsolated, ChannelRefused } from "@/lib/hub/machine";
 import { DEVICES_KEY, HOSTS_KEY, limitOf, MACHINES_KEY, STORAGE_KEY } from "@/lib/hub/plan";
+import { publicHref, SECURITY_PATH } from "@/features/landing/route";
 import { limitText } from "./plan";
 
 export { Centered, CloudPage, Note, Panel } from "./page";
@@ -293,7 +294,7 @@ export function SectionHead({ index, title, children, className }: { index?: str
   return (
     <div data-section-head="" className={cn("flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border pb-2", className)}>
       {index && (
-        <span data-label="" className="label-caps text-[10px] leading-[14px] text-muted">
+        <span data-label="" className="label-caps text-[10px] leading-[14px] text-muted max-md:hidden">
           {index}
         </span>
       )}
@@ -309,6 +310,43 @@ export function ErrorLine({ message }: { message: string | null | undefined }) {
     <div role="alert" data-signal="failed" className="font-mono text-2xs break-words text-danger">
       {message}
     </div>
+  );
+}
+
+/**
+ * Plain upfront notice on setup and add-device screens: signed-in AI devices
+ * keep encrypted copies of recent sessions on Droppen Hub so phones can read
+ * them offline, Droppen cannot read them, and there is no off switch today.
+ */
+export function OfflineCopyNote({ className }: { className?: string }) {
+  const { t } = useTranslation();
+  return (
+    <p data-testid="offline-copy-note" className={cn("text-xs leading-5 text-muted", className)}>
+      {t("Once signed in, a device that runs AI saves encrypted copies of recent sessions to Droppen Hub so your phone can read them while it is offline. We cannot read them, and there is no switch to turn this off.")}{" "}
+      <a
+        href={publicHref(`${SECURITY_PATH}#offline`)}
+        target="_blank"
+        rel="noopener"
+        data-testid="offline-copy-learn-more"
+        className="text-fg underline underline-offset-2 hover:no-underline"
+      >
+        {t("Learn more")}
+      </a>
+    </p>
+  );
+}
+
+/**
+ * Shown next to terminal install commands so the local-page password prompt
+ * during installation is expected and not confused with the Droppen account
+ * password.
+ */
+export function InstallLocalPasswordNote({ className }: { className?: string }) {
+  const { t } = useTranslation();
+  return (
+    <p data-testid="install-local-password-note" className={cn("text-2xs leading-4 text-muted", className)}>
+      {t("During install, you will be asked to set a password for this device's local page. It is separate from your Droppen account password.")}
+    </p>
   );
 }
 

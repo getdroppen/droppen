@@ -158,7 +158,7 @@ test("a queued banner does not offer Stop", () => {
       stopping={false}
     />,
   );
-  assert.match(html, /1 messages queued/);
+  assert.match(html, /1 message queued/);
   assert.doesNotMatch(html, /<button/);
 });
 
@@ -251,7 +251,7 @@ test("a think in flight is said in the bar, in place of the last activity, on th
   );
   // Less the invisible copy that holds the count's width.
   const text = html.replace(/<span aria-hidden="true" data-ghost=""[^>]*>[^<]*<\/span>/g, "").replace(/<[^>]*>/g, "");
-  assert.match(text, /^28 messages · thinking… ~50 tokens · 7m1\ds · 1 messages queued/);
+  assert.match(text, /^28 messages · thinking… ~50 tokens · 7m1\ds · 1 message queued/);
   assert.doesNotMatch(text, /last activity|Let me look/, "nothing of the draft but the count");
   assert.match(html, /stop<\/button>/, "Stop stays beside it");
   // One truncating line, in a container the count's unit is sized against.

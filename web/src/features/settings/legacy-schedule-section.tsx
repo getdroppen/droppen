@@ -46,6 +46,7 @@ import {
   ModelSelect,
   ModelSourceHint,
   PERMISSION_OPTIONS,
+  useVerifiedFallbackModel,
   type CliSource,
 } from "@/features/sessions/composer-controls";
 import { DirBrowser } from "@/features/sessions/dir-browser";
@@ -275,7 +276,9 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
       })).data,
     staleTime: 5 * 60_000,
   });
-  const modelsAreFallback = source === "agy" ? false : modelData ? modelData.source === "fallback" : modelsFailed;
+  const fallbackVerified = useVerifiedFallbackModel(machine, source, modelAccount ?? "__local__", model);
+  const modelsAreFallback =
+    source === "agy" ? false : (modelData ? modelData.source === "fallback" : modelsFailed) && !fallbackVerified;
   // Deliberately not `useComposerChoice`: that hook writes every pick back to
   // /api/composer-prefs, and a schedule is not the composer — choosing opus for
   // a nightly task must not change what the next chat window opens with.

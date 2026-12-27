@@ -6,16 +6,19 @@
  * the next new session opens with, and a nightly task on another model is no
  * wish about that; this one only reads what it left there.
  */
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { isDynamicCatalogSource } from "@/features/accounts/providers";
 import { useStartAccount } from "@/features/accounts/use-accounts";
 import {
+  claudeDefaultModelOption,
   commitCustomModel,
   DANGER_PERMISSIONS,
   defaultEffortOf,
   effortsOf,
+  isStaticFallbackCatalog,
   MODEL_FALLBACK,
   PERMISSION_OPTIONS,
   resolveModel,
@@ -110,12 +113,22 @@ export function useScheduleChoice({
     staleTime: 5 * 60_000,
     enabled: !acp || acpAgent !== null,
   });
-  const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
+  const rawCatalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
   const modelSource: components["schemas"]["ModelListSource"] | "pending" = modelData
     ? modelData.source
     : modelsFailed
       ? "fallback"
       : "pending";
+  const ownDefaultOption = useMemo(
+    () => claudeDefaultModelOption(t("Claude Code's own default")),
+    [t],
+  );
+  const catalog = useMemo(() => {
+    if (source !== "claude" || modelSource !== "fallback") return rawCatalog;
+    return isStaticFallbackCatalog(rawCatalog)
+      ? [ownDefaultOption, ...rawCatalog]
+      : [...rawCatalog, ownDefaultOption];
+  }, [source, modelSource, rawCatalog, ownDefaultOption]);
   const last = prefs?.defaults[source];
 
   // 「Follow the default」 is offered only where a task already does.
@@ -131,7 +144,7 @@ export function useScheduleChoice({
     accountReady: accountReady && !prefsPending,
     catalog,
     modelSource,
-    wanted: wantedModel || undefined,
+    wanted: picks.model !== undefined ? picks.model : (wantedModel || undefined),
     dynamic: dynamic && !kept?.model,
     cli,
     atDefault,
@@ -139,12 +152,12 @@ export function useScheduleChoice({
   });
   const active: ModelInfo = atDefault
     ? unset
-    : continuity.activeModel.id
+    : continuity.activeModel.id || continuity.activeModel.label
       ? continuity.activeModel
       : { ...unset, id: wantedModel ?? "", label: null };
   const custom = !atDefault && continuity.modelIsCustom && !continuity.modelIsCarried;
   const offered = continuity.models.length > 0 ? continuity.models : catalog;
-  const models = followsModel ? [unset, ...offered] : offered;
+  const models = followsModel ? [unset, ...offered.filter((m) => m.id !== "")] : offered;
 
   const ownEffort = t("default");
   const followsEffort = kept !== null && kept.effort === null;

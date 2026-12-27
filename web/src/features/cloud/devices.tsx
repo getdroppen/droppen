@@ -384,9 +384,9 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   }).length;
   const needsNow = needs.entries.length;
   const summary = [
-    t("{{n}} devices", { n: current.length }),
+    current.length === 1 ? t("1 device") : t("{{n}} devices", { n: current.length }),
     offlineNow > 0 ? t("{{n}} offline", { n: offlineNow }) : null,
-    needsNow > 0 ? t("{{n}} need you", { n: needsNow }) : null,
+    needsNow > 0 ? (needsNow === 1 ? t("1 needs you") : t("{{n}} need you", { n: needsNow })) : null,
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
@@ -650,8 +650,8 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
           <NewDeviceReady account={account} added={joinedInfo} machines={machines} onDone={() => setJoined(null)} />
         </section>
       )}
-      <UsageSummary account={account} link={link} />
-      <section data-testid="devices-section" className="@container/devices">
+      <UsageSummary account={account} link={link} className="max-md:order-3" />
+      <section data-testid="devices-section" className="@container/devices max-md:order-2">
         <div className="px-6 max-md:px-4">
           <SectionHead index="02" title={t("devices")}>
             <span className="font-mono text-xs text-faint tabular-nums">{current.length}</span>
@@ -677,7 +677,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         )}
       </section>
       {section.kind === "list" && done && (
-        <div data-testid="change-report" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:mx-4">
+        <div data-testid="change-report" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:order-2 max-md:mx-4">
           <span className="font-mono text-xs text-ok">{done.title}</span>
           <ReportLines report={done.report} t={t} />
           <Button variant="ghost" className="self-start" onClick={() => setDone(null)}>
@@ -686,9 +686,9 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         </div>
       )}
       {/* One device that runs AI: a second one puts both on one screen (put away with its ×). */}
-      {!adding && <AddDeviceHint variant="row" onAdd={() => setSection({ kind: "addComputer" })} className="max-md:mt-2" />}
+      {!adding && <AddDeviceHint variant="row" onAdd={() => setSection({ kind: "addComputer" })} className="max-md:order-2 max-md:mt-2" />}
       {/* No password on the account: what a phone without its passkey needs before it can sign in (put away with its ×). */}
-      {!adding && <PasswordHint account={account} link={link} />}
+      {!adding && <PasswordHint account={account} link={link} className="max-md:order-2" />}
       {needs.entries.length > 0 && (
         <NeedsYouLedger
           needs={needs}
@@ -696,10 +696,11 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
           devices
           note={t("from each device's encrypted index")}
           onOpen={(entry) => openAt(entry.ref.machine, sessionPath(entry.ref.source, entry.ref.id))}
+          className="max-md:order-1"
         />
       )}
-      {!noHostYet && thisDevice}
-      <div className="flex max-w-xl flex-col gap-3 px-6 max-md:px-4">
+      {!noHostYet && <div className="max-md:order-4">{thisDevice}</div>}
+      <div className="flex max-w-xl flex-col gap-3 px-6 max-md:order-4 max-md:px-4">
         {viewerAdmin && chain && !chain.currentRecoveryKey && section.kind === "list" && (
           <Note tone="warn">
             <span data-signal="warn" className="flex items-center gap-1.5 font-mono text-xs text-warn-fg">
@@ -718,18 +719,22 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         <ErrorLine message={error} />
       </div>
       {!noHostYet && (chain != null || alwaysConfirm || rotateKeys) && (
-        <SecuritySettingsSection account={account} link={link} statuses={statuses} alwaysConfirm={alwaysConfirm} rotateKeys={rotateKeys} />
+        <div className="max-md:order-4">
+          <SecuritySettingsSection account={account} link={link} statuses={statuses} alwaysConfirm={alwaysConfirm} rotateKeys={rotateKeys} />
+        </div>
       )}
       {noHostYet && (
-        <MoreSettings>
-          {thisDevice}
-          {chain != null && <KeyStateAndTimeline account={account} link={link} statuses={statuses} />}
-          {alwaysConfirm}
-          {rotateKeys && <div className="flex max-w-xl flex-col gap-3 px-6 pb-6 max-md:px-4">{rotateKeys}</div>}
-        </MoreSettings>
+        <div className="max-md:order-4">
+          <MoreSettings>
+            {thisDevice}
+            {chain != null && <KeyStateAndTimeline account={account} link={link} statuses={statuses} />}
+            {alwaysConfirm}
+            {rotateKeys && <div className="flex max-w-xl flex-col gap-3 px-6 pb-6 max-md:px-4">{rotateKeys}</div>}
+          </MoreSettings>
+        </div>
       )}
       {removed.length > 0 && (
-        <details data-testid="removed-devices" className="group/removed">
+        <details data-testid="removed-devices" className="group/removed max-md:order-5">
           {/* A folded aside, not a section: 13px, muted, with its count. */}
           <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-6 text-muted select-none hover:text-fg max-md:px-4 [&::-webkit-details-marker]:hidden">
             <CaretRightIcon aria-hidden="true" className="size-3 transition-transform group-open/removed:rotate-90" />

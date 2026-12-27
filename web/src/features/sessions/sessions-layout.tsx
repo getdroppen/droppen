@@ -79,10 +79,10 @@ function RelativeTime({ iso }: { iso: string | null }) {
 }
 
 /** Only sidebar rows show a separate task count when another activity takes the main chip. */
-export function StatusBadge({ session, unread = 0, mixed = false }: { session: AttentionRow; unread?: number; mixed?: boolean }) {
+export function StatusBadge({ session, unread = 0, mixed = false, approvalPending = false }: { session: AttentionRow; unread?: number; mixed?: boolean; approvalPending?: boolean }) {
   return (
     <>
-      <ActivityChipView row={session} alongsideBackground={mixed} />
+      <ActivityChipView row={session} alongsideBackground={mixed} approvalPending={approvalPending} />
       {mixed && <BackgroundCount unit="tasks" count={residentOf(session)?.background ?? 0} />}
       <UnreadPill count={unread} />
     </>
@@ -305,16 +305,16 @@ function TreeChevron({ isOpen, label, onToggle }: { isOpen: boolean; label: stri
 function SubagentCount({ list, isOpen }: { list: readonly SessionChild[]; isOpen: boolean }) {
   const { t } = useTranslation();
   const tally = useMemo(() => childTally(list), [list]);
-  const label = t("{{n}} subagents", { n: tally.total });
+  const label = tally.total === 1 ? t("1 subagent") : t("{{n}} subagents", { n: tally.total });
   return (
     <span data-subagent-count="" title={label} aria-label={label} className="flex h-4 shrink-0 items-center gap-1 font-mono text-2xs text-muted tabular-nums">
       <RobotIcon className="size-3 shrink-0" />
       {tally.total}
-      {!isOpen && tally.working > 0 && <LiveDot className="bg-ok" title={t("{{n}} subagents working", { n: tally.working })} />}
+      {!isOpen && tally.working > 0 && <LiveDot className="bg-ok" title={tally.working === 1 ? t("1 subagent working") : t("{{n}} subagents working", { n: tally.working })} />}
       {!isOpen && tally.waiting > 0 && (
-        <span data-signal="warn" className="font-semibold text-warn-fg" title={t("{{n}} subagents asking you", { n: tally.waiting })}>?</span>
+        <span data-signal="warn" className="font-semibold text-warn-fg" title={tally.waiting === 1 ? t("1 subagent asking you") : t("{{n}} subagents asking you", { n: tally.waiting })}>?</span>
       )}
-      {!isOpen && tally.unread > 0 && <UnreadMark title={t("{{n}} subagents unread", { n: tally.unread })} />}
+      {!isOpen && tally.unread > 0 && <UnreadMark title={tally.unread === 1 ? t("1 subagent unread") : t("{{n}} subagents unread", { n: tally.unread })} />}
     </span>
   );
 }

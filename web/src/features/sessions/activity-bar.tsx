@@ -80,14 +80,14 @@ export function ActivityBar({
           {banner.kind === "working" ? (
             <TurnStatus source={source} background={background} drafts={drafts} progress={progress ?? null} now={now} />
           ) : (
-            t("{{n}} messages queued", { n: banner.queued })
+            banner.queued === 1 ? t("1 message queued") : t("{{n}} messages queued", { n: banner.queued })
           )}
           {/* A turn in flight is the headline; a message stacked up behind it
               still has to appear somewhere, and this is the only place it can. */}
           {banner.kind === "working" && banner.queued > 0 && (
             <span className="text-faint">
               {" · "}
-              {t("{{n}} messages queued", { n: banner.queued })}
+              {banner.queued === 1 ? t("1 message queued") : t("{{n}} messages queued", { n: banner.queued })}
             </span>
           )}
           {/* Not a reason to stop anything, but it is the difference between

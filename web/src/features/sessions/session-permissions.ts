@@ -54,10 +54,73 @@ export function hasRejectOption(options: readonly PermissionOption[]): boolean {
   return options.some((option) => option.kind === "reject_once" || option.kind === "reject_always");
 }
 
+type TranslateFn = (key: string, vars?: Record<string, unknown>) => string;
+
+/**
+ * Translate only the fixed permission option labels that Droppen itself
+ * constructs for Claude Code (`allow` / `allow_always` / `deny`) and Codex
+ * (`allow` / `allow_session` / `deny`). Unknown IDs or custom names from
+ * external ACP agents are returned verbatim — never guessed.
+ */
+export function permissionOptionLabel(option: PermissionOption, t: TranslateFn): string {
+  if (option.id === "allow" && option.kind === "allow_once" && option.name === "Allow") {
+    return t("Allow");
+  }
+  if (option.id === "allow_always" && option.kind === "allow_always" && option.name === "Always allow") {
+    return t("Always allow");
+  }
+  if (option.id === "allow_session" && option.kind === "allow_always" && option.name === "Allow for this session") {
+    return t("Allow for this session");
+  }
+  if (option.id === "deny" && option.kind === "reject_once" && option.name === "Deny") {
+    return t("Deny");
+  }
+  return option.name;
+}
+
+const CODEX_MCP_REASON = /^Allow (\S+) to run (\S+)$/;
+
+/**
+ * Translate known fixed permission reason strings; return any unrecognised
+ * reason verbatim so we never guess at an agent's wording.
+ */
+export function permissionReasonText(
+  permission: Pick<SessionPermission, "reason" | "toolName">,
+  t: TranslateFn,
+): string | null {
+  const reason = permission.reason;
+  if (!reason) return null;
+  if (reason === "This command requires approval") {
+    return t("This command requires approval");
+  }
+  const match = CODEX_MCP_REASON.exec(reason);
+  if (match && permission.toolName === `${match[1]}/${match[2]}`) {
+    return t("Allow {{server}} to run {{tool}}", { server: match[1], tool: match[2] });
+  }
+  return reason;
+}
+
+/**
+ * Explain where a persistent "always allow" choice writes and what scope it
+ * covers, strictly for Droppen's known built-in options. Unknown ACP options
+ * return `null` rather than guessing.
+ */
+export function alwaysAllowNote(options: readonly PermissionOption[], t: TranslateFn): string | null {
+  if (options.some((o) => o.id === "allow_always" && o.kind === "allow_always" && o.name === "Always allow")) {
+    return t("“Always allow” applies Claude Code's suggested rule for this session or project (.claude/settings.local.json).");
+  }
+  if (options.some((o) => o.id === "allow_session" && o.kind === "allow_always" && o.name === "Allow for this session")) {
+    return t("“Allow for this session” applies only until this session ends and is not saved to Codex config.");
+  }
+  return null;
+}
+
 /** Label of the option the user chose, if any. */
-export function selectedOptionName(permission: SessionPermission): string | null {
+export function selectedOptionName(permission: SessionPermission, t?: TranslateFn): string | null {
   if (!permission.selectedOptionId) return null;
-  return permission.options.find((option) => option.id === permission.selectedOptionId)?.name ?? permission.selectedOptionId;
+  const option = permission.options.find((o) => o.id === permission.selectedOptionId);
+  if (!option) return permission.selectedOptionId;
+  return t ? permissionOptionLabel(option, t) : option.name;
 }
 
 /** Whether a settled permission prompt ended in a rejection or cancellation. */

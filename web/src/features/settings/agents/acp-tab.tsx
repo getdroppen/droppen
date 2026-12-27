@@ -382,10 +382,14 @@ export function AcpDetailsBody({
         // The confirmation takes the footer's place: what stays, what it takes to send again.
         <div data-acp-remove-confirm="" className="flex flex-col gap-2 border-t border-border pt-3">
           <p className="text-xs leading-[18px] text-muted">
-            {t("Delete {{name}}? Its {{n}} sessions stay readable; sending to them needs an agent with this id again.", {
-              name: agent.name,
-              n: sessions,
-            })}
+            {sessions === 1
+              ? t("Delete {{name}}? Its 1 session stays readable; sending to it needs an agent with this id again.", {
+                  name: agent.name,
+                })
+              : t("Delete {{name}}? Its {{n}} sessions stay readable; sending to them needs an agent with this id again.", {
+                  name: agent.name,
+                  n: sessions,
+                })}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button variant="danger" disabled={busy} onClick={onConfirmRemove}>

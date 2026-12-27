@@ -57,7 +57,7 @@ function CostBanner({ totals, unpriced, overridePath }: { totals: UsageStats["to
           {t("at pay-as-you-go API rates · you're on a subscription")}
           {unpriced.length > 0 && (
             <div data-signal="warn" className="mt-1 text-warn-fg" title={unpriced.join("\n")}>
-              {t("{{n}} models unpriced", { n: unpriced.length })}
+              {unpriced.length === 1 ? t("1 model unpriced") : t("{{n}} models unpriced", { n: unpriced.length })}
             </div>
           )}
         </div>

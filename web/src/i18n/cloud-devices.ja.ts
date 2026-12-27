@@ -618,7 +618,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "delete account…": "アカウントを削除…",
   "deleting the account asks for one of your passkeys, which this browser cannot use": "アカウントの削除にはパスキーでの確認が必要ですが、このブラウザではパスキーを使えません",
   "Only a full device of the account can delete it. Do it on one of those.": "アカウントを削除できるのはフルデバイスだけです。フルデバイスで操作してください。",
-  "Everything the account keeps at Droppen is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Nobody can bring any of it back — not you, not us.": "アカウントが Droppen に保管しているものはすべて消去されます。セッションとターミナルの暗号化コピー、鍵、デバイス、ログイン方法も含みます。誰にも元に戻せません。あなたにも、私たちにもです。",
+  "Everything the account keeps on our live systems is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Neither you nor we can restore it as a working account; encrypted copies in database backups expire after a while on our database provider's schedule.": "ライブシステムに保存されているアカウントのデータはすべて削除されます（セッションとターミナルの暗号化コピー、鍵、デバイス、サインイン方法）。あなたも私たちも使えるアカウントとして復元することはできません。データベースのバックアップに含まれる暗号化コピーは、データベース提供元のスケジュールに従って一定期間後に期限切れになります。",
   "Every device of the account stops working at once. To use a device that runs AI again, add it to another account.": "アカウントのすべてのデバイスがすぐに使えなくなります。AI を実行できるデバイスをまた使うには、別のアカウントに追加してください。",
   "This browser forgets the account's keys now. Your other browsers and phones are not wiped from here: they just stop working, with nothing left they can use.": "このブラウザはアカウントの鍵をすぐに消去します。ほかのブラウザやスマホはここからは消去されませんが、使えなくなり、残ったものにも使い道はありません。",
   "For a few days, this e-mail address cannot be used to sign up again.": "削除後の数日間、このメールアドレスでは新規登録できません。",
@@ -906,4 +906,20 @@ export const cloudDevicesJa: Record<string, string> = {
     "別のデバイスでアカウントのパスワードを設定、変更、削除したとき、そのデバイスがこのデバイスの追加を断ったとき、またはこのデバイスが長く待ちすぎたときに起こります。失われたものはありません。ここでもう一度サインインし（新しいパスワードがあればそれを使います）、別のデバイスからこのデバイスを追加してください。",
   "Devices still waiting to be added ({{devices}}) are signed out when the password is set, changed or removed. Add them first, or sign in on them again afterwards.":
     "パスワードを設定、変更、削除すると、追加待ちのデバイス（{{devices}}）はサインアウトされます。先に追加するか、あとでそのデバイスでもう一度サインインしてください。",
+
+  // First-run clarity: plan notices, local password hint, singular counts (`devices.tsx`, `plan.tsx`, `ui.tsx`)
+  "1 device": "1 台のデバイス",
+  "1 needs you": "1 件の対応待ち",
+  "Device limit reached (1 device): first remove an old device in my devices, on a device already in the account":
+    "デバイス数が上限（1 台）に達しています：まず既存のデバイスの「マイデバイス」で古いデバイスを 1 台削除してください",
+  "transfer": "転送量",
+  "Transfer this period is used up: relayed connections are slowed until the period ends":
+    "今期の転送量を使い切りました：今期が終わるまで中継接続の速度が制限されます",
+  "Transfer this period {{used}} used: relayed connections will slow down once it runs out":
+    "今期の転送量を {{used}} 使用しました：上限に達すると中継接続の速度が制限されます",
+  "The cloud keeps the last {{days}} days; 1 earlier entry is on the device, readable while it is online":
+    "クラウドに保持されるのは直近 {{days}} 日間です。それより前の 1 件はデバイス上にあり、オンライン時に読めます",
+  "1 earlier entry is on the device, readable while it is online": "それより前の 1 件はデバイス上にあり、オンライン時に読めます",
+  "During install, you will be asked to set a password for this device's local page. It is separate from your Droppen account password.":
+    "インストール時に、このデバイスのローカルページ用パスワードの設定を求められます。これは Droppen アカウントのパスワードとは別物です。",
 };

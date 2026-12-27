@@ -1881,4 +1881,52 @@ export const zhTW: Record<string, string> = {
     "模型已從 {{from}} 變更為 {{to}}——此帳號的清單裡沒有 {{from}}。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "模型已從 {{from}} 變更為 {{to}}——此帳號指定了 {{to}}。",
+
+  // Offline copy upfront notice (`ui.tsx`, `cloud-app.tsx`, `first-host.tsx`, `add-computer.tsx`)
+  "Once signed in, a device that runs AI saves encrypted copies of recent sessions to Droppen Hub so your phone can read them while it is offline. We cannot read them, and there is no switch to turn this off.":
+    "登入後，可執行 AI 的裝置會把最近工作階段的加密副本存到 Droppen Hub，讓手機在它離線時也能查看；我們無法讀取內容，目前沒有關閉此項的開關。",
+  "Learn more": "了解更多",
+
+  // Model fallback default (`composer-controls.tsx`, `model-continuity.tsx`, `use-schedule-choice.ts`)
+  "Claude Code's own default": "Claude Code 自身預設",
+  "This account does not publish a model list, so Claude Code will use its own default from your environment or settings (such as ANTHROPIC_MODEL or ~/.claude/settings.json). Confirm that matches your account or gateway, or choose custom to enter a model ID.":
+    "此帳號未提供模型清單，Claude Code 將依環境變數或自身設定（如 ANTHROPIC_MODEL 或 ~/.claude/settings.json）選擇預設模型。請確認這符合你的帳號或閘道設定，或選「自訂…」手動輸入模型 ID。",
+  "1 of the agent's models is not shown: its id looks like a credential": "有 1 個代理模型未顯示：它的 ID 看起來像憑證",
+
+  // Permission approval card & status (`permission-card.tsx`, `session-permissions.ts`, `session-attention.ts`, `attention-badges.tsx`)
+  "Allow": "允許",
+  "Always allow": "一律允許",
+  "Allow for this session": "本工作階段內允許",
+  "Deny": "拒絕",
+  "This command requires approval": "此指令需要核准",
+  "Allow {{server}} to run {{tool}}": "允許 {{server}} 執行 {{tool}}",
+  "“Always allow” applies Claude Code's suggested rule for this session or project (.claude/settings.local.json).":
+    "「一律允許」會套用 Claude Code 建議的規則，生效範圍為本工作階段或寫入目前專案的 .claude/settings.local.json。",
+  "“Allow for this session” applies only until this session ends and is not saved to Codex config.":
+    "「本工作階段內允許」僅在目前工作階段結束前有效，不會寫入 Codex 設定檔。",
+  "needs approval": "待核准",
+  "waiting for your approval": "正在等你核准",
+
+  // Singular count forms
+  "1 background subtask was interrupted": "有 1 個背景子任務被中斷",
+  "1 item": "1 項",
+  "1 unread message": "1 則未讀訊息",
+  "1 message queued": "1 則訊息排隊中",
+  "1 session is asking you": "1 個工作階段在問你",
+  "1 session is working": "1 個工作階段工作中",
+  "1 background task running": "1 個背景任務執行中",
+  "1 earlier input": "較早的 1 則輸入",
+  "1 later input": "較新的 1 則輸入",
+  "1 subagent": "1 個子代理",
+  "1 subagent working": "1 個子代理工作中",
+  "1 subagent asking you": "1 個子代理在問你",
+  "1 subagent unread": "1 個子代理有未讀",
+  "…1 more line": "…還有 1 行",
+  "1 step": "1 步",
+  "…1 earlier step omitted": "…已省略較早的 1 步",
+  "1 message": "1 則訊息",
+  "Delete {{name}}? Its 1 session stays readable; sending to it needs an agent with this id again.":
+    "刪除 {{name}}？它的 1 個工作階段仍可查看；要繼續傳訊息，需重新新增同 ID 的代理。",
+  "1 model unpriced": "1 個模型暫無定價",
+  "1 hour": "1 小時",
 };

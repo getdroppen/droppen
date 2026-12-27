@@ -266,7 +266,7 @@ test("NewSessionView: switching to fallback gateway and back restores original a
   assert.equal(body.accountId, LOCAL_ID);
 });
 
-test("NewSessionView: gateway as the only account keeps existing fallback default while showing visible warning", async (t) => {
+test("NewSessionView: gateway as the only account defaults to Claude Code's own default, omits model on send, and shows visible warning", async (t) => {
   localStorage.clear();
   const sent: Sent[] = [];
   openLocalMachine(
@@ -280,9 +280,15 @@ test("NewSessionView: gateway as the only account keeps existing fallback defaul
   t.after(() => root.unmount());
 
   await until("fallback hint shown for solo gateway", () => !!fallbackHint());
-  assert.equal(modelTrigger()?.textContent.trim(), "fable (latest)", "default stays unchanged for solo fallback gateway");
+  assert.equal(modelTrigger()?.textContent.trim(), "Claude Code's own default", "defaults to Claude Code's own default instead of fable (latest)");
   assert.match(fallbackHint()!.textContent, /Model list unavailable: check the model before you send/);
   assert.equal(changeNotice(), undefined, "no model-changed notice on initial load");
+
+  propsOf(sendButton()!).onClick!();
+  await until("session created", () => sent.some((s) => s.path === "/api/sessions/new"));
+  const body = sent.find((s) => s.path === "/api/sessions/new")!.body!;
+  assert.equal("model" in body, false, "omits --model when using Claude Code's own default");
+  assert.equal(body.accountId, undefined, "auto/default start rule omits accountId");
 });
 
 test("NewSessionView: switching accounts that genuinely changes the model shows visible notice distinguishing account_sets vs not_in_list", async (t) => {

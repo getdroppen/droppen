@@ -59,7 +59,12 @@ export function planLabel(id: string, t: T): string {
 
 /** What a used-up device or machine limit (or a full storage) says. */
 export function limitText(hit: LimitHit, t: T): string {
-  if (hit.key === DEVICES_KEY) return t("Device limit reached ({{n}} devices): first remove an old device in my devices, on a device already in the account", { n: hit.limit ?? hit.used });
+  if (hit.key === DEVICES_KEY) {
+    const n = hit.limit ?? hit.used;
+    return n === 1
+      ? t("Device limit reached (1 device): first remove an old device in my devices, on a device already in the account")
+      : t("Device limit reached ({{n}} devices): first remove an old device in my devices, on a device already in the account", { n });
+  }
   if (hit.key === HOSTS_KEY || hit.key === MACHINES_KEY) return t("Limit reached for devices that can run AI ({{n}})", { n: hit.limit ?? hit.used });
   if (hit.key === STORAGE_KEY) return t("Cloud storage is full");
   return hit.key;
@@ -215,7 +220,11 @@ export function PlanStrips({ plan, machines, now = Date.now() }: { plan: PlanVie
   const { t } = useTranslation();
   const storage = storageView(plan, machines);
   const down = downgradeOf(plan, now);
-  if (!down && storage?.level !== "full") return null;
+  const transfer = plan?.usage.transfer;
+  const transferRatio = transfer && transfer.included != null && transfer.included > 0 ? transfer.bytes / transfer.included : null;
+  const transferFull = Boolean(transfer?.throttled || (transferRatio !== null && transferRatio >= 1));
+  const transferHigh = !transferFull && transferRatio !== null && transferRatio >= 0.9;
+  if (!down && storage?.level !== "full" && storage?.level !== "high" && !transferFull && !transferHigh) return null;
   return (
     <>
       {down && (
@@ -226,6 +235,23 @@ export function PlanStrips({ plan, machines, now = Date.now() }: { plan: PlanVie
       {storage?.level === "full" && (
         <Strip tone="danger" chip={t("storage")} testid="storage-full">
           {storageFullText(storage.lastWriteMs, t)}
+        </Strip>
+      )}
+      {storage?.level === "high" && (
+        <Strip tone="warn" chip={t("storage")} testid="storage-high-strip">
+          {t("Cloud storage {{used}} used: the oldest session copies are cleaned up first", { used: formatStoragePair(storage.usedBytes, storage.limitBytes) })}
+        </Strip>
+      )}
+      {transferFull && (
+        <Strip tone="danger" chip={t("transfer")} testid="transfer-full-strip">
+          {t("Transfer this period is used up: relayed connections are slowed until the period ends")}
+        </Strip>
+      )}
+      {transferHigh && transfer && (
+        <Strip tone="warn" chip={t("transfer")} testid="transfer-high-strip">
+          {t("Transfer this period {{used}} used: relayed connections will slow down once it runs out", {
+            used: formatStoragePair(transfer.bytes, transfer.included),
+          })}
         </Strip>
       )}
     </>
@@ -239,14 +265,14 @@ export function PlanStrips({ plan, machines, now = Date.now() }: { plan: PlanVie
  * 「按设备」), the devices and those that run AI — and how long an offline
  * copy is kept. Nothing until `/v1/me` says the plan.
  */
-export function UsageSummary({ account, link }: { account: CloudAccount; link: HubLink }) {
+export function UsageSummary({ account, link, className }: { account: CloudAccount; link: HubLink; className?: string }) {
   const store = useMe(account, link);
   const machines = store?.view?.machines ?? [];
   // Each machine's sealed status, for its name, as the device list reads it (`machine-name.tsx`).
   const statuses = useMachineStatuses(account, link, accountMirrorStore(account), machines.map((m) => m.id), useShellCopies());
   if (!store?.plan) return null;
   const names = new Map(machines.map((m) => [m.id, shownName(m.id, statuses.get(m.id) ?? null)]));
-  return <UsagePanel plan={store.plan} machines={machines} names={names} />;
+  return <UsagePanel plan={store.plan} machines={machines} names={names} className={className} />;
 }
 
 /** "Mac mini（离线副本）": a long name gives way, the words around it stay. */
@@ -308,7 +334,7 @@ const BEFORE_LAST_CELL = "col-span-1 @min-[36rem]/usage:col-span-3 @min-[70rem]/
 function UsageHead({ title }: { title: string }) {
   return (
     <div data-section-head="" className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border pb-2">
-      <span data-label="" className="label-caps text-[10px] leading-[14px] text-muted">
+      <span data-label="" className="label-caps text-[10px] leading-[14px] text-muted max-md:hidden">
         01
       </span>
       <h2 className="text-base leading-6 font-semibold text-fg">{title}</h2>
@@ -327,11 +353,13 @@ export function UsagePanel({
   machines,
   names,
   now = Date.now(),
+  className,
 }: {
   plan: PlanView;
   machines: { id: string; copy: { streams: number; bytes: number; lastWriteMs: number | null } | null }[];
   names?: ReadonlyMap<string, string | null>;
   now?: number;
+  className?: string;
 }) {
   const { t, i18n } = useTranslation();
   const [byDevice, setByDevice] = useState(false);
@@ -349,7 +377,7 @@ export function UsagePanel({
   const hosts = count(hostsUsed, hostsMax);
   const summary = planLabel(plan.id, t);
   return (
-    <section data-testid="usage-summary" data-plan={plan.id} className="@container/usage">
+    <section data-testid="usage-summary" data-plan={plan.id} className={cn("@container/usage", className)}>
       <div className="flex flex-col gap-4 px-6 pt-1 pb-2 max-md:px-4">
         <UsageHead title={t("plan and usage")} />
         {/* Plan & retention summary above the five metric tiles. */}
@@ -654,8 +682,12 @@ export function CopyWindowLine({ count, days }: { count: number; days: number | 
   return (
     <div data-testid="copy-window" className="border-b border-border px-3 py-1.5 font-mono text-2xs text-faint">
       {days !== null
-        ? t("The cloud keeps the last {{days}} days; the {{count}} earlier entries are on the device, readable while it is online", { days, count })
-        : t("The {{count}} earlier entries are on the device, readable while it is online", { count })}
+        ? count === 1
+          ? t("The cloud keeps the last {{days}} days; 1 earlier entry is on the device, readable while it is online", { days })
+          : t("The cloud keeps the last {{days}} days; the {{count}} earlier entries are on the device, readable while it is online", { days, count })
+        : count === 1
+          ? t("1 earlier entry is on the device, readable while it is online")
+          : t("The {{count}} earlier entries are on the device, readable while it is online", { count })}
     </div>
   );
 }

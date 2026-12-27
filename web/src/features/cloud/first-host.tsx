@@ -10,7 +10,7 @@ import { cn } from "@/lib/cn";
 import { appHost } from "@/lib/hub/hosts";
 import type { LatestRelease } from "@/lib/hub/releases";
 import { canShare, ShareButton } from "./share";
-import { CopyButton, primary, quiet, secondary } from "./ui";
+import { CopyButton, InstallLocalPasswordNote, OfflineCopyNote, primary, quiet, secondary } from "./ui";
 
 /*
  * 「我的设备」's first-run card, while the account has no device that runs AI
@@ -98,6 +98,7 @@ function Command({ command }: { command: string }) {
       <div className="flex">
         <CopyButton text={command} label={t("copy command")} primary testId="first-host-command-copy" />
       </div>
+      <InstallLocalPasswordNote />
     </div>
   );
 }
@@ -279,6 +280,7 @@ export function FirstHostCard({
           <p data-testid="first-host-needs" className="text-xs leading-5 text-fg">
             <span className="font-medium">{t("You need:")}</span> {t("Claude Code or Codex installed on that device, and a sign-in, an API key or a gateway to use with it.")}
           </p>
+          <OfflineCopyNote className="max-w-[44rem]" />
         </div>
         {way === "mac" && <MacWay availability={availability} release={latest} />}
         {way === "linux" && <LinuxWay onCode={onCode} chromebook={kind === "chromeos"} />}
