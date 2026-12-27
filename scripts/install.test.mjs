@@ -2632,7 +2632,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     assert.equal(existsSync(mac.defDir), false);
     assert.deepEqual(hashFiles([macDesktopLog, join(mac.cfgDir, "state.db")]), macBefore);
 
-    // macOS: /Applications/Droppen.app installed even if never opened yet (MEDIUM-4)
+    // macOS: /Applications/Droppen.app installed even if never opened yet
     const macApps = mkdtempSync(join(root, "purge-mac-apps-"));
     mkdirSync(join(macApps, "Droppen.app"), { recursive: true });
     const mac2 = makeInstalledHome("purge-mac-app-bundle-", { os: "macos", service: "launchd", label: "app.droppen.server" });
@@ -2714,7 +2714,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     assert.deepEqual(hashFiles([appFile, join(cfgDir, "state.db")]), before, "unreadable sibling instance untouched byte-for-byte");
   });
 
-  test("paths with spaces, single quotes, $HOME, and custom XDG_STATE_HOME quote identically under sh (dash) and bash --posix (HIGH-1)", () => {
+  test("paths with spaces, single quotes, $HOME, and custom XDG_STATE_HOME quote identically under sh (dash) and bash --posix", () => {
     for (const [shellName, shell, shellArgs] of [
       ["sh", "sh", []],
       ["bash --posix", "bash", ["--posix"]],
@@ -2783,7 +2783,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     }
   });
 
-  test("another running Droppen server process (custom DROPPEN_DATA_DIR) or broken ps triggers single-instance purge (HIGH-2, LOW-4)", () => {
+  test("another running Droppen server process (custom DROPPEN_DATA_DIR) or broken ps triggers single-instance purge", () => {
     // 1. Live sibling `remote-hand-server up -- serve` running with data elsewhere.
     const { home, cfgDir, defDir } = makeInstalledHome("purge-live-proc-");
     const fakeBinDir = mkdtempSync(join(root, "fake-srv-dir with space-"));
@@ -2818,7 +2818,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     assert.ok(psCmds[0].includes(psFail.defDir) && !psCmds[0].includes(`'${psFail.cfgDir}'`), psCmds[0]);
   });
 
-  test("other instance log in OLD_LOG_DIR or LOG_DIR triggers single-instance purge (HIGH-2), while non-log file skips that log dir with notice (LOW-2)", () => {
+  test("other instance log in OLD_LOG_DIR or LOG_DIR triggers single-instance purge, while non-log file skips that log dir with notice", () => {
     // 1. Foreign `work.log` in OLD_LOG_DIR => treated as another instance (data & config preserved too!).
     const { home, cfgDir, defDir, oldLogDir } = makeInstalledHome("purge-other-log-");
     const otherOldLog = join(oldLogDir, "work.log");
@@ -2835,7 +2835,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     assert.equal(existsSync(defDir), false, "instances/default removed");
     assert.deepEqual(hashFiles(preserved), before, "config and other instance log preserved byte-for-byte");
 
-    // 2. Non-log file (e.g. notes.txt) in OLD_LOG_DIR with no other instances => solo purge omits OLD_LOG_DIR and tells user (LOW-2).
+    // 2. Non-log file (e.g. notes.txt) in OLD_LOG_DIR with no other instances => solo purge omits OLD_LOG_DIR and tells user.
     const note = makeInstalledHome("purge-note-log-");
     const noteFile = join(note.oldLogDir, "notes.txt");
     writeFileSync(noteFile, "keep-my-notes\n");
@@ -2853,7 +2853,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     assert.deepEqual(hashFiles([noteFile]), noteBefore, "notes.txt in skipped OLD_LOG_DIR preserved byte-for-byte");
   });
 
-  test("user systemd service under spaced HOME and same-user system service are detected, while another user's User=bob --system service is ignored (HIGH-2, MEDIUM-2, LOW-4)", () => {
+  test("user systemd service under spaced HOME and same-user system service are detected, while another user's User=bob --system service is ignored", () => {
     // 1. Spaced HOME with another user systemd service (no find_others stub!).
     const outer = mkdtempSync(join(root, "purge-svc-space-"));
     const spacedHome = join(outer, "alice space");
@@ -2881,7 +2881,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     assert.equal(existsSync(defDir), false);
     assert.deepEqual(hashFiles([join(cfgDir, "state.db")]), cfgBefore);
 
-    // 2. Another system user's unit (User=bob while ME=alice) is ignored -> full purge command (MEDIUM-2).
+    // 2. Another system user's unit (User=bob while ME=alice) is ignored -> full purge command.
     const sysUnits = mkdtempSync(join(root, "purge-sysunits-"));
     writeFileSync(
       join(sysUnits, "droppen-bob.service"),
@@ -2911,7 +2911,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     assert.deepEqual(hashFiles([join(alice2.cfgDir, "state.db")]), a2Before);
   });
 
-  test("CONFLICT (another service using the same binary/default instance) prints NO delete command (MEDIUM-3)", () => {
+  test("CONFLICT (another service using the same binary/default instance) prints NO delete command", () => {
     for (const [locale, expectZh] of [
       [{ LANG: "en_US.UTF-8" }, false],
       [{ LANG: "zh_CN.UTF-8" }, true],
@@ -2932,7 +2932,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     }
   });
 
-  test("Finder .DS_Store in instances/ is ignored (LOW-1) and empty/invalid INSTANCE prints no delete command (LOW-3)", () => {
+  test("Finder .DS_Store in instances/ is ignored and empty/invalid INSTANCE prints no delete command", () => {
     // 1. .DS_Store (regular file, not a directory) does not trigger shared-instance warning.
     const ds = makeInstalledHome("purge-dsstore-");
     writeFileSync(join(ds.dataDir, "instances/.DS_Store"), "finder-metadata");
@@ -2944,7 +2944,7 @@ describe("install.sh uninstall purge hint (shared instances safety)", () => {
     execFileSync("sh", ["-c", dsCmds[0]], { env: { PATH: process.env.PATH, HOME: ds.home } });
     assert.equal(existsSync(ds.dataDir), false);
 
-    // 2. Empty INSTANCE never prints `rm -rf '.../instances/'` (LOW-3).
+    // 2. Empty INSTANCE never prints `rm -rf '.../instances/'`.
     const emptyInst = makeInstalledHome("purge-empty-inst-");
     mkdirSync(join(emptyInst.dataDir, "instances/droppen-app"), { recursive: true });
     const emptyOut = runUninstall(emptyInst.home, { instance: "", env: { LANG: "zh_CN.UTF-8" } });
