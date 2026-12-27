@@ -80,7 +80,10 @@ on Linux (x86_64 and aarch64, glibc 2.28 or later). Run it again to upgrade.
 ### Uninstall
 
 If the device joined a Droppen account, disconnect it as well as removing the
-program. There are three places involved, and each removes different state:
+program. To delete this device's encrypted copies from Droppen Hub right away,
+do step 2 with *also delete its encrypted copy on droppen.app* ticked before
+you remove the device in step 1: once it is removed, it can no longer delete
+them. There are three places involved, and each removes different state:
 
 1. **Remove it from your account on [my.droppen.app](https://my.droppen.app)**
    (*my devices* → remove the device). Works from any full device (browser or
@@ -89,16 +92,21 @@ program. There are three places involved, and each removes different state:
    decrypt anything written afterwards. *What stays:* the local Droppen keys
    and enrollment files under
    `~/.local/share/remote-hand/instances/default/agent/` remain on the server
-   until you disconnect it locally or delete the data folder.
+   until you disconnect it locally or delete the data folder. This step does
+   not immediately delete the encrypted offline copies already on Droppen Hub —
+   they are deleted automatically after the device goes without writing for
+   longer than your plan's retention period (or immediately if you delete your
+   account).
 2. **Disconnect it on the device's local page** (desktop app, or the server's
-   own local page at `http://127.0.0.1:8700`, for example over an SSH tunnel —
-   not through `my.droppen.app`): open **Settings → Access → Droppen →
-   Disconnect this device**. Works while the server is running, optionally
-   deletes its encrypted offline copies on Droppen Hub (*also delete its
-   encrypted copy on droppen.app*), and deletes the local Droppen keys and
-   enrollment state (`agent/`, `aggregator/`, and `cloud.json` under the
-   instance folder). *What stays:* the device stays listed in *my devices* on
-   `my.droppen.app` until you remove it there; your local accounts, settings
+   own local page at `http://127.0.0.1:8700`, or the port the installer
+   printed, for example over an SSH tunnel — not through `my.droppen.app`):
+   open **Settings → Access → Droppen → Disconnect this device**. Works while
+   the server is running, optionally deletes its encrypted offline copies on
+   Droppen Hub (*also delete its encrypted copy on droppen.app*, available
+   while the device is still in your account), and deletes the local Droppen
+   keys and enrollment state (`agent/`, `aggregator/`, and `cloud.json` under
+   the instance folder). *What stays:* the device stays listed in *my devices*
+   on `my.droppen.app` until you remove it there; your local accounts, settings
    and sessions stay on the device.
 3. **Disconnect it from the command line (headless server with no browser):**
    `droppen agent unenroll` takes the instance lock and refuses while the
@@ -107,8 +115,11 @@ program. There are three places involved, and each removes different state:
    | Installed with | Stop the service |
    |---|---|
    | `install.sh` on Linux (user service) | `systemctl --user stop droppen` |
-   | `install.sh --system` on Linux | `sudo systemctl stop droppen` |
+   | `install.sh --system` on Linux | `sudo systemctl stop "droppen-$(id -un)"` |
    | `install.sh` on macOS | `launchctl bootout gui/$(id -u)/app.droppen.server` |
+   | Started manually (no systemd) | `kill "$(cat ~/.local/share/remote-hand/instances/default/lock)"` |
+
+   If you set `DROPPEN_LABEL` when installing, use that name instead.
 
    Then run:
 
@@ -143,11 +154,28 @@ yourself.
 **What stays after `--uninstall`:**
 
 - **Droppen's data, config and log folders.** `--uninstall` keeps them so
-  installing again picks them up, and prints the exact `rm -rf` command to
-  delete them (sessions, local accounts, settings and this device's Droppen
-  key — if you delete the data folder right away, you do not need to run
+  installing again picks them up, and prints the `rm -rf` command to delete
+  them (sessions, local accounts, settings and this device's Droppen key — if
+  you delete the data folder right away, you do not need to run
   `droppen agent unenroll` separately, though you should still remove the
-  device in *my devices* on `my.droppen.app`):
+  device in *my devices* on `my.droppen.app`).
+
+  **These folders are shared.** The desktop app and any other Droppen instance
+  on this computer keep their sessions, accounts, settings and keys in the same
+  `~/.local/share/remote-hand` and `~/.config/remote-hand`. If you use the
+  desktop app here, do not run the full `rm -rf` commands below: they delete
+  its data too. Delete only `~/.local/share/remote-hand/instances/default`
+  instead. That removes this instance's Droppen keys, local login accounts,
+  managed sessions and instance database while leaving other instances
+  (including the desktop app's `instances/droppen-app`), shared machine-wide
+  state in `~/.config/remote-hand/state.db` (saved AI API accounts, session
+  titles, read state), `~/.config/remote-hand/droppen-install.env` and server
+  logs intact; if you install the server again later, it reuses the port from
+  `droppen-install.env`, asks for a new local login password and starts
+  unenrolled.
+
+  To remove all Droppen data on a machine that runs only this server:
+
   - Linux: `rm -rf ~/.local/share/remote-hand ~/.config/remote-hand ~/.local/state/droppen ~/.local/state/remote-hand`
     (under `$XDG_STATE_HOME` instead of `~/.local/state` if set)
   - macOS: `rm -rf ~/.local/share/remote-hand ~/.config/remote-hand ~/Library/Logs/Droppen/server ~/Library/Logs/remote-hand`

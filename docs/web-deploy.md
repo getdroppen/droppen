@@ -5,8 +5,8 @@ English | [简体中文](web-deploy.zh-CN.md)
 `my.droppen.app` (`app` role) and `www.droppen.app` (`site` role) are two
 Cloudflare Workers built from the same repository and the same source.
 **Cloudflare Workers Builds** handles building and publishing: every merge to
-`main` triggers a build and deploy automatically, with no Cloudflare API token
-in GitHub Actions.
+`main` triggers a build and deploy automatically; it needs no Cloudflare API
+token in GitHub Actions.
 
 Both hosts therefore track `main`, not releases. Between releases they usually
 run unreleased code; they match a release's web manifest only right after a
@@ -255,10 +255,10 @@ automatic cleanup skips once `WEB_PREVIEW_DEPLOY` is no longer `true`.
   deployments per preview), after which Cloudflare evicts the least recently
   deployed preview automatically.
 - **Publicly readable, not indexed:** preview URLs are publicly reachable (no
-  Cloudflare Access gate) and hold 100% synthetic data. Indexing and outbound
-  connections are blocked by Cloudflare's default `X-Robots-Tag: noindex`, the
-  bundle's `_headers` (strict CSP and `X-Robots-Tag: noindex, nofollow`), and
-  `robots.txt` (`Disallow: /`).
+  Cloudflare Access gate) and hold 100% synthetic data. Cloudflare's default
+  `X-Robots-Tag: noindex`, the bundle's `_headers` (strict CSP and
+  `X-Robots-Tag: noindex, nofollow`), and `robots.txt` (`Disallow: /`) are
+  there to prevent indexing and outbound connections.
 - **Public-repository `pull_request_target` policy:** this repository is public,
   and GitHub blocks `pull_request_target` on public repositories by default
   starting 2026-12-02 (tested unblocked on this repository on 2026-12-06). If a

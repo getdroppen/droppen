@@ -358,15 +358,11 @@ function Manage({ availability }: { availability: Availability }) {
           className="border-t-0"
           items={[
             {
-              title: t("Remove it from your account"),
-              body: t("On {{app}}, open my devices and remove the device. Every key it held is replaced, so it cannot decrypt anything written afterwards.", { app: appHost() }),
-            },
-            {
               title: t("Disconnect it"),
               body: (
                 <span className="flex flex-col gap-2">
                   <span>
-                    {t("On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.", { app: appHost() })}{" "}
+                    {t("On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. Tick the option to delete its encrypted copy on {{app}} if you want it removed right away (once you remove the device in step 2, it can no longer delete it). On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.", { app: appHost() })}{" "}
                     <TextLink href={UNINSTALL_GUIDE_URL} target="_blank" rel="noopener noreferrer" data-testid="uninstall-guide-link">
                       {t("Headless uninstall steps")}
                     </TextLink>
@@ -376,6 +372,10 @@ function Manage({ availability }: { availability: Availability }) {
                   </span>
                 </span>
               ),
+            },
+            {
+              title: t("Remove it from your account"),
+              body: t("On {{app}}, open my devices and remove the device. Every key it held is replaced, so it cannot decrypt anything written afterwards. Encrypted copies already on Droppen Hub are not deleted immediately: they are removed automatically after the device goes without writing for longer than your plan's retention period, or when you delete your account.", { app: appHost() }),
             },
             {
               title: t("Remove the program"),

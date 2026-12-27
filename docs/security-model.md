@@ -143,7 +143,9 @@ goes on with your next message.
 | the desktop app (macOS, Linux) | choose *Quit Droppen* in its menu bar or tray menu, then open it again; closing the window is not enough where that icon is there |
 | `install.sh` on macOS | `launchctl kickstart -k gui/$(id -u)/app.droppen.server` |
 | `install.sh` on Linux | `systemctl --user restart droppen` |
-| `install.sh --system` on Linux | `sudo systemctl restart droppen` |
+| `install.sh --system` on Linux | `sudo systemctl restart "droppen-$(id -un)"` |
+
+If you set `DROPPEN_LABEL` when installing, use that name instead.
 
 The server log then says `[agents] approvals is off`. The server reads the file
 from the directory it starts in, which is your home directory with each of
