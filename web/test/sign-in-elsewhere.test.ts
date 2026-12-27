@@ -8,6 +8,9 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { clearSession, type HubSession, saveSession } from "../src/lib/hub/api.js";
 import { LOOK_GAP_MS, type SignInElsewhere, watchSignInElsewhere } from "../src/lib/hub/sign-in-elsewhere.js";
+import { MemoryStorage } from "./storage.js";
+
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: new MemoryStorage() });
 
 const session = (): HubSession => ({ account: "a-1", token: "ds-1", expiresMs: Date.now() + 3_600_000, device: "d-1" });
 const failed = () => Promise.reject(new TypeError("Failed to fetch"));
