@@ -5,9 +5,10 @@
 # it once a fixed version is in the lock.
 [advisories]
 ignore = [
-    # zbus 5.19.0 (local DoS: an unknown D-Bus header field stops reads on that
-    # connection). Compiled only in the Linux desktop build (not macOS, not the
-    # server). None of the four call sites runs a D-Bus service or holds a
+    # zbus 5.19.0 (local DoS: an unknown D-Bus header field, or before 6.0 an
+    # unknown header flag — which current dbus-daemon forwards — stops reads on
+    # that connection). Compiled only in the Linux desktop build (not macOS, not
+    # the server). None of the four call sites runs a D-Bus service or holds a
     # long-lived connection — each opens a fresh one-shot client connection:
     # - `core/src/credentials/secret_service.rs`: session bus (same local user
     #   only), 5 s thread deadline + 10 s method timeout; a read error falls
@@ -15,11 +16,14 @@ ignore = [
     #   `droppen-app` loopback password (user accounts are untouched).
     # - `src-tauri/src/tray.rs`: session bus (same local user only), 1 s thread
     #   deadline + 1 s method timeout; failure reads as no tray host (shows the
-    #   window on launch and quits cleanly on close).
-    # - `src-tauri/src/updater/network.rs`: system bus, polled every 60 s on a
-    #   background thread with a 2 s method timeout; failure only affects that
-    #   single poll and leaves `METERED` unchanged (initial `false`, fail-open
-    #   so downloads do not wait, same as hosts without NetworkManager).
+    #   window on launch, and closing the window quits the app together with the
+    #   server, same as hosts without a tray).
+    # - `src-tauri/src/updater/network.rs`: system bus (any local user on the
+    #   machine can send), polled every 60 s on a fresh connection on a
+    #   background thread with a 2 s method timeout; repeated disruption can
+    #   fail successive polls and leaves `METERED` at its previous value
+    #   (initial `false`: updates still download ~100 MB on a metered link; if
+    #   already `true`: downloads keep waiting).
     # - `tauri-plugin-opener` 2.7.2: uses `zbus` only in `reveal_item_in_dir`
     #   (one-shot session bus call; `open_url`/`open_path` use `open`), which
     #   this app neither calls from Rust nor permits in `capabilities/main.json`.
