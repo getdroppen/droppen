@@ -1,13 +1,32 @@
+//! Local `stdio` MCP server connectivity check: process-group lifecycle,
+//! bounded line-delimited JSON-RPC I/O, and streaming stderr redaction.
+
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+
+use droppen_base::process_env::{apply_env, clean_env, resolve_on_path};
+
+use super::super::store::{McpServer, McpServerCheck, McpServerCheckState, MAX_HEADER_VALUE};
+use super::{
+    extract_jsonrpc_by_id, initialize_request, initialized_notification, parse_initialize_response, parse_tools_response, ready_check,
+    tools_list_request, JsonRpc, MAX_RESPONSE_BYTES,
+};
+
 /// Maximum stderr bytes retained from a stdio server check.
-const MAX_STDERR_BYTES: usize = 8 * 1024;
+pub(super) const MAX_STDERR_BYTES: usize = 8 * 1024;
 /// Longest stderr line kept raw while it is still arriving (see [`StderrTail`]).
-const STDERR_REDACT_WINDOW: usize = MAX_STDERR_BYTES + MAX_HEADER_VALUE;
+pub(super) const STDERR_REDACT_WINDOW: usize = MAX_STDERR_BYTES + MAX_HEADER_VALUE;
 /// How long a stdio server's process group gets between `SIGTERM` and `SIGKILL`.
 const STDIO_STOP_GRACE: Duration = Duration::from_millis(200);
 /// Maximum JSON-RPC lines read from a stdio server before giving up.
 const MAX_STDIO_LINES: usize = 64;
 
-async fn check_stdio(
+pub(super) async fn check_stdio(
     server: &McpServer,
     home: &std::path::Path,
     timeout: Duration,
@@ -159,7 +178,7 @@ impl Drop for GroupGuard {
 /// starts in the run and goes on past it. Settling at a whitespace can still
 /// cut such a value in two, each half redacted on its own; that boundary is
 /// in the module docs.
-struct StderrTail {
+pub(super) struct StderrTail {
     redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
     /// Redacted text, trimmed to [`MAX_STDERR_BYTES`] after each settle.
     settled: String,
@@ -172,10 +191,10 @@ struct StderrTail {
 }
 
 /// What a stderr tail says in place of a run with no whitespace too long to keep.
-const LONG_RUN_OMITTED: &str = "[long line omitted]";
+pub(super) const LONG_RUN_OMITTED: &str = "[long line omitted]";
 
 impl StderrTail {
-    fn new(redact: Arc<dyn Fn(&str) -> String + Send + Sync>) -> Self {
+    pub(super) fn new(redact: Arc<dyn Fn(&str) -> String + Send + Sync>) -> Self {
         Self {
             redact,
             settled: String::new(),
@@ -185,7 +204,7 @@ impl StderrTail {
         }
     }
 
-    fn push(&mut self, bytes: &[u8]) {
+    pub(super) fn push(&mut self, bytes: &[u8]) {
         let bytes = if self.skipping {
             match bytes.iter().position(|&b| b == b'\n') {
                 Some(at) => {
@@ -226,7 +245,7 @@ impl StderrTail {
         self.settled = trim_tail_utf8(&self.settled, MAX_STDERR_BYTES);
     }
 
-    fn finish(mut self) -> String {
+    pub(super) fn finish(mut self) -> String {
         let last = std::mem::take(&mut self.pending);
         self.settled.push_str(&(self.redact)(&String::from_utf8_lossy(&last)));
         trim_tail_utf8(&self.settled, MAX_STDERR_BYTES).trim().to_string()

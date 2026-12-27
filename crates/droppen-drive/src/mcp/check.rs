@@ -8,17 +8,13 @@
 //! caller-provided exact-value + pattern redactor before being returned or
 //! stored.
 
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gotcha::axum::http::header::{HeaderName, HeaderValue};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
-use droppen_base::process_env::{apply_env, clean_env, resolve_on_path};
 use droppen_base::text::clip;
 use droppen_base::time::iso8601;
 
@@ -27,6 +23,9 @@ use super::store::{
     sanitize_url_for_log, McpServer, McpServerCheck, McpServerCheckState, McpTransport, MAX_CHECK_TOOLS,
     MAX_CHECK_WORD, MAX_HEADER_VALUE,
 };
+
+mod stdio;
+use stdio::check_stdio;
 
 /// MCP protocol version advertised during connectivity checks.
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
