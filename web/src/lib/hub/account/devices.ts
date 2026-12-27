@@ -110,3 +110,14 @@ export function refusalOf(error: unknown): Refusal | null {
   if (hubErrorKind(error) === "emailSignInOff") return "denied";
   return null;
 }
+
+/**
+ * {@link refusalOf}, of the answer to an ordinary request rather than to a
+ * sign-in: the hub may turn a device away whose session is good still, and
+ * then asking again never helps. Not a 401: whether that session is over is
+ * for its renewal to find out (`AccountSession.renewAfter401`), which a
+ * moment offline leaves open.
+ */
+export function turnedAwayBy(error: unknown): Refusal | null {
+  return error instanceof HubApiError && error.status === 401 ? null : refusalOf(error);
+}

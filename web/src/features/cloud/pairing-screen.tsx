@@ -98,6 +98,7 @@ function useResponder(account: CloudAccount, startMode: Mode): { responder: Pair
         return account.chain;
       },
       storeUserKeys: (keys) => account.storeUserKeys(keys),
+      turnedAway: (error) => account.turnedAway(error),
       // Keys mailed to it (purpose 1) only for a device that trusted this account before:
       // one that never pinned it takes keys from a delivery MAC'd with this screen's secret alone.
       adopted: account.pinned

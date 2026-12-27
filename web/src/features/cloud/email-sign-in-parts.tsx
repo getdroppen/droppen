@@ -14,11 +14,11 @@ export const mainButton = cn(primary, tall);
 export const sideButton = cn(secondary, tall);
 export const plainButton = cn(quiet, tall);
 
-/** An e-mail address on a line of its own, as "check your e-mail" shows one. */
+/** An e-mail address on a line of its own, as "check your e-mail" shows one: left to right whatever script it is in, its characters' direction kept to itself. */
 export function AddressLine({ address, testId }: { address: string; testId?: string }) {
   return (
     <div data-testid={testId} className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-xs break-all text-fg">
-      {address}
+      <bdi dir="ltr">{address}</bdi>
     </div>
   );
 }

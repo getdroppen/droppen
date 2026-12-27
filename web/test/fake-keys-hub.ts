@@ -168,7 +168,7 @@ export class FakeKeysHub {
   /**
    * Whether the hub signs in by e-mail. Off, it refuses (403) its routes and
    * whatever came of a link before: its login session, and the device it
-   * registered until the chain names it, a renewal of whose session too.
+   * registered until it is active in the chain, a renewal of whose session too.
    */
   linksOn = true;
   /** Mail posts per sender, by time (the 120/min cap). */
@@ -471,7 +471,7 @@ export class FakeKeysHub {
 
   /** Off for `device`: it came of a link, and the chain does not name it. */
   private linkedOut(device: string): boolean {
-    return !this.linksOn && this.linkDevices.has(device) && !this.state?.deviceRecord(device);
+    return !this.linksOn && this.linkDevices.has(device) && !this.state?.device(device);
   }
 
   private newToken(who: Who, ttlMs: number): { token: string; expiresMs: number } {

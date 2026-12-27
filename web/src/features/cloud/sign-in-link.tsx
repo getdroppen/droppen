@@ -4,7 +4,7 @@ import { CircleNotchIcon } from "@phosphor-icons/react";
 import { PrefsControls } from "@/components/prefs-controls";
 import type { CloudAccount } from "@/lib/hub/account";
 import { type HubApi, type HubSession, loadSession, type SignedIn } from "@/lib/hub/api";
-import { type LinkTrouble, linkTrouble, lookAtLink, redeemLink, sameAddress, signedInHere } from "@/lib/hub/email-sign-in";
+import { type LinkTrouble, linkTrouble, lookAtLink, redeemLink, sameAddress, type SignedInHere, signedInHere } from "@/lib/hub/email-sign-in";
 import { uaLabel } from "@/lib/hub/ua-label";
 import { isStandalone } from "@/lib/install";
 import { forgetSignInLink, markSignInLink } from "@/lib/sign-in-link-boot";
@@ -114,6 +114,9 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
     if (token === null) return;
     const mine = ++run.current;
     const over = () => run.current !== mine;
+    // Whatever a click before this was at is not this look's: its answer is dropped as it comes.
+    working.current = false;
+    setBusy(false);
     setStep({ kind: "looking" });
     setError(null);
     let email: string;
@@ -129,25 +132,29 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
       return;
     }
     const kept = loadSession();
-    seen.current = kept?.token ?? null;
+    let opened: CloudAccount | undefined;
+    let here: SignedInHere | null = null;
     try {
-      const here = await signedInHere(kept, latest.current.open);
-      if (over()) return;
-      // Opening the kept sign-in may renew it: its session now is the one this page saw.
-      seen.current = loadSession()?.token ?? null;
-      if (here.kind === "nobody") setStep({ kind: "confirm", email });
-      else if (here.kind === "app") setStep({ kind: "unsure" });
-      else if (sameAddress(here.email, email)) setStep({ kind: "same", email, waiting: here.waiting });
-      else setStep({ kind: "other", email, here: here.email, account: here.account });
+      here = await signedInHere(kept, async (session) => (opened = await latest.current.open(session)));
     } catch (err) {
       console.warn("sign-in link: could not check who this browser is signed in as:", err);
-      if (!over()) setStep({ kind: "unsure" });
     }
+    if (over()) return;
+    // Opening the kept sign-in may renew its session, which is then the one seen here. Any other is another tab's
+    // doing meanwhile, and what was found is not of it.
+    const now = loadSession()?.token ?? null;
+    if (now !== (kept?.token ?? null) && now !== opened?.session.token) return void look();
+    seen.current = now;
+    if (!here || here.kind === "app") setStep({ kind: "unsure" });
+    else if (here.kind === "nobody") setStep({ kind: "confirm", email });
+    else if (sameAddress(here.email, email)) setStep({ kind: "same", email, waiting: here.waiting });
+    else setStep({ kind: "other", email, here: here.email, account: here.account });
   }, [api, token, hold, refused]);
 
   useEffect(() => {
     if (token === null) return;
     markSignInLink(true);
+    setFailures(null);
     void look();
     return () => {
       run.current++;
@@ -162,18 +169,27 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
     return () => clearTimeout(timer);
   }, [usable, busy, refused]);
 
+  /** Whether another tab signed this browser in, or out, since the page looked. */
+  const changedSince = () => (loadSession()?.token ?? null) !== seen.current;
+
   const signIn = async () => {
     if (working.current || token === null) return;
-    // Signed in in another tab since: look again before anything is used.
-    if ((loadSession()?.token ?? null) !== seen.current) return look();
+    // Look again before anything is used.
+    if (changedSince()) return look();
+    const mine = run.current;
     working.current = true;
     setBusy(true);
     setError(null);
     try {
       const session = await redeemLink(api, token);
+      // Another link opened here meanwhile: the page is about that one now.
+      if (run.current !== mine) return;
+      // Another tab signed in meanwhile: this sign-in would take that one's place unasked.
+      if (changedSince()) return look();
       // Used: nothing here may use it again, and the page goes on.
       return onSignedIn(session);
     } catch (err) {
+      if (run.current !== mine) return;
       const why = linkTrouble(err);
       if (why.kind === "rate") hold(why.retryAfterMs ?? RATE_WAIT_MS);
       if (why.kind === "invalid" || why.kind === "used" || why.kind === "off" || why.kind === "address" || why.kind === "human") refused(why);
@@ -186,15 +202,21 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
   /** Out of the account this browser is in, its keys kept as any sign-out keeps them; then the link's own question. */
   const leave = async (account: CloudAccount, email: string) => {
     if (working.current) return;
+    const mine = run.current;
     working.current = true;
     setBusy(true);
     await signOut(account, undefined, {
       finish: (result) => {
+        // Another link opened here meanwhile: the page is about that one now.
+        if (run.current !== mine) return;
         setFailures(result.failures.length ? result.failures : null);
-        seen.current = loadSession()?.token ?? null;
+        // Another tab signed in meanwhile, which this sign-out leaves alone: who that is comes first.
+        if (loadSession()) return void look();
+        seen.current = null;
         setStep({ kind: "confirm", email });
       },
     });
+    if (run.current !== mine) return;
     working.current = false;
     setBusy(false);
   };

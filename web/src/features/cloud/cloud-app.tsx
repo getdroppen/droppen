@@ -434,6 +434,8 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
 
   /** From the sign-in pages on into the app with `session`. */
   const goOnAs = (session: HubSession) => {
+    // What it reads may be kept here again, if this page signed out of another account first (a sign-in link's does).
+    cacheUnseal();
     // The app's router knows no `/signin`: it starts at its start (a deep link keeps its path).
     if (isAuthPath(location.pathname)) goPublic(APP_PATH, { replace: true });
     setPhase({ kind: "boot" });
@@ -579,8 +581,6 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             open={openKept}
             onSignedIn={(session) => {
               forgetSignInLink();
-              // A new sign-in: what it reads may be kept here again, if this page signed out of another account first.
-              cacheUnseal();
               linkSession.current = session;
               goOnAs(session);
             }}

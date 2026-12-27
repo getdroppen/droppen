@@ -5,7 +5,7 @@ import { PrefsControls } from "@/components/prefs-controls";
 import { cn } from "@/lib/cn";
 import type { CloudAccount } from "@/lib/hub/account";
 import type { HubApi, HubSession } from "@/lib/hub/api";
-import { askForLink, linkTrouble, pastedLinkToken } from "@/lib/hub/email-sign-in";
+import { askForLink, linkTrouble, pastedLinkToken, signInOver } from "@/lib/hub/email-sign-in";
 import { watchSignInElsewhere } from "@/lib/hub/sign-in-elsewhere";
 import { isIos, isStandalone } from "@/lib/install";
 import { AddressLine, mainButton, plainButton, RATE_WAIT_MS, sideButton, troubleText, useHold, useStepTitle } from "./email-sign-in-parts";
@@ -85,7 +85,12 @@ export function EmailSignInScreen({
     return watchSignInElsewhere({
       onHeard: setElsewhere,
       isIn: async (session) => {
-        const account = await latest.current.open(session);
+        const account = await latest.current.open(session).catch((error: unknown) => {
+          // Over: no more to ask about it. A new sign-in is heard of.
+          if (signInOver(error)) return null;
+          throw error;
+        });
+        if (!account) return false;
         try {
           return account.standing === "active" && !account.refusal && account.forked === null && !(await account.lacksKeys());
         } finally {

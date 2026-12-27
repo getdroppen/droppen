@@ -123,6 +123,34 @@ test("another link opened in the same tab replaces the first, and the page is to
   assert.equal(told, 2);
 });
 
+test("in a page whose address cannot be written, opened with a link or given one later: nothing is kept, and nothing fails", async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const names = ["window", "location", "history"];
+  const before = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
+  let changed: (() => void) | undefined;
+  let refused = 0;
+  const put = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  try {
+    put("window", { addEventListener: (type: string, fn: () => void) => void (type === "hashchange" && (changed = fn)) });
+    put("location", { pathname: "/signin", search: "", hash: `#t=${TOKEN}` });
+    put("history", {
+      state: null,
+      replaceState() {
+        refused++;
+        throw new Error("The operation is insecure.");
+      },
+    });
+    const framed = (await import(`../src/lib/sign-in-link-boot.js?framed`)) as typeof import("../src/lib/sign-in-link-boot.js");
+    assert.equal(refused, 1);
+    assert.ok(changed, "it listens for another link");
+    assert.doesNotThrow(() => changed!());
+    assert.equal(refused, 2);
+    assert.equal(framed.pendingSignInLink(), null);
+  } finally {
+    names.forEach((name, i) => (before[i] ? Object.defineProperty(globalThis, name, before[i]!) : delete g[name]));
+  }
+});
+
 test("the page takes it before anything else runs: among the first imports of main.tsx, and importing nothing itself", () => {
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
   const imports = [...read("../src/main.tsx").matchAll(/^import (?:[^"]*? from )?"([^"]+)";/gm)].map((m) => m[1]);

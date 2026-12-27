@@ -32,6 +32,8 @@ test("what of cloud mode the local app's boot may not hold, and the few modules 
     "/w/web/src/plugins/cloud-bridge.ts",
     "/w/web/src/i18n/lang-cloud-zh-CN.ts",
     "/w/web/src/i18n/cloud-devices.zh-CN.ts",
+    "/w/web/src/i18n/email-sign-in.ts",
+    "/w/web/src/i18n/email-sign-in.ja.ts",
   ]) {
     assert.ok(cloudCode(id), id);
   }

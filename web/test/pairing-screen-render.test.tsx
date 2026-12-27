@@ -201,6 +201,7 @@ function browser(opts: { registeredAgoMs: number | null; openPairing?: () => Pro
     standing: opts.again ? "active" : "absent",
     isAdmin: opts.isAdmin ?? false,
     pairing: false,
+    turnedAway: () => false,
   };
   return { account: account as unknown as CloudAccount, calls };
 }

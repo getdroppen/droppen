@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AccountError, CloudAccount } from "../src/lib/hub/account.js";
 import { HubApi, HubApiError, type HubSession, knownClientKey } from "../src/lib/hub/api.js";
-import { askEmailSignIn, askForLink, linkTrouble, lookAtLink, pastedLinkToken, redeemLink, sameAddress, signedInHere } from "../src/lib/hub/email-sign-in.js";
+import { askEmailSignIn, askForLink, linkTrouble, lookAtLink, pastedLinkToken, redeemLink, sameAddress, signedInHere, signInOver } from "../src/lib/hub/email-sign-in.js";
 
 const TOKEN = "v1.AbC-123.1790000000000.tagTAG_-9";
 const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -78,6 +78,49 @@ test("a hub that does not say whose link it is gives nothing to say yes to", asy
   await assert.rejects(lookAtLink(hub(() => answer(200, { expires_in_ms: 5 })).api, TOKEN), (e) => e instanceof HubApiError && e.code === "bad_sign_in_link");
 });
 
+/** What no address is: the page would say it as whose account this is. */
+const NO_ADDRESS = [
+  "",
+  "   ",
+  "Click sign in to go on",
+  "someone@example.test, then click sign in",
+  "someone",
+  "@example.test",
+  "someone@",
+  "someone@example.test@example.test",
+  "some\u00a0one@example.test",
+  "someone@example.test\nclick",
+  "some\u0000one@example.test",
+  "some\u007fone@example.test",
+  "some\u0085one@example.test",
+  // Turned about: drawn as another address than it is.
+  ...["\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069"].map((turn) => `${turn}someone@example.test`),
+  `${"a".repeat(255 - "@example.test".length)}@example.test`,
+  `${"a".repeat(100_000)}@example.test`,
+];
+/** Addresses all the same: of any script, and as long as one may be. */
+const ADDRESSES = [
+  "someone@example.test",
+  "a.b!#$%&'*+-/=?^_`{|}~z@example.test",
+  "josé.müller@exämple.test",
+  "用户@例子.测试",
+  "пользователь@пример.испытание",
+  "مستخدم@مثال.اختبار",
+  "उपयोगकर्ता@उदाहरण.परीक्षा",
+  "me@xn--bcher-kva.example",
+  `${"a".repeat(254 - "@example.test".length)}@example.test`,
+];
+
+test("words, a page full of them or characters that turn the text about are not whose link it is; an address of any script is", async () => {
+  const look = (email: unknown) => lookAtLink(hub(() => answer(200, { email, expires_in_ms: 60_000 })).api, TOKEN);
+  for (const email of NO_ADDRESS) await assert.rejects(look(email), (e) => e instanceof HubApiError && e.code === "bad_sign_in_link" && linkTrouble(e).kind === "unavailable", JSON.stringify(email.slice(0, 60)));
+  for (const email of ADDRESSES) assert.equal((await look(email)).email, email);
+});
+
+test("a link the hub says has no time left does not work any more", async () => {
+  for (const left of [0, -5]) await assert.rejects(lookAtLink(hub(() => answer(200, { email: "someone@example.test", expires_in_ms: left })).api, TOKEN), (e) => linkTrouble(e).kind === "invalid");
+});
+
 test("each refusal is what it means for the person, never the hub's words", () => {
   const of = (status: number, code: string, extra: Partial<HubApiError> = {}) => linkTrouble(Object.assign(new HubApiError(status, code, "in the hub's own words"), extra));
   assert.deepEqual(of(404, "sign_in_link_invalid"), { kind: "invalid" });
@@ -96,6 +139,15 @@ test("a link pasted into the page: its token, on whatever host, and nothing else
   const link = `https://my.example.test/signin#t=${TOKEN}`;
   for (const text of [link, `  ${link}\n`, `<${link.replace("my.", "other.")} `, `Sign in to Droppen: ${link} (15 minutes)`, `/signin#x=1&t=${TOKEN}`, link.replace(TOKEN, encodeURIComponent(TOKEN))]) assert.equal(pastedLinkToken(text), TOKEN, text);
   for (const text of ["", "hello", "https://my.example.test/signin", "https://my.example.test/signin#t=", "https://my.example.test/signin#t=nope", TOKEN, `https://my.example.test/signin?t=${TOKEN}`]) assert.equal(pastedLinkToken(text), null, text);
+});
+
+test("a link pasted with the mail's text round it: what stands right behind it is not of it, and another `#` before it is not it", () => {
+  const link = `https://my.example.test/signin#t=${TOKEN}`;
+  for (const behind of [">", ".", ",", ")", "]", '"', "'", ">.", "。", "）", "」", "&utm=1", ">\nThe link works for 15 minutes."]) assert.equal(pastedLinkToken(`<${link}${behind}`), TOKEN, behind);
+  for (const before of ["#123 ", "Re: ticket #123, #456: ", "#", "https://mail.example.test/#inbox\n", "https://mail.example.test/#t=1\n", "see #5:"]) assert.equal(pastedLinkToken(before + link), TOKEN, before);
+  assert.equal(pastedLinkToken(`# Sign in\n\n[Sign in](${link}). Not you? Close it.\n\n#droppen\n`), TOKEN);
+  // Cut short or run on, it is still no link; and never one the hub would not take for its length.
+  for (const text of ["#1 #2 #t=nope", `#t=v1.a.1.${"b".repeat(200)}`, `#t=v1.${"a".repeat(65)}.1.b`, "#t=v1.a.1.>"]) assert.equal(pastedLinkToken(text), null, text);
 });
 
 test("two spellings of one address are one account's", () => {
@@ -151,4 +203,22 @@ test("a state with a page of its own is left to that page, and one that cannot b
   const { it, stopped } = account({ api: { me: () => Promise.reject(new TypeError("Failed to fetch")) } });
   await assert.rejects(signedInHere(kept, async () => it));
   assert.equal(stopped(), 1, "stopped all the same");
+});
+
+test("an account the hub does not say the address of, or says anything else for, is not told: no answer either", async () => {
+  for (const address of [null, ...NO_ADDRESS]) {
+    const { it, stopped } = account({ api: { me: async () => ({ email: { address } }) } });
+    await assert.rejects(signedInHere(kept, async () => it), HubApiError, JSON.stringify(address?.slice(0, 60)));
+    assert.equal(stopped(), 1);
+  }
+  for (const address of ADDRESSES) {
+    const here = await signedInHere(kept, async () => account({ api: { me: async () => ({ email: { address } }) } }).it);
+    assert.equal(here.kind === "in" && here.email, address);
+  }
+});
+
+test("a kept sign-in is over when the hub or this browser says so, not when it cannot be told", () => {
+  assert.equal(signInOver(new AccountError("refused", "sign in again")), true);
+  assert.equal(signInOver(new HubApiError(401, "unauthorized", "")), true);
+  for (const error of [new AccountError("fork", "another history"), new HubApiError(401, "clock_skew", ""), new HubApiError(403, "email_sign_in_off", ""), new HubApiError(503, "unavailable", ""), new TypeError("Failed to fetch")]) assert.equal(signInOver(error), false, String(error));
 });

@@ -40,7 +40,7 @@ let hub = new FakeKeysHub();
 /** Every request the page made: `"<METHOD> <path>"` and its body, in order. */
 let sent: { what: string; body: unknown }[] = [];
 /** Answers a request in the hub's place (a dropped connection, a refusal), when it returns or throws something. */
-let meddle: ((what: string) => Response | Promise<Response> | undefined) | null = null;
+let meddle: ((what: string) => Response | Promise<Response | undefined> | undefined) | null = null;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   // The typed client hands over a whole `Request`; the rest of the page, a URL and its options.
@@ -71,6 +71,7 @@ const { loadSession, saveSession, clearSession } = await import("../src/lib/hub/
 const { CloudAccount } = await import("../src/lib/hub/account.js");
 const { CloudApp } = await import("../src/features/cloud/cloud-app.js");
 const { candidateFromOffer } = await import("../src/lib/hub/pairing.js");
+const { cacheSealed, cacheUnseal } = await import("../src/lib/local-cache.js");
 const boot = await import("../src/lib/sign-in-link-boot.js");
 
 type Store = InstanceType<typeof MemoryKeyStore>;
@@ -83,6 +84,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   boot.forgetSignInLink();
+  cacheUnseal();
   window.history.replaceState(null, "", "/");
 });
 afterEach(async () => {
@@ -314,6 +316,8 @@ test("signed in to another account: it stops and says both; signing out goes on 
   await open(link(token), store);
   await until(() => at("link-leave"), "which of the two");
   assert.equal(at("link-here")!.textContent, "someone@example.test");
+  // Left to right whatever script an address is in, and apart from the text round it.
+  for (const id of ["link-here", "link-address"]) assert.equal(at(id)!.querySelector("bdi")?.getAttribute("dir"), "ltr", id);
   assert.equal(at("link-address")!.textContent, "another@example.test");
   assert.equal(asked(REDEEM), 0);
   await click(at("link-leave"));
@@ -324,6 +328,149 @@ test("signed in to another account: it stops and says both; signing out goes on 
   assert.equal(asked(REDEEM), 0, "signing out does not sign in");
   await click(at("link-sign-in"));
   await until(() => asked(REDEEM) === 1, "then it does");
+});
+
+test("signed in anew from another tab since it said both: signing out here leaves that sign-in alone, and says who is in now", async () => {
+  const store = new MemoryKeyStore();
+  const before = await signedInBefore(store, true);
+  await open(link(hub.sendLink("another@example.test")), store);
+  await until(() => at("link-leave"), "which of the two");
+  // The other tab: out, and in again.
+  await before.life.end();
+  clearSession();
+  await signedInBefore(store, false);
+  const theirs = loadSession()!.token;
+  assert.notEqual(theirs, before.session.token);
+  sent = [];
+  await click(at("link-leave"));
+  await until(() => asked(LOOK) === 1 && at("link-leave"), "looked again, and still which of the two");
+  assert.equal(at("link-sign-in"), null, "no signing in over it");
+  assert.equal(loadSession()?.token, theirs);
+  assert.equal(asked(REDEEM), 0);
+  // Said now of the sign-in that is there: that one may be left.
+  assert.equal((at("link-leave") as HTMLButtonElement).disabled, false);
+  await click(at("link-leave"));
+  await until(() => at("link-sign-in"), "the question", 15_000);
+  assert.equal(loadSession(), null);
+});
+
+test("signed in from another tab while the page finds out who is in: it finds out anew, and does not take that sign-in for the one it saw", async () => {
+  await someoneElse();
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, false);
+  // The sign-in kept here is over: found alone, it is nobody.
+  hub.passwordChanged();
+  // The other tab's word of it comes late, or never (a browser without the channel).
+  const channel = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel")!;
+  Object.defineProperty(globalThis, "BroadcastChannel", { ...channel, value: undefined });
+  try {
+    const chain = held("GET /v1/chain");
+    await open(link(hub.sendLink()), store);
+    await until(() => chain.asked, "finding out");
+    await signedInBefore(store, false);
+    const theirs = loadSession()!.token;
+    chain.go();
+    await until(() => at("link-unused") ?? at("link-sign-in") ?? at("link-unsure"), "who is in");
+    assert.equal(heading(), "this browser already waits to be let in");
+    assert.equal(at("link-sign-in"), null);
+    assert.equal(loadSession()?.token, theirs);
+    assert.equal(asked(LOOK), 2);
+    assert.equal(asked(REDEEM), 0);
+  } finally {
+    Object.defineProperty(globalThis, "BroadcastChannel", channel);
+  }
+});
+
+/** `what` held back until the returned function is called; `asked`: whether it came. */
+function held(what: string) {
+  let go!: () => void;
+  const gate = new Promise<undefined>((resolve) => (go = () => resolve(undefined)));
+  const it = { asked: false, go };
+  meddle = (path) => {
+    if (path !== what || it.asked) return undefined;
+    it.asked = true;
+    return gate;
+  };
+  return it;
+}
+/** Another link pressed in the mail, which this tab takes. */
+const another = async (email: string) => {
+  window.history.replaceState(window.history.state, "", link(hub.sendLink(email)));
+  await act(async () => boot.captureSignInLink(window.location, window.history));
+};
+
+test("another tab signs in while the link is being used: that sign-in is not taken the place of", async () => {
+  await someoneElse();
+  const store = await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  const use = held(REDEEM);
+  await click(at("link-sign-in"));
+  await until(() => use.asked, "on its way");
+  await signedInBefore(store, false);
+  const theirs = loadSession()!.token;
+  use.go();
+  await until(() => at("link-invalid"), "looked again: the link is used");
+  assert.match(container.textContent!, /This browser is signed in already\./);
+  assert.equal(at("link-ask-again"), null);
+  assert.equal(loadSession()?.token, theirs);
+  assert.equal(asked(REGISTER), 0);
+});
+
+test("another link opened while the first is being used: the first's answer signs nobody in, and the second waits for a click", async () => {
+  await someoneElse();
+  await open(link(hub.sendLink("first@example.test")));
+  await until(() => at("link-sign-in"), "the question");
+  const use = held(REDEEM);
+  await click(at("link-sign-in"));
+  await until(() => use.asked, "on its way");
+  await another("second@example.test");
+  await until(() => at("link-address")?.textContent === "second@example.test", "the second");
+  use.go();
+  await act(async () => sleep(50));
+  assert.equal(at("link-address")?.textContent, "second@example.test");
+  assert.equal((at("link-sign-in") as HTMLButtonElement).disabled, false, "and can be used");
+  assert.equal(asked(REGISTER), 0);
+  assert.equal(loadSession(), null);
+});
+
+test("another link opened while the page signs out of an account: the question is about that link's account", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  await open(link(hub.sendLink("first@example.test")), store);
+  await until(() => at("link-leave"), "which of the two");
+  const out = held("POST /v1/logout");
+  await click(at("link-leave"));
+  await until(() => out.asked, "on its way");
+  await another("second@example.test");
+  await until(() => at("link-address")?.textContent === "second@example.test", "the second");
+  out.go();
+  await act(async () => sleep(50));
+  assert.equal(at("link-address")?.textContent, "second@example.test");
+  assert.equal((at("link-sign-in") as HTMLButtonElement).disabled, false, "and can be used");
+});
+
+test("signed out of the other account here, then in with the password: this browser keeps offline copies again", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  await open(link(hub.sendLink("another@example.test")), store);
+  await until(() => at("link-leave"), "which of the two");
+  await click(at("link-leave"));
+  await until(() => at("link-sign-in"), "the question", 15_000);
+  assert.equal(cacheSealed(), true, "nothing of the account it left is written back");
+  await click(at("link-other-way"));
+  await until(() => container.querySelector('input[type="password"]'), "the sign-in page");
+  assert.equal(cacheSealed(), true, "nobody is in yet");
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  for (const [kind, value] of [["email", "someone@example.test"], ["password", "a password"]] as const) {
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>(`input[type="${kind}"]`)!;
+      setValue.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  }
+  await act(async () => void container.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+  await until(() => at("devices-title"), "the account, open");
+  assert.equal(cacheSealed(), false);
 });
 
 test("signed in to another account and staying: the link is left as it is", async () => {
@@ -483,6 +630,48 @@ test("a browser a link registered, turned away once links are off, is not shut o
   assert.notEqual(again.deviceId, before);
   assert.equal(again.standing, "absent", "a new device, which waits as any does");
   again.stopSession();
+});
+
+test("links switched off, or the device turned away, while the page waits to be let in: said on the app's own page, not as a pairing to start again", async () => {
+  await someoneElse();
+  for (const [name, turn] of [
+    ["off", () => void (hub.linksOn = false)],
+    ["removed", () => void (meddle = (what) => (what === "GET /v1/mailbox" ? hub.json(403, { error: "device_removed", message: "not on the chain" }) : undefined))],
+  ] as const) {
+    hub.linksOn = true;
+    const store = await open(link(hub.sendLink()));
+    await until(() => at("link-sign-in"), `${name}: the question`);
+    await click(at("link-sign-in"));
+    await until(() => /RHP1-[A-Z2-7]+/.test(container.textContent!), `${name}: waiting to be let in`);
+    turn();
+    await until(() => at("device-refused"), name);
+    assert.equal(at("device-refused")!.textContent, "signed out before it was added to the account", name);
+    assert.doesNotMatch(container.textContent!, /start again|pairing stopped/, name);
+    assert.equal(loadSession(), null);
+    assert.ok(await store.get("life/v1").then((v) => v === undefined), `${name}: its sign-in is over`);
+    await close();
+    clearSession();
+    meddle = null;
+  }
+});
+
+test("links switched off while a device waits out the recovery words' day: said too, not waited through in silence", async () => {
+  const first = await hub.device();
+  const words = (await first.createGenesis(true))!;
+  const store = await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  await until(() => heading() === "add this browser to your account", "waiting to be let in");
+  await close();
+  const kept = await CloudAccount.open(hub.api(), loadSession()!, store, { origin: HUB_ORIGIN, onSession: saveSession, lifeHints: null });
+  await kept.recover(words.join(" "));
+  assert.equal(kept.standing, "pending");
+  kept.stopSession();
+  await open("/sessions", store);
+  await until(() => heading() === "waiting for approval", "the day's wait");
+  hub.linksOn = false;
+  await until(() => at("device-refused"), "said", 10_000);
+  assert.equal(loadSession(), null);
 });
 
 test("too many tries, no connection and a human check: each in words, the first two tried again on this page", async () => {

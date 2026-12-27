@@ -346,6 +346,33 @@ test("signed in in another tab of this browser: this page says so and does not g
   assert.deepEqual(did, []);
 });
 
+test("a sign-in that is over is asked about once, not again and again; one that cannot be told is asked about again", async () => {
+  const { AccountError } = await import("../src/lib/hub/account.js");
+  const { HubApiError } = await import("../src/lib/hub/api.js");
+  const tries = async (error: unknown) => {
+    let opened = 0;
+    const warned: unknown[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => void warned.push(args);
+    try {
+      await toSent(hub().api, surroundings({ open: () => (opened++, Promise.reject(error)) }).links);
+      saveSession({ account: "a-1", token: "ds-1", expiresMs: Date.now() + 60_000, device: "d-1" });
+      window.dispatchEvent(new window.StorageEvent("storage", { key: "rh.hub.session" }));
+      await until(() => opened === 1, "looked");
+      await act(async () => sleep(30));
+    } finally {
+      console.warn = warn;
+      clearSession();
+      await gone();
+    }
+    // A look that failed is said in the console, and put off to be tried again (`sign-in-elsewhere.test.ts`).
+    return warned.length > 0;
+  };
+  assert.equal(await tries(new AccountError("refused", "sign in again")), false);
+  assert.equal(await tries(new HubApiError(401, "unauthorized", "")), false);
+  assert.equal(await tries(new TypeError("Failed to fetch")), true);
+});
+
 test("and goes on as soon as the browser is in: told by the other tab, or by the person who closed it", async () => {
   const account = { refusal: null, forked: null, standing: "active", lacksKeys: async () => false, stopSession: () => undefined };
   const inIt = surroundings({ open: async () => account as never });

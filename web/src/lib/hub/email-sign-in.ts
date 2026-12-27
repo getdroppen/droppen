@@ -91,26 +91,33 @@ export function useEmailSignIn(ask = true): { on: boolean; turnOff: () => void }
 
 // ------------------------------------------------------------ the three calls
 
-/** The token of a link, as the hub makes it (`v1.<link>.<issued_ms>.<tag>`, at most 200 characters). */
-const LINK_TOKEN = /^v1\.[\x21-\x2d\x2f-\x7e]{1,64}\.\d{1,20}\.[A-Za-z0-9_-]{1,128}$/;
+/** What a link's token starts as, up to its end: as the hub makes it (`v1.<link>.<issued_ms>.<tag>`). */
+const LINK_START = /^v1\.[\x21-\x2d\x2f-\x7e]{1,64}\.\d{1,20}\.[A-Za-z0-9_-]+/;
+/** The longest token a link has. */
+const TOKEN_MAX = 200;
 
 const invalid = () => new HubApiError(404, "sign_in_link_invalid", "not a sign-in link");
 
 /** `token` if it may be a link's; else refused here as the hub would, which is not asked. */
 function mayBeLink(token: string): string {
-  if (token.length > 200 || !LINK_TOKEN.test(token)) throw invalid();
+  if (token.length > TOKEN_MAX || LINK_START.exec(token)?.[0] !== token) throw invalid();
   return token;
 }
 
 /**
  * The token of a link pasted into the page (`null`: there is none in it).
- * Only what follows its `#` is read: where the link leads does not matter,
- * the hub this page is signing in to says whether the token is any good.
+ * Only what follows a `#` is read: where the link leads does not matter,
+ * the hub this page is signing in to says whether the token is any good. It
+ * may come with the mail's text round it, which may have a `#` of its own,
+ * and with what the text or the mail program put right behind it (`>`, `.`,
+ * `)`, `。`): the token ends where no more of it can follow.
  */
 export function pastedLinkToken(text: string): string | null {
-  const fragment = /#(\S+)/.exec(text)?.[1];
-  const token = fragment === undefined ? null : tokenIn(fragment);
-  return token !== null && token.length <= 200 && LINK_TOKEN.test(token) ? token : null;
+  for (const [, fragment] of text.matchAll(/#([^\s#]+)/g)) {
+    const token = LINK_START.exec(tokenIn(fragment!) ?? "")?.[0];
+    if (token && token.length <= TOKEN_MAX) return token;
+  }
+  return null;
 }
 
 /**
@@ -123,14 +130,30 @@ export async function askForLink(api: Api, email: string): Promise<void> {
   await api.typed<Schemas["LinkAsked"]>((headers) => api.client.POST("/v1/login/email", { body, headers }));
 }
 
+/** The longest an e-mail address is. */
+const ADDRESS_MAX = 254;
+/** Two parts and one `@`, in any script, with nothing in them that is drawn as a gap, breaks the line or turns the text's direction. */
+const ADDRESS = /^[^@\s\p{Cc}\p{Bidi_Control}]+@[^@\s\p{Cc}\p{Bidi_Control}]+$/u;
+
+/**
+ * `value` if it can be an e-mail address, else `null`. The pages show it as
+ * whose account this is, which the person says yes to: words, or a page full
+ * of them, are no answer to that. It says nothing of whether the address is
+ * the true one: only the hub knows.
+ */
+function addressIn(value: string | null): string | null {
+  return value !== null && value.length <= ADDRESS_MAX && ADDRESS.test(value) ? value : null;
+}
+
 /** Whose account `token`'s link signs in to, and how much longer it works. Spends nothing. */
 export async function lookAtLink(api: Api, token: string): Promise<{ email: string; expiresInMs: number }> {
   const body: Schemas["LinkToken"] = { token: mayBeLink(token) };
   const r = await api.typed<Schemas["LinkOf"]>((headers) => api.client.POST("/v1/login/email/look", { body, headers }));
-  const email = str(r?.email);
+  const email = addressIn(str(r?.email));
   const expiresInMs = num(r?.expires_in_ms);
   // Whose account it is, is what the person says yes to: no answer to that, no sign-in.
-  if (!email || expiresInMs === null) throw new HubApiError(502, "bad_sign_in_link", "the hub's answer does not say whose link it is");
+  if (email === null || expiresInMs === null) throw new HubApiError(502, "bad_sign_in_link", "the hub's answer does not say whose link it is");
+  if (expiresInMs <= 0) throw invalid();
   return { email, expiresInMs };
 }
 
@@ -189,11 +212,17 @@ export type SignedInHere =
   /** Signed in, in a state the app has a page of its own for (removed, its keys unreadable, …). */
   | { kind: "app" };
 
+/** Whether opening a kept sign-in failed because that sign-in is over: opening it again fails the same. */
+export function signInOver(error: unknown): boolean {
+  if (error instanceof AccountError) return error.kind === "refused";
+  return error instanceof HubApiError && error.status === 401 && hubErrorKind(error) !== "clockSkew";
+}
+
 /**
  * Who `kept`, the session this browser kept, is signed in as. It is opened as
  * the app would open it (`open`), which registers nothing, and asked for its
  * own address; the account it hands back is stopped. Rejects while the hub
- * cannot be asked: that is no answer.
+ * cannot be asked, or does not say: that is no answer.
  */
 export async function signedInHere(kept: HubSession | null, open: (session: HubSession) => Promise<CloudAccount>): Promise<SignedInHere> {
   if (!kept) return { kind: "nobody" };
@@ -201,9 +230,8 @@ export async function signedInHere(kept: HubSession | null, open: (session: HubS
   try {
     account = await open(kept);
   } catch (error) {
+    if (signInOver(error)) return { kind: "nobody" };
     const kind = hubErrorKind(error);
-    // The sign-in it was kept under is over.
-    if ((error instanceof AccountError && error.kind === "refused") || (error instanceof HubApiError && error.status === 401 && kind !== "clockSkew")) return { kind: "nobody" };
     if (isNetworkError(error) || kind === "unavailable" || kind === "rate") throw error;
     return { kind: "app" };
   }
@@ -211,9 +239,9 @@ export async function signedInHere(kept: HubSession | null, open: (session: HubS
     // Refused before it was ever let in: that sign-in holds nothing, and a new one takes its place.
     if (account.refusal && account.refusal !== "deleted" && (account.chain ? account.standing === "absent" : !account.pinned)) return { kind: "nobody" };
     if (account.refusal || account.forked !== null || account.standing === "removed") return { kind: "app" };
-    const { email } = await account.api.me(account.session.token);
-    if (!email.address) return { kind: "app" };
-    return { kind: "in", email: email.address, waiting: account.chain !== null && account.standing !== "active", account };
+    const email = addressIn((await account.api.me(account.session.token)).email.address);
+    if (email === null) throw new HubApiError(502, "bad_me", "the hub's answer does not say whose account this is");
+    return { kind: "in", email, waiting: account.chain !== null && account.standing !== "active", account };
   } finally {
     account.stopSession();
   }

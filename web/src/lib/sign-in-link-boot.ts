@@ -100,10 +100,13 @@ export function onSignInLink(fn: () => void): () => void {
 }
 
 if (typeof window !== "undefined") {
-  try {
-    captureSignInLink();
-  } catch {
-    // No history to rewrite (a sandboxed frame): nothing is kept either.
-  }
-  window.addEventListener("hashchange", () => captureSignInLink());
+  const capture = () => {
+    try {
+      captureSignInLink();
+    } catch {
+      // No history to rewrite (a sandboxed frame): nothing is kept either.
+    }
+  };
+  capture();
+  window.addEventListener("hashchange", capture);
 }
