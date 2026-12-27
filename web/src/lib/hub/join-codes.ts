@@ -13,7 +13,7 @@
  */
 import { useEffect, useSyncExternalStore } from "react";
 import type { components } from "@/api/hub-schema";
-import { type HubApi, HubApiError, type Proof, type SignedIn } from "./api";
+import { type HubApi, HubApiError, hubErrorKind, type Proof, type SignedIn } from "./api";
 import { num, reauthBody, signedIn } from "./api-views";
 
 /** What a code's life at the hub looks like from the device that made it (`GET /v1/join-codes/{id}`). */
@@ -71,7 +71,7 @@ export async function rejectJoinCode(api: Api, session: string, id: string): Pro
 
 /** Whether `error`, the hub's answer to one of the calls that make, look at or use a code, says it takes none: switched off, or from before them. */
 export function joinCodesOff(error: unknown): boolean {
-  return error instanceof HubApiError && ((error.status === 403 && error.code === "join_codes_off") || (error.status === 404 && error.code !== "join_code_invalid"));
+  return error instanceof HubApiError && (hubErrorKind(error) === "joinCodesOff" || (error.status === 404 && error.code !== "join_code_invalid"));
 }
 
 /** Whether this hub takes join codes: `null`, not known (it did not answer, or was not asked). */

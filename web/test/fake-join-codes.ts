@@ -62,7 +62,9 @@ export class JoinHub extends FakeKeysHub {
       const answer = this.joins.handle(method, url.pathname, body, caller);
       const json = (a: { status: number; body?: unknown }) => new Response(a.body === undefined ? null : JSON.stringify(a.body), { status: a.status, headers: { "content-type": "application/json" } });
       if (answer) return json(answer);
-      const shut = caller?.kind === "device" ? this.joins.shut(caller.device) : null;
+      // Of the device's own requests, and of a session asked for with its keys: the hub knows it by its id either way.
+      const asks = caller?.kind === "device" ? caller.device : url.pathname === "/v1/session" ? (body as { device: string }).device : null;
+      const shut = asks !== null && url.pathname !== "/v1/logout" ? this.joins.shut(asks) : null;
       if (shut) return json(shut);
       if (method !== "POST" || url.pathname !== "/v1/devices") return base(input, init);
       const refused = caller ? this.joins.registering(token) : null;

@@ -508,6 +508,59 @@ test("codes switched off midway: both ends say so", async () => {
   await reaches(waiting.offer, "off");
 });
 
+test("codes switched off as the phone registers: it says so, not that somebody stopped it", async () => {
+  const { hub, code } = await shown();
+  const base = hub.fetch;
+  hub.fetch = async (input, init) => {
+    if (new URL(input, "https://hub.test").pathname === "/v1/session") hub.joins.mode = "off";
+    return base(input, init);
+  };
+  const phone = track(hub.phone(code));
+  await phone.look();
+  await phone.join();
+  assert.equal(hub.registrations.length, 2);
+  assert.equal((await reaches(phone, "stopped")).why, "off");
+});
+
+test("a phone left waiting by a code, and codes switched off since: signing in with the password makes it a new device, which can be added", async () => {
+  const { hub, computer, offer, code } = await shown();
+  const store = new MemoryKeyStore();
+  const phone = track(hub.phone(code, store));
+  await phone.look();
+  await phone.join();
+  await reaches(offer, "confirm");
+  const left = hub.registrations.at(-1)!;
+  // The page is gone before anybody confirmed: the browser is that device still.
+  phone.stop();
+  hub.joins.mode = "off";
+  const again = await hub.device("tok", store);
+  assert.notEqual(again.deviceId, left);
+  assert.equal(again.deviceId, hub.registrations.at(-1));
+  assert.equal(again.refusal, null);
+  assert.equal(again.standing, "absent");
+  again.stopSession();
+  // And it is let in the old way.
+  const added = await pairBrowser(hub, computer, { store });
+  assert.equal(added.standing, "active");
+});
+
+test("…and with the session it kept: signed out, said as such, and another code's link starts over", async () => {
+  const { hub, offer, code } = await shown();
+  const store = new MemoryKeyStore();
+  const phone = track(hub.phone(code, store));
+  await phone.look();
+  await phone.join();
+  await reaches(offer, "confirm");
+  const kept = { account: hub.account, token: [...hub.sessions].find(([, who]) => who.kind === "device" && who.device === hub.registrations.at(-1))![0], expiresMs: Date.now() + 60_000, device: hub.registrations.at(-1)! };
+  phone.stop();
+  hub.joins.mode = "off";
+  const open = (session: typeof kept) => CloudAccount.open(hub.api(), session, store, { origin: HUB_ORIGIN, ...browserOf(store) });
+  const account = await open(kept);
+  assert.equal(account.refusal, "denied");
+  const here = await whoIsHere({ api: hub.api(), store, code, open, wipe: async (a) => a.stopSession(), storage: browserStorage(store), kept });
+  assert.equal(here.kind, "nobody", "not stuck on a sign-in that is over");
+});
+
 // ---- the phone and the network
 
 test("every refusal the phone can get has its own end", async () => {

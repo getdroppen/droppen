@@ -469,7 +469,7 @@ export class JoinOffer {
     } catch (error) {
       if (shown.over.signal.aborted) return;
       if (error instanceof HubApiError && error.status === 409 && error.code === "in_chain") return this.finish(shown, { kind: "inChain", device: shown.device });
-      if (error instanceof HubApiError && error.code === "join_codes_off") return this.switchedOff(shown);
+      if (hubErrorKind(error) === "joinCodesOff") return this.switchedOff(shown);
       // Offline: the poll goes on, and its first answer tries once more (`stands`).
       if (!again && passing(error)) return this.set({ kind: "rejecting", offline: true });
       return this.set({ kind: "rejectFailed", error });

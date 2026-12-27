@@ -6,7 +6,7 @@
  * refusals (`CloudAccount` documents the methods it hands to these).
  */
 import { type ChainState, type DeviceKeys, DeviceKeysUnreadable, hex, type KeyStore, loadDeviceKeys, signHubLogin } from "@/lib/e2e";
-import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubApiError, type HubSession } from "../api";
+import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubApiError, hubErrorKind, type HubSession } from "../api";
 import { ClockSkewBackoff, clockSkewInfoFromError, isClockSkewError, noteAccountClockSkew } from "../clock-skew";
 import {
   type AccountStorage,
@@ -370,7 +370,8 @@ export async function openAccount<T extends OpenableAccount>(
     sessionFlow.resetClockSkew();
   } catch (error) {
     const refused = account.refusal ?? refusalOf(error);
-    if (!refused) throw error;
+    // A phone joining by a code just now has its own page, which says that codes were switched off.
+    if (!refused || (opts.newDevice && hubErrorKind(error) === "joinCodesOff")) throw error;
     account.setRefusal(refused);
     if (loginToken) {
       try {

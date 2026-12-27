@@ -73,6 +73,8 @@ export function errorText(error: unknown): string {
       return t("the hub says this device was removed from the account");
     case "emailUnverified":
       return t("verify this account's e-mail first: open the link we sent you");
+    case "joinCodesOff":
+      return t("Joining by QR code is not available right now.");
     case "rate":
       return retryText(error);
     case "deviceRate":

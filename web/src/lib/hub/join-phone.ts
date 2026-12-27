@@ -293,7 +293,7 @@ export class JoinPhone {
     const { api } = account;
     const noted = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => (...args: A): Promise<R> =>
       call(...args).catch((error: unknown) => {
-        if (error instanceof HubApiError && error.code === "join_codes_off") this.off = true;
+        if (hubErrorKind(error) === "joinCodesOff") this.off = true;
         throw error;
       });
     const responder = new PairingResponder({
