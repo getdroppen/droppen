@@ -164,6 +164,54 @@ function makeTurn(turn: number) {
   ];
 }
 
+const nativeRaf = globalThis.requestAnimationFrame;
+
+function freezeIntervals(t: test.TestContext) {
+  // jsdom implements requestAnimationFrame on top of Node's setInterval; if
+  // setInterval is mocked while jsdom's rAF runs, resetting mock timers drops
+  // jsdom's internal interval without decrementing its active-callback count,
+  // permanently wedging rAF for later tests. Route rAF through real setTimeout
+  // while ambient 1 Hz visual intervals (LiveDot, ActivityBar) are frozen.
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  const origWinRaf = window.requestAnimationFrame;
+  const origWinCaf = window.cancelAnimationFrame;
+  let nextId = 1;
+  const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  const shimRaf: typeof requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    timers.set(
+      id,
+      setTimeout(() => {
+        timers.delete(id);
+        cb(performance.now());
+      }, 16),
+    );
+    return id;
+  };
+  const shimCaf: typeof cancelAnimationFrame = (id) => {
+    const timer = timers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.delete(id);
+    }
+  };
+  globalThis.requestAnimationFrame = shimRaf;
+  globalThis.cancelAnimationFrame = shimCaf;
+  window.requestAnimationFrame = shimRaf;
+  window.cancelAnimationFrame = shimCaf;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  return () => {
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+    window.requestAnimationFrame = origWinRaf;
+    window.cancelAnimationFrame = origWinCaf;
+    t.mock.timers.reset();
+  };
+}
+
 async function actUntil(what: string, check: () => boolean, budgetMs = 5_000) {
   const deadline = Date.now() + budgetMs;
   while (!check()) {
@@ -242,30 +290,43 @@ async function mountSession(sessionId: string, style: "flat" | "bubble", initial
       questions: [],
     });
   });
+  // Wait until no React Query fetches are in flight, any scheduled animation
+  // frame (when unmocked) has run, and two consecutive turns produce zero new
+  // commits.
+  const settle = async (what = "session to settle", budgetMs = 5_000) => {
+    let settledTurns = 0;
+    const settleDeadline = Date.now() + budgetMs;
+    while (settledTurns < 2) {
+      if (Date.now() > settleDeadline) {
+        assert.fail(`timed out waiting for ${what} (isFetching=${qc.isFetching()})`);
+      }
+      const before = commits.length;
+      await React.act(async () => {
+        if (globalThis.requestAnimationFrame === nativeRaf) {
+          await new Promise<void>((r) => nativeRaf(() => r()));
+        } else {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      });
+      if (qc.isFetching() === 0 && commits.length === before) {
+        settledTurns++;
+      } else {
+        settledTurns = 0;
+      }
+    }
+  };
   // Wait for the transcript DOM, every mount-time React Query waterfall
   // (e.g. /api/prefs and /api/composer-prefs -> per-session composer-prefs /
   // /api/accounts/start), and any follow-up commits they schedule to settle.
   await actUntil("transcript mount", () => host.querySelector(".transcript-scroll") !== null);
-  let settledTurns = 0;
-  const settleDeadline = Date.now() + 5_000;
-  while (settledTurns < 2) {
-    if (Date.now() > settleDeadline) {
-      assert.fail(`timed out waiting for mount queries to settle (isFetching=${qc.isFetching()})`);
-    }
-    const before = commits.length;
-    await React.act(async () => void (await new Promise((r) => setTimeout(r, 10))));
-    if (qc.isFetching() === 0 && commits.length === before) {
-      settledTurns++;
-    } else {
-      settledTurns = 0;
-    }
-  }
+  await settle("mount queries");
   return {
     host,
     mux,
     subId,
     sig,
     commits,
+    settle,
     unmount: async () => {
       await React.act(async () => page.unmount());
       qc.clear();
@@ -389,16 +450,13 @@ test("StepGroup re-renders and updates its summary when externalResults changes"
 test("streaming deltas commit once, skip lastContentBottom while pinned, and state frames skip stick-to-bottom layoutEffect", async (t) => {
   const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
   const sessionId = "90000000-0000-0000-0000-000000000001";
-  // Freeze ambient 1 Hz visual intervals (LiveDot heartbeat, ActivityBar
-  // stopwatch) so wall-clock ticks cannot land mid-loop under CPU contention,
-  // while keeping setTimeout, microtasks, layout effects, and stores real.
-  t.mock.timers.enable({ apis: ["setInterval"] });
+  const restoreTimers = freezeIntervals(t);
   let view: Awaited<ReturnType<typeof mountSession>> | undefined;
   t.after(async () => {
     try {
       await view?.unmount();
     } finally {
-      t.mock.timers.reset();
+      restoreTimers();
     }
   });
   view = await mountSession(sessionId, "flat", initial, 0);
@@ -587,6 +645,7 @@ test("unpinned prepend anchoring preserves scroll offset after loading earlier h
       resolveHistory();
     });
     await actUntil("prepended history rendered", () => view.host.querySelector('[data-ti="56"]') !== null);
+    await view.settle("prepend anchor");
   } finally {
     transport.fetch = origFetch;
   }
@@ -852,7 +911,8 @@ test("shrinking a mounted BackgroundTaskPanel on a short transcript triggers aut
     });
     ro.trigger(scroller);
   });
-  await actUntil("automatic history top-up", () => historyRequests === 1);
+  await actUntil("automatic history top-up", () => historyRequests > 0);
+  await view.settle("history top-up");
   assert.equal(historyRequests, 1, "shrinking the sibling panel grows scroller clientHeight and triggers history top-up");
 });
 
@@ -869,16 +929,13 @@ test("bubble mode skips historical bubble re-renders, commits once per delta, an
   ];
   const initial = [...turn0WithUnanswered, ...makeTurn(1), ...makeTurn(2)];
   const sessionId = "90000000-0000-0000-0000-000000000003";
-  // Freeze ambient 1 Hz visual intervals (LiveDot heartbeat, ActivityBar
-  // stopwatch) so wall-clock ticks cannot land mid-loop under CPU contention,
-  // while keeping setTimeout, microtasks, layout effects, and stores real.
-  t.mock.timers.enable({ apis: ["setInterval"] });
+  const restoreTimers = freezeIntervals(t);
   let view: Awaited<ReturnType<typeof mountSession>> | undefined;
   t.after(async () => {
     try {
       await view?.unmount();
     } finally {
-      t.mock.timers.reset();
+      restoreTimers();
     }
   });
   view = await mountSession(sessionId, "bubble", initial, 0);
@@ -1280,6 +1337,7 @@ test(
       earlierBtn.click();
     });
     await actUntil("prepended item 0 mounted", () => view.host.querySelector('[data-ti="0"]') !== null);
+    await view.settle("100-item prepend");
   } finally {
     Object.defineProperty(Intl.DateTimeFormat.prototype, "format", origFormatDesc);
   }
@@ -1477,6 +1535,7 @@ test(
         earlierBtn.click();
       });
       await actUntil("prepended item 0 mounted", () => view.host.querySelector('[data-ti="0"]') !== null);
+      await view.settle("100-item prepend without system rows");
     } finally {
       Object.defineProperty(Intl.DateTimeFormat.prototype, "format", origFormatDesc);
     }
@@ -2644,6 +2703,7 @@ test("failed detached tail jump does not leave pendingJumpToTail active for a la
     loadNewerBtn!.click();
   });
   await actUntil("newer history loaded", () => view.host.querySelector('[data-ti="199"]') !== null);
+  await view.settle("loadLater catch-up");
   assert.notEqual(scrollTop, 6200, "manual loadLater reaching tail after failed resync must not jump to bottom");
   assert.equal(scrollTop, 1200, "reading position stays preserved when loadLater lands");
 });
