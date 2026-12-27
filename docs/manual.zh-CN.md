@@ -629,7 +629,7 @@ docker run -p 8080:8080 \
 
 ## 安全边界
 
-- droppen.app 上的网页由闭源的 Hub 下发。它是 `web/` 的可复现构建，每次发版附带逐文件哈希清单；`node scripts/verify-web.mjs` 检查站点此刻下发的字节是否与之相同。它证明不了有针对性的一次性投递，高保障请用本机界面。见 [`docs/web-integrity.md`](web-integrity.md)。
+- droppen.app 上的网页由闭源的 Hub 下发。它是 `web/` 的可复现构建，每次发版附带逐文件哈希清单；`node scripts/verify-web.mjs` 检查站点此刻下发的字节是否与之相同。它证明不了有针对性的一次性投递，高保障请用本机界面。见 [`docs/web-integrity.zh-CN.md`](web-integrity.zh-CN.md)。
 - 裸机运行只绑定 `127.0.0.1`；公网部署请置于反向代理/隧道之后并自行加鉴权层。
 - 跨源请求默认拒绝（同 host 与白名单 Origin 除外），防 CSRF 读写。
 - 文件 API 限制在 home 目录内；上传不覆盖已有文件。
