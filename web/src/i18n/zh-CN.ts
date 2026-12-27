@@ -1899,7 +1899,7 @@ export const zhCN: Record<string, string> = {
   "This command requires approval": "此命令需要批准",
   "Allow {{server}} to run {{tool}}": "允许 {{server}} 运行 {{tool}}",
   "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.":
-    "「总是允许」会按 Claude Code 对这次请求的建议执行：在本项目的 .claude/settings.local.json 中保存一条规则，或在本会话结束前不再询问文件修改、放开所在目录。",
+    "「总是允许」会按 Claude Code 对这次请求的建议执行：在本项目的 .claude/settings.local.json 中保存一条规则，或在本会话结束前，不再询问文件修改，或允许访问这次文件所在的目录。",
   "“Allow for this session” applies only to this tool until this session ends and is not saved to Codex config.":
     "「本会话内允许」只对这一个工具有效，在当前会话结束后失效，不会写入 Codex 配置文件。",
   "needs approval": "待批准",

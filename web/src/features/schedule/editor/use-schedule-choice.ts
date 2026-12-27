@@ -123,11 +123,17 @@ export function useScheduleChoice({
     [t],
   );
   const catalog = useMemo(() => {
-    if (source !== "claude" || modelSource !== "fallback") return rawCatalog;
-    return isStaticFallbackCatalog(rawCatalog)
-      ? [ownDefaultOption, ...rawCatalog]
-      : [...rawCatalog, ownDefaultOption];
-  }, [source, modelSource, rawCatalog, ownDefaultOption]);
+    if (source !== "claude") return rawCatalog;
+    if (modelSource === "fallback") {
+      return isStaticFallbackCatalog(rawCatalog)
+        ? [ownDefaultOption, ...rawCatalog]
+        : [...rawCatalog, ownDefaultOption];
+    }
+    if (modelSource === "pending" && picks.model === "") {
+      return [ownDefaultOption, ...rawCatalog];
+    }
+    return rawCatalog;
+  }, [source, modelSource, rawCatalog, ownDefaultOption, picks.model]);
   const last = prefs?.defaults[source];
 
   // 「Follow the default」 is offered only where a task already does, or on a
@@ -140,9 +146,9 @@ export function useScheduleChoice({
   };
   const followsModel = kept !== null && kept.model === null;
   const hasOwnDefault = followsModel || catalog.some((m) => m.id === "");
-  // If the user picked "own default" on a fallback account and then switched to
-  // an account that does not offer it, treat the empty pick as unset so display
-  // and saved `model` stay identical.
+  // Once the switched-to account's model list has arrived, if it does not offer
+  // "own default", treat an empty pick as unset so display and saved `model`
+  // stay identical. While the list is still loading, `catalog` keeps the option.
   const effectivePickedModel = picks.model === "" && !hasOwnDefault ? undefined : picks.model;
   const wantedModel =
     effectivePickedModel ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
@@ -159,6 +165,7 @@ export function useScheduleChoice({
     dynamic: dynamic && !kept?.model,
     cli,
     atDefault,
+    userPickedOwnDefault: picks.model === "",
     resolve: resolveModel,
   });
   const active: ModelInfo = atDefault

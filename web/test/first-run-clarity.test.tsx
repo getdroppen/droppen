@@ -38,6 +38,7 @@ const { createDraftStore } = await import("../src/features/sessions/stream-draft
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
 const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
 const { MODEL_FALLBACK } = await import("../src/features/sessions/composer-controls.js");
+const { hasVerifiedReplyForModel } = await import("../src/features/sessions/model-continuity.js");
 const { PermissionCardView } = await import("../src/features/sessions/permission-card.js");
 const {
   alwaysAllowNote,
@@ -514,9 +515,9 @@ test("permission approval card translates only matching claude/codex options and
   );
 
   for (const [lng, expectAllow, expectAlways, expectDeny, expectReason, expectClaudeNote, expectCodexToolScope] of [
-    ["zh-CN", "允许", "总是允许", "拒绝", "此命令需要批准", /文件修改.*放开所在目录/, /只对这一个工具/],
-    ["zh-TW", "允許", "一律允許", "拒絕", "此指令需要核准", /檔案修改.*開放所在目錄/, /只對這一個工具/],
-    ["ja", "許可", "常に許可", "拒否", "このコマンドの実行には承認が必要です", /ファイル編集.*対象フォルダ/, /このツールにのみ/],
+    ["zh-CN", "允许", "总是允许", "拒绝", "此命令需要批准", /不再询问文件修改，或允许访问这次文件所在的目录/, /只对这一个工具/],
+    ["zh-TW", "允許", "一律允許", "拒絕", "此指令需要核准", /不再詢問檔案修改，或允許存取這次檔案所在的目錄/, /只對這一個工具/],
+    ["ja", "許可", "常に許可", "拒否", "このコマンドの実行には承認が必要です", /ファイル編集の確認を省くか、対象フォルダへのアクセスを許可します/, /このツールにのみ/],
   ] as const) {
     const html = draw(<PermissionCardView permission={claudePerm} source="claude" onSelect={() => {}} />, lng);
     assert.ok(html.includes(`>${expectAllow}<`), `${lng} translates Claude Allow`);
@@ -1243,4 +1244,437 @@ test("ScheduleEditor keeps display and saved model identical across account swit
 
   await until("reopened Claude task uses Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
   assert.notEqual(modelTrigger()?.textContent.trim(), "CLI default");
+});
+
+test("Composer keeps fallback warning across unmount/remount after manual account switch and after auto-rotation until a reply arrives after the boundary", async (t) => {
+  localStorage.clear();
+  const sent: Sent[] = [];
+  openLocalMachine(
+    makeGatewayDevice(
+      sent,
+      [makeAccount(GATEWAY_A, "Gateway A"), makeAccount(GATEWAY_B, "Gateway B")],
+      { [GATEWAY_A]: FALLBACK_LIST, [GATEWAY_B]: FALLBACK_LIST },
+      GATEWAY_A,
+    ),
+  );
+  const drafts = createDraftStore();
+
+  // 1. Manual account switch: reply under Gateway A hides warning; switching to Gateway B shows it
+  // and keeps showing it after leaving (unmounting) and returning (remounting) until B replies.
+  const replyA = {
+    role: "assistant",
+    kind: "text",
+    text: "ok from A",
+    detail: null,
+    isError: false,
+    synthetic: false,
+    model: "claude-opus-5-6",
+    meta: null,
+    question: null,
+    timestamp: "2026-12-27T10:01:00Z",
+    toolName: null,
+    truncated: false,
+  } as const;
+  const cliChoiceOpus = { model: "opus", effort: "medium", permission: "acceptEdits", at: "2026-12-27T10:01:00Z" } as never;
+  const detailOnA = makeSessionDetail({
+    summary: { ...makeSessionDetail().summary, id: "sess-manual-remount" },
+    items: [replyA],
+    totalItems: 1,
+    cliChoice: cliChoiceOpus,
+  });
+  const detailOnB = makeSessionDetail({
+    summary: { ...makeSessionDetail().summary, id: "sess-manual-remount" },
+    items: [replyA],
+    totalItems: 1,
+    cliChoice: cliChoiceOpus,
+    account: { id: GATEWAY_B, label: "Gateway B" } as never,
+  });
+
+  let setDetail!: (d: FeedState) => void;
+  function ManualHarness() {
+    const [detail, set] = React.useState<FeedState>(detailOnA);
+    setDetail = set;
+    return <Composer source="claude" id="sess-manual-remount" detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+  }
+  const view1 = await mountTree(<ManualHarness />, { initialEntries: ["/sessions/claude/sess-manual-remount"], queryOptions: { retry: false } });
+  await until("warning hidden after Gateway A reply", () => Boolean(modelTrigger()?.textContent?.includes("opus")) && !fallbackHint());
+
+  await React.act(async () => setDetail(detailOnB));
+  await until("warning appears on manual switch to Gateway B", () => !!fallbackHint());
+
+  // Leave and return to the same session on Gateway B.
+  await React.act(async () => view1.root.unmount());
+  const view2 = await mountTree(
+    <Composer source="claude" id="sess-manual-remount" detail={detailOnB} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />,
+    { initialEntries: ["/sessions/claude/sess-manual-remount"], queryOptions: { retry: false } },
+  );
+  await until("warning persists after remount on Gateway B", () => Boolean(modelTrigger()?.textContent?.includes("opus")) && !!fallbackHint());
+  await React.act(async () => view2.root.unmount());
+
+  // 2. Automatic rotation timestamp boundary: a reply timestamped before `rotation.at`
+  // must keep the warning visible; a reply after `rotation.at` clears it.
+  const rotatedBeforeReply = makeSessionDetail({
+    summary: { ...makeSessionDetail().summary, id: "sess-rot-ts" },
+    items: [replyA],
+    totalItems: 1,
+    cliChoice: cliChoiceOpus,
+    account: { id: GATEWAY_B, label: "Gateway B" } as never,
+    rotation: {
+      outcome: "switched",
+      from: { id: GATEWAY_A, label: "Gateway A" },
+      to: { id: GATEWAY_B, label: "Gateway B" },
+      at: "2026-12-27T10:02:00Z",
+    } as never,
+  });
+  let setRotDetail!: (d: FeedState) => void;
+  function RotationHarness() {
+    const [detail, set] = React.useState<FeedState>(rotatedBeforeReply);
+    setRotDetail = set;
+    return <Composer source="claude" id="sess-rot-ts" detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+  }
+  const rotView = await mountTree(<RotationHarness />, { initialEntries: ["/sessions/claude/sess-rot-ts"], queryOptions: { retry: false } });
+  t.after(() => rotView.root.unmount());
+
+  await until("warning stays visible when only reply predates rotation timestamp", () => Boolean(modelTrigger()?.textContent?.includes("opus")) && !!fallbackHint());
+
+  const replyAfterRotation = {
+    ...replyA,
+    text: "ok from B after rotation",
+    timestamp: "2026-12-27T10:03:00Z",
+  } as const;
+  await React.act(async () =>
+    setRotDetail({
+      ...rotatedBeforeReply,
+      items: [replyA, replyAfterRotation],
+      totalItems: 2,
+    }),
+  );
+  await until("warning clears once a reply arrives after rotation timestamp", () => !fallbackHint());
+});
+
+test("gateway session started with opus keeps opus, warning, and follow-up model after gateway error; own default omits model even while models list is pending or after reload", async (t) => {
+  localStorage.clear();
+  const syntheticErr = {
+    role: "assistant",
+    kind: "text",
+    text: "API Error: 404 model not found",
+    detail: null,
+    isError: false,
+    synthetic: true,
+    model: "<synthetic>",
+    meta: null,
+    question: null,
+    timestamp: "2026-12-27T10:00:01Z",
+    toolName: null,
+    truncated: false,
+  } as const;
+
+  const sendFollowUp = async (root: unknown, sent: Sent[], sessionId: string, text: string) => {
+    const inputFiber = findInFiber(
+      rootFiberOf(root as never),
+      (f) => typeof f.memoizedProps?.onChange === "function" && f.memoizedProps?.value !== undefined && typeof f.memoizedProps?.onKeyDown === "function",
+    );
+    assert.ok(inputFiber, "found Composer textarea");
+    await React.act(async () => {
+      (inputFiber!.memoizedProps!.onChange as (e: { target: { value: string } }) => void)({ target: { value: text } });
+    });
+    await until("send enabled", () => {
+      const btn = container.querySelector('button[aria-label="send"]') as HTMLButtonElement | null;
+      return btn !== null && !btn.disabled;
+    });
+    await React.act(async () => {
+      (container.querySelector('button[aria-label="send"]') as HTMLButtonElement).click();
+    });
+    await until("follow-up posted", () => sent.some((s) => s.path === `/api/sessions/claude/${sessionId}/message`));
+    return sent.find((s) => s.path === `/api/sessions/claude/${sessionId}/message`)!.body!;
+  };
+
+  // 1. Full flow: pick `opus` -> start session -> gateway returns synthetic error ->
+  // Composer shows `opus (latest)`, yellow warning is visible, and follow-up sends `opus`.
+  {
+    const sent: Sent[] = [];
+    const serverSessions: Record<string, Record<string, string>> = {};
+    const base = makeGatewayDevice(sent, [makeAccount(GATEWAY_A, "Gateway A")], { [GATEWAY_A]: FALLBACK_LIST }, GATEWAY_A);
+    openLocalMachine({
+      ...base,
+      fetch: async (r: Request) => {
+        const u = new URL(r.url);
+        if (u.pathname === "/api/sessions/new") {
+          const b = (await r.clone().json()) as Record<string, string>;
+          serverSessions["claude/sess-start-opus-err"] = {
+            permission: b.permission!,
+            ...(b.model ? { model: b.model } : {}),
+          };
+          sent.push({ method: r.method, path: u.pathname, body: b });
+          return Response.json({ id: "sess-start-opus-err", source: "claude", clientMessageId: b.clientMessageId ?? "cm-1" });
+        }
+        if (r.method === "GET" && u.pathname === "/api/composer-prefs") {
+          return Response.json({ defaults: {}, sessions: serverSessions });
+        }
+        return base.fetch(r);
+      },
+    } as never);
+    const drafts = createDraftStore();
+    let openSession!: (id: string) => void;
+    let updateDetail!: (d: FeedState) => void;
+    const emptyDetail = makeSessionDetail({
+      summary: { ...makeSessionDetail().summary, id: "sess-start-opus-err" },
+      cliChoice: null,
+      items: [],
+    });
+    function SessionHost({ id }: { id: string }) {
+      const [detail, set] = React.useState<FeedState>(emptyDetail);
+      updateDetail = set;
+      return <Composer source="claude" id={id} detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+    }
+    function FlowHost() {
+      const [id, setId] = React.useState<string | null>(null);
+      openSession = setId;
+      return id ? (
+        <SessionHost id={id} />
+      ) : (
+        <NewSessionView prefill={{ cwd: "/home/demo/app", text: "hello" }} onCreated={(_s, createdId) => setId(createdId)} />
+      );
+    }
+    const view = await mountTree(<FlowHost />, { initialEntries: ["/sessions/new"], queryOptions: { retry: false } });
+    await until("NewSessionView starts on own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+    const selectFiber = findInFiber(
+      rootFiberOf(view.root as never),
+      (f) => typeof f.memoizedProps?.onChange === "function" && Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === "opus"),
+    );
+    assert.ok(selectFiber);
+    await React.act(async () => (selectFiber!.memoizedProps!.onChange as (id: string) => void)("opus"));
+    await until("selected opus", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+    propsOf(sendButton()!).onClick!();
+    await until("session started with opus", () => sent.some((s) => s.path === "/api/sessions/new"));
+    assert.equal(sent.find((s) => s.path === "/api/sessions/new")!.body!.model, "opus");
+
+    await React.act(async () => openSession("sess-start-opus-err"));
+    await until("Composer keeps opus and warning before reply", () => modelTrigger()?.textContent.trim() === "opus (latest)" && !!fallbackHint());
+    await React.act(async () =>
+      updateDetail({
+        ...emptyDetail,
+        items: [syntheticErr],
+        totalItems: 1,
+        cliChoice: { model: null, effort: null, permission: "acceptEdits", at: null } as never,
+      }),
+    );
+    await flush();
+    assert.equal(modelTrigger()?.textContent.trim(), "opus (latest)", "keeps opus after gateway synthetic error");
+    assert.ok(fallbackHint(), "keeps yellow fallback warning after gateway synthetic error");
+    const followUpBody = await sendFollowUp(view.root, sent, "sess-start-opus-err", "retry with opus");
+    assert.equal(followUpBody.model, "opus", "follow-up keeps started opus model");
+    await React.act(async () => view.root.unmount());
+  }
+
+  // 2. Full flow with own default while `/api/models` for the opened session is still pending:
+  // follow-up must still omit `model` (never fall back to stale `defaults.claude.model = opus` or `fable`).
+  {
+    const sent: Sent[] = [];
+    let holdModels = false;
+    let releaseModels: () => void = () => {};
+    const modelsGate = new Promise<void>((resolve) => {
+      releaseModels = resolve;
+    });
+    const base = makeGatewayDevice(
+      sent,
+      [makeAccount(GATEWAY_A, "Gateway A"), makeAccount(GATEWAY_B, "Gateway B")],
+      { [GATEWAY_A]: FALLBACK_LIST, [GATEWAY_B]: FALLBACK_LIST },
+      GATEWAY_A,
+      { defaults: { claude: { model: "opus" } }, sessions: {} },
+    );
+    openLocalMachine({
+      ...base,
+      fetch: async (r: Request) => {
+        const u = new URL(r.url);
+        if (u.pathname === "/api/models" && holdModels) await modelsGate;
+        return base.fetch(r);
+      },
+    } as never);
+    const drafts = createDraftStore();
+    let openSession!: (id: string) => void;
+    const pendingDetail = makeSessionDetail({
+      summary: { ...makeSessionDetail().summary, id: "sess-own-default" },
+      // Bind session to Gateway B whose `/api/models` is uncached and held pending.
+      account: { id: GATEWAY_B, label: "Gateway B" } as never,
+      cliChoice: null,
+      items: [],
+    });
+    function PendingHost() {
+      const [id, setId] = React.useState<string | null>(null);
+      openSession = setId;
+      return id ? (
+        <Composer source="claude" id={id} detail={pendingDetail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+      ) : (
+        <NewSessionView prefill={{ cwd: "/home/demo/app", text: "go" }} onCreated={(_s, createdId) => setId(createdId)} />
+      );
+    }
+    const view = await mountTree(<PendingHost />, { initialEntries: ["/sessions/new"], queryOptions: { retry: false } });
+    await until("initial stale opus", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+    const selectFiber = findInFiber(
+      rootFiberOf(view.root as never),
+      (f) => typeof f.memoizedProps?.onChange === "function" && Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === ""),
+    );
+    assert.ok(selectFiber);
+    await React.act(async () => (selectFiber!.memoizedProps!.onChange as (id: string) => void)(""));
+    await until("picked own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+    propsOf(sendButton()!).onClick!();
+    await until("started without model", () => sent.some((s) => s.path === "/api/sessions/new"));
+    assert.equal("model" in sent.find((s) => s.path === "/api/sessions/new")!.body!, false);
+
+    holdModels = true;
+    await React.act(async () => openSession("sess-own-default"));
+    await until("Composer shows own default while models list is still pending", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+    const followUpBody = await sendFollowUp(view.root, sent, "sess-own-default", "follow up while models pending");
+    assert.equal("model" in followUpBody, false, "follow-up omits model while models list is pending");
+    releaseModels();
+    await React.act(async () => view.root.unmount());
+  }
+
+  // 3. Reloaded gateway session with no stored session model (`entry.model` absent, `cliChoice: null`)
+  // and stale `defaults.claude.model: opus`: fallback catalog treats it as own default and omits `model`.
+  {
+    const sent: Sent[] = [];
+    openLocalMachine(
+      makeGatewayDevice(
+        sent,
+        [makeAccount(GATEWAY_A, "Gateway A")],
+        { [GATEWAY_A]: FALLBACK_LIST },
+        GATEWAY_A,
+        { defaults: { claude: { model: "opus" } }, sessions: { "claude/sess-no-model-reload": { permission: "acceptEdits" } } },
+      ),
+    );
+    const drafts = createDraftStore();
+    const reloadDetail = makeSessionDetail({
+      summary: { ...makeSessionDetail().summary, id: "sess-no-model-reload" },
+      cliChoice: null,
+      items: [],
+    });
+    const view = await mountTree(
+      <Composer source="claude" id="sess-no-model-reload" detail={reloadDetail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />,
+      { initialEntries: ["/sessions/claude/sess-no-model-reload"], queryOptions: { retry: false } },
+    );
+    t.after(() => view.root.unmount());
+    await until("reloaded gateway session without model uses own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+    assert.equal(fallbackHint(), undefined, "no fallback warning for own default on reloaded gateway session");
+    const followUpBody = await sendFollowUp(view.root, sent, "sess-no-model-reload", "follow up after reload");
+    assert.equal("model" in followUpBody, false, "follow-up omits model on reloaded gateway session without stored model");
+  }
+});
+
+test("explicit Claude Code's own default persists when switching between gateway accounts with a saved opus default", async (t) => {
+  localStorage.clear();
+  const sent: Sent[] = [];
+  openLocalMachine(
+    makeGatewayDevice(
+      sent,
+      [makeAccount(GATEWAY_A, "Gateway A"), makeAccount(GATEWAY_B, "Gateway B")],
+      { [GATEWAY_A]: FALLBACK_LIST, [GATEWAY_B]: FALLBACK_LIST },
+      GATEWAY_A,
+      { defaults: { claude: { model: "opus" } }, sessions: {} },
+    ),
+  );
+  const view = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "go" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => view.root.unmount());
+
+  await until("starts on saved opus", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  const selectFiber = findInFiber(
+    rootFiberOf(view.root as never),
+    (f) => typeof f.memoizedProps?.onChange === "function" && Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === ""),
+  );
+  assert.ok(selectFiber);
+  await React.act(async () => (selectFiber!.memoizedProps!.onChange as (id: string) => void)(""));
+  await until("picked own default on Gateway A", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+
+  await React.act(async () => pickAccountViaFiber(GATEWAY_B));
+  await until("stays on own default on Gateway B", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  await flush();
+  assert.equal(changeNotice(), undefined, "no false model-changed notice when both gateways offer own default");
+  assert.equal(fallbackHint(), undefined, "no fallback warning when own default stays active on Gateway B");
+
+  propsOf(sendButton()!).onClick!();
+  await until("start posted", () => sent.some((s) => s.path === "/api/sessions/new"));
+  assert.equal("model" in sent.find((s) => s.path === "/api/sessions/new")!.body!, false, "start omits model on Gateway B");
+});
+
+test("ScheduleEditor preserves own default while switched gateway list is pending and shows model-changed notice when explicitly picked own default switches to a listed account", async (t) => {
+  localStorage.clear();
+  const sent: Sent[] = [];
+  let releaseB: () => void = () => {};
+  const gateB = new Promise<void>((resolve) => {
+    releaseB = resolve;
+  });
+  const base = makeGatewayDevice(
+    sent,
+    [makeAccount(GATEWAY_A, "Gateway A"), makeAccount(GATEWAY_B, "Gateway B"), makeAccount(LISTED_ID, "Listed Pro", "oauth_token")],
+    { [GATEWAY_A]: FALLBACK_LIST, [GATEWAY_B]: FALLBACK_LIST, [LISTED_ID]: CACHE_LIST },
+    GATEWAY_A,
+  );
+  openLocalMachine({
+    ...base,
+    fetch: async (r: Request) => {
+      const u = new URL(r.url);
+      if (u.pathname === "/api/models" && u.searchParams.get("accountId") === GATEWAY_B) await gateB;
+      return base.fetch(r);
+    },
+  } as never);
+
+  const editor = await mountTree(
+    <ScheduleEditor
+      title="New scheduled task"
+      initial={{ form: { ...newForm({ source: "claude", acpAgent: null }), prompt: "nightly" }, cwd: "/home/demo/app" }}
+      opened={null}
+      replaces={null}
+      support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+      clockDiff={0}
+      onLeave={() => {}}
+      onReload={() => {}}
+      onReplace={() => {}}
+    />,
+    { initialEntries: ["/settings"], queryOptions: { retry: false } },
+  );
+  t.after(() => editor.root.unmount());
+
+  await until("starts on own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  const selectFiber = findInFiber(
+    rootFiberOf(editor.root as never),
+    (f) => typeof f.memoizedProps?.onChange === "function" && Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === ""),
+  );
+  assert.ok(selectFiber);
+  await React.act(async () => (selectFiber!.memoizedProps!.onChange as (id: string) => void)(""));
+
+  // Switch to Gateway B while its model list is still pending and save immediately.
+  await React.act(async () => pickAccountViaFiber(GATEWAY_B));
+  await flush();
+  assert.equal(modelTrigger()?.textContent.trim(), "Claude Code's own default", "keeps own default visible while Gateway B list is pending");
+  propsOf(sendButton()!).onClick!();
+  await until("schedule saved while B list pending", () => sent.some((s) => s.path === "/api/schedules" && s.method === "POST"));
+  const saved = sent.find((s) => s.path === "/api/schedules" && s.method === "POST")!.body as { action?: { model?: string | null } };
+  assert.equal(saved.action?.model, null, "saves model: null instead of fallback fable while list is pending");
+
+  releaseB();
+  await until("stays on own default after Gateway B list arrives", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+
+  // Switching from explicitly picked own default to Listed Pro must show the model-changed notice.
+  await React.act(async () => pickAccountViaFiber(LISTED_ID));
+  await until("switches to listed model with notice", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6" && !!changeNotice());
+  assert.match(changeNotice()!.textContent ?? "", /Claude Code's own default.*claude-opus-5-6/);
+
+  // Switching back to Gateway B restores own default and clears the notice.
+  await React.act(async () => pickAccountViaFiber(GATEWAY_B));
+  await until("restores own default and clears notice", () => modelTrigger()?.textContent.trim() === "Claude Code's own default" && !changeNotice());
+});
+
+test("hasVerifiedReplyForModel matches only normalized full names (ignoring [1m]) or Claude tier aliases, never prefix-similar models", () => {
+  const reply = (model: string) => [{ role: "assistant" as const, isError: false, synthetic: false, model, timestamp: "2026-12-27T10:00:00Z" }];
+  assert.equal(hasVerifiedReplyForModel(reply("glm-5"), "glm-5[1m]"), true);
+  assert.equal(hasVerifiedReplyForModel(reply("claude-opus-5-6"), "opus[1m]"), true);
+  assert.equal(hasVerifiedReplyForModel(reply("claude-opus-5-6"), "opus"), true);
+  assert.equal(hasVerifiedReplyForModel(reply("glm-5-air"), "glm-5"), false);
+  assert.equal(hasVerifiedReplyForModel(reply("claude-opus-5"), "claude-opus-5-6"), false);
+  assert.equal(hasVerifiedReplyForModel(reply("deepseek-v4-flash"), "deepseek-v4"), false);
+  assert.equal(hasVerifiedReplyForModel(reply("glm-5"), "opus"), false);
 });

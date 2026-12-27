@@ -723,7 +723,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         </section>
       )}
       {orderedMainSections}
-      {!noHostYet && <div>{thisDevice}</div>}
+      {!noHostYet && thisDevice}
       <div className="flex max-w-xl flex-col gap-3 px-6 max-md:px-4">
         {viewerAdmin && chain && !chain.currentRecoveryKey && section.kind === "list" && (
           <Note tone="warn">
@@ -743,19 +743,15 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         <ErrorLine message={error} />
       </div>
       {!noHostYet && (chain != null || alwaysConfirm || rotateKeys) && (
-        <div>
-          <SecuritySettingsSection account={account} link={link} statuses={statuses} alwaysConfirm={alwaysConfirm} rotateKeys={rotateKeys} />
-        </div>
+        <SecuritySettingsSection account={account} link={link} statuses={statuses} alwaysConfirm={alwaysConfirm} rotateKeys={rotateKeys} />
       )}
       {noHostYet && (
-        <div>
-          <MoreSettings>
-            {thisDevice}
-            {chain != null && <KeyStateAndTimeline account={account} link={link} statuses={statuses} />}
-            {alwaysConfirm}
-            {rotateKeys && <div className="flex max-w-xl flex-col gap-3 px-6 pb-6 max-md:px-4">{rotateKeys}</div>}
-          </MoreSettings>
-        </div>
+        <MoreSettings>
+          {thisDevice}
+          {chain != null && <KeyStateAndTimeline account={account} link={link} statuses={statuses} />}
+          {alwaysConfirm}
+          {rotateKeys && <div className="flex max-w-xl flex-col gap-3 px-6 pb-6 max-md:px-4">{rotateKeys}</div>}
+        </MoreSettings>
       )}
       {removed.length > 0 && (
         <details data-testid="removed-devices" className="group/removed">

@@ -19,27 +19,17 @@ type TranscriptItem = components["schemas"]["TranscriptItem"];
 export const CLAUDE_OWN_DEFAULT_ID = "";
 
 /**
- * In-memory record of Claude sessions started with "Claude Code's own default"
- * (omitting `--model`), so follow-up messages sent before the CLI reports its
- * first model do not inherit a stale `sourceDefault.model` (e.g. `opus`).
- * Cleared as soon as the session reports a real model or the user picks one.
+ * Per-(machine, session) record of the last observed account and manual
+ * account-switch transcript boundary, kept in module memory so leaving and
+ * returning to a session preserves the boundary until a full page reload.
  */
-const ownDefaultStartedSessions = new Set<string>();
+const sessionAccountState = new Map<
+  string,
+  { lastAccountKey: string; boundary: { accountKey: string; afterIndex: number } | null }
+>();
 
-function ownDefaultSessionKey(machine: string, sessionId: string): string {
+function sessionAccountStateKey(machine: string, sessionId: string): string {
   return `${machine}\0${sessionId}`;
-}
-
-export function markOwnDefaultSession(machine: string, sessionId: string): void {
-  ownDefaultStartedSessions.add(ownDefaultSessionKey(machine, sessionId));
-}
-
-export function isOwnDefaultSession(machine: string, sessionId: string): boolean {
-  return ownDefaultStartedSessions.has(ownDefaultSessionKey(machine, sessionId));
-}
-
-export function clearOwnDefaultSession(machine: string, sessionId: string): void {
-  ownDefaultStartedSessions.delete(ownDefaultSessionKey(machine, sessionId));
 }
 
 /** Exact static fallback order returned by `crates/droppen-provider-claude-code/src/models.rs`. */
@@ -113,7 +103,30 @@ export interface SessionReplyContext {
   startIndex: number;
   rotation?: SessionRotation | null;
   stateIn: boolean;
-  hasDrift: (requested: string, observed: string) => boolean;
+}
+
+const CLAUDE_TIER_ALIASES = new Set(["fable", "mythos", "opus", "sonnet", "haiku"]);
+
+function normalizeModelName(id: string): string {
+  return id.trim().toLowerCase().replace(/\[1m\]$/, "");
+}
+
+/**
+ * True only when the reply's full model name matches `activeModelId` (ignoring
+ * case and a trailing `[1m]` window suffix), or when `activeModelId` is a
+ * Claude tier alias (`opus`, `sonnet`, `haiku`, `fable`, `mythos`) whose tier
+ * token appears in the reply model.
+ */
+export function replyMatchesActiveModel(activeModelId: string, replyModel: string): boolean {
+  const want = normalizeModelName(activeModelId);
+  const got = normalizeModelName(replyModel);
+  if (!want || !got) return false;
+  if (want === got) return true;
+  if (CLAUDE_TIER_ALIASES.has(want)) {
+    const parts = got.split(/[-.:/]/).filter(Boolean);
+    return parts.includes(want);
+  }
+  return false;
 }
 
 /**
@@ -128,8 +141,7 @@ export function hasVerifiedReplyForModel(
     startIndex?: number;
     afterIndex?: number;
     afterTimestamp?: string | null;
-    hasDrift: (requested: string, observed: string) => boolean;
-  },
+  } = {},
 ): boolean {
   if (!activeModelId || !isSendableModelId(activeModelId)) return false;
   const startIndex = options.startIndex ?? 0;
@@ -140,7 +152,7 @@ export function hasVerifiedReplyForModel(
     if (options.afterTimestamp && (!item.timestamp || item.timestamp <= options.afterTimestamp)) continue;
     const replyModel = item.model?.trim();
     if (!replyModel || !isSendableModelId(replyModel)) continue;
-    if (replyModel === activeModelId || !options.hasDrift(activeModelId, replyModel)) return true;
+    if (replyMatchesActiveModel(activeModelId, replyModel)) return true;
   }
   return false;
 }
@@ -281,8 +293,10 @@ export function useAccountModelContinuity({
   cli,
   atDefault = false,
   includeClaudeDefault = false,
+  userPickedOwnDefault = false,
   sessionScope,
   hasSessionModel = false,
+  sessionOwnDefault = false,
   sessionReplies,
   resolve,
 }: {
@@ -302,10 +316,14 @@ export function useAccountModelContinuity({
   atDefault?: boolean;
   /** True for new sessions so Claude fallback catalogs offer "Claude Code's own default". */
   includeClaudeDefault?: boolean;
+  /** True when the caller's own state records an explicit user pick of "Claude Code's own default" (e.g. schedule form). */
+  userPickedOwnDefault?: boolean;
   /** Existing session id when inside a session composer. */
   sessionScope?: string;
   /** True once an existing session has a CLI-reported or stored session-level model. */
   hasSessionModel?: boolean;
+  /** True when this session's cached start row explicitly recorded empty model (started with own default). */
+  sessionOwnDefault?: boolean;
   /** Existing session transcript/account context for stateless fallback-hint suppression. */
   sessionReplies?: SessionReplyContext;
   resolve: ResolveModelFn;
@@ -314,13 +332,8 @@ export function useAccountModelContinuity({
     !!sessionScope &&
     source === "claude" &&
     !hasSessionModel &&
-    (isOwnDefaultSession(machine, sessionScope) || modelSource === "fallback");
-  useEffect(() => {
-    if (sessionScope && source === "claude" && hasSessionModel) {
-      clearOwnDefaultSession(machine, sessionScope);
-    }
-  }, [machine, sessionScope, source, hasSessionModel]);
-  const slotKey = `${machine}:${agentKey}:${accountKey}`;
+    (modelSource === "fallback" || (modelSource === "pending" && sessionOwnDefault));
+  const slotKey = `${machine}:${agentKey}`;
   const offerOwnDefault = includeClaudeDefault || awaitingOwnDefault;
   const fallbackCatalog = useClaudeFallbackCatalog(
     offerOwnDefault ? source : "codex",
@@ -340,25 +353,27 @@ export function useAccountModelContinuity({
   const settledRef = useRef<ModelSnapshot | null>(null);
   const userPickedRef = useRef(false);
   const prevMachineRef = useRef(machine);
-  const prevSessionAccountRef = useRef<{ ready: boolean; accountKey: string }>({ ready: false, accountKey });
-  const accountSwitchBoundaryRef = useRef<{ accountKey: string; afterIndex: number } | null>(null);
   if (prevMachineRef.current !== machine) {
     prevMachineRef.current = machine;
     carryRef.current = null;
     settledRef.current = null;
     userPickedRef.current = false;
-    prevSessionAccountRef.current = { ready: false, accountKey };
-    accountSwitchBoundaryRef.current = null;
   }
-  if (sessionReplies?.stateIn) {
-    if (!prevSessionAccountRef.current.ready) {
-      prevSessionAccountRef.current = { ready: true, accountKey };
-    } else if (prevSessionAccountRef.current.accountKey !== accountKey) {
-      accountSwitchBoundaryRef.current = {
+  let manualSwitchBoundary: { accountKey: string; afterIndex: number } | null = null;
+  if (sessionScope && sessionReplies?.stateIn) {
+    const stateKey = sessionAccountStateKey(machine, sessionScope);
+    const prevState = sessionAccountState.get(stateKey);
+    if (!prevState) {
+      sessionAccountState.set(stateKey, { lastAccountKey: accountKey, boundary: null });
+    } else if (prevState.lastAccountKey !== accountKey) {
+      const nextBoundary = {
         accountKey,
         afterIndex: sessionReplies.startIndex + sessionReplies.items.length,
       };
-      prevSessionAccountRef.current = { ready: true, accountKey };
+      sessionAccountState.set(stateKey, { lastAccountKey: accountKey, boundary: nextBoundary });
+      manualSwitchBoundary = nextBoundary;
+    } else {
+      manualSwitchBoundary = prevState.boundary;
     }
   }
   const [noticeEntry, setNoticeEntry] = useState<{ machine: string; agentKey: string; change: ModelAccountChange } | null>(null);
@@ -406,8 +421,8 @@ export function useAccountModelContinuity({
   const activeDefaultEffort = activeModel.defaultEffort ?? null;
   const setByAccount = isModelSetByAccount(activeModel, catalog, modelSource);
   const afterIndex =
-    accountSwitchBoundaryRef.current?.accountKey === accountKey
-      ? accountSwitchBoundaryRef.current.afterIndex
+    manualSwitchBoundary?.accountKey === accountKey
+      ? manualSwitchBoundary.afterIndex
       : undefined;
   const afterTimestamp =
     sessionReplies?.rotation?.outcome === "switched" && sessionReplies.rotation.to?.id === accountKey
@@ -419,10 +434,10 @@ export function useAccountModelContinuity({
       startIndex: sessionReplies.startIndex,
       afterIndex,
       afterTimestamp,
-      hasDrift: sessionReplies.hasDrift,
     });
   const isClaudeOwnDefault = source === "claude" && activeId === "";
   const modelsAreFallback = rawModelsAreFallback && !isClaudeOwnDefault && !replyVerified;
+  const ownDefaultPicked = userPickedOwnDefault || fallbackCatalog.ownDefaultSelected;
 
   useEffect(() => {
     if (!accountReady || modelsPending || atDefault || !activeDisplay) return;
@@ -434,7 +449,7 @@ export function useAccountModelContinuity({
       display: activeDisplay,
       label: activeLabel,
       setByAccount,
-      userPickedModel: activeId === "" ? fallbackCatalog.ownDefaultSelected : undefined,
+      userPickedModel: activeId === "" ? ownDefaultPicked : undefined,
     };
     const userPicked = userPickedRef.current;
     userPickedRef.current = false;
@@ -474,7 +489,7 @@ export function useAccountModelContinuity({
     activeSendable,
     activeEfforts,
     activeDefaultEffort,
-    fallbackCatalog.ownDefaultSelected,
+    ownDefaultPicked,
   ]);
 
   const dismissModelChange = useCallback(() => setNoticeEntry(null), []);
@@ -489,9 +504,6 @@ export function useAccountModelContinuity({
       if (carryRef.current) {
         carryRef.current = null;
         bumpCarry((n) => n + 1);
-      }
-      if (sessionScope && source === "claude" && nextId) {
-        clearOwnDefaultSession(machine, sessionScope);
       }
       if (includeClaudeDefault) {
         if (nextId === "") fallbackCatalog.selectOwnDefault();
@@ -511,7 +523,7 @@ export function useAccountModelContinuity({
         userPickedRef.current = true;
       }
     },
-    [atDefault, activeId, activeDisplay, activeLabel, catalog, includeClaudeDefault, fallbackCatalog.selectOwnDefault, fallbackCatalog.clearOwnDefault, machine, sessionScope, source, resolveEffective],
+    [atDefault, activeId, activeDisplay, activeLabel, catalog, includeClaudeDefault, fallbackCatalog.selectOwnDefault, fallbackCatalog.clearOwnDefault, resolveEffective],
   );
 
   return {

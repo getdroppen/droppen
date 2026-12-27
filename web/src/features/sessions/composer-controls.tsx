@@ -672,8 +672,9 @@ export function useComposerChoice(
     accountReady: accountReady && !prefsPending && !singleLoading,
     catalog, modelSource, wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
     dynamic, cli, includeClaudeDefault: !scope, sessionScope: scope,
-    hasSessionModel: Boolean(cliChoice?.model || entry?.model !== undefined),
-    sessionReplies: sessionReplies ? { ...sessionReplies, hasDrift: modelDrift } : undefined,
+    hasSessionModel: Boolean(cliChoice?.model || entry?.model),
+    sessionOwnDefault: !cliChoice?.model && entry?.model === "",
+    sessionReplies,
     resolve: resolveModel,
   });
   const effortOptions = effortsOf(activeModel, source);

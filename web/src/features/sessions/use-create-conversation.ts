@@ -5,7 +5,6 @@ import type { components } from "@/api/schema";
 import { useGlobalFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { stashPendingMessage } from "@/features/chat/pending-message";
 import { resolveModel } from "./composer-controls";
-import { markOwnDefaultSession } from "./model-continuity";
 import {
   canCreateConversation,
   creationAttempt,
@@ -176,28 +175,24 @@ export function useCreateConversation(
       // Started: the next start is a new session.
       attempt.current = null;
       onAttempt.current?.(null);
-      // The server recorded the start's permission on the session's own row;
-      // put the same row in this page's cache before the session opens, so its
-      // composer shows — and sends — that mode rather than the CLI default
-      // while its first prefs refetch is still in flight.
+      // The server recorded the start's permission and model on the session's
+      // own row; put the same row in this page's cache before the session opens,
+      // so its composer shows — and sends — what it started with rather than
+      // stale defaults while its first prefs refetch is still in flight.
       if (submitted.kind === "session") {
-        const { source, permission } = submitted;
-        if (permission) {
+        const { source, permission, model } = submitted;
+        if (permission || model !== undefined) {
           queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) =>
-            withStartedPermission(old, source, id, permission),
+            withStartedPermission(old, source, id, permission, model),
           );
         }
       }
-      if (submitted.source === "claude") {
-        if (submitted.model) {
-          const accountId = submitted.accountId ?? submitted.fallbackCacheAccountId ?? null;
-          if (accountId) {
-            queryClient.setQueryData<ModelList>(mq(machine, "models", "claude", accountId), (old) =>
-              promoteFallbackModelList(old, submitted.model),
-            );
-          }
-        } else {
-          markOwnDefaultSession(machine, id);
+      if (submitted.source === "claude" && submitted.model) {
+        const accountId = submitted.accountId ?? submitted.fallbackCacheAccountId ?? null;
+        if (accountId) {
+          queryClient.setQueryData<ModelList>(mq(machine, "models", "claude", accountId), (old) =>
+            promoteFallbackModelList(old, submitted.model),
+          );
         }
       }
       if (submitted.kind === "chat") void queryClient.invalidateQueries({ queryKey: mq(machine, "chats") });
