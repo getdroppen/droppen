@@ -60,8 +60,6 @@ export const linkJa: Record<string, string> = {
   "This device has joined your account ({{id}}). It comes online in a moment.": "このデバイスをアカウントに追加しました（{{id}}）。まもなくオンラインになります。",
   "On your phone, open {{app}} and sign in with the same account.": "スマートフォンで {{app}} を開き、同じアカウントでサインインしてください。",
   "1. On your phone, open {{app}} and sign in with the same account.": "1. スマートフォンで {{app}} を開き、同じアカウントでサインインします。",
-  "2. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in.":
-    "2. ここで マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 を開き、手順に沿ってスマートフォンを追加します。",
   "QR code for {{app}}": "{{app}} の QR コード",
   "open my devices": "マイデバイスを開く",
   "Add this device to the Droppen account {{email}}": "このデバイスを Droppen アカウント {{email}} に追加",
@@ -136,4 +134,6 @@ export const linkJa: Record<string, string> = {
     "Droppen Hub には接続していますが、このデバイスの時刻が約{{span}}遅れているため（中継の許容範囲は ±1 分）、リモート中継へのサインインが拒否されました。リモート接続を利用できるよう、システム設定で自動日時設定（NTP）を有効にしてください。",
   "This device's clock is too far off from server time. Turn on automatic date and time (NTP) in system settings, then start again for a new pairing code.":
     "このデバイスのシステム時刻がサーバー時刻と大きくずれています。システム設定で自動日時設定（NTP）を有効にしてから、最初からやり直して新しいペアリングコードを生成してください。",
+  "2. Your phone then shows an 8-digit code. Here, open my devices → add a device → a browser or phone, and type it.":
+    "2. スマートフォンに 8 桁のコードが表示されます。ここで マイデバイス → デバイスを追加 → ブラウザかスマートフォン を開き、入力します。",
 };

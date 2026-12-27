@@ -5,18 +5,20 @@
  * the person agrees to.
  */
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { CircleNotchIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import { authErrorKind, HubApi, type HubSession, type PasskeySignedIn, PASSWORD_MIN_CHARS, SIGNUP_CONFIG, type SignedIn, type SignupConfig } from "@/lib/hub/api";
 import { finishPasskeyLogin, type PasskeyAnswer, PasskeyAutofill, passkeyCancelled, passkeyLogin, passkeySignUp, pageCredentials, probePasskeys, webAuthnAvailable } from "@/lib/hub/passkey";
 import { rememberPasskeySignIn } from "@/lib/hub/passkey-join";
 import { pairingResume, takeAccountDeleted, takeSignOutFailures, takeStillListed } from "./sign-out";
 import { StillListedNote } from "./sign-out-dialog";
+import { BAR_PLACES } from "./devices-nav";
 import { authErrorText, CloudPage, ErrorLine, Field, field, Note, primary, quiet, Tabs } from "./ui";
 import { CheckEmailScreen } from "./email-verify";
 import { BrandMark } from "@/components/brand-mark";
 import { PrefsControls } from "@/components/prefs-controls";
+import { cn } from "@/lib/cn";
 import { goPublic, isAuthPath, PRIVACY_PATH, publicHref, publicLink, SIGN_IN_PATH, SIGN_UP_PATH, TERMS_PATH } from "@/features/landing/route";
 
 /** The languages the verification mail is written in (the page's, else English). */
@@ -28,7 +30,7 @@ export type AuthMethod = "passkey" | "password" | "pending";
 /**
  * A passkey first where both this browser and the hub can (docs/passkeys.md
  * §7.1, §7.2). The password where either cannot, as the form always was
- * and with no word of passkeys, or where the person asked for it.
+ * and with no passkey offered, or where the person asked for it.
  */
 export function authMethod(webauthn: boolean, config: SignupConfig | "failed" | null, wantPassword: boolean): AuthMethod {
   if (!webauthn || config === "failed") return "password";
@@ -75,6 +77,10 @@ export function AuthScreen({
   const [error, setError] = useState<string | null>(null);
   // The browser's passkey prompt was closed: said, but not as an error.
   const [note, setNote] = useState<string | null>(null);
+  // A sign-in that did not go through for want of the right passkey or password: what to try next, under it.
+  const [hint, setHint] = useState<SignInHint | null>(null);
+  // "Can't sign in?", open.
+  const [help, setHelp] = useState(false);
   const [busy, setBusy] = useState(false);
   // What the last sign-out in this tab could not clear (read once).
   const [failures] = useState(() => takeSignOutFailures());
@@ -106,6 +112,7 @@ export function AuthScreen({
   const setMode = (next: "signin" | "signup") => {
     setModeState(next);
     setNote(null);
+    setHint(null);
     setWantPassword(false);
     if (isAuthPath(location.pathname)) goPublic(next === "signup" ? SIGN_UP_PATH : SIGN_IN_PATH, { replace: true });
   };
@@ -118,6 +125,13 @@ export function AuthScreen({
   const passkeys = webauthn ? config.passkeys : null;
   const lang = MAIL_LANGS.includes(i18n.language) ? i18n.language : "en";
 
+  /** Put away what the last try said. */
+  const clearSaid = () => {
+    setError(null);
+    setNote(null);
+    setHint(null);
+  };
+
   /** Where a sign-in goes, however it was made: on, or "check your e-mail" first. */
   const signedIn = (session: SignedIn, address: string) => {
     if (session.verification === "required" && !session.emailVerified) return setWaiting({ session, address });
@@ -128,7 +142,9 @@ export function AuthScreen({
   const failed = (err: unknown, context: "signup" | "login") => {
     if (passkeyCancelled(err)) {
       setNote(context === "signup" ? t("no passkey was created") : t("no passkey was used"));
+      if (context === "login") setHint("passkey");
     } else {
+      if (context === "login" && authErrorKind(err) === "badLogin") setHint("password");
       // A refused invite opens the field: the code may be mistyped or used up.
       if (authErrorKind(err) === "badInvite") setInviteShown(true);
       setError(authErrorText(err, context));
@@ -139,8 +155,7 @@ export function AuthScreen({
   /** A passkey sign-in, modal or from the autofill: `true` once signed in. */
   const withPasskey = async (run: () => Promise<PasskeySignedIn>): Promise<boolean> => {
     setBusy(true);
-    setError(null);
-    setNote(null);
+    clearSaid();
     try {
       const session = await run();
       // Which passkey this tab holds: a new browser joins the account with it next, with one gesture less.
@@ -194,8 +209,7 @@ export function AuthScreen({
         return;
       }
       setBusy(true);
-      setError(null);
-      setNote(null);
+      clearSaid();
       try {
         const session = await passkeySignUp(api, { credentials }, { email: address, invite: invite.trim() || undefined, lang, rpId: passkeys?.rpId });
         setBusy(false);
@@ -207,13 +221,12 @@ export function AuthScreen({
     }
     // Too short for the hub: said here, before a refusal.
     if (mode === "signup" && [...password].length < PASSWORD_MIN_CHARS) {
-      setNote(null);
+      clearSaid();
       setError(t("a password needs at least {{n}} characters", { n: PASSWORD_MIN_CHARS }));
       return;
     }
     setBusy(true);
-    setError(null);
-    setNote(null);
+    clearSaid();
     try {
       const session =
         mode === "signup"
@@ -246,8 +259,7 @@ export function AuthScreen({
 
   const choose = (usePassword: boolean) => {
     setWantPassword(usePassword);
-    setError(null);
-    setNote(null);
+    clearSaid();
   };
   // One centred column: the mark and the name, then the form, and a way back to the landing page;
   // language and theme at the right of the header, as on the landing page.
@@ -353,6 +365,7 @@ export function AuthScreen({
                 {note}
               </p>
             )}
+            {mode === "signin" && hint && <SignInNext hint={hint} onHelp={() => setHelp(true)} />}
             {method === "passkey" ? (
               mode === "signup" ? (
                 <button
@@ -400,12 +413,81 @@ export function AuthScreen({
               ) : null
             )}
           </form>
+          {mode === "signin" && <SignInHelp open={help} onToggle={() => setHelp((v) => !v)} />}
           <a {...publicLink("/")} className="mt-6 self-center text-xs text-muted underline-offset-4 hover:text-fg hover:underline">
             {t("What is Droppen?")}
           </a>
         </div>
       </div>
     </CloudPage>
+  );
+}
+
+/** Which way in just failed for want of the right passkey or password. */
+type SignInHint = "passkey" | "password";
+
+/** The help's element, for the way there from a failed sign-in. */
+const HELP_ID = "sign-in-help";
+
+/**
+ * After a sign-in that failed, what to try next — the same words whoever
+ * tries: they speak of accounts in general and never of the address typed.
+ * The hub gives one answer for an address with no account, an account
+ * without a password and a wrong password, and this page adds nothing to it.
+ */
+function SignInNext({ hint, onHelp }: { hint: SignInHint; onHelp: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <p data-testid="signin-next" className="text-xs leading-5 text-muted">
+      {hint === "passkey"
+        ? t("A passkey may be on another device only.")
+        : t("An account made with a passkey has no password until one is set.")}{" "}
+      <button
+        type="button"
+        data-testid="signin-next-help"
+        className="text-fg underline underline-offset-4 hover:no-underline"
+        onClick={() => {
+          onHelp();
+          // Under the form, below the fold of a small screen: brought into view once it is open.
+          requestAnimationFrame(() => document.getElementById(HELP_ID)?.scrollIntoView?.({ block: "nearest" }));
+        }}
+      >
+        {t("See what to do")}
+      </button>
+    </p>
+  );
+}
+
+/**
+ * "Can't sign in?", under the form: folded until asked for, then the two ways
+ * a person is stuck here and what helps — said to anyone, before or after a
+ * try, so it says nothing of any account.
+ */
+function SignInHelp({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const { t } = useTranslation();
+  const body = useId();
+  return (
+    <div id={HELP_ID} data-testid="signin-help" className="mt-3 flex flex-col">
+      <button type="button" data-testid="signin-help-toggle" aria-expanded={open} aria-controls={body} className={cn(quiet, "max-md:min-h-11")} onClick={onToggle}>
+        <CaretRightIcon aria-hidden="true" className={cn("size-3 transition-transform", open && "rotate-90")} />
+        {t("Can't sign in?")}
+      </button>
+      <div id={body} hidden={!open} data-testid="signin-help-body" className="mt-2 flex flex-col gap-3 rounded-md border border-border p-3 text-xs leading-5 text-muted">
+        <div className="flex flex-col gap-0.5">
+          <h2 className="font-medium text-fg">{t("Passkey not on this device?")}</h2>
+          <p>
+            <Trans
+              i18nKey="On a device where you are already signed in, open <devices>my devices</devices> → <account>my account</account> and set a password (or add a passkey), then sign in here with it. On a phone, look for these icons at the top right."
+              components={BAR_PLACES}
+            />
+          </p>
+        </div>
+        <div className="flex flex-col gap-0.5">
+          <h2 className="font-medium text-fg">{t("Forgot your password?")}</h2>
+          <p>{t("Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.")}</p>
+        </div>
+      </div>
+    </div>
   );
 }
 

@@ -60,8 +60,6 @@ export const linkZhCN: Record<string, string> = {
   "This device has joined your account ({{id}}). It comes online in a moment.": "这台设备已加入你的账号（{{id}}），马上就会上线。",
   "On your phone, open {{app}} and sign in with the same account.": "在手机上打开 {{app}}，用同一个账号登录。",
   "1. On your phone, open {{app}} and sign in with the same account.": "1. 在手机上打开 {{app}}，用同一个账号登录。",
-  "2. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in.":
-    "2. 在这里打开 我的设备 → 添加设备 → 添加浏览器或手机，按提示让手机加入。",
   "QR code for {{app}}": "{{app}} 的二维码",
   "open my devices": "打开「我的设备」",
   "Add this device to the Droppen account {{email}}": "把这台设备加入 Droppen 账号 {{email}}",
@@ -136,4 +134,6 @@ export const linkZhCN: Record<string, string> = {
     "已连接 Droppen Hub，但远程中继拒绝了登录：这台设备的系统时间大约慢了 {{span}}（中继仅允许 ±1 分钟偏差）。请在系统设置中开启自动日期与时间（NTP），以便恢复远程连接。",
   "This device's clock is too far off from server time. Turn on automatic date and time (NTP) in system settings, then start again for a new pairing code.":
     "这台设备的系统时间与服务器时间相差过大。请在系统设置中开启自动日期与时间（NTP），然后重新开始并生成新的配对码。",
+  "2. Your phone then shows an 8-digit code. Here, open my devices → add a device → a browser or phone, and type it.":
+    "2. 手机上会显示一个 8 位数字码。在这里打开 我的设备 → 添加设备 → 浏览器或手机，输入它。",
 };

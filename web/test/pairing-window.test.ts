@@ -225,6 +225,38 @@ test("the hub forgot an unjoined device (a day): a sign-in registers it afresh i
   assert.equal(back.standing, "absent");
 });
 
+test("the password changed while a device waited to be added: it is signed out, and signing in again registers it afresh, waiting as before", async () => {
+  const { hub, a, b } = await twoDevices();
+  const old = b.deviceId;
+  hub.passwordChanged();
+  // The waiting device hears it on its next request; the device in the chain keeps its session.
+  await assert.rejects(b.sync());
+  assert.equal(b.refusal, "removed");
+  await a.sync();
+  assert.equal(a.refusal, null);
+  // A reload asks the hub for nothing new: still signed out.
+  const reloaded = await hub.reload(b);
+  assert.equal(reloaded.refusal, "removed");
+  assert.equal(hub.registrations.length, 2);
+  // Signed in again: a new device with the same keys, let in by nobody yet.
+  const back = await hub.device("tok", b.store);
+  assert.equal(back.refusal, null, "not refused for good");
+  assert.notEqual(back.deviceId, old);
+  assert.equal(back.standing, "absent", "it waits to be added, as any new device");
+  assert.deepEqual(back.keys.signPublic, b.keys.signPublic);
+  assert.match(await responderFor(back).startCode(), /^\d{8}$/);
+});
+
+test("a device the chain names stays refused when the hub says it was removed: a sign-in never registers it afresh", async () => {
+  const { hub, a } = await twoDevices();
+  hub.claimRemoved.add(a.deviceId);
+  const registered = hub.registrations.length;
+  const back = await hub.device("tok", a.store);
+  assert.equal(back.refusal, "removed");
+  assert.equal(back.deviceId, a.deviceId);
+  assert.equal(hub.registrations.length, registered);
+});
+
 test("past its window, a sign-in the hub will not register a new device for keeps the old one — its QR code still works; once it may, what the old one noted goes with it", async () => {
   const { hub, b } = await twoDevices();
   const old = b.deviceId;

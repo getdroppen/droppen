@@ -420,6 +420,7 @@ test("/account is the shell's other page with no device in view; the bar and 「
   const button = draw(<AccountButton />);
   assert.match(button, /data-testid="account-settings"/);
   assert.ok(button.includes(">my account<"));
+  assert.match(button, /title="my account"/, "a phone shows its icon alone: it is still called what the way to it says");
   const bar = readFileSync(new URL("../src/features/cloud/cloud-bar.tsx", import.meta.url), "utf8");
   assert.equal(bar.match(/<AccountButton \/>/g)?.length, 1);
   assert.equal(bar.match(/<AccountAlerts [^>]*where="bar"/g)?.length, 1, "the bar says when a device asks to join");
@@ -550,7 +551,7 @@ test("the notice: what changed, from which device, when — for every kind", () 
 
 test("every string the page and the passkey join use is translated into zh-CN, zh-TW and ja", () => {
   const keys = new Set<string>();
-  const files = ["account-settings.tsx", "passkey-join.tsx", "my-devices.tsx", "pairing-screen.tsx", "sign-out-dialog.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
+  const files = ["account-settings.tsx", "password-settings.tsx", "passkey-join.tsx", "my-devices.tsx", "pairing-screen.tsx", "sign-out-dialog.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
   files.push(readFileSync(new URL("../src/lib/hub/passkey-join.ts", import.meta.url), "utf8"));
   // The sign-in change notices, and approving a join by pairing (only these parts of those files).
   const plan = readFileSync(new URL("../src/features/cloud/plan.tsx", import.meta.url), "utf8");
@@ -565,7 +566,7 @@ test("every string the page and the passkey join use is translated into zh-CN, z
   // Pairing while this device holds an activation back (`CloudAccount.pairDevice`).
   keys.add("{{id}} activated itself sooner than this device allows: approve it or remove it first. Until then this device adds no device and pairs none again.");
   // Approving a passkey's join any other way than by pairing (`CloudAccount.approveDevice`).
-  keys.add("{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a browser or phone");
+  keys.add("{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a device → a browser or phone");
   for (const src of files) {
     for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);
     for (const m of src.matchAll(/AccountError\(\s*"[a-zA-Z]+",\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);

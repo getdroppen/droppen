@@ -1500,7 +1500,7 @@ describe("install.sh / docs / release-notes / enroll / INSTALL-linux one-time co
       "add a device button",
     );
     const addComputerChoice = uiLabel(
-      "web/src/features/cloud/devices.tsx",
+      "web/src/features/cloud/add-chooser.tsx",
       /testId:\s*"add-computer"[\s\S]*?title:\s*t\("([^"]+)"\)/,
       "AddChooser AI device choice",
     );

@@ -541,7 +541,7 @@ export class AccountMembership {
     if (record?.status.type !== "pending") throw new AccountError("notPending", `${id} is not waiting for approval`);
     // One that joined with a passkey is approved only by pairing with it (`pairDevice`): its id alone says nothing of whose screen it is.
     if (record.viaPasskey !== null) {
-      throw new AccountError("notPending", "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a browser or phone", undefined, undefined, { id });
+      throw new AccountError("notPending", "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a device → a browser or phone", undefined, undefined, { id });
     }
     await this.deps.append({ type: "approveDevice", id });
     // A user key only to a device that manages the account (a passkey's joins do not: chain v3 §3.2).

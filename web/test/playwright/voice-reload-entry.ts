@@ -29,12 +29,9 @@ const config = parsePreviewUrl(`${window.location.origin}/${tab.getItem(QUERY) ?
 
 const isolated = installPreviewStorage();
 Object.defineProperty(window, "sessionStorage", { configurable: true, enumerable: true, writable: true, value: tab });
-const storage: PreviewStorageHandle = {
-  local: isolated.local,
-  session: tab,
-  // A scenario starts from no stored state of the preview's; the tab's is what a reload keeps.
-  reset: (keep) => isolated.reset(keep),
-};
+// The preview's own in all but `session`: a scenario still starts from no stored state
+// of the preview's (`reset`), and the tab's is what a reload keeps.
+const storage: PreviewStorageHandle = { ...isolated, session: tab };
 
 if (config.theme) {
   storage.local.setItem("rh.theme", config.theme);

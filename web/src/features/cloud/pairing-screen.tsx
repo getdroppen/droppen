@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { useTicker } from "@/lib/ticker";
 import { formatCountdown } from "@/lib/format";
 import { CheckIcon, CircleNotchIcon } from "@phosphor-icons/react";
@@ -10,6 +10,8 @@ import { DELIVERY_TIMEOUT_MS, type PairingCause, PairingResponder, type Responde
 import { meStore } from "@/lib/hub/me";
 import { atLimit, DEVICES_KEY, type LimitHit } from "@/lib/hub/plan";
 import { LimitNote } from "./plan";
+import { BAR_PLACES } from "./devices-nav";
+import { isPhone } from "./is-phone";
 import { QrCode } from "./qr";
 import { canJoinWithPasskey, PasskeyJoin } from "./passkey-join";
 import { RecoverForm } from "./recovery";
@@ -21,7 +23,9 @@ import { Centered, CopyButton, Fingerprint, Note, Panel, primary, quiet, Tabs } 
  * device that is (QR code, its text, or an 8-digit code — `lib/hub/pairing.ts`),
  * or come back with the recovery words — or, where the account lets new
  * devices join with a passkey, ask to join with one (`passkey-join.tsx`: the
- * first tab then). Any pairing failure starts over with a fresh offer and a
+ * first tab then). A phone opens on the 8-digit code — the device that lets it
+ * in is most often one with a keyboard and no camera — and any other browser
+ * on the QR code, which a phone reads. Any pairing failure starts over with a fresh offer and a
  * fresh code; nothing is ever reused.
  *
  * A browser that joined with a passkey and waits (`waiting`) offers itself
@@ -46,6 +50,9 @@ import { Centered, CopyButton, Fingerprint, Note, Panel, primary, quiet, Tabs } 
  */
 
 type Mode = "qr" | "code" | "recover" | "passkey";
+
+/** What a new browser opens on when nothing else says so: what the device that lets it in can take. */
+export const defaultPairingMode = (): "qr" | "code" => (isPhone() ? "code" : "qr");
 
 /** What a stopped pairing offers: start again as this device, sign in again (a new device: a new window), or the QR code (no window at all). */
 export type PairingAction = "restart" | "signInAgain" | "useQr";
@@ -179,7 +186,10 @@ export function PairingScreen({
   const [attempt, setAttempt] = useState(0);
   // Back from signing in again: the tab it was on (read once, then forgotten).
   // An account that lets new devices join with a passkey: that first (for a new device, not one pairing again).
-  const [startMode, setStartMode] = useState<Mode>(() => (waiting ? "code" : (pairingResume() ?? (!again && canJoinWithPasskey(account) ? "passkey" : "qr"))));
+  const [start, setStart] = useState<{ mode: Mode; byDefault: boolean }>(() => {
+    const asked = waiting ? "code" : (pairingResume() ?? (!again && canJoinWithPasskey(account) ? "passkey" : null));
+    return asked ? { mode: asked, byDefault: false } : { mode: defaultPairingMode(), byDefault: true };
+  });
   useEffect(() => clearPairingResume(), []);
   // A fresh responder per attempt: a new secret, a new code.
   return (
@@ -188,13 +198,14 @@ export function PairingScreen({
       account={account}
       again={again}
       waiting={waiting}
-      startMode={startMode}
+      startMode={start.mode}
+      byDefault={start.byDefault}
       onPaired={onPaired}
       onPending={onPending}
       onSignOut={onSignOut}
       onSignInAgain={(mode) => (onSignInAgain ?? (() => onSignOut()))(mode)}
       onRestart={(mode) => {
-        setStartMode(mode);
+        setStart({ mode, byDefault: false });
         setAttempt((n) => n + 1);
       }}
     />
@@ -206,6 +217,7 @@ function PairingAttempt({
   again,
   waiting,
   startMode,
+  byDefault,
   onPaired,
   onPending,
   onSignOut,
@@ -216,6 +228,8 @@ function PairingAttempt({
   again: boolean;
   waiting: boolean;
   startMode: Mode;
+  /** Nobody asked for `startMode`: it is what suits this device ({@link defaultPairingMode}). */
+  byDefault: boolean;
   onPaired: () => void;
   onPending: () => void;
   onSignOut: () => void;
@@ -253,6 +267,11 @@ function PairingAttempt({
     },
     [responder],
   );
+  // The code nobody asked for, on a device that may no longer make one: the QR code, which it still can, rather than a refusal.
+  const noCodeHere = byDefault && mode === "code" && state.kind === "idle" && codeClosed && !holdsCode;
+  useEffect(() => {
+    if (noCodeHere && responder) choose("qr");
+  }, [noCodeHere, responder, choose]);
   const act = (action: PairingAction, failed: boolean) => {
     if (action === "signInAgain") return onSignInAgain(mode === "code" ? "code" : "qr");
     if (action === "useQr") return failed ? onRestart("qr") : choose("qr");
@@ -304,13 +323,15 @@ function PairingAttempt({
         return <CodeShown state={state} again={listed} codeLeftMs={codeLeftMs} windowLeftMs={windowLeftMs} onRestart={() => onRestart("code")} />;
       }
       // Shut before a code was opened: said up front, never asked of the hub.
-      if (codeClosed && !holdsCode) return <PairingStopped cause="windowClosed" actions={pairingActions("windowClosed", { again: listed, codePath: true, codeClosed })} again={listed} windowLeftMs={null} onAction={(a) => act(a, false)} />;
+      if (codeClosed && !holdsCode && !noCodeHere) return <PairingStopped cause="windowClosed" actions={pairingActions("windowClosed", { again: listed, codePath: true, codeClosed })} again={listed} windowLeftMs={null} onAction={(a) => act(a, false)} />;
       return <CircleNotchIcon className="size-4 animate-spin text-faint" />;
     }
     if (state.kind === "offer") {
       return (
         <div className="flex flex-col gap-2">
-          <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.", { app: appHost() })}</p>
+          <p className="text-xs leading-5 text-muted">
+            <Trans i18nKey="On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, and scan this code — or paste its text there." values={{ app: appHost() }} components={BAR_PLACES} />
+          </p>
           <QrCode text={state.text} label={t("pairing code for this device")} />
           <code data-testid="pairing-text" className="max-h-16 overflow-y-auto rounded-sm border border-border bg-raised p-2 font-mono text-2xs break-all text-fg select-all">
             {state.text}
@@ -331,8 +352,10 @@ function PairingAttempt({
 
   const options: { id: Mode; label: string }[] = [
     { id: "qr", label: t("QR code") },
-    { id: "code", label: t("use a code instead") },
+    { id: "code", label: t("8-digit code") },
   ];
+  // What this device opens on comes first.
+  if (defaultPairingMode() === "code") options.reverse();
   if (!listed) options.push({ id: "recover", label: t("recovery words") });
   // Joining with a passkey, where the account lets new devices: the first way in (docs/passkeys.md §7.2).
   if (!listed && canJoinWithPasskey(account)) options.unshift({ id: "passkey", label: t("passkey") });
@@ -412,7 +435,9 @@ export function CodeShown({
   const lastCode = codeLeftMs !== null && windowLeftMs !== null && windowLeftMs < codeLeftMs;
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:", { app: appHost() })}</p>
+      <p className="text-xs leading-5 text-muted">
+        <Trans i18nKey="On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:" values={{ app: appHost() }} components={BAR_PLACES} />
+      </p>
       <div data-testid="pairing-code" className="rounded-md border border-border p-4 text-center font-mono text-[40px] leading-none font-semibold tracking-[0.12em] text-fg select-all max-md:text-[32px]">
         {state.code.slice(0, 4)} {state.code.slice(4)}
       </div>

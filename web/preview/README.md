@@ -18,7 +18,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 
 | Parameter | Values | Default | Effect |
 |---|---|---|---|
-| `scenario` | Any scenario ID from the table below (76 built-in scenarios: 63 local + 13 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
+| `scenario` | Any scenario ID from the table below (79 built-in scenarios: 63 local + 16 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
 | `route` | Any same-origin relative path (e.g. `/sessions/codex/sess-search-index`, `/files?path=/Users/alex/code/shop-api`) | Scenario default | Overrides the initial app route (protocol-relative `//` and external URLs are rejected) |
 | `theme` | `light` \| `dark` | Stored / system | Applies the color theme before mount |
 | `lang` | `en` \| `zh-CN` \| `zh-TW` \| `ja` | Stored / browser | Applies the UI language before mount |
@@ -116,6 +116,9 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `cloud-pairing` | Cloud & Devices | `/devices` | Unjoined browser device pairing screen: live QR offer, 8-digit pairing code tab, and recovery tab |
 | `cloud-pairing-failed` | Cloud & Devices | `/devices` | Code pairing screen hitting `429 too_many_pairings` error with restart & QR fallback actions |
 | `cloud-hub-offline` | Cloud & Devices | `/sessions/claude/sess-cloud-rate-limit` | Hub unreachable after hydration: `CloudBar` reconnecting indicator, `OfflineNotice`, and read-only cached transcript |
+| `cloud-passkey-only` | Cloud & Devices | `/devices` | An account that signs in with a passkey alone: the offer to set a password for the phone, and what adding a browser or phone says then |
+| `cloud-link-done` | Cloud & Devices | `/link` | The sign-in window after it added this device, for the same account: the phone is the next step (what it opens in a tab opens in the page here) |
+| `cloud-sign-in` | Cloud & Devices | `/signin` | The real `CloudApp` from its sign-in page on, on a device without the account's passkey; every password is refused until one is set at the hub it asks |
 | `tour-app` | Product Tour | `/sessions/claude/tour-rate-limit` | The Mac app signed in to an account with two more computers, all their sessions in one list through the mock gateway (`web/fixtures/mock-gateway.ts`); also `/screens/tour-screen` and `/terminals?id=tour-term-shop-api` |
 | `tour-devices` | Product Tour | `/devices` | The same account's devices page in a desktop browser |
 | `tour-phone` | Product Tour | `/devices` | The same account on a phone; opening the MacBook Pro goes live over a relay |
@@ -160,5 +163,5 @@ For UI PRs, capture identical scenario/route/theme/viewport pairs before and aft
 - Real consumer compatibility (`FeedHub` + `SessionFeedPool`, asserting zero `resync` fallbacks across live deltas, triggers, progress frames, and `fromCopy`) is verified by the contract tests in `web/test/preview-mock-transport.test.ts`.
 
 ### Storage isolation boundaries (`web/preview/storage-isolation.ts`)
-- Before any `@/` app module loads, preview replaces `localStorage` and `sessionStorage` with in-memory maps and shadows `indexedDB` with `undefined` (failing closed with a visible error if any property cannot be replaced).
+- Before any `@/` app module loads, preview replaces `localStorage` and `sessionStorage` with in-memory maps and shadows `indexedDB` with `undefined`, or on `cloud-sign-in`, whose page checks for one, with a factory that opens nothing (failing closed with a visible error if any property cannot be replaced).
 - **Not isolated on the same origin**: Service Workers, `CacheStorage`, and cookies. Keep preview on its own dedicated origin (default port `5181`, separate from `5180` and `8700`) so a production Service Worker cannot intercept navigation or share cookies/caches.
