@@ -911,7 +911,7 @@ export function deletionPoints(holdDays: number | null | undefined, t: (key: str
     t("Everything the account keeps at Droppen is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Nobody can bring any of it back — not you, not us."),
     t("Every device of the account stops working at once. To use a device that runs AI again, add it to another account."),
     t("This browser forgets the account's keys now. Your other browsers and phones are not wiped from here: they just stop working, with nothing left they can use."),
-    t("Other accounts used in this browser keep their keys."),
+    t("Other accounts used in this browser keep working: the browser's own device key stays for them."),
   ];
   if (holdDays === 0) return points;
   if (holdDays === null || holdDays === undefined) points.push(t("For a few days, this e-mail address cannot be used to sign up again."));

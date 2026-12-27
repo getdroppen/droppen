@@ -37,7 +37,7 @@ import { hex, type KeyStore, type KeyStoreChange, type KeyStoreView, readKept, s
 import { isAesKey } from "./device-key";
 
 export const LOCAL_WRAP = "local-wrap/v1";
-const LOCAL_WRAP_ID = "local-wrap/v1#id";
+export const LOCAL_WRAP_ID = "local-wrap/v1#id";
 /** The records sealed under the local key, every account's: the user keys and the hosts' machine keys, with their lists, and the renewals under way. */
 const SEALED_LOCALLY = ["uk/", "uk-epochs/", "hk/", "hk-index/", "rn/"];
 const UNREADABLE = "this browser could not read the key its user keys are sealed under; reload the page";

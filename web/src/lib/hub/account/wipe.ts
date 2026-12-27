@@ -35,7 +35,7 @@ import {
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
 import { forgetRememberedHostNames } from "../host-names";
-import { LOCAL_WRAP } from "../local-wrap";
+import { LOCAL_WRAP, LOCAL_WRAP_ID } from "../local-wrap";
 import { parseStored, type SeenStore, seenKey } from "../seen-store";
 import { type AccountLife, LIFE, type LifeEnd, lifeEnd, tellOtherPages } from "./life";
 
@@ -63,10 +63,10 @@ export function wipeFailures(error: unknown): string[] {
  */
 const ACCOUNT_KINDS = ["uk/", "uk-epochs/", "hk/", "hk-index/", "rn/", "keyring/"];
 
-/** Whose record `name` is (`null`: no one account's). */
+/** Whose record `name` is (`null`: no one account's, a name with no account in it too). */
 function ownerOf(name: string): string | null {
   const kind = ACCOUNT_KINDS.find((k) => name.startsWith(k));
-  return kind === undefined ? null : name.slice(kind.length).split("/", 1)[0]!;
+  return kind === undefined ? null : name.slice(kind.length).split("/", 1)[0] || null;
 }
 
 /** Whether `name` is a record of an account other than `account`. */
@@ -76,7 +76,7 @@ function isOthers(name: string, account: string): boolean {
 }
 
 /** Whether `name` is what every account of the browser shares: the device keys with their seal keys, the local wrap key with its id. */
-const isShared = (name: string) => name.startsWith(DEVICE_KEYS_PREFIX) || name.startsWith(LOCAL_WRAP);
+const isShared = (name: string) => name.startsWith(DEVICE_KEYS_PREFIX) || name === LOCAL_WRAP || name === LOCAL_WRAP_ID;
 
 /**
  * Whether the browser keeps anything of an account other than `account`: a
@@ -86,7 +86,8 @@ const isShared = (name: string) => name.startsWith(DEVICE_KEYS_PREFIX) || name.s
  * store still does.
  */
 function othersKept(names: readonly string[], storage: AccountStorage, account: string): boolean {
-  return names.some((name) => isOthers(name, account)) || keysIn(storage, DEVICE_NOTE_PREFIX).some((key) => key !== deviceKey(account));
+  const noted = keysIn(storage, DEVICE_NOTE_PREFIX).filter((key) => key !== DEVICE_NOTE_PREFIX);
+  return names.some((name) => isOthers(name, account)) || noted.some((key) => key !== deviceKey(account));
 }
 
 /**
