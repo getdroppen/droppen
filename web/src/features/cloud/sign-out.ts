@@ -64,7 +64,8 @@ export function takeSignOutFailures(storage: Storage | undefined = globalThis.se
 
 /**
  * Forget everything this browser holds for `account`: its keys
- * (`CloudAccount.wipe`: user keys, the cached keyring, the device keys) and
+ * (`CloudAccount.wipe`: user keys, the cached keyring, the device keys unless
+ * another account in this browser opens with them) and
  * then every offline copy with the key that sealed them
  * (`clearDeviceCopies`) — not when the wipe found the browser in a later
  * sign-in of the account, whose copies they are now. Found in another
@@ -117,7 +118,7 @@ function capped<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
 }
 
 /**
- * After "sign out and remove this browser": its keys are gone, but the
+ * After "sign out and remove this browser": the account's keys are gone from it, but the
  * account's devices still list it (it could not take itself off, or taking
  * itself off failed) — for the sign-in screen to say so, once.
  */
@@ -125,6 +126,9 @@ export const SIGN_OUT_STILL_LISTED_KEY = "rh.cloud.signout-still-listed";
 
 /** Why a removed browser is still listed: what it could not do ({@link SelfRemoval}), or `failed: <why>`. */
 export type StillListed = Exclude<SelfRemoval, "removable"> | "unopened" | `failed: ${string}`;
+
+/** Whether the account's devices name this one: active, or waiting to be after it joined with recovery words or a passkey. One only signed in is not among them. */
+export const isListed = (account: Pick<CloudAccount, "standing">): boolean => account.standing === "active" || account.standing === "pending";
 
 /** Why the account still lists the browser that was just signed out and wiped (`null`: it does not, or it was taken). Read once. */
 export function takeStillListed(storage: Storage | undefined = globalThis.sessionStorage): StillListed | null {
@@ -142,9 +146,10 @@ export interface SignOutOptions {
   /**
    * "Sign out and remove this browser" (a shared or borrowed computer): it
    * takes itself out of the account's devices where it may
-   * (`CloudAccount.selfRemoval`), then forgets its device keys, user keys and
+   * (`CloudAccount.selfRemoval`), then forgets its user keys and
    * everything else it kept for the account (`CloudAccount.wipe`), whether it
-   * could take itself out or not. Without it (the default: a computer of
+   * could take itself out or not — its device keys too, unless another
+   * account in this browser opens with them. Without it (the default: a computer of
    * one's own) the device keys stay, and signing in again opens it as before.
    */
   removeBrowser?: boolean;
@@ -284,7 +289,7 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
         } catch (error) {
           stillListed = `failed: ${error instanceof Error ? error.message : String(error)}`;
         }
-      } else if (account.standing === "active" || account.standing === "pending") stillListed = why;
+      } else if (isListed(account)) stillListed = why;
     } finally {
       // Right after the attempt, whatever came of it, and before anything else waits on the hub: a page
       // closed from here on leaves no key behind.
