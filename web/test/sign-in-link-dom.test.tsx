@@ -133,6 +133,20 @@ async function close() {
 }
 const link = (token: string) => `/signin#t=${token}`;
 
+/** The password form, filled in and sent. */
+async function withPassword() {
+  await until(() => container.querySelector('input[type="password"]'), "the sign-in page");
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  for (const [kind, value] of [["email", "someone@example.test"], ["password", "a password"]] as const) {
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>(`input[type="${kind}"]`)!;
+      setValue.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  }
+  await act(async () => void container.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+}
+
 /** The account's first browser, set up and in it; its sign-in is not this browser's. */
 const someoneElse = async () => {
   const first = await hub.device();
@@ -460,15 +474,7 @@ test("signed out of the other account here, then in with the password: this brow
   await click(at("link-other-way"));
   await until(() => container.querySelector('input[type="password"]'), "the sign-in page");
   assert.equal(cacheSealed(), true, "nobody is in yet");
-  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
-  for (const [kind, value] of [["email", "someone@example.test"], ["password", "a password"]] as const) {
-    await act(async () => {
-      const input = container.querySelector<HTMLInputElement>(`input[type="${kind}"]`)!;
-      setValue.call(input, value);
-      input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    });
-  }
-  await act(async () => void container.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+  await withPassword();
   await until(() => at("devices-title"), "the account, open");
   assert.equal(cacheSealed(), false);
 });
@@ -655,7 +661,7 @@ test("links switched off, or the device turned away, while the page waits to be 
   }
 });
 
-test("links switched off while a device waits out the recovery words' day: said too, not waited through in silence", async () => {
+test("links switched off while a device waits out the recovery words' day: said too, not waited through in silence; and on again, a sign-in goes on with that day", async (t) => {
   const first = await hub.device();
   const words = (await first.createGenesis(true))!;
   const store = await open(link(hub.sendLink()));
@@ -672,6 +678,42 @@ test("links switched off while a device waits out the recovery words' day: said 
   hub.linksOn = false;
   await until(() => at("device-refused"), "said", 10_000);
   assert.equal(loadSession(), null);
+
+  // What it had stays: it is the same device, with its keys, and its day runs on from when it began.
+  const [device, readyAt, registered] = [kept.deviceId, kept.recoveryReadyAt()!, hub.registrations.length];
+  const goesOn = async (how: string) => {
+    await until(() => heading() === "waiting for approval", `${how}: the day's wait, gone on with`);
+    assert.equal(loadSession()?.device, device, how);
+    assert.equal(hub.registrations.length, registered, `${how}: nothing registered`);
+    await close();
+    const now = await CloudAccount.open(hub.api(), loadSession()!, store, { origin: HUB_ORIGIN, onSession: saveSession, lifeHints: null });
+    assert.equal(now.standing, "pending", how);
+    assert.deepEqual(now.keys.signPublic, kept.keys.signPublic, how);
+    assert.equal(now.recoveryReadyAt(), readyAt, `${how}: not from the start again`);
+    clearSession();
+    return now;
+  };
+  // While links are off the password does not get it on either, and costs it nothing.
+  await close();
+  await open("/signin", store);
+  await withPassword();
+  await until(() => at("device-refused"), "still turned away");
+  await close();
+  assert.equal(hub.registrations.length, registered);
+  hub.linksOn = true;
+  await open(link(hub.sendLink()), store);
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  (await goesOn("a link")).stopSession();
+  await open("/signin", store);
+  await withPassword();
+  const last = await goesOn("the password");
+  // The day over, the words let it in, and it can read the account.
+  t.mock.timers.enable({ apis: ["Date"], now: readyAt + 60_000 });
+  await last.activateRecovered(words.join(" "));
+  assert.equal(last.standing, "active");
+  assert.equal(await last.lacksKeys(), false);
+  last.stopSession();
 });
 
 test("too many tries, no connection and a human check: each in words, the first two tried again on this page", async () => {
