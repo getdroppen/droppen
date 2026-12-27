@@ -618,7 +618,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "delete account…": "删除账号…",
   "deleting the account asks for one of your passkeys, which this browser cannot use": "删除账号需要先用你的通行密钥验证，但这个浏览器用不了通行密钥",
   "Only a full device of the account can delete it. Do it on one of those.": "只有账号的完整设备能删除它，请在完整设备上操作。",
-  "Everything the account keeps on our live systems is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Neither you nor we can restore it as a working account; copies in database backups expire on our database provider's backup schedule.": "账号保存在在线系统中的所有内容都会立刻清除：会话和终端的加密副本、密钥、设备列表及登录方式。你和我们都无法将其恢复成可用的账号；数据库备份中的副本按数据库服务商的备份周期过期。",
+  "Everything the account keeps on our live systems is erased: the encrypted copies of your sessions, its keys, its devices and its ways to sign in. Neither you nor we can restore it as a working account; copies in database backups expire on our database provider's backup schedule.": "账号保存在在线系统中的所有内容都会立刻清除：会话的加密副本、密钥、设备列表及登录方式。你和我们都无法将其恢复成可用的账号；数据库备份中的副本按数据库服务商的备份周期过期。",
   "Every device of the account stops working at once. To use a device that runs AI again, add it to another account.": "账号里的每台设备都会立即停止工作。可运行 AI 的设备要再用，需把它添加到另一个账号。",
   "This browser forgets the account's keys now. Your other browsers and phones are not wiped from here: they just stop working, with nothing left they can use.": "这个浏览器会立即清除账号的密钥。你的其他浏览器和手机无法从这里清除：它们只是停止工作，留下的东西也都无法再用。",
   "For a few days, this e-mail address cannot be used to sign up again.": "之后几天内，这个邮箱不能再用来注册。",
