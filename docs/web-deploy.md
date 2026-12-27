@@ -1,155 +1,277 @@
-# 部署静态网页（my. / www.）
+# Deploying the static web app (my. / www.)
 
-`my.droppen.app`（app 角色）和 `www.droppen.app`（site 角色）是同一个仓库、
-同一份源码构建出的两个 Cloudflare Worker。构建和发布由 **Cloudflare Workers
-Builds** 完成：合并到 `main` 即自动构建并部署，不需要 GitHub Actions 里的
-Cloudflare API token。
+English | [简体中文](web-deploy.zh-CN.md)
 
-所以这两个主机跑的是 `main`，不是发版：两次发版之间，它们通常跑着还没发版的
-代码，只有刚发版、`main` 还等于那次发版时才对得上发版的网页清单。别的时候怎样
-验证它们（自己构建同一个 `main` 提交，用 `verify-web.mjs --manifest` 对照），见
-[`docs/web-integrity.md`](web-integrity.md) §2。
+`my.droppen.app` (`app` role) and `www.droppen.app` (`site` role) are two
+Cloudflare Workers built from the same repository and the same source.
+**Cloudflare Workers Builds** handles building and publishing: every merge to
+`main` triggers a build and deploy automatically, with no Cloudflare API token
+in GitHub Actions.
 
-## 两个 Worker 的配置
+Both hosts therefore track `main`, not releases. Between releases they usually
+run unreleased code; they match a release's web manifest only right after a
+release while `main` still equals that release. To verify them at any other
+time (build the same `main` commit yourself and compare with
+`verify-web.mjs --manifest`), see [`docs/web-integrity.md`](web-integrity.md) §2.
+
+## Configuration of the two Workers
 
 | | `droppen-my` | `droppen-www` |
 |---|---|---|
-| Git 仓库 | `getdroppen/droppen` | `getdroppen/droppen` |
-| 生产分支 | `main` | `main` |
+| Git repository | `getdroppen/droppen` | `getdroppen/droppen` |
+| Production branch | `main` | `main` |
 | Root directory | `/` | `/` |
-| Build command | 留空（部署脚本自己安装和构建） | 同左 |
+| Build command | Empty (the deploy script installs and builds) | Same |
 | Deploy command | `pnpm deploy:web:my` | `pnpm deploy:web:www` |
-| 构建变量 | `NODE_VERSION=22.23.3` | 同左 |
-| Preview builds | 关 | 关 |
+| Build variables | `NODE_VERSION=22.23.3` | Same |
+| Preview builds | Off | Off |
 | Preview command | — | — |
-| Build caching | 开 | 开 |
+| Build caching | On | On |
 
-Root 必须是仓库根：`web/package.json` 依赖 workspace 包
-`@droppen/plugin-sdk`，只有在根目录 `pnpm install` 才能解析。
+The root directory must be the repository root: `web/package.json` depends on
+the workspace package `@droppen/plugin-sdk`, which resolves only when
+`pnpm install` runs at the root.
 
-## 命令在仓库里
+## Commands in the repository
 
-`package.json`：
+In `package.json`:
 
-- `pnpm deploy:web:my` — 清理 `web/dist`、`pnpm install --frozen-lockfile`、
-  以 `DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=app` 和 `SOURCE_DATE_EPOCH`
-  构建、用 `wrangler@4.171.0` 部署到 `droppen-my`；
-- `pnpm deploy:web:www` — 同上，`DROPPEN_WEB_ROLE=site`，部署到 `droppen-www`
-  （这个角色还把公开页面各画成一个文件，见下文「www. 的页面」）；
-- `pnpm build:preview` / `pnpm check:preview:dist` — 构建并校验隔离 PR 主应用预览产物（`web/dist-preview`）；
-- `pnpm build:preview:www` / `pnpm check:preview:www:dist` — 构建并校验隔离 PR 官网预览产物（`web/dist-preview-www`）。
+- `pnpm deploy:web:my` — removes `web/dist`, runs `pnpm install --frozen-lockfile`,
+  builds with `DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=app` and
+  `SOURCE_DATE_EPOCH`, and deploys to `droppen-my` with `wrangler@4.171.0`;
+- `pnpm deploy:web:www` — same with `DROPPEN_WEB_ROLE=site`, deploying to
+  `droppen-www` (this role also renders each public page as its own HTML file;
+  see [Pages on www.](#pages-on-www));
+- `pnpm build:preview` / `pnpm check:preview:dist` — builds and checks the
+  isolated PR preview bundle for the main app (`web/dist-preview`);
+- `pnpm build:preview:www` / `pnpm check:preview:www:dist` — builds and checks
+  the isolated PR preview bundle for the public website (`web/dist-preview-www`).
 
-每个生产部署命令各自完整，Workers Builds 的 Deploy command 填对应的一个。本仓库**不在 GitHub Actions 中保留生产 Cloudflare 部署 workflow 或生产 Cloudflare secrets**；PR 预览一律走独立的预览账号与 `droppen-preview` Worker（见下文「PR 纯前端预览」）。
+Each production deploy command is self-contained, and Workers Builds' Deploy
+command runs the matching one. This repository keeps **no production Cloudflare
+deploy workflow or production Cloudflare secrets in GitHub Actions**; all PR
+previews go to a separate preview account and the `droppen-preview` Worker (see
+[PR frontend-only previews (`droppen-preview`)](#pr-frontend-only-previews-droppen-preview)).
 
-## www. 的页面
+## Pages on www.
 
-`www.` 不是单页应用。`DROPPEN_WEB_ROLE=site` 的构建（`web/build/site-build.ts`，
-原理见 [`docs/web-integrity.md`](web-integrity.md) §3「站点主机的页面」）给出：
+`www.` is not a single-page app. The `DROPPEN_WEB_ROLE=site` build
+(`web/build/site-build.ts`; see [`docs/web-integrity.md`](web-integrity.md) §3,
+"Site host pages") serves:
 
-| 地址 | 回答 |
+| Path | Response |
 |---|---|
-| `/`、`/download`、`/pricing`、`/security`、`/privacy`、`/terms`，带不带查询串、斜杠结尾都一样 | `200`，这一页自己的 HTML（`download.html` 等） |
-| `/download.html` 这样的文件名 | `307` 到 `/download` |
-| 应用的路径（`/signin`、`/sessions/…`、`/settings/…` 等，名单是 `web/build/site-paths.ts` 的 `APP_PATHS`） | `302` 到 `my.droppen.app` 的同一路径，查询串保留 |
-| `/robots.txt`、`/sitemap.xml`、`/THIRD_PARTY_NOTICES.txt`、`/sw.js`、`/assets/*`、`/.well-known/droppen-hub` | `200`，文件本身 |
-| 其他任何地址 | `404`，`404.html` |
+| `/`, `/download`, `/pricing`, `/security`, `/privacy`, `/terms`, with or without a query string or trailing slash | `200`, that page's own HTML (`download.html`, etc.) |
+| Filenames such as `/download.html` | `307` to `/download` |
+| App paths (`/signin`, `/sessions/…`, `/settings/…`, etc. — listed in `APP_PATHS` in `web/build/site-paths.ts`) | `302` to the same path on `my.droppen.app`, keeping the query string |
+| `/robots.txt`, `/sitemap.xml`, `/THIRD_PARTY_NOTICES.txt`, `/sw.js`, `/assets/*`, `/.well-known/droppen-hub` | `200`, the file itself |
+| Any other path | `404`, `404.html` |
 
-`404.html` 靠 `web/wrangler.www.jsonc` 的 `not_found_handling: "404-page"`，跳转靠
-构建写出的 `_redirects`。应用新增一条顶层路径时，要把它加进 `APP_PATHS`：漏了的话
-`web/test/site-build.test.ts` 会失败。
+`404.html` relies on `not_found_handling: "404-page"` in
+`web/wrangler.www.jsonc`, and redirects come from the `_redirects` file emitted
+by the build. Whenever the app gains a top-level route, add it to `APP_PATHS`;
+if you miss it, `web/test/site-build.test.ts` fails.
 
-**回滚。** 把那次合并 revert 掉、合进 `main`，Workers Builds 会照常重新构建部署；急的
-时候先在 Dashboard 的 Deployments 里 Rollback 到上一个版本（`not_found_handling` 和
-`_redirects` 属于版本，会一起回去）。两种做法都不会留下坏的缓存：
+**Rollback.** Revert the merge and merge into `main`, and Workers Builds
+rebuilds and deploys as usual; in a hurry, roll back to the previous version
+first in Dashboard → Deployments (`not_found_handling` and `_redirects` belong
+to the version and roll back with it). Neither path leaves stale cache behind:
 
-- HTML 的响应是 `Cache-Control: public, max-age=0, must-revalidate`，浏览器和
-  Cloudflare 每次都回来核对，回滚后的下一次打开就是旧外壳；
-- `www.` 从来没有应用的 Service Worker，`/sw.js` 在回滚前后都是同一个退役 Worker，
-  没有它留下的缓存；
-- 跳转用的是 `302`，浏览器不记住它；
-- `/assets/*` 的文件名带内容哈希，同名必同字节。回滚前打开的标签页要用的
-  `assets/site-*` 在回滚后没有了：英文页面照样能看、链接能点，换语言之类还没取到的
-  脚本会失败，刷新即可。这与任何一次发布换掉脚本时一样。
+- HTML responses carry `Cache-Control: public, max-age=0, must-revalidate`, so
+  browsers and Cloudflare revalidate on every visit and the next load after a
+  rollback gets the previous HTML;
+- `www.` never installs the app's Service Worker — `/sw.js` is the same retiring
+  worker before and after a rollback and leaves no cache;
+- redirects use `302`, which browsers do not cache;
+- `/assets/*` filenames contain content hashes, so the same name always means
+  the same bytes. A tab opened before the rollback may ask for `assets/site-*`
+  files that no longer exist after it: English pages still read and links still
+  work, while lazy scripts such as language switching fail until you reload,
+  the same as on any release that replaces scripts.
 
-## 应急手动发布（本机）
+## Emergency manual deploy (local)
 
-如 Cloudflare Workers Builds 发生故障需要紧急发布，请在干净的本地 `main` 检出（`git status` 无未提交改动，且 `HEAD` 已对齐 `origin/main`）由维护者本机手动执行：
+If Cloudflare Workers Builds is down and an urgent deploy is needed, a
+maintainer can deploy manually from a clean local `main` checkout (`git status`
+clean and `HEAD` equal to `origin/main`):
 
 ```bash
-# 使用本机已登录的 wrangler 会话（或临时导出最小权限 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）
+# Use a local signed-in wrangler session (or temporarily export a least-privilege CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID)
 pnpm deploy:web:my
 pnpm deploy:web:www
 ```
 
-不要把生产 `CLOUDFLARE_API_TOKEN` 写入 GitHub 仓库或 Actions secrets。
+Do not put a production `CLOUDFLARE_API_TOKEN` in the GitHub repository or
+Actions secrets.
 
-## 手动触发
+## Manual triggers
 
-Workers Builds 在 push 时构建。要强制重建而不改代码，可在 Cloudflare
-Dashboard 的 Worker → Deployments 里用 Deploy Hook，或推一个空提交；本仓库
-不使用这两种做法，正常合并即可。
+Workers Builds builds on push. To force a rebuild without changing code, you
+could use a Deploy Hook under Worker → Deployments in the Cloudflare Dashboard
+or push an empty commit; this repository uses neither — normal merges are
+enough.
 
-## 自定义域名
+## Custom domains
 
-生产只走自定义域名 `my.droppen.app` 和 `www.droppen.app`。两份配置都写了
-`workers_dev: false`，`droppen-my.<子域>.workers.dev` 和
-`droppen-www.<子域>.workers.dev` 不提供服务。
+Production is served only on the custom domains `my.droppen.app` and
+`www.droppen.app`. Both configs set `workers_dev: false`, so
+`droppen-my.<subdomain>.workers.dev` and `droppen-www.<subdomain>.workers.dev`
+do not serve traffic.
 
-原因是同站。同一个 Cloudflare 账号下的 Worker 都发布在同一个
-`<子域>.workers.dev` 下：其中可能存在同账号下其他项目的 Worker，如果开启生产账号
-上的分支预览，未合并代码也会共享这一站点。`workers.dev` 在 Public Suffix List 上，所以
-`*.<子域>.workers.dev` 全属于 `<子域>.workers.dev` 这一个站点。这些页面能向同站的
-生产主机发同站请求，也能给整个 `<子域>.workers.dev` 写 cookie（cookie tossing）。
-自定义域名在 `droppen.app` 下，和 `workers.dev` 不同站。
+The reason is same-site isolation. Every Worker in a Cloudflare account shares
+the same `<subdomain>.workers.dev`: other projects' Workers in the same account
+may live there, and enabling branch previews on the production account would
+share that site with unmerged code. Because `workers.dev` is on the Public
+Suffix List, every `*.<subdomain>.workers.dev` belongs to the single site
+`<subdomain>.workers.dev`. Pages there can send same-site requests to a
+production host on the same site and set cookies across `<subdomain>.workers.dev`
+(cookie tossing). Custom domains under `droppen.app` are cross-site from
+`workers.dev`.
 
-workers.dev 上的生产地址和 Preview URL 是两个开关，所以两份生产配置都显式写明了
-`workers_dev: false` 和 `preview_urls: false`（且不含 `previews` 块）。省略
-`preview_urls` 时，wrangler 不发这个字段，由 Cloudflare 保留已有设置；没有设置时按
-`workers_dev` 计算。写明以后，每次部署都强制设成 `false`：
+The production `workers.dev` address and Preview URLs are separate switches, so
+both production configs explicitly set `workers_dev: false` and
+`preview_urls: false` (and omit any `previews` block). Omitting `preview_urls`
+causes wrangler not to send that field, leaving Cloudflare's existing setting
+in place (or deriving it from `workers_dev` when unset). Setting both explicitly
+enforces `false` on every deploy:
 
-- `droppen-my`：`workers_dev: false`、`preview_urls: false`。Version URL
-  （`<版本前缀>-droppen-my.<子域>.workers.dev`）和 Preview URL 都关。hub 的 CORS
-  只放行 `droppen.app` 下的源，workers.dev 上的 app 调不通 API。
-- `droppen-www`：`workers_dev: false`、`preview_urls: false`。生产账号关闭 Workers
-  Builds Preview builds，不再在生产账号构建或发布未合并分支；官网的 PR 预览与主应用
-  一样，统一发布到独立预览账号下的 `droppen-preview` Worker（`pr-<N>-www`）。
+- `droppen-my`: `workers_dev: false`, `preview_urls: false`. Both Version URLs
+  (`<version-prefix>-droppen-my.<subdomain>.workers.dev`) and Preview URLs are
+  off. The Hub's CORS allows only origins under `droppen.app`, so the app on
+  `workers.dev` cannot call the API anyway.
+- `droppen-www`: `workers_dev: false`, `preview_urls: false`. Workers Builds
+  Preview builds are turned off on the production account so unmerged branches
+  are never built or published there; website PR previews, like the main app's,
+  publish to the `droppen-preview` Worker in a separate preview account
+  (`pr-<N>-www`).
 
-要恢复 workers.dev，把 `workers_dev` 改回 `true` 再合一个 PR，Workers Builds
-部署时会重新打开它。版本回滚（Dashboard 的 Deployments → Rollback，或
-`wrangler rollback`）不会恢复 workers.dev：这个开关不属于版本，要改配置再部署。
-在 Dashboard 里手动打开会立刻生效，但下一次部署又会按配置关掉。
+To re-enable `workers.dev`, set `workers_dev` back to `true` and merge a PR so
+Workers Builds turns it back on. Rolling back a version (Dashboard →
+Deployments → Rollback, or `wrangler rollback`) does not restore `workers.dev`:
+that switch is not part of a version and requires a config change and deploy.
+Turning it on manually in the Dashboard takes effect immediately, but the next
+deploy turns it back off according to config.
 
-两个 Worker 的 `wrangler.my.jsonc` / `wrangler.www.jsonc` 里已经有
-`routes`（`custom_domain: true`）；连接 Git 时选**现有** Worker，域名不动。
+Both `wrangler.my.jsonc` and `wrangler.www.jsonc` already define `routes`
+(`custom_domain: true`); when connecting Git, pick the **existing** Worker so
+the domains stay untouched.
 
-## PR 纯前端预览（`droppen-preview`）
+## PR frontend-only previews (`droppen-preview`)
 
-仓库内 PR 改动前端或官网后，会在独立预览账号的同一个 `droppen-preview` Worker 下发布两套纯前端静态 mock 预览地址（Cloudflare Worker Previews，**open beta**）：主应用预览（`pr-<N>`）与官网预览（`pr-<N>-www`），方便桌面与手机直接打开验收；PR 关闭或每日巡检时自动删除这两套预览。
+When an in-repo PR changes the web app or public website, two frontend-only
+static mock previews are published under the same `droppen-preview` Worker in
+an isolated preview account (Cloudflare Worker Previews, **open beta**): the
+main app preview (`pr-<N>`) and the website preview (`pr-<N>-www`), for direct
+review on desktop and mobile. Both are deleted automatically when the PR closes
+or during the daily sweep.
 
-### 架构与隔离
+### Architecture and isolation
 
-- **独立 Worker**：默认名为 `droppen-preview`（可通过变量 `WEB_PREVIEW_WORKER_NAME` 覆盖，上限 40 字符以防 `<alias>-<worker>` 超过 63 字符 DNS 标签上限，配置见 `web/wrangler.preview.jsonc`），仅托管静态预览资源，不挂任何自定义域名、路由、binding、环境变量或生产代码：
-  - **主应用预览（`pr-<N>` / `web/dist-preview`）**：`web/preview/vite.preview.config.ts` 关闭了 `publicDir` 复制（仅保留 `favicon.svg`），彻底不带 `sw.js`、`manifest.webmanifest`、`.well-known`、`tour/`、`splash/`、`og.png`。
-  - **官网预览（`pr-<N>-www` / `web/dist-preview-www`）**：`web/preview/vite.preview-www.config.ts` 同样关闭 `publicDir`，仅显式复制 `favicon.svg` 与扁平 `tour/*.webp`（禁止子目录、点文件、下划线文件、符号链接或其他扩展名），绝不带 `sw.js`、`manifest.webmanifest`、`.well-known`、`splash/`、`og.png`、`plugin-frame.html` 或生产 `robots.txt`；页面通过本地 mock `WaitlistApi` 渲染 6 个公开路由（`/` · `/download` · `/pricing` · `/security` · `/privacy` · `/terms`），与主应用共享逐字节一致的 `_headers` 与 `robots.txt`。
-- **三段式权限隔离**：
-  1. `.github/workflows/web-preview.yml`（`pull_request`）：在 PR 分支上顺序构建并校验主应用与官网两套产物，分别上传 `web-preview-dist` 与 `web-preview-www-dist`，**不持有任何密钥、不引用任何 environment**。
-  2. `.github/workflows/web-preview-deploy.yml`（`workflow_run`）：始终执行默认分支 `main` 上的定义，进入受 `main` 分支限制的 `web-preview` environment；**不检出 PR 代码、不跑 `pnpm install`、不执行仓库脚本**，从 `workflow_run` payload 解析并二次核验同仓库未关闭 PR 与 `head_sha`，按 `run_id` 分别下载 `web-preview-dist` 与 `web-preview-www-dist` 并执行各自严格的文件白名单与策略校验（主应用仍禁止 `tour/`；官网仅额外允许扁平 `tour/*.webp`；两者均拦截 `_redirects`、`_routes.json`、`_worker.js`、`.assetsignore` 与任意点文件；`_headers` 与 `robots.txt` 逐字节比对；`index.html` 的正则/属性检查仅作尽力而为的纵深防御——实体编码或属性值注释技巧可绕过正则扫描，**真正的安全防线是逐字节校验并在部署后经 `curl` 实测的 `_headers` CSP**，如 `script-src 'self'`、`connect-src 'self'`、`base-uri 'self'`、`frame-ancestors 'none'` 与 `X-Robots-Tag: noindex`），用锁定在 `.github/preview-wrangler/package-lock.json` 的 `wrangler@4.171.0`（`npm ci --ignore-scripts`，`WRANGLER_SEND_METRICS=false`）分别发布 `pr-<N>` 与 `pr-<N>-www` 并在同一条 PR 评论中列出两者链接。**任一发布部分失败或线上 header 校验失败都会自动同时撤回 `pr-<N>` 与 `pr-<N>-www`**。
-  3. `.github/workflows/web-preview-cleanup.yml`（`pull_request_target: [closed]` + 每日 `schedule` + 手动 `workflow_dispatch`）：同样不检出 PR 代码、不受 `paths` 过滤，带 3 次重试同时删除 `pr-<N>` 与 `pr-<N>-www`（仅将 Cloudflare `10025` 视为已不存在，不掩盖 `10007` 等配置错误），同步将对应 GitHub Deployment 标为 `inactive` 并更新 PR 评论；每日定时清扫同时匹配 `pr-<N>` 与 `pr-<N>-www`（`/^pr-(\d+)(?:-www)?$/`），兜底清理所有已关闭 PR（含叠分支 PR，以及在推送后立即关闭 PR 时因 deploy 与 cleanup 竞态可能短暂留下的孤儿预览）。
+- **Isolated Worker:** defaults to `droppen-preview` (overridable via
+  `WEB_PREVIEW_WORKER_NAME`, capped at 40 characters so `<alias>-<worker>` stays
+  within the 63-character DNS label limit; config in
+  `web/wrangler.preview.jsonc`). It serves static preview assets only, with no
+  custom domains, routes, bindings, environment variables, or production code:
+  - **Main app preview (`pr-<N>` / `web/dist-preview`):**
+    `web/preview/vite.preview.config.ts` disables `publicDir` copying (keeping
+    only `favicon.svg`), so `sw.js`, `manifest.webmanifest`, `.well-known`,
+    `tour/`, `splash/`, and `og.png` are never included.
+  - **Website preview (`pr-<N>-www` / `web/dist-preview-www`):**
+    `web/preview/vite.preview-www.config.ts` also disables `publicDir` and
+    explicitly copies only `favicon.svg` and flat `tour/*.webp` files (no
+    subdirectories, dotfiles, underscore-prefixed files, symlinks, or other
+    extensions), never `sw.js`, `manifest.webmanifest`, `.well-known`, `splash/`,
+    `og.png`, `plugin-frame.html`, or production `robots.txt`. It renders the 6
+    public routes (`/` · `/download` · `/pricing` · `/security` · `/privacy` ·
+    `/terms`) using a local mock `WaitlistApi`, sharing byte-identical
+    `_headers` and `robots.txt` with the main app preview.
+- **Three-stage permission split:**
+  1. `.github/workflows/web-preview.yml` (`pull_request`): runs on the PR branch,
+     sequentially builds and checks both the app and website bundles, and
+     uploads `web-preview-dist` and `web-preview-www-dist`. It holds **no
+     secrets and references no environment**.
+  2. `.github/workflows/web-preview-deploy.yml` (`workflow_run`): always runs
+     the definition on the default branch `main` and enters the `web-preview`
+     environment restricted to `main`. It **never checks out PR code, runs
+     `pnpm install`, or executes repository scripts**; it parses the
+     `workflow_run` payload, re-verifies that the PR is open in the same
+     repository at that `head_sha`, downloads `web-preview-dist` and
+     `web-preview-www-dist` by `run_id`, and enforces strict per-bundle file
+     allowlists and policy checks (the app still forbids `tour/`; the website
+     additionally allows only flat `tour/*.webp`; both reject `_redirects`,
+     `_routes.json`, `_worker.js`, `.assetsignore`, and any dotfile; `_headers`
+     and `robots.txt` are compared byte for byte; regex/attribute checks on
+     `index.html` are best-effort defense in depth only — entity encoding or
+     attribute tricks can bypass regex scans — and **the real security boundary
+     is the byte-verified `_headers` CSP verified live with `curl` after
+     deploy**, including `script-src 'self'`, `connect-src 'self'`,
+     `base-uri 'self'`, `frame-ancestors 'none'`, and `X-Robots-Tag: noindex`).
+     It publishes `pr-<N>` and `pr-<N>-www` using `wrangler@4.171.0` locked in
+     `.github/preview-wrangler/package-lock.json` (`npm ci --ignore-scripts`,
+     `WRANGLER_SEND_METRICS=false`) and lists both URLs in one PR comment.
+     **Any partial publish failure or live header check failure automatically
+     rolls back both `pr-<N>` and `pr-<N>-www`.**
+  3. `.github/workflows/web-preview-cleanup.yml`
+     (`pull_request_target: [closed]` + daily `schedule` + manual
+     `workflow_dispatch`): also never checks out PR code and has no `paths`
+     filter. It deletes both `pr-<N>` and `pr-<N>-www` with 3 retries (treating
+     only Cloudflare error `10025` as already absent, never masking config
+     errors such as `10007`), marks the corresponding GitHub Deployments
+     `inactive`, and updates the PR comment. The daily sweep matches both
+     `pr-<N>` and `pr-<N>-www` (`/^pr-(\d+)(?:-www)?$/`) to clean up all closed
+     PRs, including stacked PRs and any orphan previews left briefly by a race
+     between deploy and cleanup when a PR is closed right after a push.
 
-### 启用前配置
+### Setup before enabling
 
-默认关闭（未设 `WEB_PREVIEW_DEPLOY=true` 时全部作业干净跳过，CI 保持绿灯）。预览部署使用**独立的 Cloudflare 账号**，按以下步骤配置：
+Off by default (all jobs skip cleanly and CI stays green until
+`WEB_PREVIEW_DEPLOY=true` is set). Preview deployments use a **separate
+Cloudflare account**:
 
-1. 在独立的 Cloudflare 账号中开启 `workers.dev` 子域名，预先手动创建名为 `droppen-preview` 的空静态 Worker（开启 Preview URLs，无 routes / 自定义域名 / bindings / vars）。
-2. 在该独立账号中创建 `CLOUDFLARE_PREVIEW_API_TOKEN`：**Individual Workers → 只勾 `droppen-preview`，角色 Workers Editor**（不要赋予任何生产账号权限或 Zone/DNS/KV/D1/R2 权限）。
-3. 在 GitHub 新建 Environment `web-preview`，部署分支策略设为**仅允许 `main`**（无需人工审批）；写入 environment secret `CLOUDFLARE_PREVIEW_API_TOKEN`，并**新建** environment 变量（或 secret）`CLOUDFLARE_ACCOUNT_ID`（指向该独立预览账号；如需改名可设变量 `WEB_PREVIEW_WORKER_NAME`）。
+1. Enable a `workers.dev` subdomain in the separate Cloudflare account and
+   manually create an empty static Worker named `droppen-preview` (Preview URLs
+   enabled; no routes, custom domains, bindings, or vars).
+2. In that account, create `CLOUDFLARE_PREVIEW_API_TOKEN`: **Individual Workers
+   → select `droppen-preview` only, role Workers Editor** (grant no production
+   account access and no Zone, DNS, KV, D1, or R2 permissions).
+3. In GitHub, create Environment `web-preview` with its deployment branch
+   policy set to **`main` only** (no manual reviewers needed); add environment
+   secret `CLOUDFLARE_PREVIEW_API_TOKEN`, and add environment variable (or
+   secret) `CLOUDFLARE_ACCOUNT_ID` pointing to the preview account (set
+   `WEB_PREVIEW_WORKER_NAME` if you renamed the Worker).
 
-最后设置仓库变量 `WEB_PREVIEW_DEPLOY=true` 即可生效。开启后请用测试 PR 走完“发布预览 → 关闭 PR → 验证 `web-preview-cleanup` 清理成功”全流程（缺权限时只按最小化原则补缺项，绝不升级到产品范围；删不掉时 cleanup 会大声失败）。**关闭开关前**，请先手动触发一次 `web-preview-cleanup`（勾选 `include_open=true`）清理所有线上预览，否则关闭 `WEB_PREVIEW_DEPLOY` 后自动清理会被跳过。
+Finally, set repository variable `WEB_PREVIEW_DEPLOY=true`. After enabling,
+verify the full cycle with a test PR (publish preview → close PR → confirm
+`web-preview-cleanup` succeeds; if a permission is missing, add only the
+minimal missing scope, never production scope; cleanup fails loudly if deletion
+fails). **Before turning the switch off**, trigger `web-preview-cleanup`
+manually with `include_open=true` to delete all live previews, because
+automatic cleanup skips once `WEB_PREVIEW_DEPLOY` is no longer `true`.
 
-### 配额、公开性、竞态与隔离说明
+### Quotas, public access, races, and isolation
 
-- **Open Beta 与配额**：Cloudflare Worker Previews 当前处于 open beta；每个 Worker 最多 **100 个（免费）或 500 个（付费）** Preview（每个 Preview 最多 100 个 deployment），超限时由 Cloudflare 自动淘汰最久未部署的 Preview。
-- **公网可读与防索引**：Preview URL 公网可访问（无 Cloudflare Access 鉴权），仅包含 100% 合成数据，通过 Cloudflare 默认 `X-Robots-Tag: noindex` + 产物自带 `_headers`（严格 CSP 与 `X-Robots-Tag: noindex, nofollow`）+ `robots.txt`（`Disallow: /`）防止索引和外联。
-- **公开仓库 `pull_request_target` 策略**：本仓库为公开仓库，GitHub 自 2026-12-02 起默认拦截公开仓库的 `pull_request_target`（2026-12-06 实测本仓库未被拦截）。若后续启用或收紧该策略导致拦截，请在仓库 Actions 设置中放行 `web-preview-cleanup.yml`；否则关闭 PR 后的清理将退化为依赖每日 `schedule` 巡检。
-- **关闭 PR 与部署竞态**：`web-preview-deploy.yml` 与 `web-preview-cleanup.yml` 分属不同 concurrency 分组；若在推送新提交后极短时间内关闭 PR，进行中的部署可能在 cleanup 之后才完成发布并短暂留下孤儿预览，由每日巡检（扫描 Cloudflare 列表、GitHub Deployment 与 PR 评论）自动兜底清理。
-- **为什么不和生产共用账号**：`workers.dev` 在 PSL 上，同一账号下所有 `workers.dev` 主机（包括其他 Worker 及其 Preview / Version URL）都和 PR 预览同站，只关生产 Worker 的 `workers_dev` 不能消除这个风险（见「自定义域名」一节）。
+- **Open Beta and quotas:** Cloudflare Worker Previews is in open beta; each
+  Worker allows up to **100 (Free) or 500 (Paid)** previews (up to 100
+  deployments per preview), after which Cloudflare evicts the least recently
+  deployed preview automatically.
+- **Publicly readable, not indexed:** preview URLs are publicly reachable (no
+  Cloudflare Access gate) and hold 100% synthetic data. Indexing and outbound
+  connections are blocked by Cloudflare's default `X-Robots-Tag: noindex`, the
+  bundle's `_headers` (strict CSP and `X-Robots-Tag: noindex, nofollow`), and
+  `robots.txt` (`Disallow: /`).
+- **Public-repository `pull_request_target` policy:** this repository is public,
+  and GitHub blocks `pull_request_target` on public repositories by default
+  starting 2026-12-02 (tested unblocked on this repository on 2026-12-06). If a
+  later policy change blocks it, allow `web-preview-cleanup.yml` in the
+  repository's Actions settings; otherwise cleanup after PR close falls back to
+  the daily `schedule` sweep.
+- **Close-vs-deploy race:** `web-preview-deploy.yml` and
+  `web-preview-cleanup.yml` use separate concurrency groups. Closing a PR
+  immediately after pushing a commit can let an in-flight deploy finish after
+  cleanup and briefly leave an orphan preview; the daily sweep (scanning
+  Cloudflare's list, GitHub Deployments, and PR comments) cleans it up.
+- **Why not share the production account:** because `workers.dev` is on the
+  Public Suffix List, every `workers.dev` host in the same account (including
+  other Workers and their Preview / Version URLs) is same-site with PR previews.
+  Turning off `workers_dev` on production Workers alone does not eliminate that
+  risk (see [Custom domains](#custom-domains)).

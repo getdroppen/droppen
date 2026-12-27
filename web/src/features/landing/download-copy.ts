@@ -161,10 +161,10 @@ const LINES: readonly CopyRow[] = [
   ],
   ["Disconnect it", "在设备上断开连接", "在裝置上中斷連線", "デバイスで接続を解除する"],
   [
-    "On that device, open Droppen's Settings → Access → Droppen → Disconnect this device. This deletes the Droppen keys stored on it. Removing the device from your account leaves them in place.",
-    "在该设备上打开 Droppen 界面，点击「设置 → 访问 → Droppen → 断开这台设备」。此操作将彻底销毁保存在该设备上的加密密钥。（仅在云端账号中移除设备不会清除设备上的残留密钥）。",
-    "在該裝置上開啟 Droppen 介面，點擊「設定 → 存取 → Droppen → 中斷這台裝置」。此操作將徹底銷毀保存在本地的加密金鑰。（僅在雲端帳號中移除裝置不會清除本地殘留金鑰）。",
-    "そのデバイスで Droppen の「設定 → アクセス → Droppen → このデバイスの接続を解除」を開きます。これによりローカルに保存された暗号鍵が完全に削除されます。（アカウントからの削除だけではローカルの鍵は残ります）。",
+    "On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. On a server with no screen, stop the service (systemctl --user stop droppen on Linux, sudo systemctl stop droppen for --system, or launchctl bootout gui/$(id -u)/app.droppen.server on macOS) and run ~/.local/share/remote-hand/bin/droppen agent unenroll. Both delete the Droppen keys stored on it; removing the device from your account leaves them in place.",
+    "在该设备的桌面应用或本地页面（不是 {{app}}）打开「设置 → 访问 → Droppen → 断开这台设备」。没有屏幕的服务器，先停掉服务（Linux 为 systemctl --user stop droppen，--system 安装为 sudo systemctl stop droppen，macOS 为 launchctl bootout gui/$(id -u)/app.droppen.server），再运行 ~/.local/share/remote-hand/bin/droppen agent unenroll。两种方式都会删除保存在该设备上的 Droppen 密钥；仅在账号中移除设备不会清除本地密钥。",
+    "在該裝置的桌面應用程式或本地頁面（不是 {{app}}）開啟「設定 → 存取 → Droppen → 中斷這台裝置」。沒有螢幕的伺服器，先停掉服務（Linux 為 systemctl --user stop droppen，--system 安裝為 sudo systemctl stop droppen，macOS 為 launchctl bootout gui/$(id -u)/app.droppen.server），再執行 ~/.local/share/remote-hand/bin/droppen agent unenroll。兩種方式都會刪除保存在該裝置上的 Droppen 金鑰；僅在帳號中移除裝置不會清除本地金鑰。",
+    "そのデバイスのデスクトップアプリまたはローカルページ（{{app}} ではありません）で「設定 → アクセス → Droppen → このデバイスの接続を解除」を開きます。画面のないサーバーでは、サービスを停止（Linux は systemctl --user stop droppen、--system の場合は sudo systemctl stop droppen、macOS は launchctl bootout gui/$(id -u)/app.droppen.server）してから ~/.local/share/remote-hand/bin/droppen agent unenroll を実行します。どちらもデバイス上の Droppen の鍵を削除します。アカウントから削除しただけではローカルの鍵は残ります。",
   ],
   ["Remove the program", "删除程序", "刪除程式", "プログラムを削除する"],
   [
@@ -196,6 +196,12 @@ const LINES: readonly CopyRow[] = [
     "该命令将停止并注销后台服务与二进制文件，保留历史会话数据，并输出本地数据路径与彻底清理指引。",
     "該指令將停止並註銷背景服務與二進位檔案，保留歷史工作階段資料，並輸出本地資料路徑與徹底清理指引。",
     "バックグラウンドサービスと実行ファイルを停止・削除します。データは保持され、データの保存先パスと完全削除の手順が画面に出力されます。",
+  ],
+  [
+    "On Linux, if you ran loginctl enable-linger for Droppen and nothing else needs it, turn it off with sudo loginctl disable-linger $USER. Your coding agents' own session records (such as ~/.claude) are not touched.",
+    "在 Linux 上，如果你曾为 Droppen 运行过 loginctl enable-linger 且没有其他服务需要它，可执行 sudo loginctl disable-linger $USER 关闭。编程 Agent 自己的会话记录（如 ~/.claude）不会被改动。",
+    "在 Linux 上，如果你曾為 Droppen 執行過 loginctl enable-linger 且沒有其他服務需要它，可執行 sudo loginctl disable-linger $USER 關閉。程式開發 Agent 自己的工作階段紀錄（如 ~/.claude）不會被更動。",
+    "Linux で Droppen のために loginctl enable-linger を有効にしており、ほかに必要とするサービスがなければ、sudo loginctl disable-linger $USER で無効にできます。コーディング Agent 自身のセッション記録（~/.claude など）には触れません。",
   ],
   ["Checks & connection details", "核对与连接详情", "核對與連線詳情", "確認と接続の詳細"],
   ["Check the file before you open it", "打开前先核对文件", "開啟前先核對檔案", "開く前にファイルを確認する"],

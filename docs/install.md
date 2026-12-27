@@ -77,7 +77,54 @@ runs it on `127.0.0.1:8700` (or the next free port) as a launchd user agent
 (`app.droppen.server`) on macOS, or a systemd user service (`droppen.service`)
 on Linux (x86_64 and aarch64, glibc 2.28 or later). Run it again to upgrade.
 
-To uninstall:
+### Uninstall
+
+If the device joined a Droppen account, disconnect it as well as removing the
+program. There are three places involved, and each removes different state:
+
+1. **Remove it from your account on [my.droppen.app](https://my.droppen.app)**
+   (*my devices* → remove the device). Works from any full device (browser or
+   phone) without touching the server. This removes the device from your
+   account's signed device chain and rotates the keys it held, so it cannot
+   decrypt anything written afterwards. *What stays:* the local Droppen keys
+   and enrollment files under
+   `~/.local/share/remote-hand/instances/default/agent/` remain on the server
+   until you disconnect it locally or delete the data folder.
+2. **Disconnect it on the device's local page** (desktop app, or the server's
+   own local page at `http://127.0.0.1:8700`, for example over an SSH tunnel —
+   not through `my.droppen.app`): open **Settings → Access → Droppen →
+   Disconnect this device**. Works while the server is running, optionally
+   deletes its encrypted offline copies on Droppen Hub (*also delete its
+   encrypted copy on droppen.app*), and deletes the local Droppen keys and
+   enrollment state (`agent/`, `aggregator/`, and `cloud.json` under the
+   instance folder). *What stays:* the device stays listed in *my devices* on
+   `my.droppen.app` until you remove it there; your local accounts, settings
+   and sessions stay on the device.
+3. **Disconnect it from the command line (headless server with no browser):**
+   `droppen agent unenroll` takes the instance lock and refuses while the
+   server is running, so stop the service first:
+
+   | Installed with | Stop the service |
+   |---|---|
+   | `install.sh` on Linux (user service) | `systemctl --user stop droppen` |
+   | `install.sh --system` on Linux | `sudo systemctl stop droppen` |
+   | `install.sh` on macOS | `launchctl bootout gui/$(id -u)/app.droppen.server` |
+
+   Then run:
+
+   ```sh
+   ~/.local/share/remote-hand/bin/droppen agent unenroll
+   ```
+
+   Pass `--instance <name>` if you run another instance name. This deletes the
+   same local Droppen files (`agent/`, `aggregator/`, and `cloud.json`, keeping
+   only any undelivered dispute statements if the host key was rotated
+   elsewhere). *What stays:* the device stays listed in *my devices* on
+   `my.droppen.app` until you remove it there, encrypted offline copies already
+   on Droppen Hub are not deleted, and your local accounts, settings, binary
+   and service remain until you remove them.
+
+Then stop and remove the service and server program:
 
 ```sh
 curl -fsSL https://droppen.app/install.sh | sh -s -- --uninstall
@@ -92,6 +139,30 @@ and prints the command to stop it. If it leaves another one running, or is not
 sure, it says so and prints how to stop it or check it. The script from
 v0.2.162 or older leaves VS Code running on 127.0.0.1 until you stop it
 yourself.
+
+**What stays after `--uninstall`:**
+
+- **Droppen's data, config and log folders.** `--uninstall` keeps them so
+  installing again picks them up, and prints the exact `rm -rf` command to
+  delete them (sessions, local accounts, settings and this device's Droppen
+  key — if you delete the data folder right away, you do not need to run
+  `droppen agent unenroll` separately, though you should still remove the
+  device in *my devices* on `my.droppen.app`):
+  - Linux: `rm -rf ~/.local/share/remote-hand ~/.config/remote-hand ~/.local/state/droppen ~/.local/state/remote-hand`
+    (under `$XDG_STATE_HOME` instead of `~/.local/state` if set)
+  - macOS: `rm -rf ~/.local/share/remote-hand ~/.config/remote-hand ~/Library/Logs/Droppen/server ~/Library/Logs/remote-hand`
+- **Linux `loginctl enable-linger`.** If you ran
+  `sudo loginctl enable-linger "$USER"` so the user service stays up after you
+  log out, `--uninstall` leaves lingering enabled in case other user services
+  rely on it. If nothing else on the server needs it, turn it off:
+
+  ```sh
+  sudo loginctl disable-linger "$USER"
+  ```
+
+- **Your coding agents' own session records.** Files belonging to Claude Code
+  (`~/.claude`), Codex (`~/.codex`) and other agents are theirs, not Droppen's;
+  uninstalling Droppen and deleting Droppen's folders does not touch them.
 
 `droppen.app/install.sh` serves the `install.sh` of the release Droppen Hub was
 built from, which can be older than the latest release. It is byte for byte that
@@ -112,6 +183,14 @@ device that runs AI* if it asks), then *show a one-time code*:
 
 ```sh
 curl -fsSL https://droppen.app/install.sh | DROPPEN_CODE=<code> sh
+```
+
+Putting `DROPPEN_CODE=<code>` in the command leaves the code in your shell
+history (the code works once, for 10 minutes). On a terminal, you can type or
+paste it with echo turned off and out of shell history instead:
+
+```sh
+curl -fsSL https://droppen.app/install.sh | sh -s -- --code -
 ```
 
 With a release newer than v0.2.162, you can verify that the device on
@@ -242,8 +321,7 @@ rest: the Sigstore bundle, the desktop app's Developer ID signature and
 notarisation, and the signed updates.
 
 The web app at droppen.app is checked against the source with
-`node scripts/verify-web.mjs` ([web-integrity.md](web-integrity.md), in
-Chinese). By default the script compares with the latest release, while
+`node scripts/verify-web.mjs` ([web-integrity.md](web-integrity.md)). By default the script compares with the latest release, while
 `my.droppen.app` and `www.droppen.app` are built from `main`. Once `main` has
 moved on from that release, the script reports `FAIL` for them; to check them
 then, build the web app from `main` yourself and compare with that.

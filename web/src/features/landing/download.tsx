@@ -363,7 +363,8 @@ function Manage({ availability }: { availability: Availability }) {
             {
               title: t("Disconnect it"),
               body: t(
-                "On that device, open Droppen's Settings → Access → Droppen → Disconnect this device. This deletes the Droppen keys stored on it. Removing the device from your account leaves them in place.",
+                "On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. On a server with no screen, stop the service (systemctl --user stop droppen on Linux, sudo systemctl stop droppen for --system, or launchctl bootout gui/$(id -u)/app.droppen.server on macOS) and run ~/.local/share/remote-hand/bin/droppen agent unenroll. Both delete the Droppen keys stored on it; removing the device from your account leaves them in place.",
+                { app: appHost() },
               ),
             },
             {
@@ -387,6 +388,9 @@ function Manage({ availability }: { availability: Availability }) {
                   </span>
                   <CommandLine command={UNINSTALL_COMMAND} testId="uninstall-command" />
                   <span>{t("It stops and removes the service and the program, keeps your data, and shows where the data is and how to delete it.")}</span>
+                  <span>
+                    {t("On Linux, if you ran loginctl enable-linger for Droppen and nothing else needs it, turn it off with sudo loginctl disable-linger $USER. Your coding agents' own session records (such as ~/.claude) are not touched.")}
+                  </span>
                 </span>
               ),
             },
