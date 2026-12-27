@@ -286,6 +286,12 @@ const LINES: readonly CopyRow[] = [
   ["What our servers can see", "我们的服务器看得到", "我們的伺服器看得到", "私たちのサーバーに見えるもの"],
   ["Your e-mail address, and when you sign in", "你的邮箱地址，以及登录时间", "你的電子郵件地址，以及登入時間", "メールアドレスとログインの時刻"],
   [
+    "If you ask for a sign-in link: when it was asked for, sent and used, and which browser it added. Not the link itself, and no address or browser beside it. Kept for 2 days after the link ran out",
+    "你要过登录链接时：什么时候要的、寄出的、用掉的，它添加了哪个浏览器。不存链接本身，这条记录里也没有收件地址、IP 或浏览器信息。链接过期 2 天后删除",
+    "你要過登入連結時：什麼時候要的、寄出的、用掉的，它新增了哪個瀏覽器。不存連結本身，這筆紀錄裡也沒有收件地址、IP 或瀏覽器資訊。連結過期 2 天後刪除",
+    "サインインリンクを頼んだとき：頼んだ・送った・使った時刻と、それで追加されたブラウザ。リンク自体は保存せず、この記録に宛先・IP・ブラウザの情報も含まれません。リンクの期限が切れて 2 日後に削除します",
+  ],
+  [
     "Which of your devices are online, when they connect and from which IP address",
     "你的哪些设备在线、何时连接、从哪个 IP 地址",
     "你的哪些裝置在線、何時連線、從哪個 IP 位址",
@@ -395,10 +401,10 @@ const LINES: readonly CopyRow[] = [
     "アカウントは設定からご自身で削除できます。削除すると稼働中のシステムからすぐに取り除かれ、元に戻せません。",
   ],
   [
-    "Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address.",
-    "一并删除的有：你的设备、你添加的可运行 AI 的设备、会话的加密副本、你的钥匙、你的方案、密码和通行密钥，以及发往你邮箱的验证邮件记录。",
-    "一併刪除的有：你的裝置、你新增的可執行 AI 的裝置、工作階段的加密副本、你的金鑰、你的方案、密碼和通行金鑰，以及寄往你信箱的驗證郵件紀錄。",
-    "あわせて削除されるもの：デバイス、追加した AI を実行できるデバイス、セッションの暗号化コピー、鍵、プラン、パスワードとパスキー、そしてあなたのアドレスに送った確認メールの記録。",
+    "Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail and sign-in links sent to your address.",
+    "一并删除的有：你的设备、你添加的可运行 AI 的设备、会话的加密副本、你的钥匙、你的方案、密码和通行密钥，以及发往你邮箱的验证邮件和登录链接的记录。",
+    "一併刪除的有：你的裝置、你新增的可執行 AI 的裝置、工作階段的加密副本、你的金鑰、你的方案、密碼和通行金鑰，以及寄往你信箱的驗證郵件和登入連結的紀錄。",
+    "あわせて削除されるもの：デバイス、追加した AI を実行できるデバイス、セッションの暗号化コピー、鍵、プラン、パスワードとパスキー、そしてあなたのアドレスに送った確認メールとサインインリンクの記録。",
   ],
   [
     "Your address also leaves the waitlist, if it was on it.",

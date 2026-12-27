@@ -195,6 +195,9 @@ test("only what ships is described as live: the renewal is in testing, a passkey
   assert.doesNotMatch(words, /will be published|available on request|until the repository is public/i);
   assert.ok(words.includes("Internal security reviews only; no external audit yet."));
   assert.ok(words.includes("A device you already have can show a QR code for your phone's camera."));
+  assert.ok(words.includes("A link sent by e-mail signs in the same way, for whoever forgot the password (Hub)"));
+  assert.ok(words.includes("A stolen password, passkey or mailbox"));
+  assert.ok(words.includes("Stolen recovery words, and your password or mailbox"));
   assert.ok(words.includes("interactive terminals are encrypted in transit only and are not stored."));
   assert.ok(words.includes("There is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account."));
   assert.match(words, /Droppen is in beta\. Its encryption design has had internal security reviews, not an external audit\./);

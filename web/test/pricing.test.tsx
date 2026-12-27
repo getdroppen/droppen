@@ -451,6 +451,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
     "never more than 12 months after you last joined: older entries are deleted automatically.",
     `To be taken off, write to ${PRIVACY_EMAIL} from that address and we will delete it.`,
     "Your sessions and terminals are encrypted on your devices, and only your devices hold the keys.",
+    "If you ask for a sign-in link: when it was asked for, sent and used, and which browser it added. Not the link itself, and no address or browser beside it. Kept for 2 days after the link ran out",
     "Which of your devices are online, when they connect and from which IP address",
     `What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to ${PROVIDER_LOG_DAYS} days) and the web server in front of the Guangzhou relay do (see below)`,
     "What is said in a session, or typed and shown in a terminal",

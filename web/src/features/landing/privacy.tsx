@@ -77,6 +77,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What our servers can see"),
           items: [
             t("Your e-mail address, and when you sign in"),
+            t("If you ask for a sign-in link: when it was asked for, sent and used, and which browser it added. Not the link itself, and no address or browser beside it. Kept for 2 days after the link ran out"),
             t("Which of your devices are online, when they connect and from which IP address"),
             t("What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to {{days}} days) and the web server in front of the Guangzhou relay do (see below)", { days: PROVIDER_LOG_DAYS }),
             t("How much data moves and when. What we store is padded to fixed sizes; live connections are not, so while our servers carry one they see its timing, its volume and the rhythm of typing in a terminal: roughly when you are working"),
@@ -105,7 +106,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What is deleted"),
           items: [
             t("You can delete your account yourself, in its settings. Deleting removes it from our live systems at once, and you cannot undo it."),
-            t("Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address."),
+            t("Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail and sign-in links sent to your address."),
             t("Your address also leaves the waitlist, if it was on it."),
           ],
         }}
