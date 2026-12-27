@@ -20,7 +20,11 @@ import test from "node:test";
 import { propsOf, until, type FakeNode } from "./live-dom.js";
 import { bootLiveTest, flush, noopSocket } from "./live-harness.js";
 
-const { first, openLocalMachine, mountTree } = await bootLiveTest({ queryBody: true });
+const { first, openLocalMachine, mountTree, registry, MachineProvider, LOCAL } = await bootLiveTest({ queryBody: true });
+const { constantStore } = await import("../src/lib/machines/store.js");
+const { SwitchingTransport } = await import("../src/lib/transport/switching.js");
+const { offlineTransport } = await import("../src/lib/transport/offline.js");
+const { invalidateMachine } = await import("../src/lib/machines/query.js");
 const { default: i18n } = await import("./i18n-all.js");
 const { I18nextProvider } = await import("react-i18next");
 const { NewSessionView } = await import("../src/features/sessions/new-session-view.js");
@@ -780,4 +784,207 @@ test("ScheduleEditor: entering an equivalent custom model id does not swallow th
   await flush(40);
   assert.equal(changeNotice()?.getAttribute("data-model-change"), "not_in_list");
   assert.match(changeNotice()!.textContent, /Model changed from claude-opus-5-6 to opus \(latest\)/);
+});
+
+test("NewSessionView and ChatHome: adding the first gateway account when none existed must not say the model changed from fable (latest)", async (t) => {
+  localStorage.clear();
+  let accounts: ReturnType<typeof makeAccount>[] = [];
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/accounts") {
+        return Response.json({ accounts, defaultAccountId: accounts[0]?.id ?? null, defaultCodexAccountId: null });
+      }
+      if (url.pathname === "/api/accounts/start") {
+        const firstAcc = accounts[0];
+        return Response.json(
+          firstAcc
+            ? { accountId: firstAcc.id, reason: "auto", model: null, placed: true }
+            : { accountId: null, reason: "no_account", model: null, placed: false },
+        );
+      }
+      if (url.pathname === "/api/models") {
+        const acc = url.searchParams.get("accountId");
+        return Response.json(acc === ENV_NAMED_ID ? ENV_NAMED_LIST : FALLBACK_LIST);
+      }
+      if (url.pathname === "/api/composer-prefs") return Response.json({ defaults: {}, sessions: {} });
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter" });
+      if (url.pathname === "/api/stats/quota") return Response.json({ accounts: [], claude: null, codex: null });
+      if (url.pathname === "/api/sessions/recent-cwds") return Response.json({ cwds: ["/home/demo/app"] });
+      if (url.pathname === "/api/sessions/gone-cwds") return Response.json({ gone: [] });
+      if (url.pathname === "/api/chat-provider") return Response.json({ baseUrl: "", hasKey: false, model: "" });
+      if (url.pathname === "/api/acp/agents") return Response.json({ agents: [] });
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: noopSocket,
+  };
+  openLocalMachine(transport);
+
+  // 1. NewSessionView: 0 accounts -> gateway added -> refreshed.
+  const ns = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "first gateway" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => ns.root.unmount());
+  await until("no-accounts banner on NewSessionView", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
+  await flush(80);
+
+  accounts = [makeAccount(ENV_NAMED_ID, "my gateway", "env")];
+  await invalidateMachine(ns.queryClient, LOCAL);
+  await until("NewSessionView shows gateway model glm-5", () => modelTrigger()?.textContent.trim() === "glm-5");
+  await flush(60);
+  assert.equal(changeNotice(), undefined, "NewSessionView: first account appearing must not report model changed from fable (latest)");
+  ns.root.unmount();
+
+  // 2. ChatHome: 0 accounts -> gateway added -> refreshed.
+  accounts = [];
+  const ch = await mountTree(<ChatHome />, { initialEntries: ["/chat"], queryOptions: { retry: false } });
+  t.after(() => ch.root.unmount());
+  await until("no-accounts banner on ChatHome", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
+  await flush(80);
+
+  accounts = [makeAccount(ENV_NAMED_ID, "my gateway", "env")];
+  await invalidateMachine(ch.queryClient, LOCAL);
+  await until("ChatHome shows gateway model glm-5", () => modelTrigger()?.textContent.trim() === "glm-5");
+  await flush(60);
+  assert.equal(changeNotice(), undefined, "ChatHome: first account appearing must not report model changed from fable (latest)");
+});
+
+test("NewSessionView: refreshing while temporarily on offline copy before live reconnect does not emit a false model-changed notice", async (t) => {
+  localStorage.clear();
+  const live = makeDevice(
+    [],
+    [makeAccount(ENV_NAMED_ID, "my gateway", "env")],
+    { [ENV_NAMED_ID]: ENV_NAMED_LIST },
+    ENV_NAMED_ID,
+  );
+  const offline = offlineTransport(
+    {
+      whenLoaded: async () => undefined,
+      rows: () => [],
+      row: () => undefined,
+      // Stale copy captured before the newly added gateway account synced.
+      status: { state: { asOf: 1, settings: null, accounts: { accounts: [], defaultAccountId: null }, quota: null, cli: null, mkEpoch: null } },
+      session: async () => null,
+      sessionNow: () => null,
+      sessionProgress: () => null,
+      onSessionProgress: () => () => undefined,
+      touch: () => undefined,
+      onChange: () => () => undefined,
+    },
+    { user: "cloud:browser", messages: { readOnly: "offline", noCopy: "no copy", unavailable: "offline" }, machineOnline: () => false },
+  );
+  const switching = new SwitchingTransport({ live, offline }, "offline");
+  openLocalMachine(switching);
+
+  const view = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "refresh after add" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => view.root.unmount());
+  await flush(120);
+
+  switching.setMode("live");
+  await invalidateMachine(view.queryClient, LOCAL);
+  await until("live gateway model glm-5 shown", () => modelTrigger()?.textContent.trim() === "glm-5");
+  await flush(60);
+  assert.equal(changeNotice(), undefined, "offline copy -> live must not emit a false model-changed notice");
+});
+
+test("NewSessionView: delayed composer-prefs resolving to a different start account does not emit a false model-changed notice", async (t) => {
+  localStorage.clear();
+  let releasePrefs!: () => void;
+  const prefsGate = new Promise<void>((resolve) => {
+    releasePrefs = resolve;
+  });
+  openLocalMachine({
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/accounts") {
+        return Response.json({
+          accounts: [makeAccount(GATEWAY_ID, "my gateway", "env"), makeAccount(TEAM_OAUTH_ID, "team oauth", "oauth_token")],
+          defaultAccountId: null,
+          defaultCodexAccountId: null,
+        });
+      }
+      if (url.pathname === "/api/accounts/start") {
+        const target = url.searchParams.get("model") === "sonnet" ? TEAM_OAUTH_ID : GATEWAY_ID;
+        return Response.json({ accountId: target, reason: "auto", model: null, placed: true });
+      }
+      if (url.pathname === "/api/models") {
+        const acc = url.searchParams.get("accountId") ?? "__local__";
+        return Response.json(acc === TEAM_OAUTH_ID ? TEAM_SONNET_ONLY : FALLBACK_LIST);
+      }
+      if (url.pathname === "/api/composer-prefs") {
+        await prefsGate;
+        return Response.json({ defaults: { claude: { model: "sonnet" } }, sessions: {} });
+      }
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter" });
+      if (url.pathname === "/api/stats/quota") return Response.json({ accounts: [], claude: null, codex: null });
+      if (url.pathname === "/api/sessions/recent-cwds") return Response.json({ cwds: ["/home/demo/app"] });
+      if (url.pathname === "/api/sessions/gone-cwds") return Response.json({ gone: [] });
+      if (url.pathname === "/api/acp/agents") return Response.json({ agents: [] });
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: noopSocket,
+  });
+
+  const view = await mountTree(
+    <NewSessionView prefill={{ cwd: "/home/demo/app", text: "slow prefs" }} onCreated={() => {}} />,
+    { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+  );
+  t.after(() => {
+    releasePrefs();
+    view.root.unmount();
+  });
+
+  await flush(100);
+  releasePrefs();
+  await until("settled on claude-sonnet-5 after prefs arrived", () => modelTrigger()?.textContent.trim() === "claude-sonnet-5");
+  await flush(60);
+  assert.equal(changeNotice(), undefined, "slow composer-prefs must not trigger a false model-changed notice");
+});
+
+test("ChatHome: switching machines does not emit a false model-changed notice across machines", async (t) => {
+  localStorage.clear();
+  const MACHINE_A = "m-machine-a";
+  const MACHINE_B = "m-machine-b";
+  for (const [key, acc, models] of [
+    [MACHINE_A, makeAccount(LOCAL_ID, "Local login", "local"), { [LOCAL_ID]: PROBED_OPUS }],
+    [MACHINE_B, makeAccount(TEAM_OAUTH_ID, "team oauth", "oauth_token"), { [TEAM_OAUTH_ID]: TEAM_SONNET_ONLY }],
+  ] as const) {
+    registry.openMachine(key, makeDevice([], [acc], models as Record<string, { models: unknown[]; source: string }>, acc.id), {
+      info: constantStore({ key, name: key, state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    });
+  }
+  registry.setShell("cloud", MACHINE_A);
+
+  let switchMachine!: (next: string) => void;
+  function Harness() {
+    const [machine, setMachine] = React.useState(MACHINE_A);
+    switchMachine = setMachine;
+    return (
+      <MachineProvider machine={machine}>
+        <ChatHome />
+      </MachineProvider>
+    );
+  }
+  const view = await mountTree(<Harness />, { initialEntries: ["/chat"], queryOptions: { retry: false } });
+  t.after(() => {
+    view.root.unmount();
+    registry.setShell("local", LOCAL);
+    registry.closeMachine(MACHINE_A);
+    registry.closeMachine(MACHINE_B);
+  });
+
+  await until("machine A model claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  switchMachine(MACHINE_B);
+  await until("machine B model claude-sonnet-5", () => modelTrigger()?.textContent.trim() === "claude-sonnet-5");
+  await flush(60);
+  assert.equal(changeNotice(), undefined, "switching machines must not emit a model-changed notice");
 });

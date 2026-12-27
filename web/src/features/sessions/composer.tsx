@@ -384,18 +384,17 @@ export const Composer = memo(function Composer({
   };
   const sendHint = useSendHint();
 
+  // Without the machine's own state (`useMachineStateIn`) what the session
+  // last ran with and which account it runs on are not known, so the choice
+  // below stands on defaults until the live state arrives (`accountReady = stateIn`).
+  // On the copy the composer is shut anyway; over a window drawn from it while
+  // the machine is asked, or the copy's state still held once the page is back
+  // on the machine, the text stays editable and nothing leaves until then.
+  const stateIn = useMachineStateIn(detail);
   // The models offered are the ones the account this session is *bound to* may
   // run — the same value `ComposerQuota` below is given, for the same reason.
-  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null);
+  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null, stateIn);
   const { activeModel, activeEffort, activePermission } = choice;
-  // Without the machine's own state (`useMachineStateIn`) what the session
-  // last ran with is not known, and the choice above stands on the defaults.
-  // A message sent then would run under them rather than under the session's
-  // own permission. On the copy the composer is shut anyway; over a window
-  // drawn from it while the machine is asked, or the copy's state still held
-  // once the page is back on the machine, the text stays editable and nothing
-  // leaves, typed or queued, until the state is here, a round trip later.
-  const stateIn = useMachineStateIn(detail);
   const canSend = detail.canSend && stateIn;
 
   // The checklist sidecar is only ever rewritten by a tool call, so the number

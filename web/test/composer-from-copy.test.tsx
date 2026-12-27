@@ -492,3 +492,137 @@ test("another device in the local app's gateway, read from its copy, keeps the r
   assert.equal(toolbar(), null, "no row: nothing of the device's to show or to pick");
   assert.deepEqual(errors, []);
 });
+
+test("copy -> live and disconnect -> reconnect do not emit a false model-changed notice when the account was unknown on the copy", async (t) => {
+  const { MODEL_FALLBACK } = await import("../src/features/sessions/composer-controls.js");
+  const posted: Record<string, unknown>[] = [];
+  const liveTransport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/models") {
+        const accountId = url.searchParams.get("accountId");
+        if (accountId === ACCOUNT.id) {
+          return Response.json({
+            models: [
+              { id: "sonnet", label: "Claude Sonnet 4.6", efforts: ["low", "high"], defaultEffort: "high" },
+              { id: "haiku", label: "Claude Haiku 4.5", efforts: [], defaultEffort: null },
+            ],
+            source: "cache",
+          });
+        }
+        // Unknown / local login returns static fallback starting with `fable (latest)`.
+        return Response.json({ models: MODEL_FALLBACK.claude, source: "fallback" });
+      }
+      if (url.pathname === "/api/composer-prefs") return Response.json({ defaults: {}, sessions: {} });
+      if (url.pathname === "/api/prefs") {
+        return Response.json({ composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" });
+      }
+      if (url.pathname === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+      if (url.pathname === "/api/stats/quota") return Response.json(QUOTA());
+      return Response.json({ error: "not here" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  const transport = new SwitchingTransport({ live: liveTransport, offline: offlineTransport(copySource(), offlineOptions) }, "live");
+  reset(posted, [], transport);
+
+  // 1. Open from copy (account: null, fromCopy: true) -> wait -> live state arrives with real account.
+  const { page, errors, client } = await mount(fromCopy());
+  t.after(() => page.unmount());
+  await until("the composer", () => !!textarea());
+  await settle(150);
+
+  await React.act(async () => setDetail(foldState(fromCopy(), stateFrame)));
+  await until("real account model shown", () => pickers()[0] === "Claude Sonnet 4.6");
+  await settle(80);
+  assert.equal(
+    first((n) => n.hasAttribute("data-model-change")),
+    undefined,
+    "arriving live state after copy must not report a model change from fable (latest)",
+  );
+
+  // 2. Disconnect to offline copy (account becomes null again) -> reconnect to live on same account.
+  const served = await servedByCopy(offlineTransport(copySource(), offlineOptions));
+  await React.act(async () => {
+    transport.setMode("offline");
+    setDetail(served);
+  });
+  await settle(120);
+  await React.act(async () => {
+    transport.setMode("live");
+    await invalidateMachine(client, LOCAL);
+    setDetail(foldState(served, stateFrame));
+  });
+  await until("real account model restored after reconnect", () => pickers()[0] === "Claude Sonnet 4.6");
+  await settle(80);
+  assert.equal(
+    first((n) => n.hasAttribute("data-model-change")),
+    undefined,
+    "disconnecting to copy and reconnecting must not emit a model-changed notice",
+  );
+  assert.deepEqual(errors, []);
+});
+
+test("a genuine account change while live on the session composer still shows the model-changed notice", async (t) => {
+  const posted: Record<string, unknown>[] = [];
+  const OTHER_ACCOUNT = { id: "acct-other", label: "other" };
+  const liveTransport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/models") {
+        const accountId = url.searchParams.get("accountId");
+        if (accountId === OTHER_ACCOUNT.id) {
+          return Response.json({
+            models: [{ id: "sonnet", label: "Claude Sonnet 4.6", efforts: ["low", "high"], defaultEffort: "high" }],
+            source: "cache",
+          });
+        }
+        return Response.json({
+          models: [
+            { id: "opus", label: "Claude Opus 4.6", efforts: ["low", "high"], defaultEffort: "high" },
+            { id: "sonnet", label: "Claude Sonnet 4.6", efforts: ["low", "high"], defaultEffort: "high" },
+          ],
+          source: "cache",
+        });
+      }
+      if (url.pathname === "/api/composer-prefs") return Response.json({ defaults: {}, sessions: {} });
+      if (url.pathname === "/api/prefs") {
+        return Response.json({ composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" });
+      }
+      if (url.pathname === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+      if (url.pathname === "/api/stats/quota") return Response.json(QUOTA());
+      return Response.json({ error: "not here" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  };
+  reset(posted, [], liveTransport);
+
+  const initialLive = foldState(fromCopy(), {
+    ...stateFrame,
+    cliChoice: { model: "opus", effort: "low", permission: "plan", at: "2026-11-08T09:00:00Z" },
+    account: ACCOUNT,
+  });
+  const { page, errors } = await mount(initialLive);
+  t.after(() => page.unmount());
+  await until("initial opus model shown", () => pickers()[0] === "Claude Opus 4.6");
+  assert.equal(first((n) => n.hasAttribute("data-model-change")), undefined);
+
+  // Switch the live session's bound account to one whose list does not include opus.
+  await React.act(async () =>
+    setDetail(
+      foldState(fromCopy(), {
+        ...stateFrame,
+        cliChoice: null,
+        account: OTHER_ACCOUNT,
+      }),
+    ),
+  );
+  await until("model changed notice appears", () => first((n) => n.hasAttribute("data-model-change"))?.getAttribute("data-model-change") === "not_in_list");
+  assert.match(
+    first((n) => n.hasAttribute("data-model-change"))!.textContent ?? "",
+    /Model changed from Claude Opus 4\.6 to Claude Sonnet 4\.6 — Claude Opus 4\.6 is not in this account's list\./,
+  );
+  assert.deepEqual(errors, []);
+});

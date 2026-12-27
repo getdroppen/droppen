@@ -647,7 +647,7 @@ export function useComposerChoice(
         },
       })).data,
     staleTime: 5 * 60_000,
-    enabled: !acp || modelAgent !== null,
+    enabled: (!acp || modelAgent !== null) && accountReady,
   });
   // An ACP/Antigravity agent's list is the agent's own (its `model` option);
   // there is no static guess to fall back on.
@@ -667,10 +667,11 @@ export function useComposerChoice(
     dismissModelChange,
     markUserPick,
   } = useAccountModelContinuity({
+    machine,
     source,
     agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
-    accountReady,
+    accountReady: accountReady && !prefsPending && !singleLoading,
     catalog,
     modelSource,
     wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
