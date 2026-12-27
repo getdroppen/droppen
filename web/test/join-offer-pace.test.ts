@@ -226,6 +226,27 @@ test("“not mine”, the hub gone all night: asked for less and less often; bac
   assert.equal(offer.state.kind, "rejected");
 });
 
+test("back while a question is still out: asked again as soon as that one has failed, not after the wait it adds", async (t) => {
+  const n = await night(t);
+  await scanned(n);
+  const { offer } = n;
+  n.gone();
+  await offer.reject();
+  await n.pass(60 * MIN);
+  assert.deepEqual(offer.state, { kind: "rejecting", offline: true });
+  // The next one hangs, as on a network that is just going.
+  let fail = () => {};
+  n.hub.gate = (request) => (request.startsWith("GET /v1/join-codes/") ? new Promise((_, reject) => (fail = () => reject(new TypeError("Failed to fetch")))) : Promise.resolve());
+  const before = n.asked("GET");
+  await n.pass(REJECT_BACKOFF_MS + 1_000, () => n.asked("GET") > before);
+  assert.equal(n.asked("GET"), before + 1);
+  n.online();
+  await flush();
+  n.gone(null);
+  fail();
+  await comes(() => offer.state.kind === "rejected", "“not mine” to be done, with no time going by");
+});
+
 test("the longest a code can take, with nobody there: every step to its end — no more requests than is said", async (t) => {
   const n = await night(t);
   await n.pass(JOIN_CODE_TTL_MS - 5_000);

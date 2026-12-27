@@ -165,7 +165,11 @@ export interface JoinPhoneDeps {
   storage?: AccountStorage;
   pollMs?: number;
   responder?: Partial<Pick<ResponderDeps, "chainRetries" | "deliveryTimeoutMs" | "now">>;
+  putBackMs?: number;
 }
+
+/** How long the end of a join waits, unsaid, for the browser to be put back: a moment, or as long as this where its key store does not answer. */
+const PUT_BACK_MS = 3_000;
 
 /** Whether `error` may pass by itself: the hub was not reached, is unwell, or holds this phone back for a while. */
 function passing(error: unknown): boolean {
@@ -264,7 +268,7 @@ export class JoinPhone {
 
   /** One step at a time; what stops it is said, as trouble that may pass or as the end of the join. */
   private async step(work: () => Promise<void>): Promise<void> {
-    if (this.busy || this.stopped) return;
+    if (this.busy || this.stopped || this.ending) return;
     this.busy = true;
     try {
       await work();
@@ -309,15 +313,18 @@ export class JoinPhone {
     if (await this.place?.taken(this.deps.store)) throw new SignedInElsewhere();
     if (this.stopped) return;
     this.session ??= await redeemJoinCode(this.deps.api, await joinToken(this.deps.code));
-    if (this.stopped) return;
+    // The page went away with the code used, from here on: undone, as where a step fails.
+    if (this.stopped) return this.undo();
     this.before ??= await BeforeJoin.read(this.session.account, this.deps.store, this.storage);
-    if (this.stopped) return;
+    if (this.stopped) return this.undo();
     this.account ??= await this.register(this.session, this.before);
-    if (this.stopped) return;
+    if (this.stopped) return this.undo();
     const account = this.account;
     if (account.refusal) return this.end("cancelled");
-    if (!(await isAccountOf(account, this.deps.code))) return this.end("mismatch");
-    this.pair(account, await joinPairingCode(this.deps.code), await deviceFingerprint(account.keys.signPublic, account.noiseKeys.publicKey));
+    const [same, pairingCode, fingerprint] = await Promise.all([isAccountOf(account, this.deps.code), joinPairingCode(this.deps.code), deviceFingerprint(account.keys.signPublic, account.noiseKeys.publicKey)]);
+    if (this.stopped) return this.undo();
+    if (!same) return this.end("mismatch");
+    this.pair(account, pairingCode, fingerprint);
   }
 
   private get storage(): AccountStorage {
@@ -418,9 +425,11 @@ export class JoinPhone {
   }
 
   /**
-   * The join ends with this phone outside, at whatever step: it is said why,
-   * the browser is again what it was before Join, and the sign-ins the code
-   * gave it end at the hub.
+   * The join ends with this phone outside, at whatever step: the browser is
+   * again what it was before Join, it is said why, and the sign-ins the code
+   * gave it end at the hub. In that order: what the person does next, and
+   * what the page asks, goes by what the browser keeps. Until it is said, the
+   * page shows what it did, which already says that it waits.
    */
   private async end(why: JoinStop, error?: unknown): Promise<void> {
     if (this.stopped || this.ending || this.state.kind === "joined") return;
@@ -429,18 +438,35 @@ export class JoinPhone {
     this.stopOpened();
     this.account = null;
     this.responder = null;
-    // A page that signs in ends the sign-in this one had made: whatever step that broke, it is why.
-    if ((why === "unfinished" || why === "refused") && (await this.place?.taken(this.deps.store).catch(() => false))) why = "elsewhere";
-    if (error !== undefined) console.warn(`join: ${why}:`, error);
-    this.set({ kind: "stopped", why, ...(error === undefined ? {} : { error }) });
+    let said = why;
+    const back = (async () => {
+      // A page that signs in ends the sign-in this one had made: whatever step that broke, it is why.
+      if ((why === "unfinished" || why === "refused") && (await this.place?.taken(this.deps.store).catch(() => false))) said = "elsewhere";
+      await this.putBack();
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([back, new Promise((late) => (timer = setTimeout(late, this.deps.putBackMs ?? PUT_BACK_MS)))]);
+    clearTimeout(timer);
+    if (error !== undefined) console.warn(`join: ${said}:`, error);
+    this.set({ kind: "stopped", why: said, ...(error === undefined ? {} : { error }) });
     // Not used, it is still good: the page asks again.
-    if (why !== "elsewhere" || this.spent) forgetJoinCode(this.deps.code);
-    await this.undo();
+    if (said !== "elsewhere" || this.spent) forgetJoinCode(this.deps.code);
+    await this.logOutJoined();
   }
 
   private async undo(): Promise<void> {
+    await this.putBack();
+    await this.logOutJoined();
+  }
+
+  /** This browser as it was before Join. */
+  private async putBack(): Promise<void> {
     await this.before?.putBack(this.opened).catch((e: unknown) => console.warn("join: this browser could not be put back as it was:", e));
-    await this.logOut([this.session?.token, ...this.opened.map((o) => o.account.session.token)]);
+  }
+
+  /** End what the code gave this phone. */
+  private logOutJoined(): Promise<void> {
+    return this.logOut([this.session?.token, ...this.opened.map((o) => o.account.session.token)]);
   }
 
   /** End these sessions at the hub, as far as it can be reached. */

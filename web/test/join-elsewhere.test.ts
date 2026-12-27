@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { CloudAccount, endLife, LIFE } from "../src/lib/hub/account.js";
+import { startLife } from "../src/lib/hub/account/life.js";
 import { loadSession, saveSession } from "../src/lib/hub/api.js";
 import { type JoinPhone, type OpenForJoin, whoIsHere } from "../src/lib/hub/join-phone.js";
 import { browserOf, browserStorage, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
@@ -245,6 +246,46 @@ test("…or once the check code is up: the join ends as that, no keys are taken,
       if (same) assert.deepEqual({ ...now.notes, ...theirs.notes }, now.notes, what);
       else assert.deepEqual(notesOf(now, hub.account), notesOf(old, hub.account), what);
     }
+  }
+});
+
+test("a sign-in to this account elsewhere that has no session yet: as the join says so, the session it kept itself is gone", async () => {
+  for (const [who, made] of Object.entries(PHONES)) {
+    const { hub, offer, store, storage, phone } = await asked(made);
+    await phone.join();
+    await reaches(offer, "confirm");
+    assert.equal(loadSession(storage)!.device, hub.joins.last!.device, who);
+    let kept: unknown = "not said";
+    phone.onState((s) => {
+      if (s.kind === "stopped") kept = loadSession(storage);
+    });
+    const life = await startLife(store, hub.account, storage);
+    assert.equal((await reaches(phone, "stopped")).why, "elsewhere", who);
+    assert.equal(kept, null, who);
+    assert.equal(((await store.get(LIFE)) as { id: string }).id, life, `${who}: theirs goes on`);
+  }
+});
+
+test("the page is gone just after the join made its sign-in, its device not noted yet: a phone that was waiting to be added waits on", async () => {
+  const { hub, store, storage, phone } = await asked(PHONES["one waiting to be added"]!);
+  const waited = loadSession(storage)!;
+  const { update } = store;
+  let made = () => undefined as void;
+  const gone = new Promise<void>((resolve) => (made = resolve));
+  store.update = async (read, change) => {
+    const done = await update.call(store, read, change);
+    if (!hub.joins.last!.device || !read.names?.includes(LIFE)) return done;
+    made();
+    return new Promise<never>(() => undefined);
+  };
+  void phone.join();
+  await gone;
+  store.update = update;
+  const here = await whoIsHere({ api: hub.api(), store, code: { accountFingerprint: new Uint8Array(16), secret: new Uint8Array(16) }, open: (session) => CloudAccount.open(hub.api(), session, store, { origin: HUB_ORIGIN, ...browserOf(store) }), wipe: async () => assert.fail("nothing to wipe"), storage });
+  assert.equal(here.kind, "other", "signed in as before (to an account the code of this test does not name)");
+  if (here.kind === "other") {
+    assert.equal(here.account.deviceId, waited.device);
+    here.account.stopSession();
   }
 });
 

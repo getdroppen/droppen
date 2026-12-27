@@ -7,7 +7,7 @@
  * keeps nothing of the device that did not get in.
  *
  * Only what the join wrote is undone. Where another page of the browser signed
- * out or in meanwhile, that stands (`undoLife`).
+ * out or in meanwhile, or took the browser out of the account, that stands.
  */
 import type { KeyStore } from "@/lib/e2e";
 import { type AccountLife, LIFE, lifeEnd, undoLife } from "./account/life";
@@ -53,17 +53,23 @@ export class BeforeJoin {
   /** Put it back. `opened`: the accounts the join opened, stopped already. */
   async putBack(opened: readonly JoinOpened[]): Promise<void> {
     const now = await undoLife(this.store, new Set(opened.map((o) => o.life.id)), this.life);
-    // Another sign-in's by now. To this account, the device noted is that one's; to another, the join's, which is nobody's any more.
-    if (now === "since" && lifeEnd(await this.store.get(LIFE), { account: this.account }) !== "other") return;
-    const joined = readFrom(this.storage, deviceKey(this.account));
-    if (joined !== this.device) {
-      if (joined !== null) forgetDeviceIdIn(this.storage, this.account, joined);
-      for (const [key, value] of this.notes) value === null ? forgetIn(this.storage, key) : writeTo(this.storage, key, value);
-    }
-    const kept = loadSession(this.storage);
-    if (!kept || !opened.some((o) => o.account.deviceId === kept.device)) return;
-    // Signed out in another page meanwhile, it gets none back.
+    // To this account again: the device noted is that sign-in's.
+    const theirs = now === "since" && lifeEnd(await this.store.get(LIFE), { account: this.account }) !== "other";
+    // (All below in one go: no other page's write comes in between.)
+    if (!theirs) this.putBackNotes();
+    const kept = loadSession(this.storage)?.token;
+    if (kept === undefined || !opened.some((o) => o.account.session.token === kept)) return;
+    // Signed out or in again in another page meanwhile, the browser gets none back.
     if (this.session && now === "before") saveSession(this.session, this.storage);
     else clearSession(this.storage);
+  }
+
+  private putBackNotes(): void {
+    const joined = readFrom(this.storage, deviceKey(this.account));
+    // Gone, and not for keys the join found lost: another page took this browser out of the account ("sign out and remove this browser"), keys and all.
+    const removed = joined === null && this.device !== null && readFrom(this.storage, lostDeviceKey(this.account)) !== this.device;
+    if (joined === this.device || removed) return;
+    if (joined !== null) forgetDeviceIdIn(this.storage, this.account, joined);
+    for (const [key, value] of this.notes) value === null ? forgetIn(this.storage, key) : writeTo(this.storage, key, value);
   }
 }

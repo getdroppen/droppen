@@ -191,12 +191,17 @@ export class JoinOffer {
     this.page = deps.page ?? thisPage;
     this.offs = [
       deps.link.onControl((message) => {
-        if (message.t !== "device_registered" || !this.shown) return;
-        this.shown.again = true;
-        this.shown.wake();
+        if (message.t === "device_registered") this.askNow();
       }),
-      this.page.onBack(() => this.shown?.wake()),
+      this.page.onBack(() => this.askNow()),
     ];
+  }
+
+  /** The hub is asked at once: now, or as a question that is out is answered or fails. */
+  private askNow(): void {
+    if (!this.shown) return;
+    this.shown.again = true;
+    this.shown.wake();
   }
 
   onState(fn: (s: JoinOfferState) => void): () => void {

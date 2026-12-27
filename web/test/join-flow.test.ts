@@ -5,14 +5,15 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { type JoinCode, joinPairingCode, joinToken, base32, hex, MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { AccountError, type AccountLife, CloudAccount, endLife, LIFE } from "../src/lib/hub/account.js";
+import { forgetUnopened } from "../src/lib/hub/account/wipe.js";
 import { deviceKey, deviceSignKey, LIFE_IN_IDB } from "../src/lib/hub/account-storage.js";
-import { HubApiError, loadSession, saveSession } from "../src/lib/hub/api.js";
+import { clearSession, HubApiError, loadSession, saveSession } from "../src/lib/hub/api.js";
 import type { JoinOffer, JoinOfferDeps } from "../src/lib/hub/join-offer.js";
 import type { JoinPhone, OpenForJoin } from "../src/lib/hub/join-phone.js";
 import { whoIsHere } from "../src/lib/hub/join-phone.js";
 import { MeStore } from "../src/lib/hub/me.js";
 import { PairingResponder, runCodeInitiator } from "../src/lib/hub/pairing.js";
-import { browserOf, browserStorage, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
+import { browserOf, browserSeen, browserStorage, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
 import { JoinHub, reaches, scan } from "./fake-join-codes.js";
 
 const running: { close?(): void; stop?(): void }[] = [];
@@ -244,6 +245,15 @@ const STOPS: Record<string, { why: string; stop: (hub: JoinHub, store: MemoryKey
   "turned away on the other device": { why: "cancelled", stop: (_hub, _store, offer) => () => reaches(offer, "confirm").then(() => offer.reject()) },
 };
 
+/** What the browser is in the very moment `phone` says it stopped: what the person taps next, and what the page asks, goes by that. */
+function asItIsSaid(phone: JoinPhone, hub: JoinHub, store: MemoryKeyStore): () => ReturnType<typeof browserNow> {
+  let said: ReturnType<typeof browserNow> | null = null;
+  phone.onState((s) => {
+    if (s.kind === "stopped") said ??= browserNow(hub, store);
+  });
+  return () => said ?? assert.fail("it did not say so");
+}
+
 /** The sign-ins `phone` opens, as it opens them. */
 function openedBy(phone: JoinPhone): AccountLife[] {
   const opened: AccountLife[] = [];
@@ -264,6 +274,7 @@ test("wherever a join stops, the browser is what it was before Join, and nothing
       const sessions = new Set(hub.sessions.keys());
       const phone = track(hub.phone(code, store));
       const opened = openedBy(phone);
+      const said = asItIsSaid(phone, hub, store);
       await phone.look();
       assert.deepEqual(await browserNow(hub, store), before, `${what}: looking changes nothing`);
       const then = stop(hub, store, offer);
@@ -272,6 +283,7 @@ test("wherever a join stops, the browser is what it was before Join, and nothing
       await then?.();
       const end = await reaches(phone, "stopped").catch((e: Error) => assert.fail(`${what}: ${e.message}`));
       assert.equal(end.why, why, `${what}: ${String(end.error)}`);
+      assert.deepEqual(await said(), before, `${what}: as it is said, not some time after`);
       await settle(30);
       assert.deepEqual(await browserNow(hub, store), before, what);
       if (why !== "invalid" && why !== "refused") assert.equal(hub.registrations.length, registered + 1, `${what}: it had got that far`);
@@ -286,7 +298,7 @@ test("wherever a join stops, the browser is what it was before Join, and nothing
 });
 
 test("the page left while the join was half done: the browser is what it was all the same", async () => {
-  for (const at of ["POST /v1/devices", "POST /v1/session", "GET /v1/chain"]) {
+  for (const at of ["POST /v1/join-codes/redeem", "POST /v1/devices", "POST /v1/session", "GET /v1/chain"]) {
     const { hub, code } = await shown();
     const store = await PHONES["one waiting to be added"](hub);
     const before = await browserNow(hub, store);
@@ -301,6 +313,114 @@ test("the page left while the join was half done: the browser is what it was all
     await joining;
     assert.deepEqual(await browserNow(hub, store), before, at);
     assert.ok(!hub.sessions.has(hub.joins.last!.login!), `${at}: the sign-in the code gave is over`);
+  }
+});
+
+test("…and left just as a step of it is done: the same, and no pairing starts", async () => {
+  type Leave = (phone: JoinPhone, store: MemoryKeyStore, hub: JoinHub) => void;
+  /** The account the join opens, handed to `then` before the join has it. */
+  const asOpened = (then: (account: CloudAccount, phone: JoinPhone) => void): Leave => (phone) => {
+    const { deps } = phone as unknown as { deps: { open: OpenForJoin } };
+    const { open } = deps;
+    deps.open = async (...args) => {
+      const account = await open(...args);
+      then(account, phone);
+      return account;
+    };
+  };
+  const steps: Record<string, Leave> = {
+    "what the browser was is read": (phone, store, hub) => {
+      const { get } = store;
+      store.get = async (name) => {
+        const value = await get.call(store, name);
+        if (hub.joins.last!.login) phone.stop();
+        return value as never;
+      };
+    },
+    "the account is open": asOpened((_account, phone) => phone.stop()),
+    "its key is checked": asOpened((account, phone) => {
+      const fingerprint = account.fingerprint.bind(account);
+      account.fingerprint = async () => {
+        const made = await fingerprint();
+        phone.stop();
+        return made;
+      };
+    }),
+  };
+  for (const [at, leave] of Object.entries(steps)) {
+    const { hub, code } = await shown();
+    const store = await PHONES["one waiting to be added"](hub);
+    const before = await browserNow(hub, store);
+    const waited = loadSession(browserStorage(store))!.token;
+    const sessions = new Set(hub.sessions.keys());
+    const phone = track(hub.phone(code, store));
+    await phone.look();
+    leave(phone, store, hub);
+    await phone.join();
+    await settle(20);
+    assert.deepEqual(await browserNow(hub, store), before, at);
+    assert.deepEqual([...hub.sessions.keys()].filter((token) => !sessions.has(token)), [], `${at}: what the code gave is over at the hub`);
+    assert.ok(hub.sessions.has(waited), at);
+    assert.equal(hub.pairings.size, 0, at);
+  }
+});
+
+test("a key store that does not answer as the join is undone: it is said after a moment all the same, and undone once it answers", async () => {
+  const { hub, offer, code } = await shown();
+  const store = await PHONES["one waiting to be added"](hub);
+  const before = await browserNow(hub, store);
+  const phone = track(hub.phone(code, store, { putBackMs: 40 }));
+  await phone.look();
+  await phone.join();
+  await reaches(offer, "confirm");
+  const { update } = store;
+  let answer = () => undefined as void;
+  const answers = new Promise<void>((resolve) => (answer = resolve));
+  store.update = async (read, change) => {
+    await answers;
+    return update.call(store, read, change);
+  };
+  const states: string[] = [];
+  phone.onState((s) => states.push(s.kind));
+  await offer.reject();
+  assert.equal((await reaches(phone, "stopped", 1_500)).why, "cancelled");
+  assert.deepEqual(states, ["stopped"], "what was up stays up until then");
+  await until(() => !hub.sessions.has(hub.joins.last!.login ?? ""), "the code's own sign-in to end");
+  answer();
+  await settle(20);
+  assert.deepEqual(await browserNow(hub, store), before);
+});
+
+test("“sign out and remove this browser” in another tab while the join is under way: nothing of the browser is noted again", async () => {
+  for (const at of ["before the phone registers", "as the codes are compared"]) {
+    const { hub, offer, code } = await shown();
+    const store = await PHONES["one waiting to be added"](hub);
+    const storage = browserStorage(store);
+    const remove = async () => {
+      await forgetUnopened(store, hub.account, storage, browserSeen(store));
+      clearSession(storage);
+    };
+    const phone = track(hub.phone(code, store));
+    await phone.look();
+    if (at === "before the phone registers") {
+      hub.gate = async (request) => {
+        if (request !== "POST /v1/devices") return;
+        hub.gate = null;
+        await remove();
+        hub.refuseRegistrations = "device_rate";
+      };
+      await phone.join();
+    } else {
+      await phone.join();
+      await reaches(offer, "confirm");
+      await remove();
+      await offer.reject();
+    }
+    await reaches(phone, "stopped");
+    await settle(20);
+    const { notes, life, signedIn } = await browserNow(hub, store);
+    assert.deepEqual(Object.keys(notes).filter((key) => key.includes(hub.account) && !/^rh\.hub\.(genesis|seen)\./.test(key)), [], at);
+    assert.deepEqual([life, signedIn], [undefined, false], at);
   }
 });
 

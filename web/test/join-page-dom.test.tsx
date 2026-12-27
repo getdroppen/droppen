@@ -469,9 +469,16 @@ test("…and a join that got nowhere puts it back to waiting", async () => {
   await reach("check");
   await reaches(offer, "confirm");
   assert.notDeepEqual({ ...localStorage }, kept);
+  // A key store that takes its time: the check code stays up until the browser is what it was, with nothing in between.
+  const { update } = store;
+  store.update = async (...args) => (await sleep(80), update.apply(store, args));
+  const steps: (string | undefined)[] = [];
+  const watch = new window.MutationObserver(() => void (steps.at(-1) !== step() && steps.push(step())));
+  watch.observe(container, { subtree: true, childList: true, attributes: true });
   await act(async () => offer.reject());
   await reach("cancelled");
-  for (const end = Date.now() + 3_000; localStorage.length && JSON.stringify({ ...localStorage }) !== JSON.stringify(kept) && Date.now() < end; ) await act(async () => sleep(10));
+  watch.disconnect();
+  assert.deepEqual(steps.filter((s) => s !== "check"), ["cancelled"]);
   const now = { ...localStorage };
   delete now["rh.hub.life-in-idb"];
   delete kept["rh.hub.life-in-idb"];
