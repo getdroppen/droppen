@@ -349,16 +349,22 @@ function Join({ api, store, open, onApp, onJoined, onSignIn, userAgent, code }: 
       );
     case "check":
       return state.confirmed ? (
-        <Step id="confirmed" title={t("Opening Droppen…")} busy />
+        <Step id="confirmed" title={t("Opening Droppen…")} busy>
+          {state.trouble && <Away trouble={state.trouble} />}
+        </Step>
       ) : (
         <Step id="check" title={t("Check your other device")}>
           <Text>{t("It should show this code:")}</Text>
           <CheckCode value={state.fingerprint} />
           <Text>{t("If it does, choose “They match: add it” there. If it shows a different code, choose “Not mine”.")}</Text>
-          <p className="flex items-center gap-2 text-xs leading-5 text-faint">
-            <CircleNotchIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
-            {t("Keep this page open. It goes on by itself.")}
-          </p>
+          {state.trouble ? (
+            <Away trouble={state.trouble} />
+          ) : (
+            <p className="flex items-center gap-2 text-xs leading-5 text-faint">
+              <CircleNotchIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+              {t("Keep this page open. It goes on by itself.")}
+            </p>
+          )}
           <p data-testid="join-nothing-there" className="text-xs leading-5 [overflow-wrap:anywhere] text-faint">
             {t("Nothing there any more? Show a new code on that device and scan it.")}
           </p>
@@ -369,6 +375,18 @@ function Join({ api, store, open, onApp, onJoined, onSignIn, userAgent, code }: 
     case "stopped":
       return stopped(state, t, instead);
   }
+}
+
+/** While it waits and the hub is not reached: nothing to do but to be back. */
+function Away({ trouble }: { trouble: JoinTrouble["cause"] }) {
+  const { t } = useTranslation();
+  return (
+    <p role="status" data-testid="join-away" data-signal="warn" className="text-xs leading-5 text-warn-fg">
+      {trouble === "offline"
+        ? t("This phone is offline. Keep this page open: it goes on as soon as it is back.")
+        : t("Droppen is not answering right now. Keep this page open: it goes on by itself.")}
+    </p>
+  );
 }
 
 function Trouble({ trouble }: { trouble: JoinTrouble }) {

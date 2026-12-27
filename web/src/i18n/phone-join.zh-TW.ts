@@ -32,7 +32,18 @@ export const phoneJoinZhTW: Record<string, string> = {
   "Look at both codes first: the button works in a moment.": "先看看兩邊的碼：按鈕馬上就能按。",
   "They match: add it": "一致，新增",
   "Your phone is in.": "手機已經進來了。",
-  "It opens Droppen by itself.": "它會自己開啟 Droppen。",
+  "The phone is not answering.": "手機沒有回應。",
+  "It may be locked or offline. Open the page on it again: it goes on by itself. Or show a new code.":
+    "它可能鎖定了，或者斷了線。在手機上重新打開那個頁面，它會自動繼續。也可以換一個新的 QR 碼。",
+  "The phone may have stopped waiting.": "手機可能已經不等了。",
+  "Look at your phone again. If it still shows this very code, add it. If it shows something else, choose “Not mine”. If it shows no code any more, show a new one here and scan it.":
+    "再看一眼你的手機。如果還顯示著這串碼，就加入它。如果顯示的不一樣，請選「不是我的」。如果已經沒有碼了，就在這裡顯示一個新的 QR 碼，再掃一次。",
+  "Added. Waiting for your phone.": "已新增，正在等手機連上。",
+  "It opens Droppen by itself as soon as it is connected. If it is locked, unlock it.": "手機一連上，就會自己開啟 Droppen。如果它鎖定了，請解鎖。",
+  "Added, but your phone has not come in yet.": "已新增，但手機還沒有進來。",
+  "Unlock it and keep its page open: it goes on by itself. If that page has stopped or is gone, remove the phone in my devices, then show a new code and scan it again.":
+    "請解鎖手機，讓那個頁面開著，它會自動繼續。如果那個頁面已經停下或關掉了，請在「我的裝置」裡移除這支手機，再顯示一個新的 QR 碼，重新掃一次。",
+  "Go to my devices": "去「我的裝置」",
   "Turning it away…": "正在拒絕它…",
   "Not finished yet. Don't close this page.": "還沒完成，先別關這個頁面。",
   "This device is offline. It tries again by itself as soon as it is back.": "這台裝置斷線了。一恢復就會自動再試一次。",
@@ -75,6 +86,8 @@ export const phoneJoinZhTW: Record<string, string> = {
   "It should show this code:": "它上面應該顯示這個碼：",
   "If it does, choose “They match: add it” there. If it shows a different code, choose “Not mine”.": "如果一樣，在那邊選「一致，新增」。如果顯示的是別的碼，選「不是我的」。",
   "Keep this page open. It goes on by itself.": "讓這個頁面開著，它會自動繼續。",
+  "This phone is offline. Keep this page open: it goes on as soon as it is back.": "這支手機斷線了。讓這個頁面開著，網路一恢復就會繼續。",
+  "Droppen is not answering right now. Keep this page open: it goes on by itself.": "Droppen 暫時沒有回應。讓這個頁面開著，它會自動繼續。",
   "Nothing there any more? Show a new code on that device and scan it.": "那邊什麼都沒有了？在那台裝置上重新顯示一個 QR 碼，再掃一次。",
   "Opening Droppen…": "正在開啟 Droppen…",
   "Scan the code again": "請重新掃 QR 碼",

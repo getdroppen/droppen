@@ -21,10 +21,13 @@
  *    both show, and the keys come in a delivery made with the run's secret.
  *
  * A step the network or the hub kept from finishing is taken up again where
- * it stood ({@link JoinPhone.again}). Anything else ends the join: a code is
- * good once, so the way on is a new one from the device that showed this. The
- * browser is then what it was before Join, whatever step it stopped at
- * (`join-before.ts`); until Join, nothing of it changes.
+ * it stood ({@link JoinPhone.again}). Once the check code is shown it goes on
+ * by itself, offline or locked for as long as the wait is good for: the person
+ * is at the other device, and may say yes meanwhile. Anything else ends the
+ * join: a code is good once, so the way on is a new one from the device that
+ * showed this. The browser is then what it was before Join, whatever step it
+ * stopped at (`join-before.ts`); until Join, nothing of it changes. And the
+ * hub is told: at once, or as soon as it is reached ({@link Errands}).
  *
  * Another page of the browser may sign in while the question is up or the
  * join is under way. Nobody chose to end that sign-in: the join takes the
@@ -38,7 +41,8 @@ import { type AccountStorage, defaultStorage } from "./account-storage";
 import { type HubApi, HubApiError, type HubSession, hubErrorKind, isNetworkError, loadSession } from "./api";
 import { BeforeJoin, type JoinOpened } from "./join-before";
 import { joinCodesOff, lookAtJoinCode, redeemJoinCode } from "./join-codes";
-import { type PairingCause, PairingResponder, type ResponderDeps, type ResponderState } from "./pairing";
+import { DELIVERY_TIMEOUT_MS, type PairingCause, PairingResponder, type ResponderDeps, type ResponderState } from "./pairing";
+import { Errands, keepTrying, mayPass, type ThisPage, thisPage } from "./patience";
 
 /** Opens this browser's account for `session`, as the page does (`cloud-app.tsx`); what a join asks besides, `AccountOptions` says. */
 export type OpenForJoin = (session: HubSession, opts?: Pick<AccountOptions, "newDevice" | "opening" | "place">) => Promise<CloudAccount>;
@@ -94,7 +98,7 @@ async function whoKept(deps: WhoIsHere, kept: HubSession | null): Promise<Here> 
   } catch (error) {
     // The kept sign-in is over: nobody.
     if ((error instanceof AccountError && error.kind === "refused") || (error instanceof HubApiError && error.status === 401 && hubErrorKind(error) !== "clockSkew")) return nobody;
-    if (passing(error)) throw error;
+    if (mayPass(error)) throw error;
     // Its keys would not open, its chain conflicts with what this browser verified, …: the app has the words.
     return { kind: "app", session: kept };
   }
@@ -151,8 +155,8 @@ export type JoinPhoneState =
   | { kind: "looking"; trouble: JoinTrouble | null }
   | { kind: "ask"; email: string; trouble: JoinTrouble | null }
   | { kind: "joining"; trouble: JoinTrouble | null }
-  /** Registered and paired up to the person's look: `fingerprint` is what both screens show. */
-  | { kind: "check"; fingerprint: string; confirmed: boolean }
+  /** Registered and paired up to the person's look: `fingerprint` is what both screens show. `trouble`: the hub is not reached for now; it waits on by itself. */
+  | { kind: "check"; fingerprint: string; confirmed: boolean; trouble: JoinTrouble["cause"] | null }
   | { kind: "joined"; session: HubSession }
   | { kind: "stopped"; why: JoinStop; error?: unknown };
 
@@ -166,16 +170,18 @@ export interface JoinPhoneDeps {
   pollMs?: number;
   responder?: Partial<Pick<ResponderDeps, "chainRetries" | "deliveryTimeoutMs" | "now">>;
   putBackMs?: number;
+  page?: ThisPage;
 }
 
 /** How long the end of a join waits, unsaid, for the browser to be put back: a moment, or as long as this where its key store does not answer. */
 const PUT_BACK_MS = 3_000;
 
-/** Whether `error` may pass by itself: the hub was not reached, is unwell, or holds this phone back for a while. */
-function passing(error: unknown): boolean {
-  return troubleOf(error) !== null;
-}
+/** While the hub is not reached: between two tries to open the pairing, at most, and to tell it that the join is over — and for how long, after which it forgets such a device by itself. */
+const RETRY_MS = 5_000;
+const TELL_MS = 60_000;
+const TELL_FOR_MS = 24 * 60 * 60_000;
 
+/** What `error` is, if it may pass by itself ({@link mayPass}). */
 function troubleOf(error: unknown): JoinTrouble | null {
   if (isNetworkError(error)) return { cause: "offline" };
   const kind = hubErrorKind(error);
@@ -203,8 +209,17 @@ export class JoinPhone {
   private expiry: ReturnType<typeof setTimeout> | null = null;
   /** The hub said it takes no codes while this phone waited. */
   private off = false;
+  /** Aborted: this phone waits no more. */
+  private readonly waiting = new AbortController();
+  private readonly errands: Errands;
 
-  constructor(private readonly deps: JoinPhoneDeps) {}
+  constructor(private readonly deps: JoinPhoneDeps) {
+    this.errands = new Errands({ everyMs: 1_000, mostMs: TELL_MS, forMs: TELL_FOR_MS, page: this.page });
+  }
+
+  private get page(): ThisPage {
+    return this.deps.page ?? thisPage;
+  }
 
   onState(fn: (s: JoinPhoneState) => void): () => void {
     this.listeners.add(fn);
@@ -262,6 +277,7 @@ export class JoinPhone {
   private quiet(): void {
     if (this.expiry) clearTimeout(this.expiry);
     this.expiry = null;
+    this.waiting.abort();
     this.responder?.stop();
     if (this.account) this.account.pairing = false;
   }
@@ -369,14 +385,34 @@ export class JoinPhone {
         if (hubErrorKind(error) === "joinCodesOff") this.off = true;
         throw error;
       });
+    const pollMs = this.deps.pollMs ?? 1000;
+    /** What there is to say of the wait, under the check code: the same one all along. */
+    const say = (more: Partial<Pick<Extract<JoinPhoneState, { kind: "check" }>, "confirmed" | "trouble">>) => {
+      if (this.responder === responder && this.state.kind === "check") this.set({ ...this.state, ...more });
+    };
+    /** The check code is up: the pairing it is for is opened however long that takes, as long as one would be good for. */
+    const openPairing = async (token: string, device: string): Promise<string> => {
+      let misses = 0;
+      const id = await keepTrying(() => api.openPairing(token, device), {
+        everyMs: pollMs,
+        mostMs: RETRY_MS,
+        forMs: DELIVERY_TIMEOUT_MS,
+        page: this.page,
+        signal: this.waiting.signal,
+        onMiss: (error) => ++misses > 1 && say({ trouble: troubleOf(error)?.cause }),
+      });
+      say({ trouble: null });
+      return id;
+    };
     const responder = new PairingResponder({
       api: {
         mailbox: noted((token) => api.mailbox(token)),
         ackMail: noted((token, id) => api.ackMail(token, id)),
-        openPairing: noted((token, device) => api.openPairing(token, device)),
+        openPairing: noted(openPairing),
         pairingMessages: noted((token, pairing, after, signal) => api.pairingMessages(token, pairing, after, signal)),
         postPairingMessage: noted((token, pairing, from, body) => api.postPairingMessage(token, pairing, from, body)),
-        closePairing: noted((token, pairing) => api.closePairing(token, pairing)),
+        // The other device sees by it that this phone is gone, and it needs the sign-in that `logOut` ends: before that one, and by the page's own API, which outlives the account's.
+        closePairing: (token, pairing) => this.errands.run(() => this.deps.api.closePairing(token, pairing)),
       },
       token: account.session.token,
       account: account.account,
@@ -390,14 +426,17 @@ export class JoinPhone {
       },
       storeUserKeys: (keys) => account.storeUserKeys(keys),
       code,
-      pollMs: this.deps.pollMs ?? 1000,
+      pollMs,
+      page: this.page,
+      graceMs: Number.POSITIVE_INFINITY,
       ...this.deps.responder,
     });
     this.responder = responder;
-    this.set({ kind: "check", fingerprint, confirmed: false });
+    this.set({ kind: "check", fingerprint, confirmed: false, trouble: null });
+    responder.onTrouble((trouble) => say({ trouble }));
     responder.onState((s) => {
       if (this.responder !== responder || this.stopped) return;
-      if (s.kind === "verifying") this.set({ kind: "check", fingerprint, confirmed: true });
+      if (s.kind === "verifying") say({ confirmed: true });
       else if (s.kind === "paired") {
         off();
         account.pairing = false;
@@ -469,8 +508,8 @@ export class JoinPhone {
     return this.logOut([this.session?.token, ...this.opened.map((o) => o.account.session.token)]);
   }
 
-  /** End these sessions at the hub, as far as it can be reached. */
+  /** End these sessions at the hub, or as soon as it can be reached. */
   private async logOut(tokens: (string | undefined)[]): Promise<void> {
-    await Promise.all([...new Set(tokens)].map((token) => (token ? this.deps.api.logout(token).catch(() => undefined) : undefined)));
+    await Promise.all([...new Set(tokens)].map((token) => (token ? this.errands.run(() => this.deps.api.logout(token)) : undefined)));
   }
 }

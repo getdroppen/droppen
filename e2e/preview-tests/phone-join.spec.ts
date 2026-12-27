@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { createRequire } from "node:module";
 import { type Browser, expect, type Page, test } from "@playwright/test";
-import { type HubCall, openComputer, openPhone } from "./two-devices";
+import { type HubCall, type Net, network, openComputer, openPhone } from "./two-devices";
 
 /**
  * A device of the account shows a QR code, a phone's camera opens it, and the
@@ -73,11 +73,11 @@ function secretOf(link: URL): { text: string; bytes: Buffer } {
 }
 
 /** Both pages, the code scanned and the phone on it, its person asked. */
-async function scanned(browser: Browser, baseURL: string, calls: HubCall[] = []) {
-  const desk = await openComputer(browser, baseURL);
+async function scanned(browser: Browser, baseURL: string, calls: HubCall[] = [], more: { net?: Net; clock?: boolean } = {}) {
+  const desk = await openComputer(browser, baseURL, { clock: more.clock });
   await desk.page.getByTestId("phone-join-start").click();
   const link = await scan(desk.page);
-  const hand = await openPhone(browser, baseURL, desk.page, { at: opened(link), calls });
+  const hand = await openPhone(browser, baseURL, desk.page, { at: opened(link), calls, ...more });
   await step(hand.page, "ask");
   return { computer: desk.page, phone: hand.page, link, close: async () => (await hand.context.close(), await desk.context.close()) };
 }
@@ -110,6 +110,7 @@ test("from the computer's next step to the phone in the app: three clicks, nothi
     await match.click();
 
     await card(computer, "added");
+    await expect(computer.getByTestId("phone-join")).toHaveAttribute("data-phone", "in", { timeout: 20_000 });
     // In: the app, by itself, on the sessions of the account's one device that runs AI. (No device of the preview answers the phone's page: none are listed.)
     await inSessions(phone);
     const seconds = (Date.now() - started) / 1000;
@@ -196,6 +197,85 @@ test("not mine: one click turns it away, the phone says it was stopped, and the 
     await phone.getByTestId("join-go").click();
     await computer.getByTestId("phone-join-match").click();
     await card(computer, "added");
+  } finally {
+    await close();
+  }
+});
+
+/** Both pages up to the codes compared, the phone's network gone since, and `ms` gone by on its clock in one go, as for one that sleeps. */
+async function gone(browser: Browser, baseURL: string, ms: number) {
+  const net: Net = { down: false };
+  const n = await scanned(browser, baseURL, [], { net, clock: true });
+  const { computer, phone } = n;
+  await phone.getByTestId("join-go").click();
+  await card(computer, "confirm");
+  const code = await checkCode(phone);
+  expect(await checkCode(computer)).toBe(code);
+  await network(phone, net, false);
+  const away = phone.getByTestId("join-away");
+  await expect(away).toHaveText("This phone is offline. Keep this page open: it goes on as soon as it is back.", { timeout: 20_000 });
+  await phone.clock.fastForward(ms);
+  await phone.clock.runFor(10_000);
+  await step(phone, "check");
+  await expect(away).toBeVisible();
+  expect(await checkCode(phone)).toBe(code);
+  return { ...n, net, away };
+}
+
+test("the phone is locked for minutes while the codes are compared, and “they match” is said meanwhile: not said to be in; back, it goes in by itself", async ({ browser, baseURL }) => {
+  const { computer, phone, net, away, close } = await gone(browser, baseURL!, 216_000);
+  try {
+    await computer.getByTestId("phone-join-match").click();
+    await card(computer, "added");
+    const added = computer.getByTestId("phone-join");
+    await expect(added).toHaveAttribute("data-phone", "coming");
+    await expect(computer.getByRole("heading", { name: "Added. Waiting for your phone." })).toBeVisible();
+    await expect(added).not.toContainText("Your phone is in");
+    await expect(away).toBeVisible();
+
+    await network(phone, net, true);
+    await inSessions(phone);
+    await expect(added).toHaveAttribute("data-phone", "in", { timeout: 20_000 });
+    await expect(computer.getByRole("heading", { name: "Your phone is in." })).toBeVisible();
+  } finally {
+    await close();
+  }
+});
+
+test("back before it is answered, the phone goes on from where it was; “not mine”, said while it was away, it hears of then", async ({ browser, baseURL }) => {
+  const { computer, phone, net, away, close } = await gone(browser, baseURL!, 70_000);
+  try {
+    await network(phone, net, true);
+    await expect(away).toHaveCount(0);
+    await expect(phone.getByText("Keep this page open. It goes on by itself.")).toBeVisible();
+    await step(phone, "check");
+
+    await network(phone, net, false);
+    await expect(away).toBeVisible({ timeout: 20_000 });
+    await computer.getByTestId("phone-join-not-mine").click();
+    await card(computer, "rejected");
+    await step(phone, "check");
+    await network(phone, net, true);
+    await step(phone, "cancelled");
+  } finally {
+    await close();
+  }
+});
+
+test("a phone that was closed while it was away: added, and never said to be in; after a minute, what to do about it", async ({ browser, baseURL }) => {
+  const { computer, phone, close } = await gone(browser, baseURL!, 30_000);
+  try {
+    await phone.close();
+    await computer.getByTestId("phone-join-match").click();
+    await card(computer, "added");
+    await computer.clock.runFor(65_000);
+    const added = computer.getByTestId("phone-join");
+    await expect(added).toHaveAttribute("data-phone", "late");
+    await expect(computer.getByRole("heading", { name: "Added, but your phone has not come in yet." })).toBeVisible();
+    // To where it can be removed; and a code can be shown again from there.
+    await computer.getByTestId("phone-join-remove").click();
+    await expect(computer.getByText(/^3 devices/)).toBeVisible();
+    await expect(computer.getByTestId("phone-join-open")).toBeVisible();
   } finally {
     await close();
   }

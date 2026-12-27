@@ -32,6 +32,7 @@ const { PasswordHint } = await import("../src/features/cloud/phone-password.js")
 const { LinkDoneView } = await import("../src/features/link/link-popup.js");
 const { forgetJoinCodesAnswer, noteJoinCodes } = await import("../src/lib/hub/join-codes.js");
 const { setHostMode } = await import("../src/lib/hub/hosts.js");
+const { JoinOffer } = await import("../src/lib/hub/join-offer.js");
 type JoinOfferState = import("../src/lib/hub/join-offer.js").JoinOfferState;
 type CloudAccount = import("../src/lib/hub/account.js").CloudAccount;
 type HubLink = import("../src/lib/hub/link.js").HubLink;
@@ -77,7 +78,7 @@ function card(state: JoinOfferState, over: { add?: () => Promise<void>; reject?:
   const account = { account: "a-1", deviceId: "d-1", session: { token: "t" }, api: { signInMethods: async () => ({ password: true, passkeys: 0 }) }, chain: null, onChange: () => nothing } as unknown as CloudAccount;
   return <PhoneJoinCard state={state} offer={{ start: none, add: none, reject: none, ...over }} account={account} link={{} as HubLink} onCode={nothing} onDevices={nothing} onDone={nothing} />;
 }
-const CONFIRM: JoinOfferState = { kind: "confirm", fingerprint: "ABCD-EFGH-IJKL-MNOP", limit: null, error: null };
+const CONFIRM: JoinOfferState = { kind: "confirm", fingerprint: "ABCD-EFGH-IJKL-MNOP", left: false, limit: null, error: null };
 const WAITING: JoinOfferState = { kind: "waiting", link: "https://my.example.test/join#J1-A-B", endsMs: Date.now() + 299_500, offline: false };
 
 test("the check code comes: the focus goes to its heading, not to an answer, and a reader is told at once", async () => {
@@ -118,6 +119,87 @@ test("“they match” does nothing in its first second, says why, and keeps its
   assert.equal(match.hasAttribute("aria-describedby"), false);
   await click(match);
   assert.equal(added, 1);
+});
+
+const ADDED = { kind: "added", device: "d-phone" } as const;
+
+test("a phone that does not answer, or may be gone: said in those words, with what to do, and nobody turned away", async () => {
+  await show(card({ kind: "scanned", slow: true, gone: true, offline: false }));
+  assert.match(container.textContent!, /The phone is not answering\./);
+  assert.match(container.textContent!, /It may be locked or offline\. Open the page on it again: it goes on by itself\./);
+  assert.ok(at("phone-join-not-mine") && at("phone-join-again"));
+  // This device's own network comes first: of the phone nothing is known then.
+  await show(card({ kind: "scanned", slow: true, gone: true, offline: true }));
+  assert.match(container.textContent!, /This device is offline\./);
+  assert.doesNotMatch(container.textContent!, /It may be locked or offline/);
+
+  let added = 0;
+  let another = 0;
+  const over = { add: async () => void added++, start: async () => void another++ };
+  await show(card(CONFIRM, over));
+  await until(() => !at("phone-join-match")!.hasAttribute("aria-disabled"), "“they match” to work");
+  await show(card({ ...CONFIRM, left: true }, over));
+  assert.match(container.textContent!, /The phone may have stopped waiting\./);
+  assert.match(container.textContent!, /Look at your phone again\. If it still shows this very code, add it\./);
+  assert.equal(at("join-check-code")!.dataset.code, CONFIRM.fingerprint, "the code to compare is still there");
+  await click(at("phone-join-match"));
+  assert.equal(added, 0, "a click meant for what was there before lands on nothing");
+  await until(() => !at("phone-join-match")!.hasAttribute("aria-disabled"), "it to work again");
+  await click(at("phone-join-match"));
+  assert.equal(added, 1);
+  await click(at("phone-join-again"));
+  assert.equal(another, 1);
+});
+
+test("added, and the phone not heard of: “in” is not said; after a while, what to do is", async () => {
+  await show(card({ ...ADDED, phone: "coming" }));
+  assert.match(container.textContent!, /Added\. Waiting for your phone\./);
+  assert.equal(at("phone-join")!.dataset.signal, undefined);
+  assert.ok(at("phone-join-done"));
+  await show(card({ ...ADDED, phone: "late" }));
+  assert.match(container.textContent!, /Added, but your phone has not come in yet\./);
+  assert.match(container.textContent!, /remove the phone in my devices, then show a new code and scan it again\./);
+  assert.equal(container.querySelector('[role="alert"].sr-only')!.textContent, "Added, but your phone has not come in yet.");
+  assert.ok(at("phone-join-remove"));
+  assert.doesNotMatch(container.textContent!, /Your phone is in/);
+});
+
+test("the device it takes the place of is offered for removal once the phone is in, not before: until then it may be all the phone has", async () => {
+  const row = (id: string, more: object) => ({ id, createdMs: 1, lastSeenMs: 1, inChain: true, removed: false, kind: null, uaLabel: "iPhone · Safari", replaces: null, online: false, ...more });
+  const record = { info: { id: "d-old", signKey: new Uint8Array(32), dhKey: new Uint8Array(32) }, host: undefined, status: { type: "active" } };
+  const account = {
+    account: "a-old",
+    deviceId: "d-1",
+    session: { token: "t" },
+    api: { me: async () => ({ account: "a-old", devices: [row("d-old", {}), row("d-phone", { replaces: "d-old" })], machines: [], plan: null, signInChanges: [] }) },
+    chain: { device: (id: string) => (id === "d-old" ? record : undefined), deviceRecord: () => undefined, machine: () => undefined, voidsRecoveryWords: () => false, machineKeyEpochs: () => 0, machines: new Map(), devices: new Map() },
+    heldBack: null,
+    onChange: () => nothing,
+  } as unknown as CloudAccount;
+  const link = { onControl: () => nothing, onPresence: () => nothing, onState: () => nothing } as unknown as HubLink;
+  const none = async () => undefined;
+  const at3 = (phone: "coming" | "late" | "in") => <PhoneJoinCard state={{ ...ADDED, phone }} offer={{ start: none, add: none, reject: none }} account={account} link={link} onCode={nothing} onDevices={nothing} onDone={nothing} />;
+  await show(at3("in"));
+  await until(() => at("retire-replaced") !== null, "the old one to be offered");
+  for (const phone of ["coming", "late"] as const) {
+    await show(at3(phone));
+    await act(async () => sleep(50));
+    assert.equal(at("retire-replaced"), null, phone);
+  }
+});
+
+test("the way in on “my devices” goes once a phone came in by it, or was on its way as this was closed — not where it never came", async (t) => {
+  const started = t.mock.method(JoinOffer.prototype, "start");
+  for (const [phone, stays] of [["coming", false], ["late", true], ["in", false]] as const) {
+    localStorage.clear();
+    const hub = new JoinHub();
+    const { account, link } = await computer(hub);
+    await show(<AddBrowser account={account} link={link} ask={{ mode: "phone" }} onDone={nothing} onDevices={nothing} />);
+    await until(() => at("phone-join-qr") !== null, "the code");
+    await act(async () => (started.mock.calls.at(-1)!.this as unknown as { set(s: JoinOfferState): void }).set({ ...ADDED, phone }));
+    await show(<PhoneJoinRow account={account} onOpen={nothing} />);
+    await until(() => (at("phone-join-row") !== null) === stays, `the way in to ${stays ? "stay" : "go"}: ${phone}`);
+  }
 });
 
 test("“not mine”, with no network: not finished, stay; then done, or the person's to try again", async () => {
@@ -198,9 +280,14 @@ test("the whole way on the page: one click shows the code, one more adds the pho
   assert.equal(at("join-check-code")!.dataset.code, check.fingerprint);
   await until(() => !at("phone-join-match")!.hasAttribute("aria-disabled"), "“they match” to work");
   await click(at("phone-join-match"));
-  await until(() => at("phone-join")!.dataset.state === "added", "the phone to be in");
+  await until(() => at("phone-join")!.dataset.state === "added", "it to be signed in");
+  assert.equal(at("phone-join")!.dataset.phone, "coming");
+  assert.match(container.textContent!, /Added\. Waiting for your phone\./);
+  assert.doesNotMatch(container.textContent!, /Your phone is in/, "not said before it is");
   await act(async () => void (await reaches(phone, "joined")));
-  assert.match(container.textContent!, /Your phone is in\.It opens Droppen by itself\./, "and of what it finds there, nothing");
+  hub.online.add(hub.registrations.at(-1)!);
+  await until(() => at("phone-join")!.dataset.phone === "in", "the phone to be in");
+  assert.match(container.textContent!, /Your phone is in\./, "and of what it finds there, nothing");
   // It offered this for the first phone; from here on it is under "add a device".
   await show(<PhoneJoinRow account={account} onOpen={nothing} />);
   assert.equal(container.innerHTML, "");

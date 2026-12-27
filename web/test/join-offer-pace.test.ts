@@ -132,7 +132,8 @@ test("the codes left uncompared: over before the phone stops waiting, the code t
   assert.deepEqual(offer.state, { kind: "over", why: "waited" });
   assert.ok(at >= CONFIRM_MS - MIN && at <= CONFIRM_MS, `${at} ms`);
   assert.equal(n.hub.joins.last!.state, "rejected", "taken back at the hub");
-  assert.ok(n.asked() - compare <= CONFIRM_MS / POLL_MS + 10, `${n.asked() - compare}`);
+  // Where the code stands, and now and then whether the phone still waits.
+  assert.ok(n.asked() - compare <= (CONFIRM_MS / POLL_MS) * 1.25 + 10, `${n.asked() - compare}`);
   await offer.add();
   assert.deepEqual(offer.state, { kind: "over", why: "waited" });
   await n.pass(MIN, () => phone.state.kind === "stopped", true);
@@ -198,6 +199,28 @@ test("a phone that scanned the code and came no further, the hub gone: given up 
   assert.ok(n.asked() - before <= 70, `${n.asked() - before}`);
 });
 
+test("a phone that registered and says nothing, for as long as it may: asked after less often once it was said, and no more than ever in all", async (t) => {
+  const n = await night(t);
+  await n.pass(JOIN_CODE_TTL_MS - 5_000);
+  n.gone((request) => request === "POST /v1/pairings");
+  const phone = n.phoneOf(scan(n.offer));
+  await phone.look();
+  await phone.join();
+  await n.pass(5_000, () => n.offer.state.kind === "scanned");
+  const before = n.asked();
+  await n.pass(70_000);
+  assert.ok(n.offer.state.kind === "scanned" && n.offer.state.gone, "said as soon as ever");
+  await n.pass(SCANNED_MS - 90_000);
+  assert.equal(n.offer.state.kind, "scanned");
+  assert.ok(n.asked() - before <= 400, `${n.asked() - before}`);
+  n.gone(null);
+  await n.pass(20_000, () => n.offer.state.kind === "confirm", true);
+  // Then the longest wait for an answer, and a night of "not mine" that does not get through.
+  const most = n.asked() + (CONFIRM_MS / POLL_MS) * 1.25 + NIGHT / REJECT_BACKOFF_MS;
+  t.diagnostic(`asked ${n.asked()}; at most ${most}`);
+  assert.ok(most <= MOST.ever, `${most}`);
+});
+
 test("“not mine”, the hub gone all night: asked for less and less often; back, it is tried once more at once, and then it is the person's", async (t) => {
   const n = await night(t);
   await scanned(n);
@@ -257,6 +280,7 @@ test("the longest a code can take, with nobody there: every step to its end — 
   const phone = n.phoneOf(scan(n.offer));
   await phone.look();
   const joining = phone.join();
+  await comes(() => n.hub.joins.last!.state !== "waiting", "the code to be used, in the time it has left");
   await n.pass(SCANNED_MS - 20_000);
   assert.equal(n.offer.state.kind, "scanned");
   go();

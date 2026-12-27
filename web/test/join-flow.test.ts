@@ -725,7 +725,7 @@ test("offline a while is said, and goes by; the time left is as the hub last sai
   assert.ok(state.kind === "waiting" && Math.abs(state.endsMs - (Date.now() + 100_000)) < 2_000);
 });
 
-test("a phone that goes away before it is done: waited for a while, then said", async () => {
+test("a phone that does not answer before it is done: said after a while, with a way on; and one that ends it is said to be gone at once", async () => {
   const { hub, offer, code } = await shown({ goneMs: 400 });
   const phone = track(hub.phone(code));
   await phone.look();
@@ -734,6 +734,28 @@ test("a phone that goes away before it is done: waited for a while, then said", 
   };
   await phone.join();
   await until(() => offer.state.kind === "scanned" && offer.state.slow, "another code to be offered");
+  assert.ok(offer.state.kind === "scanned" && !offer.state.gone);
+  await until(() => offer.state.kind === "scanned" && offer.state.gone, "it to be said");
+  assert.equal(counted(hub, REJECT), 0, "it is not turned away: it may be locked");
+  // Another code instead: this one is not left behind.
+  await offer.start();
+  await until(() => counted(hub, REJECT) === 1, "the first to be taken back");
+  hub.gate = null;
+  assert.equal((await reaches(phone, "stopped")).why, "cancelled");
+});
+
+test("a phone that closes its pairing before it answered: gone, said at once, and nothing of it is left", async () => {
+  const { hub, offer, code } = await shown({ goneMs: 60_000 });
+  const phone = track(hub.phone(code));
+  await phone.look();
+  // It has its pairing, and hears nothing in it.
+  hub.gate = async (request) => {
+    if (/^GET .*\/messages$/.test(request) && hub.pairings.size > 0 && [...hub.pairings.values()].at(-1)!.messages.length > 0) await settle(20);
+    if (request.startsWith("POST ") && request.endsWith("/messages") && [...hub.pairings.values()].at(-1)!.messages.length === 1) throw new TypeError("Failed to fetch");
+  };
+  await phone.join();
+  await until(() => [...hub.pairings.values()].at(-1)?.messages.length === 1, "the run to begin");
+  phone.stop();
   assert.equal((await reaches(offer, "over")).why, "lost");
   await until(() => counted(hub, REJECT) === 1, "it not to be left behind");
 });

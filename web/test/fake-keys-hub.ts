@@ -104,6 +104,8 @@ export class FakeKeysHub {
   replaces = new Map<string, string>();
   /** Devices signed in on `/v1/client` now, as `/v1/me` `online` says (set by the tests). */
   online = new Set<string>();
+  /** When each last signed in there (`last_seen_ms`; set by the tests). */
+  lastSeenMs = new Map<string, number>();
   /** Each device's browser by the hub's name for it (`/v1/me` `ua_label`; set by the tests). */
   uaLabels = new Map<string, string>();
   private deviceSeq = 0;
@@ -575,7 +577,8 @@ export class FakeKeysHub {
           sign_key: d.sign,
           dh_key: d.dh,
           created_ms: this.registeredMs.get(id) ?? null,
-          last_seen_ms: null,
+          // Set by a sign-in on `/v1/client`, and by nothing else.
+          last_seen_ms: this.lastSeenMs.get(id) ?? null,
           in_chain: this.state?.device(id) !== undefined,
           replaces: this.replaces.get(id) ?? null,
           online: this.online.has(id),
@@ -753,6 +756,8 @@ export class FakeKeysHub {
       this.requests.push(`put ${name}`);
       return this.json(200, { name, stored: true });
     }
+    // As rh-hub (`pairings::TTL_MS`): gone ten minutes after it opened, used or not.
+    for (const [id, p] of this.pairings) if (this.now() - p.created_ms >= 10 * 60_000) this.pairings.delete(id);
     if (path === "/v1/pairings" && method === "POST") {
       if (body.device !== me) return this.json(403, { error: "forbidden", message: "a pairing is opened for this session's own device" });
       // As rh-hub (M2 re-review): a device outside the chain holds one at a time.
