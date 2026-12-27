@@ -2550,14 +2550,14 @@ describe("install.sh uninstall purge hint", () => {
         const out = runUninstall(home, { env: locale });
         const before = hashFiles(preserved);
         if (expectZh) {
-          assert.match(out, /如需删除这个服务器自己的数据/);
+          assert.match(out, /如需删除这个服务器自己的数据.*如果你另外启动了用同一份数据（实例 default）的 Droppen，请先停掉它，再运行：/);
           assert.match(out, /所有 Droppen 共用的文件未动/);
           assert.match(out, /AI 账号和密钥.*uploads.*api-chats.*droppen-install\.env/);
           assert.match(out, /如果这台电脑上再没有别的 Droppen/);
         } else {
           assert.doesNotMatch(out, CJK);
         }
-        assert.match(out, /To delete this server's own data/);
+        assert.match(out, /To delete this server's own data.*if you started another Droppen that uses this same data \(instance default\), stop it first\. Then run:/);
         assert.match(out, /Shared folders used by all Droppen installs/);
         assert.match(out, /AI accounts and their keys[\s\S]*uploads[\s\S]*api-chats[\s\S]*droppen-install\.env/);
         assert.match(out, /To remove an AI account, delete it in your other Droppen/);
@@ -2707,29 +2707,75 @@ describe("install.sh uninstall purge hint", () => {
     assert.match(svcOut, /appears to use this instance \(default\)/);
     assert.match(svcOut, /看起来也在使用本实例（default）/);
 
-    // 1c. A sibling service file that explicitly sets APP_INSTANCE=work does NOT block default's single-instance command.
-    writeFileSync(otherDefaultUnit, "[Service]\nEnvironment=APP_INSTANCE=work\nExecStart=/opt/droppen/droppen serve\n");
-    mkdirSync(binDir, { recursive: true });
-    writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
-    writeFileSync(
-      join(cfgDir, "droppen-install.env"),
-      "label=droppen\nservice=systemd-user\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n",
-    );
-    const workSvcOut = runUninstall(spacedHome, { stubFindOthers: false });
-    const workSvcCmds = extractPurgeCommands(workSvcOut);
-    assert.equal(workSvcCmds.length, 1, "service with APP_INSTANCE=work does not block default delete command");
-    assert.deepEqual(parseRmArgs(workSvcCmds[0]), [defDir]);
+    // 1c. A sibling service file that explicitly sets APP_INSTANCE=work (unquoted or quoted) does NOT block default.
+    for (const workLine of [
+      "Environment=APP_INSTANCE=work",
+      'Environment=APP_INSTANCE="work"',
+      "Environment=APP_INSTANCE='work'",
+    ]) {
+      writeFileSync(otherDefaultUnit, `[Service]\n${workLine}\nExecStart=/opt/droppen/droppen serve\n`);
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+      writeFileSync(
+        join(cfgDir, "droppen-install.env"),
+        "label=droppen\nservice=systemd-user\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n",
+      );
+      const workSvcOut = runUninstall(spacedHome, { stubFindOthers: false });
+      const workSvcCmds = extractPurgeCommands(workSvcOut);
+      assert.equal(workSvcCmds.length, 1, `${workLine}: does not block default delete command`);
+      assert.deepEqual(parseRmArgs(workSvcCmds[0]), [defDir]);
+    }
 
-    // 2. Live process still holding this instance's lock after service_stop -> no delete command, prints pid.
+    // 1d. Commented-out APP_INSTANCE, quoted APP_INSTANCE="default"/'default', and empty APP_INSTANCE= all block default.
+    for (const [desc, unitBody] of [
+      ["commented APP_INSTANCE", "[Service]\n# Environment=APP_INSTANCE=work\nExecStart=/opt/droppen/droppen serve\n"],
+      ["double-quoted default", '[Service]\nEnvironment=APP_INSTANCE="default"\nExecStart=/opt/droppen/droppen serve\n'],
+      ["single-quoted default", "[Service]\nEnvironment=APP_INSTANCE='default'\nExecStart=/opt/droppen/droppen serve\n"],
+      ["empty APP_INSTANCE", "[Service]\nEnvironment=APP_INSTANCE=\nExecStart=/opt/droppen/droppen serve\n"],
+      ["empty quoted APP_INSTANCE", '[Service]\nEnvironment="APP_INSTANCE="\nExecStart=/opt/droppen/droppen serve\n'],
+    ]) {
+      writeFileSync(otherDefaultUnit, unitBody);
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+      writeFileSync(
+        join(cfgDir, "droppen-install.env"),
+        "label=droppen\nservice=systemd-user\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n",
+      );
+      const out = runUninstall(spacedHome, { stubFindOthers: false });
+      assert.equal(extractPurgeCommands(out).length, 0, `${desc}: must print NO rm -rf command`);
+      assert.match(out, /appears to use this instance \(default\)/, desc);
+    }
+
+    // 1e. Legacy desktop app LaunchAgents plists (app.droppen.desktop.plist and .e2e) use their own instance and must not block default.
+    for (const plistName of ["app.droppen.desktop.plist", "app.droppen.desktop.e2e.plist"]) {
+      const mac = makeInstalledHome("purge-mac-legacy-plist-", { os: "macos", service: "launchd", label: "app.droppen.server" });
+      const laDir = join(mac.home, "Library/LaunchAgents");
+      mkdirSync(laDir, { recursive: true });
+      writeFileSync(
+        join(laDir, plistName),
+        "<plist><dict><key>Label</key><string>app.droppen.desktop</string><key>Program</key><string>/Applications/Droppen.app/Contents/MacOS/Droppen</string></dict></plist>\n",
+      );
+      const macOut = runUninstall(mac.home, { os: "macos" });
+      const macCmds = extractPurgeCommands(macOut);
+      assert.equal(macCmds.length, 1, `${plistName} must not block default delete command`);
+      assert.deepEqual(parseRmArgs(macCmds[0]), [
+        mac.defDir,
+        join(mac.cfgDir, "initial-password"),
+        join(mac.logDir, "default.log"),
+        join(mac.oldLogDir, "default.log"),
+      ]);
+    }
+
+    // 2. Live process still holding this instance's lock after service_stop -> no delete command, conditional guidance for pid.
     const locked = makeInstalledHome("purge-locked-");
     const holder = spawn("sh", ["-c", "sleep 30"], { stdio: "ignore" });
     try {
       writeFileSync(join(locked.defDir, "lock"), `${holder.pid}\n`);
       const lockOut = runUninstall(locked.home, { env: { LANG: "zh_CN.UTF-8" } });
       assert.equal(extractPurgeCommands(lockOut).length, 0, "live lock holder must print NO rm -rf command");
-      assert.match(lockOut, new RegExp(`pid ${holder.pid}`));
-      assert.match(lockOut, /still holding this instance's lock/);
-      assert.match(lockOut, /占用本实例的锁/);
+      assert.match(lockOut, new RegExp(`If that process \\(pid ${holder.pid}\\) is Droppen, stop it first`));
+      assert.match(lockOut, /otherwise remove .*instances\/default manually.*docs\/install\.md#uninstall/);
+      assert.match(lockOut, new RegExp(`如果它（pid ${holder.pid}）是 Droppen，请先停掉它；如果不是，请按 .*docs/install\\.md#uninstall 手动删除 .*instances/default`));
     } finally {
       holder.kill("SIGKILL");
     }

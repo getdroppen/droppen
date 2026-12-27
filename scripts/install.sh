@@ -2475,23 +2475,27 @@ other_default_service() {
   fi
   for ods_f in "$@"; do
     [ -f "$ods_f" ] && [ "$ods_f" != "$ods_ours" ] || continue
+    case "${ods_f##*/}" in app.droppen.desktop.plist | app.droppen.desktop.e2e.plist) continue ;; esac
     if [ ! -r "$ods_f" ]; then
       case "${ods_f##*/}" in *droppen* | *remote-hand*) OTHER_DEFAULT_SVC=$ods_f; return 0 ;; esac
       continue
     fi
-    grep -qE 'remote-hand|droppen' "$ods_f" 2>/dev/null || continue
+    ods_body=$(sed -e '/^[[:space:]]*[#;]/d' -e 's/<!--.*-->//g' "$ods_f" 2>/dev/null || true)
+    printf '%s\n' "$ods_body" | grep -qE 'remote-hand|droppen' || continue
     case "$ods_f" in
       /etc/systemd/system/*)
-        ods_u=$(sed -n 's/^[[:space:]]*User=[[:space:]]*//p' "$ods_f" 2>/dev/null | head -n 1 | tr -d '[:space:]')
+        ods_u=$(printf '%s\n' "$ods_body" | sed -n 's/^[[:space:]]*User=[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')
         [ -d "$ods_f.d" ] && grep -rqE '^[[:space:]]*User=' "$ods_f.d" 2>/dev/null && ods_u=""
         if [ -n "$ods_u" ]; then
           ods_uid=$(id -u "$ods_u" 2>/dev/null || true); ods_me=$(id -u 2>/dev/null || true)
           [ -n "$ods_uid" ] && [ -n "$ods_me" ] && [ "$ods_uid" != "$ods_me" ] && continue
         fi ;;
     esac
-    if ! grep -qE 'APP_INSTANCE|--instance' "$ods_f" 2>/dev/null; then
+    if ! printf '%s\n' "$ods_body" | grep -qE 'APP_INSTANCE|--instance'; then
       [ "$INSTANCE" = default ] && { OTHER_DEFAULT_SVC=$ods_f; return 0; }
-    elif grep -qE "(APP_INSTANCE[[:space:]]*=[[:space:]]*|--instance[[:space:]]+|<string>)$INSTANCE([^A-Za-z0-9_-]|$)" "$ods_f" 2>/dev/null; then
+    elif [ "$INSTANCE" = default ] && printf '%s\n' "$ods_body" | grep -qE "APP_INSTANCE[[:space:]]*=[[:space:]]*(\"\"|''|[\"'])?([[:space:]]|\$)"; then
+      OTHER_DEFAULT_SVC=$ods_f; return 0
+    elif printf '%s\n' "$ods_body" | grep -qE "(APP_INSTANCE[[:space:]]*=[[:space:]]*[\"']?|--instance[[:space:]]+[\"']?|<string>)$INSTANCE([^A-Za-z0-9_-]|\$)"; then
       OTHER_DEFAULT_SVC=$ods_f; return 0
     fi
   done
@@ -2570,8 +2574,8 @@ EOF
     say "Another service ($OTHER_DEFAULT_SVC) appears to use this instance ($INSTANCE), so no delete command is shown. Stop or remove that service first before deleting any data."
     say_zh "另一个服务（$OTHER_DEFAULT_SVC）看起来也在使用本实例（$INSTANCE），因此这里不给出删除命令；请先停掉或移除该服务后再删数据。"
   elif [ -n "$live_pid" ]; then
-    say "A process (pid $live_pid) is still holding this instance's lock ($LOCK), so no delete command is shown. Stop that process first before deleting this instance's data."
-    say_zh "仍有进程（pid $live_pid）占用本实例的锁（$LOCK），因此这里不给出删除命令；请先停掉该进程后再删本实例数据。"
+    say "A process (pid $live_pid) is listed in this instance's lock ($LOCK), so no delete command is shown. If that process (pid $live_pid) is Droppen, stop it first; otherwise remove $DATA_DIR/instances/$INSTANCE manually as described in https://github.com/getdroppen/droppen/blob/main/docs/install.md#uninstall"
+    say_zh "本实例的锁文件（$LOCK）记录着一个仍在运行的进程（pid $live_pid），因此这里不给出删除命令。如果它（pid $live_pid）是 Droppen，请先停掉它；如果不是，请按 https://github.com/getdroppen/droppen/blob/main/docs/install.md#uninstall 手动删除 $DATA_DIR/instances/$INSTANCE。"
   else
     case "${INSTANCE:-}" in
       "" | */* | *.*)
@@ -2588,8 +2592,8 @@ EOF
             single_purge_args="$single_purge_args $(sh_quote "$sp_file")"
           fi
         done
-        say "To delete this server's own data (sessions, local accounts, this device's key, initial password and logs), run:"
-        say_zh "如需删除这个服务器自己的数据（会话、本地账号、本机密钥、初始密码及本实例日志），请运行："
+        say "To delete this server's own data (sessions, local accounts, this device's key, initial password and logs): if you started another Droppen that uses this same data (instance $INSTANCE), stop it first. Then run:"
+        say_zh "如需删除这个服务器自己的数据（会话、本地账号、本机密钥、初始密码及本实例日志）：如果你另外启动了用同一份数据（实例 $INSTANCE）的 Droppen，请先停掉它，再运行："
         say "    rm -rf $single_purge_args"
         say "Shared folders used by all Droppen installs on this computer were left untouched: AI accounts and their keys ($CONFIG_DIR/state.db), uploaded files ($DATA_DIR/uploads), API chats ($DATA_DIR/api-chats), accounts ($DATA_DIR/accounts), session titles, logs of other instances, and this installer's marker ($CONFIG_DIR/droppen-install.env, kept so reinstalling works). To remove an AI account, delete it in your other Droppen."
         say_zh "所有 Droppen 共用的文件未动：AI 账号和密钥（$CONFIG_DIR/state.db）、上传的附件（$DATA_DIR/uploads）、API 聊天（$DATA_DIR/api-chats）、账号目录（$DATA_DIR/accounts）、会话标题、其它实例日志，以及安装标记（$CONFIG_DIR/droppen-install.env，留着以便重新安装）。如需删 AI 账号，请在另一个 Droppen 里删。"
