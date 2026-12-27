@@ -107,6 +107,16 @@ export function settledQuestionOf(error: unknown): SessionQuestion | null {
   return question as SessionQuestion;
 }
 
+/** Notice shown when another device settled this question before this screen's answer landed. */
+export function beatenQuestionText(
+  question: Pick<SessionQuestion, "state">,
+  t: (key: string, vars?: Record<string, unknown>) => string,
+): string {
+  if (question.state === "dismissed") return t("Another device already dismissed this.");
+  if (question.state === "cancelled") return t("This question was already cancelled.");
+  return t("Another device already answered this.");
+}
+
 /**
  * What the user has done to a card so far, by question index.
  *
