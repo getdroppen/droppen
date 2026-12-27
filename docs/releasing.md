@@ -161,7 +161,7 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    ```sh
    gh workflow run release.yml --ref vX.Y.Z -f dry_run=false
    ```
-4. **Approve, once.** The build jobs run (about twenty minutes). Once they
+4. **Approve, once.** The build jobs run (about half an hour). Once they
    and the smoke tests have passed, the `release` job waits for the `release`
    environment: *Review deployments → Approve* on the run's page. Nothing
    asks again.
