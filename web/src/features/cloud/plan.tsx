@@ -460,7 +460,8 @@ export function UsagePanel({
  * A device someone registered by signing in to the account — not in the
  * chain (yet) — said next to the chain's own alerts until it is added or the
  * notice is put away. A full device can go on to add it from here: to the
- * code the new device shows, checked and confirmed as ever.
+ * code the new device shows, checked and confirmed as ever. Not said: the
+ * phone that scans a join code this browser shows (`join-guard.ts`).
  */
 export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccount; link: HubLink }) {
   const store = useMe(account, link);
@@ -470,7 +471,7 @@ export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccoun
     inChain: (id) => account.chain?.deviceRecord(id) !== undefined,
     dismissed: store.dismissed,
     now: Date.now(),
-  });
+  }).filter((a) => !store.joins.hides(a.device));
   return <RegistrationList alerts={alerts} onAdd={account.isAdmin ? (device) => openAddBrowser({ mode: "code", device }) : undefined} onDismiss={(device) => store.dismiss(device)} />;
 }
 

@@ -250,6 +250,12 @@ export interface OpenAccountOptions {
    * open its keys" screen. Never on its own.
    */
   replaceUnreadableKeys?: boolean;
+  /**
+   * The login session registers one new device and no other, whatever this
+   * browser was in the account before (a join code's: `join-phone.ts`). The
+   * device it was goes along as the one this takes the place of (`replaces`).
+   */
+  newDevice?: boolean;
   /** The waits between reads of a key store that did not give the device keys (`DEVICE_KEYS_RETRY_MS`; tests). */
   keyReadRetryMs?: readonly number[];
   /** Where the account hears that another page may have ended its sign-in (`AccountLife`; `null`: none). Defaults to the browser's, with `localStorage`. */
@@ -269,7 +275,7 @@ export async function openAccount<T extends OpenableAccount>(
   store: KeyStore,
   opts: OpenAccountOptions,
   create: (own: HubSession, id: string, keys: DeviceKeys, storage: AccountStorage, life: AccountLife) => { account: T; session: AccountSession },
-  mayRegisterAfresh = true,
+  mayRegisterAfresh = !opts.newDevice,
 ): Promise<T> {
   const storage = opts.storage ?? defaultStorage();
   const loginToken = session.device ? null : session.token;
@@ -308,6 +314,8 @@ export async function openAccount<T extends OpenableAccount>(
     forgetDeviceIdIn(storage, session.account, id);
     id = null;
   }
+  const before = opts.newDevice && loginToken ? id : null;
+  if (before) id = null;
   if (!id) {
     if (!loginToken) {
       // The sign-in the session was kept under ends with it, for every page of it (no other made since): it holds
@@ -315,8 +323,10 @@ export async function openAccount<T extends OpenableAccount>(
       if (kept?.id) await endLife(store, { id: kept.id, account: session.account }, storage).catch(() => undefined);
       throw new AccountError("refused", "sign in again: this browser is not a device of the account yet");
     }
-    // The device whose keys this browser lost, if it did: the one that adds this one offers to remove it (`replaces`).
-    id = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: readFrom(storage, lostDeviceKey(session.account)) });
+    // The device whose keys this browser lost, if it did, or the one it was: the one that adds this one offers to remove it (`replaces`).
+    id = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: before ?? readFrom(storage, lostDeviceKey(session.account)) });
+    // Only now: a registration refused leaves the browser what it was.
+    if (before) forgetDeviceIdIn(storage, session.account, before);
     writeTo(storage, deviceKey(session.account), id);
     writeTo(storage, deviceSignKey(session.account), signKey);
   }

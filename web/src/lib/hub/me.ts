@@ -17,6 +17,7 @@ import { registeredDismissedKey, signInChangesKey } from "./account-storage";
 import { type Gate, gatedStorage } from "./account/gate";
 import type { AccountView, PlanView, SignInChange } from "./api";
 import { planView, signInChange } from "./api";
+import { JoinGuard } from "./join-guard";
 import { atLimit, type LimitHit, REGISTRATION_TTL_MS, type Registration } from "./plan";
 
 /**
@@ -67,6 +68,8 @@ export class MeStore {
   plan: PlanView | null = null;
   /** Bumped on every change (for `useSyncExternalStore`). */
   version = 0;
+  /** Which registrations are a phone's that scans a code this browser shows, or may be: not said as a stranger's. */
+  readonly joins: JoinGuard;
   private readonly registered = new Map<string, number>();
   private readonly dismissedSet: Set<string>;
   private readonly changes = new Map<number, SignInChange>();
@@ -91,6 +94,11 @@ export class MeStore {
   ) {
     this.dismissedSet = new Set(this.loadDismissed());
     this.changesSeen = this.loadChangesSeen();
+    this.joins = new JoinGuard(
+      opts.account ?? "",
+      () => [...this.registered.keys()],
+      () => this.emit(),
+    );
   }
 
   private now(): number {
@@ -218,6 +226,7 @@ export class MeStore {
     if (this.attached === link) return;
     for (const off of this.offs.splice(0)) off();
     this.attached = link;
+    this.joins.listen();
     this.offs.push(
       link.onControl((message) => void this.control(message)),
       link.onPresence(() => this.soon()),
@@ -309,6 +318,7 @@ export class MeStore {
     this.inflight = null;
     for (const off of this.offs.splice(0)) off();
     this.attached = null;
+    this.joins.close();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }

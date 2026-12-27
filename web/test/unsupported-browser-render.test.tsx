@@ -295,6 +295,15 @@ test("apps' built-in browsers are told to open the system browser", async () => 
   assert.equal(byTestId("unsupported-missing")!.textContent, "缺少：Ed25519");
 });
 
+test("other apps' built-in browsers are known too, and phones' own browsers are not taken for one", () => {
+  const IOS = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  for (const app of ["Mobile/21E219 Instagram 330.0.4.29.98 (iPhone14,5; iOS 17_4)", "Mobile/21E219 [FBAN/FBIOS;FBAV/460.0.0.40.103;FBBV/1]", "Mobile/21E219 Line/14.5.0", "Mobile/21E219 KAKAOTALK 10.6.5", "Mobile/21E219 Snapchat/12.80.0.40", "Mobile/21E219 Twitter for iPhone/10.35", "Mobile/21E219 [LinkedInApp]/9.29", "GSA/311.0.624846957 Mobile/21E219 Safari/604.1"])
+    assert.equal(inAppBrowser(`${IOS} ${app}`), "webview", app);
+  for (const own of ["Version/17.4 Mobile/15E148 Safari/604.1", "CriOS/123.0.6312.52 Mobile/15E148 Safari/604.1", "FxiOS/124.1 Mobile/15E148 Safari/605.1.15", "EdgiOS/123.0.2420.56 Version/17.0 Mobile/15E148 Safari/604.1"])
+    assert.equal(inAppBrowser(`${IOS} ${own}`), null, own);
+  assert.equal(inAppBrowser("Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/24.0 Chrome/117.0.0.0 Mobile Safari/537.36"), null);
+});
+
 // Last: it puts this page in compatibility mode for good.
 test("agreed after signing in: the keys are made only then, in compatibility mode, and the agreement is kept", async () => {
   restores.push(removeNative(["Ed25519", "X25519"]));

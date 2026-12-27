@@ -22,7 +22,7 @@ import { hubShell } from "@/features/machines/shells";
 // Where a hint put away is noted is the account's (a wipe forgets it: `forgetBrowser`).
 import { type Hint, hintKey } from "@/lib/hub/account-storage";
 
-/** The hints a browser can put away: adding a second device, the one-time side-by-side tip, and setting a password for a device without the account's passkey (`phone-password.tsx`). */
+/** The hints a browser can put away: adding a second device, the one-time side-by-side tip, setting a password for a device without the account's passkey (`phone-password.tsx`), and a phone by QR code (`phone-join.tsx`). */
 export type { Hint };
 
 /** Bumped as a hint is put away, so every place it shows hears of it. */

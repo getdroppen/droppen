@@ -14,7 +14,8 @@ export type InAppBrowser = "wechat" | "qq" | "alipay" | "douyin" | "weibo" | "we
 /**
  * The app whose built-in browser `userAgent` names, if any: they often run
  * an old engine of their own, and the system browser is the way out.
- * `webview`: an Android app's web view (`; wv)`), whichever app it is.
+ * `webview`: another app's — an Android web view (`; wv)`), or one of the
+ * apps that name themselves and open links and codes in a page of their own.
  */
 export function inAppBrowser(userAgent: string = globalThis.navigator?.userAgent ?? ""): InAppBrowser | null {
   if (/MicroMessenger|wxwork/i.test(userAgent)) return "wechat";
@@ -24,6 +25,7 @@ export function inAppBrowser(userAgent: string = globalThis.navigator?.userAgent
   // The QQ app (`QQ/9.0.…`); not QQ Browser (`MQQBrowser/`), a browser of its own.
   if (/(?:^|[^A-Za-z])QQ\/\d/.test(userAgent)) return "qq";
   if (/\bAndroid\b/.test(userAgent) && /;\s*wv\)/.test(userAgent)) return "webview";
+  if (/FBAN|FBAV|FB_IAB|Instagram|Twitter for|KAKAOTALK|Snapchat|LinkedInApp|\[Pinterest|DingTalk|\b(?:Line|Lark|Feishu|GSA)\//.test(userAgent)) return "webview";
   return null;
 }
 

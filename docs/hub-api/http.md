@@ -374,6 +374,21 @@ which its failures are answered `429` — a valid assertion never is; and 30
 logins per 10 minutes per passkey, spent only by its own valid assertions
 (past them `429 rate`, which counts as no failure).
 
+### `POST /v1/join-codes/look`
+`{token}` → `{email, expires_in_ms}`: whose account a [join
+code](#join-codes) is for and how much longer it works, for the person to say
+yes to before they join. Spends nothing; asked again, it answers again.
+Errors: `400 bad_request` (`token` is not 32 lower-case hex digits), `403
+join_codes_off`, `404 join_code_invalid`, `429 rate`. Limits: 30 per 10
+minutes per address, spent whatever the token.
+
+### `POST /v1/join-codes/redeem`
+`{token}` → a login session, as `POST /v1/login`'s but with no `known_client`
+(nobody proved the password). It works once, whoever asks first. The session
+registers one device (`POST /v1/devices`; a second is `409 join_code_used`).
+An answer that is lost cannot be had again: a new code has to be made.
+Errors and limits as `look`'s; the two are counted apart.
+
 ### `POST /v1/email/verify`
 `{token}` (from the link's fragment) → `{account, verified: true}`. No
 session: the token is the proof, and it verifies only the account it was
@@ -497,7 +512,7 @@ device. Metadata only, like `kind`: kept and shown in `GET /v1/me`
 remove the old one — the web app asks first and writes the ordinary
 removal only if the person confirms; the hub never removes anything for it.
 An id of no device of this account is kept as `null`.
-Errors: `400 bad_request` (also a malformed `kind`, `host` or `replaces`), `403 email_unverified`, `429 device_rate | too_many_pending_devices`.
+Errors: `400 bad_request` (also a malformed `kind`, `host` or `replaces`), `403 email_unverified | not_in_chain` (a device session whose device is outside the chain: only a login session registers one), `409 join_code_used` ([join codes](#join-codes)), `429 device_rate | too_many_pending_devices`.
 Limits: 10/hour per address, 10/day per account, 3 waiting at once (both
 counted with the registration itself, so requests at once cannot each slip
 under them). A device
@@ -725,6 +740,76 @@ Errors: `404 not_found`, `403 not_a_full_device`.
 Closes (burns) it: its opener, or any current full device — which also
 revokes the opener if it is still outside the chain. `204`, also when there
 is nothing to close.
+
+### Join codes
+
+A device of the account shows a QR code; a phone opens it and joins, with
+nothing typed on it (`docs/passkeys.md` §3.11). The code's secret stays with
+the two of them. The hub knows it by a **token** made from it,
+`HMAC-SHA256(secret, "rh/v1 join-token")[..16]`, and keeps only a keyed digest
+of that. What a code gives is a login session and nothing more: the device it
+registers is outside the chain, as any other, until a full device adds it —
+which the two do by a numeric-code pairing whose 8 digits both make from the
+secret (`HMAC-SHA256(secret, "rh/v1 join-pairing-code")`, the first 8 bytes as
+a big-endian integer modulo 10⁸), and which no hub can make from the token.
+
+- Works for 5 minutes, once. One at a time per account: another one made ends
+  the one before, with the session it gave and the device that registered with
+  it, unless that device is in the chain already.
+- So do setting, changing or removing the password, adding or removing a
+  passkey, and the device that made it leaving the chain or no longer being a
+  full device.
+- `404 join_code_invalid` says one thing for every reason a code does not
+  work: unknown, run out, used, rejected, replaced. A device that was turned
+  away hears `403 device_removed` when it asks for a session.
+- `DROPPEN_HUB_JOIN_CODES=off` switches them off: `403 join_codes_off` from
+  every route here, and from every other but `POST /v1/logout` for a session a
+  code gave and for a device registered with one that is not in the chain
+  (`/v1/client`: an `error` with that code, then close `4403`). A hub from
+  before them answers `404 not_found`.
+- A code's row — the digest, the device that made it, its times and the device
+  that registered; no secret, address or browser — is deleted 2 days after it
+  ran out, and with the account.
+
+#### `POST /v1/join-codes` — requires a current full device
+`{token, current_password? | passkey?}` → `{id, expires_in_ms}`. A device that
+signed in within the last 10 minutes, or proved within them that it is still
+the person to make a code, needs no proof; any other one gives it as for
+[the account's ways to sign in](#the-accounts-ways-to-sign-in-docspasskeysmd-34-b-36-k2)
+(`403 reauth_required` without). A device that itself joined by a code always
+proves it, and so does one after another device changed how the account signs
+in. The same token may be sent again with the proof.
+Errors: `400 bad_request`, `403 not_a_full_device | email_unverified |
+reauth_required | reauth_failed | passkeys_off | join_codes_off`, `409 exists`
+(a token used before), `429 rate`. Limits: 10 an hour per device, 20 an hour
+per account; the password is checked under the limits it has everywhere. They
+are checked in this order, so a request with no token at all is refused `400`
+by a hub that takes codes, and spends nothing.
+
+#### `GET /v1/join-codes/{id}`
+→ `{id, state, device?, expires_in_ms?}`, for the device that made it only
+(`404 not_found` for any other). `device` is the one that registered with it;
+`expires_in_ms` is there while it is `waiting`.
+
+| `state` | |
+|---|---|
+| `waiting` | works, not used yet |
+| `redeemed` | used; its device has not registered yet (within 15 minutes, or it is `expired`) |
+| `registered` | `device` registered, and stays so once it is in the chain |
+| `rejected` | turned away (`DELETE`) |
+| `void` | replaced by a newer one, or ended by a change above |
+| `expired` | ran out unused, or used and never registered |
+
+The last three are final. `device_registered` (websocket.md) says at once when
+a device registers; the page asks here which one it is. Errors: `403
+join_codes_off`, `404 not_found`.
+
+#### `DELETE /v1/join-codes/{id}` — requires a current full device
+"Not mine": the code ends, and with it the session it gave and the device that
+registered, its connections and its pairing, all at once. `204`, again for one
+that ended already; for the device that made it only. Errors: `403
+not_a_full_device | join_codes_off`, `404 not_found`, `409 in_chain` (that
+device is in the account's chain: remove it there).
 
 ### `GET /v1/streams/{stream}/pages/{hash}` — requires a current device
 A sealed snapshot page of one of the account's streams

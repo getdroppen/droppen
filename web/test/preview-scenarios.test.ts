@@ -320,6 +320,7 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
     "http://127.0.0.1:5181/?scenario=workspace-default&route=%2Ffiles%3Fpath%3D%2FUsers%2Falex",
   );
   assert.equal(resolveInitialRoute({ pathname: "/", search: "" }, withRoute), "/files?path=/Users/alex");
+  assert.equal(resolveInitialRoute({ pathname: "/join", search: "?scenario=cloud-sign-in&lang=en", hash: "#J1-A-B" }, parsed), "/join#J1-A-B");
 
   assert.equal(sanitizePreviewRoute("//evil.example/phish"), null);
   assert.equal(sanitizePreviewRoute("/\\evil.example/phish"), null);

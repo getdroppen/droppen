@@ -245,8 +245,8 @@ export class HubApi {
   /** Set by the account: re-establish the device session once on a 401. */
   renew: SessionRenewer | null = null;
 
-  /** The typed client (`openapi/hub.json`): the migrated calls go through it. */
-  private readonly client: HubClient;
+  /** The typed client (`openapi/hub.json`): the migrated calls go through it (`join-codes.ts`'s too). */
+  readonly client: HubClient;
   private readonly fetchImpl: Fetch;
   /** The page's API this one was gated from ({@link gated}): what its logout goes through. */
   private ungated: HubApi | null = null;
@@ -395,7 +395,7 @@ export class HubApi {
    * One call through the typed client, with `send`'s 401 behaviour: once,
    * with a renewed device session.
    */
-  private async typed<T>(
+  async typed<T>(
     call: (headers: Record<string, string>) => Promise<{ data?: T; error?: unknown; response: Response }>,
     opts: { token?: string; noRenew?: boolean } = {},
   ): Promise<T> {

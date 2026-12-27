@@ -51,11 +51,11 @@ export const askedPlace = createStore<{ anchor: string } | null>(null);
 
 /**
  * 「添加浏览器或手机」 asked for from elsewhere, taken by 「我的设备」 as it
- * opens (or, already open, at once): `mode`, what it starts on (else what
- * suits this device), and `device`, the new device it is about, whose code
+ * opens (or, already open, at once): `mode`, what it starts on (`phone`: the
+ * QR code a phone scans; `code`: the code a new device shows; else what suits), and `device`, the new device it is about, whose code
  * is picked if it shows one. `n` tells one ask from the next.
  */
-export const browserAsked = createStore<{ n: number; mode?: "code"; device?: string } | null>(null);
+export const browserAsked = createStore<{ n: number; mode?: "phone" | "code"; device?: string } | null>(null);
 
 /**
  * The password form asked for, so that a device without the account's passkey

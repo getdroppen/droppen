@@ -192,6 +192,8 @@ export interface ResponderDeps {
    * screen's secret.
    */
   adopted?: () => Promise<number[] | null>;
+  /** The 8 digits to answer with, where the other device has them already (a join code's: `joinPairingCode`); else made up as one is opened, to be typed there. */
+  code?: string;
   now?: () => number;
 }
 
@@ -269,7 +271,7 @@ export class PairingResponder {
   private async openCode(): Promise<string> {
     this.fingerprint ||= await deviceFingerprint(this.deps.signPublic, this.deps.noise.publicKey);
     this.set({ kind: "opening" });
-    const code = newPairingCode();
+    const code = this.deps.code ?? newPairingCode();
     try {
       this.pairing = await this.deps.api.openPairing(this.deps.token, this.deps.device);
     } catch (error) {

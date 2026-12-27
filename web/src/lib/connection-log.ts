@@ -488,9 +488,9 @@ const ROUTE_WORDS = new Set(
     "access account accounts acp add agents agg aggregator agy-login agy-verify answer api api-chats apply approve apps archive auth batch cancel candidates chain challenge " +
     "chat-provider chats check checklist claim client cloud code commands composer-prefs config connect continue default devices " +
     "dismiss disputes docs download email enabled enrollments env events fetch finish first-unread fs git github gone-cwds grant history " +
-    "import inputs install interrupt keys limit-events link list local-open login logout mailbox main-device mcp-servers me media message messages models new " +
+    "import inputs install interrupt join-codes keys limit-events link list local-open login logout look mailbox main-device mcp-servers me media message messages models new " +
     "notify options order package pages pairings passkey passkeys password peek permissions pin ping plugins practice-folder prefs progress projects providers push questions " +
-    "queue quota re-enroll-fresh read reauth receipts recent recent-cwds relay-id relays rescan resend rest return rotations run runs " +
+    "queue quota re-enroll-fresh read reauth receipts recent recent-cwds redeem relay-id relays rescan resend rest return rotations run runs " +
     "schedules scheduled-tasks screens search seen self-upgrade server session session-only sessions settings setup setup-token signup start stats status " +
     "steer stop streams subscriptions tasks terminals test ticket tickets title tools transcribe unlink update upload uploads usage usage-login " +
     "usage-verify use v1 vapid verify voice waitlist ws rh direct rotate"

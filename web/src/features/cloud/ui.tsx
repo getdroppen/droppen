@@ -335,6 +335,21 @@ export function Fingerprint({ value }: { value: string }) {
   return <span className="font-mono text-xs tracking-wider text-fg select-all">{value}</span>;
 }
 
+/**
+ * A joining phone's check code, drawn alike on the phone and on the device
+ * that adds it: large, in its groups of four, and read out letter by letter.
+ */
+export function CheckCode({ value }: { value: string }) {
+  return (
+    <div data-testid="join-check-code" data-code={value} className="rounded-sm border border-border bg-raised px-2 py-4 text-center">
+      <span aria-hidden="true" className="font-mono text-xl font-medium tracking-wider whitespace-nowrap text-fg select-all max-[22rem]:text-base">
+        {value}
+      </span>
+      <span className="sr-only">{value.split("-").map((group) => [...group].join(" ")).join(", ")}</span>
+    </div>
+  );
+}
+
 /** Tabs as the auth screen draws them: joined boxes, the chosen one inked in. */
 export function Tabs<T extends string>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (id: T) => void }) {
   return (

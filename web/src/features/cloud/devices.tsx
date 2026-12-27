@@ -31,7 +31,9 @@ import { hubShell, useFocusedMachine, useShellMachines } from "@/features/machin
 import { MachineNotes, noteRenamed, RenameMachineForm, renameThroughNewChannel, shownName, useMachineStatuses, useRenamed } from "./machine-name";
 import { addAsked } from "./onboarding";
 import { AddDeviceHint } from "./onboarding-hints";
-import { PasswordHint, PasswordOffer, useNeedsPassword } from "./phone-password";
+import { PasswordHint } from "./phone-password";
+import { PhoneJoinRow, usePhoneJoin } from "./phone-join";
+import { AddBrowser, type AddBrowserAsk } from "./add-browser";
 import { RelaySection } from "./relays";
 import { AlwaysConfirmSetting, EndPauseConfirm, RenewalsAhead, RenewPanel, useRenewals } from "./renewal";
 import { UsageSummary, useMe } from "./plan";
@@ -40,8 +42,8 @@ import { ConfirmAlert, danger, ErrorLine, errorText, Fingerprint, Note, primary,
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { useAccountVersion } from "./context";
-import { AddChooser, AddHead, NewBrowserSteps } from "./add-chooser";
-import { AddDevice, type AddMode, blockedByHold } from "./add-device";
+import { AddChooser, AddHead } from "./add-chooser";
+import { AddDevice, blockedByHold } from "./add-device";
 import { HostControl } from "./host-control";
 import { DisclosureOpenContext, KeyStateAndTimeline, SecuritySettingsSection } from "./key-state-timeline";
 import { ReportLines } from "./rotation-report";
@@ -72,8 +74,9 @@ export { useAccountVersion };
  * (`first-host.tsx`), and this device's settings and the keys' rotation wait
  * folded under 「更多设置」 (`MoreSettings`).
  *
- * From here: adding a device (a browser or phone: paste its text, scan its QR
- * code, or type the code it shows — `lib/hub/pairing.ts`; a device that runs
+ * From here: adding a device (a browser or phone: a QR code for a phone's
+ * camera — `phone-join.tsx` —, or paste its text, scan its QR code, or type
+ * the code it shows — `lib/hub/pairing.ts`; a device that runs
  * AI: `AddComputer`); removing one, which retires the keys it held (a new
  * user key epoch for the remaining devices, a new machine key per machine —
  * `CloudAccount.removeDevice`); rotating the keys again (offered first when a
@@ -108,7 +111,7 @@ export type Section =
   /** 「添加设备」: which kind, a browser or phone or a device that runs AI. */
   | { kind: "add" }
   /** Pairing one: `mode`, what it opens on (else what suits this device); `device`, the new device it is about; `ask`, which ask of {@link browserAsked} opened it. */
-  | { kind: "addBrowser"; mode?: AddMode; device?: string; ask?: number }
+  | ({ kind: "addBrowser"; ask?: number } & AddBrowserAsk)
   /** The 「添加可运行 AI 的设备」 guide; `code`: opened on its one-time code (a device with no browser). */
   | { kind: "addComputer"; code?: boolean }
   | { kind: "remove"; device: string }
@@ -125,6 +128,9 @@ export type Section =
   /** 「结束暂停」 of an open renewal pause on host `device`'s list, asked first (docs/host-identity-rotation.md §4.1). */
   | { kind: "endPause"; device: string; op: Uint8Array }
   | { kind: "words"; words: string[] };
+
+/** A part of the page opened at its top from further down it (a phone's whole screen away): shown. */
+const bringIntoView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
 /** This page's own label ("Mac · Safari"; an iPad asking for the desktop site: "iPad · Safari"), as the hub would make it of its User-Agent. */
 function ownLabel(): string | null {
@@ -200,7 +206,6 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   usePresenceVersion(link);
   useRenamed();
   const me = useMe(account, link);
-  const needsPassword = useNeedsPassword(account, link);
   const [section, setSection] = useState<Section>({ kind: "list" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -243,6 +248,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   const renewals = useRenewals();
   // The hosts no other host may be made to accept until they renewed their identity key (§7 decision 8).
   const mustRenew = hostIds.filter((h) => account.mustRenewFirst?.(h) === true);
+  const phoneJoin = usePhoneJoin(account);
   // What the last confirmed change rotated, if it did (a narrowed 「谁可以控制它」: review D2).
   const [done, setDone] = useState<{ title: string; report: RotationReport } | null>(null);
   // A device made a full device whose keys were not mailed: said on its row, with "re-send keys".
@@ -619,14 +625,12 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         )}
       </div>
       <div className="flex flex-col gap-8 pb-12">
-      {section.kind === "add" && <AddChooser credentials={me?.view?.credentials} onPick={(kind) => setSection({ kind })} onCancel={() => setSection({ kind: "list" })} />}
+      {section.kind === "add" && <AddChooser credentials={me?.view?.credentials} phoneJoin={phoneJoin === true} onPick={(kind) => setSection({ kind })} onCancel={() => setSection({ kind: "list" })} />}
       {section.kind === "addBrowser" && (
-        <section data-testid="add-browser-section">
+        <section ref={bringIntoView} data-testid="add-browser-section" className="scroll-mt-14">
           <AddHead title={t("add a browser or phone")} onBack={() => setSection({ kind: "add" })} />
           <div className="flex max-w-xl flex-col gap-4 px-6 py-5 max-md:px-4">
-            <NewBrowserSteps credentials={me?.view?.credentials} />
-            {needsPassword && <PasswordOffer className="border-l border-border-strong pl-3" />}
-            <AddDevice key={section.ask} account={account} link={link} onDone={() => setSection({ kind: "list" })} initialMode={section.mode} device={section.device} focusCode />
+            <AddBrowser key={section.ask} account={account} link={link} ask={section} onDone={() => setSection({ kind: "list" })} onDevices={() => setSection({ kind: "list" })} />
           </div>
         </section>
       )}
@@ -689,6 +693,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
       {!adding && <AddDeviceHint variant="row" onAdd={() => setSection({ kind: "addComputer" })} className="max-md:mt-2" />}
       {/* No password on the account: what a phone without its passkey needs before it can sign in (put away with its ×). */}
       {!adding && <PasswordHint account={account} link={link} />}
+      {!adding && <PhoneJoinRow account={account} onOpen={() => setSection({ kind: "addBrowser", mode: "phone" })} />}
       {needs.entries.length > 0 && (
         <NeedsYouLedger
           needs={needs}
