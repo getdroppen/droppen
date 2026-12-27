@@ -175,11 +175,14 @@ export class HubLink extends SocketLink<LinkState> {
   retryAt: number | null = null;
   /** Latest `clock_skew` refusal from the hub while disconnected; cleared once a sign-in succeeds or another refusal replaces it. */
   clockSkew: ClockSkewInfo | null = null;
+  /** Whether the hub last refused this connection with `error.code === "too_many_connections"`; cleared on `welcome` or any other close. */
+  tooManyConnections = false;
 
   private stopped = true;
   private backoff = BACKOFF_MIN;
   private readonly clockSkewBackoff = new ClockSkewBackoff();
   private socketClockSkew: ClockSkewInfo | null = null;
+  private socketTooManyConnections = false;
   private stopClockJump: (() => void) | null = null;
   private openedAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -206,6 +209,7 @@ export class HubLink extends SocketLink<LinkState> {
   private readonly chainListeners = new Set<Listener<Uint8Array[]>>();
   private readonly retryListeners = new Set<Listener<number | null>>();
   private readonly clockSkewListeners = new Set<Listener<ClockSkewInfo | null>>();
+  private readonly tooManyConnectionsListeners = new Set<Listener<boolean>>();
 
   constructor(private readonly opts: LinkOptions) {
     super();
@@ -228,6 +232,8 @@ export class HubLink extends SocketLink<LinkState> {
     this.stopJumpWatch();
     this.clockSkewBackoff.reset();
     this.socketClockSkew = null;
+    this.socketTooManyConnections = false;
+    this.setTooManyConnections(false);
     this.setRetryAt(null);
     if (this.socket) this.logDrop(1000, "bye");
     this.socket?.close(1000, "bye");
@@ -270,6 +276,18 @@ export class HubLink extends SocketLink<LinkState> {
     if (this.clockSkew && info && this.clockSkew.serverTimeMs === info.serverTimeMs && this.clockSkew.offsetMs === info.offsetMs) return;
     this.clockSkew = info;
     for (const fn of [...this.clockSkewListeners]) fn(info);
+  }
+
+  /** Hear {@link tooManyConnections} change: a `too_many_connections` refusal landed or cleared. */
+  onTooManyConnections(fn: Listener<boolean>): () => void {
+    this.tooManyConnectionsListeners.add(fn);
+    return () => this.tooManyConnectionsListeners.delete(fn);
+  }
+
+  private setTooManyConnections(next: boolean): void {
+    if (this.tooManyConnections === next) return;
+    this.tooManyConnections = next;
+    for (const fn of [...this.tooManyConnectionsListeners]) fn(next);
   }
 
   private stopJumpWatch(): void {
@@ -455,6 +473,7 @@ export class HubLink extends SocketLink<LinkState> {
     this.clearSignIn();
     this.stopJumpWatch();
     this.socketClockSkew = null;
+    this.socketTooManyConnections = false;
     this.setRetryAt(null);
     this.setState("connecting");
     this.attempt += 1;
@@ -498,8 +517,11 @@ export class HubLink extends SocketLink<LinkState> {
         attempt: this.attempt,
       });
       const wasClockSkew = this.socketClockSkew !== null;
+      const wasTooManyConnections = this.socketTooManyConnections;
       this.socketClockSkew = null;
+      this.socketTooManyConnections = false;
       this.dropConnection();
+      this.setTooManyConnections(wasTooManyConnections);
       if (wasClockSkew) {
         this.scheduleClockSkewReconnect();
         return;
@@ -564,9 +586,11 @@ export class HubLink extends SocketLink<LinkState> {
         // nor where the machines are now (its `presence` comes next).
         this.clearSignIn();
         this.socketClockSkew = null;
+        this.socketTooManyConnections = false;
         this.clockSkewBackoff.reset();
         this.stopJumpWatch();
         this.setClockSkew(null);
+        this.setTooManyConnections(false);
         this.carriesChannels = true;
         this.presenceHeard = false;
         this.doubted = false;
@@ -601,6 +625,9 @@ export class HubLink extends SocketLink<LinkState> {
           this.socketClockSkew = skew;
           this.setClockSkew(skew);
           connLog.emit("hub.error", { code: "clock_skew", serverTimeMs: skew.serverTimeMs, offsetMs: skew.offsetMs, attempt: this.attempt });
+        } else if (message.code === "too_many_connections") {
+          this.socketTooManyConnections = true;
+          connLog.emit("hub.error", { code: "too_many_connections", attempt: this.attempt });
         }
         for (const fn of this.controlListeners) fn(message);
         return;

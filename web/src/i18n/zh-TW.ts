@@ -1245,6 +1245,8 @@ export const zhTW: Record<string, string> = {
   // Each fits whole at 390 px beside a short device name and the device switcher (the UI audit's cloud-bar fixture).
   "reaching the hub…": "正在連線雲端…",
   "no hub": "連不上雲端",
+  "too many tabs": "開啟頁面太多",
+  "Too many Droppen pages are open. Close another tab (or Droppen on another device) and this page will reconnect on its own.": "Droppen 開著的頁面太多了。關掉一個別的分頁（或別的裝置上的 Droppen），這裡會自己連上。",
   "no reply": "連不上裝置",
   "finding the device…": "正在尋找裝置…",
   "{{city}} relay…": "正在連線{{city}}中繼…",

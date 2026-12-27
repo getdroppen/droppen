@@ -29,6 +29,7 @@ import { blockedByHold } from "./add-device";
 import { openMyDevices } from "./devices-nav";
 import { ReportLines } from "./rotation-report";
 import { ClockSkewBanner } from "./clock-skew-screen";
+import { TooManyConnectionsBanner } from "./too-many-tabs-banner";
 import { useAccountVersion } from "./context";
 import { PendingPasskeyBanner } from "./passkey-join";
 import { VerifyEmailBanner } from "./email-verify";
@@ -55,6 +56,7 @@ export function AccountAlerts({
   return (
     <>
       <ClockSkewBanner account={account} link={link} where={where} />
+      <TooManyConnectionsBanner link={link} />
       <PendingPasskeyBanner account={account} link={link} onRemovePasskey={onRemovePasskey} />
       <PendingRecoveryBanner account={account} link={link} />
       {where !== "account" && <ChainAlerts account={account} link={link} />}

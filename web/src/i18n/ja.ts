@@ -1250,6 +1250,8 @@ export const ja: Record<string, string> = {
   // Each fits whole at 390 px beside a short device name and the device switcher (the UI audit's cloud-bar fixture).
   "reaching the hub…": "ハブに接続中…",
   "no hub": "ハブ不通",
+  "too many tabs": "タブが多すぎます",
+  "Too many Droppen pages are open. Close another tab (or Droppen on another device) and this page will reconnect on its own.": "Droppen のページを開きすぎています。別のタブ（または他のデバイスの Droppen）を閉じると、自動で再接続します。",
   "no reply": "応答なし",
   "finding the device…": "デバイスを探しています…",
   "{{city}} relay…": "{{city}}の中継…",
