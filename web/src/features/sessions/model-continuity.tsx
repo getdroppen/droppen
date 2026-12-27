@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Notice } from "@/components/notice";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LOCAL, type MachineKey } from "@/lib/machines/key";
+import { machineStorageKey } from "@/lib/machines/storage";
 
 type ModelInfo = components["schemas"]["ModelInfo"];
 type ModelListSource = components["schemas"]["ModelListSource"];
@@ -16,37 +18,43 @@ type StaticCliSource = "claude" | "codex";
  */
 export const CLAUDE_OWN_DEFAULT_ID = "";
 
-const VERIFIED_FALLBACK_KEY = "rh.verifiedFallbackModels";
+const VERIFIED_FALLBACK_NAME = "verifiedFallbackModels";
 const MAX_VERIFIED_FALLBACK_ENTRIES = 200;
 const verifiedListeners = new Set<() => void>();
-let verifiedMemoryFallback: string[] | null = null;
+const verifiedMemoryFallback = new Map<string, string[]>();
 
-function verifiedKey(machine: string, source: string, accountKey: string, modelId: string): string {
-  return `${machine}\0${source}\0${accountKey}\0${modelId}`;
+function verifiedStorageKey(machine: string): string {
+  return machineStorageKey((machine || LOCAL) as MachineKey, VERIFIED_FALLBACK_NAME);
 }
 
-function readVerifiedEntries(): string[] {
+function verifiedEntryKey(source: string, accountKey: string, modelId: string): string {
+  return `${source}\0${accountKey}\0${modelId}`;
+}
+
+function readVerifiedEntries(machine: string): string[] {
+  const storageKey = verifiedStorageKey(machine);
   try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(VERIFIED_FALLBACK_KEY) : null;
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(storageKey) : null;
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
   } catch {
-    return verifiedMemoryFallback ?? [];
+    return verifiedMemoryFallback.get(storageKey) ?? [];
   }
 }
 
-function writeVerifiedEntries(entries: string[]): void {
+function writeVerifiedEntries(machine: string, entries: string[]): void {
+  const storageKey = verifiedStorageKey(machine);
   const trimmed = entries.slice(-MAX_VERIFIED_FALLBACK_ENTRIES);
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(VERIFIED_FALLBACK_KEY, JSON.stringify(trimmed));
-      verifiedMemoryFallback = null;
+      localStorage.setItem(storageKey, JSON.stringify(trimmed));
+      verifiedMemoryFallback.delete(storageKey);
     } else {
-      verifiedMemoryFallback = trimmed;
+      verifiedMemoryFallback.set(storageKey, trimmed);
     }
   } catch {
-    verifiedMemoryFallback = trimmed;
+    verifiedMemoryFallback.set(storageKey, trimmed);
   }
   for (const listener of verifiedListeners) listener();
 }
@@ -69,10 +77,10 @@ export function recordVerifiedFallbackModel(
   accountKey: string,
   modelId: string,
 ): void {
-  const key = verifiedKey(machine, source, accountKey, modelId);
-  const current = readVerifiedEntries();
+  const key = verifiedEntryKey(source, accountKey, modelId);
+  const current = readVerifiedEntries(machine);
   if (current.includes(key)) return;
-  writeVerifiedEntries([...current, key]);
+  writeVerifiedEntries(machine, [...current, key]);
 }
 
 /** Whether `(machine, source, accountKey, modelId)` has already replied successfully. */
@@ -82,8 +90,8 @@ export function isVerifiedFallbackModel(
   accountKey: string,
   modelId: string,
 ): boolean {
-  const key = verifiedKey(machine, source, accountKey, modelId);
-  return readVerifiedEntries().includes(key);
+  const key = verifiedEntryKey(source, accountKey, modelId);
+  return readVerifiedEntries(machine).includes(key);
 }
 
 /** Reactive check for whether this fallback model has already succeeded once. */
