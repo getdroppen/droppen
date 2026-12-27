@@ -13,6 +13,10 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/features/sessions/sessions-layout";
 import { unreadCountOf } from "@/features/sessions/session-attention";
 import {
+  createPreMountInputTracker,
+  type PreMountInputTracker,
+} from "@/features/terminals/early-input";
+import {
   canRestoreButtonFocus,
   hasBlockingOverlay,
   isTerminalEscapeChord,
@@ -40,8 +44,8 @@ import { sessionKey, type MachineKey } from "@/lib/machines/key";
 import { useTerminals } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 
-/** What a picker panel hands back: the content, and the device it is on when that is not the panel's own (a session started on another). */
-type Pick = (content: PaneContent, machine?: MachineKey) => void;
+/** What a picker panel hands back: the content, the device it is on when not the panel's own, and any terminal pre-mount tracker. */
+type Pick = (content: PaneContent, machine?: MachineKey, preMount?: PreMountInputTracker | null) => void;
 type TerminalInfo = components["schemas"]["TerminalInfo"];
 
 /**
@@ -172,10 +176,14 @@ function TerminalPickerPanel({
   onPick,
   onBack,
   devices,
+  onTerminalOpenStart,
+  onTerminalOpenCancel,
 }: {
   onPick: Pick;
   onBack: () => void;
   devices: ReactNode;
+  onTerminalOpenStart: () => PreMountInputTracker | null;
+  onTerminalOpenCancel: () => void;
 }) {
   const api = useApi();
   const machine = useMachine();
@@ -190,12 +198,12 @@ function TerminalPickerPanel({
   const newButtonRef = useRef<HTMLButtonElement>(null);
 
   const create = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (preMount: PreMountInputTracker | null) => {
       const res = await api.POST("/api/terminals", { body: {} });
       if (res.error) throw new ApiError(res.error);
-      return res.data;
+      return { terminal: res.data, preMount };
     },
-    onSuccess: (t) => {
+    onSuccess: ({ terminal: t, preMount }) => {
       setCreateError(null);
       setRestoreNewFocus(false);
       queryClient.setQueryData(
@@ -209,9 +217,11 @@ function TerminalPickerPanel({
             : { terminals: [t] },
       );
       void queryClient.invalidateQueries({ queryKey: mq(machine, "terminals") });
-      onPick({ kind: "terminal", id: t.id });
+      onPick({ kind: "terminal", id: t.id }, undefined, preMount);
     },
-    onError: (err: Error) => {
+    onError: (err: Error, preMount) => {
+      preMount?.cancel();
+      onTerminalOpenCancel();
       setCreateError(tr("create failed: {{msg}}", { msg: errorText(err) }));
       setRestoreNewFocus(true);
     },
@@ -229,7 +239,8 @@ function TerminalPickerPanel({
     if (creatingRef.current || create.isPending) return;
     creatingRef.current = true;
     e.currentTarget.blur();
-    create.mutate(undefined, {
+    const preMount = !isTouchOrMobile() ? onTerminalOpenStart() : null;
+    create.mutate(preMount, {
       onSettled: () => {
         creatingRef.current = false;
       },
@@ -251,8 +262,12 @@ function TerminalPickerPanel({
           key={t.id}
           type="button"
           onClick={(e) => {
-            if (!isTouchOrMobile()) e.currentTarget.blur();
-            onPick({ kind: "terminal", id: t.id });
+            let preMount: PreMountInputTracker | null = null;
+            if (!isTouchOrMobile()) {
+              e.currentTarget.blur();
+              preMount = onTerminalOpenStart();
+            }
+            onPick({ kind: "terminal", id: t.id }, undefined, preMount);
           }}
           className="flex w-full items-center gap-1.5 border-b border-border px-2.5 py-1.5 text-left hover:bg-hover"
         >
@@ -329,10 +344,14 @@ function PanePicker({
   machine,
   onMachine,
   onPick,
+  onTerminalOpenStart,
+  onTerminalOpenCancel,
 }: {
   machine: MachineKey;
   onMachine: (machine: MachineKey) => void;
   onPick: Pick;
+  onTerminalOpenStart: () => PreMountInputTracker | null;
+  onTerminalOpenCancel: () => void;
 }) {
   const { t: tr } = useTranslation();
   const [level, setLevel] = useState<null | "session" | "chat" | "terminal">(null);
@@ -435,7 +454,18 @@ function PanePicker({
         <MachineView machine={machine}>
           {level === "session" && <SessionPickerPanel onPick={onPick} onBack={() => setLevel(null)} devices={devices} />}
           {level === "chat" && <ChatPickerPanel onPick={onPick} onBack={() => setLevel(null)} devices={devices} />}
-          {level === "terminal" && <TerminalPickerPanel onPick={onPick} onBack={() => setLevel(null)} devices={devices} />}
+          {level === "terminal" && (
+            <TerminalPickerPanel
+              onPick={onPick}
+              onBack={() => {
+                onTerminalOpenCancel();
+                setLevel(null);
+              }}
+              devices={devices}
+              onTerminalOpenStart={onTerminalOpenStart}
+              onTerminalOpenCancel={onTerminalOpenCancel}
+            />
+          )}
         </MachineView>
       )}
     </div>
@@ -509,17 +539,62 @@ export function PaneLeafContent({
     [onChange, machine, home],
   );
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
-  const [terminalFocus, setTerminalFocus] = useState<{ id: string; machine: MachineKey; token: number } | null>(null);
+  const paneTreeVisible = usePaneTreeVisible();
+  const paneTreeVisibleRef = useRef(paneTreeVisible);
+  paneTreeVisibleRef.current = paneTreeVisible;
+  const pendingTerminalPreMountRef = useRef<PreMountInputTracker | null>(null);
+  const [terminalFocus, setTerminalFocus] = useState<{
+    id: string;
+    machine: MachineKey;
+    token: number;
+    preMount?: PreMountInputTracker;
+  } | null>(null);
+  const terminalFocusRef = useRef(terminalFocus);
+  terminalFocusRef.current = terminalFocus;
   const focusSeqRef = useRef(0);
   const prevTerminalKeyRef = useRef<string | null>(content.kind === "terminal" ? `${machine}:${content.id}` : null);
+  const prevMachineRef = useRef(machine);
+  const cancelPendingPreMount = useCallback(() => {
+    pendingTerminalPreMountRef.current?.cancel();
+    pendingTerminalPreMountRef.current = null;
+  }, []);
+  const startPendingPreMount = useCallback((): PreMountInputTracker | null => {
+    pendingTerminalPreMountRef.current?.cancel();
+    const tracker = !isTouchOrMobile() && paneTreeVisibleRef.current ? createPreMountInputTracker() : null;
+    pendingTerminalPreMountRef.current = tracker;
+    return tracker;
+  }, []);
   useEffect(() => {
     const nextKey = content.kind === "terminal" ? `${machine}:${content.id}` : null;
     const prevKey = prevTerminalKeyRef.current;
     prevTerminalKeyRef.current = nextKey;
     if (prevKey !== nextKey && terminalFocus && `${terminalFocus.machine}:${terminalFocus.id}` !== nextKey) {
-      setTerminalFocus(null);
+      setTerminalFocus((cur) => {
+        cur?.preMount?.cancel();
+        return null;
+      });
     }
   }, [content, machine, terminalFocus]);
+  useEffect(() => {
+    if (prevMachineRef.current === machine) return;
+    prevMachineRef.current = machine;
+    cancelPendingPreMount();
+  }, [machine, cancelPendingPreMount]);
+  useEffect(() => {
+    if (paneTreeVisible) return;
+    cancelPendingPreMount();
+    setTerminalFocus((cur) => {
+      cur?.preMount?.cancel();
+      return null;
+    });
+  }, [paneTreeVisible, cancelPendingPreMount]);
+  useEffect(() => {
+    return () => {
+      pendingTerminalPreMountRef.current?.cancel();
+      pendingTerminalPreMountRef.current = null;
+      terminalFocusRef.current?.preMount?.cancel();
+    };
+  }, []);
   const handleTerminalFocusHandled = useCallback((token: number) => {
     setTerminalFocus((prev) => (prev?.token === token ? null : prev));
   }, []);
@@ -551,14 +626,42 @@ export function PaneLeafContent({
         <PanePicker
           machine={machine}
           // A picker naming no device picks from `defaultMachine`, so one moved to any other — the home too — names it.
-          onMachine={(next) => onChange(next === fallback ? { kind: "picker" } : { kind: "picker", machine: next })}
-          onPick={(picked, on) => {
+          onMachine={(next) => {
+            cancelPendingPreMount();
+            onChange(next === fallback ? { kind: "picker" } : { kind: "picker", machine: next });
+          }}
+          onTerminalOpenStart={startPendingPreMount}
+          onTerminalOpenCancel={cancelPendingPreMount}
+          onPick={(picked, on, pickedPreMount) => {
             setArchiveNotice(null);
             const targetMachine = on ?? machine;
             if (picked.kind === "terminal") {
-              setTerminalFocus({ id: picked.id, machine: targetMachine, token: ++focusSeqRef.current });
+              const preMount = pickedPreMount !== undefined ? pickedPreMount : pendingTerminalPreMountRef.current;
+              if (pendingTerminalPreMountRef.current === preMount) {
+                pendingTerminalPreMountRef.current = null;
+              }
+              if (preMount?.isCancelled()) {
+                setTerminalFocus((prev) => {
+                  prev?.preMount?.cancel();
+                  return null;
+                });
+              } else {
+                setTerminalFocus((prev) => {
+                  prev?.preMount?.cancel();
+                  return {
+                    id: picked.id,
+                    machine: targetMachine,
+                    token: ++focusSeqRef.current,
+                    preMount: preMount ?? undefined,
+                  };
+                });
+              }
             } else {
-              setTerminalFocus(null);
+              cancelPendingPreMount();
+              setTerminalFocus((prev) => {
+                prev?.preMount?.cancel();
+                return null;
+              });
             }
             setContent(picked, targetMachine);
           }}
@@ -577,6 +680,11 @@ export function PaneLeafContent({
         terminalFocusToken={
           content.kind === "terminal" && terminalFocus?.id === content.id && terminalFocus.machine === machine
             ? terminalFocus.token
+            : undefined
+        }
+        terminalPreMountInput={
+          content.kind === "terminal" && terminalFocus?.id === content.id && terminalFocus.machine === machine
+            ? terminalFocus.preMount
             : undefined
         }
         onTerminalFocusHandled={handleTerminalFocusHandled}
@@ -672,6 +780,7 @@ function PaneLeafBody({
   onArchivedNotice,
   device,
   terminalFocusToken,
+  terminalPreMountInput,
   onTerminalFocusHandled,
 }: {
   content: PaneContent;
@@ -682,6 +791,7 @@ function PaneLeafBody({
   /** The device's name in the header, when the pane says it. */
   device: ReactNode;
   terminalFocusToken?: number;
+  terminalPreMountInput?: PreMountInputTracker;
   onTerminalFocusHandled?: (token: number) => void;
 }) {
   const machine = useMachine();
@@ -815,6 +925,7 @@ function PaneLeafBody({
               id={content.id}
               visible={paneTreeVisible}
               focusToken={terminalFocusToken}
+              preMountInput={terminalPreMountInput}
               onFocusHandled={onTerminalFocusHandled}
             />
           </div>

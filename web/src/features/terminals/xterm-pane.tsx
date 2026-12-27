@@ -9,6 +9,9 @@ import {
   EARLY_INPUT_MAX_AGE_MS,
   EARLY_INPUT_MAX_BYTES,
   PARTIAL_COMMAND_IDLE_MS,
+  RECENT_SEND_DISCONNECT_MS,
+  type PreMountInputRecord,
+  type PreMountInputTracker,
 } from "@/features/terminals/early-input";
 import { isTerminalGoneFrame, RECONNECT_STABLE_MS, reconnectDelay, terminalInput } from "@/features/terminals/reconnect";
 import { useEnsureLive, useMachineRuntime } from "@/lib/machines/context";
@@ -39,7 +42,7 @@ export type LinkState = "connecting" | "attached" | "reconnecting" | "gone";
 /** `WebSocket.OPEN`. */
 const OPEN = 1;
 
-export { EARLY_INPUT_MAX_AGE_MS, EARLY_INPUT_MAX_BYTES, PARTIAL_COMMAND_IDLE_MS };
+export { EARLY_INPUT_MAX_AGE_MS, EARLY_INPUT_MAX_BYTES, PARTIAL_COMMAND_IDLE_MS, RECENT_SEND_DISCONNECT_MS };
 
 /** What {@link linkTerminal} draws on: the pane's xterm. */
 export interface TerminalScreen {
@@ -224,6 +227,8 @@ export interface TerminalLink {
   input(data: string, isUserInput?: boolean): void;
   /** Update whether the pane is visible for early input (`visible && paneTreeVisible`). */
   setInputVisible(visible: boolean): void;
+  /** Seed partial-command suppression from keys typed on the page before mount. */
+  applyPreMountInput(record: PreMountInputRecord | null): void;
   resize(cols: number, rows: number): void;
   /** The pane is on screen again. */
   shown(): void;
@@ -329,6 +334,7 @@ export function linkTerminal({
   /** Let go of the current dial, wherever it is: its ticket and its socket are heard no more. */
   const drop = () => {
     early.failInitialDial();
+    early.onDisconnect();
     dial += 1;
     ticket?.abort();
     ticket = null;
@@ -427,6 +433,7 @@ export function linkTerminal({
     ws.onmessage = (e) => {
       if (!current() || typeof e.data !== "string") return;
       if (!firstFrame) {
+        if (attached && e.data.length > 0) early.onTerminalOutput();
         screen.write(e.data);
         return;
       }
@@ -463,6 +470,7 @@ export function linkTerminal({
     ws.onclose = () => {
       if (!current()) return;
       early.failInitialDial();
+      early.onDisconnect();
       socket = null;
       attached = false;
       unwait();
@@ -514,13 +522,17 @@ export function linkTerminal({
 
   return {
     input: (data, isUserInput = true) => {
-      if (!attached) early.setVisible(inputVisible());
-      if (early.receive(data, attached, isUserInput) === "send") {
+      const liveAttached = attached && socket?.readyState === OPEN;
+      if (!liveAttached) early.setVisible(inputVisible());
+      if (early.receive(data, liveAttached, isUserInput) === "send") {
         send({ type: "input", data });
       }
     },
     setInputVisible: (next) => {
       early.setVisible(next);
+    },
+    applyPreMountInput: (record) => {
+      early.applyPreMount(record);
     },
     resize: (cols, rows) => {
       if (visible()) send({ type: "resize", cols, rows });
@@ -546,11 +558,13 @@ export type XtermPaneProps = {
   visible: boolean;
   /** Monotonic one-shot token requesting keyboard focus once the terminal is open and visible. */
   focusToken?: number;
+  /** Pre-mount page keystroke tracker handed off when `focusToken` claims focus. */
+  preMountInput?: PreMountInputTracker;
   /** Called once `focusToken` has been consumed (whether focused or declined). */
   onFocusHandled?: (token: number) => void;
 };
 
-function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPaneProps & { kit: XtermKit }) {
+function XtermCanvas({ id, visible, focusToken, preMountInput, onFocusHandled, kit }: XtermPaneProps & { kit: XtermKit }) {
   const { t: tr } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<InstanceType<XtermKit["Terminal"]> | null>(null);
@@ -571,6 +585,8 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
   paneTreeVisibleRef.current = paneTreeVisible;
   const wasHiddenRef = useRef(!visible);
   const handledFocusRef = useRef<{ term: InstanceType<XtermKit["Terminal"]>; token: number } | null>(null);
+  const preMountInputRef = useRef(preMountInput);
+  preMountInputRef.current = preMountInput;
   const onFocusHandledRef = useRef(onFocusHandled);
   onFocusHandledRef.current = onFocusHandled;
 
@@ -693,9 +709,13 @@ function XtermCanvas({ id, visible, focusToken, onFocusHandled, kit }: XtermPane
     if (!term) return;
     if (handledFocusRef.current?.token === focusToken && handledFocusRef.current.term === term) return;
     handledFocusRef.current = { term, token: focusToken };
+    const tracker = preMountInputRef.current;
+    const preMountRecord = tracker?.take() ?? null;
     onFocusHandledRef.current?.(focusToken);
+    if (tracker?.isCancelled()) return;
     if (!visible || !paneTreeVisible) return;
     if (!canClaimTerminalFocus(containerRef.current)) return;
+    linkRef.current?.applyPreMountInput(preMountRecord);
     term.focus();
   }, [id, runtime, kit, visible, paneTreeVisible, focusToken]);
 
