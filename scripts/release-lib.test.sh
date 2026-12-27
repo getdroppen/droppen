@@ -67,6 +67,32 @@ is "a macOS runner's home" /Users/runner/ "$(linux builder_home "$TMP/mac")"
 is "a Linux runner's home" /home/runner/ "$(linux builder_home "$TMP/linux")"
 is "this machine's home" "$TMP/me/" "$(linux builder_home "$TMP/mine")"
 
+HOME=$TMP/me/
+is "this machine's home, with a slash at its end" "$TMP/me/" "$(linux builder_home "$TMP/mine")"
+HOME=/
+is "a home that is the root" "" "$(linux builder_home "$TMP/clean")"
+HOME=$TMP/me
+if linux lipo >/dev/null 2>"$TMP/out" && ! grep -q unbound "$TMP/out"; then pass; else fail "lipo without arguments: $(cat "$TMP/out")"; fi
+
+# A program that says which commit it was built from, in a short form as long
+# as the clone it was built in needed, whatever follows it in the file.
+REPO=$TMP/repo
+git -c init.defaultBranch=main init -q "$REPO"
+commit() { git -C "$REPO" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m "$1"; git -C "$REPO" rev-parse HEAD; }
+OTHER=$(commit one)
+SHA=$(commit two)
+says() { printf 'x\0%s%s\0y' "$1" "${2:-}" >"$TMP/program"; linux names_commit "$TMP/program" 1.2.3 "$SHA" "$REPO"; }
+for n in 7 9 12 40; do
+  if says "1.2.3+g${SHA:0:n}"; then pass; else fail "the commit in $n digits is not taken"; fi
+  if says "1.2.3+g${SHA:0:n}" "deadbeef and more"; then pass; else fail "the commit in $n digits, before other text, is not taken"; fi
+  if says "1.2.3+g${OTHER:0:n}"; then fail "another commit in $n digits is taken"; else pass; fi
+done
+if says "1.2.4+g$SHA"; then fail "another version is taken"; else pass; fi
+if says "1x2x3+g$SHA"; then fail "the version's dots are taken for any character"; else pass; fi
+if says "1.2.3+g${SHA:0:6}"; then fail "six digits are taken for the commit"; else pass; fi
+if says "1.2.3"; then fail "a version without a commit is taken"; else pass; fi
+if linux names_commit "$TMP/clean" 1.2.3 "$SHA" "$REPO"; then fail "a program that says nothing is taken"; else pass; fi
+
 # Off a Mac the scripts do only what was asked of them that way, option by
 # option.
 mkdir -p "$TMP/prebuilt" "$TMP/dist" "$TMP/site" "$TMP/App.app/Contents"

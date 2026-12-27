@@ -25,8 +25,12 @@
 #     signing-pubkey.asc (when gpg is here; it says when it is not);
 #   - all: the sha256 GitHub records for the release file (`gh`, logged in);
 #   - all: a build provenance attestation, when upstream publishes one
-#     (`gh attestation verify --repo <upstream>`); it says when there is none.
-# Any disagreement stops it, and so does a rolling tag (`continuous`).
+#     (`gh attestation verify --repo <upstream>`); it says when GitHub has
+#     none for the file. LLVM's releases have had one: llvm-lipo needs it.
+# Any disagreement stops it, and so do an attestation that does not verify, a
+# question GitHub does not answer, and a rolling tag (`continuous`).
+#
+# Tested by scripts/update-release-tool-pins.test.sh, against a stand-in gh.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -96,8 +100,14 @@ pin() { # tool, version, upstream repo, release tag, file name
       echo "note: no gpg here: $name.sig is not checked" >&2
     fi
   fi
-  if gh attestation verify "$file" --repo "$repo" >/dev/null 2>&1; then
+  if gh attestation verify "$file" --repo "$repo" >/dev/null 2>"$WORK/attestation"; then
     echo "ok: attested by $repo (gh attestation verify)" >&2
+  elif gh api "repos/$repo/attestations/sha256:$sum" >/dev/null 2>"$WORK/asked"; then
+    die "$name has an attestation, but it does not verify as $repo's: $(grep -m 1 . "$WORK/attestation" || echo "gh failed")"
+  elif ! grep -q 'HTTP 404' "$WORK/asked"; then
+    die "cannot ask GitHub whether $repo attests $name: $(grep -m 1 . "$WORK/asked" || echo "gh failed")"
+  elif [ "$tool" = llvm-lipo ]; then
+    die "$repo publishes no attestation for $name, as it has for the versions pinned before"
   else
     echo "note: $repo publishes no attestation for $name: the pin is the hash alone" >&2
   fi

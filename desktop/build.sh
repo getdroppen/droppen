@@ -331,14 +331,14 @@ if [ -n "$SIDECAR" ]; then
   # as a commit, not as text: git's short form grows with the repository.
   if ! on_mac; then
     # It cannot run here; the Mac that built each slice ran it. Every slice
-    # must carry this ref's version as text.
+    # must carry this ref's version as text, its commit in any short form.
     for slice in $(lipo -archs "$SIDECAR_OUT"); do
       lipo -thin "$slice" -output "$WORK/sidecar/slice" "$SIDECAR_OUT"
-      LC_ALL=C grep -aqF "$SERVER_VERSION+g$REV" "$WORK/sidecar/slice" \
-        || die "$SIDECAR's $slice slice does not say $SERVER_VERSION+g$REV: it is not the server of $SHA"
+      names_commit "$WORK/sidecar/slice" "$SERVER_VERSION" "$SHA" "$REPO" \
+        || die "$SIDECAR's $slice slice does not say $SERVER_VERSION+g<a revision of $SHA>: it is not the server of this ref"
     done
     rm -f "$WORK/sidecar/slice"
-    echo "ok: every slice of the sidecar says $SERVER_VERSION+g$REV, this ref's server"
+    echo "ok: every slice of the sidecar says it is $SERVER_VERSION built from $SHA, this ref's server"
   else
     SIDE_VERSION=$("$SIDECAR_OUT" --version 2>/dev/null) || die "cannot run $SIDECAR --version to check it is the server of $SHA"
     SIDE_REV=${SIDE_VERSION##*+g}

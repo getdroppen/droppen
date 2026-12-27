@@ -31,7 +31,7 @@ on_mac() { [ "$(uname -s)" = Darwin ]; }
 # takes it from .github/release-tools.lock; nothing else stands in for it.
 # (Its -archs ends in a space, Apple's does not.)
 if ! on_mac; then
-  lipo() { if [ "$1" = -archs ]; then llvm-lipo "$@" | sed 's/ $//'; else llvm-lipo "$@"; fi; }
+  lipo() { if [ "${1:-}" = -archs ]; then llvm-lipo "$@" | sed 's/ $//'; else llvm-lipo "$@"; fi; }
 fi
 
 # A top-level value of a property list, by the key's whole name (true or false
@@ -56,12 +56,31 @@ print(str(value).lower() if isinstance(value, bool) else value)
 # job that checks a program may not be the kind of machine that built it.
 builder_home() {
   local home
-  for home in "$HOME/" /Users/runner/ /home/runner/; do
+  # (No home, or `/`, is nobody's: it would be in every file.)
+  for home in "${HOME%/}/" /Users/runner/ /home/runner/; do
+    [ "$home" != / ] || continue
     if LC_ALL=C grep -aqF "$home" "$1"; then
       printf '%s\n' "$home"
       return 0
     fi
   done
+}
+
+# Whether program $1 is, by its own text, version $2 built from commit $3 of
+# repository $4: `<version>+g<short commit>`, as the server is built to say.
+# For a program this machine cannot run. The commit is compared as a commit:
+# git's short form is as long as the clone that made it needed. What follows
+# it in the file may look like more of it, so what counts is how far it is
+# this commit, and whether that much of it names this commit alone.
+names_commit() { # file, version, commit, repository
+  local text n
+  while IFS= read -r text; do
+    n=40
+    while [ "$n" -ge 7 ] && [ "${text:0:n}" != "${3:0:n}" ]; do n=$((n - 1)); done
+    [ "$n" -ge 7 ] || continue
+    [ "$(git -C "$4" rev-parse --verify --quiet "${3:0:n}^{commit}" 2>/dev/null)" != "$3" ] || return 0
+  done < <(LC_ALL=C grep -aoE "${2//./\\.}\+g[0-9a-f]{7,40}" "$1" | sed 's/^.*+g//' | LC_ALL=C sort -u)
+  return 1
 }
 
 free_gb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1048576) }'; }
