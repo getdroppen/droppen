@@ -437,7 +437,7 @@ export function CodeShown({
   return (
     <div className="flex flex-col gap-2">
       <p className="text-xs leading-5 text-muted">
-        <Trans i18nKey="On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:" values={{ app: appHost() }} components={BAR_PLACES} />
+        <Trans i18nKey="On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, choose the 8-digit code there, and type:" values={{ app: appHost() }} components={BAR_PLACES} />
       </p>
       <div data-testid="pairing-code" className="rounded-md border border-border p-4 text-center font-mono text-[40px] leading-none font-semibold tracking-[0.12em] text-fg select-all max-md:text-[32px]">
         {state.code.slice(0, 4)} {state.code.slice(4)}

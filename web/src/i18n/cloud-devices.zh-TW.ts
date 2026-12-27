@@ -192,7 +192,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的金鑰驗證未通過，不會使用",
   "pairing stopped": "配對已中止",
   "start again": "重新開始",
-  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:": "在已加入此帳號的裝置上，開啟 {{app}} → <devices>我的裝置</devices> → 新增裝置 → 瀏覽器或手機 → 輸入數字碼，輸入：",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, choose the 8-digit code there, and type:": "在已加入此帳號的裝置上，開啟 {{app}} → <devices>我的裝置</devices> → 新增裝置 → 瀏覽器或手機，選裡面的 8 位數字碼，輸入：",
   "code entered on the other device; waiting for it to confirm…": "另一台裝置已輸入數字碼，等待它確認…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待輸入數字碼：還剩 {{time}}，僅限一次",

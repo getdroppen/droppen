@@ -76,3 +76,11 @@ test("a name in quotes is quoted as it reads on the button, in every language", 
   assert.ok(quoting.length >= 8, `the quotes there are: ${quoting.length}`);
   for (const { text, name } of quoting) for (const lng of LANGS) assert.ok(table(lng)[text]!.includes(`「${table(lng)[name]!}」`), `${lng}: ${table(lng)[text]}`);
 });
+
+test("the 8-digit code is asked for by words that are on its button there, in every language", () => {
+  const button = "No camera, or not a phone? Use an 8-digit code";
+  const ways = texts.filter((text) => steps(text, "my devices").length > 0 && text.includes("8-digit code"));
+  assert.ok(ways.length >= 1);
+  assert.match(readFileSync(join(SRC, "features/cloud/phone-join.tsx"), "utf8"), new RegExp(`data-testid="phone-join-code"[\\s\\S]*?\\{t\\("${button.replace("?", "\\?")}"\\)\\}`));
+  for (const text of [...ways, button]) for (const lng of LANGS) assert.ok(table(lng)[text]!.includes(table(lng)["8-digit code"]!), `${lng}: ${table(lng)[text]}`);
+});
