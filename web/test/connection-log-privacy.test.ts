@@ -183,9 +183,17 @@ test("the second net: IP addresses, candidates, SDP, host and file names, every 
   });
 
   // Malformed long lowercase relay strings fail quickly without exponential backtracking.
+  // Check a bounded canary first so a regex regression fails via assertion rather than hanging.
+  const canaryStart = performance.now();
+  const canaryScrubbed = log.clean({ relays: `${"z".repeat(28)}!` });
+  const canaryMs = performance.now() - canaryStart;
+  assert.ok(canaryMs < 1000, `malformed relays canary (28 chars) took ${canaryMs.toFixed(1)}ms, expected < 1000ms`);
+  assert.equal(canaryScrubbed.relays, "<redacted>!");
+
   const t0 = performance.now();
   const scrubbed = log.clean({ relays: `${"z".repeat(60)}!` });
-  assert.ok(performance.now() - t0 < 1000, "malformed relays field must reject in linear time");
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 1000, `malformed relays field (60 chars) took ${elapsedMs.toFixed(1)}ms, expected < 1000ms`);
   assert.equal(scrubbed.relays, "<redacted>!");
 });
 

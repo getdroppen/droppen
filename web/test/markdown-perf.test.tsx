@@ -322,23 +322,36 @@ test("createMarkdownBlockSplitter matches splitMarkdownBlocks on every chunk and
 });
 
 test("splitMarkdownBlocks handles deeply nested blockquotes without catastrophic backtracking", () => {
-  const deepQuote = `${"> ".repeat(200)}x`;
-  const cases: Array<[string, string]> = [
-    // Plain line outside protected blocks: exercises FENCE_RE and HTML_MULTILINE_OPEN_RE.
-    ["plain deep quote", `${deepQuote}\n\nNext paragraph`],
-    // Inside an open code fence: exercises FENCE_RE closer check.
-    ["deep quote inside fence", `\`\`\`\n${deepQuote}\n\nstill in fence\n\`\`\``],
-    // Inside an open display math block: exercises DOLLAR_MATH_LINE_RE closer check.
-    ["deep quote inside display math", `$$\n${deepQuote}\n\nstill in math\n$$`],
-    // Deep quote starting with a non-multiline HTML tag: exercises HTML_MULTILINE_OPEN_RE.
-    ["deep quote with inline tag", `${"> ".repeat(200)}<div>\n\nNext paragraph`],
-  ];
+  const buildCases = (depth: number): Array<[string, string]> => {
+    const deepQuote = `${"> ".repeat(depth)}x`;
+    return [
+      // Plain line outside protected blocks: exercises FENCE_RE and HTML_MULTILINE_OPEN_RE.
+      ["plain deep quote", `${deepQuote}\n\nNext paragraph`],
+      // Inside an open code fence: exercises FENCE_RE closer check.
+      ["deep quote inside fence", `\`\`\`\n${deepQuote}\n\nstill in fence\n\`\`\``],
+      // Inside an open display math block: exercises DOLLAR_MATH_LINE_RE closer check.
+      ["deep quote inside display math", `$$\n${deepQuote}\n\nstill in math\n$$`],
+      // Deep quote starting with a non-multiline HTML tag: exercises HTML_MULTILINE_OPEN_RE.
+      ["deep quote with inline tag", `${"> ".repeat(depth)}<div>\n\nNext paragraph`],
+    ];
+  };
 
+  // Run a bounded canary first so a backtracking regression fails this assertion in a few
+  // seconds instead of hanging the 200-layer stress cases until the job times out.
+  for (const [label, doc] of buildCases(28)) {
+    const t0 = performance.now();
+    splitMarkdownBlocks(doc);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 1000, `${label} (28 layers) took ${ms.toFixed(1)}ms, expected < 1000ms`);
+  }
+
+  const deepQuote = `${"> ".repeat(200)}x`;
+  const cases = buildCases(200);
   const startedAt = performance.now();
   const results = cases.map(([label, doc]) => ({ label, doc, blocks: splitMarkdownBlocks(doc) }));
   const elapsedMs = performance.now() - startedAt;
 
-  assert.ok(elapsedMs < 1000, `expected deeply nested quotes to split within 1000ms, took ${elapsedMs.toFixed(1)}ms`);
+  assert.ok(elapsedMs < 1000, `expected deeply nested quotes (200 layers) to split within 1000ms, took ${elapsedMs.toFixed(1)}ms`);
   assert.deepEqual(results[0]!.blocks, [deepQuote, "Next paragraph"], results[0]!.label);
   assert.deepEqual(results[1]!.blocks, [results[1]!.doc], results[1]!.label);
   assert.deepEqual(results[2]!.blocks, [results[2]!.doc], results[2]!.label);
