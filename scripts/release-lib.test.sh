@@ -91,6 +91,11 @@ if says "1.2.4+g$SHA"; then fail "another version is taken"; else pass; fi
 if says "1x2x3+g$SHA"; then fail "the version's dots are taken for any character"; else pass; fi
 if says "1.2.3+g${SHA:0:6}"; then fail "six digits are taken for the commit"; else pass; fi
 if says "1.2.3"; then fail "a version without a commit is taken"; else pass; fi
+# The digits are the commit's, but git does not say they name it alone: here,
+# because the repository has no such commit.
+git -c init.defaultBranch=main init -q "$TMP/other"
+says "1.2.3+g$SHA"
+if linux names_commit "$TMP/program" 1.2.3 "$SHA" "$TMP/other"; then fail "a commit that git does not know is taken"; else pass; fi
 if linux names_commit "$TMP/clean" 1.2.3 "$SHA" "$REPO"; then fail "a program that says nothing is taken"; else pass; fi
 
 # Off a Mac the scripts do only what was asked of them that way, option by
