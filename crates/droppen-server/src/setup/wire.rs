@@ -1,3 +1,13 @@
+//! Wire types for the setup guide's tool and git endpoints: [`ToolsReport`]
+//! and its nested detection, login, helper, and task shapes, plus the
+//! request and response bodies for rescan, install/update, sign-in, adopt,
+//! and git install.
+
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use droppen_http::openapi_ext::{Nullable, Optional};
+
 /// How the most recent read of the login shell went.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "lowercase")]

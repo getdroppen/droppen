@@ -51,6 +51,12 @@ pub mod progress;
 pub mod runner;
 pub mod shell;
 pub mod tasks;
+mod wire;
+
+pub use wire::{
+    DroppenAccounts, FoundVia, GitInstallStarted, GitState, InstallMethod, LoginState, PathRead, RescanRequest, SetupHelpers, SetupOs, SetupTask,
+    TaskFailure, TaskKind, Tool, ToolFound, ToolId, ToolLogin, ToolLoginRequest, ToolMethodRequest, ToolUseRequest, ToolsReport,
+};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,14 +64,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gotcha::axum::extract::FromRef;
-use gotcha::{api, GotchaRouter, Json, Schematic, State, WithStatus};
-use serde::{Deserialize, Serialize};
+use gotcha::{api, GotchaRouter, Json, State, WithStatus};
 
 use droppen_instance::db::scope;
 use droppen_http::app_window::{AppWindow, Caller};
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath};
-use droppen_http::openapi_ext::{Nullable, Optional};
+use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
 use droppen_accounts::login::{Login, Logins};
 use detect::{Detection, Probe};
@@ -79,8 +84,6 @@ const OVERLAY_KEY: &str = "pathOverlay";
 /// load spawns one round of CLIs, short enough that "I just installed it" is
 /// never answered from before.
 const DETECTION_REUSE: Duration = Duration::from_secs(2);
-
-// ----------------------------------------------------------------- wire shapes
 
 // --------------------------------------------------------------------- state
 
