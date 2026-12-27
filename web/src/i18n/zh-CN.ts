@@ -1898,10 +1898,10 @@ export const zhCN: Record<string, string> = {
   "Deny": "拒绝",
   "This command requires approval": "此命令需要批准",
   "Allow {{server}} to run {{tool}}": "允许 {{server}} 运行 {{tool}}",
-  "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.":
-    "「总是允许」会按 Claude Code 对这次请求的建议执行：在本项目的 .claude/settings.local.json 中保存一条规则，或在本会话结束前，不再询问文件修改，或允许访问这次文件所在的目录。",
-  "“Allow for this session” applies only to this tool until this session ends and is not saved to Codex config.":
-    "「本会话内允许」只对这一个工具有效，在当前会话结束后失效，不会写入 Codex 配置文件。",
+  "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, opens the folder while this session stays running, or stops asking before file edits until you send your next message.":
+    "「总是允许」会按 Claude Code 对这次请求的建议执行：在本项目的 .claude/settings.local.json 中保存一条规则；或在本会话运行期间允许访问这次文件所在的目录；或在你发下一条消息之前，不再询问文件修改。",
+  "“Allow for this session” applies only to this tool while this session stays running and is not saved to Codex config.":
+    "「本会话内允许」只对这一个工具有效，仅在本会话运行期间保持，不会写入 Codex 配置文件。",
   "needs approval": "待批准",
   "waiting for your approval": "正在等你批准",
   "the agent is waiting for you": "agent 在等你回应",

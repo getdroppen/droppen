@@ -1898,10 +1898,10 @@ export const zhTW: Record<string, string> = {
   "Deny": "拒絕",
   "This command requires approval": "此指令需要核准",
   "Allow {{server}} to run {{tool}}": "允許 {{server}} 執行 {{tool}}",
-  "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.":
-    "「一律允許」會依 Claude Code 對這次請求的建議執行：在本專案的 .claude/settings.local.json 中儲存一條規則，或在本工作階段結束前，不再詢問檔案修改，或允許存取這次檔案所在的目錄。",
-  "“Allow for this session” applies only to this tool until this session ends and is not saved to Codex config.":
-    "「本工作階段內允許」只對這一個工具有效，在目前工作階段結束後失效，不會寫入 Codex 設定檔。",
+  "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, opens the folder while this session stays running, or stops asking before file edits until you send your next message.":
+    "「一律允許」會依 Claude Code 對這次請求的建議執行：在本專案的 .claude/settings.local.json 中儲存一條規則；或在本工作階段執行期間允許存取這次檔案所在的目錄；或在你發送下一則訊息之前，不再詢問檔案修改。",
+  "“Allow for this session” applies only to this tool while this session stays running and is not saved to Codex config.":
+    "「本工作階段內允許」只對這一個工具有效，僅在本工作階段執行期間保持，不會寫入 Codex 設定檔。",
   "needs approval": "待核准",
   "waiting for your approval": "正在等你核准",
   "the agent is waiting for you": "agent 在等你回應",

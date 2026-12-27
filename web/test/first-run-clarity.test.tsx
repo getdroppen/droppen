@@ -505,20 +505,49 @@ test("permission approval card translates only matching claude/codex options and
   const enClaude = draw(<PermissionCardView permission={claudePerm} source="claude" onSelect={() => {}} />, "en");
   assert.ok(
     enClaude.includes(
-      "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project&#x27;s .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.",
+      "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project&#x27;s .claude/settings.local.json, opens the folder while this session stays running, or stops asking before file edits until you send your next message.",
     ),
-    "English Claude note lists all three suggestion classes",
+    "English Claude note lists all three suggestion classes with accurate lifetimes",
   );
+  assert.doesNotMatch(enClaude, /session ends/i, "English Claude note does not promise file-edit approval lasts until session ends");
   const enCodex = draw(<PermissionCardView permission={codexPerm} source="codex" onSelect={() => {}} />, "en");
   assert.ok(
-    enCodex.includes("applies only to this tool until this session ends and is not saved to Codex config."),
-    "English Codex note specifies single-tool scope",
+    enCodex.includes("applies only to this tool while this session stays running and is not saved to Codex config."),
+    "English Codex note specifies single-tool running-process scope",
   );
+  assert.doesNotMatch(enCodex, /session ends/i, "English Codex note does not promise approval survives process stop");
 
-  for (const [lng, expectAllow, expectAlways, expectDeny, expectReason, expectClaudeNote, expectCodexToolScope] of [
-    ["zh-CN", "允许", "总是允许", "拒绝", "此命令需要批准", /不再询问文件修改，或允许访问这次文件所在的目录/, /只对这一个工具/],
-    ["zh-TW", "允許", "一律允許", "拒絕", "此指令需要核准", /不再詢問檔案修改，或允許存取這次檔案所在的目錄/, /只對這一個工具/],
-    ["ja", "許可", "常に許可", "拒否", "このコマンドの実行には承認が必要です", /ファイル編集の確認を省くか、対象フォルダへのアクセスを許可します/, /このツールにのみ/],
+  for (const [lng, expectAllow, expectAlways, expectDeny, expectReason, expectClaudeNote, expectCodexNote, forbidSessionEnds] of [
+    [
+      "zh-CN",
+      "允许",
+      "总是允许",
+      "拒绝",
+      "此命令需要批准",
+      /在本会话运行期间允许访问这次文件所在的目录；或在你发下一条消息之前，不再询问文件修改/,
+      /只对这一个工具有效，仅在本会话运行期间保持/,
+      /会话结束/,
+    ],
+    [
+      "zh-TW",
+      "允許",
+      "一律允許",
+      "拒絕",
+      "此指令需要核准",
+      /在本工作階段執行期間允許存取這次檔案所在的目錄；或在你發送下一則訊息之前，不再詢問檔案修改/,
+      /只對這一個工具有效，僅在本工作階段執行期間保持/,
+      /工作階段結束/,
+    ],
+    [
+      "ja",
+      "許可",
+      "常に許可",
+      "拒否",
+      "このコマンドの実行には承認が必要です",
+      /このセッションが動いている間は対象フォルダへのアクセスを許可するか、次のメッセージを送るまでファイル編集の確認を省きます/,
+      /このツールにのみ適用され、このセッションが動いている間だけ有効/,
+      /セッション(?:終了|が終わる)/,
+    ],
   ] as const) {
     const html = draw(<PermissionCardView permission={claudePerm} source="claude" onSelect={() => {}} />, lng);
     assert.ok(html.includes(`>${expectAllow}<`), `${lng} translates Claude Allow`);
@@ -526,11 +555,13 @@ test("permission approval card translates only matching claude/codex options and
     assert.ok(html.includes(`>${expectDeny}<`), `${lng} translates Claude Deny`);
     assert.ok(html.includes(expectReason), `${lng} translates Claude reason`);
     assert.match(html, /data-permission-always-note=""[^>]*>[^<]*\.claude\/settings\.local\.json/, `${lng} mentions settings.local.json`);
-    assert.match(html, expectClaudeNote, `${lng} mentions file edits and folder scope`);
+    assert.match(html, expectClaudeNote, `${lng} distinguishes running-process folder access and next-message file-edit scope`);
+    assert.doesNotMatch(html, forbidSessionEnds, `${lng} Claude note does not promise until-session-ends lifetime`);
 
     const codexHtml = draw(<PermissionCardView permission={codexPerm} source="codex" onSelect={() => {}} />, lng);
     assert.ok(!codexHtml.includes("Allow github to run create_issue"), `${lng} translates Codex MCP reason`);
-    assert.match(codexHtml, expectCodexToolScope, `${lng} specifies single-tool scope`);
+    assert.match(codexHtml, expectCodexNote, `${lng} specifies single-tool running-process scope`);
+    assert.doesNotMatch(codexHtml, forbidSessionEnds, `${lng} Codex note does not promise until-session-ends lifetime`);
 
     // External ACP/agy sources sending identical id/kind/name are never translated or given Claude's note.
     for (const otherSource of ["acp", "agy", undefined] as const) {

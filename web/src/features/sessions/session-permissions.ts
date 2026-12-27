@@ -116,7 +116,7 @@ export function alwaysAllowNote(options: readonly PermissionOption[], t: Transla
     options.some((o) => o.id === "allow_always" && o.kind === "allow_always" && o.name === "Always allow")
   ) {
     return t(
-      "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.",
+      "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, opens the folder while this session stays running, or stops asking before file edits until you send your next message.",
     );
   }
   if (
@@ -124,7 +124,7 @@ export function alwaysAllowNote(options: readonly PermissionOption[], t: Transla
     options.some((o) => o.id === "allow_session" && o.kind === "allow_always" && o.name === "Allow for this session")
   ) {
     return t(
-      "“Allow for this session” applies only to this tool until this session ends and is not saved to Codex config.",
+      "“Allow for this session” applies only to this tool while this session stays running and is not saved to Codex config.",
     );
   }
   return null;
