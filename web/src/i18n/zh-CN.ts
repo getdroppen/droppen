@@ -1814,7 +1814,7 @@ export const zhCN: Record<string, string> = {
   "Unavailable": "当前不可用",
   "running commands finish": "已在跑的命令会继续跑完",
   "Asks before editing files and before most commands": "改文件和跑多数命令前都会问",
-  "Edits, moves and deletes project files without asking; asks before most other commands": "直接编辑、移动和删除项目文件；其他多数命令前会问",
+  "Edits and deletes project files without asking; asks before most other commands": "直接编辑和删除项目文件；其他多数命令前会问",
   "Edits files and runs commands without asking; blocks what a safety check judges risky, which can miss things": "直接改文件和跑命令；安全检查会拦下它判断有风险的，但可能漏掉",
   "Explores and writes a plan; doesn't edit files directly, but commands it runs can still change them": "查看代码并写计划；不直接改文件，但它跑的命令仍可能改动文件",
   "Never asks; reads files and runs what you allowed in advance, denies the rest": "从不询问；可读文件并运行预先允许的操作，其余拒绝",
@@ -1898,8 +1898,8 @@ export const zhCN: Record<string, string> = {
   "Deny": "拒绝",
   "This command requires approval": "此命令需要批准",
   "Allow {{server}} to run {{tool}}": "允许 {{server}} 运行 {{tool}}",
-  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing, moving or deleting project files until your next message starts running.":
-    "「总是允许」会按 Claude Code 对这次请求的建议执行，可能不止一样：在本项目的 .claude/settings.local.json 中保存一条规则；在本会话的进程退出或重启前，允许访问这次文件所在的目录；在你的下一条消息开始执行前，编辑、移动和删除项目文件都不再询问。",
+  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing or deleting project files until your next message starts running.":
+    "「总是允许」会按 Claude Code 对这次请求的建议执行，可能不止一样：在本项目的 .claude/settings.local.json 中保存一条规则；在本会话的进程退出或重启前，允许访问这次文件所在的目录；在你的下一条消息开始执行前，编辑和删除项目文件都不再询问。",
   "“Allow for this session” applies only to this tool until this session's process exits or restarts, and is not saved to Codex config.":
     "「本会话内允许」只对这一个工具有效，在本会话的进程退出或重启前保持有效，不会写入 Codex 配置文件。",
   "needs approval": "待批准",

@@ -116,7 +116,7 @@ export function alwaysAllowNote(options: readonly PermissionOption[], t: Transla
     options.some((o) => o.id === "allow_always" && o.kind === "allow_always" && o.name === "Always allow")
   ) {
     return t(
-      "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing, moving or deleting project files until your next message starts running.",
+      "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing or deleting project files until your next message starts running.",
     );
   }
   if (

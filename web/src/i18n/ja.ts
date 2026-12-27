@@ -1819,7 +1819,7 @@ export const ja: Record<string, string> = {
   "Unavailable": "現在利用不可",
   "running commands finish": "実行中のコマンドは続行",
   "Asks before editing files and before most commands": "ファイル編集や大半のコマンド実行の前に確認",
-  "Edits, moves and deletes project files without asking; asks before most other commands": "プロジェクトファイルの編集・移動・削除は自動、他の大半のコマンドは確認",
+  "Edits and deletes project files without asking; asks before most other commands": "プロジェクトファイルの編集・削除は自動、他の大半のコマンドは確認",
   "Edits files and runs commands without asking; blocks what a safety check judges risky, which can miss things": "確認せず編集・コマンドを実行、安全チェックが危険と判断した操作を止めるが見逃すこともある",
   "Explores and writes a plan; doesn't edit files directly, but commands it runs can still change them": "調査して計画を作成、ファイルは直接編集しないが実行するコマンドが変更することがある",
   "Never asks; reads files and runs what you allowed in advance, denies the rest": "確認せず、ファイル参照と事前許可された操作のみ実行し、残りは拒否",
@@ -1903,8 +1903,8 @@ export const ja: Record<string, string> = {
   "Deny": "拒否",
   "This command requires approval": "このコマンドの実行には承認が必要です",
   "Allow {{server}} to run {{tool}}": "{{server}} が {{tool}} を実行することを許可",
-  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing, moving or deleting project files until your next message starts running.":
-    "「常に許可」は、このリクエストに対する Claude Code の提案を実行します（複数が同時に適用される場合もあります）。このプロジェクトの .claude/settings.local.json にルールを保存する、このセッションのプロセスが終了または再起動するまで対象フォルダへのアクセスを許可する、次のメッセージの実行が始まるまでプロジェクトファイルの編集・移動・削除の確認を省く、のいずれかまたは複数です。",
+  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing or deleting project files until your next message starts running.":
+    "「常に許可」は、このリクエストに対する Claude Code の提案を実行します（複数が同時に適用される場合もあります）。このプロジェクトの .claude/settings.local.json にルールを保存する、このセッションのプロセスが終了または再起動するまで対象フォルダへのアクセスを許可する、次のメッセージの実行が始まるまでプロジェクトファイルの編集・削除の確認を省く、のいずれかまたは複数です。",
   "“Allow for this session” applies only to this tool until this session's process exits or restarts, and is not saved to Codex config.":
     "「このセッション中は許可」はこのツールにのみ適用され、このセッションのプロセスが終了または再起動するまで有効です（Codex の設定には保存されません）。",
   "needs approval": "承認待ち",

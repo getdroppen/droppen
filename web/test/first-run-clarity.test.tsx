@@ -41,6 +41,7 @@ const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
 const { MODEL_FALLBACK, ModelDriftBadge } = await import("../src/features/sessions/composer-controls.js");
 const { hasVerifiedReplyForModel } = await import("../src/features/sessions/model-continuity.js");
 const { PermissionCardView } = await import("../src/features/sessions/permission-card.js");
+const { permissionModeHint } = await import("../src/features/sessions/permission-hints.js");
 const {
   alwaysAllowNote,
   permissionOptionLabel,
@@ -505,7 +506,7 @@ test("permission approval card translates only matching claude/codex options and
   const enClaude = draw(<PermissionCardView permission={claudePerm} source="claude" onSelect={() => {}} />, "en");
   assert.ok(
     enClaude.includes(
-      "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project&#x27;s .claude/settings.local.json; allow access to the folder until this session&#x27;s process exits or restarts; stop asking before editing, moving or deleting project files until your next message starts running.",
+      "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project&#x27;s .claude/settings.local.json; allow access to the folder until this session&#x27;s process exits or restarts; stop asking before editing or deleting project files until your next message starts running.",
     ),
     "English Claude note lists all three suggestion classes with exact scopes and lifetimes",
   );
@@ -517,6 +518,16 @@ test("permission approval card translates only matching claude/codex options and
   );
   assert.doesNotMatch(enCodex, /session ends/i, "English Codex note does not promise approval survives process exit");
 
+  // Neither Claude's Always allow note nor acceptEdits hint claims moving files skips approval in any language.
+  for (const lng of LANGS) {
+    const fixedT = i18n.getFixedT(lng);
+    const note = alwaysAllowNote(claudePerm.options, fixedT, "claude") ?? "";
+    const hint = permissionModeHint("claude", "acceptEdits", fixedT) ?? "";
+    assert.ok(note.length > 0 && hint.length > 0, `${lng} has Claude approval note and acceptEdits hint`);
+    assert.doesNotMatch(note, /\bmov(?:e|es|ing)\b|移动|移動/i, `${lng} Claude approval note must not claim moving files skips approval`);
+    assert.doesNotMatch(hint, /\bmov(?:e|es|ing)\b|移动|移動/i, `${lng} Claude acceptEdits hint must not claim moving files skips approval`);
+  }
+
   for (const [lng, expectAllow, expectAlways, expectDeny, expectReason, expectClaudeNote, expectCodexNote, forbidSessionEnds] of [
     [
       "zh-CN",
@@ -524,7 +535,7 @@ test("permission approval card translates only matching claude/codex options and
       "总是允许",
       "拒绝",
       "此命令需要批准",
-      /可能不止一样.*在本会话的进程退出或重启前，允许访问这次文件所在的目录；在你的下一条消息开始执行前，编辑、移动和删除项目文件都不再询问/,
+      /可能不止一样.*在本会话的进程退出或重启前，允许访问这次文件所在的目录；在你的下一条消息开始执行前，编辑和删除项目文件都不再询问/,
       /只对这一个工具有效，在本会话的进程退出或重启前保持有效/,
       /会话结束/,
     ],
@@ -534,7 +545,7 @@ test("permission approval card translates only matching claude/codex options and
       "一律允許",
       "拒絕",
       "此指令需要核准",
-      /可能不止一樣.*在本工作階段的行程退出或重啟前，允許存取這次檔案所在的目錄；在你的下一則訊息開始執行前，編輯、移動和刪除專案檔案都不再詢問/,
+      /可能不止一樣.*在本工作階段的行程退出或重啟前，允許存取這次檔案所在的目錄；在你的下一則訊息開始執行前，編輯和刪除專案檔案都不再詢問/,
       /只對這一個工具有效，在本工作階段的行程退出或重啟前保持有效/,
       /工作階段結束/,
     ],
@@ -544,7 +555,7 @@ test("permission approval card translates only matching claude/codex options and
       "常に許可",
       "拒否",
       "このコマンドの実行には承認が必要です",
-      /複数が同時に適用.*このセッションのプロセスが終了または再起動するまで対象フォルダへのアクセスを許可する、次のメッセージの実行が始まるまでプロジェクトファイルの編集・移動・削除の確認を省く/,
+      /複数が同時に適用.*このセッションのプロセスが終了または再起動するまで対象フォルダへのアクセスを許可する、次のメッセージの実行が始まるまでプロジェクトファイルの編集・削除の確認を省く/,
       /このツールにのみ適用され、このセッションのプロセスが終了または再起動するまで有効/,
       /セッション(?:終了|が終わる)/,
     ],
