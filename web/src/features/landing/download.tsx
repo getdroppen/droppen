@@ -362,7 +362,7 @@ function Manage({ availability }: { availability: Availability }) {
               body: (
                 <span className="flex flex-col gap-2">
                   <span>
-                    {t("On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. Tick the option to delete its encrypted copy on {{app}} if you want it removed right away (once you remove the device in step 2, it can no longer delete it). On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.", { app: appHost() })}{" "}
+                    {t("On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. Tick the option to delete its encrypted copy on Droppen Hub if you want it removed right away (once you remove the device in step 2, it can no longer delete it). On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.", { app: appHost() })}{" "}
                     <TextLink href={UNINSTALL_GUIDE_URL} target="_blank" rel="noopener noreferrer" data-testid="uninstall-guide-link">
                       {t("Headless uninstall steps")}
                     </TextLink>

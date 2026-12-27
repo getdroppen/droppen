@@ -117,9 +117,14 @@ them. There are three places involved, and each removes different state:
    | `install.sh` on Linux (user service) | `systemctl --user stop droppen` |
    | `install.sh --system` on Linux | `sudo systemctl stop "droppen-$(id -un)"` |
    | `install.sh` on macOS | `launchctl bootout gui/$(id -u)/app.droppen.server` |
-   | Started manually (no systemd) | `kill "$(cat ~/.local/share/remote-hand/instances/default/lock)"` |
+   | Started manually (no systemd) | `pkill -u "$(id -un)" -f "$HOME/.local/share/remote-hand/bin/remote-hand-server up"` |
 
-   If you set `DROPPEN_LABEL` when installing, use that name instead.
+   If you set `DROPPEN_LABEL` when installing, use that name instead. For a
+   server started manually, run
+   `pgrep -u "$(id -un)" -af "$HOME/.local/share/remote-hand/bin/remote-hand-server up"`
+   first and check that it lists only the server you want to stop; run it again
+   afterwards until it prints nothing. If the server runs in a terminal in
+   front of you, press Ctrl-C there instead.
 
    Then run:
 
@@ -167,10 +172,13 @@ yourself.
   its data too. Delete only `~/.local/share/remote-hand/instances/default`
   instead. That removes this instance's Droppen keys, local login accounts,
   managed sessions and instance database while leaving other instances
-  (including the desktop app's `instances/droppen-app`), shared machine-wide
-  state in `~/.config/remote-hand/state.db` (saved AI API accounts, session
-  titles, read state), `~/.config/remote-hand/droppen-install.env` and server
-  logs intact; if you install the server again later, it reuses the port from
+  (including the desktop app's `instances/droppen-app`), the folders all
+  instances share in `~/.local/share/remote-hand` (`accounts/`, `uploads/`
+  with files you attached, and `api-chats/` with chats that used an API
+  account), shared machine-wide state in `~/.config/remote-hand/state.db`
+  (saved AI API accounts, session titles, read state),
+  `~/.config/remote-hand/droppen-install.env` and server logs intact; if you
+  install the server again later, it reuses the port from
   `droppen-install.env`, asks for a new local login password and starts
   unenrolled.
 

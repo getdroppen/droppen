@@ -161,10 +161,10 @@ const LINES: readonly CopyRow[] = [
   ],
   ["Disconnect it", "在设备上断开连接", "在裝置上中斷連線", "デバイスで接続を解除する"],
   [
-    "On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. Tick the option to delete its encrypted copy on {{app}} if you want it removed right away (once you remove the device in step 2, it can no longer delete it). On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.",
-    "在该设备的桌面应用或本地页面（不是 {{app}}）打开「设置 → 访问 → Droppen → 断开这台设备」。如果想立刻删除它在 {{app}} 上的加密副本，请同时勾选对应选项（一旦在第 2 步从账号移除，它就无法再删除副本）。没有屏幕的服务器，请按安装说明里的步骤停掉服务、断开账号、再删掉。",
-    "在該裝置的桌面應用程式或本地頁面（不是 {{app}}）開啟「設定 → 存取 → Droppen → 中斷這台裝置」。如果想立刻刪除它在 {{app}} 上的加密副本，請同時勾選對應選項（一旦在第 2 步從帳號移除，它就無法再刪除副本）。沒有螢幕的伺服器，請照安裝說明裡的步驟停掉服務、中斷帳號、再刪掉。",
-    "そのデバイスのデスクトップアプリまたはローカルページ（{{app}} ではありません）で「設定 → アクセス → Droppen → このデバイスの接続を解除」を開きます。{{app}} 上の暗号化コピーを今すぐ消したい場合は削除オプションにもチェックを入れてください（手順 2 でアカウントから削除すると消せなくなります）。画面のないサーバーでは、インストールガイドの手順に従ってサービスを止め、接続を解除してから削除してください。",
+    "On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. Tick the option to delete its encrypted copy on Droppen Hub if you want it removed right away (once you remove the device in step 2, it can no longer delete it). On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.",
+    "在该设备的桌面应用或本地页面（不是 {{app}}）打开「设置 → 访问 → Droppen → 断开这台设备」。如果想立刻删除它在 Droppen Hub 上的加密副本，请同时勾选对应选项（一旦在第 2 步从账号移除，它就无法再删除副本）。没有屏幕的服务器，请按安装说明里的步骤停掉服务、断开账号、再删掉。",
+    "在該裝置的桌面應用程式或本地頁面（不是 {{app}}）開啟「設定 → 存取 → Droppen → 中斷這台裝置」。如果想立刻刪除它在 Droppen Hub 上的加密副本，請同時勾選對應選項（一旦在第 2 步從帳號移除，它就無法再刪除副本）。沒有螢幕的伺服器，請照安裝說明裡的步驟停掉服務、中斷帳號、再刪掉。",
+    "そのデバイスのデスクトップアプリまたはローカルページ（{{app}} ではありません）で「設定 → アクセス → Droppen → このデバイスの接続を解除」を開きます。Droppen Hub 上の暗号化コピーを今すぐ消したい場合は削除オプションにもチェックを入れてください（手順 2 でアカウントから削除すると消せなくなります）。画面のないサーバーでは、インストールガイドの手順に従ってサービスを止め、接続を解除してから削除してください。",
   ],
   ["Headless uninstall steps", "无屏服务器卸载步骤", "無螢幕伺服器解除安裝步驟", "画面のないサーバーのアンインストール手順"],
   [
