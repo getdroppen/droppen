@@ -1,7 +1,8 @@
 // A wipe (`CloudAccount.wipe`, `lib/hub/account/wipe.ts`) forgets the key
 // store in one transaction, deciding there by the sign-in it reads
-// (`life/v1`): its own sign-in — the whole store goes, every account's sealed
-// keys with the wrap key they were sealed under; another account's — only
+// (`life/v1`): its own sign-in — the whole store goes, unless the browser keeps
+// another account's records or device, which the browser's keys then stay for
+// (`wipe-keeps-other-accounts.test.ts` opens it again); another account's — only
 // what is this account's alone, the browser's keys staying for that sign-in;
 // none (signed out since, or a refusal ended it) — the same: no sign-in uses
 // this account's records, and no user key of it is left to open; a later
@@ -67,17 +68,42 @@ async function signedIn(browser: KeyStoreBrowser) {
 }
 
 for (const { name, make } of keyStoreBrowsers) {
-  test(`${name}: a wipe in the browser's own sign-in empties the whole key store — every account's sealed keys and lists, the device keys, the wrap key, the mirror key, the record`, async () => {
+  test(`${name}: a wipe in the browser's own sign-in, no other account in it, empties the whole key store — the sealed keys and lists, the device keys, the wrap key, the mirror key, the record, anything else`, async () => {
     const browser = make();
     const { a } = await signedIn(browser);
-    // What the browser keeps besides: another account's records from an earlier sign-in of it, and the mirror key.
-    for (const [key, value] of othersRecords()) await browser.page().put(key, value);
     await browser.page().put("mirror-wrap/v1", { mirror: true });
+    await browser.page().put("unknown/v1", { v: 1 });
     assert.ok(browser.disk.has("local-wrap/v1") && browser.disk.has(`uk/${a.account}/0`) && browser.disk.has("device-keys/v2"));
     const end = await a.wipe();
-    assert.deepEqual([...browser.disk.keys()], [], "nothing is left: no record outlives the wrap key it was sealed under, whoever's it was");
+    assert.deepEqual([...browser.disk.keys()], [], "nothing is left");
     assert.equal(end, "ended");
   });
+
+  test(`${name}: a wipe in the browser's own sign-in, another account's records in it, leaves those and the browser's keys, and nothing else`, async () => {
+    const browser = make();
+    const { a } = await signedIn(browser);
+    for (const [key, value] of othersRecords()) await browser.page().put(key, value);
+    await browser.page().put("mirror-wrap/v1", { mirror: true });
+    await browser.page().put("unknown/v1", { v: 1 });
+    const before = sorted(browser.disk);
+    const end = await a.wipe();
+    const kept = (key: string) => ownOf(OTHER)(key) || key.startsWith("device-keys/") || key.startsWith("local-wrap/v1");
+    assert.deepEqual(sorted(browser.disk), new Map([...before].filter(([key]) => kept(key))), "no record of this account's, no sign-in, no key of the offline copies, nothing it does not know");
+    assert.ok(browser.disk.has("device-keys/v2") && browser.disk.has("local-wrap/v1") && browser.disk.has("local-wrap/v1#id"));
+    assert.equal(end, "ended");
+  });
+
+  // Each kind of record on its own says there is another account, and so does the note of its device.
+  for (const [key, value] of othersRecords()) {
+    test(`${name}: the browser's keys stay for another account that keeps only ${key.split("/")[0]}/…`, async () => {
+      const browser = make();
+      const { a } = await signedIn(browser);
+      await browser.page().put(key, value);
+      await a.wipe();
+      assert.ok(browser.disk.has(key) && browser.disk.has("device-keys/v2") && browser.disk.has("local-wrap/v1"));
+      assert.ok(![...browser.disk.keys()].some(ownOf(a.account)));
+    });
+  }
 
   test(`${name}: a late wipe, the browser in another account's sign-in since, forgets this account's own records in one transaction and leaves the rest`, async () => {
     const browser = make();
@@ -247,9 +273,12 @@ for (const { name, make } of keyStoreBrowsers) {
     assert.ok(![...browser.disk.keys()].some((key) => key.includes(`/${a.account}`)), "nothing of this account's is left");
     assert.ok(browser.disk.has(`uk/${OTHER}/0`));
     assert.equal(end, "other");
-    // Signed out of every account: the browser goes, all of it.
+    // Signed out of every account: what the other keeps stays, with the browser's keys.
     await browser.page().delete(LIFE);
-    const gone = await CloudAccount.wipeLocal(browser.page(), a.account, { storage, seen });
+    assert.equal(await CloudAccount.wipeLocal(browser.page(), a.account, { storage, seen }), "ended");
+    assert.ok(browser.disk.has("device-keys/v2") && browser.disk.has(`uk/${OTHER}/0`));
+    // Then of the last account there: the browser goes, all of it.
+    const gone = await CloudAccount.wipeLocal(browser.page(), OTHER, { storage, seen });
     assert.deepEqual([...browser.disk.keys()], []);
     assert.equal(gone, "ended");
   });
