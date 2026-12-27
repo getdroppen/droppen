@@ -74,7 +74,7 @@ Served the same on every host of the hub that serves the web app (the origin,
 the app host, the site host), as is `/.well-known/security.txt`.
 
 ### `GET /.well-known/droppen-hub` — which hosts this hub serves
-→ `{origin: "wss://<host>", app: "https://<host>", site?: "https://<host>" | null, apex_mode?: "app" | "move" | "redirect"}`.
+→ `{origin: "wss://<host>", app: "https://<host>", site?: "https://<host>" | null, apex_mode?: "app" | "move" | "redirect", email_sign_in?: true}`.
 `origin` is the hub as agents, relays and the pages' own sign-in dial it on
 the host this answer came from: the origin that host binds — the hub's
 canonical origin, or the alias whose host was dialled while a move keeps both.
@@ -96,6 +96,13 @@ its path, query and fragment), or redirects them to `app` (`redirect`). The
 answer is the same on every host the hub serves but for `origin`, which names
 the origin that host binds: a client takes `app` only when `origin` is the hub
 it dialled.
+
+`email_sign_in: true` says the hub sends links to sign in with ([below](#a-link-sent-by-e-mail)).
+Absent on one that sends no mail, on one whose operator turned them off, and
+on a hub from before them. A page asks the hub itself, at its API's origin:
+the document a static app or site host serves is its build's, which knows the
+hosts and none of the hub's switches. The answer may say so on one request and
+not on the next.
 
 The web app reads it before anything else of a hub's page starts
 (`web/src/lib/hub/hosts.ts`, README "Hosts"): on `app` it is the app (`/`
@@ -374,6 +381,60 @@ which its failures are answered `429` — a valid assertion never is; and 30
 logins per 10 minutes per passkey, spent only by its own valid assertions
 (past them `429 rate`, which counts as no failure).
 
+### A link sent by e-mail
+
+For a person who forgot the password and has no passkey at hand. The hub mails
+a link, `https://<the hub's name>/signin#t=<token>`, that signs its reader in.
+It works once, for 15 minutes; asking for another leaves it working, and using
+one ends the others. So does any change to how the account signs in (the
+password, a passkey added or removed), with the sign-ins links gave and the
+devices those registered that are not in the chain yet.
+
+**A link gives a login session and nothing more**: a password's, without
+`known_client` (nobody proved the password), and good for registering one
+device. It is no proof that this is still the person: a password or a passkey
+changes only as [below](#the-accounts-ways-to-sign-in-docspasskeysmd-34-b-36-k2),
+with the current password or one of the account's passkeys. It reads nothing:
+a new device still waits to be added by one of the account's, or recovers with
+the recovery words. (A browser that signed out and still has its device's keys
+is that device again, as after any sign-in.)
+
+A page takes the token off its address before anything else runs, keeps it in
+memory only, asks whose link it is, shows that, and redeems it on the person's
+click: mail programs open links by themselves, and a link may be someone
+else's, sent to get a person into an account that is not theirs. Whoever is
+told that a link was used is every device of the account: `sign_in_changed`
+with `kind: "email_link_used"`.
+
+Every route here: `403 email_sign_in_off` while the hub sends no links (which
+also ends what links gave: a device one registered that is not in the chain is
+refused so until its row goes, or the hub sends links again), and `404` from a
+hub that never heard of them.
+
+#### `POST /v1/login/email`
+`{email, turnstile?}` → `202 {expires_in_ms}`, whether or not an account has
+the address: the lookup and the mail come after the answer, and nothing says
+what came of them. A mail goes only to an address its account verified, and
+only so many to one mailbox in an hour and a day, whoever asks; one held back
+is not said either, so a page spaces its own "send again" and names the spam
+folder.
+Errors: `400 bad_request` (`email` over 254 bytes),
+`403 email_sign_in_off | turnstile_required | turnstile_retry | turnstile_failed`
+(`turnstile_*` only with Turnstile, action `login`), `429 rate` (the caller's
+address or network, never the e-mail's).
+
+#### `POST /v1/login/email/look`
+`{token}` → `{email, expires_in_ms}`: the address of the account the link signs
+in to, and how much longer it works. Spends nothing.
+Errors: `404 sign_in_link_invalid` (run out, used, ended, never made: which one
+is not said), `403 email_sign_in_off`, `429 rate`.
+
+#### `POST /v1/login/email/redeem`
+`{token}` → a login session as `POST /v1/login`'s, without `known_client`. Once,
+however many ask at the same time.
+Errors: as `look`'s. With the session, `POST /v1/devices` registers one device;
+a second is `409 sign_in_link_used`.
+
 ### `POST /v1/email/verify`
 `{token}` (from the link's fragment) → `{account, verified: true}`. No
 session: the token is the proof, and it verifies only the account it was
@@ -497,7 +558,10 @@ device. Metadata only, like `kind`: kept and shown in `GET /v1/me`
 remove the old one — the web app asks first and writes the ordinary
 removal only if the person confirms; the hub never removes anything for it.
 An id of no device of this account is kept as `null`.
-Errors: `400 bad_request` (also a malformed `kind`, `host` or `replaces`), `403 email_unverified`, `429 device_rate | too_many_pending_devices`.
+Errors: `400 bad_request` (also a malformed `kind`, `host` or `replaces`), `403 email_unverified`, `429 device_rate | too_many_pending_devices`;
+with a login session a [link sent by e-mail](#a-link-sent-by-e-mail) gave,
+`409 sign_in_link_used` once it registered its one device, and
+`403 email_sign_in_off`.
 Limits: 10/hour per address, 10/day per account, 3 waiting at once (both
 counted with the registration itself, so requests at once cannot each slip
 under them). A device
@@ -530,7 +594,7 @@ login session. Any other value is no hint.
 - `machines[]`: `{id, sign_key, dh_key, created_ms, last_seen_ms, in_chain, presence, copy: {streams, bytes, last_write_ms}, reads_v3, rotates}` (`presence` as in websocket.md; `copy`: the machine's encrypted offline copy on the hub; `in_chain`: a current host; `reads_v3`: its agent declared `chain/3` and `policy/1`; `rotates`: it declared `rotate/1`, it can renew its identity key).
 - A host that signed in as a device (`POST /v1/session`) is listed in `devices[]` too, with `kind: "host"`.
 - `credentials`: `{password, passkeys}` — whether the account has a password (an account made with a passkey, or one whose password was removed, has none) and how many passkeys; a hub from before passkeys leaves it out.
-- `sign_in_changes`: `[{id, kind, device, label, at_ms}]` — how the account's sign-in changed in the last 30 days (below, "The account's ways to sign in"), oldest first, at most the newest 50, each exactly as `sign_in_changed` told the account's devices at the time (websocket.md): `kind` `passkey_added | passkey_renamed | passkey_removed | password_set | password_changed | password_removed`; `device` the device session that made it; `label` the passkey's (the new one, for a rename), `null` for the password. A hub from before it leaves it out.
+- `sign_in_changes`: `[{id, kind, device, label, at_ms}]` — how the account's sign-in changed in the last 30 days (below, "The account's ways to sign in"), oldest first, at most the newest 50, each exactly as `sign_in_changed` told the account's devices at the time (websocket.md): `kind` `passkey_added | passkey_renamed | passkey_removed | password_set | password_changed | password_removed`, and `email_link_used` (a [link sent by e-mail](#a-link-sent-by-e-mail) signed someone in); `device` the device session that made it, `null` for a link, which no device used; `label` the passkey's (the new one, for a rename), `null` for the password and a link. A kind a client does not know is one from after it. A hub from before `sign_in_changes` leaves it out.
 
 ### `GET /v1/chain?from=N`
 → `{entries: [hex], seq}`: the account's chain entries from index `N`
@@ -1037,7 +1101,9 @@ removed, and the password set, changed or removed, is written with the
 change itself — its kind, the device session that made it, the passkey's
 label — and once made every device of the account signed in on
 `/v1/client` hears `sign_in_changed` (websocket.md); `GET /v1/me` lists the
-last 30 days' (`sign_in_changes`). A change nobody on the account's devices
+last 30 days' (`sign_in_changes`). A sign-in by a [link sent by
+e-mail](#a-link-sent-by-e-mail) is recorded and pushed the same way, as
+`email_link_used`. A change nobody on the account's devices
 made is then seen, wherever it came from. A refused change records nothing.
 
 #### `GET /v1/passkeys` — requires a current device that runs no AI

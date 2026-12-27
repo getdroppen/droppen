@@ -39,6 +39,19 @@ how to check them.
 - **Every device has its own keys.** A Droppen install, a browser and a phone
   each have their own key pair. A signed device chain, which every device and
   computer checks for itself, decides which devices belong to your account.
+- **Signing in opens nothing by itself.** A password, a passkey or a link sent
+  by e-mail lets a browser register as a device; what it may read is decided by
+  the chain, which a device already in the account, or your recovery words, has
+  to add it to. Someone who can read your mail can therefore sign in with a link
+  and wait there, and every device of the account is told so; they cannot
+  read a session, add a passkey, or change the password without the current
+  one or one of your passkeys. A browser that signed out keeps its device keys
+  and stays in the account: signed in again, by whichever way, it opens your
+  sessions at once. Whoever has both that browser and your mailbox can do the
+  same, so remove a browser you gave away in my devices. The token in such a
+  link works once, for 15 minutes; it is after the link's `#`, which no
+  browser sends to a server, and the page takes it off the address first thing
+  and keeps it in memory only.
 - **Content is end-to-end encrypted.** Devices control a computer over a Noise
   channel, through a Droppen relay that only forwards its ciphertext or over a
   direct path; Droppen Hub carries no channel. Session lists and transcripts
@@ -52,7 +65,10 @@ how to check them.
     with, if any), and the usage it is counted on (bytes stored and
     transferred);
   - a record of the last 30 days' changes to how you sign in: which change,
-    from which device, and the passkey's name;
+    from which device, and the passkey's name; and that a link sent by e-mail
+    signed someone in;
+  - for a sign-in link you ask for: that it was asked for, sent and used, when,
+    and which device registered with it, until some days after it ran out;
   - the IP address of every request and connection (its rate limits are keyed
     on it);
   - the User-Agent of every request, of which it keeps only a short name for

@@ -266,9 +266,9 @@
       "properties": {
         "t": { "const": "sign_in_changed" },
         "id": { "type": "integer", "minimum": 1, "description": "grows with every change the hub records" },
-        "kind": { "enum": ["passkey_added", "passkey_renamed", "passkey_removed", "password_set", "password_changed", "password_removed"] },
-        "device": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }], "description": "the device session that made the change" },
-        "label": { "type": ["string", "null"], "maxLength": 64, "description": "the passkey's label (the new one, for a rename); null for the password" },
+        "kind": { "enum": ["passkey_added", "passkey_renamed", "passkey_removed", "password_set", "password_changed", "password_removed", "email_link_used"] },
+        "device": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }], "description": "the device session that made the change; null for email_link_used" },
+        "label": { "type": ["string", "null"], "maxLength": 64, "description": "the passkey's label (the new one, for a rename); null for the password and email_link_used" },
         "at_ms": { "$ref": "#/$defs/ms" }
       }
     },
