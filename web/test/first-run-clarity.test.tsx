@@ -148,9 +148,9 @@ function rootFiberOf(root: { _internalRoot?: { current?: Fiber } }): Fiber | nul
   return root._internalRoot?.current ?? null;
 }
 
-// ------------------------------------------------------------ 1. Mobile DOM order, focus preservation, mobile-only strips, throttled check (M6, M7, L2)
+// ------------------------------------------------------------ 1. Mobile DOM order, focus preservation, mobile-only strips, throttled check
 
-test("M6: my devices switches real DOM order at 768px without CSS order, preserving expanded state and focus across crossings", async (t) => {
+test("my devices keeps its real order, expanded rows, and focus when the width crosses 768px", async (t) => {
   const mm = installMatchMedia(false);
   t.after(() => mm.restore());
 
@@ -287,7 +287,7 @@ test("M6: my devices switches real DOM order at 768px without CSS order, preserv
   assert.strictEqual(document.activeElement, byDeviceBtn, "focus preserved crossing back to desktop");
 });
 
-test("M7 & L2: PlanStrips renders near-limit & transfer strips only on mobile and only says slowed when throttled", async (t) => {
+test("PlanStrips renders near-limit and transfer strips only on mobile and only says slowed when throttled", async (t) => {
   const mm = installMatchMedia(false);
   t.after(() => mm.restore());
 
@@ -326,28 +326,28 @@ test("M7 & L2: PlanStrips renders near-limit & transfer strips only on mobile an
   const view = await mountTree(<Harness />, { initialEntries: ["/"], queryOptions: { retry: false } });
   t.after(() => view.root.unmount());
 
-  assert.equal(container.querySelector('[data-testid="storage-high-strip"]'), null, "M7: storage-high-strip absent on desktop");
-  assert.equal(container.querySelector('[data-testid="transfer-high-strip"]'), null, "M7: transfer-high-strip absent on desktop");
-  assert.equal(container.querySelector('[data-testid="transfer-full-strip"]'), null, "M7: transfer-full-strip absent on desktop");
+  assert.equal(container.querySelector('[data-testid="storage-high-strip"]'), null, "storage-high-strip absent on desktop");
+  assert.equal(container.querySelector('[data-testid="transfer-high-strip"]'), null, "transfer-high-strip absent on desktop");
+  assert.equal(container.querySelector('[data-testid="transfer-full-strip"]'), null, "transfer-full-strip absent on desktop");
 
-  // Mobile with bytes === included but throttled === false (L2): must NOT claim slowed.
+  // Mobile with bytes === included but throttled === false: must NOT claim slowed.
   await mm.setMobile(true);
   assert.ok(container.querySelector('[data-testid="storage-high-strip"]'), "mobile shows storage-high-strip");
   assert.ok(container.querySelector('[data-testid="transfer-high-strip"]'), "mobile shows transfer-high-strip when not throttled");
-  assert.equal(container.querySelector('[data-testid="transfer-full-strip"]'), null, "L2: must not say slowed when throttled is false");
+  assert.equal(container.querySelector('[data-testid="transfer-full-strip"]'), null, "must not say slowed when throttled is false");
 
   // Mobile with throttled === true: shows transfer-full-strip.
   await React.act(async () => setPlan(throttledPlan));
-  assert.ok(container.querySelector('[data-testid="transfer-full-strip"]'), "L2: shows transfer-full-strip when throttled is true");
+  assert.ok(container.querySelector('[data-testid="transfer-full-strip"]'), "shows transfer-full-strip when throttled is true");
 
   // Desktop with throttled === true: still absent on desktop (UsagePanel shows it at the top).
   await mm.setMobile(false);
-  assert.equal(container.querySelector('[data-testid="transfer-full-strip"]'), null, "M7: throttled strip absent on desktop");
+  assert.equal(container.querySelector('[data-testid="transfer-full-strip"]'), null, "throttled strip absent on desktop");
 });
 
-// ------------------------------------------------------------ 2. Upfront encrypted-copy disclosure (L3)
+// ------------------------------------------------------------ 2. Upfront encrypted-copy disclosure
 
-test("L3: GenesisScreen, FirstHostCard, and AddComputer state Droppen-started scope, that computer offline, and currently no switch in all 4 languages", () => {
+test("GenesisScreen, FirstHostCard, and AddComputer state Droppen-started scope, that device offline, and currently no switch in all 4 languages", () => {
   const acct = { account: "a-1", deviceId: "d-0", isAdmin: true, chain: { isV3: true, hosts: () => [] }, onChange: () => () => undefined };
   const link = new Proxy({ presence: new Map() } as Record<string, unknown>, {
     get: (target, key) => (key in target ? target[key as string] : () => () => undefined),
@@ -371,9 +371,9 @@ test("L3: GenesisScreen, FirstHostCard, and AddComputer state Droppen-started sc
   }
 });
 
-// ------------------------------------------------------------ 3. Account deletion wording (L4)
+// ------------------------------------------------------------ 3. Account deletion wording
 
-test("L4: deletionPoints matches /privacy verbatim across all 4 languages without promising backup expiry days", () => {
+test("deletionPoints matches /privacy verbatim across all 4 languages without promising backup expiry days", () => {
   const expected: Record<(typeof LANGS)[number], RegExp[]> = {
     en: [/on our live systems/, /copies in database backups expire on our database provider's backup schedule\./],
     "zh-CN": [/在线系统/, /数据库备份中的副本按数据库服务商的备份周期过期。/],
@@ -416,9 +416,9 @@ test("install command screens warn upfront about the separate local-page passwor
   }
 });
 
-// ------------------------------------------------------------ 6. Singular / plural forms & terminology (L5)
+// ------------------------------------------------------------ 6. Singular / plural forms & terminology
 
-test("L5: singular/plural counts and locale classifiers stay consistent across all 4 languages", () => {
+test("singular/plural counts and locale classifiers stay consistent across all 4 languages", () => {
   const enT = i18n.getFixedT("en");
   assert.match(limitText({ key: "devices.max", limit: 1, used: 1 }, enT), /\(1 device\)/);
   assert.match(limitText({ key: "devices.max", limit: 8, used: 8 }, enT), /\(8 devices\)/);
@@ -431,7 +431,7 @@ test("L5: singular/plural counts and locale classifiers stay consistent across a
   assert.equal(formatClockSkewSpan(1000, enT).span, "1 second");
   assert.equal(formatClockSkewSpan(2000, enT).span, "2 seconds");
 
-  // The three pre-existing main singular sites fixed under L5:
+  // Section signals, ACP agent count, and plugin notices also use singular forms for 1.
   assert.match(draw(<SectionSignals signal={{ danger: 0, warn: 1 }} />), /1 needs you/);
   assert.match(draw(<SectionSignals signal={{ danger: 0, warn: 2 }} />), /2 need you/);
   const oneAgent = {
@@ -466,9 +466,9 @@ test("L5: singular/plural counts and locale classifiers stay consistent across a
   assert.equal(ja("1 notice — open {{name}} to read it", { name: "Demo" }), "お知らせ 1 件 · 「Demo」を開いて確認");
 });
 
-// ------------------------------------------------------------ 7. Permission approval card, source gating, kind checks, and approval header (H3, M1, M8, L6 + Protective #1, #2, #7)
+// ------------------------------------------------------------ 7. Permission approval card, source gating, kind checks, and approval header
 
-test("H3, L6, M1 & protective conditions #1/#2: source-gated permission translation, strict kind+name matching, and complete scope notes", () => {
+test("permission approval card translates only matching claude/codex options and reasons, explains full scope, and leaves other sources or mismatched kinds verbatim", () => {
   const claudePerm: SessionPermission = {
     requestId: "req-1",
     toolCallId: "tu-1",
@@ -499,18 +499,18 @@ test("H3, L6, M1 & protective conditions #1/#2: source-gated permission translat
     ],
   };
 
-  // English H3 & L6 wording checks.
+  // English Claude and Codex scope wording checks.
   const enClaude = draw(<PermissionCardView permission={claudePerm} source="claude" onSelect={() => {}} />, "en");
   assert.ok(
     enClaude.includes(
       "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project&#x27;s .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.",
     ),
-    "H3: English Claude note lists all three suggestion classes",
+    "English Claude note lists all three suggestion classes",
   );
   const enCodex = draw(<PermissionCardView permission={codexPerm} source="codex" onSelect={() => {}} />, "en");
   assert.ok(
     enCodex.includes("applies only to this tool until this session ends and is not saved to Codex config."),
-    "L6: English Codex note specifies single-tool scope",
+    "English Codex note specifies single-tool scope",
   );
 
   for (const [lng, expectAllow, expectAlways, expectDeny, expectReason, expectClaudeNote, expectCodexToolScope] of [
@@ -523,14 +523,14 @@ test("H3, L6, M1 & protective conditions #1/#2: source-gated permission translat
     assert.ok(html.includes(`>${expectAlways}<`), `${lng} translates Claude Always allow`);
     assert.ok(html.includes(`>${expectDeny}<`), `${lng} translates Claude Deny`);
     assert.ok(html.includes(expectReason), `${lng} translates Claude reason`);
-    assert.match(html, /data-permission-always-note=""[^>]*>[^<]*\.claude\/settings\.local\.json/, `${lng} H3 mentions settings.local.json`);
-    assert.match(html, expectClaudeNote, `${lng} H3 mentions file edits and folder scope`);
+    assert.match(html, /data-permission-always-note=""[^>]*>[^<]*\.claude\/settings\.local\.json/, `${lng} mentions settings.local.json`);
+    assert.match(html, expectClaudeNote, `${lng} mentions file edits and folder scope`);
 
     const codexHtml = draw(<PermissionCardView permission={codexPerm} source="codex" onSelect={() => {}} />, lng);
     assert.ok(!codexHtml.includes("Allow github to run create_issue"), `${lng} translates Codex MCP reason`);
-    assert.match(codexHtml, expectCodexToolScope, `${lng} L6 specifies single-tool scope`);
+    assert.match(codexHtml, expectCodexToolScope, `${lng} specifies single-tool scope`);
 
-    // M1: external ACP/agy source sending identical id/kind/name is NEVER translated or given Claude's note.
+    // External ACP/agy sources sending identical id/kind/name are never translated or given Claude's note.
     for (const otherSource of ["acp", "agy", undefined] as const) {
       const otherHtml = draw(<PermissionCardView permission={claudePerm} source={otherSource} onSelect={() => {}} />, lng);
       assert.ok(otherHtml.includes(">Allow<"), `${lng} (${String(otherSource)}) leaves Allow verbatim`);
@@ -541,7 +541,7 @@ test("H3, L6, M1 & protective conditions #1/#2: source-gated permission translat
     }
   }
 
-  // Protective condition #1: mismatched option `kind` MUST NOT translate Allow or Deny.
+  // Mismatched option `kind` must not translate Allow or Deny.
   const mismatchedKindPerm: SessionPermission = {
     ...claudePerm,
     options: [
@@ -550,11 +550,11 @@ test("H3, L6, M1 & protective conditions #1/#2: source-gated permission translat
     ],
   };
   const mismatchedHtml = draw(<PermissionCardView permission={mismatchedKindPerm} source="claude" onSelect={() => {}} />, "ja");
-  assert.ok(mismatchedHtml.includes(">Allow<"), "protective #1: Allow with wrong kind stays verbatim");
-  assert.ok(mismatchedHtml.includes(">Deny<"), "protective #1: Deny with wrong kind stays verbatim");
-  assert.ok(!mismatchedHtml.includes(">許可<") && !mismatchedHtml.includes(">拒否<"), "protective #1: no mistranslation");
+  assert.ok(mismatchedHtml.includes(">Allow<"), "Allow with wrong kind stays verbatim");
+  assert.ok(mismatchedHtml.includes(">Deny<"), "Deny with wrong kind stays verbatim");
+  assert.ok(!mismatchedHtml.includes(">許可<") && !mismatchedHtml.includes(">拒否<"), "mismatched kind is never mistranslated");
 
-  // Protective condition #2: alwaysAllowNote MUST check kind + name, not just id `allow_always`.
+  // alwaysAllowNote requires matching kind and name, not just id `allow_always`.
   const wrongKindAlways: SessionPermission = {
     ...claudePerm,
     options: [{ id: "allow_always", name: "Always allow", kind: "reject_once" }],
@@ -563,8 +563,8 @@ test("H3, L6, M1 & protective conditions #1/#2: source-gated permission translat
     ...claudePerm,
     options: [{ id: "allow_always", name: "Approve in sandbox", kind: "allow_always" }],
   };
-  assert.doesNotMatch(draw(<PermissionCardView permission={wrongKindAlways} source="claude" onSelect={() => {}} />, "ja"), /data-permission-always-note/, "protective #2: wrong kind suppresses note");
-  assert.doesNotMatch(draw(<PermissionCardView permission={wrongNameAlways} source="claude" onSelect={() => {}} />, "ja"), /data-permission-always-note/, "protective #2: custom name suppresses note");
+  assert.doesNotMatch(draw(<PermissionCardView permission={wrongKindAlways} source="claude" onSelect={() => {}} />, "ja"), /data-permission-always-note/, "wrong kind suppresses scope note");
+  assert.doesNotMatch(draw(<PermissionCardView permission={wrongNameAlways} source="claude" onSelect={() => {}} />, "ja"), /data-permission-always-note/, "custom name suppresses scope note");
 
   // Settled option helper respects source.
   const jaT = i18n.getFixedT("ja");
@@ -575,7 +575,7 @@ test("H3, L6, M1 & protective conditions #1/#2: source-gated permission translat
   assert.equal(alwaysAllowNote(claudePerm.options, jaT, "acp"), null);
 });
 
-test("M8 & protective condition #7: SessionDetail top bar shows needs approval while list-level chip uses unified waiting wording", async (t) => {
+test("SessionDetail top bar shows needs approval while list-level chip uses unified waiting wording", async (t) => {
   // List-level ActivityChipView uses unified wording across locales.
   const askingRow = { status: "running" as const, activity: "working" as const, asking: true };
   const listExpect: Record<(typeof LANGS)[number], { chip: string; tip: string }> = {
@@ -591,8 +591,8 @@ test("M8 & protective condition #7: SessionDetail top bar shows needs approval w
     assert.doesNotMatch(html, /在问你|在問你|質問中/, `${lng} list chip dropped question-only wording`);
   }
 
-  // Protective condition #7: mount REAL SessionDetail with a pending permission and no pending question;
-  // removing `approvalPending` from `session-detail.tsx` makes this test FAIL.
+  // Mount SessionDetail with a pending permission and no pending question so
+  // the header badge distinguishes approval from a question.
   const sockets: FakeSocket[] = [];
   const summary: SessionSummary = {
     source: "claude",
@@ -726,7 +726,7 @@ test("M8 & protective condition #7: SessionDetail top bar shows needs approval w
   assert.equal(headerChip.getAttribute("title"), "waiting for your approval");
 });
 
-// ------------------------------------------------------------ 4. Gateway fallback model: H1, H2, M2, M3, M4, M5, L1, L7 + Protective #3, #4, #5
+// ------------------------------------------------------------ 4. Gateway fallback model defaults, warning rules, and schedule editor
 
 const GATEWAY_A = "11111111-1111-4111-8111-111111111111";
 const GATEWAY_B = "33333333-3333-4333-8333-333333333333";
@@ -885,7 +885,7 @@ function makeSessionDetail(over: Partial<FeedState> = {}): FeedState {
   } as FeedState;
 }
 
-test("H1, H2, M2 & protective conditions #3/#4/#5: real Composer suppresses fallback hint only on genuine current-account matching reply and never offers own default on running sessions", async (t) => {
+test("Composer hides fallback warning only after a genuine current-account reply for the active model and never offers own default on running sessions", async (t) => {
   localStorage.clear();
   const sent: Sent[] = [];
   openLocalMachine(
@@ -903,7 +903,7 @@ test("H1, H2, M2 & protective conditions #3/#4/#5: real Composer suppresses fall
     const [detail, set] = React.useState<FeedState>(() =>
       makeSessionDetail({
         items: [
-          // H1 / protective #3: Claude Code synthetic API error (`isError: false`, `synthetic: true`)
+          // Claude Code synthetic API error (`isError: false`, `synthetic: true`)
           {
             role: "assistant",
             kind: "text",
@@ -956,20 +956,20 @@ test("H1, H2, M2 & protective conditions #3/#4/#5: real Composer suppresses fall
   });
   t.after(() => view.root.unmount());
 
-  // H1 & protective #3: synthetic & error replies MUST NOT hide the yellow fallback hint.
+  // Synthetic and error replies must not hide the yellow fallback hint.
   await until("Composer resolves glm-5 with fallback hint visible", () => Boolean(modelTrigger()?.textContent?.includes("glm-5")) && !!fallbackHint());
-  assert.ok(fallbackHint(), "H1: synthetic/error replies keep yellow fallback warning visible");
+  assert.ok(fallbackHint(), "synthetic/error replies keep yellow fallback warning visible");
 
-  // H2: running session MUST NOT offer "Claude Code's own default" in the model picker options.
+  // Running sessions must not offer "Claude Code's own default" in the model picker options.
   const modelSelectFiber = findInFiber(
     rootFiberOf(view.root as never),
     (f) => Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === "glm-5"),
   );
   assert.ok(modelSelectFiber, "located Composer model picker options");
   const optionValues = (modelSelectFiber!.memoizedProps!.options as { value: string }[]).map((o) => o.value);
-  assert.equal(optionValues.includes(""), false, "H2: running session must not offer Claude Code's own default");
+  assert.equal(optionValues.includes(""), false, "running session must not offer Claude Code's own default");
 
-  // Protective #4: genuine assistant reply matching active model hides the yellow warning.
+  // A genuine assistant reply matching the active model hides the yellow warning.
   const realReplyA = {
     role: "assistant",
     kind: "text",
@@ -989,7 +989,7 @@ test("H1, H2, M2 & protective conditions #3/#4/#5: real Composer suppresses fall
   });
   await until("yellow fallback warning clears after real reply on matching model", () => !fallbackHint());
 
-  // M2: picking a different model (`opus`) re-shows the yellow warning (real reply was glm-5, not opus).
+  // Picking a different model (`opus`) re-shows the yellow warning (real reply was glm-5, not opus).
   const onPickModel = modelSelectFiber!.memoizedProps!.onChange as (id: string) => void;
   await React.act(async () => onPickModel("opus"));
   await until("yellow fallback warning returns when picking unverified opus", () => Boolean(modelTrigger()?.textContent?.includes("opus")) && !!fallbackHint());
@@ -998,8 +998,8 @@ test("H1, H2, M2 & protective conditions #3/#4/#5: real Composer suppresses fall
   await React.act(async () => onPickModel("glm-5"));
   await until("yellow fallback warning clears again for verified glm-5", () => Boolean(modelTrigger()?.textContent?.includes("glm-5")) && !fallbackHint());
 
-  // M2 & protective #5: switching session from Account A to Account B re-shows warning immediately
-  // even though Account A already had a real reply with glm-5!
+  // Switching the session from Account A to Account B re-shows the warning immediately
+  // even though Account A already had a real reply with glm-5.
   await React.act(async () => {
     setDetail(
       makeSessionDetail({
@@ -1009,7 +1009,7 @@ test("H1, H2, M2 & protective conditions #3/#4/#5: real Composer suppresses fall
       }),
     );
   });
-  await until("M2: switching to Account B re-shows fallback warning before B replies", () => !!fallbackHint());
+  await until("switching to Account B re-shows fallback warning before B replies", () => !!fallbackHint());
 
   // Once Account B produces a new real reply with glm-5, warning hides again.
   const realReplyB = {
@@ -1026,10 +1026,10 @@ test("H1, H2, M2 & protective conditions #3/#4/#5: real Composer suppresses fall
       }),
     );
   });
-  await until("M2: new real reply under Account B clears warning", () => !fallbackHint());
+  await until("new real reply under Account B clears warning", () => !fallbackHint());
 });
 
-test("L1: session started with Claude Code's own default omits model on follow-up before CLI reports a model even when defaults.claude.model is opus", async (t) => {
+test("session started with Claude Code's own default omits model on follow-up before CLI reports a model even when defaults.claude.model is opus", async (t) => {
   localStorage.clear();
   const sent: Sent[] = [];
   openLocalMachine(
@@ -1096,11 +1096,11 @@ test("L1: session started with Claude Code's own default omits model on follow-u
   });
   await until("follow-up message posted", () => sent.some((s) => s.path === "/api/sessions/claude/sess-own-default/message"));
   const followUpBody = sent.find((s) => s.path === "/api/sessions/claude/sess-own-default/message")!.body!;
-  assert.equal("model" in followUpBody, false, "L1: follow-up before CLI reports model must not send stale opus or fable");
+  assert.equal("model" in followUpBody, false, "follow-up before CLI reports model must not send stale opus or fable");
 });
 
-test("M3 & M5: promoted alias stays first on fallback gateway; switching from auto own-default to listed account emits no model-changed notice", async (t) => {
-  // M3: promoted alias list `[opus, fable, sonnet, haiku]` must NOT be replaced by "Claude Code's own default".
+test("promoted alias stays first on fallback gateway; switching from auto own-default to listed account emits no model-changed notice", async (t) => {
+  // Promoted alias list `[opus, fable, sonnet, haiku]` must not be replaced by "Claude Code's own default".
   localStorage.clear();
   const sent1: Sent[] = [];
   openLocalMachine(
@@ -1111,15 +1111,15 @@ test("M3 & M5: promoted alias stays first on fallback gateway; switching from au
     { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
   );
   t.after(() => view1.root.unmount());
-  await until("M3: keeps promoted opus (latest) first", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  await until("keeps promoted opus (latest) first", () => modelTrigger()?.textContent.trim() === "opus (latest)");
   propsOf(sendButton()!).onClick!();
-  await until("M3: sent with opus", () => sent1.some((s) => s.path === "/api/sessions/new"));
+  await until("sent with opus", () => sent1.some((s) => s.path === "/api/sessions/new"));
   assert.equal(sent1.find((s) => s.path === "/api/sessions/new")!.body!.model, "opus");
   view1.root.unmount();
   await flush();
 
-  // M5: starting on solo/default fallback gateway (auto "Claude Code's own default", user never picked)
-  // and switching to a listed account MUST NOT show a "Model changed from Claude Code's own default..." notice.
+  // Starting on solo/default fallback gateway (auto "Claude Code's own default", user never picked)
+  // and switching to a listed account must not show a "Model changed from Claude Code's own default..." notice.
   localStorage.clear();
   const sent2: Sent[] = [];
   openLocalMachine(
@@ -1135,18 +1135,18 @@ test("M3 & M5: promoted alias stays first on fallback gateway; switching from au
     { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
   );
   t.after(() => view2.root.unmount());
-  await until("M5: starts on Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  await until("starts on Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
   assert.equal(changeNotice(), undefined);
 
   // Switch account to Listed Pro via the account picker.
   await React.act(async () => pickAccountViaFiber(LISTED_ID));
 
-  await until("M5: switches to listed model", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  await until("switches to listed model", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
   await flush();
-  assert.equal(changeNotice(), undefined, "M5: switching from auto own-default to listed account must not show model-changed notice");
+  assert.equal(changeNotice(), undefined, "switching from auto own-default to listed account must not show model-changed notice");
 });
 
-test("M4 & L7: ScheduleEditor keeps display and saved model identical across account switch and uses Claude Code's own default when reopening", async (t) => {
+test("ScheduleEditor keeps display and saved model identical across account switch and uses Claude Code's own default when reopening", async (t) => {
   localStorage.clear();
   const sent: Sent[] = [];
   openLocalMachine(
@@ -1158,7 +1158,7 @@ test("M4 & L7: ScheduleEditor keeps display and saved model identical across acc
     ),
   );
 
-  // M4: new task picks "Claude Code's own default" on fallback gateway, then switches to Listed Pro (no own-default option).
+  // New task picks "Claude Code's own default" on fallback gateway, then switches to Listed Pro (no own-default option).
   const editor = await mountTree(
     <ScheduleEditor
       title="New scheduled task"
@@ -1188,15 +1188,15 @@ test("M4 & L7: ScheduleEditor keeps display and saved model identical across acc
   // Switch schedule account to Listed Pro (does not offer "").
   await React.act(async () => pickAccountViaFiber(LISTED_ID));
 
-  await until("M4: ScheduleEditor switches display to claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
+  await until("ScheduleEditor switches display to claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6");
   propsOf(sendButton()!).onClick!();
-  await until("M4: schedule saved", () => sent.some((s) => s.path === "/api/schedules" && s.method === "POST"));
+  await until("schedule saved", () => sent.some((s) => s.path === "/api/schedules" && s.method === "POST"));
   const saved = sent.find((s) => s.path === "/api/schedules" && s.method === "POST")!.body as { action?: { model?: string | null } };
-  assert.equal(saved.action?.model, "claude-opus-5-6", "M4: saved model matches displayed claude-opus-5-6 (not null)");
+  assert.equal(saved.action?.model, "claude-opus-5-6", "saved model matches displayed claude-opus-5-6 (not null)");
   editor.root.unmount();
   await flush();
 
-  // L7: reopening a saved Claude schedule with `model: null` uses "Claude Code's own default" (not "CLI default").
+  // Reopening a saved Claude schedule with `model: null` uses "Claude Code's own default" (not "CLI default").
   const openedSchedule = {
     id: "sched-reopen",
     name: "Nightly",
@@ -1241,6 +1241,6 @@ test("M4 & L7: ScheduleEditor keeps display and saved model identical across acc
   );
   t.after(() => reopened.root.unmount());
 
-  await until("L7: reopened Claude task uses Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  await until("reopened Claude task uses Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
   assert.notEqual(modelTrigger()?.textContent.trim(), "CLI default");
 });
