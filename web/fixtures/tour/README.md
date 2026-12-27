@@ -15,7 +15,8 @@ pnpm shots:product
 
 That builds the preview, takes all 36 pictures, draws the card and its hash in
 `web/index.html`, and notes in `taken.json` what the UI looked like. It takes
-about a minute. Look at every picture before you commit them.
+about a minute. The repository changes only when all of it has worked. Look at
+every picture before you commit them.
 
 It needs Playwright's Chromium and, on Linux, a Chinese font with weights. The
 container the pictures have been taken in so far:
@@ -47,7 +48,7 @@ question before it goes on. It is written in English and in Chinese (`say()` in
 | `app-terminal` | `tour-app` | A terminal: `git log` and `npm test` | |
 | `cloud-devices` | `tour-devices` | my.droppen.app: the account's plan and devices | |
 | `phone-needs-you` | `tour-phone` | my.droppen.app on a phone: devices, and what needs you on all of them | Homepage, READMEs, social card |
-| `phone-session` | `tour-phone` | The question, opened from that list | READMEs |
+| `phone-session` | `tour-phone` | The question, opened from that list | Homepage, READMEs |
 | `security-pair` | `tour-pair` | A phone's QR code, to be let in to the account | |
 
 `TOUR_SHOTS` in `web/src/features/landing/product-tour.tsx` is the list the
