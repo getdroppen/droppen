@@ -240,7 +240,7 @@ function PanelSummary({
           the panel and the sidebar dot are recognisably the same fact. */}
       <LiveDot className="bg-muted" />
       <span className="min-w-0 flex-1 truncate">
-        {t("{{n}} background tasks running", { n: count })}
+        {count === 1 ? t("1 background task running") : t("{{n}} background tasks running", { n: count })}
       </span>
       {/* Folding hides every per-row stopwatch, and the count that survives
           cannot tell a fan-out launched a minute ago from one wedged since

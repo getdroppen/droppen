@@ -227,7 +227,7 @@ export function statusReceiptFacts(
   if (receipt.loopLimit) {
     facts.push(t("loop limit {{depth}} · held back: {{event}}", { depth: receipt.loopLimit.maxDepth ?? "", event: receipt.loopLimit.heldBack }));
   }
-  if (receipt.background) facts.push(t("{{n}} background tasks", { n: receipt.background }));
+  if (receipt.background) facts.push(receipt.background === 1 ? t("1 background task") : t("{{n}} background tasks", { n: receipt.background }));
   return facts;
 }
 

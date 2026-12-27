@@ -6,6 +6,7 @@
  * the next new session opens with, and a nightly task on another model is no
  * wish about that; this one only reads what it left there.
  */
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
@@ -24,6 +25,7 @@ import {
   useComposerDefaultModel,
   type useComposerChoice,
 } from "@/features/sessions/composer-controls";
+import { claudeDefaultModelOption, isStaticFallbackCatalog } from "@/features/sessions/model-continuity";
 import type { SessionSource } from "@/features/sessions/new-session-flow";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
@@ -38,8 +40,6 @@ export interface KeptChoice {
   model: string | null;
   effort: string | null;
   permission: string | null;
-  /** Made through the older routes, where nothing set means the CLI's own default. */
-  legacy: boolean;
 }
 
 /** The mode every agent has for running without a person beside it, and the one a started session gets when none is named. */
@@ -66,6 +66,7 @@ export function useScheduleChoice({
   picks,
   onPick,
   kept,
+  legacy = false,
 }: {
   source: SessionSource;
   acpAgent: string | null;
@@ -78,6 +79,8 @@ export function useScheduleChoice({
   picks: ChoicePicks;
   onPick: (picks: ChoicePicks) => void;
   kept: KeptChoice | null;
+  /** True for a task made through the older routes, where nothing set means the CLI's own default. */
+  legacy?: boolean;
 }): { choice: ComposerChoice; model: string | null; effort: string | null; permission: string | null; dangerous: boolean } {
   const { t } = useTranslation();
   const api = useApi();
@@ -110,18 +113,54 @@ export function useScheduleChoice({
     staleTime: 5 * 60_000,
     enabled: !acp || acpAgent !== null,
   });
-  const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
+  const rawCatalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
   const modelSource: components["schemas"]["ModelListSource"] | "pending" = modelData
     ? modelData.source
     : modelsFailed
       ? "fallback"
       : "pending";
+  const emptyModelLabel = acp
+    ? t("agent default")
+    : legacy
+      ? source === "claude"
+        ? t("Claude Code's own default")
+        : t("CLI default")
+      : t("New Session default");
+  const ownDefaultOption = useMemo(
+    () => claudeDefaultModelOption(emptyModelLabel),
+    [emptyModelLabel],
+  );
+  const catalog = useMemo(() => {
+    if (source !== "claude") return rawCatalog;
+    if (modelSource === "fallback") {
+      return isStaticFallbackCatalog(rawCatalog)
+        ? [ownDefaultOption, ...rawCatalog]
+        : [...rawCatalog, ownDefaultOption];
+    }
+    if (modelSource === "pending" && picks.model === "") {
+      return [ownDefaultOption, ...rawCatalog];
+    }
+    return rawCatalog;
+  }, [source, modelSource, rawCatalog, ownDefaultOption, picks.model]);
   const last = prefs?.defaults[source];
 
-  // 「Follow the default」 is offered only where a task already does.
-  const unset: ModelInfo = { id: "", label: acp ? t("agent default") : t("CLI default"), efforts: null, defaultEffort: null };
+  // 「Follow the default」 is offered only where a task already does, or on a
+  // Claude fallback list. New and non-legacy tasks follow the New Session
+  // default; legacy tasks follow the CLI's own default.
+  const unset: ModelInfo = {
+    id: "",
+    label: emptyModelLabel,
+    efforts: null,
+    defaultEffort: null,
+  };
   const followsModel = kept !== null && kept.model === null;
-  const wantedModel = picks.model ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
+  const hasOwnDefault = followsModel || catalog.some((m) => m.id === "");
+  // Once the switched-to account's model list has arrived, if it does not offer
+  // "own default", treat an empty pick as unset so display and saved `model`
+  // stay identical. While the list is still loading, `catalog` keeps the option.
+  const effectivePickedModel = picks.model === "" && !hasOwnDefault ? undefined : picks.model;
+  const wantedModel =
+    effectivePickedModel ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
   const atDefault = followsModel && !wantedModel;
   const continuity = useAccountModelContinuity({
     machine,
@@ -131,20 +170,21 @@ export function useScheduleChoice({
     accountReady: accountReady && !prefsPending,
     catalog,
     modelSource,
-    wanted: wantedModel || undefined,
+    wanted: effectivePickedModel !== undefined ? effectivePickedModel : (wantedModel || undefined),
     dynamic: dynamic && !kept?.model,
     cli,
     atDefault,
+    userPickedOwnDefault: picks.model === "",
     resolve: resolveModel,
   });
   const active: ModelInfo = atDefault
     ? unset
-    : continuity.activeModel.id
+    : continuity.activeModel.id || continuity.activeModel.label
       ? continuity.activeModel
       : { ...unset, id: wantedModel ?? "", label: null };
   const custom = !atDefault && continuity.modelIsCustom && !continuity.modelIsCarried;
   const offered = continuity.models.length > 0 ? continuity.models : catalog;
-  const models = followsModel ? [unset, ...offered] : offered;
+  const models = followsModel ? [unset, ...offered.filter((m) => m.id !== "")] : offered;
 
   const ownEffort = t("default");
   const followsEffort = kept !== null && kept.effort === null;
@@ -169,7 +209,7 @@ export function useScheduleChoice({
   const startsIn = acp ? "" : (listed.find((o) => o.value === SAFE_MODE)?.value ?? modelData?.defaultPermission ?? listed[0]?.value ?? "");
   const permission = picks.permission ?? (kept ? (kept.permission ?? "") : startsIn);
   const offersUnset = acp || (kept !== null && kept.permission === null);
-  const unsetWords = acp ? t("agent default") : kept?.legacy ? t("CLI default") : t("safe default");
+  const unsetWords = acp ? t("agent default") : legacy ? t("CLI default") : t("safe default");
   const permissionOptions = [
     ...(offersUnset ? [{ value: "", label: unsetWords }] : []),
     ...listed,
@@ -191,6 +231,11 @@ export function useScheduleChoice({
     onPick({ ...picks, model: id, ...(converged ? { effort: converged } : {}) });
   };
 
+  const followsSavedNewSessionModel =
+    !legacy && source === "claude" && active.id === "" && Boolean(last?.model?.trim());
+  const modelsAreFallback =
+    continuity.modelsAreFallback || (modelSource === "fallback" && followsSavedNewSessionModel);
+
   return {
     choice: {
       models,
@@ -198,7 +243,7 @@ export function useScheduleChoice({
       customModel: custom ? active.id : null,
       effortOptions,
       activeEffort: effort ?? (effortOptions.includes(ownEffort) ? ownEffort : null),
-      modelsAreFallback: continuity.modelsAreFallback,
+      modelsAreFallback,
       modelsHidden: dynamic ? (modelData?.hidden ?? 0) : 0,
       modelChange: continuity.modelChange,
       dismissModelChange: continuity.dismissModelChange,
@@ -221,7 +266,7 @@ export function useScheduleChoice({
     },
     // What was not touched is saved as it was, even where the chips had to
     // show a nearby name for it.
-    model: picks.model !== undefined ? picks.model || null : kept ? kept.model : active.id || null,
+    model: effectivePickedModel !== undefined ? effectivePickedModel || null : kept ? kept.model : active.id || null,
     effort: picks.model === undefined && picks.effort === undefined && kept ? kept.effort : effort,
     permission: permission || null,
     dangerous,

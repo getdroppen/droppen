@@ -89,7 +89,7 @@ for your answer.
 
 | Agent | Asks for permission | Asks questions |
 |---|---|---|
-| Claude Code | Before most commands. By default (`acceptEdits`), it edits files in your project and runs simple file commands such as `mv` without asking. | Yes |
+| Claude Code | Before most commands. By default (`acceptEdits`), it edits files in your project and runs simple file commands such as `rm` without asking. | Yes |
 | Codex | Only for some calls to MCP tools. It runs commands and edits files in its own sandbox without asking. | No |
 | Antigravity and ACP agents | When the agent itself sends a permission request. What it asks about depends on the agent and its mode. | No |
 

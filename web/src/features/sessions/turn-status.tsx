@@ -102,7 +102,7 @@ export function TurnStatus({
   const last = Number.isNaN(written) ? thought : Number.isNaN(thought) ? written : Math.max(written, thought);
   const waiting = waitingCommandsCount(source, background);
   const parts: ReactNode[] = [];
-  if (progress) parts.push(t("{{n}} messages", { n: progress.messages }));
+  if (progress) parts.push(progress.messages === 1 ? t("1 message") : t("{{n}} messages", { n: progress.messages }));
   if (tokens !== null) parts.push(<ThinkingCount tokens={tokens} />);
   else if (waiting > 0) {
     parts.push(

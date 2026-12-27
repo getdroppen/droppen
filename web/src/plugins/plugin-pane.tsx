@@ -181,7 +181,11 @@ function LocalPluginPane({
       title={notices.map((n) => (typeof n === "string" ? n : n.text)).join("\n")}
       className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-1.5 text-left text-2xs text-danger hover:bg-hover"
     >
-      <span className="min-w-0 flex-1 truncate">{t("{{count}} notices — open {{name}} to read them", { count: notices.length, name })}</span>
+      <span className="min-w-0 flex-1 truncate">
+        {notices.length === 1
+          ? t("1 notice — open {{name}} to read it", { name })
+          : t("{{count}} notices — open {{name}} to read them", { count: notices.length, name })}
+      </span>
     </button>
   );
 
@@ -279,7 +283,11 @@ function CloudPluginPane({
           title={notices.map((n) => (typeof n === "string" ? n : n.text)).join("\n")}
           className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-1.5 text-left text-2xs text-danger hover:bg-hover"
         >
-          <span className="min-w-0 flex-1 truncate">{t("{{count}} notices — open {{name}} to read them", { count: notices.length, name })}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {notices.length === 1
+              ? t("1 notice — open {{name}} to read it", { name })
+              : t("{{count}} notices — open {{name}} to read them", { count: notices.length, name })}
+          </span>
         </button>
       )}
       <LazyCloudPluginFrame

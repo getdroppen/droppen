@@ -100,7 +100,9 @@ test("a question for you is the loudest chip: filled amber", () => {
   const html = draw(<StatusBadge session={{ status: "waiting", activity: "idle", asking: true }} />);
   assert.match(html, />asking you</);
   assert.match(html, /bg-warn text-on-signal/, "the one coloured fill, with ink on it in both themes");
-  assert.match(html, /the agent is asking you a question/, "and the tooltip says what it wants");
+  assert.match(html, /the agent is waiting for you/, "and the tooltip says it is waiting for you");
+  const explicitQuestion = draw(<StatusBadge session={{ status: "waiting", activity: "idle", asking: true }} questionPending />);
+  assert.match(explicitQuestion, /the agent is asking you a question/, "explicit question keeps question tooltip");
   // It wins over a turn in flight and over unread, which still sits beside it.
   const busy: ActivityRow = { status: "running", activity: "working", resident: resident({ phase: "working" }), asking: true };
   const both = draw(<StatusBadge session={busy} unread={3} />);
@@ -158,7 +160,7 @@ test("a queued banner does not offer Stop", () => {
       stopping={false}
     />,
   );
-  assert.match(html, /1 messages queued/);
+  assert.match(html, /1 message queued/);
   assert.doesNotMatch(html, /<button/);
 });
 
@@ -251,7 +253,7 @@ test("a think in flight is said in the bar, in place of the last activity, on th
   );
   // Less the invisible copy that holds the count's width.
   const text = html.replace(/<span aria-hidden="true" data-ghost=""[^>]*>[^<]*<\/span>/g, "").replace(/<[^>]*>/g, "");
-  assert.match(text, /^28 messages · thinking… ~50 tokens · 7m1\ds · 1 messages queued/);
+  assert.match(text, /^28 messages · thinking… ~50 tokens · 7m1\ds · 1 message queued/);
   assert.doesNotMatch(text, /last activity|Let me look/, "nothing of the draft but the count");
   assert.match(html, /stop<\/button>/, "Stop stays beside it");
   // One truncating line, in a container the count's unit is sized against.

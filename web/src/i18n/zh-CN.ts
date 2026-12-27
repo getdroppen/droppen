@@ -601,7 +601,7 @@ export const zhCN: Record<string, string> = {
   "show {{n}} subagents": "展开 {{n}} 个子代理",
   "hide {{n}} subagents": "收起 {{n}} 个子代理",
   "{{n}} subagents working": "{{n}} 个子代理工作中",
-  "{{n}} subagents asking you": "{{n}} 个子代理在问你",
+  "{{n}} subagents asking you": "{{n}} 个子代理等你回应",
   "{{n}} subagents unread": "{{n}} 个子代理未读",
   "not read yet": "未读",
   "this subagent is still running": "这个子代理还在运行",
@@ -1163,12 +1163,12 @@ export const zhCN: Record<string, string> = {
   "too many matches, only the first {{n}} are shown": "结果太多，只显示前 {{n}} 条",
   "working": "工作中",
   "background": "后台",
-  "asking you": "在问你",
+  "asking you": "等你回应",
   "{{n}} unread messages": "{{n}} 条未读消息",
   "{{n}} working": "{{n}} 个会话工作中",
   "1 session has background tasks": "1 个会话有后台任务",
   "{{n}} sessions have background tasks": "{{n}} 个会话有后台任务",
-  "{{n}} asking you": "{{n}} 个会话在问你",
+  "{{n}} asking you": "{{n}} 个会话等你回应",
   "a session on this screen is working": "此屏幕有会话正在工作",
   "the agent is asking you a question": "agent 在问你问题，等你回答",
   "{{n}} unread · jump to the first": "{{n}} 条未读 · 跳到第一条",
@@ -1814,7 +1814,7 @@ export const zhCN: Record<string, string> = {
   "Unavailable": "当前不可用",
   "running commands finish": "已在跑的命令会继续跑完",
   "Asks before editing files and before most commands": "改文件和跑多数命令前都会问",
-  "Edits, moves and deletes project files without asking; asks before most other commands": "直接编辑、移动和删除项目文件；其他多数命令前会问",
+  "Edits and deletes project files without asking; asks before most other commands": "直接编辑和删除项目文件；其他多数命令前会问",
   "Edits files and runs commands without asking; blocks what a safety check judges risky, which can miss things": "直接改文件和跑命令；安全检查会拦下它判断有风险的，但可能漏掉",
   "Explores and writes a plan; doesn't edit files directly, but commands it runs can still change them": "查看代码并写计划；不直接改文件，但它跑的命令仍可能改动文件",
   "Never asks; reads files and runs what you allowed in advance, denies the rest": "从不询问；可读文件并运行预先允许的操作，其余拒绝",
@@ -1881,4 +1881,52 @@ export const zhCN: Record<string, string> = {
     "模型已从 {{from}} 变为 {{to}}——此账号的列表里没有 {{from}}。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "模型已从 {{from}} 变为 {{to}}——此账号指定了 {{to}}。",
+
+  // Offline copy upfront notice (`ui.tsx`, `cloud-app.tsx`, `first-host.tsx`, `add-computer.tsx`)
+  "Once signed in, a device that runs AI saves encrypted copies of recent sessions started through Droppen to Droppen Hub so your phone can read them while that device is offline. We cannot read them, and there is currently no switch to turn this off.":
+    "登录之后，能运行 AI 的设备会把近期经由 Droppen 启动的会话保存加密副本到 Droppen Hub，方便手机在这台设备离线时查看。我们无法查看这些内容，目前也没有开关可以关闭。",
+  "Learn more": "了解更多",
+
+  // Model fallback default (`composer-controls.tsx`, `model-continuity.tsx`, `use-schedule-choice.ts`)
+  "Claude Code's own default": "Claude Code 自身默认",
+  "1 of the agent's models is not shown: its id looks like a credential": "有 1 个智能体模型未显示：它的 ID 看起来像凭据",
+
+  // Permission approval card & status (`permission-card.tsx`, `session-permissions.ts`, `session-attention.ts`, `attention-badges.tsx`)
+  "Allow": "允许",
+  "Always allow": "总是允许",
+  "Allow for this session": "本会话内允许",
+  "Deny": "拒绝",
+  "This command requires approval": "此命令需要批准",
+  "Allow {{server}} to run {{tool}}": "允许 {{server}} 运行 {{tool}}",
+  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing or deleting project files until your next message starts running.":
+    "「总是允许」会按 Claude Code 对这次请求的建议执行，可能不止一样：在本项目的 .claude/settings.local.json 中保存一条规则；在本会话的进程退出或重启前，允许访问这次文件所在的目录；在你的下一条消息开始执行前，编辑和删除项目文件都不再询问。",
+  "“Allow for this session” applies only to this tool until this session's process exits or restarts, and is not saved to Codex config.":
+    "「本会话内允许」只对这一个工具有效，在本会话的进程退出或重启前保持有效，不会写入 Codex 配置文件。",
+  "needs approval": "待批准",
+  "waiting for your approval": "正在等你批准",
+  "the agent is waiting for you": "agent 在等你回应",
+
+  // Singular count forms
+  "1 background subtask was interrupted": "有 1 个后台子任务被中断",
+  "1 item": "1 条",
+  "1 unread message": "1 条未读消息",
+  "1 message queued": "1 条消息排队中",
+  "1 session is asking you": "1 个会话等你回应",
+  "1 session is working": "1 个会话工作中",
+  "1 background task running": "1 个后台任务运行中",
+  "1 earlier input": "更早的 1 条输入",
+  "1 later input": "更晚的 1 条输入",
+  "1 subagent": "1 个子代理",
+  "1 subagent working": "1 个子代理工作中",
+  "1 subagent asking you": "1 个子代理等你回应",
+  "1 subagent unread": "1 个子代理有未读",
+  "…1 more line": "…还有 1 行",
+  "1 step": "1 步",
+  "…1 earlier step omitted": "…已省略更早的 1 步",
+  "1 message": "1 条消息",
+  "Delete {{name}}? Its 1 session stays readable; sending to it needs an agent with this id again.":
+    "删除 {{name}}？它的 1 个会话仍可查看；要继续发消息，需重新添加同 ID 的智能体。",
+  "1 model unpriced": "1 个模型暂无定价",
+  "1 hour": "1 小时",
+  "1 notice — open {{name}} to read it": "1 条提醒 · 打开「{{name}}」查看",
 };

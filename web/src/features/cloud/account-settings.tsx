@@ -908,7 +908,7 @@ export function emailConfirms(typed: string, email: string | null): boolean {
  */
 export function deletionPoints(holdDays: number | null | undefined, t: (key: string, vars?: Record<string, unknown>) => string): string[] {
   const points = [
-    t("Everything the account keeps at Droppen is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Nobody can bring any of it back — not you, not us."),
+    t("Everything the account keeps on our live systems is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Neither you nor we can restore it as a working account; copies in database backups expire on our database provider's backup schedule."),
     t("Every device of the account stops working at once. To use a device that runs AI again, add it to another account."),
     t("This browser forgets the account's keys now. Your other browsers and phones are not wiped from here: they just stop working, with nothing left they can use."),
     t("Other accounts used in this browser keep working: the browser's own device key stays for them."),

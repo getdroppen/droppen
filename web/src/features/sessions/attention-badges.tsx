@@ -37,7 +37,7 @@ export function EdgeBar({ state, className }: { state: AttentionState; className
 export function UnreadPill({ count, className }: { count: number; className?: string }) {
   const { t } = useTranslation();
   if (count <= 0) return null;
-  const label = t("{{n}} unread messages", { n: formatUnread(count) });
+  const label = count === 1 ? t("1 unread message") : t("{{n}} unread messages", { n: formatUnread(count) });
   return (
     <span
       title={label}
@@ -98,9 +98,13 @@ export function BackgroundCount({ count, unit }: { count: number; unit: "session
  * animation, and still under reduced motion. A queue and background work are
  * busy too, but they need nothing from anyone, so their dot holds still.
  */
-export function ActivityChipView({ row, alongsideBackground = false, className }: {
+export function ActivityChipView({ row, alongsideBackground = false, approvalPending = false, questionPending = false, className }: {
   row: AttentionRow;
   alongsideBackground?: boolean;
+  /** True when the session is paused on a tool permission approval rather than a question. */
+  approvalPending?: boolean;
+  /** True when the caller knows a question (not just an approval) is pending. */
+  questionPending?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -108,17 +112,24 @@ export function ActivityChipView({ row, alongsideBackground = false, className }
   // with a known start runs one at all.
   const ticking = activityBadge(row).kind === "working" && !!residentOf(row)?.turnStartedAt;
   const now = useTicker(30_000, ticking);
-  const chip = activityChip(row, now);
+  const chip = activityChip(row, now, { approvalPending });
   if (!chip) return null;
   const badge = activityBadge(row);
   const background = badge.kind === "background" ? badge.background : 0;
+  const queued = badge.kind === "queued" ? badge.queued : 0;
   const title =
     chip.kind === "asking"
-      ? t("the agent is asking you a question")
+      ? approvalPending
+        ? t("waiting for your approval")
+        : questionPending
+          ? t("the agent is asking you a question")
+          : t("the agent is waiting for you")
       : chip.kind === "background"
         ? t(background === 1 ? "1 background task still running" : "{{n}} background tasks still running", { n: background })
         : chip.kind === "queued"
-          ? t("{{n}} messages queued", { n: badge.kind === "queued" ? badge.queued : 0 })
+          ? queued === 1
+            ? t("1 message queued")
+            : t("{{n}} messages queued", { n: queued })
           : t("agent is working");
   return (
     <span
@@ -159,7 +170,15 @@ export function StateCountChip({ kind, count, className }: { kind: "asking" | "w
   if (count !== undefined && count <= 0) return null;
   const name = kind === "asking" ? t("asking you") : t("working");
   const title =
-    count === undefined ? name : kind === "asking" ? t("{{n}} sessions are asking you", { n: count }) : t("{{n}} sessions are working", { n: count });
+    count === undefined
+      ? name
+      : kind === "asking"
+        ? count === 1
+          ? t("1 session is asking you")
+          : t("{{n}} sessions are asking you", { n: count })
+        : count === 1
+          ? t("1 session is working")
+          : t("{{n}} sessions are working", { n: count });
   const text = count === undefined ? name : kind === "asking" ? `${name} ${count}` : String(count);
   return (
     <span
