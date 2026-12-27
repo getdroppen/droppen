@@ -187,7 +187,7 @@ function serverSteps(t: TFunction, linger: boolean): Step[] {
     {
       title: t("Install it"),
       body: t("Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."),
-      action: <CommandLine command={codeInstallCommand(t("<code>"))} testId="install-command" />,
+      action: <CommandLine command={codeInstallCommand("<code>")} testId="install-command" />,
     },
     {
       title: t("Check it is online"),

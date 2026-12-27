@@ -75,11 +75,10 @@ const LINES: readonly CopyRow[] = [
   ["Install it", "安装", "安裝", "インストール"],
   [
     "Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account.",
-    "将 <注册码> 替换为一次性注册码。带上 DROPPEN_CODE 会一步完成安装并加入账号；去掉 DROPPEN_CODE 则仅本地安装、不需要账号。",
-    "將 <註冊碼> 替換為一次性註冊碼。帶上 DROPPEN_CODE 會一步完成安裝並加入帳號；去掉 DROPPEN_CODE 則僅本地安裝、不需要帳號。",
-    "<コード> をワンタイムコードに置き換えて実行します。DROPPEN_CODE を付けるとインストールと同時にアカウントへ参加します。アカウントなしでローカルにだけ入れる場合は DROPPEN_CODE を省いて実行してください。",
+    "将 <code> 替换为一次性注册码。带上 DROPPEN_CODE 会一步完成安装并加入账号；去掉 DROPPEN_CODE 则仅本地安装、不需要账号。",
+    "將 <code> 替換為一次性註冊碼。帶上 DROPPEN_CODE 會一步完成安裝並加入帳號；去掉 DROPPEN_CODE 則僅本地安裝、不需要帳號。",
+    "<code> をワンタイムコードに置き換えて実行します。DROPPEN_CODE を付けるとインストールと同時にアカウントへ参加します。アカウントなしでローカルにだけ入れる場合は DROPPEN_CODE を省いて実行してください。",
   ],
-  ["<code>", "<注册码>", "<註冊碼>", "<コード>"],
 
   ["Check it is online", "确认在线", "確認在線", "オンラインを確認"],
   [
