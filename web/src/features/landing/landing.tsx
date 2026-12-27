@@ -251,7 +251,7 @@ function ProductShowcase() {
               {
                 value: "phone",
                 title: t("Leave the computer, take over on your phone."),
-                body: t("Open {{app}} in a mobile browser. Sessions sync at once, and tasks that wait for your approval stay at the top.", { app: appHost() }),
+                body: t("Open {{app}} in a mobile browser. Sessions sync at once, and the ones waiting for you come first under “needs you”.", { app: appHost() }),
                 shot: "phone-needs-you",
                 alt: t("Droppen on a phone: what needs you, and a session's question"),
                 device: "phones",
