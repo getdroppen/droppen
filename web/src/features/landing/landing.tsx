@@ -488,7 +488,7 @@ function Faq() {
     },
     {
       q: t("Will my code be uploaded?"),
-      a: t("Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub (along with your session list and device status) so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder; interactive terminals are encrypted in transit only and are not stored. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is currently no switch to turn this off: if you do not want a computer's sessions copied, do not add it to an account. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.", {
+      a: t("Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub (along with your session list and device status: its name, versions, AI account names and quotas) so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder; interactive terminals are end-to-end encrypted too, but no copy of them is kept. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is currently no switch to turn this off: if you do not want a computer's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that computer, where you can also delete its encrypted copy on Droppen Hub. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.", {
         free: free.retentionDays,
         pro: pro.retentionDays,
       }),
@@ -535,7 +535,7 @@ function FinalCta({ signup }: { signup: SignupMode }) {
           <ArrowLink {...publicLink(DOWNLOAD_PATH)}>{t("Download Droppen")}</ArrowLink>
         </div>
         <p data-testid="start-local-login-note" className="mx-auto mt-5 max-w-[38em] text-xs leading-5 text-pretty text-muted">
-          {t("The desktop app creates its own local login automatically and never asks for a local password. A command-line install asks you to set a local password for that computer's page, separate from your Droppen account.")}
+          {t("The desktop app creates its own local login automatically and does not ask you to set a local password. A command-line install asks you to set a local password for that computer's page, separate from your Droppen account.")}
         </p>
       </div>
     </Section>

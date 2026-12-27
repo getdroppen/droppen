@@ -241,7 +241,9 @@ test("the Mac App: one download and its requirements; the other platforms are be
   assert.ok(text(off).includes("signing in to Droppen from the app is coming in an update"));
   assert.doesNotMatch(draw("en"), /data-testid="app-sign-in-soon"/);
   assert.match(html, /data-testid="desktop-local-login-note"/);
-  assert.ok(text(html).includes("The desktop app creates its own local login and signs in for you"));
+  assert.ok(text(html).includes("To use it in a browser, choose Open in Browser in its menu-bar or tray menu, or in Settings → Desktop app."));
+  assert.match(html, /data-testid="phone-qr-note"/);
+  assert.ok(text(html).includes("A device already signed in can show a QR code in my devices → add a device so your phone joins with one scan"));
   assert.match(html, /data-testid="cli-local-password-note"/);
   assert.ok(text(html).includes("It protects only Droppen on this device and is separate from your Droppen account."));
 });

@@ -234,11 +234,11 @@ test("the hero is its action, not a screenshot: only supported coding agents are
   assert.ok(en.includes("Droppen is an independent project, not affiliated with or endorsed by Anthropic, OpenAI or Google."));
   assert.ok(
     en.includes(
-      "Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub (along with your session list and device status) so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder; interactive terminals are encrypted in transit only and are not stored.",
+      "Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub (along with your session list and device status: its name, versions, AI account names and quotas) so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder; interactive terminals are end-to-end encrypted too, but no copy of them is kept.",
     ),
   );
-  assert.ok(en.includes("There is currently no switch to turn this off: if you do not want a computer's sessions copied, do not add it to an account."));
-  assert.ok(en.includes("The desktop app creates its own local login automatically and never asks for a local password."));
+  assert.ok(en.includes("There is currently no switch to turn this off: if you do not want a computer's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that computer, where you can also delete its encrypted copy on Droppen Hub."));
+  assert.ok(en.includes("The desktop app creates its own local login automatically and does not ask you to set a local password."));
 });
 
 test("the hero is the first thing on the page: the beta caveat sits in the security section, never above the hero", () => {

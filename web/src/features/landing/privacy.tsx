@@ -77,7 +77,8 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What our servers can see"),
           items: [
             t("Your e-mail address, and when you sign in"),
-            t("If you ask for a sign-in link: when it was asked for, sent and used, and which browser it added. Not the link itself, and no address or browser beside it. Kept for 2 days after the link ran out"),
+            t("If you ask for a sign-in link: when it was asked for, sent and used, and the id of the device it added. This record holds no link, e-mail address, IP address or browser information, and is deleted 2 days after the link runs out"),
+            t("Changes to how you sign in, and each use of a sign-in link: what happened and when. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device we also keep how it first signed in, such as by a link or a QR code"),
             t("Which of your devices are online, when they connect and from which IP address"),
             t("What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to {{days}} days) and the web server in front of the Guangzhou relay do (see below)", { days: PROVIDER_LOG_DAYS }),
             t("How much data moves and when. What we store is padded to fixed sizes; live connections are not, so while our servers carry one they see its timing, its volume and the rhythm of typing in a terminal: roughly when you are working"),
@@ -137,11 +138,11 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         right={{
           title: t("How long we keep it"),
           items: [
-            t("The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Each copy holds recent sessions started through Droppen (including command output and any file contents or diffs shown in them), the session list and device status; interactive terminals are encrypted in transit only and are not stored. Droppen has no key to open these copies, and there is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.", {
+            t("The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Each copy holds recent sessions started through Droppen (including command output and any file contents or diffs shown in them), the session list and device status (its name, versions, AI account names and quotas); interactive terminals are end-to-end encrypted too, but no copy of them is kept. Droppen has no key to open these copies, and there is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that device, where you can also delete its encrypted copy on Droppen Hub. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.", {
               free: PLAN_TABLE.free!.retentionDays,
               pro: PLAN_TABLE.pro!.retentionDays,
             }),
-            t("When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that."),
+            t("When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. The device's own record keeps that it first signed in by a QR code until the device or your account is deleted."),
             t("An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.", { days: UNVERIFIED_ACCOUNT_DAYS }),
           ],
         }}

@@ -59,10 +59,12 @@ how to check them.
   more. The two devices prove to each other that they have the secret, the phone
   stops if the account it is served is not the one in the code, and nothing is
   added before you have compared the check code on both screens and confirmed
-  it. That last step is yours alone: someone who scanned the code before you did
-  gets as far as that question, with another check code. A code works once,
-  within 5 minutes. The phone's page takes it off the address as it opens, but
-  the browser may have noted the address as it was opened in its own history
+  it. That last step is yours alone: anyone else who scans the code while it
+  works sees your e-mail address and, if they join with it before you do, your
+  account's list of devices for up to 15 minutes. They see no session, and
+  nobody is added unless you confirm that the check codes match. A code works
+  once, within 5 minutes. The phone's page takes it off the address as it opens,
+  but the browser may have noted the address as it was opened in its own history
   ([passkeys.md](passkeys.md), §3.11, in Chinese).
 - **Content is end-to-end encrypted.** Devices control a computer over a Noise
   channel, through a Droppen relay that only forwards its ciphertext or over a
@@ -76,11 +78,13 @@ how to check them.
     its AAGUID, and the name you gave it), the plan (and the invite it came
     with, if any), and the usage it is counted on (bytes stored and
     transferred);
-  - a record of the last 30 days' changes to how you sign in: which change,
-    from which device, and the passkey's name; and that a link sent by e-mail
-    signed someone in;
-  - for a sign-in link you ask for: that it was asked for, sent and used, when,
-    and which device registered with it, until some days after it ran out;
+  - a record of changes to how you sign in, and each use of a link sent by
+    e-mail: which change, from which device, and the passkey's name. Devices
+    show the last 30 days; older entries are deleted when the next one is
+    written, or with your account;
+  - for a sign-in link you ask for: when it was asked for, sent and used, and
+    the id of the device it added (holding no link, e-mail address, IP address
+    or browser information), until 2 days after it ran out;
   - the IP address of every request and connection (its rate limits are keyed
     on it);
   - the User-Agent of every request, of which it keeps only a short name for
@@ -91,9 +95,10 @@ how to check them.
     secret, which device made it, when, and which device registered with it, for
     2 days after it ran out;
   - each device's and computer's random id and public keys, when it was
-    registered and last seen, when a computer went online or offline, which
-    relays it is on and its round trip to each (a rough location), and the
-    version and protocol features the local program declares;
+    registered and last seen, how it first signed in (such as by a link or a QR
+    code), when a computer went online or offline, which relays it is on and
+    its round trip to each (a rough location), and the version and protocol
+    features the local program declares;
   - the device chain: which devices belong to the account, which of them run
     AI, which device added which, and which computer is the account's main
     device;

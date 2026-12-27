@@ -135,6 +135,12 @@ const LINES: readonly CopyRow[] = [
     "控制端無需安裝應用程式：任何現代瀏覽器均可直接存取。",
     "操作側にアプリのインストールは不要：モダンブラウザからそのまま利用できます。",
   ],
+  [
+    "A device already signed in can show a QR code in my devices → add a device so your phone joins with one scan, or set up any browser below:",
+    "已登录的设备可以在「我的设备 → 添加设备」里显示二维码，手机一扫就能进；或者按下面两步在任意浏览器里登录：",
+    "已登入的裝置可以在「我的裝置 → 新增裝置」裡顯示 QR 碼，手機一掃就能進；或者按下面兩步在任意瀏覽器裡登入：",
+    "サインイン済みのデバイスで「マイデバイス → デバイスを追加」から QR コードを表示すれば、スマートフォンで読み取るだけで参加できます。ほかのブラウザで設定する場合は以下の手順です：",
+  ],
 
   ["Manage your installation", "管理安装", "管理安裝", "インストールの管理"],
   [
@@ -282,10 +288,10 @@ const LINES: readonly CopyRow[] = [
   ],
   ["Headless server or terminal?", "无屏服务器或命令行？", "無螢幕伺服器或指令行？", "ヘッドレスサーバーやコマンドライン？"],
   [
-    "The desktop app creates its own local login and signs in for you (it does not ask for a local password). To open it in a browser or set up your own local login, use Open in Browser and Settings → Access.",
-    "桌面应用会自动生成本地登录并为你登录（不会让你设本地密码）。想在浏览器里打开或自行创建本地登录，请用「在浏览器中打开」并前往「设置 → 访问」。",
-    "桌面應用程式會自動產生本地登入並為你登入（不會讓你設本地密碼）。想在瀏覽器裡打開或自行建立本地登入，請用「在瀏覽器中打開」並前往「設定 → 存取」。",
-    "デスクトップアプリは独自のローカルログインを自動生成してサインインします（ローカルパスワードは求めません）。ブラウザで開いたり自分のローカルログインを作ったりするには、「ブラウザで開く」から「設定 → アクセス」を使ってください。",
+    "The desktop app creates its own local login and signs in for you (it does not ask you to set a local password). To use it in a browser, choose Open in Browser in its menu-bar or tray menu, or in Settings → Desktop app. To make your own local login, open Settings → Access on that browser page.",
+    "桌面应用会自动创建本地登录并为你登录（不会让你设本地密码）。要在浏览器里使用，请在菜单栏或托盘菜单、或「设置 → 桌面应用」中选择「在浏览器中打开」；要自行创建本地登录，请在那张浏览器页面里打开「设置 → 访问」。",
+    "桌面應用程式會自動建立本地登入並為你登入（不會讓你設本地密碼）。要在瀏覽器裡使用，請在選單列或系統匣選單、或「設定 → 桌面應用程式」中選擇「在瀏覽器中打開」；要自行建立本地登入，請在那張瀏覽器頁面裡開啟「設定 → 存取」。",
+    "デスクトップアプリは独自のローカルログインを自動作成してサインインします（ローカルパスワードの設定は求めません）。ブラウザで使うには、メニューバーかトレイのメニュー、または「設定 → デスクトップアプリ」から「ブラウザで開く」を選びます。独自のローカルログインを作るには、そのブラウザページで「設定 → アクセス」を開いてください。",
   ],
   [
     "macOS 13 or later · Apple silicon and Intel",

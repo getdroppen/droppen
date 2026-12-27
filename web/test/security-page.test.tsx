@@ -187,7 +187,8 @@ test("only what ships is described as live: the renewal is in testing, a passkey
   // On by default only for a passkey added on a full device (with PRF); the sign-up passkey only once switched on.
   assert.ok(words.includes("when you add one on a full device it does, unless you untick that (it needs a passkey that supports PRF); the passkey you signed up with does only once you switch it on"));
   assert.ok(words.includes("no app writes such a slot"));
-  assert.ok(words.includes("A record of the last 30 days' changes to how you sign in"));
+  assert.ok(words.includes("A record of changes to how you sign in, and that a sign-in link was used"));
+  assert.ok(words.includes("For a sign-in link or a QR code that lets a phone join"));
   assert.ok(words.includes("A passkey holds no encryption key and unlocks none: a slot only lets a device ask."));
   // No e-mail recovery, password reset or start-over exists.
   assert.doesNotMatch(words, /e-mail recovery|gets you back into the account|password reset/i);
@@ -196,11 +197,14 @@ test("only what ships is described as live: the renewal is in testing, a passkey
   assert.doesNotMatch(words, /will be published|available on request|until the repository is public/i);
   assert.ok(words.includes("Internal security reviews only; no external audit yet."));
   assert.ok(words.includes("A device you already have can show a QR code for your phone's camera."));
+  assert.ok(words.includes("Anyone else who scans it while it works sees your e-mail address and, if they join with it before you do, your account's list of devices for up to 15 minutes."));
   assert.ok(words.includes("A link sent by e-mail signs in the same way, for whoever forgot the password (Hub)"));
+  assert.ok(words.includes("Signing in alone opens no session in a new browser."));
   assert.ok(words.includes("A stolen password, passkey or mailbox"));
-  assert.ok(words.includes("Stolen recovery words, and your password or mailbox"));
-  assert.ok(words.includes("interactive terminals are encrypted in transit only and are not stored."));
-  assert.ok(words.includes("There is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account."));
+  assert.ok(words.includes("Without such a browser: read or delete data"));
+  assert.ok(words.includes("Stolen recovery words, and your password, a passkey or your mailbox"));
+  assert.ok(words.includes("interactive terminals are end-to-end encrypted too, but no copy of them is kept."));
+  assert.ok(words.includes("There is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that device, where you can also delete its encrypted copy on Droppen Hub."));
   assert.match(words, /Droppen is in beta\. Its encryption design has had internal security reviews, not an external audit\./);
   for (const claim of [/unhackable/i, /zero risk/i, /\baudited\b/i, /military[- ]grade/i, /100% secure/i, /is open[- ]source/i, /are open[- ]source/i]) assert.doesNotMatch(words, claim);
 });

@@ -19,9 +19,13 @@ export function ThreatsSection() {
       t("**Anything you can do on that device**, including reading its identity seed and acting as it, and **control the devices that run AI that let it in**, until it is removed or added again."),
       t("- **Read streams of devices that never let it control them**\n- **Sign chain entries or hold the user key** (it is never a full device)"),
     ],
-    [t("A stolen password, passkey or mailbox"), t("- **Use the service and see the account and its devices**\n- **Register devices of its own**, which cannot join without a full device\n- With a passkey that may let devices join, **add one as a pending device**, which every device announces\n- With your mailbox, **sign in with a link**, which every full device announces. In a browser of yours that signed out and still has its keys, that shows your sessions at once"), t("**Read or delete data**, or **take over a device**: a sign-in session sees only the account, its devices and the chain, and a device the chain does not list as active gets only ciphertext.")],
     [
-      t("Stolen recovery words, and your password or mailbox"),
+      t("A stolen password, passkey or mailbox"),
+      t("- **Use the service and see the account and its devices**\n- **Register devices of its own**, which cannot join without a full device\n- With a passkey that may let devices join, **add one as a pending device**, which every device announces\n- With your mailbox, **sign in with a link**, which every full device announces (Hub)\n- With any of these and a browser of yours that signed out but still has its keys, **see your sessions at once**"),
+      t("Without such a browser: **read or delete data**, or **take over a device**: a sign-in session sees only the account, its devices and the chain, and a device the chain does not list as active gets only ciphertext."),
+    ],
+    [
+      t("Stolen recovery words, and your password, a passkey or your mailbox"),
       t("**Hold the keys to all history at once**. A device that joins with the words is pending: an honest Droppen Hub does not serve it the stored copies until it is approved or activates itself (Hub); a compromised Hub can serve them at once ([[3.4|t3-4]])."),
       t("**Control a device that runs AI or sign entries** for **24 hours** unless a full device approves; meanwhile every device warns, and any full device can veto."),
     ],

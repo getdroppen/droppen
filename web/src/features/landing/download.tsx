@@ -96,7 +96,7 @@ function AppDownload({
   }
   const desktopLoginNote = (
     <p data-testid="desktop-local-login-note" className="text-xs leading-5 text-muted">
-      {t("The desktop app creates its own local login and signs in for you (it does not ask for a local password). To open it in a browser or set up your own local login, use Open in Browser and Settings → Access.")}
+      {t("The desktop app creates its own local login and signs in for you (it does not ask you to set a local password). To use it in a browser, choose Open in Browser in its menu-bar or tray menu, or in Settings → Desktop app. To make your own local login, open Settings → Access on that browser page.")}
     </p>
   );
   if (linuxPrimary && availability.linux) {
@@ -345,6 +345,9 @@ function BrowserSection() {
       <span id="phone" aria-hidden="true" className="block scroll-mt-14" />
       <div className={cn(COLUMN, "py-12 max-md:py-10")}>
         <SectionHead title={t("Use it on any other device")} lead={t("Nothing to install: any browser works.")} className="pb-7" />
+        <p data-testid="phone-qr-note" className="mx-6 mb-5 max-w-[44rem] text-sm leading-6 text-muted max-md:mx-4">
+          {t("A device already signed in can show a QR code in my devices → add a device so your phone joins with one scan, or set up any browser below:")}
+        </p>
         <div className="mx-6 max-md:mx-4">
           <Steps testId="phone-steps" items={steps} />
         </div>
