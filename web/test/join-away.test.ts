@@ -13,6 +13,7 @@ import { CONFIRM_MS, JoinOffer, type JoinOfferDeps, type JoinOfferState } from "
 import type { JoinPhone, JoinPhoneState } from "../src/lib/hub/join-phone.js";
 import { browserOf, browserStorage, HUB_ORIGIN } from "./fake-keys-hub.js";
 import { JoinHub, scan } from "./fake-join-codes.js";
+import { turn } from "./turn.js";
 
 const SECOND = 1_000;
 const MIN = 60 * SECOND;
@@ -21,23 +22,6 @@ const running: { close?(): void; stop?(): void }[] = [];
 afterEach(() => {
   for (const r of running.splice(0)) (r.close ?? r.stop)?.call(r);
 });
-
-/** The cryptography under way, which runs on threads of its own. */
-let busy = 0;
-{
-  const subtle = Object.getPrototypeOf(crypto.subtle) as Record<string, (...args: unknown[]) => Promise<unknown>>;
-  for (const name of ["digest", "sign", "verify", "encrypt", "decrypt", "deriveBits", "deriveKey", "importKey", "exportKey", "generateKey", "wrapKey", "unwrapKey"]) {
-    const call = subtle[name]!;
-    subtle[name] = function (...args) {
-      busy++;
-      return call.apply(this, args).finally(() => busy--);
-    };
-  }
-}
-/** What is under way done, the cryptography too, with no time going by on the tests' clock. */
-async function turn(): Promise<void> {
-  for (let idle = 0; idle < 3; idle = busy > 0 ? 0 : idle + 1) await new Promise((r) => setImmediate(r));
-}
 
 type Fate = "gone" | "hangs" | "unwell" | null;
 

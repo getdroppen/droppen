@@ -12,6 +12,7 @@ import type { JoinPhone } from "../src/lib/hub/join-phone.js";
 import { DELIVERY_TIMEOUT_MS } from "../src/lib/hub/pairing.js";
 import { JOIN_CODE_TTL_MS } from "../fixtures/join-codes.js";
 import { JoinHub, scan } from "./fake-join-codes.js";
+import { turn } from "./turn.js";
 
 const MIN = 60_000;
 const NIGHT = 10 * 60 * MIN;
@@ -22,22 +23,6 @@ const running: { close?(): void; stop?(): void }[] = [];
 afterEach(() => {
   for (const r of running.splice(0)) (r.close ?? r.stop)?.call(r);
 });
-
-/** The clock on the wall, whatever the tests' own says. */
-const real = { setTimeout: globalThis.setTimeout, now: performance.now.bind(performance) };
-
-/** What is under way done, as far as it needs no timer and no cryptography. */
-const flush = async (turns = 3) => {
-  for (let i = 0; i < turns; i++) await new Promise((r) => setImmediate(r));
-};
-
-/** `holds`, with no time going by on the tests' clock: what waits on the cryptography, which runs on threads of its own, takes as long as the machine is busy. */
-async function comes(holds: () => boolean, what: string): Promise<void> {
-  for (const end = real.now() + 5_000; !holds(); ) {
-    if (real.now() > end) assert.fail(`waited for ${what}`);
-    await new Promise((r) => real.setTimeout(r, 2));
-  }
-}
 
 /** A page and its hub on a clock the test winds. */
 async function night(t: TestContext) {
@@ -52,12 +37,12 @@ async function night(t: TestContext) {
   const from = hub.sent.length;
   /** The computer's requests, so far (`what`: the ones that start so), under every session it had. */
   const asked = (what = "") => hub.sent.slice(from).filter((s) => s.startsWith(what) && s.includes(`Bearer ds-${computer.deviceId}`)).length;
-  /** `ms` go by, a second at a time — or until `done`. `both`: the phone has work to do too, whose cryptography gets the time it takes. */
-  const pass = async (ms: number, done = () => false, both = false) => {
+  /** `ms` go by, a second at a time, each with all it brings done before the next — or until `done`. */
+  const pass = async (ms: number, done = () => false) => {
     for (let at = 0; at < ms; at += 1_000) {
       if (done()) return at;
       t.mock.timers.tick(1_000);
-      await (both ? new Promise((r) => real.setTimeout(r, 15)) : flush());
+      await turn();
     }
     return ms;
   };
@@ -84,7 +69,7 @@ async function scanned(n: Awaited<ReturnType<typeof night>>): Promise<JoinPhone>
   const phone = n.phoneOf(scan(n.offer));
   await phone.look();
   await phone.join();
-  await n.pass(MIN, () => n.offer.state.kind === "confirm", true);
+  await n.pass(MIN, () => n.offer.state.kind === "confirm");
   assert.equal(n.offer.state.kind, "confirm");
   return phone;
 }
@@ -118,7 +103,7 @@ test("a page nobody looks at asks an eighth as often, and at once as somebody do
   const hiddenFor = n.asked("GET");
   assert.ok(hiddenFor >= 10 && hiddenFor <= (4 * MIN) / (8 * POLL_MS) + 2, `${hiddenFor}`);
   n.look(false);
-  await flush();
+  await turn();
   assert.equal(n.asked("GET"), hiddenFor + 1);
 });
 
@@ -136,7 +121,7 @@ test("the codes left uncompared: over before the phone stops waiting, the code t
   assert.ok(n.asked() - compare <= (CONFIRM_MS / POLL_MS) * 1.25 + 10, `${n.asked() - compare}`);
   await offer.add();
   assert.deepEqual(offer.state, { kind: "over", why: "waited" });
-  await n.pass(MIN, () => phone.state.kind === "stopped", true);
+  await n.pass(MIN, () => phone.state.kind === "stopped");
   assert.ok(phone.state.kind === "stopped" && phone.state.why === "cancelled", JSON.stringify(phone.state));
   await n.computer.sync();
   assert.equal(n.computer.chain!.devices.size, 1);
@@ -152,7 +137,7 @@ test("a computer that slept past the phone's wait: the click that wakes it signs
   t.mock.timers.setTime(Date.now() + CONFIRM_MS + 1);
   await n.offer.add();
   assert.deepEqual(n.offer.state, { kind: "over", why: "waited" });
-  await flush();
+  await turn();
   await n.computer.sync();
   assert.equal(n.computer.chain!.devices.size, 1);
   assert.equal(n.asked("DELETE"), 1);
@@ -178,7 +163,8 @@ test("added from another device while this page was left: in the account, not �
   const bytes = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
   await n.computer.append({ type: "addDevice3", device: { id: device, signKey: bytes(sign), dhKey: bytes(dh), flags: { host: false, admin: true } } });
   await n.pass(CONFIRM_MS, () => n.offer.state.kind !== "confirm");
-  await comes(() => n.offer.state.kind === "inChain", "the hub's word on it");
+  await turn();
+  assert.equal(n.offer.state.kind, "inChain", "by the hub's word on it");
   assert.deepEqual(n.offer.state, { kind: "inChain", device });
 });
 
@@ -214,7 +200,7 @@ test("a phone that registered and says nothing, for as long as it may: asked aft
   assert.equal(n.offer.state.kind, "scanned");
   assert.ok(n.asked() - before <= 400, `${n.asked() - before}`);
   n.gone(null);
-  await n.pass(20_000, () => n.offer.state.kind === "confirm", true);
+  await n.pass(20_000, () => n.offer.state.kind === "confirm");
   // Then the longest wait for an answer, and a night of "not mine" that does not get through.
   const most = n.asked() + (CONFIRM_MS / POLL_MS) * 1.25 + NIGHT / REJECT_BACKOFF_MS;
   t.diagnostic(`asked ${n.asked()}; at most ${most}`);
@@ -237,12 +223,13 @@ test("“not mine”, the hub gone all night: asked for less and less often; bac
   // Back, and gone again for the answer.
   n.gone((request) => request === "DELETE /v1/join-codes/jc-1");
   n.online();
-  await comes(() => offer.state.kind === "rejectFailed", "the second try to fail");
+  await turn();
+  assert.equal(offer.state.kind, "rejectFailed", "the second try failed");
   assert.equal(n.asked("DELETE"), 2);
   const failed = n.asked();
   await n.pass(NIGHT);
   n.online();
-  await flush();
+  await turn();
   assert.equal(n.asked(), failed, "nothing is asked for it by itself any more");
   n.gone(null);
   await offer.reject();
@@ -264,10 +251,11 @@ test("back while a question is still out: asked again as soon as that one has fa
   await n.pass(REJECT_BACKOFF_MS + 1_000, () => n.asked("GET") > before);
   assert.equal(n.asked("GET"), before + 1);
   n.online();
-  await flush();
+  await turn();
   n.gone(null);
   fail();
-  await comes(() => offer.state.kind === "rejected", "“not mine” to be done, with no time going by");
+  await turn();
+  assert.equal(offer.state.kind, "rejected", "“not mine” is done, with no time gone by");
 });
 
 test("the longest a code can take, with nobody there: every step to its end — no more requests than is said", async (t) => {
@@ -280,12 +268,13 @@ test("the longest a code can take, with nobody there: every step to its end — 
   const phone = n.phoneOf(scan(n.offer));
   await phone.look();
   const joining = phone.join();
-  await comes(() => n.hub.joins.last!.state !== "waiting", "the code to be used, in the time it has left");
+  await turn();
+  assert.equal(n.hub.joins.last!.state, "redeemed", "used in the time it has left");
   await n.pass(SCANNED_MS - 20_000);
   assert.equal(n.offer.state.kind, "scanned");
   go();
   await joining;
-  await n.pass(20_000, () => n.offer.state.kind === "confirm", true);
+  await n.pass(20_000, () => n.offer.state.kind === "confirm");
   assert.equal(n.offer.state.kind, "confirm");
   await n.pass(NIGHT);
   assert.deepEqual(n.offer.state, { kind: "over", why: "waited" });

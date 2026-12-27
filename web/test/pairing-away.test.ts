@@ -9,26 +9,10 @@ import type { CloudAccount } from "../src/lib/hub/account.js";
 import { HubApi, HubApiError } from "../src/lib/hub/api.js";
 import { candidateFromOffer, DELIVERY_TIMEOUT_MS, PairingResponder, runCodeInitiator } from "../src/lib/hub/pairing.js";
 import { FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
+import { turn } from "./turn.js";
 
 const SECOND = 1_000;
 const MIN = 60 * SECOND;
-
-/** The cryptography under way, which runs on threads of its own. */
-let busy = 0;
-{
-  const subtle = Object.getPrototypeOf(crypto.subtle) as Record<string, (...args: unknown[]) => Promise<unknown>>;
-  for (const name of ["digest", "sign", "verify", "encrypt", "decrypt", "deriveBits", "deriveKey", "importKey", "exportKey", "generateKey", "wrapKey", "unwrapKey"]) {
-    const call = subtle[name]!;
-    subtle[name] = function (...args) {
-      busy++;
-      return call.apply(this, args).finally(() => busy--);
-    };
-  }
-}
-/** What is under way done, with no time going by on the tests' clock. */
-async function turn(): Promise<void> {
-  for (let idle = 0; idle < 3; idle = busy > 0 ? 0 : idle + 1) await new Promise((r) => setImmediate(r));
-}
 
 const made: PairingResponder[] = [];
 afterEach(() => {

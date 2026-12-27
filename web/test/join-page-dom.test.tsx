@@ -562,9 +562,10 @@ test("a phone that waits for a device no longer there: a new code from it, scann
     await reaches(offer, "confirm");
     const waited = loadSession()!;
     if (hears !== "before the new code is scanned") asleep = new Promise((resolve) => (wake = resolve));
+    // (No `act` in here: one that begins or ends inside another's is counted wrong by React, and then nothing is drawn any more, in the tests after this one either.)
     const heard = async () => {
       wake();
-      for (const end = Date.now() + 5_000; first.state.kind !== "stopped" && Date.now() < end; ) await act(async () => sleep(5));
+      for (const end = Date.now() + 5_000; first.state.kind !== "stopped" && Date.now() < end; ) await sleep(5);
       assert.equal(first.state.kind, "stopped", what);
     };
 
@@ -589,16 +590,16 @@ test("a phone that waits for a device no longer there: a new code from it, scann
 
     await open(hub, next.state.link, { store });
     await reach("ask");
-    if (hears === "as the new question is up") await heard();
+    if (hears === "as the new question is up") await act(heard);
     if (hears === "as the phone registers again") hub.gate = async (request) => void (request === "POST /v1/devices" && ((hub.gate = null), await heard()));
     await click(at("join-go"));
     await reach("check");
     const asks = await reaches(next, "confirm");
     assert.equal(at("join-check-code")!.dataset.code, asks.fingerprint, what);
-    if (hears === "as the new check code is up") await heard();
+    if (hears === "as the new check code is up") await act(heard);
     await act(async () => next.add());
     for (const end = Date.now() + 8_000; went.joined.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
-    if (hears === "once the phone is in") await heard();
+    if (hears === "once the phone is in") await act(heard);
     await act(async () => sleep(20));
     assert.equal(went.joined.length, 1, what);
     const session = went.joined.pop()!;
