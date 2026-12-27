@@ -11,6 +11,7 @@ import type { components as hubComponents, paths as hubPaths } from "@/api/hub-s
 import { decodeEntry, decodeFrame, encodeFrame, fromHex, hex } from "@/lib/e2e";
 import { HUB_NO_CHANNELS } from "@/lib/hub/link";
 import type { SocketLike } from "@/lib/hub/socket-link";
+import { FakeJoinCodes } from "./join-codes";
 import { createTypedRouter, type TypedRouter } from "./typed-router";
 import { createDiagnosticLog } from "./diagnostics";
 import type { MockDiagnostic, MockDiagnosticKind } from "./mock-transport";
@@ -64,6 +65,8 @@ export interface MockHubState {
 export interface MockHubHandle {
   readonly state: MockHubState;
   readonly router: TypedRouter<hubPaths>;
+  /** The codes a phone joins by, to run out, switch off or answer otherwise. */
+  readonly joinCodes: FakeJoinCodes;
   readonly origin: string;
   readonly httpOrigin: string;
   fetch(input: string, init?: RequestInit): Promise<Response>;
@@ -193,40 +196,32 @@ function syntheticLatestRelease(version: string): Response {
   });
 }
 
-/**
- * Count active chain members matching `rh-hub/src/usage.rs:chain_counts`:
- * - `devices`: active devices (hosts included; pending recovery/passkey joins and removed devices excluded).
- * - `hosts`: active devices with `host === true`.
- */
-export function chainActiveCounts(
-  chainHex: readonly string[],
-): { devices: number; hosts: number } | null {
-  if (chainHex.length === 0) return null;
-  const records = new Map<
-    string,
-    { status: "active" | "pending" | "removed"; host: boolean; viaPasskey?: string }
-  >();
+type ChainMember = { status: "active" | "pending" | "removed"; host: boolean; admin: boolean; viaPasskey?: string };
+
+/** The chain's devices as its entries leave them (unverified: the preview's own chain). */
+function chainMembers(chainHex: readonly string[]): Map<string, ChainMember> {
+  const records = new Map<string, ChainMember>();
   for (const entryHex of chainHex) {
     const entry = decodeEntry(fromHex(entryHex));
     const a = entry.draft.action;
     switch (a.type) {
       case "genesis":
-        records.set(a.device.id, { status: "active", host: false });
+        records.set(a.device.id, { status: "active", host: false, admin: true });
         break;
       case "genesis3":
-        records.set(a.device.id, { status: "active", host: a.device.flags.host });
+        records.set(a.device.id, { status: "active", ...a.device.flags });
         break;
       case "addDevice":
-        records.set(a.device.id, { status: "active", host: false });
+        records.set(a.device.id, { status: "active", host: false, admin: a.device.full });
         break;
       case "addMachine":
-        records.set(a.machine.id, { status: "active", host: true });
+        records.set(a.machine.id, { status: "active", host: true, admin: false });
         break;
       case "recoveryJoin":
-        records.set(a.device.id, { status: "pending", host: false });
+        records.set(a.device.id, { status: "pending", host: false, admin: true });
         break;
       case "recoveryJoin3":
-        records.set(a.device.id, { status: "pending", host: a.device.flags.host });
+        records.set(a.device.id, { status: "pending", ...a.device.flags });
         break;
       case "addDevice3":
         if (entry.draft.signer.type === "passkey") {
@@ -234,9 +229,9 @@ export function chainActiveCounts(
           for (const rec of records.values()) {
             if (rec.viaPasskey === slot && rec.status === "pending") rec.status = "removed";
           }
-          records.set(a.device.id, { status: "pending", host: false, viaPasskey: slot });
+          records.set(a.device.id, { status: "pending", host: false, admin: a.device.flags.admin, viaPasskey: slot });
         } else {
-          records.set(a.device.id, { status: "active", host: a.device.flags.host });
+          records.set(a.device.id, { status: "active", ...a.device.flags });
         }
         break;
       case "approveDevice":
@@ -251,6 +246,11 @@ export function chainActiveCounts(
         if (rec && rec.status === "active") rec.host = a.host;
         break;
       }
+      case "setAdmin": {
+        const rec = records.get(a.id);
+        if (rec && rec.status === "active") rec.admin = a.admin;
+        break;
+      }
       case "removeDevice":
       case "removeMachine":
       case "removeDevice3": {
@@ -262,6 +262,25 @@ export function chainActiveCounts(
         break;
     }
   }
+  return records;
+}
+
+/** Whether `device` manages the account now (rh-hub's `device_current_full`). */
+function managesAccount(chainHex: readonly string[], device: string): boolean {
+  const member = chainMembers(chainHex).get(device);
+  return member?.status === "active" && member.admin;
+}
+
+/**
+ * Count active chain members matching `rh-hub/src/usage.rs:chain_counts`:
+ * - `devices`: active devices (hosts included; pending recovery/passkey joins and removed devices excluded).
+ * - `hosts`: active devices with `host === true`.
+ */
+export function chainActiveCounts(
+  chainHex: readonly string[],
+): { devices: number; hosts: number } | null {
+  if (chainHex.length === 0) return null;
+  const records = chainMembers(chainHex);
   let devices = 0;
   let hosts = 0;
   for (const rec of records.values()) {
@@ -508,16 +527,37 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     /^Bearer preview-(?:dev|session)-(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ??
     state.devices[0]?.id ??
     "d-browser-mac";
-  /** As the real hub: a change of the password signs out every device still waiting to be added, for good. */
-  const signOutWaiting = () => {
+  /** As the real hub: a change of the password signs out every device still waiting to be added, for good (`only`: one turned away). */
+  const signOutWaiting = (only?: string) => {
     for (const device of state.devices) {
-      if (device.in_chain || device.removed_ms) continue;
+      if (device.in_chain || device.removed_ms || (only !== undefined && device.id !== only)) continue;
       device.removed_ms = Date.now();
       device.online = false;
       for (const [id, pairing] of state.pairings) if (pairing.device === device.id) state.pairings.delete(id);
     }
   };
   const signedOut = (device: string) => state.devices.some((d) => d.id === device && !d.in_chain && !!d.removed_ms);
+  const inChain = (device: string) => state.devices.some((d) => d.id === device && d.in_chain);
+  let joinSessions = 0;
+  /** Login sessions of codes that ended with them. */
+  const endedLogins = new Set<string>();
+  const joinCodes = new FakeJoinCodes({
+    now: () => Date.now(),
+    account: () => ({ id: state.account, email: state.email.address, verified: state.email.verified }),
+    full: (device) => managesAccount(state.chain, device),
+    inChain,
+    // `askProof`: this device signed in too long ago. The password, if there is one, or any passkey proves who it is.
+    proves: (_device, body) => {
+      if (!joinCodes.askProof) return null;
+      if (!body.current_password && !body.passkey) return "reauth_required";
+      if (body.current_password && body.current_password !== state.password) return "reauth_failed";
+      joinCodes.askProof = false;
+      return null;
+    },
+    login: () => ({ token: `preview-join-${++joinSessions}`, expiresMs: Date.now() + 900_000 }),
+    endLogin: (token) => void endedLogins.add(token),
+    revoke: (device) => signOutWaiting(device),
+  });
   /** Who each mail is for: a device reads its own only. */
   const mailFor = new Map<number, string>();
   const tellSignInChange = (change: hubComponents["schemas"]["SignInChange"]) => {
@@ -687,6 +727,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     const had = state.passkeys.password;
     state.passkeys.password = true;
     state.password = body.password;
+    joinCodes.voidAll();
     signOutWaiting();
     tellSignInChange({
       id: nextChangeId++,
@@ -701,6 +742,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
   router.on("delete", "/v1/password", () => {
     state.passkeys.password = false;
     state.password = null;
+    joinCodes.voidAll();
     signOutWaiting();
     return { password: false };
   });
@@ -927,8 +969,9 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     }
 
     const req = new Request(dispatchUrl, init);
-    if (req.headers.has("authorization") && signedOut(callerOf(req))) return hubErrorResponse(401, { error: "unauthorized", message: "sign in first" });
-    return router.handle(req);
+    const bearer = req.headers.get("authorization")?.replace(/^Bearer /i, "");
+    if (bearer !== undefined && (endedLogins.has(bearer) || signedOut(callerOf(req)))) return hubErrorResponse(401, { error: "unauthorized", message: "sign in first" });
+    return joinCodes.around(req, callerOf(req), () => router.handle(req));
   };
 
   const makeSocket = (_url: string): SocketLike => {
@@ -944,6 +987,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
   return {
     state,
     router,
+    joinCodes,
     origin: PREVIEW_HUB_ORIGIN,
     httpOrigin: PREVIEW_HUB_HTTP_ORIGIN,
     fetch: fetchImpl,

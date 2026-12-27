@@ -530,10 +530,7 @@ export const NOTICES_PATH = "/THIRD_PARTY_NOTICES.txt";
 
 export const SOURCE_URL = "https://github.com/getdroppen/droppen";
 
-export const SECURITY_EMAIL = "security@droppen.app";
-
-/** The privacy contact, for removals and requests about data (the owner's word, 2026-10-23). */
-export const PRIVACY_EMAIL = "privacy@droppen.app";
+export { PRIVACY_EMAIL, SECURITY_EMAIL } from "./contacts";
 
 const PAGE_WIDE = "mx-auto w-full max-w-[72rem]";
 

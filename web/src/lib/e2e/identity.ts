@@ -35,7 +35,8 @@ export function parseEnrollCode(text: string): EnrollCode {
   return { accountFingerprint: fp, secret };
 }
 
-async function hmac(secret: Uint8Array, data: Uint8Array): Promise<Bytes> {
+/** HMAC-SHA256 under a code's secret (an enrollment code's here, a join code's in `join-code.ts`). */
+export async function hmac(secret: Uint8Array, data: Uint8Array): Promise<Bytes> {
   const key = await crypto.subtle.importKey("raw", copy(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, copy(data)));
 }

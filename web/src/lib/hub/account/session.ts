@@ -6,7 +6,7 @@
  * refusals (`CloudAccount` documents the methods it hands to these).
  */
 import { type ChainState, type DeviceKeys, DeviceKeysUnreadable, hex, type KeyStore, loadDeviceKeys, signHubLogin } from "@/lib/e2e";
-import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubApiError, type HubSession } from "../api";
+import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubApiError, hubErrorKind, type HubSession } from "../api";
 import { ClockSkewBackoff, clockSkewInfoFromError, isClockSkewError, noteAccountClockSkew } from "../clock-skew";
 import {
   type AccountStorage,
@@ -27,7 +27,7 @@ import type { AccountBasics, AccountNote } from "./basics";
 import { type Refusal, refusalOf, type Standing } from "./devices";
 import { AccountError, KeysUnreadableError } from "./errors";
 import { AccountStopped, assertLive, type Gate, gatedStorage } from "./gate";
-import { AccountLife, defaultLifeHints, endLife, type LifeHints, mayResumeLife, resumeLife, startLife } from "./life";
+import { AccountLife, defaultLifeHints, endLife, type LifeHints, mayResumeLife, resumeLife, SignedInElsewhere, type SignInPlace, startLife } from "./life";
 import { RENEW_MARGIN_MS, RENEW_RETRY_MS, SECOND_REFUSAL_MS } from "./limits";
 
 /** What device session management reads of the account beyond its basics. */
@@ -250,8 +250,25 @@ export interface OpenAccountOptions {
    * open its keys" screen. Never on its own.
    */
   replaceUnreadableKeys?: boolean;
+  /**
+   * What the sign-in may take the place of (a sign-in link's: it may come long
+   * after the person chose it). With somebody else signed in here by then it
+   * fails with `SignedInElsewhere`, and what they signed in with stays as it
+   * is. Not given, it takes the place of whatever is there.
+   */
+  place?: SignInPlace;
   /** The waits between reads of a key store that did not give the device keys (`DEVICE_KEYS_RETRY_MS`; tests). */
   keyReadRetryMs?: readonly number[];
+  /**
+   * The login session registers one new device and no other, whatever this
+   * browser was in the account before (a join code's: `join-phone.ts`).
+   * `insteadOf`: the device it was then, if any, which goes along as the one
+   * the new one takes the place of (`replaces`); any other id noted here is
+   * the new one, registered by an earlier try.
+   */
+  newDevice?: { insteadOf: string | null };
+  /** Handed the account as it is made, before the hub is asked anything for it, and the sign-in it opens into: opening may fail after, and whoever asked for it has it to stop and undo (`join-before.ts`). */
+  opening?: (account: OpenableAccount, life: AccountLife) => void;
   /** Where the account hears that another page may have ended its sign-in (`AccountLife`; `null`: none). Defaults to the browser's, with `localStorage`. */
   lifeHints?: LifeHints | null;
 }
@@ -269,7 +286,7 @@ export async function openAccount<T extends OpenableAccount>(
   store: KeyStore,
   opts: OpenAccountOptions,
   create: (own: HubSession, id: string, keys: DeviceKeys, storage: AccountStorage, life: AccountLife) => { account: T; session: AccountSession },
-  mayRegisterAfresh = true,
+  mayRegisterAfresh = !opts.newDevice,
 ): Promise<T> {
   const storage = opts.storage ?? defaultStorage();
   const loginToken = session.device ? null : session.token;
@@ -278,6 +295,15 @@ export async function openAccount<T extends OpenableAccount>(
   const signedOut = () => new AccountError("refused", "sign in again: this browser was signed out after it kept that session");
   const kept = loginToken ? null : await mayResumeLife(store, session.account, storage);
   if (!loginToken && !kept) throw signedOut();
+  // Asked before anything is made or noted here, again before a device registered afresh is noted, and for good as the sign-in is written (`startLife`).
+  const placeFree = async () => {
+    if (await opts.place?.taken(store)) throw new SignedInElsewhere();
+  };
+  await placeFree();
+  // A sign-in for a place is written as soon as the hub registered this browser, before the device is noted: a page
+  // that signs in to this account in between goes by the note, and would go on as the device of a sign-in that gives
+  // way to its own. If this page is gone in between, the browser is the device it was, or none, which the next sign-in registers.
+  let claimed: string | null = null;
   let id = readFrom(storage, deviceKey(session.account));
   if (!id && session.device) {
     id = session.device;
@@ -308,6 +334,15 @@ export async function openAccount<T extends OpenableAccount>(
     forgetDeviceIdIn(storage, session.account, id);
     id = null;
   }
+  // A new device in the place of the one this browser was, which goes only now: a registration refused leaves the browser what it was.
+  if (loginToken && id !== null && id === opts.newDevice?.insteadOf) {
+    const fresh = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: id });
+    if (opts.place) claimed = await startLife(store, session.account, storage, opts.place);
+    forgetDeviceIdIn(storage, session.account, id);
+    id = fresh;
+    writeTo(storage, deviceKey(session.account), id);
+    writeTo(storage, deviceSignKey(session.account), signKey);
+  }
   if (!id) {
     if (!loginToken) {
       // The sign-in the session was kept under ends with it, for every page of it (no other made since): it holds
@@ -317,17 +352,19 @@ export async function openAccount<T extends OpenableAccount>(
     }
     // The device whose keys this browser lost, if it did: the one that adds this one offers to remove it (`replaces`).
     id = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: readFrom(storage, lostDeviceKey(session.account)) });
+    if (opts.place) claimed = await startLife(store, session.account, storage, opts.place);
     writeTo(storage, deviceKey(session.account), id);
     writeTo(storage, deviceSignKey(session.account), signKey);
   }
   // The sign-in this page opens into (`life.ts`), for good: a new one for a password sign-in; or the one a kept
   // session was kept under — made now only in a browser that never had one (an upgrade), and only when the session
   // names this device, whose keys opened (new keys made just now registered a new device above, which takes a password).
-  const lifeId = loginToken ? await startLife(store, session.account, storage) : await resumeLife(store, session.account, storage, session.device === id);
+  const lifeId = claimed ?? (loginToken ? await startLife(store, session.account, storage, opts.place) : await resumeLife(store, session.account, storage, session.device === id));
   if (lifeId === null) throw signedOut();
   const own: HubSession = session.device === id ? { ...session } : { account: session.account, token: "", expiresMs: 0, device: id };
   const life = new AccountLife(lifeId, session.account, store, storage, opts.lifeHints === undefined ? defaultLifeHints(storage) : opts.lifeHints);
   const { account, session: sessionFlow } = create(own, id, keys, storage, life);
+  opts.opening?.(account, life);
   // What the account opened notes from here on: nothing once it stopped (a device registered afresh in its stead notes its own).
   const notes = gatedStorage(storage, life);
   account.lostDevice = readFrom(storage, lostDeviceKey(session.account));
@@ -348,6 +385,7 @@ export async function openAccount<T extends OpenableAccount>(
     const stale = account.session.token;
     account.stopSession();
     if (stale && stale !== loginToken) await api.logout(stale).catch(() => undefined);
+    await placeFree();
     forgetDeviceIdIn(storage, account.account, account.deviceId);
     writeTo(storage, deviceKey(account.account), freshId);
     writeTo(storage, deviceSignKey(account.account), hex(account.keys.signPublic));
@@ -360,7 +398,8 @@ export async function openAccount<T extends OpenableAccount>(
     sessionFlow.resetClockSkew();
   } catch (error) {
     const refused = account.refusal ?? refusalOf(error);
-    if (!refused) throw error;
+    // A phone joining by a code just now has its own page, which says that codes were switched off.
+    if (!refused || (opts.newDevice && hubErrorKind(error) === "joinCodesOff")) throw error;
     account.setRefusal(refused);
     if (loginToken) {
       try {

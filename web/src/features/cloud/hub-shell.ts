@@ -726,8 +726,12 @@ export class HubShell implements AppShell {
    * ones it gains and close the ones it loses, make the main device the home,
    * and bring into view the machine the address is about — the main device
    * for an address that names none, if there is one yet — or 「我的设备」.
+   *
+   * `joined`: a code this browser scanned has just added it, with nothing
+   * remembered to go by. The account's one device that runs AI, when there is
+   * just one, is then the one in view: nothing to pick from.
    */
-  start(): void {
+  start({ joined = false }: { joined?: boolean } = {}): void {
     // It stops with the account (`life`: a sign-out, a refusal, another account): nothing of it goes on after.
     const { life } = this.opts.account;
     if (life?.stopped) return this.stop();
@@ -820,7 +824,7 @@ export class HubShell implements AppShell {
       } finally {
         this.pinned = false;
       }
-    } else this.select(null);
+    } else this.select(joined && this.held.size === 1 ? [...this.held.keys()][0]! : null);
     // Other accounts' copies, and plaintext from before copies were sealed:
     // swept once for every machine, after their copies have been read.
     void Promise.all([...this.held.values()].map((m) => m.mirror.whenLoaded())).then(() => {

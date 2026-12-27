@@ -12,6 +12,7 @@ import { isClockSkewError } from "@/lib/hub/clock-skew";
 import { hubOrigin } from "@/lib/hub/config";
 import { HubLink } from "@/lib/hub/link";
 import { startConnectionLog } from "@/lib/connection-log";
+import { isJoinPath } from "@/lib/join-boot";
 import { ChainFollower } from "@/lib/hub/follow";
 import { RelayPool } from "@/lib/hub/relays";
 import { meStore } from "@/lib/hub/me";
@@ -54,6 +55,7 @@ const PasskeyPendingScreen = lazyView(() => import("./pairing-screen"), "Passkey
 const PendingScreen = lazyView(() => import("./recovery"), "PendingScreen", { fallback: LAZY_FALLBACK, autoReload: false });
 const RecoveryWords = lazyView(() => import("./recovery"), "RecoveryWords", { fallback: LAZY_FALLBACK, autoReload: false });
 const VerifyEmailPage = lazyView(() => import("./email-verify"), "VerifyEmailPage", { fallback: LAZY_FALLBACK, autoReload: false });
+const JoinPage = lazyView(() => import("./join-page"), "JoinPage", { fallback: LAZY_FALLBACK, autoReload: false });
 const UnsupportedBrowserScreen = lazyView(() => import("./browser-support"), "UnsupportedBrowserScreen", { fallback: LAZY_FALLBACK, autoReload: false });
 const FrontPageView = lazyView(() => import("@/features/landing/front-pages"), "FrontPageView", { fallback: LAZY_FALLBACK });
 const ConnectionLogHost = lazyView(() => import("./connection-log"), "ConnectionLogHost", { autoReload: false });
@@ -93,6 +95,8 @@ type Phase =
   | { kind: "auth"; error?: string }
   /** Signed in, on the landing page at `/` or the download page: nothing started until "Open app" leaves it. */
   | { kind: "front"; session: HubSession }
+  /** At `/join`, a join code's link: the page of its own that joins this device, signed in or not. */
+  | { kind: "join" }
   /** Signed in, at `/verify` (the link in the verification mail): nothing started until "open the app". */
   | { kind: "verify"; session: HubSession }
   | { kind: "genesis"; account: CloudAccount }
@@ -243,7 +247,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
 
   /** Where a signed-in session (a kept device session, or a password sign-in) goes next. */
   const proceed = useCallback(
-    async (session: HubSession, { replaceUnreadableKeys = false }: { replaceUnreadableKeys?: boolean } = {}) => {
+    async (session: HubSession, { replaceUnreadableKeys = false, joined = false }: { replaceUnreadableKeys?: boolean; joined?: boolean } = {}) => {
       const run = ++proceedRun.current;
       const stale = () => !mounted.current || proceedRun.current !== run;
       try {
@@ -357,7 +361,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         // This browser's push subscription follows its device's renewed key (§2.2 推送).
         activeCleanups.current.push(followPushRenewals(account));
         // The sign-in popup (`/link`) opens no machine: it adds one.
-        if (!isLinkPath(location.pathname)) shell.start();
+        if (!isLinkPath(location.pathname)) shell.start({ joined });
         // For diagnostics (and the acceptance harness's latency probe): the
         // page's own way to the machine in view. Exposes nothing a script in
         // this page could not already reach.
@@ -398,6 +402,8 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     const route = bootRoute(location.pathname, session !== null);
     // `/`, `/download`, `/pricing`, `/privacy`, `/security` and `/terms` are pages of their own, signed in or not; signed in, they start nothing until "Open app".
     if (route.show === "landing" || route.show === "download" || route.show === "pricing" || route.show === "privacy" || route.show === "security" || route.show === "terms") setPhase(session ? { kind: "front", session } : { kind: "auth" });
+    // A join code's link: whoever is signed in here, its page sees to it first.
+    else if (route.show === "join") setPhase({ kind: "join" });
     // The verification link: the same page signed in or not (signed out, it is one of the public pages).
     else if (route.show === "verify") setPhase(session ? { kind: "verify", session } : { kind: "auth" });
     else if (route.show === "auth" || !session) setPhase({ kind: "auth" });
@@ -420,19 +426,43 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
   // load. The app's router would send `/` on to the sessions (and back would
   // never get past it); a navigation started here outlives that redirect.
   // The download, pricing, privacy, security and terms pages likewise.
+  // A join page this tab left for another code (a second scan) has none any
+  // more, and the app has no such page: its start, in that one's place.
   const signedIn = phase.kind !== "auth" && phase.kind !== "front";
+  const joining = phase.kind === "join";
   useEffect(() => {
     if (!signedIn) return;
     const back = () => {
       if (isFrontPath(location.pathname)) location.replace(location.pathname);
+      else if (isJoinPath(location.pathname) && !joining) goPublic(APP_PATH, { replace: true });
     };
     addEventListener("popstate", back);
     return () => removeEventListener("popstate", back);
-  }, [signedIn]);
+  }, [signedIn, joining]);
 
   const wrapScreen = (node: ReactNode) => (
     <ScreenErrorBoundary resetKey={`${phase.kind}:${pathname}`}>{node}</ScreenErrorBoundary>
   );
+
+  // A browser that cannot run the encryption is told so first, before an
+  // account is signed in to (or made, or joined) that it could not open here.
+  const runs = (screen: () => ReactNode): ReactNode => {
+    if (!support) return LAZY_FALLBACK;
+    if (support.ok || (compatCovers(support) && compatAgreedFor(support.missing))) return screen();
+    const trust = () => {
+      consentToCompat(support.missing);
+      setConsents((n) => n + 1);
+    };
+    const compat = compatCovers(support);
+    return wrapScreen(<UnsupportedBrowserScreen missing={support.missing} compat={compat} onTrust={compat ? trust : undefined} />);
+  };
+
+  /** From a page of its own on to the app, in its place: Back does not come to it again. */
+  const toApp = (session: HubSession, opts?: { joined: boolean }) => {
+    goPublic(APP_PATH, { replace: true });
+    setPhase({ kind: "boot" });
+    void proceed(session, opts);
+  };
 
   if (onLink && noOpener) return <NoOpenerScreen />;
   switch (phase.kind) {
@@ -444,11 +474,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       return wrapScreen(
         <VerifyEmailPage
           api={api}
-          onContinue={() => {
-            goPublic(APP_PATH, { replace: true });
-            setPhase({ kind: "boot" });
-            void proceed(phase.session);
-          }}
+          onContinue={() => toApp(phase.session)}
         />,
       );
     case "auth": {
@@ -460,27 +486,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       const front = frontPage(pathname);
       if (front) return wrapScreen(<FrontPageView page={front} signedIn={false} api={api} />);
       if (page === "verify") return wrapScreen(<VerifyEmailPage api={api} />);
-      // A browser that cannot run the encryption is told so first, before an
-      // account is signed in to (or made) that it could not open here.
-      if (!support) return LAZY_FALLBACK;
-      if (!support.ok && !(compatCovers(support) && compatAgreedFor(support.missing))) {
-        const compat = compatCovers(support);
-        return wrapScreen(
-          <UnsupportedBrowserScreen
-            missing={support.missing}
-            compat={compat}
-            onTrust={
-              compat
-                ? () => {
-                    consentToCompat(support.missing);
-                    setConsents((n) => n + 1);
-                  }
-                : undefined
-            }
-          />,
-        );
-      }
-      return wrapScreen(
+      return runs(() => wrapScreen(
         <AuthScreen
           api={api}
           initialMode={page === "signup" ? "signup" : "signin"}
@@ -492,8 +498,26 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             void proceed(session);
           }}
         />,
-      );
+      ));
     }
+    case "join":
+      return runs(() => wrapScreen(
+        <JoinPage
+          api={api}
+          store={store}
+          open={async (session, opts) => {
+            // Compatibility mode, agreed to before, is entered before any key is read or made (as in `proceed`).
+            await e2eReadiness(await checkSupport());
+            return CloudAccount.open(api, session, store, { origin, onSession: saveSession, keyReadRetryMs, ...opts });
+          }}
+          onApp={(session) => toApp(session)}
+          onJoined={(session) => toApp(session, { joined: true })}
+          onSignIn={() => {
+            goPublic(SIGN_IN_PATH, { replace: true });
+            setPhase({ kind: "auth" });
+          }}
+        />,
+      ));
     case "genesis":
       return (
         <GenesisScreen

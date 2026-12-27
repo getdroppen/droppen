@@ -155,6 +155,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/join-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Join Code
+         * @description `POST /v1/join-codes {token, current_password? | passkey?}`: a code for
+         *     the token, in place of the account's unfinished one before it — which ends
+         *     as a rejected one does ([`reject`]), so nobody who got hold of that is
+         *     left waiting beside this one. `403 reauth_required` without a proof where
+         *     one is due ([`JoinCodeTxWrites::proved_lately`]).
+         */
+        post: operations["create_join_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/join-codes/look": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look At Join Code
+         * @description `POST /v1/join-codes/look {token}`: whose account the code is for and how
+         *     long it still works, so the person sees it before they join — a code may
+         *     be someone else's, sent to get them into another account. Spends nothing.
+         */
+        post: operations["look_at_join_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/join-codes/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem Join Code
+         * @description `POST /v1/join-codes/redeem {token}`: the code, once — whichever hub
+         *     process is asked, however many ask at once ([`Db::redeem_join_code`]) —
+         *     for a login session: a password's, but good for one device, and without
+         *     `known_client` (nobody proved the password).
+         */
+        post: operations["redeem_join_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/join-codes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Join Code Status
+         * @description `GET /v1/join-codes/{id}`, for the device that made it only.
+         */
+        get: operations["join_code_status"];
+        put?: never;
+        post?: never;
+        /**
+         * Reject Join Code
+         * @description `DELETE /v1/join-codes/{id}` → `204`: "not mine", from the device that
+         *     made it. The code ends, the login session it gave goes, and the device
+         *     that session registered is revoked, in one transaction under the chain's
+         *     lock, so it neither joins meanwhile nor is left behind. `204` again for
+         *     one ended already; `409 in_chain` once its device is in the chain (removed
+         *     there instead).
+         */
+        delete: operations["reject_join_code"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/keys": {
         parameters: {
             query?: never;
@@ -1000,6 +1098,36 @@ export interface components {
             locale?: string | null;
             plan?: string | null;
         };
+        /** @description `POST /v1/join-codes`: the code made. */
+        JoinCodeMade: {
+            /** @description How long it may still be redeemed. */
+            expires_in_ms: number;
+            id: string;
+        };
+        /** @description `POST /v1/join-codes/look`: whose code it is. */
+        JoinCodeOf: {
+            /** @description The account's e-mail address, for the person to say yes to. */
+            email: string;
+            expires_in_ms: number;
+        };
+        /** @description `GET /v1/join-codes/{id}`: where the code stands. */
+        JoinCodeStatus: {
+            /** @description The device that registered with it. */
+            device?: string | null;
+            /** @description While `waiting`: how long it may still be redeemed. */
+            expires_in_ms?: number | null;
+            id: string;
+            /**
+             * @description `waiting`, `redeemed`, `registered`, `rejected`, `void` (a newer code
+             *     took its place, how the account signs in changed, or the device that
+             *     made it stopped managing the account) or `expired`.
+             */
+            state: string;
+        };
+        JoinToken: {
+            /** @description Hex, 16 bytes: `HMAC-SHA256(secret, "rh/v1 join-token")[..16]`. */
+            token: string;
+        };
         /** @description One stored keyring wrap. */
         KeyEntry: {
             /** @description Hex. */
@@ -1209,6 +1337,12 @@ export interface components {
         };
         NewEnrollment: {
             device: string;
+            token: string;
+        };
+        NewJoinCode: {
+            current_password?: string | null;
+            passkey?: components["schemas"]["ReauthPasskey"];
+            /** @description Hex, 16 bytes: `HMAC-SHA256(secret, "rh/v1 join-token")[..16]`. */
             token: string;
         };
         NewKeyWrap: {
@@ -1891,6 +2025,165 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EnrollmentState"];
                 };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_join_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewJoinCode"];
+            };
+        };
+        responses: {
+            /** @description default return */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinCodeMade"];
+                };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    look_at_join_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinToken"];
+            };
+        };
+        responses: {
+            /** @description default return */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinCodeOf"];
+                };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    redeem_join_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinToken"];
+            };
+        };
+        responses: {
+            /** @description default return */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    join_code_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description default return */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinCodeStatus"];
+                };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    reject_join_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description no content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description `error` is the code, `message` a sentence; some codes add fields below. */
             default: {

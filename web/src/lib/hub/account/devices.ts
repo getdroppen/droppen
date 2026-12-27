@@ -102,8 +102,22 @@ export async function deviceFingerprint(signKey: Uint8Array, dhKey: Uint8Array):
 export function refusalOf(error: unknown): Refusal | null {
   if (!(error instanceof HubApiError)) return null;
   if (hubErrorKind(error) === "accountDeleted") return "deleted";
+  // A device a join code registered, not in the account yet, once the hub switched join codes off: signed out like
+  // any the hub let go of, and a sign-in with the password or a passkey registers this browser anew.
+  if (hubErrorKind(error) === "joinCodesOff") return "denied";
   if (error.status === 403 && error.code === "device_removed") return "removed";
   if (isClockSkewError(error)) return null;
   if (error.status === 401) return "denied";
   return null;
+}
+
+/**
+ * {@link refusalOf}, of the answer to an ordinary request rather than to a
+ * sign-in: the hub may turn a device away whose session is good still, and
+ * then asking again never helps. Not a 401: whether that session is over is
+ * for its renewal to find out (`AccountSession.renewAfter401`), which a
+ * moment offline leaves open.
+ */
+export function turnedAwayBy(error: unknown): Refusal | null {
+  return error instanceof HubApiError && error.status === 401 ? null : refusalOf(error);
 }
