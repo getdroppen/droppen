@@ -146,15 +146,19 @@ export function isRejectedPermission(permission: SessionPermission): boolean {
   return chosen?.kind === "reject_once" || chosen?.kind === "reject_always";
 }
 
-/** Notice shown when another device settled this permission before this screen's decision landed. */
-export function beatenPermissionText(permission: SessionPermission, t: TranslateFn): string {
+/** Notice shown when a permission was already settled before this screen's decision landed. */
+export function beatenPermissionText(permission: SessionPermission, t: TranslateFn, ownDoubt = false): string {
   if (permission.state === "cancelled") return t("This permission prompt was already cancelled.");
   if (permission.state === "resolved" && permission.selectedOptionId) {
     const chosen = permission.options.find((option) => option.id === permission.selectedOptionId);
-    if (chosen?.kind === "allow_once" || chosen?.kind === "allow_always") return t("Another device already allowed this.");
-    if (chosen?.kind === "reject_once" || chosen?.kind === "reject_always") return t("Another device already denied this.");
+    if (chosen?.kind === "allow_once" || chosen?.kind === "allow_always") {
+      return ownDoubt ? t("This was already allowed.") : t("Another device already allowed this.");
+    }
+    if (chosen?.kind === "reject_once" || chosen?.kind === "reject_always") {
+      return ownDoubt ? t("This was already denied.") : t("Another device already denied this.");
+    }
   }
-  return t("Another device already answered this.");
+  return ownDoubt ? t("This was already answered.") : t("Another device already answered this.");
 }
 
 const NO_REJECTED_TOOL_CALLS: ReadonlySet<string> = new Set();

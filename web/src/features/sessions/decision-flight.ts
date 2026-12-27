@@ -48,6 +48,13 @@ export interface DecisionTarget {
 
 export type DecisionKind = "permission" | "question";
 
+/** A settled decision learned via `409` after losing a race (or after this page's own earlier attempt went unanswered). */
+export interface BeatenDecision<T> {
+  record: T;
+  /** True when a previous decision from this page on the same request went unanswered (timed out or failed in flight). */
+  ownDoubt: boolean;
+}
+
 /**
  * How many of the device's answers, and of the requests a decision of this
  * page's is in doubt on, are kept of each kind: enough for every card on
@@ -66,14 +73,16 @@ interface Doubt {
   moved: number;
   /** Turned down, and found open ([`DecisionRefusedOpen`]): until the next decision or look on it, or the session's state lists it decided. */
   turnedDown?: boolean;
+  /** True once a decision from this page on this request went unanswered (timed out or threw before a refusal), so a later 409 may be this page's own attempt. */
+  unanswered?: boolean;
   /** Settled record returned by a `409` refusal, promoted to a beaten notice once the session state confirms it settled. */
-  beaten?: unknown;
+  beaten?: BeatenDecision<unknown>;
 }
 const doubts = new Map<string, Doubt>();
 const decided = new Map<string, unknown>();
-const beaten = new Map<string, unknown>();
-const EMPTY_BEATEN: readonly { requestId: string; record: unknown }[] = [];
-const beatenSessionCache = new Map<string, readonly { requestId: string; record: unknown }[]>();
+const beaten = new Map<string, BeatenDecision<unknown>>();
+const EMPTY_BEATEN: readonly { requestId: string; record: unknown; ownDoubt: boolean }[] = [];
+const beatenSessionCache = new Map<string, readonly { requestId: string; record: unknown; ownDoubt: boolean }[]>();
 const listeners = new Set<() => void>();
 const changed = () => {
   beatenSessionCache.clear();
@@ -131,7 +140,13 @@ export function takeDecision(target: DecisionTarget, look = false): boolean {
   flying.add(key);
   if (!look && !doubts.has(key)) keepDoubt(key, { shut: null, listed: false, moved: 0 });
   const doubt = doubts.get(key);
-  if (doubt) doubt.turnedDown = false;
+  if (doubt) {
+    doubt.turnedDown = false;
+    if (!look) {
+      doubt.beaten = undefined;
+      beaten.delete(key);
+    }
+  }
   changed();
   return true;
 }
@@ -152,7 +167,9 @@ function noteDecided(target: DecisionTarget, record: unknown): void {
 
 /** The device answered this page's decision on `target`: it is the last word, and nothing is in doubt. */
 export function confirmDecision(target: DecisionTarget, record: unknown): void {
-  doubts.delete(keyOf(target));
+  const key = keyOf(target);
+  doubts.delete(key);
+  beaten.delete(key);
   noteDecided(target, record);
 }
 
@@ -170,9 +187,12 @@ export function noteRefused(target: DecisionTarget, settled?: unknown): void {
   const doubt = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
   if (!doubts.has(key)) keepDoubt(key, doubt);
   let dirty = false;
-  if (settled !== undefined && doubt.beaten !== settled) {
-    doubt.beaten = settled;
-    dirty = true;
+  if (settled !== undefined) {
+    const ownDoubt = Boolean(doubt.unanswered);
+    if (!doubt.beaten || doubt.beaten.record !== settled || doubt.beaten.ownDoubt !== ownDoubt) {
+      doubt.beaten = { record: settled, ownDoubt };
+      dirty = true;
+    }
   }
   if (doubt.listed) {
     if (doubt.beaten !== undefined) {
@@ -219,6 +239,29 @@ export function dismissBeatenDecision(target: DecisionTarget): void {
   const doubt = doubts.get(key);
   if (doubt) doubt.beaten = undefined;
   if (beaten.delete(key)) changed();
+}
+
+/** Clear all beaten-decision notices for a session and kind (e.g. when leaving the session). */
+export function clearSessionBeatenDecisions(
+  machine: MachineKey,
+  kind: DecisionKind,
+  session: { source: string; id: string },
+): void {
+  const prefix = `${kind}\n${machine}\n${session.source}/${session.id}\n`;
+  let dirty = false;
+  for (const key of [...beaten.keys()]) {
+    if (key.startsWith(prefix)) {
+      beaten.delete(key);
+      dirty = true;
+    }
+  }
+  for (const [key, doubt] of doubts) {
+    if (key.startsWith(prefix) && doubt.beaten !== undefined) {
+      doubt.beaten = undefined;
+      dirty = true;
+    }
+  }
+  if (dirty) changed();
 }
 
 /**
@@ -275,9 +318,9 @@ export function useDecisionUnconfirmed(target: DecisionTarget | null): Unconfirm
 }
 
 /** Settled record for `target` when this tab lost a race (`409`) and the session confirmed it settled; `null` otherwise. */
-export function useBeatenDecision<T>(target: DecisionTarget | null): T | null {
+export function useBeatenDecision<T>(target: DecisionTarget | null): BeatenDecision<T> | null {
   const key = target ? keyOf(target) : null;
-  const read = useCallback(() => (key === null ? null : ((beaten.get(key) as T | undefined) ?? null)), [key]);
+  const read = useCallback(() => (key === null ? null : ((beaten.get(key) as BeatenDecision<T> | undefined) ?? null)), [key]);
   return useSyncExternalStore(subscribe, read, read);
 }
 
@@ -286,19 +329,19 @@ export function useSessionBeatenDecisions<T>(
   machine: MachineKey,
   kind: DecisionKind,
   session: { source: string; id: string } | null | undefined,
-): readonly { requestId: string; record: T }[] {
+): readonly { requestId: string; record: T; ownDoubt: boolean }[] {
   const prefix = session ? `${kind}\n${machine}\n${session.source}/${session.id}\n` : null;
-  const read = useCallback((): readonly { requestId: string; record: T }[] => {
-    if (prefix === null) return EMPTY_BEATEN as readonly { requestId: string; record: T }[];
+  const read = useCallback((): readonly { requestId: string; record: T; ownDoubt: boolean }[] => {
+    if (prefix === null) return EMPTY_BEATEN as readonly { requestId: string; record: T; ownDoubt: boolean }[];
     const cached = beatenSessionCache.get(prefix);
-    if (cached) return cached as readonly { requestId: string; record: T }[];
-    const items: { requestId: string; record: unknown }[] = [];
-    for (const [key, record] of beaten) {
-      if (key.startsWith(prefix)) items.push({ requestId: key.slice(prefix.length), record });
+    if (cached) return cached as readonly { requestId: string; record: T; ownDoubt: boolean }[];
+    const items: { requestId: string; record: unknown; ownDoubt: boolean }[] = [];
+    for (const [key, entry] of beaten) {
+      if (key.startsWith(prefix)) items.push({ requestId: key.slice(prefix.length), record: entry.record, ownDoubt: entry.ownDoubt });
     }
     const result = items.length === 0 ? EMPTY_BEATEN : items;
     beatenSessionCache.set(prefix, result);
-    return result as readonly { requestId: string; record: T }[];
+    return result as readonly { requestId: string; record: T; ownDoubt: boolean }[];
   }, [prefix]);
   return useSyncExternalStore(subscribe, read, read);
 }
@@ -393,10 +436,22 @@ export async function sendDecision<T>(
     answer = await within(decisionTiming.timeoutMs, post);
   } catch (error) {
     const doubt = doubts.get(key);
-    if (refused(error) && doubt && !doubt.listed && doubt.moved !== sent) return lookAgain(target, route, true);
+    if (refused(error)) {
+      if (doubt && !doubt.listed && doubt.moved !== sent) return lookAgain(target, route, true);
+    } else {
+      const held = doubt ?? { shut: null, listed: false, moved: 0 };
+      if (!doubts.has(key)) keepDoubt(key, held);
+      held.unanswered = true;
+    }
     throw error;
   }
-  return answer === TIMED_OUT ? lookAgain(target, route) : answer;
+  if (answer === TIMED_OUT) {
+    const held = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
+    if (!doubts.has(key)) keepDoubt(key, held);
+    held.unanswered = true;
+    return lookAgain(target, route);
+  }
+  return answer;
 }
 
 /**
@@ -421,6 +476,8 @@ export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<
     doubt.shut = null;
     doubt.listed = false;
     doubt.turnedDown = refused;
+    doubt.beaten = undefined;
+    beaten.delete(key);
     changed();
     throw refused ? new DecisionRefusedOpen() : new DecisionTimedOut();
   }

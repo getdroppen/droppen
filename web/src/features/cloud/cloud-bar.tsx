@@ -90,8 +90,9 @@ export function barState(input: {
   refusal?: ChannelRefusal["kind"] | null;
   /** When the hub link tries again, while it waits out a backoff (`HubLink.retryAt`). */
   linkRetryAt?: number | null;
-  /** Whether the hub link is currently backed off due to `clock_skew` or `too_many_connections`. */
+  /** Whether the hub link is currently backed off due to `clock_skew`. */
   clockSkew?: boolean;
+  /** Whether the hub link is currently backed off due to `too_many_connections`. */
   tooManyConnections?: boolean;
   /** When the channel is tried again, while that waits out a backoff (`ModeController.retryAt`). */
   channelRetryAt?: number | null;
@@ -249,7 +250,7 @@ export function ConnectionLabel({
     hub: t("reaching the hub…"),
     hubRetry: t("no hub"),
     clockSkew: t("clock off"),
-    tooManyTabs: t("too many tabs"),
+    tooManyTabs: t("tab limit"),
     offline: t("device offline"),
     e2e: null,
     connecting: connectingText(t, step),

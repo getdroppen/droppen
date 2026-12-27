@@ -1,13 +1,17 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleNotchIcon, ShieldWarningIcon, XIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useInterval } from "usehooks-ts";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
+import { countdownTick, ROTATION_NOTICE_SECONDS } from "@/features/accounts/session-rotation";
 import { cn } from "@/lib/cn";
 import { formatExactTime, formatTime } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import {
+  clearSessionBeatenDecisions,
   confirmDecision,
   DecisionRefusedOpen,
   DecisionTimedOut,
@@ -59,6 +63,64 @@ export interface PermissionHold {
   retry?: () => void;
 }
 
+/** Auto-dismiss timing for beaten-permission notices (tests override for speed). */
+export const beatenNoticeTiming = { seconds: ROTATION_NOTICE_SECONDS, tickMs: 1000 };
+
+function BeatenPermissionNotice({
+  requestId,
+  record,
+  ownDoubt,
+  onDismiss,
+}: {
+  requestId: string;
+  record: SessionPermission;
+  ownDoubt: boolean;
+  onDismiss?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [left, setLeft] = useState(() => beatenNoticeTiming.seconds);
+  const [held, setHeld] = useState(false);
+  const paneVisible = usePaneVisible();
+
+  useInterval(() => {
+    const visible = document.visibilityState === "visible";
+    setLeft((n) => countdownTick(n, { visible, held: false }));
+  }, onDismiss && !held && paneVisible ? beatenNoticeTiming.tickMs : null);
+
+  useEffect(() => {
+    if (left === 0) onDismiss?.();
+  }, [left, onDismiss]);
+
+  return (
+    <div
+      data-permission-beaten={requestId}
+      data-signal="warn"
+      onPointerEnter={() => setHeld(true)}
+      onPointerLeave={() => setHeld(false)}
+      className="relative flex items-center gap-2 overflow-hidden rounded-md border border-border bg-warn/7 px-3.5 py-2 text-2xs leading-4 text-warn-fg"
+    >
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn" />
+      <span className="min-w-0 flex-1 break-words">
+        <span className="font-medium">{beatenPermissionText(record, t, ownDoubt)}</span>
+        {record.title && <span className="ml-1.5 font-mono text-muted">{record.title}</span>}
+      </span>
+      {onDismiss && (
+        <button
+          type="button"
+          aria-label={t("dismiss")}
+          title={held ? t("dismiss") : t("closes by itself in {{n}} s", { n: left })}
+          onClick={onDismiss}
+          onFocus={() => setHeld(true)}
+          onBlur={() => setHeld(false)}
+          className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-sm px-1 font-mono text-2xs tabular-nums text-muted hover:bg-hover hover:text-fg pointer-coarse:-my-2.5 pointer-coarse:-mr-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11 max-md:-my-2.5 max-md:-mr-2 max-md:min-h-11 max-md:min-w-11"
+        >
+          {held ? <XIcon className="size-3" /> : <span data-countdown="">{left}</span>}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * Every pending tool permission prompt for the current session, docked above
  * the composer so it is immediately actionable on phone and desktop alike.
@@ -77,39 +139,37 @@ export function PendingPermissions({
   /** Decisions wait, and the cards say why: whether the session can take one is not known yet. */
   hold?: PermissionHold | null;
 }) {
-  const { t } = useTranslation();
   const machine = useMachine();
   const beatenAll = useSessionBeatenDecisions<SessionPermission>(machine, "permission", session);
   const pendingIds = useMemo(() => new Set(permissions.map((p) => p.requestId)), [permissions]);
   const beaten = useMemo(() => beatenAll.filter((entry) => !pendingIds.has(entry.requestId)), [beatenAll, pendingIds]);
-  if (permissions.length === 0 && beaten.length === 0) return null;
+  // Clear beaten permission notices when switching away from or leaving the session.
+  useEffect(() => {
+    if (!session) return;
+    const current = { source: session.source, id: session.id };
+    return () => clearSessionBeatenDecisions(machine, "permission", current);
+  }, [machine, session?.source, session?.id]);
+  const dismiss = useCallback(
+    (requestId: string) => {
+      if (!session) return;
+      dismissBeatenDecision({ machine, kind: "permission", source: session.source, id: session.id, requestId });
+    },
+    [machine, session?.source, session?.id],
+  );
+  const active = permissions.length > 0 || beaten.length > 0;
   return (
-    <div data-permissions-dock="" className="flex flex-col gap-2 px-4 pt-2 max-md:px-2">
-      {beaten.map(({ requestId, record }) => (
-        <div
-          key={requestId}
-          role="status"
-          data-permission-beaten={requestId}
-          data-signal="warn"
-          className="relative flex items-center gap-2 overflow-hidden rounded-md border border-border bg-warn/7 px-3.5 py-2 text-2xs leading-4 text-warn-fg"
-        >
-          <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn" />
-          <span className="min-w-0 flex-1 break-words">
-            <span className="font-medium">{beatenPermissionText(record, t)}</span>
-            {record.title && <span className="ml-1.5 font-mono text-muted">{record.title}</span>}
-          </span>
-          {session && (
-            <button
-              type="button"
-              aria-label={t("dismiss")}
-              onClick={() => dismissBeatenDecision({ machine, kind: "permission", source: session.source, id: session.id, requestId })}
-              className="shrink-0 rounded-sm p-1 text-muted hover:bg-hover hover:text-fg"
-            >
-              <XIcon className="size-3" />
-            </button>
-          )}
-        </div>
-      ))}
+    <div data-permissions-dock="" className={active ? "flex flex-col gap-2 px-4 pt-2 max-md:px-2" : undefined}>
+      <div role="status" aria-live="polite" className={beaten.length > 0 ? "flex flex-col gap-2" : undefined}>
+        {beaten.map(({ requestId, record, ownDoubt }) => (
+          <BeatenPermissionNotice
+            key={requestId}
+            requestId={requestId}
+            record={record}
+            ownDoubt={ownDoubt}
+            onDismiss={session ? () => dismiss(requestId) : undefined}
+          />
+        ))}
+      </div>
       {permissions.map((permission) => (
         <PermissionCard key={permission.requestId} record={permission} source={source ?? session?.source} session={session} hold={hold} />
       ))}
@@ -224,7 +284,7 @@ export function PermissionCard({
       busy={busy}
       hold={hold}
       unconfirmed={unconfirmed}
-      beaten={beaten ? beatenPermissionText(beaten, t) : null}
+      beaten={beaten ? beatenPermissionText(beaten.record, t, beaten.ownDoubt) : null}
       error={refusal}
       onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
       onCancel={session ? () => send({ kind: "cancel" }) : undefined}
@@ -415,14 +475,16 @@ export function PermissionCardView({
             )}
           </p>
         )}
-        {!open && permission.state !== "pending" && beaten && (
-          <p role="status" data-permission-beaten={permission.requestId} data-signal="warn" className="font-mono text-2xs leading-4 break-words text-warn-fg">
-            {beaten}
-          </p>
-        )}
         {error && (
           <p data-signal="failed" className="font-mono text-2xs leading-4 break-words text-danger">
             {t("send failed:")} {error}
+          </p>
+        )}
+      </div>
+      <div role="status" aria-live="polite">
+        {!open && permission.state !== "pending" && beaten && (
+          <p data-permission-beaten={permission.requestId} data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
+            {beaten}
           </p>
         )}
       </div>

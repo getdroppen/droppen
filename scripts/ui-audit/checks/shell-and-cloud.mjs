@@ -137,6 +137,7 @@ const CLOUD_BAR_WORDS = {
   hub: "reaching the hub…",
   "hub-retry": "no hub",
   "clock-skew-retry": "clock off",
+  "too-many-tabs-retry": "tab limit",
   presence: "finding the device…",
   relay: "Tokyo relay…",
   "relay-long": "San Francisco relay…",

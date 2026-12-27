@@ -434,6 +434,8 @@ export class HubLink extends SocketLink<LinkState> {
     this.signInTimer = null;
     if (this.socket !== socket || this.state !== "connecting") return;
     connLog.emit("timeout", { timer: "SIGN_IN_MS", limitMs, elapsedMs: Math.round(this.now() - this.dialledAt), on: "hub" });
+    this.socketTooManyConnections = false;
+    this.setTooManyConnections(false);
     this.giveUp(socket, "the hub did not sign this page in in time");
     this.scheduleReconnect();
   }

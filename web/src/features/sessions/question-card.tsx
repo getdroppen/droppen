@@ -279,7 +279,7 @@ function RequestCard({
       busy={busy}
       held={held}
       unconfirmed={unconfirmed}
-      beaten={beaten ? beatenQuestionText(beaten, t) : null}
+      beaten={beaten ? beatenQuestionText(beaten.record, t, beaten.ownDoubt) : null}
       error={refusal}
       onDraft={setStoredDraft}
       onSubmit={answers ? (body) => send({ kind: "answer", body }) : undefined}
@@ -400,17 +400,17 @@ export function QuestionCardView({
           )}
         </>
       ) : question !== null && entries.length > 0 ? (
-        <>
-          <SettledQuestion question={question} entries={entries} />
-          {beaten && (
-            <p role="status" data-question-beaten="" data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
-              {beaten}
-            </p>
-          )}
-        </>
+        <SettledQuestion question={question} entries={entries} />
       ) : (
         <div className="text-xs leading-5 whitespace-pre-wrap">{item.detail ?? item.text}</div>
       )}
+      <div role="status" aria-live="polite">
+        {!open && question !== null && entries.length > 0 && beaten && (
+          <p data-question-beaten="" data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
+            {beaten}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
