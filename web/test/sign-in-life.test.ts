@@ -13,7 +13,7 @@ import test from "node:test";
 import type { KeyStore } from "../src/lib/e2e/index.js";
 import { AccountError, CloudAccount } from "../src/lib/hub/account.js";
 import { endLife, LIFE, LifeEnded, lifeBoundStore, resumeLife, SignedInElsewhere, SignInPlace, startLife } from "../src/lib/hub/account/life.js";
-import { LIFE_IN_IDB } from "../src/lib/hub/account-storage.js";
+import { deviceKey, LIFE_IN_IDB } from "../src/lib/hub/account-storage.js";
 import { clearSession, saveSession } from "../src/lib/hub/api.js";
 import { setHubShell } from "../src/features/machines/shells.js";
 import { signOut } from "../src/features/cloud/sign-out.js";
@@ -45,6 +45,27 @@ async function signedIn(browser: KeyStoreBrowser) {
     return CloudAccount.open(api, await api.login("someone@example.test", "a password"), store, opts);
   };
   return { hub, a, storage, seen, open, signIn };
+}
+
+/** `store`, each `update` done by `how`: handed the update, and the records it reads by name. */
+function updating(store: KeyStore, how: (update: () => Promise<boolean>, names: readonly string[]) => Promise<boolean>): KeyStore {
+  const update: KeyStore["update"] = (read, change) => how(() => store.update(read, change), read.names ?? []);
+  return new Proxy(store, {
+    get(target, key) {
+      if (key === "update") return update;
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === "function" ? (value.bind(target) as unknown) : value;
+    },
+  });
+}
+
+/** Signs a page of `first`'s browser in to `hub`'s account; `place`: what it may take the place of. */
+function opens(hub: FakeKeysHub, first: KeyStore) {
+  const opts = { origin: HUB_ORIGIN, storage: browserStorage(first), seen: browserSeen(first), keyReadRetryMs: [0], lifeHints: null };
+  return async (store: KeyStore, place?: SignInPlace) => {
+    const api = hub.api();
+    return CloudAccount.open(api, await api.login("someone@example.test", "a password"), store, { ...opts, place });
+  };
 }
 
 /** The browser as the build before this record left it: signed in, its record and the note that it keeps one never written. */
@@ -192,6 +213,90 @@ for (const { name, make } of keyStoreBrowsers) {
       if (before) Object.defineProperty(globalThis, "localStorage", before);
       else delete (globalThis as { localStorage?: unknown }).localStorage;
     }
+  });
+
+  test(`${name}: a sign-in for a place is made before its device is noted: a page signing in to that account meanwhile never goes on as that device`, async () => {
+    const browser = make();
+    const [a, b] = [browser.page(), browser.page()];
+    const hub = new FakeKeysHub();
+    const open = opens(hub, a);
+    const place = await SignInPlace.read(a);
+    let theirs: CloudAccount | null = null;
+    const late = updating(a, async (update, names) => {
+      // Registered, and about to write: the other page signs in, from first to last.
+      if (names.includes(LIFE) && hub.registrations.length === 1) theirs = await open(b);
+      return update();
+    });
+    await assert.rejects(open(late, place), (e) => e instanceof SignedInElsewhere);
+    assert.ok(theirs !== null);
+    const { deviceId } = theirs as CloudAccount;
+    assert.notEqual(deviceId, hub.registrations[0]);
+    assert.equal(browserStorage(a).getItem(deviceKey(hub.account)), deviceId, "what is noted is theirs");
+
+    // The same with a device noted already, which is nobody's to register: theirs stays.
+    const next = await SignInPlace.read(a);
+    let last: string | undefined;
+    const again = updating(a, async (update, names) => {
+      if (names.includes(LIFE) && last === undefined) {
+        (await open(b)).stopSession();
+        last = idOf(browser.disk);
+      }
+      return update();
+    });
+    await assert.rejects(open(again, next), (e) => e instanceof SignedInElsewhere);
+    assert.ok(last !== undefined && idOf(browser.disk) === last);
+    (theirs as CloudAccount).stopSession();
+  });
+
+  test(`${name}: a page gone just after it made its sign-in, its device not noted yet: the next sign-in registers one, and opens`, async () => {
+    const browser = make();
+    const [a, b] = [browser.page(), browser.page()];
+    const hub = new FakeKeysHub();
+    const open = opens(hub, a);
+    const place = await SignInPlace.read(a);
+    let made = () => undefined as void;
+    const gone = new Promise<void>((resolve) => (made = resolve));
+    const dies = updating(a, async (update, names) => {
+      const done = await update();
+      if (!names.includes(LIFE)) return done;
+      made();
+      return new Promise<never>(() => undefined);
+    });
+    void open(dies, place);
+    await gone;
+    assert.equal((browser.disk.get(LIFE) as { account: string }).account, hub.account);
+    assert.equal(browserStorage(a).getItem(deviceKey(hub.account)), null);
+    // By a link too, whose place is the sign-in that page left.
+    for (const how of [await SignInPlace.read(b), undefined]) {
+      const next = await open(b, how);
+      assert.ok(next.deviceId !== hub.registrations[0] && next.session.token !== "");
+      assert.equal(browserStorage(a).getItem(deviceKey(hub.account)), next.deviceId);
+      next.stopSession();
+    }
+    assert.equal(hub.registrations.length, 2, "one of its own, kept from then on");
+  });
+
+  test(`${name}: a device registered afresh for a place is not noted over a sign-in made as the old one's session ended`, async () => {
+    const browser = make();
+    const [a, b] = [browser.page(), browser.page()];
+    const hub = new FakeKeysHub();
+    const open = opens(hub, a);
+    await createV2Genesis(await open(browser.page()), false);
+    // This browser's own device, never added, its time to pair by code over.
+    browserStorage(a).removeItem(deviceKey(hub.account));
+    const waiting = await open(a);
+    waiting.stopSession();
+    hub.registeredMs.set(waiting.deviceId, Date.now() - 24 * 60 * 60_000);
+    const place = await SignInPlace.read(a);
+    let theirs: CloudAccount | null = null;
+    hub.gate = async (request) => {
+      if (request !== "POST /v1/logout") return;
+      hub.gate = null;
+      theirs = await open(b);
+    };
+    await assert.rejects(open(a, place), (e) => e instanceof SignedInElsewhere);
+    assert.ok(theirs !== null);
+    assert.equal(browserStorage(a).getItem(deviceKey(hub.account)), (theirs as CloudAccount).deviceId);
   });
 
   test(`${name}: a kept session takes its account's record; with none, one is made only where the browser never had one, and only when it may`, async () => {

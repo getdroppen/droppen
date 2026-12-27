@@ -295,11 +295,15 @@ export async function openAccount<T extends OpenableAccount>(
   const signedOut = () => new AccountError("refused", "sign in again: this browser was signed out after it kept that session");
   const kept = loginToken ? null : await mayResumeLife(store, session.account, storage);
   if (!loginToken && !kept) throw signedOut();
-  // Asked before anything is made or noted here, again once the hub registered this browser, and for good as the sign-in is written (`startLife`).
+  // Asked before anything is made or noted here, again before a device registered afresh is noted, and for good as the sign-in is written (`startLife`).
   const placeFree = async () => {
     if (await opts.place?.taken(store)) throw new SignedInElsewhere();
   };
   await placeFree();
+  // A sign-in for a place is written as soon as the hub registered this browser, before the device is noted: a page
+  // that signs in to this account in between goes by the note, and would go on as the device of a sign-in that gives
+  // way to its own. If this page is gone in between, the browser is the device it was, or none, which the next sign-in registers.
+  let claimed: string | null = null;
   let id = readFrom(storage, deviceKey(session.account));
   if (!id && session.device) {
     id = session.device;
@@ -333,7 +337,7 @@ export async function openAccount<T extends OpenableAccount>(
   // A new device in the place of the one this browser was, which goes only now: a registration refused leaves the browser what it was.
   if (loginToken && id !== null && id === opts.newDevice?.insteadOf) {
     const fresh = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: id });
-    await placeFree();
+    if (opts.place) claimed = await startLife(store, session.account, storage, opts.place);
     forgetDeviceIdIn(storage, session.account, id);
     id = fresh;
     writeTo(storage, deviceKey(session.account), id);
@@ -348,14 +352,14 @@ export async function openAccount<T extends OpenableAccount>(
     }
     // The device whose keys this browser lost, if it did: the one that adds this one offers to remove it (`replaces`).
     id = await api.registerDevice(loginToken, keys.signPublic, keys.dhPublic, { replaces: readFrom(storage, lostDeviceKey(session.account)) });
-    await placeFree();
+    if (opts.place) claimed = await startLife(store, session.account, storage, opts.place);
     writeTo(storage, deviceKey(session.account), id);
     writeTo(storage, deviceSignKey(session.account), signKey);
   }
   // The sign-in this page opens into (`life.ts`), for good: a new one for a password sign-in; or the one a kept
   // session was kept under — made now only in a browser that never had one (an upgrade), and only when the session
   // names this device, whose keys opened (new keys made just now registered a new device above, which takes a password).
-  const lifeId = loginToken ? await startLife(store, session.account, storage, opts.place) : await resumeLife(store, session.account, storage, session.device === id);
+  const lifeId = claimed ?? (loginToken ? await startLife(store, session.account, storage, opts.place) : await resumeLife(store, session.account, storage, session.device === id));
   if (lifeId === null) throw signedOut();
   const own: HubSession = session.device === id ? { ...session } : { account: session.account, token: "", expiresMs: 0, device: id };
   const life = new AccountLife(lifeId, session.account, store, storage, opts.lifeHints === undefined ? defaultLifeHints(storage) : opts.lifeHints);
@@ -372,9 +376,8 @@ export async function openAccount<T extends OpenableAccount>(
     let freshId: string;
     try {
       freshId = await api.registerDevice(loginToken, account.keys.signPublic, account.keys.dhPublic, { replaces: account.lostDevice });
-      await placeFree();
     } catch (error) {
-      if (!orStay || error instanceof SignedInElsewhere) throw error;
+      if (!orStay) throw error;
       console.warn(`cloud account: could not register this browser afresh, it stays ${account.deviceId}:`, error);
       return null;
     }
@@ -382,6 +385,7 @@ export async function openAccount<T extends OpenableAccount>(
     const stale = account.session.token;
     account.stopSession();
     if (stale && stale !== loginToken) await api.logout(stale).catch(() => undefined);
+    await placeFree();
     forgetDeviceIdIn(storage, account.account, account.deviceId);
     writeTo(storage, deviceKey(account.account), freshId);
     writeTo(storage, deviceSignKey(account.account), hex(account.keys.signPublic));
