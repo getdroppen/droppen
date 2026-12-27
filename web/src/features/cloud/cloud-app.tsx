@@ -269,7 +269,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
    * The sign-in a link in a mail gave this page ({@link proceed} has a word of its own for what the hub refuses it), and
    * what the person saw this browser in as they used it: all it may take the place of, however long the way there.
    */
-  const linkSignIn = useRef<{ session: HubSession; place: Promise<SignInPlace> } | null>(null);
+  const linkSignIn = useRef<{ session: HubSession; place: SignInPlace } | null>(null);
 
   /** Where a signed-in session (a kept device session, a password's or a sign-in link's) goes next. */
   const proceed = useCallback(
@@ -287,7 +287,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         if (ready.kind === "unsupported") {
           return setPhase({ kind: "unsupported", missing: ready.missing, compat: ready.compat, session, held: { api, token: session.token, account: session.account, store } });
         }
-        const account = await CloudAccount.open(api, session, store, { origin, onSession: saveSession, replaceUnreadableKeys, keyReadRetryMs, place: await byLink?.place });
+        const account = await CloudAccount.open(api, session, store, { origin, onSession: saveSession, replaceUnreadableKeys, keyReadRetryMs, place: byLink?.place });
         if (stale()) {
           account.stopSession();
           return;
@@ -396,7 +396,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         setPhase({ kind: "shell", account, link, shell });
       } catch (error) {
         // Whatever stopped a link's sign-in: with another tab signed in meanwhile there is nothing to go on with here.
-        const elsewhere = byLink !== null && (await (await byLink.place).taken(store).catch(() => false));
+        const elsewhere = byLink !== null && (await byLink.place.taken(store).catch(() => false));
         if (stale()) return;
         if (elsewhere) {
           // (Not by this page's own `api`, which may renew for an account half open.)
@@ -591,9 +591,10 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           token={phase.token}
           trouble={phase.trouble}
           open={openKept}
-          onSignedIn={(session) => {
+          place={() => SignInPlace.read(store)}
+          onSignedIn={(session, place) => {
             forgetSignInLink();
-            linkSignIn.current = { session, place: SignInPlace.read(store) };
+            linkSignIn.current = { session, place };
             goOnAs(session);
           }}
           onOpenApp={goOnAsKept}

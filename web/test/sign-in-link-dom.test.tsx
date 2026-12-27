@@ -431,6 +431,28 @@ test("another tab signs in while the link is being used: that sign-in is not tak
   await until(() => asked("POST /v1/logout") === 1, "the link's sign-in given back");
 });
 
+test("…nor one that has no session yet, begun as the link is used: nothing is registered, and once it has one the page says so", async () => {
+  await someoneElse();
+  const store = await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  const registered = hub.registrations.length;
+  const use = held(REDEEM);
+  await click(at("link-sign-in"));
+  await until(() => use.asked, "on its way");
+  // What a sign-in writes first; the hub is still to answer it.
+  const life = { v: 1, id: "theirs", account: hub.account };
+  await store.put("life/v1", life);
+  use.go();
+  await until(() => at("link-invalid"), "the link is used, and that is all");
+  assert.equal(hub.registrations.length, registered);
+  assert.deepEqual(await store.get("life/v1"), life);
+  await until(() => asked("POST /v1/logout") === 1, "the link's sign-in given back");
+  saveSession({ account: hub.account, token: "ds-theirs", expiresMs: Date.now() + 3_600_000, device: "d-theirs" });
+  await act(async () => void window.dispatchEvent(new window.StorageEvent("storage", { key: "rh.hub.session" })));
+  assert.match(container.textContent!, /This browser is signed in already\./);
+  assert.ok(at("link-open-app"));
+});
+
 test("another link opened while the first is being used: the first's answer signs nobody in, and the second waits for a click", async () => {
   await someoneElse();
   await open(link(hub.sendLink("first@example.test")));

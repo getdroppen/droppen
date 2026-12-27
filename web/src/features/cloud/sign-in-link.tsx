@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExtern
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { PrefsControls } from "@/components/prefs-controls";
-import type { CloudAccount } from "@/lib/hub/account";
+import type { CloudAccount, SignInPlace } from "@/lib/hub/account";
 import { defaultLifeHints } from "@/lib/hub/account/life";
 import { defaultStorage } from "@/lib/hub/account-storage";
 import { type HubApi, type HubSession, loadSession, type SignedIn } from "@/lib/hub/api";
@@ -72,7 +72,9 @@ export interface SignInLinkProps {
   trouble?: LinkTrouble;
   /** Opens the sign-in this browser kept, as the app would. */
   open: (session: HubSession) => Promise<CloudAccount>;
-  onSignedIn: (session: SignedIn) => void;
+  /** What this browser is signed in as now, read as the person says yes and before the link is used: all its sign-in may take the place of. */
+  place: () => Promise<SignInPlace>;
+  onSignedIn: (session: SignedIn, place: SignInPlace) => void;
   /** On into the app, as whoever this browser is signed in as. */
   onOpenApp: () => void;
   /** Ask for another link. */
@@ -83,7 +85,7 @@ export interface SignInLinkProps {
   onOff: () => void;
 }
 
-export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpenApp, onAsk, onSignIn, onOff }: SignInLinkProps) {
+export function SignInLinkScreen({ api, token, trouble, open, place, onSignedIn, onOpenApp, onAsk, onSignIn, onOff }: SignInLinkProps) {
   const { t } = useTranslation();
   const [step, setStep] = useState<Step>(() => (trouble ? { kind: "trouble", trouble } : token === null ? { kind: "lost" } : { kind: "looking" }));
   const [busy, setBusy] = useState(false);
@@ -188,6 +190,9 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
     setBusy(true);
     setError(null);
     try {
+      const here = await place();
+      // Another link opened here meanwhile: the page is about that one now, and this one is not used.
+      if (run.current !== mine) return;
       const session = await redeemLink(api, token);
       // Another link opened here meanwhile, which the page is about now; or another tab signed in, whose place this
       // sign-in would take unasked: it is given back.
@@ -196,7 +201,7 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
         return run.current === mine ? look() : undefined;
       }
       // Used: nothing here may use it again, and the page goes on.
-      return onSignedIn(session);
+      return onSignedIn(session, here);
     } catch (err) {
       if (run.current !== mine) return;
       const why = linkTrouble(err);
