@@ -58,7 +58,8 @@ const text = (html: string) =>
 
 /** Every `t("…")` key in the page's source. */
 function pageKeys(): string[] {
-  const source = readFileSync(new URL("../src/features/landing/security/security.tsx", import.meta.url), "utf8");
+  const files = ["security.tsx", "threats-section.tsx"];
+  const source = files.map((file) => readFileSync(new URL(`../src/features/landing/security/${file}`, import.meta.url), "utf8")).join("\n");
   return [...new Set([...source.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`) as string))];
 }
 
