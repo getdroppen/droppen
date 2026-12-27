@@ -151,23 +151,30 @@ export function creationAttempt(
 }
 
 /**
- * The composer-prefs document with a just-started session holding `permission`.
+ * The composer-prefs document with a just-started session holding its started
+ * `permission` and `model`.
  *
  * The server records the same row before it answers the start; putting it in
  * this page's cache as well means the new session's composer shows — and sends
- * — the mode it was started with immediately, instead of the CLI default for as
+ * — what it was started with immediately, instead of stale defaults for as
  * long as a refetch takes. A dangerous mode is included: the new-session screen
- * showed it before the start was sent.
+ * showed it before the start was sent. Passing `model: ""` records that the
+ * session was started without `--model` (Claude Code's own default).
  */
 export function withStartedPermission(
   doc: ComposerPrefs | undefined,
   source: SessionSource,
   id: string,
   permission: string,
+  model?: string,
 ): ComposerPrefs {
   const key = `${source}/${id}`;
+  const patch: components["schemas"]["ComposerChoice"] = {
+    ...(permission ? { permission } : {}),
+    ...(model !== undefined ? { model } : {}),
+  };
   return {
     defaults: doc?.defaults ?? {},
-    sessions: { ...(doc?.sessions ?? {}), [key]: { ...(doc?.sessions[key] ?? {}), permission } },
+    sessions: { ...(doc?.sessions ?? {}), [key]: { ...(doc?.sessions[key] ?? {}), ...patch } },
   };
 }

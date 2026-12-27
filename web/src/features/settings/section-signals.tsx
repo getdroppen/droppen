@@ -22,7 +22,7 @@ export function SectionSignals({ signal }: { signal: TabSignal }) {
           className="inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums text-warn-fg"
         >
           <span aria-hidden="true" className="size-[7px] shrink-0 bg-warn" />
-          {t("{{n}} need you", { n: signal.warn })}
+          {signal.warn === 1 ? t("1 needs you") : t("{{n}} need you", { n: signal.warn })}
         </span>
       )}
     </div>

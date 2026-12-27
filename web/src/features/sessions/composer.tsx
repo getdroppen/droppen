@@ -393,7 +393,7 @@ export const Composer = memo(function Composer({
   const stateIn = useMachineStateIn(detail);
   // The models offered are the ones the account this session is *bound to* may
   // run — the same value `ComposerQuota` below is given, for the same reason.
-  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null, stateIn);
+  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null, stateIn, { items: detail.items, startIndex: detail.startIndex, rotation: detail.rotation, stateIn });
   const { activeModel, activeEffort, activePermission } = choice;
   const canSend = detail.canSend && stateIn;
 
@@ -858,6 +858,7 @@ export const Composer = memo(function Composer({
       {/* Decided only where the session can be reached: on a copy, or with its agent gone, shown and not offered. */}
       <PendingPermissions
         permissions={pendingPermissions}
+        source={source}
         session={readOnlyCopy || agent?.state === "removed" || !stateIn ? undefined : { source, id }}
         // Not on a state that is not the session's as it is now, either; it can be read again at once.
         hold={permissionHold ?? (live ? null : { note: t("waiting for the session's state as it is now…"), retry: onQueueChanged })}

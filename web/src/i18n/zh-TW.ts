@@ -601,7 +601,7 @@ export const zhTW: Record<string, string> = {
   "show {{n}} subagents": "展開 {{n}} 個子代理",
   "hide {{n}} subagents": "收起 {{n}} 個子代理",
   "{{n}} subagents working": "{{n}} 個子代理工作中",
-  "{{n}} subagents asking you": "{{n}} 個子代理在問你",
+  "{{n}} subagents asking you": "{{n}} 個子代理等你回應",
   "{{n}} subagents unread": "{{n}} 個子代理未讀",
   "not read yet": "未讀",
   "this subagent is still running": "這個子代理還在執行",
@@ -1163,12 +1163,12 @@ export const zhTW: Record<string, string> = {
   "too many matches, only the first {{n}} are shown": "結果太多，只顯示前 {{n}} 筆",
   "working": "工作中",
   "background": "背景",
-  "asking you": "在問你",
+  "asking you": "等你回應",
   "{{n}} unread messages": "{{n}} 則未讀訊息",
   "{{n}} working": "{{n}} 個工作階段工作中",
   "1 session has background tasks": "1 個工作階段有背景工作",
   "{{n}} sessions have background tasks": "{{n}} 個工作階段有背景工作",
-  "{{n}} asking you": "{{n}} 個工作階段在問你",
+  "{{n}} asking you": "{{n}} 個工作階段等你回應",
   "a session on this screen is working": "此螢幕有工作階段正在工作",
   "the agent is asking you a question": "agent 在問你問題，等你回答",
   "{{n}} unread · jump to the first": "{{n}} 則未讀 · 跳到第一則",
@@ -1814,7 +1814,7 @@ export const zhTW: Record<string, string> = {
   "Unavailable": "目前無法使用",
   "running commands finish": "已在執行的命令會繼續跑完",
   "Asks before editing files and before most commands": "改檔案和跑多數指令前都會問",
-  "Edits, moves and deletes project files without asking; asks before most other commands": "直接編輯、移動和刪除專案檔案；其他多數指令前會問",
+  "Edits and deletes project files without asking; asks before most other commands": "直接編輯和刪除專案檔案；其他多數指令前會問",
   "Edits files and runs commands without asking; blocks what a safety check judges risky, which can miss things": "直接改檔案和跑指令；安全檢查會攔下它判斷有風險的，但可能漏掉",
   "Explores and writes a plan; doesn't edit files directly, but commands it runs can still change them": "查看程式碼並寫計畫；不直接改檔案，但它跑的指令仍可能改動檔案",
   "Never asks; reads files and runs what you allowed in advance, denies the rest": "從不詢問；可讀檔案並執行預先允許的操作，其餘拒絕",
@@ -1881,4 +1881,52 @@ export const zhTW: Record<string, string> = {
     "模型已從 {{from}} 變更為 {{to}}——此帳號的清單裡沒有 {{from}}。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "模型已從 {{from}} 變更為 {{to}}——此帳號指定了 {{to}}。",
+
+  // Offline copy upfront notice (`ui.tsx`, `cloud-app.tsx`, `first-host.tsx`, `add-computer.tsx`)
+  "Once signed in, a device that runs AI saves encrypted copies of recent sessions started through Droppen to Droppen Hub so your phone can read them while that device is offline. We cannot read them, and there is currently no switch to turn this off.":
+    "登入之後，可執行 AI 的裝置會把近期經由 Droppen 啟動的工作階段儲存加密副本到 Droppen Hub，方便手機在這台裝置離線時檢視。我們無法查看這些內容，目前也沒有開關可以關閉。",
+  "Learn more": "了解更多",
+
+  // Model fallback default (`composer-controls.tsx`, `model-continuity.tsx`, `use-schedule-choice.ts`)
+  "Claude Code's own default": "Claude Code 自身預設",
+  "1 of the agent's models is not shown: its id looks like a credential": "有 1 個代理模型未顯示：它的 ID 看起來像憑證",
+
+  // Permission approval card & status (`permission-card.tsx`, `session-permissions.ts`, `session-attention.ts`, `attention-badges.tsx`)
+  "Allow": "允許",
+  "Always allow": "一律允許",
+  "Allow for this session": "本工作階段內允許",
+  "Deny": "拒絕",
+  "This command requires approval": "此指令需要核准",
+  "Allow {{server}} to run {{tool}}": "允許 {{server}} 執行 {{tool}}",
+  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing or deleting project files until your next message starts running.":
+    "「一律允許」會依 Claude Code 對這次請求的建議執行，可能不止一樣：在本專案的 .claude/settings.local.json 中儲存一條規則；在本工作階段的行程退出或重啟前，允許存取這次檔案所在的目錄；在你的下一則訊息開始執行前，編輯和刪除專案檔案都不再詢問。",
+  "“Allow for this session” applies only to this tool until this session's process exits or restarts, and is not saved to Codex config.":
+    "「本工作階段內允許」只對這一個工具有效，在本工作階段的行程退出或重啟前保持有效，不會寫入 Codex 設定檔。",
+  "needs approval": "待核准",
+  "waiting for your approval": "正在等你核准",
+  "the agent is waiting for you": "agent 在等你回應",
+
+  // Singular count forms
+  "1 background subtask was interrupted": "有 1 個背景子任務被中斷",
+  "1 item": "1 筆",
+  "1 unread message": "1 則未讀訊息",
+  "1 message queued": "1 則訊息排隊中",
+  "1 session is asking you": "1 個工作階段等你回應",
+  "1 session is working": "1 個工作階段工作中",
+  "1 background task running": "1 個背景工作執行中",
+  "1 earlier input": "更早的 1 則輸入",
+  "1 later input": "更晚的 1 則輸入",
+  "1 subagent": "1 個子代理",
+  "1 subagent working": "1 個子代理工作中",
+  "1 subagent asking you": "1 個子代理等你回應",
+  "1 subagent unread": "1 個子代理有未讀",
+  "…1 more line": "…還有 1 行",
+  "1 step": "1 步",
+  "…1 earlier step omitted": "…已省略較早的 1 步",
+  "1 message": "1 則訊息",
+  "Delete {{name}}? Its 1 session stays readable; sending to it needs an agent with this id again.":
+    "刪除 {{name}}？它的 1 個工作階段仍可查看；要繼續傳訊息，需重新新增同 ID 的代理。",
+  "1 model unpriced": "1 個模型暫無定價",
+  "1 hour": "1 小時",
+  "1 notice — open {{name}} to read it": "1 則提醒 · 開啟「{{name}}」查看",
 };

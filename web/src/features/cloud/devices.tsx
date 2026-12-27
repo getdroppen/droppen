@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMediaQuery } from "usehooks-ts";
 import { useTranslation } from "react-i18next";
 import { CaretRightIcon, CircleNotchIcon, KeyIcon, PlusIcon } from "@phosphor-icons/react";
 import { osLabel, versionLabel } from "@/features/machines/device-facts";
@@ -272,6 +273,23 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
     setCardUp(cardNow);
     if (cardUp && chain != null && hostIds.length > 0) setJoined(hostIds[0]!);
   }
+  const isMobile = useMediaQuery("(max-width: 767px)", { defaultValue: false });
+  const sectionsRef = useRef<HTMLDivElement>(null);
+  const prevMobileRef = useRef(isMobile);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  if (prevMobileRef.current !== isMobile) {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    restoreFocusRef.current =
+      active instanceof HTMLElement && sectionsRef.current?.contains(active) ? active : null;
+  }
+  useLayoutEffect(() => {
+    prevMobileRef.current = isMobile;
+    const target = restoreFocusRef.current;
+    restoreFocusRef.current = null;
+    if (target && target.isConnected && document.activeElement !== target) {
+      target.focus({ preventScroll: true });
+    }
+  }, [isMobile]);
 
   if (section.kind === "words") {
     // A page of its own, over 「我的设备」 until they are written down.
@@ -384,9 +402,9 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   }).length;
   const needsNow = needs.entries.length;
   const summary = [
-    t("{{n}} devices", { n: current.length }),
+    current.length === 1 ? t("1 device") : t("{{n}} devices", { n: current.length }),
     offlineNow > 0 ? t("{{n}} offline", { n: offlineNow }) : null,
-    needsNow > 0 ? t("{{n}} need you", { n: needsNow }) : null,
+    needsNow > 0 ? (needsNow === 1 ? t("1 needs you") : t("{{n}} need you", { n: needsNow })) : null,
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
@@ -591,6 +609,60 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   const rotateKeys = viewerAdmin && !account.rotationDue && section.kind === "list" ? <RotateKeys account={account} link={link} due={false} /> : null;
   const alwaysConfirm = section.kind === "list" && viewerAdmin && upgraded && renewals?.view?.enabled ? <AlwaysConfirmSetting runner={renewals} account={account} /> : null;
   const addIsPrimary = !account.rotationDue && !firstRun && !justJoined && primaryHostId === null;
+
+  const usageNode = <UsageSummary key="usage-summary" account={account} link={link} />;
+  const devicesNodes = [
+    <section key="devices-section" data-testid="devices-section" className="@container/devices">
+      <div className="px-6 max-md:px-4">
+        <SectionHead index="02" title={t("devices")}>
+          <span className="font-mono text-xs text-faint tabular-nums">{current.length}</span>
+        </SectionHead>
+      </div>
+      {current.length > 0 ? (
+        <ul
+          data-testid="device-list"
+          className="mt-4 grid grid-cols-1 items-start gap-2.5 px-6 max-md:px-4 @min-[44rem]/devices:grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] @min-[44rem]/devices:gap-3"
+        >
+          {current.map(row)}
+        </ul>
+      ) : (
+        <div data-testid="devices-empty" className="flex flex-col items-start gap-3 px-6 pt-4 max-md:px-4">
+          <p className="text-[13px] leading-5 text-muted">{t("no devices yet")}</p>
+          {viewerAdmin && !adding && (
+            <button type="button" data-testid="add-device-empty" className={secondary} onClick={() => setSection({ kind: "add" })}>
+              <PlusIcon className="size-3.5" />
+              {t("add a device")}
+            </button>
+          )}
+        </div>
+      )}
+    </section>,
+    section.kind === "list" && done ? (
+      <div key="change-report" data-testid="change-report" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:mx-4">
+        <span className="font-mono text-xs text-ok">{done.title}</span>
+        <ReportLines report={done.report} t={t} />
+        <Button variant="ghost" className="self-start" onClick={() => setDone(null)}>
+          {t("done")}
+        </Button>
+      </div>
+    ) : null,
+    !adding ? <AddDeviceHint key="add-device-hint" variant="row" onAdd={() => setSection({ kind: "addComputer" })} className="max-md:mt-2" /> : null,
+    !adding ? <PasswordHint key="password-hint" account={account} link={link} /> : null,
+  ];
+  const needsNode =
+    needs.entries.length > 0 ? (
+      <NeedsYouLedger
+        key="needs-you"
+        needs={needs}
+        nameOf={(key) => shownName(key, statuses.get(key) ?? null) ?? t("device {{id}}", { id: shortDeviceId(key) })}
+        devices
+        note={t("from each device's encrypted index")}
+        onOpen={(entry) => openAt(entry.ref.machine, sessionPath(entry.ref.source, entry.ref.id))}
+      />
+    ) : null;
+  const orderedMainSections = isMobile
+    ? [needsNode, ...devicesNodes, usageNode]
+    : [usageNode, ...devicesNodes, needsNode];
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 px-6 pt-8 pb-2 max-md:px-4 max-md:pt-6">
@@ -618,7 +690,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
           </button>
         )}
       </div>
-      <div className="flex flex-col gap-8 pb-12">
+      <div ref={sectionsRef} className="flex flex-col gap-8 pb-12">
       {section.kind === "add" && <AddChooser credentials={me?.view?.credentials} onPick={(kind) => setSection({ kind })} onCancel={() => setSection({ kind: "list" })} />}
       {section.kind === "addBrowser" && (
         <section data-testid="add-browser-section">
@@ -650,54 +722,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
           <NewDeviceReady account={account} added={joinedInfo} machines={machines} onDone={() => setJoined(null)} />
         </section>
       )}
-      <UsageSummary account={account} link={link} />
-      <section data-testid="devices-section" className="@container/devices">
-        <div className="px-6 max-md:px-4">
-          <SectionHead index="02" title={t("devices")}>
-            <span className="font-mono text-xs text-faint tabular-nums">{current.length}</span>
-          </SectionHead>
-        </div>
-        {current.length > 0 ? (
-          <ul
-            data-testid="device-list"
-            className="mt-4 grid grid-cols-1 items-start gap-2.5 px-6 max-md:px-4 @min-[44rem]/devices:grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] @min-[44rem]/devices:gap-3"
-          >
-            {current.map(row)}
-          </ul>
-        ) : (
-          <div data-testid="devices-empty" className="flex flex-col items-start gap-3 px-6 pt-4 max-md:px-4">
-            <p className="text-[13px] leading-5 text-muted">{t("no devices yet")}</p>
-            {viewerAdmin && !adding && (
-              <button type="button" data-testid="add-device-empty" className={secondary} onClick={() => setSection({ kind: "add" })}>
-                <PlusIcon className="size-3.5" />
-                {t("add a device")}
-              </button>
-            )}
-          </div>
-        )}
-      </section>
-      {section.kind === "list" && done && (
-        <div data-testid="change-report" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:mx-4">
-          <span className="font-mono text-xs text-ok">{done.title}</span>
-          <ReportLines report={done.report} t={t} />
-          <Button variant="ghost" className="self-start" onClick={() => setDone(null)}>
-            {t("done")}
-          </Button>
-        </div>
-      )}
-      {/* One device that runs AI: a second one puts both on one screen (put away with its ×). */}
-      {!adding && <AddDeviceHint variant="row" onAdd={() => setSection({ kind: "addComputer" })} className="max-md:mt-2" />}
-      {/* No password on the account: what a phone without its passkey needs before it can sign in (put away with its ×). */}
-      {!adding && <PasswordHint account={account} link={link} />}
-      {needs.entries.length > 0 && (
-        <NeedsYouLedger
-          needs={needs}
-          nameOf={(key) => shownName(key, statuses.get(key) ?? null) ?? t("device {{id}}", { id: shortDeviceId(key) })}
-          devices
-          note={t("from each device's encrypted index")}
-          onOpen={(entry) => openAt(entry.ref.machine, sessionPath(entry.ref.source, entry.ref.id))}
-        />
-      )}
+      {orderedMainSections}
       {!noHostYet && thisDevice}
       <div className="flex max-w-xl flex-col gap-3 px-6 max-md:px-4">
         {viewerAdmin && chain && !chain.currentRecoveryKey && section.kind === "list" && (

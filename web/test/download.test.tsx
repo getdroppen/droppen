@@ -405,16 +405,35 @@ test("`/download` is a public page of its own, signed in or not, and the landing
   assert.match(renderToStaticMarkup(<I18nextProvider i18n={i18n}><LandingPage /></I18nextProvider>), /data-testid="footer-download"[^>]*>下载 Droppen<\/a>/);
 });
 
-test("the one-time-code hint names the placeholder the command has, in every language", () => {
+test("the one-time-code hint names the literal <code> placeholder in every language", () => {
+  const hint = "Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account.";
+  assert.ok(hint.includes("<code>"), "en: the hint names <code>");
   for (const [lng, table] of [
     ["zh-CN", downloadZhCN],
     ["zh-TW", downloadZhTW],
     ["ja", downloadJa],
   ] as const) {
-    assert.ok(
-      table["Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."].includes(table["<code>"]),
-      `${lng}: the hint names ${table["<code>"]}`,
-    );
+    assert.ok(table[hint].includes("<code>"), `${lng}: the hint names <code>`);
+  }
+});
+
+test("every rendered command on /download is identical word-for-word in all four languages", () => {
+  const commands = (html: string) =>
+    [...html.matchAll(/<code\b[^>]*data-testid="([^"]+)"[^>]*>([\s\S]*?)<\/code>/g)].map((m) => [
+      m[1]!,
+      text(m[2]!).trim(),
+    ]);
+  for (const opts of [
+    { os: "linux" as DownloadOs },
+    { os: "macos-app" as DownloadOs },
+    { os: "windows" as DownloadOs },
+    { os: "macos-app" as DownloadOs, availability: { app: false, appSignIn: false, linux: true } },
+  ]) {
+    const en = commands(draw("en", opts));
+    assert.ok(en.length >= 5, `found ${en.length} commands`);
+    for (const lng of ["zh-CN", "zh-TW", "ja"] as const) {
+      assert.deepEqual(commands(draw(lng, opts)), en, `${lng} (${opts.os}): commands match English`);
+    }
   }
 });
 

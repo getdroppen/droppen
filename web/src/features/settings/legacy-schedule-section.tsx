@@ -275,7 +275,8 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
       })).data,
     staleTime: 5 * 60_000,
   });
-  const modelsAreFallback = source === "agy" ? false : modelData ? modelData.source === "fallback" : modelsFailed;
+  const modelsAreFallback =
+    source === "agy" ? false : (modelData ? modelData.source === "fallback" : modelsFailed) && !(source === "claude" && !model);
   // Deliberately not `useComposerChoice`: that hook writes every pick back to
   // /api/composer-prefs, and a schedule is not the composer — choosing opus for
   // a nightly task must not change what the next chat window opens with.
@@ -602,7 +603,7 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
             customId={customModel}
             onChange={setModel}
             className="cursor-pointer"
-            leading={{ value: "", label: t("CLI default") }}
+            leading={{ value: "", label: source === "claude" ? t("Claude Code's own default") : t("CLI default") }}
           />
           <ModelSourceHint fallback={modelsAreFallback} />
         </SettingField>

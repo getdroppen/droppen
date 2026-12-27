@@ -221,7 +221,7 @@ test("the web-delivery gap is said plainly: a modified page can do anything the 
   assert.ok(words.includes("Publish a signed release or update of their own, if they also control our GitHub account and its release keys"));
   assert.ok(words.includes("Through the protocol alone: decrypt content"));
   assert.ok(words.includes("change an installed desktop app or its updates from Droppen Hub (the Mac app and the AppImage take updates from GitHub and check them against a key built into the app)"));
-  assert.ok(words.includes("Cloudflare builds my.droppen.app and www.droppen.app from this repository's main branch on GitHub and hosts them (docs/web-deploy.md, in Chinese)."));
+  assert.ok(words.includes("Cloudflare builds my.droppen.app and www.droppen.app from this repository's main branch on GitHub and hosts them (docs/web-deploy.md)."));
   assert.ok(words.includes("not from a page changed at Cloudflare, GitHub or Droppen Hub, or by anyone with access to our accounts there, us included"));
   assert.ok(words.includes("api.droppen.app is the canonical address devices that run AI and relays connect to; droppen.app is the Hub's own address, still answers older installs"));
   assert.ok(words.includes("Installing without trusting Droppen Hub: droppen.app/install.sh comes from the Hub"));

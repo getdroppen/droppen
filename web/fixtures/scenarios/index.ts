@@ -22,6 +22,7 @@ import {
 } from "../datasets/running-steps";
 import { createResident, type SessionRecord } from "../datasets/sessions";
 import {
+  createApprovalOnlySessions,
   createApprovalSessions,
   createBackgroundSessions,
   createCrossAgentSessions,
@@ -214,6 +215,11 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     return replaceSessions(state, createApprovalSessions(clock));
   },
 
+  "session-approval-only": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createApprovalOnlySessions(clock));
+  },
+
   "session-cross-agent": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
     return replaceSessions(state, createCrossAgentSessions(clock));
@@ -240,6 +246,33 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "session-auto-mode": schedulesSettings,
 
   "session-new": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "session-new-fallback": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    const gateway = state.accounts.accounts.find((a) => a.id === "acct-claude-team");
+    if (gateway) {
+      state.accounts = {
+        ...state.accounts,
+        accounts: [gateway],
+        defaultAccountId: gateway.id,
+      };
+    }
+    state.composerPrefs = { defaults: {}, sessions: {} };
+    state.modelsBySource = {
+      ...state.modelsBySource,
+      claude: {
+        source: "fallback",
+        models: [
+          { id: "fable", label: "fable (latest)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+          { id: "opus", label: "opus (latest)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+          { id: "sonnet", label: "sonnet (latest)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+          { id: "haiku", label: "haiku (latest)", efforts: [], defaultEffort: null },
+        ],
+        hidden: 0,
+      },
+    };
+    return state;
+  },
 
   "voice-idle": (clock) => voiceWorkspace(clock),
   "voice-recording": (clock) => voiceWorkspace(clock),

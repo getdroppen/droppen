@@ -27,7 +27,7 @@ import { type NewHost, partnerFor, watchNewHost } from "./onboarding";
 import { FirstMachineNote, LimitNote, useMe } from "./plan";
 import { makeSideBySide, shellScreenMaker, SideBySideError } from "./side-by-side";
 import { canShare, ShareButton } from "./share";
-import { CopyButton, ErrorLine, errorText, Note, primary, quiet, secondary } from "./ui";
+import { CopyButton, ErrorLine, errorText, InstallLocalPasswordNote, Note, OfflineCopyNote, primary, quiet, secondary } from "./ui";
 
 /*
  * Adding a computer that runs AI (docs/local-aggregator.md §3.7 「添加可运行 AI
@@ -253,6 +253,7 @@ export function CodeRoundView({
             <CopyButton text={command} label={t("copy command")} />
           </div>
         )}
+        <InstallLocalPasswordNote />
         <p className="text-2xs leading-4 text-muted">
           {t("Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service.")}
         </p>
@@ -394,7 +395,16 @@ export function AddComputer({
   // The App's file, as the hub names it: asked only when the guide offers the App.
   const latest = useLatestRelease(availability.app && availability.appSignIn ? undefined : null);
   const full = atLimit(me?.plan, HOSTS_KEY);
-  if (mode === "code") return <AddMachine account={account} link={link} origin={origin} onDone={onDone} />;
+  if (mode === "code") {
+    return (
+      <>
+        <div className="border-b border-border px-6 py-3 max-md:px-4">
+          <OfflineCopyNote className="max-w-[44rem]" />
+        </div>
+        <AddMachine account={account} link={link} origin={origin} onDone={onDone} />
+      </>
+    );
+  }
   if (watch.kind === "ready") return <NewDeviceReady account={account} added={watch.info} machines={machines} onDone={onDone} />;
   const hub = otherHub(agentHub(origin)) ? agentHub(origin) : null;
   const step = "flex min-w-0 flex-col gap-3 px-6 py-4 max-md:px-4";
@@ -460,6 +470,7 @@ export function AddComputer({
                 </a>
               </div>
               <p className="text-2xs leading-4 text-muted">{t("It starts Droppen there, makes a local login for it, and opens its page.")}</p>
+              <InstallLocalPasswordNote />
             </>
           )}
         </li>
@@ -529,6 +540,9 @@ export function AddComputer({
   );
   return (
     <div data-testid="add-computer" data-step={watch.kind}>
+      <div className="border-b border-border px-6 py-3 max-md:px-4">
+        <OfflineCopyNote className="max-w-[44rem]" />
+      </div>
       {(full || blocked) && (
         <div className="flex flex-col gap-2 border-b border-border px-6 py-3 max-md:px-4">
           {full && <LimitNote hit={full} />}

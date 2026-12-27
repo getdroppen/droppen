@@ -313,7 +313,7 @@ The rest reads, repacks or checks files, which gives the same result anywhere:
 - That the web app builds to the same bytes on macOS is `macos-nightly.yml`'s
   `web-reproducible-macos`, which compares every file of both web builds. Run
   it on the commit before the tag ([Cutting a release](#cutting-a-release)).
-  `meta` looks up what it said of the commit
+  `meta` looks up what it said of the commit, for any release but an RC
   (`.github/scripts/release-web-macos.sh`): the newest run that passed or
   failed counts, and one that was cancelled for want of a Mac says nothing. A
   failure stops a release, and so does GitHub not answering; a commit it has

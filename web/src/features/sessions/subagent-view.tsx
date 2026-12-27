@@ -106,7 +106,7 @@ export function SubagentDetail() {
             </MachineLink>
           </span>
           {role && <span className="shrink-0 truncate">{role}</span>}
-          {query.data && <span className="ml-auto shrink-0 tabular-nums text-faint">{t("{{n}} items", { n: query.data.totalItems })}</span>}
+          {query.data && <span className="ml-auto shrink-0 tabular-nums text-faint">{query.data.totalItems === 1 ? t("1 item") : t("{{n}} items", { n: query.data.totalItems })}</span>}
         </>}
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
