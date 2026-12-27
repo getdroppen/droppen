@@ -252,9 +252,9 @@ request to a branch other than main is refused too.
 | `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's); and what `web-reproducible-macos` said of the commit: a failure stops a release, no result is a warning to the approver |
 | `web` | Linux | nothing | the public web build, once, for every binary to embed; and the site host's build of the same source (`www.droppen.app`'s pages), which no binary embeds and `web-manifest.json` lists |
 | `tools` | Linux | nothing | cargo-about and tauri-cli, and llvm-lipo in an artifact of its own, for the build jobs: upstream's release files, each checked against `.github/release-tools.lock` (nothing built) |
-| `signer` | macOS | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests), built from this repository's locked sources, for the `release` job |
+| `signer` | Linux | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests), built from this repository's locked sources as WebAssembly, for the `release` job; `sign.test.sh` holds it to the native program: the updater accepts both signatures of one file, with one key |
 | `manifest-tool` | Linux | nothing | `droppen-update-manifest` (`desktop/core`), built from this repository's locked sources, for `verify`; apart from `signer`, so that none of its dependencies' build scripts runs beside the program that meets the updater key |
-| `mac-build` | macOS ×2 | nothing | everything compiled for macOS, one job for aarch64 and one for x86_64, in this order: the server, as `scripts/release-public.sh` builds it; the smoke tests, which start that server once under each of its names (`.github/scripts/smoke-macos.sh`; the x86_64 one under Rosetta); the server packed and uploaded; then, with the app, `desktop/build.sh --arch` around that server, with the app's notices from `notices` (sealed ad hoc, no DMG) |
+| `mac-build` | macOS ×2 | nothing | everything compiled for macOS, one job for aarch64 and one for x86_64, in this order: the server, as `scripts/release-public.sh` builds it; the smoke tests, which start that server once under each of its names (`.github/scripts/smoke-macos.sh`; the x86_64 one under Rosetta); the server packed and uploaded; then, with the app, the updater's signer tried as `release` will run it, with a public test key (`desktop/update-signer/sign.test.sh`, on the aarch64 one), and `desktop/build.sh --arch` around that server, with the app's notices from `notices` (sealed ad hoc, no DMG) |
 | `server-linux` | Linux ×2 | nothing | the server for x86_64 and aarch64 (glibc 2.28): `scripts/build-linux-in-container.sh` in the image `scripts/build-linux.sh` pins |
 | `notices` | Linux | nothing | `THIRD_PARTY_NOTICES` of the server's files (`scripts/third-party-notices.sh`) and of the app (`desktop/third-party-notices.sh`, and `--platform linux` for the Linux app): cargo-about reads the locked dependency graph for the targets it is given, not the binaries, so any machine writes the same file |
 | `stage` | Linux | nothing | `scripts/release-public.sh --prebuilt --web-dist --site-dist --notices --no-macos-smoke --no-linux-smoke` with `web`'s builds (not built again here) and `notices`' file: the universal binary (`llvm-lipo`), whose slices must be the two servers `mac-build` started, byte for byte; the tarballs and their checks (the binary checks on the programs in them, the tarballs in parallel), `SHA256SUMS`, `install.sh`, the INSTALL texts, `NOTES.md`, `web-manifest.json` (checked against the web build the binaries embed) |
@@ -277,11 +277,17 @@ runs on a Mac only when it has to:
 - **Signing, notarising, stapling, and asking Gatekeeper** use Apple's tools.
   `release` does all of it, and holds the secrets, so none of them is ever on
   another machine.
-- **The updater's signer** is a program `release` runs, so `signer` builds it
-  on a Mac.
 
 The rest reads, repacks or checks files, which gives the same result anywhere:
 
+- The updater's signer runs in `release`, on a Mac, but is built on Linux as
+  WebAssembly, which Rust links without anything of Apple's.
+  `desktop/update-signer/sign.mjs` runs it with the Node the runner image
+  has (24.24.0 or newer, or it refuses: nothing is downloaded), gives it the
+  key's two variables and the one directory it signs in, and runs it only if
+  its bytes have the sha256 `signer` put out. `mac-build` runs the same on
+  the same kind of Mac with a public test key, so a runner image that cannot
+  do it stops the run before the approval.
 - Universal binaries: `llvm-lipo` writes the bytes Apple's `lipo` writes.
   Either way `stage` takes the result apart again and compares each slice
   with the binary that ran on the Mac. The universal server itself is not
@@ -334,7 +340,8 @@ The trust boundaries:
   - one program of ours, `droppen-update-signer` (`desktop/update-signer`:
     minisign, its scrypt and Ed25519 code, base64; about 25 crates), built
     by `signer` (a job without secrets) from this repository's locked
-    sources and checked by sha256.
+    sources and checked by sha256. It is WebAssembly, run by the Node of the
+    runner image through this repository's `desktop/update-signer/sign.mjs`.
 
   No third-party build tool (tauri-cli, cargo, npm) runs there, nor the
   manifest tool (its 80 crates run in `verify`, which holds nothing), and
@@ -360,7 +367,8 @@ The trust boundaries:
   the signed version against the announced one, `requireSignedVersion`);
   `desktop/core`'s `update.rs` tests check one of its signatures with the
   app's own checks, version and file name included. `signer` runs those
-  tests on every run. Before the first release of the app it signs, run the
+  tests on every run, and `sign.test.sh` signs with the WebAssembly build and
+  checks the signature the same way. Before the first release of the app it signs, run the
   updater's end-to-end test once (`desktop/e2e-updater-macos.sh`, on the
   Mac): the real app then takes an update signed by it
   (`updater-artifacts.sh --test-build` signs with it).

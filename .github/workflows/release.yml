@@ -22,7 +22,8 @@ name: release
 #   updater's signature, the installer's SHA256SUMS-server) and runs nothing
 #   from an artifact and no third-party
 #   build tool: this repository's scripts, Apple's tools, and
-#   droppen-update-signer from `signer`, checked by sha256. Each step gets
+#   droppen-update-signer from `signer`, checked by sha256, with the runner's
+#   own Node (it is WebAssembly). Each step gets
 #   only the secrets it uses; the keychain is deleted right after
 #   notarisation. It has no write token and no OIDC token.
 # - `verify` (no secrets) writes latest.json and checks the release;
@@ -39,10 +40,10 @@ name: release
 # give, and one job that never gets one stops the whole release, so each is a
 # chance to fail that has nothing to do with the release.
 # - `mac-build` compiles and links against Apple's SDK, seals each app ad hoc
-#   and starts each server once. One job per architecture does all of it.
+#   and starts each server once. One job per architecture does all of it,
+#   and one of them tries the updater's signer on a Mac.
 # - `release` signs, notarises and staples with Apple's tools, and asks
 #   Gatekeeper.
-# - `signer` builds a program `release` runs.
 # Everything else reads, repacks or checks files, and runs on Linux.
 #
 #   meta ─┬─ web ──────────────┬─ mac-build (aarch64, x86_64) ──┬─ stage ─┬─ smoke-linux ─┐
@@ -94,7 +95,7 @@ env:
   ALLOW_TOOLS: '^bin(/(cargo-about|cargo-tauri))?$'
   ALLOW_LIPO: '^bin(/llvm-lipo)?$'
   ALLOW_NOTICES: '^(THIRD_PARTY_NOTICES|desktop(/THIRD_PARTY_NOTICES)?|desktop-linux(/THIRD_PARTY_NOTICES)?)$'
-  ALLOW_SIGNER: '^signer(/bin(/droppen-update-signer)?)?$'
+  ALLOW_SIGNER: '^signer(/bin(/droppen-update-signer\.wasm)?)?$'
   ALLOW_MANIFEST_TOOL: '^signer(/bin(/droppen-update-manifest)?)?$'
   ALLOW_SIGNED: '^(Droppen-[0-9]+\.[0-9]+\.[0-9]+\.dmg|updater(/(Droppen\.app\.tar\.gz|Droppen\.app\.tar\.gz\.sig))?)$'
   ALLOW_CHECKED: '^checked(/(SHA256SUMS|latest\.json))?$'
@@ -588,33 +589,55 @@ jobs:
   # (desktop/update-signer: the updater's minisign signature, as the Tauri
   # updater checks it, with few dependencies), built from this repository's
   # locked sources in a job of its own that holds nothing, with its format
-  # tests, and handed on by sha256 like every artifact. A Mac, because the
-  # release job runs it on one.
+  # tests, and handed on by sha256 like every artifact. As WebAssembly, so
+  # that Linux can build what the release job's Mac runs, with
+  # desktop/update-signer/sign.mjs and the runner's own Node: Rust links it by
+  # itself, with nothing of Apple's. sign.test.sh holds it to the native
+  # program: the updater accepts both signatures of one file, with one key.
+  # mac-build runs the same test on a Mac.
   signer:
     needs: meta
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     outputs:
       sha: ${{ steps.pack.outputs.sha }}
+      # The program's own, which sign.mjs checks each time it runs it.
+      wasm_sha: ${{ steps.pack.outputs.wasm_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the signer
+      # The Node of GitHub's macOS 26 runners, the oldest sign.mjs takes.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: Build and test the signer
         id: pack
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target-signer
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
-          signer=$RUNNER_TEMP/out/signer
-          mkdir -p "$signer/bin"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target-signer" cargo test --locked --manifest-path desktop/update-signer/Cargo.toml
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target-signer" cargo build --release --locked --manifest-path desktop/update-signer/Cargo.toml
-          cp "$RUNNER_TEMP/target-signer/release/droppen-update-signer" "$signer/bin/"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/signer.tar" -C "$RUNNER_TEMP/out" signer/bin/droppen-update-signer
-          echo "sha=$(shasum -a 256 "$RUNNER_TEMP/signer.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+          rustup target add wasm32-wasip1
+          cd desktop/update-signer
+          cargo test --locked
+          cargo build --release --locked --bins --examples
+          cargo build --release --locked --target wasm32-wasip1
+          mkdir -p "$RUNNER_TEMP/out/signer/bin"
+          cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/droppen-update-signer.wasm" "$RUNNER_TEMP/out/signer/bin/"
+          wasm=$RUNNER_TEMP/out/signer/bin/droppen-update-signer.wasm
+          wasm_sha=$(shasum -a 256 "$wasm" | cut -d' ' -f1)
+          DROPPEN_UPDATE_SIGNER_WASM=$wasm DROPPEN_UPDATE_SIGNER_SHA256=$wasm_sha \
+            ./sign.test.sh "$CARGO_TARGET_DIR/release/examples/updater-accepts" "$CARGO_TARGET_DIR/release/droppen-update-signer"
+          tar -cf "$RUNNER_TEMP/signer.tar" -C "$RUNNER_TEMP/out" signer/bin/droppen-update-signer.wasm
+          {
+            echo "sha=$(shasum -a 256 "$RUNNER_TEMP/signer.tar" | cut -d' ' -f1)"
+            echo "wasm_sha=$wasm_sha"
+          } | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signer
@@ -735,7 +758,7 @@ jobs:
   # build is even downloaded. `stage` and `desktop` fuse the two
   # architectures.
   mac-build:
-    needs: [meta, web, tools, notices]
+    needs: [meta, web, tools, notices, signer]
     runs-on: macos-latest
     timeout-minutes: 120
     permissions:
@@ -816,6 +839,27 @@ jobs:
           path: ${{ runner.temp }}/server-${{ matrix.target }}.tar
           if-no-files-found: error
           retention-days: 3
+      # The updater's signer as the release job will run it: the same program,
+      # the same sign.mjs, the same runner image and its Node, with a public
+      # test key. A runner that cannot run it stops the release here, before
+      # anyone is asked to approve it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.meta.outputs.desktop == 'true' && matrix.key == 'aarch64'
+        with:
+          name: signer
+          path: ${{ runner.temp }}/dl/signer
+      - name: The updater's signer on this Mac (desktop/update-signer/sign.test.sh)
+        if: needs.meta.outputs.desktop == 'true' && matrix.key == 'aarch64'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target-signer
+          SIGNER_SHA: ${{ needs.signer.outputs.sha }}
+          DROPPEN_UPDATE_SIGNER_SHA256: ${{ needs.signer.outputs.wasm_sha }}
+        run: |
+          set -euo pipefail
+          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/signer/signer.tar" "$SIGNER_SHA" "$RUNNER_TEMP/a/signer" "$ALLOW_SIGNER"
+          cargo build --release --locked --manifest-path desktop/update-signer/Cargo.toml --bins --examples
+          DROPPEN_UPDATE_SIGNER_WASM=$RUNNER_TEMP/a/signer/signer/bin/droppen-update-signer.wasm \
+            desktop/update-signer/sign.test.sh "$CARGO_TARGET_DIR/release/examples/updater-accepts" "$CARGO_TARGET_DIR/release/droppen-update-signer"
       # The app, when the release has it, around the very server uploaded above.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.meta.outputs.desktop == 'true'
@@ -1159,8 +1203,10 @@ jobs:
   # step gets only the secrets it uses. What runs here: this repository's
   # scripts, Apple's tools (codesign, notarytool, stapler, hdiutil, spctl) and
   # one small program of ours, droppen-update-signer from `signer`, checked by
-  # sha256; nothing from an artifact, no third-party build tool, no cache, no
-  # write token and no OIDC token (those are `publish`'s).
+  # sha256 and run by the runner's own Node, which gives it the key and the
+  # one directory it signs in (desktop/update-signer/sign.mjs); nothing else
+  # from an artifact, no third-party build tool, no cache, no write token and
+  # no OIDC token (those are `publish`'s).
   release:
     needs: [meta, stage, smoke-linux, desktop, desktop-linux, signer, manifest-tool]
     # On main (a dry run) or a `v*` tag only: anywhere else the environment
@@ -1226,6 +1272,7 @@ jobs:
         env:
           STAGED_SHA: ${{ needs.stage.outputs.sha }}
           SIGNER_SHA: ${{ needs.signer.outputs.sha }}
+          SIGNER_WASM_SHA: ${{ needs.signer.outputs.wasm_sha }}
           APP_SHA: ${{ needs.desktop.outputs.sha }}
           LINUX_X86_64_SHA: ${{ needs.desktop-linux.outputs.sha_x86_64 }}
           LINUX_AARCH64_SHA: ${{ needs.desktop-linux.outputs.sha_aarch64 }}
@@ -1236,7 +1283,11 @@ jobs:
           if [ "$DESKTOP" = true ]; then
             $unpack "$RUNNER_TEMP/dl/signer/signer.tar" "$SIGNER_SHA" "$RUNNER_TEMP/a/signer" "$ALLOW_SIGNER"
             $unpack "$RUNNER_TEMP/dl/desktop-app/desktop-app.tar" "$APP_SHA" "$RUNNER_TEMP/desktop" "$ALLOW_APP"
-            echo "DROPPEN_UPDATE_SIGNER=$RUNNER_TEMP/a/signer/signer/bin/droppen-update-signer" >> "$GITHUB_ENV"
+            {
+              echo "DROPPEN_UPDATE_SIGNER=$GITHUB_WORKSPACE/desktop/update-signer/sign.mjs"
+              echo "DROPPEN_UPDATE_SIGNER_WASM=$RUNNER_TEMP/a/signer/signer/bin/droppen-update-signer.wasm"
+              echo "DROPPEN_UPDATE_SIGNER_SHA256=$SIGNER_WASM_SHA"
+            } >> "$GITHUB_ENV"
           fi
           # The AppImages, the .debs and LIBRARIES-<arch>.txt: read and
           # signed here, never run.
