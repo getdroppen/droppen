@@ -19,6 +19,8 @@ export interface JoinCodesHub {
   /** Whether `device` manages the account. */
   full(device: string): boolean;
   inChain(device: string): boolean;
+  /** Whether `device` is in the account now, where that differs: one that waits out the recovery words' day is in the chain, and not let in yet. */
+  current?(device: string): boolean;
   /** `null`: `device` signed in just now, or proves with `body` that it is the person; else why not. */
   proves(device: string, body: Schemas["NewJoinCode"]): "reauth_required" | "reauth_failed" | null;
   /** A login session, as a password gives. */
@@ -180,9 +182,9 @@ export class FakeJoinCodes {
     return res;
   }
 
-  /** While codes are off, a device that came of one and is not in the chain is refused everything. */
+  /** While codes are off, a device that came of one and is not in the account is refused everything. */
   shut(device: string): Answer | null {
-    return this.mode === "off" && !this.hub.inChain(device) && this.codes.some((c) => c.device === device) ? refuse(403, "join_codes_off") : null;
+    return this.mode === "off" && !(this.hub.current?.(device) ?? this.hub.inChain(device)) && this.codes.some((c) => c.device === device) ? refuse(403, "join_codes_off") : null;
   }
 
   /** Another code was made, or how the account signs in changed. */

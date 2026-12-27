@@ -102,12 +102,14 @@ export interface CloudScenarioPreset {
   readonly browsers: readonly CloudBrowserSpec[];
   readonly signInChanges?: readonly {
     readonly kind: string;
-    readonly label: string;
+    readonly label: string | null;
     readonly agoMs: number;
     readonly device?: string | null;
   }[];
   readonly hasPassword?: boolean;
   readonly passkeys?: readonly CloudPasskeySpec[];
+  /** The hub sends links to sign in with. */
+  readonly emailSignIn?: boolean;
 }
 
 const MINUTE = 60_000;
@@ -613,5 +615,26 @@ export function createCloudSignInPreset(): CloudScenarioPreset {
     ...createCloudPasskeyOnlyPreset(),
     view: "signIn",
     thisDeviceId: "d-new-browser",
+  };
+}
+
+/** An account with a password alone, its owner having forgotten it, where the hub sends links to sign in with: from a new device. */
+export function createCloudEmailSignInPreset(): CloudScenarioPreset {
+  return {
+    ...createCloudSignInPreset(),
+    hasPassword: true,
+    passkeys: [],
+    emailSignIn: true,
+  };
+}
+
+/** That account on a device already in it, just after a link signed someone in. */
+export function createCloudEmailSignInUsedPreset(): CloudScenarioPreset {
+  return {
+    ...createCloudDevicesPreset(),
+    hasPassword: true,
+    passkeys: [],
+    emailSignIn: true,
+    signInChanges: [{ kind: "email_link_used", label: null, agoMs: 4 * MINUTE, device: null }],
   };
 }

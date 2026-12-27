@@ -272,6 +272,20 @@
         }
       }
     },
+    "signInLink": {
+      "type": "object",
+      "description": "A sign-in link's token (http.md, \"A link sent by e-mail\").",
+      "required": [
+        "token"
+      ],
+      "properties": {
+        "token": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "what follows #t= in the link"
+        }
+      }
+    },
     "signedIn": {
       "type": "object",
       "description": "A login session: good for 15 minutes, for POST /v1/devices, GET /v1/me, GET /v1/chain and POST /v1/logout only.",
@@ -1108,6 +1122,10 @@
                 "redirect"
               ],
               "description": "what the hub's own origin does with the web app's pages while `app` is another host: still serves the app (`app`, also when absent), shows the move notice (`move`), or redirects them to `app` (`redirect`)"
+            },
+            "email_sign_in": {
+              "const": true,
+              "description": "the hub sends links to sign in with (http.md, \"A link sent by e-mail\"); absent when it does not. Asked of the hub: a static host's document never has it"
             }
           }
         }
@@ -1295,6 +1313,75 @@
               }
             }
           ]
+        }
+      }
+    },
+    "POST /v1/login/email": {
+      "$defs": {
+        "request": {
+          "type": "object",
+          "required": [
+            "email"
+          ],
+          "properties": {
+            "email": {
+              "type": "string",
+              "maxLength": 254
+            },
+            "turnstile": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "description": "202, whether or not an account has the address: what came of it is not said",
+          "required": [
+            "expires_in_ms"
+          ],
+          "properties": {
+            "expires_in_ms": {
+              "$ref": "#/$defs/count",
+              "description": "how long a link asked for now works"
+            }
+          }
+        }
+      }
+    },
+    "POST /v1/login/email/look": {
+      "$defs": {
+        "request": {
+          "$ref": "#/$defs/signInLink"
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "email",
+            "expires_in_ms"
+          ],
+          "properties": {
+            "email": {
+              "type": "string",
+              "maxLength": 254,
+              "description": "the address of the account the link signs in to, for the person to say yes to"
+            },
+            "expires_in_ms": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        }
+      }
+    },
+    "POST /v1/login/email/redeem": {
+      "$defs": {
+        "request": {
+          "$ref": "#/$defs/signInLink"
+        },
+        "response": {
+          "$ref": "#/$defs/signedIn"
         }
       }
     },
@@ -2592,7 +2679,8 @@
                       "passkey_removed",
                       "password_set",
                       "password_changed",
-                      "password_removed"
+                      "password_removed",
+                      "email_link_used"
                     ]
                   },
                   "device": {

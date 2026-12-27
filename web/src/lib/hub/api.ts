@@ -248,7 +248,7 @@ export class HubApi {
   /** Set by the account: re-establish the device session once on a 401. */
   renew: SessionRenewer | null = null;
 
-  /** The typed client (`openapi/hub.json`): the migrated calls go through it (`join-codes.ts`'s too). */
+  /** The typed client (`openapi/hub.json`): the migrated calls go through it (`join-codes.ts`'s and `email-sign-in.ts`'s too). */
   readonly client: HubClient;
   private readonly fetchImpl: Fetch;
   /** The page's API this one was gated from ({@link gated}): what its logout goes through. */

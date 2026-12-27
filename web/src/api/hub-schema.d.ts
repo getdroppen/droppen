@@ -304,6 +304,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/login/email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask For Sign In Link
+         * @description `POST /v1/login/email {email, turnstile?}` → `202`, whether or not there
+         *     is an account to write to: the lookup, the mailbox's share and the mail
+         *     come after the answer ([`Hub::mail_sign_in_link`]). What refuses is the
+         *     form of the request and the caller's own share, per address and per
+         *     network, neither of which depends on the e-mail.
+         */
+        post: operations["ask_for_sign_in_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/login/email/look": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look At Sign In Link
+         * @description `POST /v1/login/email/look {token}`: whose account the link signs in to
+         *     and how long it still works, so the page can show it before anyone signs
+         *     in — a link may be someone else's, sent to get a person into another
+         *     account. Spends nothing.
+         */
+        post: operations["look_at_sign_in_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/login/email/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem Sign In Link
+         * @description `POST /v1/login/email/redeem {token}`: the link, once — whichever hub
+         *     process is asked, however many ask at once — for a login session: a
+         *     password's, but good for one device, and without `known_client` (nobody
+         *     proved the password).
+         */
+        post: operations["redeem_sign_in_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/login/passkey": {
         parameters: {
             query?: never;
@@ -1004,6 +1074,11 @@ export interface components {
         Appended: {
             seq: number;
         };
+        AskForLink: {
+            email: string;
+            /** @description The Turnstile widget's token (when Turnstile is on), for `login`. */
+            turnstile?: string | null;
+        };
         /** @description `GET /v1/chain`: the entries from `from` on, as hex, and the head. */
         ChainHead: {
             /** @description Each entry, hex. */
@@ -1154,6 +1229,24 @@ export interface components {
         /** @description `GET /v1/keys`: every copy of every wrap. */
         Keyring: {
             keys: components["schemas"]["KeyEntry"][];
+        };
+        /**
+         * @description `POST /v1/login/email`: the request was taken. Whether a mail goes is not
+         *     said.
+         */
+        LinkAsked: {
+            /** @description How long a link asked for now works. */
+            expires_in_ms: number;
+        };
+        /** @description `POST /v1/login/email/look`: whose link it is. */
+        LinkOf: {
+            /** @description The account's e-mail address, for the person to say yes to. */
+            email: string;
+            expires_in_ms: number;
+        };
+        LinkToken: {
+            /** @description What follows `#t=` in the link. */
+            token: string;
         };
         Login: {
             email: string;
@@ -2270,6 +2363,105 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Login"];
+            };
+        };
+        responses: {
+            /** @description default return */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    ask_for_sign_in_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskForLink"];
+            };
+        };
+        responses: {
+            /** @description default return */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkAsked"];
+                };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    look_at_sign_in_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkToken"];
+            };
+        };
+        responses: {
+            /** @description default return */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkOf"];
+                };
+            };
+            /** @description `error` is the code, `message` a sentence; some codes add fields below. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    redeem_sign_in_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkToken"];
             };
         };
         responses: {
