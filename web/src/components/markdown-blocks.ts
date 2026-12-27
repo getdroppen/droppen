@@ -6,9 +6,9 @@
  */
 
 /** Fenced code opener/closer (``` or ~~~), capturing blockquote prefix (including optional space after `>`), leading indent, and fence run. */
-const FENCE_RE = /^((?:[ \t]*> ?)*)([ \t]*)(`{3,}|~{3,})/;
+const FENCE_RE = /^((?:[ \t>]*> ?)?)([ \t]*)(`{3,}|~{3,})/;
 /** Standalone `$$` display math delimiter line (only this closes a remark-math flow math block). */
-const DOLLAR_MATH_LINE_RE = /^(?:[ \t]*> ?)*[ \t]*\$\$[ \t]*\r?$/;
+const DOLLAR_MATH_LINE_RE = /^[ \t>]*\$\$[ \t]*\r?$/;
 /**
  * CommonMark §4.6 HTML blocks that may span blank lines:
  * - Type 1: `<pre>`, `<script>`, `<style>`, `<textarea>`
@@ -16,7 +16,7 @@ const DOLLAR_MATH_LINE_RE = /^(?:[ \t]*> ?)*[ \t]*\$\$[ \t]*\r?$/;
  * - Type 4: declarations (`<![A-Za-z]` … `>`, e.g. `<!DOCTYPE`)
  * - Type 5: CDATA (`<![CDATA[` … `]]>`)
  */
-const HTML_MULTILINE_OPEN_RE = /^(?:[ \t]*> ?)*[ \t]*(?:<(?:pre|script|style|textarea)(?:[\s>]|$)|<\?|<!(?:[A-Za-z]|\[CDATA\[))/i;
+const HTML_MULTILINE_OPEN_RE = /^[ \t>]*(?:<(?:pre|script|style|textarea)(?:[\s>]|$)|<\?|<!(?:[A-Za-z]|\[CDATA\[))/i;
 /** Top-level list item start (unordered or ordered). */
 const LIST_ITEM_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
 /** Top-level blockquote start. */
