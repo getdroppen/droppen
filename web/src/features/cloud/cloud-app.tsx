@@ -5,11 +5,11 @@ import { CircleNotchIcon } from "@phosphor-icons/react";
 import { lazyView, ScreenErrorBoundary } from "@/components/lazy-boundary";
 import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, indexedDbKeyStore, keepStorage, type KeyStore, type UnreadableReason } from "@/lib/e2e";
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
-import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
+import { AccountError, CloudAccount, KeysUnreadableError, SignInPlace } from "@/lib/hub/account";
 import { gatedStore } from "@/lib/hub/account/gate";
 import { tellOtherPages } from "@/lib/hub/account/life";
 import { clearSession, HubApi, HubApiError, type HubSession, hubErrorKind, loadSession, saveSession } from "@/lib/hub/api";
-import type { LinkTrouble } from "@/lib/hub/email-sign-in";
+import { giveBack, type LinkTrouble } from "@/lib/hub/email-sign-in";
 import { isClockSkewError } from "@/lib/hub/clock-skew";
 import { hubOrigin } from "@/lib/hub/config";
 import { HubLink } from "@/lib/hub/link";
@@ -261,15 +261,18 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     [store, origin, keyReadRetryMs],
   );
 
-  /** The sign-in a link in a mail gave this page ({@link proceed} has a word of its own for what the hub refuses it). */
-  const linkSession = useRef<HubSession | null>(null);
+  /**
+   * The sign-in a link in a mail gave this page ({@link proceed} has a word of its own for what the hub refuses it), and
+   * what the person saw this browser in as they used it: all it may take the place of, however long the way there.
+   */
+  const linkSignIn = useRef<{ session: HubSession; place: Promise<SignInPlace> } | null>(null);
 
   /** Where a signed-in session (a kept device session, a password's or a sign-in link's) goes next. */
   const proceed = useCallback(
     async (session: HubSession, { replaceUnreadableKeys = false }: { replaceUnreadableKeys?: boolean } = {}) => {
       const run = ++proceedRun.current;
       const stale = () => !mounted.current || proceedRun.current !== run;
-      const byLink = session === linkSession.current;
+      const byLink = linkSignIn.current?.session === session ? linkSignIn.current : null;
       try {
         teardownActive();
         // Before any key is read or made: a browser that cannot run the
@@ -280,7 +283,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         if (ready.kind === "unsupported") {
           return setPhase({ kind: "unsupported", missing: ready.missing, compat: ready.compat, session, held: { api, token: session.token, account: session.account, store } });
         }
-        const account = await CloudAccount.open(api, session, store, { origin, onSession: saveSession, replaceUnreadableKeys, keyReadRetryMs });
+        const account = await CloudAccount.open(api, session, store, { origin, onSession: saveSession, replaceUnreadableKeys, keyReadRetryMs, place: await byLink?.place });
         if (stale()) {
           account.stopSession();
           return;
@@ -388,7 +391,15 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         Object.defineProperty(globalThis, "__rhCloud", { configurable: true, get: () => shell.diagnostics() });
         setPhase({ kind: "shell", account, link, shell });
       } catch (error) {
+        // Whatever stopped a link's sign-in: with another tab signed in meanwhile there is nothing to go on with here.
+        const elsewhere = byLink !== null && (await (await byLink.place).taken(store).catch(() => false));
         if (stale()) return;
+        if (elsewhere) {
+          // (Not by this page's own `api`, which may renew for an account half open.)
+          giveBack(new HubApi(), session);
+          linkSignIn.current = null;
+          return setPhase({ kind: "signInLink", token: null, trouble: { kind: "invalid" } });
+        }
         const held: HeldSession = { api, token: (opened.current?.account === session.account && opened.current.session.token) || session.token, account: session.account, store };
         if (isClockSkewError(error)) {
           return setPhase({ kind: "clockSkew", session, serverTimeMs: error.serverTimeMs ?? null, detectedAtMs: Date.now(), held });
@@ -581,7 +592,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             open={openKept}
             onSignedIn={(session) => {
               forgetSignInLink();
-              linkSession.current = session;
+              linkSignIn.current = { session, place: SignInPlace.read(store) };
               goOnAs(session);
             }}
             onOpenApp={goOnAsKept}

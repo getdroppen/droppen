@@ -12,8 +12,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { KeyStore } from "../src/lib/e2e/index.js";
 import { AccountError, CloudAccount } from "../src/lib/hub/account.js";
-import { endLife, LIFE, LifeEnded, lifeBoundStore, resumeLife, startLife } from "../src/lib/hub/account/life.js";
+import { endLife, LIFE, LifeEnded, lifeBoundStore, resumeLife, SignedInElsewhere, SignInPlace, startLife } from "../src/lib/hub/account/life.js";
 import { LIFE_IN_IDB } from "../src/lib/hub/account-storage.js";
+import { clearSession, saveSession } from "../src/lib/hub/api.js";
 import { setHubShell } from "../src/features/machines/shells.js";
 import { signOut } from "../src/features/cloud/sign-out.js";
 import { browserSeen, browserStorage, createV2Genesis, FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
@@ -113,6 +114,84 @@ for (const { name, make } of keyStoreBrowsers) {
     const other = await startLife(b, "a-2", storage);
     assert.ok(other !== id && other !== again);
     assert.deepEqual(browser.disk.get(LIFE), { v: 1, id: other, account: "a-2" });
+  });
+
+  test(`${name}: a sign-in for a place takes that one alone: nothing there, one that is over, or its own earlier try — never what another page made since`, async () => {
+    const browser = make();
+    const [a, b] = [browser.page(), browser.page()];
+    const storage = new MemoryStorage();
+    const elsewhere = (e: unknown) => e instanceof SignedInElsewhere;
+    // Nothing there, and tried twice: the second in place of its own first.
+    const none = await SignInPlace.read(a);
+    const first = await startLife(a, "a-1", storage, none);
+    assert.equal(await none.taken(a), false);
+    const second = await startLife(a, "a-1", storage, none);
+    assert.notEqual(second, first);
+    // Another page signed in since, to the same account too: left as it is.
+    for (const account of ["a-2", "a-1"]) {
+      const theirs = await startLife(b, account, storage);
+      assert.equal(await none.taken(a), true);
+      await assert.rejects(startLife(a, "a-1", storage, none), elsewhere);
+      assert.deepEqual(browser.disk.get(LIFE), { v: 1, id: theirs, account });
+    }
+    // The one the person saw there may be taken the place of; and gone, nobody is there.
+    const seen = await SignInPlace.read(a);
+    assert.equal(await seen.taken(a), false);
+    await endLife(b, "any", storage);
+    assert.equal(await seen.taken(a), false);
+    const mine = await startLife(a, "a-1", storage, seen);
+    assert.deepEqual(browser.disk.get(LIFE), { v: 1, id: mine, account: "a-1" });
+    // A record it cannot read, of a later build, is somebody's.
+    await b.put(LIFE, { v: 2 });
+    await assert.rejects(startLife(a, "a-1", storage, seen), elsewhere);
+    assert.deepEqual(browser.disk.get(LIFE), { v: 2 });
+  });
+
+  test(`${name}: two pages signing in at once: the one with a place gives way in the very transaction it would have written in`, async () => {
+    for (const theirsFirst of [true, false]) {
+      const browser = make();
+      const [a, b] = [browser.page(), browser.page()];
+      const storage = new MemoryStorage();
+      const place = await SignInPlace.read(a);
+      // Both have their store open: what is asked first lands first.
+      await b.get(LIFE);
+      const start = { mine: () => startLife(a, "a-1", storage, place), theirs: () => startLife(b, "a-2", storage) };
+      const asked = theirsFirst ? [start.theirs(), start.mine()] : [start.mine(), start.theirs()];
+      const [one, two] = await Promise.allSettled(asked);
+      const theirs = theirsFirst ? one! : two!;
+      assert.equal((theirsFirst ? two! : one!).status, theirsFirst ? "rejected" : "fulfilled");
+      // Theirs, typed there and then, is what the browser is in, whichever came first.
+      assert.ok(theirs.status === "fulfilled");
+      assert.deepEqual(browser.disk.get(LIFE), { v: 1, id: theirs.value, account: "a-2" });
+    }
+  });
+
+  test(`${name}: a kept session somebody else's sign-in brought is theirs too, though its record was there already`, async () => {
+    const browser = make();
+    const [a, b] = [browser.page(), browser.page()];
+    const storage = new MemoryStorage();
+    const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: new MemoryStorage() });
+    try {
+      const session = (token: string) => ({ account: "a-2", token, expiresMs: Date.now() + 60_000, device: "d-2" });
+      saveSession(session("over"));
+      // Their record is made; the hub has not answered them yet.
+      await startLife(b, "a-2", storage);
+      const place = await SignInPlace.read(a);
+      assert.equal(await place.taken(a), false);
+      saveSession(session("theirs"));
+      assert.equal(await place.taken(a), true);
+      await assert.rejects(startLife(a, "a-1", storage, place), (e) => e instanceof SignedInElsewhere);
+      clearSession();
+      const own = await startLife(a, "a-1", storage, place);
+      // From here on the session kept is the one its own sign-in got.
+      saveSession(session("mine"));
+      assert.equal(await place.taken(a), false);
+      assert.equal((browser.disk.get(LIFE) as { id: string }).id, own);
+    } finally {
+      if (before) Object.defineProperty(globalThis, "localStorage", before);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 
   test(`${name}: a kept session takes its account's record; with none, one is made only where the browser never had one, and only when it may`, async () => {

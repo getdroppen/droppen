@@ -132,8 +132,8 @@ export async function askForLink(api: Api, email: string): Promise<void> {
 
 /** The longest an e-mail address is. */
 const ADDRESS_MAX = 254;
-/** Two parts and one `@`, in any script, with nothing in them that is drawn as a gap, breaks the line or turns the text's direction. */
-const ADDRESS = /^[^@\s\p{Cc}\p{Bidi_Control}]+@[^@\s\p{Cc}\p{Bidi_Control}]+$/u;
+/** Two parts and one `@`, in any script, with nothing in them that is drawn as a gap or not at all, breaks the line or turns the text's direction. */
+const ADDRESS = /^[^@\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]+@[^@\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]+$/u;
 
 /**
  * `value` if it can be an e-mail address, else `null`. The pages show it as
@@ -165,6 +165,11 @@ export async function lookAtLink(api: Api, token: string): Promise<{ email: stri
 export async function redeemLink(api: Api, token: string): Promise<SignedIn> {
   const body: Schemas["LinkToken"] = { token: mayBeLink(token) };
   return signedIn(await api.typed<Schemas["SignedIn"]>((headers) => api.client.POST("/v1/login/email/redeem", { body, headers })));
+}
+
+/** End the login session a link gave, which nobody goes on with: best effort, it ends by itself soon after. */
+export function giveBack(api: Pick<HubApi, "logout">, session: HubSession): void {
+  void api.logout(session.token).catch(() => undefined);
 }
 
 // ------------------------------------------------------------ what a refusal means

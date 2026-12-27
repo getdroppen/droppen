@@ -34,7 +34,7 @@
 import { hex, type KeyStore } from "@/lib/e2e";
 import { onPageResume } from "@/lib/page-resume";
 import { type AccountStorage, defaultStorage, LIFE_IN_IDB, readFrom, writeTo } from "../account-storage";
-import { SESSION_KEY } from "../api";
+import { loadSession, SESSION_KEY } from "../api";
 import { type Gate, Halt } from "./gate";
 
 /** The key store's record of the sign-in this browser is in. */
@@ -288,16 +288,79 @@ export class AccountLife implements Gate {
   }
 }
 
+/** Another page of the browser signed in since the person chose the sign-in that would have taken its place ({@link SignInPlace}): nothing was written over it. */
+export class SignedInElsewhere extends Error {
+  constructor() {
+    super("this browser was signed in from another page meanwhile: that sign-in stays");
+    this.name = "SignedInElsewhere";
+  }
+}
+
+/** The id of the sign-in `life/v1` names, holding `value`: `null`, none; `""`, one it cannot read. */
+const lifeId = (value: unknown): string | null => (value === undefined ? null : (lifeOf(value)?.id ?? ""));
+
+/**
+ * What the browser was signed in as when the person chose to sign in on this
+ * page: nothing, or a sign-in that is over. That is all the new one may take
+ * the place of. It may come long after the choice (offline at first, a screen
+ * in between that asks for something), and another page may have signed in by
+ * then: nobody chose to end that one.
+ *
+ * It goes by both things a sign-in keeps: `life/v1`, made first, and the
+ * kept session, which follows once the hub gave it one.
+ */
+export class SignInPlace {
+  /** The sign-in this one made itself, in an earlier try. */
+  private own: string | null = null;
+
+  private constructor(
+    private readonly life: string | null,
+    private readonly token: string | null,
+  ) {}
+
+  /** The browser as it is now. A store that does not answer names no sign-in: whatever it names later is taken for another's. */
+  static async read(store: KeyStore): Promise<SignInPlace> {
+    const token = loadSession()?.token ?? null;
+    return new SignInPlace(
+      await store.get(LIFE).then(lifeId, () => null),
+      token,
+    );
+  }
+
+  /** Whether somebody else is signed in here by now, `life/v1` holding `value`. */
+  takenBy(value: unknown): boolean {
+    const life = lifeId(value);
+    if (life !== null && life === this.own) return false;
+    const token = loadSession()?.token ?? null;
+    return (life !== null && life !== this.life) || (token !== null && token !== this.token);
+  }
+
+  async taken(store: KeyStore): Promise<boolean> {
+    return this.takenBy(await store.get(LIFE));
+  }
+
+  /** The sign-in made in this place. */
+  made(id: string): void {
+    this.own = id;
+  }
+}
+
 /**
  * The sign-in a password sign-in to `account` opens into: always a new one,
- * in place of whatever the browser was in — this account's too. A page still
+ * in place of whatever the browser was in — this account's too — unless
+ * `place` says what it may take the place of: else {@link SignedInElsewhere},
+ * decided in the transaction that writes it. A page still
  * open under that one (one waiting to wipe this browser, frozen in the
  * background, or replaced by a new device of the account) never holds the
  * new id, so nothing it does later touches what the new sign-in keeps.
  */
-export async function startLife(store: KeyStore, account: string, storage: AccountStorage): Promise<string> {
+export async function startLife(store: KeyStore, account: string, storage: AccountStorage, place?: SignInPlace): Promise<string> {
   const id = newId();
-  await store.update({}, () => ({ put: [[LIFE, { v: 1, id, account }]] }));
+  await store.update({ names: [LIFE] }, (seen) => {
+    if (place?.takenBy(seen.get(LIFE))) throw new SignedInElsewhere();
+    return { put: [[LIFE, { v: 1, id, account }]] };
+  });
+  place?.made(id);
   writeTo(storage, LIFE_IN_IDB, "1");
   tellOtherPages();
   return id;

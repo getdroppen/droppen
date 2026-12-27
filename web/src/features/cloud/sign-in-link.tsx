@@ -1,10 +1,12 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { PrefsControls } from "@/components/prefs-controls";
 import type { CloudAccount } from "@/lib/hub/account";
+import { defaultLifeHints } from "@/lib/hub/account/life";
+import { defaultStorage } from "@/lib/hub/account-storage";
 import { type HubApi, type HubSession, loadSession, type SignedIn } from "@/lib/hub/api";
-import { type LinkTrouble, linkTrouble, lookAtLink, redeemLink, sameAddress, type SignedInHere, signedInHere } from "@/lib/hub/email-sign-in";
+import { giveBack, type LinkTrouble, linkTrouble, lookAtLink, redeemLink, sameAddress, type SignedInHere, signedInHere } from "@/lib/hub/email-sign-in";
 import { uaLabel } from "@/lib/hub/ua-label";
 import { isStandalone } from "@/lib/install";
 import { forgetSignInLink, markSignInLink } from "@/lib/sign-in-link-boot";
@@ -59,6 +61,9 @@ export function inAppWindow(ua: string, homeScreen: boolean): boolean {
   return /iPhone|iPad|iPod/.test(ua) && /AppleWebKit/.test(ua) && !/Safari\//.test(ua);
 }
 
+const onSignInChange = (fn: () => void) => defaultLifeHints(defaultStorage())?.subscribe(fn) ?? (() => undefined);
+const isSignedIn = () => loadSession() !== null;
+
 export interface SignInLinkProps {
   api: HubApi;
   /** The link's token; `null`: this page held one before it was loaded again, or `trouble` is what came of it. */
@@ -96,6 +101,8 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
     latest.current = { open, onOff };
   });
   const title = useStepTitle(step.kind);
+  /** Whether this browser is signed in, another tab's sign-in included as it comes. */
+  const signedIn = useSyncExternalStore(onSignInChange, isSignedIn, () => false);
 
   /** The link is of no more use, or cannot be used here now. */
   const refused = useCallback(
@@ -182,10 +189,12 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
     setError(null);
     try {
       const session = await redeemLink(api, token);
-      // Another link opened here meanwhile: the page is about that one now.
-      if (run.current !== mine) return;
-      // Another tab signed in meanwhile: this sign-in would take that one's place unasked.
-      if (changedSince()) return look();
+      // Another link opened here meanwhile, which the page is about now; or another tab signed in, whose place this
+      // sign-in would take unasked: it is given back.
+      if (run.current !== mine || changedSince()) {
+        giveBack(api, session);
+        return run.current === mine ? look() : undefined;
+      }
       // Used: nothing here may use it again, and the page goes on.
       return onSignedIn(session);
     } catch (err) {
@@ -366,7 +375,6 @@ export function SignInLinkScreen({ api, token, trouble, open, onSignedIn, onOpen
 
     case "trouble": {
       const { trouble } = step;
-      const signedIn = loadSession() !== null;
       const wayOut = signedIn ? openApp("main") : null;
       const back = button("plain", "link-back", t("back to sign in"), onSignIn);
       if (trouble.kind === "invalid" || trouble.kind === "used") {

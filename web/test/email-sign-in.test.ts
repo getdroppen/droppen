@@ -93,6 +93,11 @@ const NO_ADDRESS = [
   "some\u0000one@example.test",
   "some\u007fone@example.test",
   "some\u0085one@example.test",
+  // Not drawn at all, or as a gap: words may stand behind them, or nothing on either side.
+  "\u200b@\u200b",
+  "someone@example.test\u200bclick",
+  "some\u00adone@example.test",
+  "\u3164@example.test",
   // Turned about: drawn as another address than it is.
   ...["\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069"].map((turn) => `${turn}someone@example.test`),
   `${"a".repeat(255 - "@example.test".length)}@example.test`,

@@ -428,6 +428,7 @@ test("another tab signs in while the link is being used: that sign-in is not tak
   assert.equal(at("link-ask-again"), null);
   assert.equal(loadSession()?.token, theirs);
   assert.equal(asked(REGISTER), 0);
+  await until(() => asked("POST /v1/logout") === 1, "the link's sign-in given back");
 });
 
 test("another link opened while the first is being used: the first's answer signs nobody in, and the second waits for a click", async () => {
@@ -444,6 +445,7 @@ test("another link opened while the first is being used: the first's answer sign
   assert.equal(at("link-address")?.textContent, "second@example.test");
   assert.equal((at("link-sign-in") as HTMLButtonElement).disabled, false, "and can be used");
   assert.equal(asked(REGISTER), 0);
+  assert.equal(asked("POST /v1/logout"), 1, "given back");
   assert.equal(loadSession(), null);
 });
 
@@ -568,6 +570,210 @@ test("the connection drops as the browser is registered: tried again on this pag
   await click([...container.querySelectorAll("button")].find((b) => b.textContent === "retry")!);
   await until(() => heading() === "add this browser to your account", "waiting to be let in");
   assert.equal(asked(REDEEM), 1);
+});
+
+/** A browser whose key store does not give its device keys while `broken`. */
+class BrokenKeyStore extends MemoryKeyStore {
+  broken = false;
+  private answers(names: readonly string[] = []) {
+    if (this.broken && names.some((name) => name.startsWith("device-keys/"))) throw new DOMException("the store does not answer", "UnknownError");
+  }
+  override async get(name: string) {
+    this.answers([name]);
+    return super.get(name);
+  }
+  override update(...[read, change]: Parameters<Store["update"]>) {
+    this.answers([...(read.names ?? []), ...(read.prefixes ?? [])]);
+    return super.update(read, change);
+  }
+}
+const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === label) ?? null;
+
+/**
+ * Every screen a link's sign-in can stop at on its way, before this browser
+ * is signed in with it: what brings it there (undone by the function it
+ * returns), how it shows, and the way on from it.
+ */
+const STOPS: { name: string; stop: (store: BrokenKeyStore) => () => void; shows: () => unknown; goOn: () => Promise<void> }[] = [
+  {
+    name: "offline as the browser is registered",
+    stop: () => {
+      meddle = (what) => (what === REGISTER ? Promise.reject(new TypeError("Failed to fetch")) : undefined);
+      return () => void (meddle = null);
+    },
+    shows: () => heading() === "something went wrong",
+    goOn: () => click(button("retry")),
+  },
+  {
+    name: "offline once it is registered",
+    stop: () => {
+      meddle = (what) => (what === "POST /v1/session" ? Promise.reject(new TypeError("Failed to fetch")) : undefined);
+      return () => void (meddle = null);
+    },
+    shows: () => heading() === "something went wrong",
+    goOn: () => click(button("retry")),
+  },
+  {
+    name: "its clock is off",
+    stop: () => {
+      meddle = (what) => (what === "POST /v1/session" ? hub.json(401, { error: "clock_skew", message: "your clock", server_time_ms: Date.now() + 3_600_000 }) : undefined);
+      return () => void (meddle = null);
+    },
+    shows: () => at("clock-skew-retry"),
+    goOn: () => click(at("clock-skew-retry")),
+  },
+  {
+    name: "its keys do not come",
+    stop: (store) => {
+      store.broken = true;
+      return () => void (store.broken = false);
+    },
+    shows: () => at("keys-unreadable-why"),
+    goOn: () => click(at("keys-retry")),
+  },
+  {
+    name: "its keys do not come, and it is to be a new device",
+    stop: (store) => {
+      store.broken = true;
+      return () => void (store.broken = false);
+    },
+    shows: () => at("keys-unreadable-why"),
+    goOn: async () => {
+      await click(at("keys-new-device"));
+      await click(at("keys-new-device-confirm-button"));
+    },
+  },
+  {
+    name: "it cannot make the keys",
+    stop: () => {
+      const make = crypto.subtle.generateKey;
+      crypto.subtle.generateKey = (async (...args: unknown[]) => {
+        if ((args[0] as { name?: string }).name === "Ed25519") throw new DOMException("Unrecognized name.", "NotSupportedError");
+        return (make as (...a: unknown[]) => Promise<unknown>).apply(crypto.subtle, args);
+      }) as typeof make;
+      return () => void delete (crypto.subtle as { generateKey?: unknown }).generateKey;
+    },
+    shows: () => at("compat-trust"),
+    goOn: async () => {
+      await click(at("compat-understood"));
+      await click(at("compat-trust"));
+    },
+  },
+];
+/** A link used, up to where `stop` holds it. */
+async function stopped({ name, stop, shows }: (typeof STOPS)[number]) {
+  const store = new BrokenKeyStore();
+  const token = hub.sendLink();
+  await open(link(token), store);
+  await until(() => at("link-sign-in"), `${name}: the question`);
+  const undo = stop(store);
+  try {
+    await click(at("link-sign-in"));
+    await until(shows, name);
+  } finally {
+    undo();
+  }
+  return store;
+}
+
+test("wherever a link's sign-in stops on its way, it can go on from there: it does not take itself for somebody else's", async () => {
+  await someoneElse();
+  for (const it of STOPS) {
+    await stopped(it);
+    sent = [];
+    await it.goOn();
+    await until(() => heading() === "add this browser to your account", `${it.name}: waiting to be let in`);
+    assert.ok(loadSession()?.device, it.name);
+    assert.equal(asked("POST /v1/logout"), 0, it.name);
+    await close();
+    clearSession();
+    localStorage.clear();
+  }
+});
+
+test("wherever it stops, somebody who signs in from another tab meanwhile stays signed in: the link's sign-in is given back, not gone on with", async () => {
+  await someoneElse();
+  for (const it of STOPS) {
+    const store = await stopped(it);
+    const theirs = await signedInBefore(store, false);
+    const [life, registered] = [await store.get("life/v1"), hub.registrations.length];
+    sent = [];
+    await it.goOn();
+    await until(() => at("link-invalid"), `${it.name}: said`);
+    assert.match(container.textContent!, /This browser is signed in already\./, it.name);
+    assert.deepEqual(loadSession(), theirs.session, `${it.name}: the session kept`);
+    assert.deepEqual(await store.get("life/v1"), life, `${it.name}: the sign-in the browser is in`);
+    assert.equal(hub.registrations.length, registered, `${it.name}: nothing registered`);
+    await until(() => asked("POST /v1/logout") === 1, `${it.name}: given back`);
+    assert.equal([...hub.sessions.values()].filter((who) => who.kind === "login" && who.link).length, 0, it.name);
+    // And the way on is theirs.
+    await click(at("link-open-app"));
+    await until(() => heading() === "add this browser to your account", `${it.name}: their account`);
+    assert.equal(loadSession()?.device, theirs.deviceId, it.name);
+    await close();
+    clearSession();
+    localStorage.clear();
+  }
+});
+
+test("wherever it stops, and somebody signs in to another account meanwhile: nothing more is registered for the link's", async () => {
+  await someoneElse();
+  for (const it of STOPS) {
+    const store = await stopped(it);
+    const theirs = { account: "a-another", token: "ds-theirs", expiresMs: Date.now() + 3_600_000, device: "d-theirs" };
+    const life = { v: 1, id: "theirs", account: theirs.account };
+    await store.put("life/v1", life);
+    saveSession(theirs);
+    const registered = hub.registrations.length;
+    await it.goOn();
+    await until(() => at("link-invalid"), `${it.name}: said`);
+    assert.match(container.textContent!, /This browser is signed in already\./, it.name);
+    assert.equal(hub.registrations.length, registered, it.name);
+    assert.deepEqual(loadSession(), theirs, it.name);
+    assert.deepEqual(await store.get("life/v1"), life, it.name);
+    await close();
+    clearSession();
+    localStorage.clear();
+  }
+});
+
+test("somebody signs in from another tab as the hub registers this browser for a link, or signs it in: that is what this browser stays", async () => {
+  await someoneElse();
+  for (const [what, before] of [
+    [REGISTER, false],
+    // It waited here once, too long ago to go on as that device: it registers in place of that one.
+    [REGISTER, true],
+    ["POST /v1/session", false],
+  ] as const) {
+    const name = `${what}${before ? ", as another device than before" : ""}`;
+    const store = new MemoryKeyStore();
+    if (before) {
+      hub.registeredMs.set((await signedInBefore(store, false)).deviceId, Date.now() - 45 * 60_000);
+      clearSession();
+    }
+    await open(link(hub.sendLink()), store);
+    await until(() => at("link-sign-in"), `${name}: the question`);
+    const asking = held(what);
+    await click(at("link-sign-in"));
+    await until(() => asking.asked, `${name}: on its way`);
+    const theirs = await signedInBefore(store, false);
+    const life = await store.get("life/v1");
+    // What a browser tells its tabs as one of them keeps a session. (This page may have given way before that, as theirs began.)
+    await act(async () => void window.dispatchEvent(new window.StorageEvent("storage", { key: "rh.hub.session" })));
+    asking.go();
+    await until(() => at("link-invalid"), `${name}: said`);
+    assert.match(container.textContent!, /This browser is signed in already\./, name);
+    assert.deepEqual(loadSession(), theirs.session, name);
+    assert.deepEqual(await store.get("life/v1"), life, name);
+    // The same account's, whose note of which device this browser is they share: it is still theirs.
+    await click(at("link-open-app"));
+    await until(() => heading() === "add this browser to your account", `${name}: their account`);
+    assert.equal(loadSession()?.device, theirs.deviceId, name);
+    assert.equal([...hub.sessions.values()].filter((who) => who.kind === "login" && who.link).length, 0, `${name}: given back`);
+    await close();
+    clearSession();
+    localStorage.clear();
+  }
 });
 
 test("registered, and the answer lost on the way: trying again says the link is used up, and how that comes", async () => {
