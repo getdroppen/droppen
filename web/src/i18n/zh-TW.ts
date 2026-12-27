@@ -601,7 +601,7 @@ export const zhTW: Record<string, string> = {
   "show {{n}} subagents": "展開 {{n}} 個子代理",
   "hide {{n}} subagents": "收起 {{n}} 個子代理",
   "{{n}} subagents working": "{{n}} 個子代理工作中",
-  "{{n}} subagents asking you": "{{n}} 個子代理在問你",
+  "{{n}} subagents asking you": "{{n}} 個子代理等你回應",
   "{{n}} subagents unread": "{{n}} 個子代理未讀",
   "not read yet": "未讀",
   "this subagent is still running": "這個子代理還在執行",
@@ -1163,12 +1163,12 @@ export const zhTW: Record<string, string> = {
   "too many matches, only the first {{n}} are shown": "結果太多，只顯示前 {{n}} 筆",
   "working": "工作中",
   "background": "背景",
-  "asking you": "在問你",
+  "asking you": "等你回應",
   "{{n}} unread messages": "{{n}} 則未讀訊息",
   "{{n}} working": "{{n}} 個工作階段工作中",
   "1 session has background tasks": "1 個工作階段有背景工作",
   "{{n}} sessions have background tasks": "{{n}} 個工作階段有背景工作",
-  "{{n}} asking you": "{{n}} 個工作階段在問你",
+  "{{n}} asking you": "{{n}} 個工作階段等你回應",
   "a session on this screen is working": "此螢幕有工作階段正在工作",
   "the agent is asking you a question": "agent 在問你問題，等你回答",
   "{{n}} unread · jump to the first": "{{n}} 則未讀 · 跳到第一則",
@@ -1883,14 +1883,12 @@ export const zhTW: Record<string, string> = {
     "模型已從 {{from}} 變更為 {{to}}——此帳號指定了 {{to}}。",
 
   // Offline copy upfront notice (`ui.tsx`, `cloud-app.tsx`, `first-host.tsx`, `add-computer.tsx`)
-  "Once signed in, a device that runs AI saves encrypted copies of recent sessions to Droppen Hub so your phone can read them while it is offline. We cannot read them, and there is no switch to turn this off.":
-    "登入後，可執行 AI 的裝置會把最近工作階段的加密副本存到 Droppen Hub，讓手機在它離線時也能查看；我們無法讀取內容，目前沒有關閉此項的開關。",
+  "Once signed in, a device that runs AI saves encrypted copies of recent sessions started through Droppen to Droppen Hub so your phone can read them while that device is offline. We cannot read them, and there is currently no switch to turn this off.":
+    "登入之後，可執行 AI 的裝置會把近期經由 Droppen 啟動的工作階段儲存加密副本到 Droppen Hub，方便手機在這台裝置離線時檢視。我們無法查看這些內容，目前也沒有開關可以關閉。",
   "Learn more": "了解更多",
 
   // Model fallback default (`composer-controls.tsx`, `model-continuity.tsx`, `use-schedule-choice.ts`)
   "Claude Code's own default": "Claude Code 自身預設",
-  "This account does not publish a model list, so Claude Code will use its own default from your environment or settings (such as ANTHROPIC_MODEL or ~/.claude/settings.json). Confirm that matches your account or gateway, or choose custom to enter a model ID.":
-    "此帳號未提供模型清單，Claude Code 將依環境變數或自身設定（如 ANTHROPIC_MODEL 或 ~/.claude/settings.json）選擇預設模型。請確認這符合你的帳號或閘道設定，或選「自訂…」手動輸入模型 ID。",
   "1 of the agent's models is not shown: its id looks like a credential": "有 1 個代理模型未顯示：它的 ID 看起來像憑證",
 
   // Permission approval card & status (`permission-card.tsx`, `session-permissions.ts`, `session-attention.ts`, `attention-badges.tsx`)
@@ -1900,26 +1898,27 @@ export const zhTW: Record<string, string> = {
   "Deny": "拒絕",
   "This command requires approval": "此指令需要核准",
   "Allow {{server}} to run {{tool}}": "允許 {{server}} 執行 {{tool}}",
-  "“Always allow” applies Claude Code's suggested rule for this session or project (.claude/settings.local.json).":
-    "「一律允許」會套用 Claude Code 建議的規則，生效範圍為本工作階段或寫入目前專案的 .claude/settings.local.json。",
-  "“Allow for this session” applies only until this session ends and is not saved to Codex config.":
-    "「本工作階段內允許」僅在目前工作階段結束前有效，不會寫入 Codex 設定檔。",
+  "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.":
+    "「一律允許」會依 Claude Code 對這次請求的建議執行：在本專案的 .claude/settings.local.json 中儲存一條規則，或在本工作階段結束前不再詢問檔案修改、開放所在目錄。",
+  "“Allow for this session” applies only to this tool until this session ends and is not saved to Codex config.":
+    "「本工作階段內允許」只對這一個工具有效，在目前工作階段結束後失效，不會寫入 Codex 設定檔。",
   "needs approval": "待核准",
   "waiting for your approval": "正在等你核准",
+  "the agent is waiting for you": "agent 在等你回應",
 
   // Singular count forms
   "1 background subtask was interrupted": "有 1 個背景子任務被中斷",
-  "1 item": "1 項",
+  "1 item": "1 筆",
   "1 unread message": "1 則未讀訊息",
   "1 message queued": "1 則訊息排隊中",
-  "1 session is asking you": "1 個工作階段在問你",
+  "1 session is asking you": "1 個工作階段等你回應",
   "1 session is working": "1 個工作階段工作中",
-  "1 background task running": "1 個背景任務執行中",
-  "1 earlier input": "較早的 1 則輸入",
-  "1 later input": "較新的 1 則輸入",
+  "1 background task running": "1 個背景工作執行中",
+  "1 earlier input": "更早的 1 則輸入",
+  "1 later input": "更晚的 1 則輸入",
   "1 subagent": "1 個子代理",
   "1 subagent working": "1 個子代理工作中",
-  "1 subagent asking you": "1 個子代理在問你",
+  "1 subagent asking you": "1 個子代理等你回應",
   "1 subagent unread": "1 個子代理有未讀",
   "…1 more line": "…還有 1 行",
   "1 step": "1 步",
@@ -1929,4 +1928,7 @@ export const zhTW: Record<string, string> = {
     "刪除 {{name}}？它的 1 個工作階段仍可查看；要繼續傳訊息，需重新新增同 ID 的代理。",
   "1 model unpriced": "1 個模型暫無定價",
   "1 hour": "1 小時",
+  "1 needs you": "1 件需要你",
+  "1 agent": "1 個代理",
+  "1 notice — open {{name}} to read it": "1 則提醒 · 開啟「{{name}}」查看",
 };

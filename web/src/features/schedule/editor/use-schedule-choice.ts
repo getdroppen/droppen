@@ -130,10 +130,22 @@ export function useScheduleChoice({
   }, [source, modelSource, rawCatalog, ownDefaultOption]);
   const last = prefs?.defaults[source];
 
-  // 「Follow the default」 is offered only where a task already does.
-  const unset: ModelInfo = { id: "", label: acp ? t("agent default") : t("CLI default"), efforts: null, defaultEffort: null };
+  // 「Follow the default」 is offered only where a task already does, or on a
+  // Claude fallback list. Both new and reopened Claude tasks share the same name.
+  const unset: ModelInfo = {
+    id: "",
+    label: acp ? t("agent default") : source === "claude" ? t("Claude Code's own default") : t("CLI default"),
+    efforts: null,
+    defaultEffort: null,
+  };
   const followsModel = kept !== null && kept.model === null;
-  const wantedModel = picks.model ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
+  const hasOwnDefault = followsModel || catalog.some((m) => m.id === "");
+  // If the user picked "own default" on a fallback account and then switched to
+  // an account that does not offer it, treat the empty pick as unset so display
+  // and saved `model` stay identical.
+  const effectivePickedModel = picks.model === "" && !hasOwnDefault ? undefined : picks.model;
+  const wantedModel =
+    effectivePickedModel ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
   const atDefault = followsModel && !wantedModel;
   const continuity = useAccountModelContinuity({
     machine,
@@ -143,7 +155,7 @@ export function useScheduleChoice({
     accountReady: accountReady && !prefsPending,
     catalog,
     modelSource,
-    wanted: picks.model !== undefined ? picks.model : (wantedModel || undefined),
+    wanted: effectivePickedModel !== undefined ? effectivePickedModel : (wantedModel || undefined),
     dynamic: dynamic && !kept?.model,
     cli,
     atDefault,
@@ -233,7 +245,7 @@ export function useScheduleChoice({
     },
     // What was not touched is saved as it was, even where the chips had to
     // show a nearby name for it.
-    model: picks.model !== undefined ? picks.model || null : kept ? kept.model : active.id || null,
+    model: effectivePickedModel !== undefined ? effectivePickedModel || null : kept ? kept.model : active.id || null,
     effort: picks.model === undefined && picks.effort === undefined && kept ? kept.effort : effort,
     permission: permission || null,
     dangerous,

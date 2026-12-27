@@ -322,7 +322,7 @@ export function OfflineCopyNote({ className }: { className?: string }) {
   const { t } = useTranslation();
   return (
     <p data-testid="offline-copy-note" className={cn("text-xs leading-5 text-muted", className)}>
-      {t("Once signed in, a device that runs AI saves encrypted copies of recent sessions to Droppen Hub so your phone can read them while it is offline. We cannot read them, and there is no switch to turn this off.")}{" "}
+      {t("Once signed in, a device that runs AI saves encrypted copies of recent sessions started through Droppen to Droppen Hub so your phone can read them while that device is offline. We cannot read them, and there is currently no switch to turn this off.")}{" "}
       <a
         href={publicHref(`${SECURITY_PATH}#offline`)}
         target="_blank"

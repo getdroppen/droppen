@@ -79,10 +79,10 @@ function RelativeTime({ iso }: { iso: string | null }) {
 }
 
 /** Only sidebar rows show a separate task count when another activity takes the main chip. */
-export function StatusBadge({ session, unread = 0, mixed = false, approvalPending = false }: { session: AttentionRow; unread?: number; mixed?: boolean; approvalPending?: boolean }) {
+export function StatusBadge({ session, unread = 0, mixed = false, approvalPending = false, questionPending = false }: { session: AttentionRow; unread?: number; mixed?: boolean; approvalPending?: boolean; questionPending?: boolean }) {
   return (
     <>
-      <ActivityChipView row={session} alongsideBackground={mixed} approvalPending={approvalPending} />
+      <ActivityChipView row={session} alongsideBackground={mixed} approvalPending={approvalPending} questionPending={questionPending} />
       {mixed && <BackgroundCount unit="tasks" count={residentOf(session)?.background ?? 0} />}
       <UnreadPill count={unread} />
     </>

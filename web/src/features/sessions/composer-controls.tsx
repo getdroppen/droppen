@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ModelSourceHint, useAccountModelContinuity } from "./model-continuity";
+import { ModelSourceHint, useAccountModelContinuity, type SessionReplyContext } from "./model-continuity";
 export {
   classifyModelTransition,
   displayedModelId,
@@ -507,6 +507,8 @@ export function useComposerChoice(
   residentPhase?: components["schemas"]["ResidentPhase"] | null,
   /** False while the initial account resolution is still loading, so mount does not look like an account switch. */
   accountReady = true,
+  /** Existing session transcript context for stateless fallback-hint suppression. */
+  sessionReplies?: Omit<SessionReplyContext, "hasDrift">,
 ) {
   const api = useApi();
   const machine = useMachine();
@@ -662,26 +664,16 @@ export function useComposerChoice(
       ? "fallback"
       : "pending";
   const {
-    models,
-    activeModel,
-    modelIsCustom,
-    modelIsCarried,
-    modelsAreFallback,
-    modelChange,
-    dismissModelChange,
-    markUserPick,
+    models, activeModel, modelIsCustom, modelIsCarried,
+    modelsAreFallback, modelChange, dismissModelChange, markUserPick,
   } = useAccountModelContinuity({
-    machine,
-    source,
-    agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
+    machine, source, agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
     accountReady: accountReady && !prefsPending && !singleLoading,
-    catalog,
-    modelSource,
-    wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
-    dynamic,
-    cli,
-    includeClaudeDefault: true,
+    catalog, modelSource, wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
+    dynamic, cli, includeClaudeDefault: !scope, sessionScope: scope,
+    hasSessionModel: Boolean(cliChoice?.model || entry?.model !== undefined),
+    sessionReplies: sessionReplies ? { ...sessionReplies, hasDrift: modelDrift } : undefined,
     resolve: resolveModel,
   });
   const effortOptions = effortsOf(activeModel, source);
@@ -929,7 +921,7 @@ export function ComposerChoiceChips({
           hideIcon={hideModelIcon}
         />
       )}
-      <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} isDefault={source === "claude" && !choice.activeModel.id} />
+      <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} />
       {choice.activeEffort !== null && choice.effortOptions.length > 0 && (
         <ComposerEffortChip value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
       )}

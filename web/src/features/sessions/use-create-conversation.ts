@@ -5,6 +5,7 @@ import type { components } from "@/api/schema";
 import { useGlobalFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { stashPendingMessage } from "@/features/chat/pending-message";
 import { resolveModel } from "./composer-controls";
+import { markOwnDefaultSession } from "./model-continuity";
 import {
   canCreateConversation,
   creationAttempt,
@@ -187,12 +188,16 @@ export function useCreateConversation(
           );
         }
       }
-      if (submitted.source === "claude" && submitted.model) {
-        const accountId = submitted.accountId ?? submitted.fallbackCacheAccountId ?? null;
-        if (accountId) {
-          queryClient.setQueryData<ModelList>(mq(machine, "models", "claude", accountId), (old) =>
-            promoteFallbackModelList(old, submitted.model),
-          );
+      if (submitted.source === "claude") {
+        if (submitted.model) {
+          const accountId = submitted.accountId ?? submitted.fallbackCacheAccountId ?? null;
+          if (accountId) {
+            queryClient.setQueryData<ModelList>(mq(machine, "models", "claude", accountId), (old) =>
+              promoteFallbackModelList(old, submitted.model),
+            );
+          }
+        } else {
+          markOwnDefaultSession(machine, id);
         }
       }
       if (submitted.kind === "chat") void queryClient.invalidateQueries({ queryKey: mq(machine, "chats") });

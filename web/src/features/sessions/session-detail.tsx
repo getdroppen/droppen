@@ -1455,6 +1455,7 @@ export function SessionDetailInner({
               pendingPermissionsOf(data.permissions).length > 0 &&
               !(data.questions ?? []).some((q) => q.state === "pending")
             }
+            questionPending={(data.questions ?? []).some((q) => q.state === "pending")}
           />
           {data.injection?.state === "failed" && !data.injection.interrupted && (
             <span

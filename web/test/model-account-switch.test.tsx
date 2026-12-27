@@ -266,7 +266,7 @@ test("NewSessionView: switching to fallback gateway and back restores original a
   assert.equal(body.accountId, LOCAL_ID);
 });
 
-test("NewSessionView: gateway as the only account defaults to Claude Code's own default, omits model on send, and shows visible warning", async (t) => {
+test("NewSessionView: gateway as the only account defaults to Claude Code's own default, omits model on send, and hides warning until a fallback model is picked", async (t) => {
   localStorage.clear();
   const sent: Sent[] = [];
   openLocalMachine(
@@ -279,9 +279,8 @@ test("NewSessionView: gateway as the only account defaults to Claude Code's own 
   );
   t.after(() => root.unmount());
 
-  await until("fallback hint shown for solo gateway", () => !!fallbackHint());
-  assert.equal(modelTrigger()?.textContent.trim(), "Claude Code's own default", "defaults to Claude Code's own default instead of fable (latest)");
-  assert.match(fallbackHint()!.textContent, /Model list unavailable: check the model before you send/);
+  await until("defaults to Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  assert.equal(fallbackHint(), undefined, "no fallback warning when Claude Code's own default is active");
   assert.equal(changeNotice(), undefined, "no model-changed notice on initial load");
 
   propsOf(sendButton()!).onClick!();
@@ -289,6 +288,11 @@ test("NewSessionView: gateway as the only account defaults to Claude Code's own 
   const body = sent.find((s) => s.path === "/api/sessions/new")!.body!;
   assert.equal("model" in body, false, "omits --model when using Claude Code's own default");
   assert.equal(body.accountId, undefined, "auto/default start rule omits accountId");
+
+  // Picking a fallback alias from the list shows the yellow fallback hint again.
+  pickModelViaFiber("opus");
+  await until("fallback hint shown after picking opus", () => !!fallbackHint());
+  assert.match(fallbackHint()!.textContent, /Model list unavailable: check the model before you send/);
 });
 
 test("NewSessionView: switching accounts that genuinely changes the model shows visible notice distinguishing account_sets vs not_in_list", async (t) => {
@@ -442,12 +446,28 @@ test("ScheduleEditor and LegacyScheduleSection follow the same model continuity 
   assert.equal(changeNotice(), undefined);
   editor.root.unmount();
 
-  // LegacyScheduleSection shows the fallback hint when its account's list is fallback.
+  // LegacyScheduleSection hides the fallback hint on Claude Code's own default
+  // and shows it once a fallback model is selected.
   openLocalMachine(makeDevice([], [makeAccount(GATEWAY_ID, "my gateway", "env")], { [GATEWAY_ID]: FALLBACK_LIST }, GATEWAY_ID));
   const legacy = await mountTree(<ScheduleSection />, { initialEntries: ["/settings"], queryOptions: { retry: false } });
   t.after(() => legacy.root.unmount());
   await until("add scheduled task button", () => !!first((n) => n.nodeName === "BUTTON" && /add scheduled task/.test(n.textContent)));
   propsOf(first((n) => n.nodeName === "BUTTON" && /add scheduled task/.test(n.textContent))!).onClick!();
+  await until("LegacyScheduleSection default label", () =>
+    !!first((n) => n.nodeName === "BUTTON" && n.textContent.trim() === "Claude Code's own default"),
+  );
+  assert.equal(fallbackHint(), undefined, "no fallback hint when Claude Code's own default is selected");
+  // Pick a fallback alias via the ModelSelect fiber on the trigger button.
+  const triggerBtn = first((n) => n.nodeName === "BUTTON" && n.textContent.trim() === "Claude Code's own default");
+  assert.ok(triggerBtn, "found LegacyScheduleSection model trigger");
+  const fiberKey = Object.keys(triggerBtn).find((k) => k.startsWith("__reactFiber$"));
+  assert.ok(fiberKey, "rendered by React");
+  let fiber = (triggerBtn as unknown as Record<string, { type?: { name?: string }; return?: unknown; memoizedProps?: Record<string, unknown> }>)[fiberKey];
+  while (fiber && fiber.type?.name !== "ModelSelect") fiber = fiber.return as typeof fiber;
+  assert.ok(fiber, "found LegacyScheduleSection ModelSelect fiber");
+  await React.act(async () => {
+    (fiber!.memoizedProps!.onChange as (v: string) => void)("opus");
+  });
   await until("LegacyScheduleSection fallback hint", () => !!fallbackHint());
   assert.match(fallbackHint()!.textContent, /Model list unavailable: check the model before you send/);
 });
@@ -651,9 +671,9 @@ test("fallback alias resolution suppresses notice; unmapped account_env alias us
   );
   t.after(() => l1.root.unmount());
 
-  await until("solo gateway fallback", () => !!fallbackHint());
+  await until("solo gateway own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
   pickModelViaFiber("opus");
-  await until("opus (latest) picked", () => modelTrigger()?.textContent.trim() === "opus (latest)");
+  await until("opus (latest) picked", () => modelTrigger()?.textContent.trim() === "opus (latest)" && !!fallbackHint());
   pickAccountViaFiber(LOCAL_ID);
   await until("resolved to claude-opus-5-6", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6" && !fallbackHint());
   await flush(30);

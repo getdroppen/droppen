@@ -240,7 +240,7 @@ export function AcpTabView({
       </SettingsColumn>
       {!embedded && (
         <div className="mt-3 mb-2 border-t border-border pt-3 font-mono text-2xs text-faint">
-          {agents.length > 0 ? t("{{n}} agents", { n: agents.length }) : t("no ACP agents yet")}
+          {agents.length === 1 ? t("1 agent") : agents.length > 0 ? t("{{n}} agents", { n: agents.length }) : t("no ACP agents yet")}
           {failing > 0 && <> · {t("{{n}} cannot run", { n: failing })}</>}
         </div>
       )}

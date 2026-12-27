@@ -9,8 +9,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
-import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice, modelDrift, useComposerChoice } from "@/features/sessions/composer-controls";
-import { useRecordVerifiedFallbackReply } from "@/features/sessions/model-continuity";
+import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice, useComposerChoice } from "@/features/sessions/composer-controls";
 import { collapsedDangerLabel } from "@/features/sessions/composer-collapse";
 import { effectiveActivityBanner, PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
 import { SessionComposerTray, SessionNarrowSummaryChip, SessionTrayStateProvider } from "@/features/sessions/composer-tray";
@@ -354,8 +353,7 @@ export const Composer = memo(function Composer({
         : { note: agent.why === "unnamed" ? t("this session does not say which agent it ran on") : t("checking that this session's agent is still set up…") };
   // Another device's session in the local app (its gateway, S1-7): nothing
   // here can go to it — not a message, a model or an attachment — until S2.
-  const machine = useMachine();
-  const otherDevice = useInfoOf(machine).readOnly === true;
+  const otherDevice = useInfoOf(useMachine()).readOnly === true;
   const mountedDraftRef = useRef(false);
   useEffect(() => {
     if (!mountedDraftRef.current) {
@@ -395,10 +393,9 @@ export const Composer = memo(function Composer({
   const stateIn = useMachineStateIn(detail);
   // The models offered are the ones the account this session is *bound to* may
   // run — the same value `ComposerQuota` below is given, for the same reason.
-  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null, stateIn);
+  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null, stateIn, { items: detail.items, startIndex: detail.startIndex, rotation: detail.rotation, stateIn });
   const { activeModel, activeEffort, activePermission } = choice;
   const canSend = detail.canSend && stateIn;
-  useRecordVerifiedFallbackReply({ stateIn, items: detail.items, machine, source, accountId: detail.account?.id, observedModel: detail.cliChoice?.model, activeModelId: activeModel.id, hasDrift: modelDrift });
 
   // The checklist sidecar is only ever rewritten by a tool call, so the number
   // of calls in the window is the cheapest "it may have changed" signal there
@@ -861,6 +858,7 @@ export const Composer = memo(function Composer({
       {/* Decided only where the session can be reached: on a copy, or with its agent gone, shown and not offered. */}
       <PendingPermissions
         permissions={pendingPermissions}
+        source={source}
         session={readOnlyCopy || agent?.state === "removed" || !stateIn ? undefined : { source, id }}
         // Not on a state that is not the session's as it is now, either; it can be read again at once.
         hold={permissionHold ?? (live ? null : { note: t("waiting for the session's state as it is now…"), retry: onQueueChanged })}

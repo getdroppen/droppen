@@ -98,11 +98,13 @@ export function BackgroundCount({ count, unit }: { count: number; unit: "session
  * animation, and still under reduced motion. A queue and background work are
  * busy too, but they need nothing from anyone, so their dot holds still.
  */
-export function ActivityChipView({ row, alongsideBackground = false, approvalPending = false, className }: {
+export function ActivityChipView({ row, alongsideBackground = false, approvalPending = false, questionPending = false, className }: {
   row: AttentionRow;
   alongsideBackground?: boolean;
   /** True when the session is paused on a tool permission approval rather than a question. */
   approvalPending?: boolean;
+  /** True when the caller knows a question (not just an approval) is pending. */
+  questionPending?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -119,7 +121,9 @@ export function ActivityChipView({ row, alongsideBackground = false, approvalPen
     chip.kind === "asking"
       ? approvalPending
         ? t("waiting for your approval")
-        : t("the agent is asking you a question")
+        : questionPending
+          ? t("the agent is asking you a question")
+          : t("the agent is waiting for you")
       : chip.kind === "background"
         ? t(background === 1 ? "1 background task still running" : "{{n}} background tasks still running", { n: background })
         : chip.kind === "queued"

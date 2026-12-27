@@ -1,4 +1,5 @@
 import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { useMediaQuery } from "usehooks-ts";
 import { useTranslation } from "react-i18next";
 import { CaretRightIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/cn";
@@ -218,13 +219,21 @@ export function PlanBanner({ account, link }: { account: CloudAccount; link: Hub
 /** The strips themselves (exported for the render tests). */
 export function PlanStrips({ plan, machines, now = Date.now() }: { plan: PlanView | null; machines: { id: string; copy: { streams: number; bytes: number; lastWriteMs: number | null } | null }[]; now?: number }) {
   const { t } = useTranslation();
+  const isMobile = useMediaQuery("(max-width: 767px)", { defaultValue: false });
   const storage = storageView(plan, machines);
   const down = downgradeOf(plan, now);
   const transfer = plan?.usage.transfer;
   const transferRatio = transfer && transfer.included != null && transfer.included > 0 ? transfer.bytes / transfer.included : null;
-  const transferFull = Boolean(transfer?.throttled || (transferRatio !== null && transferRatio >= 1));
-  const transferHigh = !transferFull && transferRatio !== null && transferRatio >= 0.9;
-  if (!down && storage?.level !== "full" && storage?.level !== "high" && !transferFull && !transferHigh) return null;
+  // Match UsagePanel: only say relayed connections are slowed when `throttled` is true.
+  const transferThrottled = Boolean(transfer?.throttled);
+  const transferHigh = !transferThrottled && transferRatio !== null && transferRatio >= 0.9;
+  // On mobile, `UsageSummary` moves below sessions and devices, so surface
+  // near-limit and transfer-throttled strips at the top. Desktop keeps only
+  // the original downgrade and storage-full strips.
+  const showMobileStorageHigh = isMobile && storage?.level === "high";
+  const showMobileTransferThrottled = isMobile && transferThrottled;
+  const showMobileTransferHigh = isMobile && transferHigh;
+  if (!down && storage?.level !== "full" && !showMobileStorageHigh && !showMobileTransferThrottled && !showMobileTransferHigh) return null;
   return (
     <>
       {down && (
@@ -237,17 +246,17 @@ export function PlanStrips({ plan, machines, now = Date.now() }: { plan: PlanVie
           {storageFullText(storage.lastWriteMs, t)}
         </Strip>
       )}
-      {storage?.level === "high" && (
+      {showMobileStorageHigh && storage && (
         <Strip tone="warn" chip={t("storage")} testid="storage-high-strip">
           {t("Cloud storage {{used}} used: the oldest session copies are cleaned up first", { used: formatStoragePair(storage.usedBytes, storage.limitBytes) })}
         </Strip>
       )}
-      {transferFull && (
+      {showMobileTransferThrottled && (
         <Strip tone="danger" chip={t("transfer")} testid="transfer-full-strip">
           {t("Transfer this period is used up: relayed connections are slowed until the period ends")}
         </Strip>
       )}
-      {transferHigh && transfer && (
+      {showMobileTransferHigh && transfer && (
         <Strip tone="warn" chip={t("transfer")} testid="transfer-high-strip">
           {t("Transfer this period {{used}} used: relayed connections will slow down once it runs out", {
             used: formatStoragePair(transfer.bytes, transfer.included),

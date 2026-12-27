@@ -61,10 +61,13 @@ export interface PermissionHold {
  */
 export function PendingPermissions({
   permissions,
+  source,
   session,
   hold = null,
 }: {
   permissions: readonly SessionPermission[];
+  /** Session provider source, passed even when `session` is absent (e.g. read-only copy). */
+  source?: Source;
   /** Where to send a decision; absent where the session cannot be reached, and the prompts are only shown. */
   session?: PermissionSession;
   /** Decisions wait, and the cards say why: whether the session can take one is not known yet. */
@@ -74,7 +77,7 @@ export function PendingPermissions({
   return (
     <div data-permissions-dock="" className="flex flex-col gap-2 px-4 pt-2 max-md:px-2">
       {permissions.map((permission) => (
-        <PermissionCard key={permission.requestId} record={permission} session={session} hold={hold} />
+        <PermissionCard key={permission.requestId} record={permission} source={source ?? session?.source} session={session} hold={hold} />
       ))}
     </div>
   );
@@ -85,10 +88,12 @@ export function PendingPermissions({
  */
 export function PermissionCard({
   record,
+  source,
   session,
   hold = null,
 }: {
   record: SessionPermission;
+  source?: Source;
   session?: PermissionSession;
   hold?: PermissionHold | null;
 }) {
@@ -177,6 +182,7 @@ export function PermissionCard({
   return (
     <PermissionCardView
       permission={permission}
+      source={source ?? session?.source}
       busy={busy}
       hold={hold}
       unconfirmed={unconfirmed}
@@ -207,6 +213,7 @@ function optionClass(kind: PermissionOptionKind): string {
  */
 export function PermissionCardView({
   permission,
+  source,
   busy = false,
   hold = null,
   unconfirmed = null,
@@ -216,6 +223,8 @@ export function PermissionCardView({
   onLookAgain,
 }: {
   permission: SessionPermission;
+  /** Provider source; built-in localization and scope notes apply only to `claude` and `codex`. */
+  source?: Source;
   busy?: boolean;
   /** Offered, not yet to be pressed, and why. */
   hold?: PermissionHold | null;
@@ -229,9 +238,9 @@ export function PermissionCardView({
   const { t } = useTranslation();
   const open = permission.state === "pending" && onSelect !== undefined;
   const showCancel = open && onCancel !== undefined && !hasRejectOption(permission.options);
-  const chosen = selectedOptionName(permission, t);
-  const reason = permissionReasonText(permission, t);
-  const alwaysNote = open ? alwaysAllowNote(permission.options, t) : null;
+  const chosen = selectedOptionName(permission, t, source);
+  const reason = permissionReasonText(permission, t, source);
+  const alwaysNote = open ? alwaysAllowNote(permission.options, t, source) : null;
 
   return (
     <div
@@ -294,7 +303,7 @@ export function PermissionCardView({
                     optionClass(option.kind),
                   )}
                 >
-                  {permissionOptionLabel(option, t)}
+                  {permissionOptionLabel(option, t, source)}
                 </button>
               ))}
               {showCancel && (

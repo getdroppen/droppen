@@ -100,7 +100,9 @@ test("a question for you is the loudest chip: filled amber", () => {
   const html = draw(<StatusBadge session={{ status: "waiting", activity: "idle", asking: true }} />);
   assert.match(html, />asking you</);
   assert.match(html, /bg-warn text-on-signal/, "the one coloured fill, with ink on it in both themes");
-  assert.match(html, /the agent is asking you a question/, "and the tooltip says what it wants");
+  assert.match(html, /the agent is waiting for you/, "and the tooltip says it is waiting for you");
+  const explicitQuestion = draw(<StatusBadge session={{ status: "waiting", activity: "idle", asking: true }} questionPending />);
+  assert.match(explicitQuestion, /the agent is asking you a question/, "explicit question keeps question tooltip");
   // It wins over a turn in flight and over unread, which still sits beside it.
   const busy: ActivityRow = { status: "running", activity: "working", resident: resident({ phase: "working" }), asking: true };
   const both = draw(<StatusBadge session={busy} unread={3} />);

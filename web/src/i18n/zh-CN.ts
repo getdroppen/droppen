@@ -601,7 +601,7 @@ export const zhCN: Record<string, string> = {
   "show {{n}} subagents": "展开 {{n}} 个子代理",
   "hide {{n}} subagents": "收起 {{n}} 个子代理",
   "{{n}} subagents working": "{{n}} 个子代理工作中",
-  "{{n}} subagents asking you": "{{n}} 个子代理在问你",
+  "{{n}} subagents asking you": "{{n}} 个子代理等你回应",
   "{{n}} subagents unread": "{{n}} 个子代理未读",
   "not read yet": "未读",
   "this subagent is still running": "这个子代理还在运行",
@@ -1163,12 +1163,12 @@ export const zhCN: Record<string, string> = {
   "too many matches, only the first {{n}} are shown": "结果太多，只显示前 {{n}} 条",
   "working": "工作中",
   "background": "后台",
-  "asking you": "在问你",
+  "asking you": "等你回应",
   "{{n}} unread messages": "{{n}} 条未读消息",
   "{{n}} working": "{{n}} 个会话工作中",
   "1 session has background tasks": "1 个会话有后台任务",
   "{{n}} sessions have background tasks": "{{n}} 个会话有后台任务",
-  "{{n}} asking you": "{{n}} 个会话在问你",
+  "{{n}} asking you": "{{n}} 个会话等你回应",
   "a session on this screen is working": "此屏幕有会话正在工作",
   "the agent is asking you a question": "agent 在问你问题，等你回答",
   "{{n}} unread · jump to the first": "{{n}} 条未读 · 跳到第一条",
@@ -1883,14 +1883,12 @@ export const zhCN: Record<string, string> = {
     "模型已从 {{from}} 变为 {{to}}——此账号指定了 {{to}}。",
 
   // Offline copy upfront notice (`ui.tsx`, `cloud-app.tsx`, `first-host.tsx`, `add-computer.tsx`)
-  "Once signed in, a device that runs AI saves encrypted copies of recent sessions to Droppen Hub so your phone can read them while it is offline. We cannot read them, and there is no switch to turn this off.":
-    "登录后，可运行 AI 的设备会把最近会话的加密副本存到 Droppen Hub，好让手机在它离线时也能查看；我们无法读取内容，目前没有关闭此项的开关。",
+  "Once signed in, a device that runs AI saves encrypted copies of recent sessions started through Droppen to Droppen Hub so your phone can read them while that device is offline. We cannot read them, and there is currently no switch to turn this off.":
+    "登录之后，能运行 AI 的设备会把近期经由 Droppen 启动的会话保存加密副本到 Droppen Hub，方便手机在这台设备离线时查看。我们无法查看这些内容，目前也没有开关可以关闭。",
   "Learn more": "了解更多",
 
   // Model fallback default (`composer-controls.tsx`, `model-continuity.tsx`, `use-schedule-choice.ts`)
   "Claude Code's own default": "Claude Code 自身默认",
-  "This account does not publish a model list, so Claude Code will use its own default from your environment or settings (such as ANTHROPIC_MODEL or ~/.claude/settings.json). Confirm that matches your account or gateway, or choose custom to enter a model ID.":
-    "此账号未提供模型列表，Claude Code 将按环境变量或自身设置（如 ANTHROPIC_MODEL 或 ~/.claude/settings.json）选择默认模型。请确认这符合你的账号或网关配置，或选「自定义…」手动输入模型 ID。",
   "1 of the agent's models is not shown: its id looks like a credential": "有 1 个智能体模型未显示：它的 ID 看起来像凭据",
 
   // Permission approval card & status (`permission-card.tsx`, `session-permissions.ts`, `session-attention.ts`, `attention-badges.tsx`)
@@ -1900,26 +1898,27 @@ export const zhCN: Record<string, string> = {
   "Deny": "拒绝",
   "This command requires approval": "此命令需要批准",
   "Allow {{server}} to run {{tool}}": "允许 {{server}} 运行 {{tool}}",
-  "“Always allow” applies Claude Code's suggested rule for this session or project (.claude/settings.local.json).":
-    "「总是允许」会应用 Claude Code 建议的规则，生效范围为本会话或写入当前项目的 .claude/settings.local.json。",
-  "“Allow for this session” applies only until this session ends and is not saved to Codex config.":
-    "「本会话内允许」仅在当前会话结束前有效，不会写入 Codex 配置文件。",
+  "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, or, until this session ends, stops asking before file edits or opens the folder.":
+    "「总是允许」会按 Claude Code 对这次请求的建议执行：在本项目的 .claude/settings.local.json 中保存一条规则，或在本会话结束前不再询问文件修改、放开所在目录。",
+  "“Allow for this session” applies only to this tool until this session ends and is not saved to Codex config.":
+    "「本会话内允许」只对这一个工具有效，在当前会话结束后失效，不会写入 Codex 配置文件。",
   "needs approval": "待批准",
   "waiting for your approval": "正在等你批准",
+  "the agent is waiting for you": "agent 在等你回应",
 
   // Singular count forms
   "1 background subtask was interrupted": "有 1 个后台子任务被中断",
-  "1 item": "1 项",
+  "1 item": "1 条",
   "1 unread message": "1 条未读消息",
   "1 message queued": "1 条消息排队中",
-  "1 session is asking you": "1 个会话在问你",
+  "1 session is asking you": "1 个会话等你回应",
   "1 session is working": "1 个会话工作中",
   "1 background task running": "1 个后台任务运行中",
   "1 earlier input": "更早的 1 条输入",
-  "1 later input": "更新的 1 条输入",
+  "1 later input": "更晚的 1 条输入",
   "1 subagent": "1 个子代理",
   "1 subagent working": "1 个子代理工作中",
-  "1 subagent asking you": "1 个子代理在问你",
+  "1 subagent asking you": "1 个子代理等你回应",
   "1 subagent unread": "1 个子代理有未读",
   "…1 more line": "…还有 1 行",
   "1 step": "1 步",
@@ -1929,4 +1928,7 @@ export const zhCN: Record<string, string> = {
     "删除 {{name}}？它的 1 个会话仍可查看；要继续发消息，需重新添加同 ID 的智能体。",
   "1 model unpriced": "1 个模型暂无定价",
   "1 hour": "1 小时",
+  "1 needs you": "1 件需要你",
+  "1 agent": "1 个智能体",
+  "1 notice — open {{name}} to read it": "1 条提醒 · 打开「{{name}}」查看",
 };

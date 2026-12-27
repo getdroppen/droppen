@@ -128,7 +128,7 @@ test("what deleting means: gone for good, every device stops, this browser wiped
   const t = (key: string, vars?: Record<string, unknown>) => key.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => String(vars?.[k] ?? ""));
   const said = deletionPoints(7, t);
   assert.equal(said.length, 4);
-  assert.match(said[0]!, /Neither you nor we can restore it as a working account; encrypted copies in database backups expire after a while on our database provider's schedule\./);
+  assert.match(said[0]!, /Neither you nor we can restore it as a working account; copies in database backups expire on our database provider's backup schedule\./);
   assert.match(said[1]!, /Every device of the account stops working at once\. To use a device that runs AI again, add it to another account\./);
   assert.match(said[2]!, /This browser forgets the account's keys now\. Your other browsers and phones are not wiped from here/);
   assert.equal(said[3], "For 7 days, this e-mail address cannot be used to sign up again.");
@@ -233,7 +233,7 @@ test("the form: what it means, the address to type, the proof, and its button he
   assert.ok(both.includes("For a few days, this e-mail address cannot be used to sign up again."));
   // In Chinese.
   const cn = form(methods(), 7, "zh-CN");
-  for (const s of ["你和我们都无法将其恢复成可用的账号", "数据库备份中的加密副本会在一段时间后按数据库服务商的备份周期过期", "之后 7 天内，这个邮箱不能再用来注册。", "请输入账号的邮箱地址以确认：", "永久删除账号"]) assert.ok(cn.includes(s), s);
+  for (const s of ["你和我们都无法将其恢复成可用的账号", "数据库备份中的副本按数据库服务商的备份周期过期", "之后 7 天内，这个邮箱不能再用来注册。", "请输入账号的邮箱地址以确认：", "永久删除账号"]) assert.ok(cn.includes(s), s);
 });
 
 test("a deletion the hub refuses leaves this browser as it was; one it took leaves the account", async () => {

@@ -1,16 +1,16 @@
 import { WarningIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Notice } from "@/components/notice";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { LOCAL, type MachineKey } from "@/lib/machines/key";
-import { machineStorageKey } from "@/lib/machines/storage";
 
 type ModelInfo = components["schemas"]["ModelInfo"];
 type ModelListSource = components["schemas"]["ModelListSource"];
+type SessionRotation = components["schemas"]["SessionRotation"];
 type Source = components["schemas"]["Source"];
 type StaticCliSource = "claude" | "codex";
+type TranscriptItem = components["schemas"]["TranscriptItem"];
 
 /**
  * Model id representing "omit `--model` and let Claude Code choose from its
@@ -18,103 +18,46 @@ type StaticCliSource = "claude" | "codex";
  */
 export const CLAUDE_OWN_DEFAULT_ID = "";
 
-const VERIFIED_FALLBACK_NAME = "verifiedFallbackModels";
-const MAX_VERIFIED_FALLBACK_ENTRIES = 200;
-const verifiedListeners = new Set<() => void>();
-const verifiedMemoryFallback = new Map<string, string[]>();
-
-function verifiedStorageKey(machine: string): string {
-  return machineStorageKey((machine || LOCAL) as MachineKey, VERIFIED_FALLBACK_NAME);
-}
-
-function verifiedEntryKey(source: string, accountKey: string, modelId: string): string {
-  return `${source}\0${accountKey}\0${modelId}`;
-}
-
-function readVerifiedEntries(machine: string): string[] {
-  const storageKey = verifiedStorageKey(machine);
-  try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(storageKey) : null;
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return verifiedMemoryFallback.get(storageKey) ?? [];
-  }
-}
-
-function writeVerifiedEntries(machine: string, entries: string[]): void {
-  const storageKey = verifiedStorageKey(machine);
-  const trimmed = entries.slice(-MAX_VERIFIED_FALLBACK_ENTRIES);
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(storageKey, JSON.stringify(trimmed));
-      verifiedMemoryFallback.delete(storageKey);
-    } else {
-      verifiedMemoryFallback.set(storageKey, trimmed);
-    }
-  } catch {
-    verifiedMemoryFallback.set(storageKey, trimmed);
-  }
-  for (const listener of verifiedListeners) listener();
-}
-
-function subscribeVerified(listener: () => void): () => void {
-  verifiedListeners.add(listener);
-  return () => {
-    verifiedListeners.delete(listener);
-  };
-}
-
 /**
- * Record that a fallback account's `(machine, source, accountKey, modelId)`
- * produced a successful assistant reply so the yellow fallback warning does
- * not linger for a model already proven to work.
+ * In-memory record of Claude sessions started with "Claude Code's own default"
+ * (omitting `--model`), so follow-up messages sent before the CLI reports its
+ * first model do not inherit a stale `sourceDefault.model` (e.g. `opus`).
+ * Cleared as soon as the session reports a real model or the user picks one.
  */
-export function recordVerifiedFallbackModel(
-  machine: string,
-  source: string,
-  accountKey: string,
-  modelId: string,
-): void {
-  const key = verifiedEntryKey(source, accountKey, modelId);
-  const current = readVerifiedEntries(machine);
-  if (current.includes(key)) return;
-  writeVerifiedEntries(machine, [...current, key]);
+const ownDefaultStartedSessions = new Set<string>();
+
+function ownDefaultSessionKey(machine: string, sessionId: string): string {
+  return `${machine}\0${sessionId}`;
 }
 
-/** Whether `(machine, source, accountKey, modelId)` has already replied successfully. */
-export function isVerifiedFallbackModel(
-  machine: string,
-  source: string,
-  accountKey: string,
-  modelId: string,
-): boolean {
-  const key = verifiedEntryKey(source, accountKey, modelId);
-  return readVerifiedEntries(machine).includes(key);
+export function markOwnDefaultSession(machine: string, sessionId: string): void {
+  ownDefaultStartedSessions.add(ownDefaultSessionKey(machine, sessionId));
 }
 
-/** Reactive check for whether this fallback model has already succeeded once. */
-export function useVerifiedFallbackModel(
-  machine: string,
-  source: string,
-  accountKey: string,
-  modelId: string,
-): boolean {
-  return useSyncExternalStore(
-    subscribeVerified,
-    () => isVerifiedFallbackModel(machine, source, accountKey, modelId),
-    () => false,
-  );
+export function isOwnDefaultSession(machine: string, sessionId: string): boolean {
+  return ownDefaultStartedSessions.has(ownDefaultSessionKey(machine, sessionId));
 }
+
+export function clearOwnDefaultSession(machine: string, sessionId: string): void {
+  ownDefaultStartedSessions.delete(ownDefaultSessionKey(machine, sessionId));
+}
+
+/** Exact static fallback order returned by `crates/droppen-provider-claude-code/src/models.rs`. */
+const STATIC_CLAUDE_FALLBACK_IDS = ["fable", "opus", "sonnet", "haiku"] as const;
 
 /**
- * True when `catalog` is the raw static fallback list (starting with an
- * unpromoted `(latest)` tier alias like `fable (latest)`), rather than a
- * fallback list whose index 0 was promoted to a real previously used model.
+ * True only when `catalog` matches the full unpromoted static fallback list in
+ * its exact default order (`fable`, `opus`, `sonnet`, `haiku` each labelled
+ * `<id> (latest)`). A promoted alias (e.g. `[opus, fable, sonnet, haiku]`) or
+ * promoted concrete model returns `false` so the user's last-used model stays first.
  */
 export function isStaticFallbackCatalog(catalog: readonly ModelInfo[]): boolean {
-  return catalog.length > 0 && catalog[0]!.label === `${catalog[0]!.id} (latest)`;
+  return (
+    catalog.length === STATIC_CLAUDE_FALLBACK_IDS.length &&
+    STATIC_CLAUDE_FALLBACK_IDS.every(
+      (id, index) => catalog[index]!.id === id && catalog[index]!.label === `${id} (latest)`,
+    )
+  );
 }
 
 /** Synthetic option that omits `--model` so Claude Code uses its own default. */
@@ -128,16 +71,16 @@ export function claudeDefaultModelOption(label: string): ModelInfo {
 }
 
 /**
- * For Claude on a fallback list (e.g. a self-hosted gateway that publishes no
- * model list), offer "Claude Code's own default" (omits `--model`) as the
- * default when nothing was promoted or explicitly picked, instead of guessing
- * `fable (latest)`.
+ * For Claude on a fallback list (new sessions and schedules), offer "Claude
+ * Code's own default" (omits `--model`) as the default when nothing was
+ * promoted or explicitly picked, instead of guessing `fable (latest)`.
  */
 export function useClaudeFallbackCatalog(
   source: Source,
   modelSource: ModelListSource | "pending",
   rawCatalog: ModelInfo[],
   accountSlotKey: string,
+  forceInclude = false,
 ) {
   const { t } = useTranslation();
   const ownDefaultOption = useMemo(
@@ -145,55 +88,61 @@ export function useClaudeFallbackCatalog(
     [t],
   );
   const catalog = useMemo(() => {
+    if (forceInclude) {
+      return rawCatalog.some((m) => m.id === CLAUDE_OWN_DEFAULT_ID)
+        ? rawCatalog
+        : [ownDefaultOption, ...rawCatalog];
+    }
     if (source !== "claude" || modelSource !== "fallback") return rawCatalog;
     return isStaticFallbackCatalog(rawCatalog)
       ? [ownDefaultOption, ...rawCatalog]
       : [...rawCatalog, ownDefaultOption];
-  }, [source, modelSource, rawCatalog, ownDefaultOption]);
+  }, [forceInclude, source, modelSource, rawCatalog, ownDefaultOption]);
   const [ownDefaultForSlot, setOwnDefaultForSlot] = useState<string | null>(null);
-  const ownDefaultSelected = source === "claude" && modelSource === "fallback" && ownDefaultForSlot === accountSlotKey;
+  const ownDefaultSelected =
+    (forceInclude || (source === "claude" && modelSource === "fallback")) &&
+    ownDefaultForSlot === accountSlotKey;
   const selectOwnDefault = useCallback(() => setOwnDefaultForSlot(accountSlotKey), [accountSlotKey]);
   const clearOwnDefault = useCallback(() => setOwnDefaultForSlot(null), []);
   return { catalog, ownDefaultSelected, selectOwnDefault, clearOwnDefault };
 }
 
-/**
- * Once a turn produces a non-error assistant reply, mark the working model
- * verified for this fallback account so the yellow fallback warning clears.
- */
-export function useRecordVerifiedFallbackReply({
-  stateIn,
-  items,
-  machine,
-  source,
-  accountId,
-  observedModel,
-  activeModelId,
-  hasDrift,
-}: {
+/** Session transcript context used to decide statelessly whether the current account has a real reply for the active model. */
+export interface SessionReplyContext {
+  items: readonly Pick<TranscriptItem, "role" | "isError" | "synthetic" | "model" | "timestamp">[];
+  startIndex: number;
+  rotation?: SessionRotation | null;
   stateIn: boolean;
-  items: readonly { role?: string; isError?: boolean }[];
-  machine: string;
-  source: Source;
-  accountId: string | null | undefined;
-  observedModel: string | null | undefined;
-  activeModelId: string;
-  hasDrift: (activeId: string, observedId: string) => boolean;
-}): void {
-  const hasSuccessfulReply = useMemo(
-    () => items.some((item) => item.role === "assistant" && !item.isError),
-    [items],
-  );
-  useEffect(() => {
-    if (!stateIn || !hasSuccessfulReply) return;
-    const accountKey = source === "acp" ? "" : (accountId ?? "__local__");
-    if (observedModel) {
-      recordVerifiedFallbackModel(machine, source, accountKey, observedModel);
-    }
-    if (!activeModelId || !observedModel || !hasDrift(activeModelId, observedModel)) {
-      recordVerifiedFallbackModel(machine, source, accountKey, activeModelId);
-    }
-  }, [stateIn, hasSuccessfulReply, machine, source, accountId, observedModel, activeModelId, hasDrift]);
+  hasDrift: (requested: string, observed: string) => boolean;
+}
+
+/**
+ * True when an existing session already has a genuine assistant reply (not
+ * `synthetic`, not `isError`, carrying a real sendable `model`) under the
+ * current account matching `activeModelId`.
+ */
+export function hasVerifiedReplyForModel(
+  items: readonly Pick<TranscriptItem, "role" | "isError" | "synthetic" | "model" | "timestamp">[],
+  activeModelId: string,
+  options: {
+    startIndex?: number;
+    afterIndex?: number;
+    afterTimestamp?: string | null;
+    hasDrift: (requested: string, observed: string) => boolean;
+  },
+): boolean {
+  if (!activeModelId || !isSendableModelId(activeModelId)) return false;
+  const startIndex = options.startIndex ?? 0;
+  for (let i = 0; i < items.length; i++) {
+    if (options.afterIndex !== undefined && startIndex + i < options.afterIndex) continue;
+    const item = items[i]!;
+    if (item.role !== "assistant" || item.isError || item.synthetic) continue;
+    if (options.afterTimestamp && (!item.timestamp || item.timestamp <= options.afterTimestamp)) continue;
+    const replyModel = item.model?.trim();
+    if (!replyModel || !isSendableModelId(replyModel)) continue;
+    if (replyModel === activeModelId || !options.hasDrift(activeModelId, replyModel)) return true;
+  }
+  return false;
 }
 
 /** What the composer holds while an agent's model list is unknown: nothing to send. */
@@ -246,6 +195,8 @@ export interface ModelSnapshot {
   label: string | null;
   /** True only when the account's env block explicitly configured this entry. */
   setByAccount: boolean;
+  /** True when the user explicitly chose this snapshot's model (not auto-defaulted). */
+  userPickedModel?: boolean;
 }
 
 /**
@@ -284,6 +235,11 @@ export function classifyModelTransition({
   if (userPicked) return null;
   if (prev.accountKey === next.accountKey) return currentNotice;
   // Account switched without a user pick.
+  // Switching from or to an auto-defaulted "own default" (empty model id) is
+  // not a model-change event: the user never pinned a concrete model.
+  if ((!prev.modelId && !prev.userPickedModel) || (!next.modelId && !next.userPickedModel)) {
+    return null;
+  }
   if (prev.display === next.display) {
     return currentNotice && currentNotice.from === next.display ? null : currentNotice;
   }
@@ -325,6 +281,9 @@ export function useAccountModelContinuity({
   cli,
   atDefault = false,
   includeClaudeDefault = false,
+  sessionScope,
+  hasSessionModel = false,
+  sessionReplies,
   resolve,
 }: {
   /** Machine key so switching machines on a mounted view never compares across devices. */
@@ -341,18 +300,36 @@ export function useAccountModelContinuity({
   cli: StaticCliSource;
   /** True for a schedule currently following "CLI default" / "agent default". */
   atDefault?: boolean;
-  /** True for the session composer so Claude fallback catalogs offer "Claude Code's own default". */
+  /** True for new sessions so Claude fallback catalogs offer "Claude Code's own default". */
   includeClaudeDefault?: boolean;
+  /** Existing session id when inside a session composer. */
+  sessionScope?: string;
+  /** True once an existing session has a CLI-reported or stored session-level model. */
+  hasSessionModel?: boolean;
+  /** Existing session transcript/account context for stateless fallback-hint suppression. */
+  sessionReplies?: SessionReplyContext;
   resolve: ResolveModelFn;
 }) {
+  const awaitingOwnDefault =
+    !!sessionScope &&
+    source === "claude" &&
+    !hasSessionModel &&
+    (isOwnDefaultSession(machine, sessionScope) || modelSource === "fallback");
+  useEffect(() => {
+    if (sessionScope && source === "claude" && hasSessionModel) {
+      clearOwnDefaultSession(machine, sessionScope);
+    }
+  }, [machine, sessionScope, source, hasSessionModel]);
   const slotKey = `${machine}:${agentKey}:${accountKey}`;
+  const offerOwnDefault = includeClaudeDefault || awaitingOwnDefault;
   const fallbackCatalog = useClaudeFallbackCatalog(
-    includeClaudeDefault ? source : "codex",
+    offerOwnDefault ? source : "codex",
     modelSource,
     rawCatalog,
     slotKey,
+    awaitingOwnDefault,
   );
-  const catalog = includeClaudeDefault ? fallbackCatalog.catalog : rawCatalog;
+  const catalog = offerOwnDefault ? fallbackCatalog.catalog : rawCatalog;
   const modelsPending = modelSource === "pending";
   const rawModelsAreFallback = !dynamic && modelSource === "fallback";
 
@@ -363,11 +340,26 @@ export function useAccountModelContinuity({
   const settledRef = useRef<ModelSnapshot | null>(null);
   const userPickedRef = useRef(false);
   const prevMachineRef = useRef(machine);
+  const prevSessionAccountRef = useRef<{ ready: boolean; accountKey: string }>({ ready: false, accountKey });
+  const accountSwitchBoundaryRef = useRef<{ accountKey: string; afterIndex: number } | null>(null);
   if (prevMachineRef.current !== machine) {
     prevMachineRef.current = machine;
     carryRef.current = null;
     settledRef.current = null;
     userPickedRef.current = false;
+    prevSessionAccountRef.current = { ready: false, accountKey };
+    accountSwitchBoundaryRef.current = null;
+  }
+  if (sessionReplies?.stateIn) {
+    if (!prevSessionAccountRef.current.ready) {
+      prevSessionAccountRef.current = { ready: true, accountKey };
+    } else if (prevSessionAccountRef.current.accountKey !== accountKey) {
+      accountSwitchBoundaryRef.current = {
+        accountKey,
+        afterIndex: sessionReplies.startIndex + sessionReplies.items.length,
+      };
+      prevSessionAccountRef.current = { ready: true, accountKey };
+    }
   }
   const [noticeEntry, setNoticeEntry] = useState<{ machine: string; agentKey: string; change: ModelAccountChange } | null>(null);
   const [, bumpCarry] = useState(0);
@@ -377,12 +369,17 @@ export function useAccountModelContinuity({
   const useCarried =
     !dynamic &&
     !atDefault &&
+    !awaitingOwnDefault &&
     (rawModelsAreFallback || modelsPending) &&
     carried !== null &&
     carried.agentKey === agentKey &&
     matchesCarriedSourcePick;
   const effectiveWanted =
-    includeClaudeDefault && fallbackCatalog.ownDefaultSelected ? "" : useCarried ? carried!.id : wanted;
+    awaitingOwnDefault || (includeClaudeDefault && fallbackCatalog.ownDefaultSelected)
+      ? ""
+      : useCarried
+        ? carried!.id
+        : wanted;
   const preserveExact = !dynamic && (rawModelsAreFallback || modelsPending);
 
   const resolveEffective = useCallback(
@@ -408,8 +405,24 @@ export function useAccountModelContinuity({
   const activeEfforts = activeModel.efforts ?? null;
   const activeDefaultEffort = activeModel.defaultEffort ?? null;
   const setByAccount = isModelSetByAccount(activeModel, catalog, modelSource);
-  const fallbackVerified = useVerifiedFallbackModel(machine, source, accountKey, activeId);
-  const modelsAreFallback = rawModelsAreFallback && !fallbackVerified;
+  const afterIndex =
+    accountSwitchBoundaryRef.current?.accountKey === accountKey
+      ? accountSwitchBoundaryRef.current.afterIndex
+      : undefined;
+  const afterTimestamp =
+    sessionReplies?.rotation?.outcome === "switched" && sessionReplies.rotation.to.id === accountKey
+      ? sessionReplies.rotation.at
+      : null;
+  const replyVerified =
+    !!sessionReplies?.stateIn &&
+    hasVerifiedReplyForModel(sessionReplies.items, activeId, {
+      startIndex: sessionReplies.startIndex,
+      afterIndex,
+      afterTimestamp,
+      hasDrift: sessionReplies.hasDrift,
+    });
+  const isClaudeOwnDefault = source === "claude" && activeId === "";
+  const modelsAreFallback = rawModelsAreFallback && !isClaudeOwnDefault && !replyVerified;
 
   useEffect(() => {
     if (!accountReady || modelsPending || atDefault || !activeDisplay) return;
@@ -421,6 +434,7 @@ export function useAccountModelContinuity({
       display: activeDisplay,
       label: activeLabel,
       setByAccount,
+      userPickedModel: activeId === "" ? fallbackCatalog.ownDefaultSelected : undefined,
     };
     const userPicked = userPickedRef.current;
     userPickedRef.current = false;
@@ -460,6 +474,7 @@ export function useAccountModelContinuity({
     activeSendable,
     activeEfforts,
     activeDefaultEffort,
+    fallbackCatalog.ownDefaultSelected,
   ]);
 
   const dismissModelChange = useCallback(() => setNoticeEntry(null), []);
@@ -474,6 +489,9 @@ export function useAccountModelContinuity({
       if (carryRef.current) {
         carryRef.current = null;
         bumpCarry((n) => n + 1);
+      }
+      if (sessionScope && source === "claude" && nextId) {
+        clearOwnDefaultSession(machine, sessionScope);
       }
       if (includeClaudeDefault) {
         if (nextId === "") fallbackCatalog.selectOwnDefault();
@@ -493,7 +511,7 @@ export function useAccountModelContinuity({
         userPickedRef.current = true;
       }
     },
-    [atDefault, activeId, activeDisplay, activeLabel, catalog, includeClaudeDefault, fallbackCatalog.selectOwnDefault, fallbackCatalog.clearOwnDefault, resolveEffective],
+    [atDefault, activeId, activeDisplay, activeLabel, catalog, includeClaudeDefault, fallbackCatalog.selectOwnDefault, fallbackCatalog.clearOwnDefault, machine, sessionScope, source, resolveEffective],
   );
 
   return {
@@ -513,7 +531,7 @@ export function useAccountModelContinuity({
  * or leaves out `hidden` of an ACP agent's models: ones whose ids look like a
  * credential, which the device does not show or send back.
  */
-export function ModelSourceHint({ fallback, hidden = 0, isDefault = false }: { fallback: boolean; hidden?: number; isDefault?: boolean }) {
+export function ModelSourceHint({ fallback, hidden = 0 }: { fallback: boolean; hidden?: number }) {
   const { t } = useTranslation();
   if (!fallback && hidden === 0) return null;
   if (hidden > 0) {
@@ -528,13 +546,9 @@ export function ModelSourceHint({ fallback, hidden = 0, isDefault = false }: { f
     );
   }
   const short = t("Model list unavailable: check the model before you send");
-  const detail = isDefault
-    ? t(
-        "This account does not publish a model list, so Claude Code will use its own default from your environment or settings (such as ANTHROPIC_MODEL or ~/.claude/settings.json). Confirm that matches your account or gateway, or choose custom to enter a model ID.",
-      )
-    : t(
-        "This account does not publish a model list, so the options here are a fallback list. Confirm the model ID is supported by your account or gateway before sending, or choose custom to enter one.",
-      );
+  const detail = t(
+    "This account does not publish a model list, so the options here are a fallback list. Confirm the model ID is supported by your account or gateway before sending, or choose custom to enter one.",
+  );
   return (
     <Popover>
       <PopoverTrigger
