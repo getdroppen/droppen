@@ -112,7 +112,7 @@ function StatusMarks({ android = false }: { android?: boolean }) {
 }
 
 /** The screen is 9:19.5, the ratio of the shots in `public/tour`. */
-function IPhone({ children, className }: { children: ReactNode; className?: string }) {
+export function IPhone({ children, className }: { children: ReactNode; className?: string }) {
   return (
     // The shell is its 6px rim around a 9:19.5 screen (the shots' ratio). Given only a
     // height, a shell takes its width from that ratio, so two of them can be fitted into
