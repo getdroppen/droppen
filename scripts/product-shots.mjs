@@ -96,8 +96,8 @@ const SHOTS = {
     query: "scenario=tour-phone",
     size: [640, 1386],
     async pose(page) {
-      // The MacBook's row first under the bar, and the list of what needs you whole under the devices.
-      await scroll(page.getByTestId("devices-section").getByText("MacBook Pro", { exact: true }), PHONE_BAR + 40);
+      // The devices that run AI under the bar, and the list of what needs you whole under the devices.
+      await scroll(page.getByTestId("devices-section").getByText("Linux server", { exact: true }), PHONE_BAR + 28);
     },
   },
   "phone-session": {
@@ -161,7 +161,8 @@ const frames = wanted.filter((name) => FRAMES[name]);
 
 const { chromium } = createRequire(path.join(ROOT, "e2e/package.json"))("@playwright/test");
 const out = options.out ? path.resolve(options.out) : null;
-const tourDir = out ? path.join(out, "tour") : path.join(ROOT, "web/public/tour");
+const TOUR = path.join(ROOT, "web/public/tour");
+const tourDir = out ? path.join(out, "tour") : TOUR;
 const readmeDir = out ? path.join(out, "readme") : path.join(ROOT, "docs/readme");
 
 /**
@@ -192,8 +193,11 @@ async function openPage(browser, { device, theme, lang, dist, problems }) {
       problems.push(`request to ${origin}`);
       return route.abort();
     }
-    // The site's build has the tour's pictures too, as they were when it was built.
-    const asked = pathname.startsWith("/tour/") ? path.join(tourDir, path.basename(pathname)) : path.join(dist, decodeURIComponent(pathname));
+    // The site's build has the tour's pictures too, as they were when it was built: take the ones
+    // of this run, and the repository's for those it did not take.
+    const asked = pathname.startsWith("/tour/")
+      ? [tourDir, TOUR].map((dir) => path.join(dir, path.basename(pathname))).find((file) => fs.existsSync(file)) ?? pathname
+      : path.join(dist, decodeURIComponent(pathname));
     const file = path.extname(asked) && fs.existsSync(asked) ? asked : path.join(dist, "index.html");
     return route.fulfill({ contentType: MIME_TYPES[path.extname(file)], body: fs.readFileSync(file) });
   });
@@ -209,10 +213,12 @@ async function openPage(browser, { device, theme, lang, dist, problems }) {
   return page;
 }
 
-/** Fonts in, nothing left to draw. */
+/** Fonts in, every picture loaded, nothing left to draw. */
 async function settle(page) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.waitForFunction(() => [...document.images].every((image) => image.complete || !image.checkVisibility()));
+  const broken = await page.evaluate(() => [...document.images].filter((image) => image.checkVisibility() && image.naturalWidth === 0).map((image) => image.src));
+  if (broken.length > 0) throw new Error(`did not load: ${broken.join(", ")}`);
   await page.waitForTimeout(500);
 }
 

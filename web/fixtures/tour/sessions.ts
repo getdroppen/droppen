@@ -397,7 +397,6 @@ export function serverSessions(clock: Clock): SessionRecord[] {
       title: say("Check last night's backup", "检查昨晚的备份"),
       cwd: INFRA,
       updated: 38,
-      unread: 1,
       prompt: say("Restore last night's backup into a scratch database and check it.", "把昨晚的备份恢复到一个临时数据库里，检查一下。"),
       answer: say("The restore took 4 minutes, and the row counts match. The scratch database is gone again.", "恢复用了 4 分钟，每张表的行数都对得上。临时数据库已经删掉。"),
     }),
