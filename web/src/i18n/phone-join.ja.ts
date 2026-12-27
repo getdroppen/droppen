@@ -11,13 +11,13 @@ export const phoneJoinJa: Record<string, string> = {
   "No camera, or not a phone? Use an 8-digit code": "カメラがない、またはスマートフォンではない場合は 8 桁のコードを使う",
   "For a phone, show a QR code instead": "スマートフォンなら QR コードを表示",
   "A phone scans a QR code you show here: nothing to type on it. Any other browser signs in and shows an 8-digit code.":
-    "スマートフォンは、ここに表示する QR コードを読み取るだけで、何も入力しません。ほかのブラウザはサインインすると 8 桁のコードを表示します。",
+    "スマートフォンは、ここに表示する QR コードを読み取るだけで、何も入力しません。ほかのブラウザはログインすると 8 桁のコードを表示します。",
   "Joining by QR code is not available right now. Nothing was added. Use an 8-digit code instead:":
     "現在、QR コードでの参加は利用できません。何も追加されていません。代わりに 8 桁のコードを使ってください：",
   "Making a code…": "コードを作成中…",
   "Check it's you first": "先に本人確認をしてください",
   "You signed in here a while ago. This code lets a new device ask to join, so prove it is you.":
-    "ここでサインインしてから時間が経っています。このコードは新しいデバイスが参加を申請できるものなので、本人確認が必要です。",
+    "ここでログインしてから時間が経っています。このコードは新しいデバイスが参加を申請できるものなので、本人確認が必要です。",
   "Scan this with your phone's camera": "スマートフォンのカメラで読み取ってください",
   "Scan this with the other phone's camera": "もう 1 台のスマートフォンのカメラで読み取ってください",
   "QR code that lets a phone ask to join your account": "スマートフォンがアカウントへの参加を申請するための QR コード",
@@ -43,7 +43,7 @@ export const phoneJoinJa: Record<string, string> = {
   "The device is still waiting to be added. It can read nothing until you add it.": "そのデバイスは追加待ちのままです。追加するまで、何も読めません。",
   "Turned away.": "拒否しました。",
   "That device was signed out and the code no longer works. Nothing was added. If you did not scan it, someone else saw the code.":
-    "そのデバイスはサインアウトされ、コードも使えなくなりました。何も追加されていません。自分で読み取っていないなら、ほかの誰かがコードを見たことになります。",
+    "そのデバイスはログアウトされ、コードも使えなくなりました。何も追加されていません。自分で読み取っていないなら、ほかの誰かがコードを見たことになります。",
   "That device could not prove it scanned this code.": "そのデバイスは、このコードを読み取ったことを証明できませんでした。",
   "It was turned away. Nothing was added.": "拒否しました。何も追加されていません。",
   "It is already in your account.": "すでにアカウントに入っています。",
@@ -51,7 +51,7 @@ export const phoneJoinJa: Record<string, string> = {
   "Remove it in my devices": "「マイデバイス」で削除する",
   "This code ran out.": "このコードは期限切れです。",
   "This code was replaced.": "このコードは置き換えられました。",
-  "A newer one was made in another tab or window, or how you sign in changed.": "別のタブやウィンドウで新しいコードが作られたか、サインイン方法が変わりました。",
+  "A newer one was made in another tab or window, or how you sign in changed.": "別のタブやウィンドウで新しいコードが作られたか、ログイン方法が変わりました。",
   "The phone went away.": "スマートフォンとの接続が切れました。",
   "It closed the page or lost its connection before it was done. Nothing was added.": "完了する前にページが閉じられたか、接続が切れました。何も追加されていません。",
   "Too many codes for now.": "コードの作成回数が多すぎます。",
@@ -85,12 +85,12 @@ export const phoneJoinJa: Record<string, string> = {
   "This page opened inside another app. Scan the code again with your phone's camera app, so Droppen opens in your own browser. The code has not been used.":
     "このページは別のアプリの中で開かれています。スマートフォンのカメラアプリでもう一度読み取り、いつものブラウザで Droppen を開いてください。コードはまだ使われていません。",
   "Continue here": "ここで続ける",
-  "This phone is signed in to {{email}}": "このスマートフォンは {{email}} でサインイン中です",
-  "This phone is signed in to another account": "このスマートフォンは別のアカウントでサインイン中です",
+  "This phone is signed in to {{email}}": "このスマートフォンは {{email}} でログイン中です",
+  "This phone is signed in to another account": "このスマートフォンは別のアカウントでログイン中です",
   "This code is for {{email}}. To join that account here, sign out first, then scan the code again.":
-    "このコードは {{email}} のものです。ここでそのアカウントに参加するには、先にサインアウトしてから、もう一度読み取ってください。",
+    "このコードは {{email}} のものです。ここでそのアカウントに参加するには、先にログアウトしてから、もう一度読み取ってください。",
   "This code is for another account. To join that one here, sign out first, then scan the code again.":
-    "このコードは別のアカウントのものです。ここでそのアカウントに参加するには、先にサインアウトしてから、もう一度読み取ってください。",
+    "このコードは別のアカウントのものです。ここでそのアカウントに参加するには、先にログアウトしてから、もう一度読み取ってください。",
   "This code does not work any more.": "このコードはもう使えません。",
   "It ran out, was already used, or was replaced. Show a new code on your other device and scan it.":
     "期限切れか、使用済みか、置き換えられています。もう 1 台のデバイスに新しいコードを表示して、読み取ってください。",
@@ -104,13 +104,13 @@ export const phoneJoinJa: Record<string, string> = {
     "もう 1 台のデバイスに新しいコードを表示して読み取ってください。もう一度この表示が出たら、それ以上は試さず、こちらへご連絡ください：",
   "Joining by QR code is not available right now.": "現在、QR コードでの参加は利用できません。",
   "Nothing was joined. Sign in here instead: this phone then shows an 8-digit code to type on your other device.":
-    "どのアカウントにも参加していません。代わりにここでサインインしてください。表示される 8 桁のコードを、もう 1 台のデバイスで入力します。",
+    "どのアカウントにも参加していません。代わりにここでログインしてください。表示される 8 桁のコードを、もう 1 台のデバイスで入力します。",
   "Nobody confirmed this phone in time.": "時間内に確認されませんでした。",
   "The join did not finish.": "参加は完了しませんでした。",
   "The code works only once. Show a new code on your other device and scan it.": "コードは 1 回しか使えません。もう 1 台のデバイスに新しいコードを表示して、読み取ってください。",
   "This phone could not join.": "このスマートフォンは参加できませんでした。",
   // "Can't sign in?" on the sign-in page (`features/cloud/auth-screen.tsx`)
-  "Signing in on a phone?": "スマートフォンでサインインしますか？",
+  "Signing in on a phone?": "スマートフォンでログインしますか？",
   "On a device where you are already signed in, open <devices>my devices</devices> → add a device → a browser or phone, and choose “show the QR code”. Scan it with this phone's camera: nothing to type here.":
-    "すでにサインインしているデバイスで <devices>マイデバイス</devices> → デバイスを追加 → ブラウザかスマートフォン を開いて「QR コードを表示」を選び、このスマートフォンのカメラで読み取ってください。ここでは何も入力しません。",
+    "すでにログインしているデバイスで <devices>マイデバイス</devices> → デバイスを追加 → ブラウザかスマートフォン を開いて「QR コードを表示」を選び、このスマートフォンのカメラで読み取ってください。ここでは何も入力しません。",
 };
