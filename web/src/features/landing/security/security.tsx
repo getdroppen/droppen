@@ -35,7 +35,7 @@ import "./security-copy";
  * host), a full device (its admin), the content key (`MK`).
  */
 
-export const SECURITY_UPDATED = "2026-11-09";
+export const SECURITY_UPDATED = "2026-12-26";
 
 /** Re-exported from the shared kit to keep it out of this lazy chunk. */
 export { SECURITY_EMAIL };
@@ -702,7 +702,7 @@ function TocBar({ active }: { active: TocId }) {
 function Overview() {
   const { t } = useTranslation();
   const devices = { title: t("Your browsers and phones"), lines: [t("device key · user key"), t("encrypt and decrypt here")] };
-  const relay = { title: t("Droppen relay"), lines: [t("copies frames, keeps nothing"), t("none of your keys")] };
+  const relay = { title: t("Droppen relay"), lines: [t("forwards ciphertext only"), t("none of your keys")] };
   const host = { title: t("A device that runs AI"), lines: [t("identity key · content keys"), t("the AI and its transcripts")] };
   const hub = { title: "Droppen Hub", lines: [t("device chain · mail · encrypted copies"), t("none of your keys")] };
   const wire = t("Noise ciphertext");
@@ -787,7 +787,7 @@ function OverviewSection() {
         <Head
           label={sectionLabel(t, "overview")}
           title={t("Your devices hold the keys. Our servers carry ciphertext.")}
-          lead={t("Droppen runs Claude Code and Codex on your devices that run AI (in the protocol, hosts), and your browsers and phones control them over channels encrypted end to end. Droppen Hub, at droppen.app, keeps your account, the device chain and the encrypted copies; whoever runs it also deploys the web app at my.droppen.app. Droppen relays pass a channel's ciphertext on; Droppen Hub carries no channel (Hub). Neither holds a key that can decrypt anything. Droppen Hub is not open source: lines that rest on its own behaviour or policy are marked (Hub).")}
+          lead={t("Droppen runs Claude Code and Codex on your devices that run AI (in the protocol, hosts), and your browsers and phones control them over channels encrypted end to end. Droppen Hub, at droppen.app, keeps your account, the device chain and the encrypted copies; Cloudflare builds and hosts the web app at my.droppen.app and the public site at www.droppen.app from this repository's main branch on GitHub. Droppen relays pass a channel's ciphertext on; Droppen Hub carries no channel (Hub). Neither holds a key that can decrypt anything. Droppen Hub is not open source: lines that rest on its own behaviour or policy are marked (Hub).")}
         />
         <Overview />
         <Topic n="1.1" wide title={t("What Droppen Hub sees, and what it never sees")}>
@@ -988,8 +988,9 @@ function ChannelsSection() {
         </Topic>
         <Topic n="4.3" title={t("Droppen relays")}>
           <P>{t("A relay pairs a device's channel with the other end's, on tickets that Droppen Hub signs, valid for 15 minutes; the holder must also sign the relay's own challenge with the private half of the key the ticket names, so a stolen ticket is useless on its own, and the relay refuses a ticket that runs longer than 15 minutes or was issued more than 5 minutes ahead of its own clock. The relay:\n- copies frame payloads **without parsing them**\n- has **no database**\n- holds **no key to your data** (only its own signing key and Droppen Hub's public ticket keys)\n- keeps **nothing about your channels** across a restart\nA relay that misreports who is on the other end only gets a failed handshake. Each account is kept on one relay, with an optional standby, and moves at once when its relay becomes unavailable; on it, each account's devices that run AI are kept apart from every other account's. While its link to Droppen Hub is down, a relay keeps sessions already connected for up to 2 hours past their tickets: a new sign-in still needs a valid ticket, the revocations it missed are applied when the link is back, and all it ever sees is ciphertext.")}</P>
+          <P>{t("Droppen runs three relays: on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your channel. Which relay carries it changes nothing about who can read it: a relay holds no key to your data. The web server in front of the Guangzhou relay logs the IP address and User-Agent of each connection; the privacy notice has the details.")}</P>
           <Pair
-            left={{ title: t("A relay sees"), items: [t("Random account and device ids, and both ends' IP addresses."), t("When connections and channels open and close, the sizes and timing of frames, the bytes per account, and the limits its ticket carries, such as whether the free transfer is used up.")] }}
+            left={{ title: t("A relay sees"), items: [t("Random account and device ids, both ends' IP addresses, and your browser's User-Agent."), t("When connections and channels open and close, the sizes and timing of frames, the bytes per account, and the limits its ticket carries, such as whether the free transfer is used up.")] }}
             right={{ title: t("A relay never sees"), items: [t("Your e-mail address, the device chain, mail, the keyring or the stored streams."), t("Any content, and the signalling of a direct path.")] }}
           />
         </Topic>
@@ -1129,8 +1130,8 @@ function ThreatsSection() {
   const rows = [
     [
       t("Droppen Hub, or whoever runs or compels it"),
-      t("- **See the metadata in [[section 01|overview]]**\n- **Serve a modified page** to a browser that uses my.droppen.app (last row; [[7.1|t7-1]])\n- **Refuse service**\n- **Delete data**\n- **Delay the newest records or chain entries**\n- **Analyse traffic**"),
-      t("Through the protocol alone:\n- **decrypt content**\n- **forge commands** (only devices on the chain are admitted, and the first message asks for nothing)\n- **add a device of its own**\n- **slip in keys** (they are sender-authenticated and committed on the chain)\n- **forge or quietly change records** (signed heads)\n- **take over a device that runs AI with a new genesis** (it pinned the account key)"),
+      t("- **See the metadata in [[section 01|overview]]**\n- **Serve a modified page** on droppen.app itself, or through our GitHub or Cloudflare accounts, which build and host my.droppen.app (last row; [[7.1|t7-1]])\n- **Serve a modified installer** (droppen.app/install.sh comes from the Hub, and the release key it checks downloads with is written inside that script, so whoever replaces the script replaces the check; /.well-known/droppen-build comes from the same Hub and proves nothing against it; [[7.1|t7-1]])\n- **Point a download button at another file** (the buttons go through droppen.app/dl/…, which redirects to GitHub)\n- **Publish a signed release or update of their own**, if they also control our GitHub account and its release keys\n- **Refuse service**\n- **Delete data**\n- **Delay the newest records or chain entries**\n- **Analyse traffic**"),
+      t("Through the protocol alone:\n- **decrypt content**\n- **forge commands** (only devices on the chain are admitted, and the first message asks for nothing)\n- **add a device of its own**\n- **slip in keys** (they are sender-authenticated and committed on the chain)\n- **forge or quietly change records** (signed heads)\n- **take over a device that runs AI with a new genesis** (it pinned the account key)\n- **change an installed desktop app or its updates from Droppen Hub** (the Mac app and the AppImage take updates from GitHub and check them against a key built into the app)"),
     ],
     [t("A Droppen relay"), t("- See **ids, IP addresses, and the sizes and timing** of the channels it carries\n- **Drop them**"), t("- **Read or change them**\n- **Splice two sessions together** (the prologue binds both ids)")],
     [t("The network, or a STUN server"), t("See **IP addresses, and the sizes and timing** of traffic."), t("- **Read signalling or content**\n- **Sit in the middle of a direct path** (both DTLS fingerprints are bound into its handshake)")],
@@ -1148,8 +1149,8 @@ function ThreatsSection() {
     ],
     [
       t("A modified web page"),
-      t("Served to you once, it can do anything this browser can:\n- **read all history** (its user key opens every content key in the keyring)\n- **control your devices that run AI**\n- **sign chain entries** such as adding a device of its own (which every device announces, [[2.7|t2-7]])\n- since code on the same origin can unseal what the page stores, **export this browser's private keys and user keys**"),
-      t("**Change the code of the local web app or the desktop app**, which load no code from Droppen Hub."),
+      t("Cloudflare builds my.droppen.app and www.droppen.app from GitHub main and hosts them; Droppen Hub serves older app paths on droppen.app. Served to you once, a modified page can do anything this browser can:\n- **read all history** (its user key opens every content key in the keyring)\n- **control your devices that run AI**\n- **sign chain entries** such as adding a device of its own (which every device announces, [[2.7|t2-7]])\n- since code on the same origin can unseal what the page stores, **export this browser's private keys and user keys**"),
+      t("**Change the code of the local web app or the desktop app**, which load no code from Droppen Hub or Cloudflare."),
     ],
   ];
   return (
@@ -1161,15 +1162,16 @@ function ThreatsSection() {
         />
         <Table label={t("Threat model")} heads={heads} rows={rows} />
         <Topic n="7.1" title={t("The web-delivery gap")}>
-          <P>{t("The app at **my.droppen.app** is deployed by whoever runs Droppen Hub, so end-to-end encryption protects your data from the Hub, but **not from a page they have changed**: such a page can do anything this browser can. WebCrypto's non-extractable keys **do not stop code on the same origin**: such code can unseal the stored device key and user keys just as the real page does, and send them anywhere.")}</P>
-          <P>{t("**www.droppen.app** shows this page and the other public ones: the same build as my.droppen.app, which never reads or stores a key there. Both are rebuilt from main on every change, so they can be newer than the latest release: to check them, build the same commit. droppen.app is the Hub's own address, where devices that run AI and relays connect; it serves an attested release. A browser set up at droppen.app before the app moved to my.droppen.app either moves its keys to my.droppen.app once, from one page to the other inside the browser, or is added again as a new device; in both cases the keys never pass through the Hub.")}</P>
+          <P>{t("Cloudflare builds **my.droppen.app** and **www.droppen.app** from this repository's main branch on GitHub and hosts them ([[docs/web-deploy.md]], in Chinese). End-to-end encryption protects your data from Droppen Hub, but **not from a page changed at Cloudflare, GitHub or Droppen Hub, or by anyone with access to our accounts there, us included**: such a page can do anything this browser can. WebCrypto's non-extractable keys **do not stop code on the same origin**: such code can unseal the stored device key and user keys just as the real page does, and send them anywhere.")}</P>
+          <P>{t("**www.droppen.app** shows this page and the other public ones: the same build as my.droppen.app, which never reads or stores a key there. Both are rebuilt from main on every change, so they can be newer than the latest release: to check them, build the same commit. **api.droppen.app** is the canonical address devices that run AI and relays connect to; droppen.app is the Hub's own address, still answers older installs, redirects public pages to www.droppen.app and serves an attested release on older app paths. A browser set up at droppen.app before the app moved to my.droppen.app either moves its keys to my.droppen.app once, from one page to the other inside the browser, or is added again as a new device; in both cases the keys never pass through the Hub.")}</P>
           <List
             items={[
-              t("Each release carries **web-manifest.json**, the SHA-256 of every file of its web app, and since v0.2.127 a **signed attestation** of it, both made by the release workflow ([[.github/workflows/release.yml]]); the page's Content-Security-Policy allows only its own scripts. A script, [[scripts/verify-web.mjs]], compares what my.droppen.app, www.droppen.app and droppen.app serve with the latest release's manifest by default, and fails a page served without a sufficient Content-Security-Policy ([[docs/web-integrity.md]] says how)."),
+              t("Each release carries **web-manifest.json**, the SHA-256 of every file of its web app, and since v0.2.127 a **signed attestation** of it, both made by the release workflow ([[.github/workflows/release.yml]]); the page's Content-Security-Policy allows only its own scripts. A script, [[scripts/verify-web.mjs]], compares what my.droppen.app, www.droppen.app and droppen.app serve with the latest release's manifest by default, and fails a page served without a sufficient Content-Security-Policy ([[docs/web-integrity.md]], in Chinese, says how)."),
               t("A check **cannot see a page served once, to one person**, nor clean a browser that already cached a bad one."),
-              t("For high assurance, use the **desktop app**, signed with Apple's Developer ID and notarised, or the **local web app** that the droppen program serves from its own binary: neither loads code from Droppen Hub."),
+              t("For high assurance, use the **desktop app**, signed with Apple's Developer ID and notarised on macOS (attested releases on Linux), or the **local web app** that the droppen program serves from its own binary: neither loads code from Droppen Hub or Cloudflare."),
             ]}
           />
+          <P>{t("**Installing without trusting Droppen Hub**: droppen.app/install.sh comes from the Hub, and the release key it checks downloads with is written inside it. To take the Hub out of the install or upgrade, fetch the script and its Sigstore bundle from the GitHub release, verify them with gh attestation verify, and run that copy ([[Install without trusting Droppen Hub|docs/install.md#install-without-trusting-droppen-hub]]). This trusts GitHub, Sigstore and this repository's release workflow instead.")}</P>
         </Topic>
         <Topic n="7.2" title={t("Limits we know of")}>
           <List
@@ -1189,9 +1191,7 @@ function ThreatsSection() {
 
 function VerifySection() {
   const { t } = useTranslation();
-  const mail = (
-    <MailLink email={SECURITY_EMAIL} testId="security-email" />
-  );
+  const mail = <MailLink email={SECURITY_EMAIL} testId="security-email" />;
   const choices = [
     [t("Signatures"), t("Ed25519, verified strictly, always behind a fixed label")],
     [t("Key agreement"), t("X25519; small-order points refused")],
@@ -1238,7 +1238,7 @@ function VerifySection() {
           <P>{t("Each implementation writes test vectors ([[vectors/rust.json|crates/droppen-proto/vectors/rust.json]], [[vectors/ts.json|crates/droppen-proto/vectors/ts.json]]) and **must read the other's**:\n- Noise transcripts through rekeys\n- chains that must be refused, each with the same error in both\n- key wraps\n- records and pages\nThe direct-path handshake is checked one way only: TypeScript reads Rust's vectors. Attacks found in our reviews stay as regression tests on both sides.")}</P>
         </Topic>
         <Topic n="8.5" title={t("The page you are reading")}>
-          <P>{t("node [[scripts/verify-web.mjs]] checks what my.droppen.app, www.droppen.app and droppen.app serve against the latest release's manifest by default (an older one only when you ask), and fails a page without a sufficient Content-Security-Policy. Releases since v0.2.127 carry a **signed attestation** of their manifest. droppen.app says which build it serves at /.well-known/droppen-build; Droppen Hub may also run a build that is not a release, which only a build of that commit can match. my.droppen.app and www.droppen.app are rebuilt from main on every change and do not say from which commit: between releases, check them against your own build of main ([[docs/web-integrity.md]]). [[scripts/install.sh]] checks a release's checksums (SHA256SUMS-server) against a signature by the release key it pins before it installs anything; it goes without one only if you set DROPPEN_ALLOW_UNSIGNED=1 (meant for a release from before the checksums were signed, or a system without openssl), and a signature that does not check out is never accepted.")}</P>
+          <P>{t("node [[scripts/verify-web.mjs]] checks what my.droppen.app, www.droppen.app and droppen.app serve against the latest release's manifest by default (an older one only when you ask), and fails a page without a sufficient Content-Security-Policy. Releases since v0.2.127 carry a **signed attestation** of their manifest. droppen.app says which build it serves at /.well-known/droppen-build (a claim by the Hub, not a proof against it); Droppen Hub may also run a build that is not a release, which only a build of that commit can match. my.droppen.app and www.droppen.app are rebuilt from main on every change and do not say from which commit: between releases, check them against your own build of main ([[docs/web-integrity.md]], in Chinese). [[scripts/install.sh]] checks a release's checksums (SHA256SUMS-server) against a signature by the release key it pins before it installs anything; it goes without one only if you set DROPPEN_ALLOW_UNSIGNED=1 (meant for a release from before the checksums were signed, or a system without openssl), and a signature that does not check out is never accepted.")}</P>
         </Topic>
         <Topic n="8.6" title={t("Report a vulnerability")}>
           <P>

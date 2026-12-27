@@ -12,7 +12,7 @@ import LandingPage from "../src/features/landing/landing.js";
 import PricingPage, { planOfSearch } from "../src/features/landing/pricing.js";
 import { gb, PLAN_NUMBERS, PRO_PRICE, THROTTLED_KB_PER_SEC, yearlySaving } from "../src/features/landing/pricing-plans.js";
 import { SIGNUP_COPY } from "../src/features/landing/signup-copy.js";
-import PrivacyPage, { PRIVACY_UPDATED, UNVERIFIED_ACCOUNT_DAYS } from "../src/features/landing/privacy.js";
+import PrivacyPage, { PRIVACY_UPDATED, PROVIDER_LOG_DAYS, UNVERIFIED_ACCOUNT_DAYS } from "../src/features/landing/privacy.js";
 import { PLAN_TABLE } from "../src/lib/hub/plan.js";
 import { bootRoute, frontPage, isAuthPath, isFrontPath, PRICING_PATH, PRIVACY_PATH, publicPage } from "../src/features/landing/route.js";
 import { PRIVACY_EMAIL } from "../src/features/landing/page-kit.js";
@@ -83,7 +83,7 @@ test("the pricing page leads with what you get, in zh-CN first", () => {
   const words = text(draw("zh-CN"));
   for (const line of [
     "免费开始，需要更多时升级 Pro",
-    "端到端加密：我们无法读取你的会话、代码和终端",
+    "端到端加密：我们的服务器无法读取你的会话、代码和终端",
     "价格以美元计。Pro 尚未开放购买；在你决定付款之前，不会产生任何费用。",
     "仅本地",
     "免费版",
@@ -119,6 +119,7 @@ test("in English, and every number on the page is a plan's own", () => {
   const { free, pro } = PLAN_NUMBERS;
   for (const line of [
     "Start free. Go Pro when you need more.",
+    "End-to-end encrypted: our servers can't read your sessions, code or terminals",
     "Local only",
     "Devices that run AI",
     "All your devices",
@@ -177,9 +178,16 @@ test("the questions are one accordion: closed until asked, one panel at a time, 
     "What happens when I use up a month's transfer?",
     "Only what goes through our servers counts",
     "What does “local only” mean?",
-    "It is just as safe on every plan",
+    "It is just as safe on every plan: all of them are end-to-end encrypted the same way, and our servers have no key to your sessions, your code or your terminals. In a browser you also trust the page code we serve; the security page says what that means. A plan only changes how much we keep and carry for you, never who can read it.",
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
+  }
+  assert.doesNotMatch(words, /we can't read your sessions/i);
+  assert.match(faq, /<p class="max-w-prose text-base leading-6 text-muted">It is just as safe on every plan:[^<]*<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>the security page<\/a>/);
+  for (const lng of ["zh-CN", "zh-TW", "ja"]) {
+    const localizedFaq = part(draw(lng), "faq");
+    assert.match(localizedFaq, /<p class="max-w-prose text-base leading-6 text-muted">[^<]*<a href="\/security"[^>]*data-testid="pricing-faq-security"[^>]*>/, lng);
+    assert.doesNotMatch(localizedFaq, /<security>|<\/security>/, lng);
   }
 });
 
@@ -384,12 +392,13 @@ test("the page reads in zh-TW and ja, with nothing left in English", () => {
 
 test("product words, not implementation: no relay, no plan keys, and never a machine or a computer", () => {
   for (const lng of ["en", "zh-CN", "zh-TW", "ja"]) {
-    for (const words of [text(draw(lng)), text(drawPrivacy(lng))]) {
-      // A relay is Droppen's own, never named here; the privacy notice's "e-mail relay service" is the mail's.
-      assert.doesNotMatch(words, /(?<!e-mail )\brelays?\b|hosts\.max|devices\.max|entitlement|中继|中繼|中継|机器|機器|电脑|電腦|マシン|コンピュータ|\bmachines?\b|\bcomputers?\b/i, lng);
-      // Never a lower-case "hub": Droppen Hub is a name.
-      assert.doesNotMatch(words, /(?<![A-Za-z])hub(?![A-Za-z])/, `${lng}: lower-case hub`);
-    }
+    const pricing = text(draw(lng));
+    assert.doesNotMatch(pricing, /\brelays?\b|hosts\.max|devices\.max|entitlement|中继|中繼|中継|机器|機器|电脑|電腦|マシン|コンピュータ|\bmachines?\b|\bcomputers?\b/i, `${lng}: pricing`);
+    assert.doesNotMatch(pricing, /(?<![A-Za-z])hub(?![A-Za-z])/, `${lng}: pricing lower-case hub`);
+    // The privacy notice names Droppen relays (provider and city only, never node names, domains or IPs).
+    const privacy = text(drawPrivacy(lng));
+    assert.doesNotMatch(privacy, /hosts\.max|devices\.max|entitlement|机器|機器|电脑|電腦|マシン|コンピュータ|\bmachines?\b|\bcomputers?\b|\b\d{1,3}(?:\.\d{1,3}){3}\b/i, `${lng}: privacy`);
+    assert.doesNotMatch(privacy, /(?<![A-Za-z])hub(?![A-Za-z])/, `${lng}: privacy lower-case hub`);
   }
 });
 
@@ -438,14 +447,12 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
   for (const line of [
     "Your e-mail address, the plan you are waiting for (Free or Pro), the language of the page and when you joined.",
     "We use them only to e-mail you an invite, or to tell you when sign-up or Pro opens.",
-    "Not your IP address, nor anything else about your browser; our hosting provider's edge logs do record your IP address and User-Agent (see below).",
-    // In memory only, per address and per network, for a day at most (the hub's and the relays' limits forget every key by then).
-    "To stop abuse, our servers count requests per address and per network in memory, for a day at most.",
+    `When you join, our servers do not write your IP address to our database or our own logs. They hold it in memory to limit abuse, for a day at most. Our hosting provider's edge logs do record the IP address and User-Agent of each request, for up to ${PROVIDER_LOG_DAYS} days (see below).`,
     "never more than 12 months after you last joined: older entries are deleted automatically.",
     `To be taken off, write to ${PRIVACY_EMAIL} from that address and we will delete it.`,
     "Your sessions and terminals are encrypted on your devices, and only your devices hold the keys.",
     "Which of your devices are online, when they connect and from which IP address",
-    "What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; our servers do not keep the User-Agent itself, though our hosting provider's edge logs do (see below)",
+    `What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to ${PROVIDER_LOG_DAYS} days) and the web server in front of the Guangzhou relay do (see below)`,
     "What is said in a session, or typed and shown in a terminal",
     "The names of your devices, your files and their names",
     // Stored data is padded; live connections are not (as /security says).
@@ -453,49 +460,84 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
     `Last updated ${PRIVACY_UPDATED}`,
     // Deleting an account: what goes, and what is kept, for how long.
     "If you delete your account",
-    "It is gone at once and for good: nobody, us included, can bring it back.",
+    "Deleting removes it from our live systems at once, and you cannot undo it.",
     "Your address also leaves the waitlist, if it was on it.",
-    "A keyed hash of your e-mail address, never the address itself, for 7 days, so the same inbox cannot sign up again straight away. How long is a setting of Droppen Hub: 7 days on droppen.app.",
-    "For the same 7 days, your account's and your devices' random ids and your devices' public keys, which open nothing",
+    "For 7 days we keep a keyed hash of your e-mail address (never the address itself), and your account's and devices' random ids and public signing keys (which open nothing), so the same inbox cannot sign up again straight away and a returning device learns the account is gone.",
+    `Copies in Railway's edge logs expire within ${PROVIDER_LOG_DAYS} days. Lines with your IP address in the logs of the web servers in front of the Tokyo and Guangzhou relays are not removed with your account (see below). Copies in database backups expire on our database provider's backup schedule.`,
     // A download: a count per download per day, and nothing about who.
     "If you download Droppen",
     "When you download Droppen from droppen.app, or run its install command, our servers add one to that day's count for that download: the macOS app, a Linux build or the install script.",
     "That number is all we keep: one count per download per day, which says nothing about who downloaded.",
-    "Not your IP address, nor anything else about your browser, and no cookie. To keep one source from inflating the counts, our servers hold the address and the network a download came from in memory, for an hour at most, and write them nowhere.",
-    "Our hosting provider's edge logs do record the IP address and User-Agent of every request, downloads included (see below).",
+    "For a download, our servers do not write your IP address to our database or our own logs, keep nothing else about your browser, and set no cookie. They hold it in memory to limit abuse: for a day at most, an hour for download counts.",
+    `Our hosting provider's edge logs do record the IP address and User-Agent of each request, downloads included, for up to ${PROVIDER_LOG_DAYS} days (see below).`,
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
   }
-  assert.doesNotMatch(words, /in padded sizes/);
+  assert.doesNotMatch(words, /in padded sizes|gone at once and for good|nobody, us included, can bring it back|internal plan|3650/);
   assert.doesNotMatch(words, /a matter of minutes/, "the ids are kept as long as the address's hash, not minutes");
-  assert.equal(PRIVACY_UPDATED, "2026-10-28");
+  assert.equal(PRIVACY_UPDATED, "2026-12-26");
   assert.match(html, new RegExp(`<a href="mailto:${PRIVACY_EMAIL}"`));
   assert.equal(primaries(html), 0, "nothing to do here but read");
   const cn = text(drawPrivacy("zh-CN"));
-  for (const line of ["我们保存什么，又看不到什么", "不保存你的 IP 地址", "最长不超过你最后一次加入后的 12 个月", "我们的服务器看得到", "看不到", "如果你删除了账号", "保留 7 天", "如果你下载了 Droppen", "每项下载每天一个计数", "最多一小时，不写到任何地方", "按地址和网络计数请求，最多保留一天"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
-  for (const lng of ["zh-TW", "ja"]) assert.doesNotMatch(text(drawPrivacy(lng)), /What we keep|If you joined the waitlist|What our servers can see|If you delete your account|A keyed hash|Our providers|How long we keep it|If you download Droppen|What we count|What we don't keep|for an hour at most/, lng);
+  for (const line of [
+    "我们保存什么，又看不到什么",
+    "我们的服务器不会把你的 IP 地址写入数据库或自有日志",
+    "最长不超过你最后一次加入后的 12 个月",
+    "我们的服务器看得到",
+    `Droppen 本身不保存 User-Agent，不过托管服务商的边缘日志（最长保留 ${PROVIDER_LOG_DAYS} 天）以及广州中继前面的网页服务器会记录它（见下文）`,
+    "看不到",
+    "如果你删除了账号",
+    "在 7 天内保留",
+    "东京和广州中继前面的网页服务器日志里含你 IP 地址的记录不会随账号一并删除（见下文）。",
+    "如果你下载了 Droppen",
+    "每项下载每天一个计数",
+    "用于下载计数时最多一小时",
+    "删除会立即把它从我们的在线系统中移除，且无法撤销",
+  ]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  const tw = text(drawPrivacy("zh-TW"));
+  for (const line of [
+    `Droppen 本身不保存 User-Agent，不過託管服務商的邊緣日誌（最長保留 ${PROVIDER_LOG_DAYS} 天）以及廣州中繼前面的網頁伺服器會記錄它（見下文）`,
+    "東京和廣州中繼前面的網頁伺服器日誌裡含你 IP 位址的紀錄不會隨帳號一併刪除（見下文）。",
+  ]) assert.ok(tw.includes(line), `zh-TW missing: ${line}`);
+  const ja = text(drawPrivacy("ja"));
+  for (const line of [
+    `Droppen 自体は User-Agent を保存しませんが、ホスティング事業者のエッジのログ（最長 ${PROVIDER_LOG_DAYS} 日間）および広州の中継の前段にあるウェブサーバーには記録されます。`,
+    "東京と広州の中継の前段にあるウェブサーバーのログに含まれるあなたの IP アドレスの記録は、アカウント削除と一緒には消えません（下記参照）。",
+  ]) assert.ok(ja.includes(line), `ja missing: ${line}`);
+  for (const lng of ["zh-TW", "ja"]) assert.doesNotMatch(text(drawPrivacy(lng)), /What we keep|If you joined the waitlist|What our servers can see|If you delete your account|keyed hash|Our providers|How long we keep it|If you download Droppen|What we count|What we don't keep|for an hour at most|Alibaba Cloud \(Guangzhou|database provider's backup schedule/, lng);
 });
 
 test("the privacy notice names the providers that run parts of the service, where, and how long each kind of data stays", () => {
   const words = text(drawPrivacy("en"));
   for (const line of [
-    "Like our servers, none of them can read what is end-to-end encrypted.",
-    "Railway, in Singapore, runs our servers. Its edge logs record the IP address and User-Agent of every request to droppen.app",
-    "PlanetScale runs our database (Postgres), in Singapore.",
-    "Tigris stores the encrypted pages of your sessions.",
-    "Cloudflare runs our DNS and routes mail to our addresses. It also runs one of the STUN servers for direct connections (Google runs the other)",
-    "An e-mail relay service we operate sends our e-mail, such as the verification mail, to your address.",
-    "Copies in our backups and logs expire within 30 days.",
-    // The retention of each plan, as the hub's plans have it (`lib/hub/plan.ts`, held to them by the hub's tests).
-    `The encrypted copies of your sessions: the last ${PLAN_TABLE.free!.retentionDays} days on Free, ${PLAN_TABLE.pro!.retentionDays} on Pro, and ${PLAN_TABLE.internal!.retentionDays} on the internal plan, which is not for sale.`,
+    "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them holds a key to your end-to-end encrypted sessions. In a browser you also trust the page code, which Cloudflare builds and hosts for us: the security page explains the limits. Bark, if you set it up, gets its notifications unencrypted.",
+    `Railway, in Singapore, hosts Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app, api.droppen.app and the relay it hosts, for up to ${PROVIDER_LOG_DAYS} days.`,
+    "PlanetScale runs our database (Postgres), in Sydney.",
+    "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them. The web server in front of the Tokyo relay keeps no access log. The one in front of the Guangzhou relay does, with the IP address and User-Agent of each connection. When a connection fails, either may also record its IP address in an error log; Tokyo's is kept for about two weeks.",
+    "Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address).",
+    "GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent. The Mac app and the AppImage also check GitHub for updates.",
+    "Browser notifications go from your own device straight to your browser's push service (Apple, Google, Microsoft or Mozilla), encrypted for that browser. If you set up Bark, they also go to Bark's server, which can read them. Neither passes through our servers.",
+    // The retention of each public plan, as the hub's plans have it (`lib/hub/plan.ts`).
+    `The encrypted copies of your sessions: the last ${PLAN_TABLE.free!.retentionDays} days on Free and ${PLAN_TABLE.pro!.retentionDays} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.`,
     `An account whose e-mail address was never verified, and that never added a device, is deleted after ${UNVERIFIED_ACCOUNT_DAYS} days.`,
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
   }
-  assert.deepEqual([PLAN_TABLE.free!.retentionDays, PLAN_TABLE.pro!.retentionDays, PLAN_TABLE.internal!.retentionDays, UNVERIFIED_ACCOUNT_DAYS], [7, 30, 3650, 7]);
+  assert.deepEqual([PLAN_TABLE.free!.retentionDays, PLAN_TABLE.pro!.retentionDays, PROVIDER_LOG_DAYS, UNVERIFIED_ACCOUNT_DAYS], [7, 30, 30, 7]);
   // The STUN servers are the ones the direct path asks (`lib/transport/p2p.ts`).
   const p2p = readFileSync(new URL("../src/lib/transport/p2p.ts", import.meta.url), "utf8");
   assert.match(p2p, /STUN_SERVERS[^\n]*stun\.cloudflare\.com[^\n]*stun\.l\.google\.com/);
   const cn = text(drawPrivacy("zh-CN"));
-  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管我们的服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "东京中继前面的网页服务器不保留访问日志。广州中继前面的网页服务器会保留访问日志，记录每次连接的 IP 地址和 User-Agent。连接失败时，两台都可能把这次连接的 IP 地址记进错误日志，其中东京这台的保留约两周。", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  const tw = text(drawPrivacy("zh-TW"));
+  assert.ok(tw.includes("東京中繼前面的網頁伺服器不保留存取日誌。廣州中繼前面的網頁伺服器會保留存取日誌，記錄每次連線的 IP 位址和 User-Agent。連線失敗時，兩台都可能把這次連線的 IP 位址記進錯誤日誌，其中東京這台的保留約兩週。"), "zh-TW missing relay log sentences");
+  const ja = text(drawPrivacy("ja"));
+  assert.ok(ja.includes("東京の中継の前段にあるウェブサーバーはアクセスログを残しません。広州の中継の前段にあるウェブサーバーはアクセスログを残し、各接続の IP アドレスと User-Agent を記録します。接続に失敗したときは、いずれもその IP アドレスをエラーログに記録することがあり、東京のものは約 2 週間保管されます。"), "ja missing relay log sentences");
+  for (const lng of ["en", "zh-CN", "zh-TW", "ja"] as const) {
+    assert.doesNotMatch(
+      text(drawPrivacy(lng)),
+      /Tokyo and Guangzhou relays keep no access log|东京和广州中继前面的网页服务器不保留访问日志|東京和廣州中繼前面的網頁伺服器不保留存取日誌|東京と広州の中継の前段にあるウェブサーバーはアクセスログを残しません/,
+      `${lng}: must not claim both Tokyo and Guangzhou keep no access log`,
+    );
+  }
 });

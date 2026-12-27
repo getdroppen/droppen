@@ -12,6 +12,7 @@ import LandingPage from "../src/features/landing/landing.js";
 import { SECURITY_EMAIL } from "../src/features/landing/page-kit.js";
 import PricingPage from "../src/features/landing/pricing.js";
 import { gb, PLAN_NUMBERS } from "../src/features/landing/pricing-plans.js";
+import { PLAN_TABLE } from "../src/lib/hub/plan.js";
 import PrivacyPage from "../src/features/landing/privacy.js";
 import { bootRoute, frontPage, isAuthPath, isFrontPath, publicPage, TERMS_PATH } from "../src/features/landing/route.js";
 import SecurityPage from "../src/features/landing/security/security.js";
@@ -158,9 +159,9 @@ test("every string on the page is translated into zh-CN, zh-TW and ja, and the t
 
 test("the page reads in each language, with nothing left in English", () => {
   const lines = {
-    "zh-CN": ["服务条款", "我们承诺什么，也请你遵守什么", "一人一个账号", "你的设备，你的 AI 工具", "测试版，按现状提供", "离开，以及删除账号", "最后更新：2026-10-28"],
-    "zh-TW": ["服務條款", "我們承諾什麼，也請你遵守什麼", "一人一個帳號", "你的裝置，你的 AI 工具", "測試版，依現狀提供", "離開，以及刪除帳號", "最後更新：2026-10-28"],
-    ja: ["利用規約", "私たちがお約束すること、お願いすること。", "1 人に 1 アカウント", "あなたのデバイス、あなたの AI ツール", "ベータ版、現状のままでの提供", "退会とアカウントの削除", "最終更新：2026-10-28"],
+    "zh-CN": ["服务条款", "我们承诺什么，也请你遵守什么", "一人一个账号", "你的设备，你的 AI 工具", "测试版，按现状提供", "离开，以及删除账号", "最后更新：2026-12-26"],
+    "zh-TW": ["服務條款", "我們承諾什麼，也請你遵守什麼", "一人一個帳號", "你的裝置，你的 AI 工具", "測試版，依現狀提供", "離開，以及刪除帳號", "最後更新：2026-12-26"],
+    ja: ["利用規約", "私たちがお約束すること、お願いすること。", "1 人に 1 アカウント", "あなたのデバイス、あなたの AI ツール", "ベータ版、現状のままでの提供", "退会とアカウントの削除", "最終更新：2026-12-26"],
   };
   for (const lng of LANGS) {
     const words = text(draw(lng));
@@ -174,19 +175,21 @@ test("the terms say what the product is: encrypted, the hosted service only, the
   const words = text(html);
   const free = PLAN_NUMBERS.free;
   for (const line of [
-    "Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. We cannot read them",
+    "Your sessions and terminals are end-to-end encrypted on your devices, and only your devices hold the keys. Our servers cannot read them, so we cannot check, restore or hand over what is in the copies we keep. In a browser this also rests on the page code we serve: the security page explains the limits.",
     "These terms cover only the hosted service at droppen.app",
     "licensed under the AGPL-3.0 (some of their libraries under MIT or Apache-2.0), with their source code at github.com/getdroppen/droppen. Those licences, not these terms, govern the code.",
     "You are responsible for",
     "One account per person and per e-mail inbox",
     "An account still unverified after 14 days cannot add devices",
-    `The Free plan includes ${free.hosts} devices that run AI, ${free.devices} devices in all, the last ${free.retentionDays} days readable while a device is offline, and ${gb(free.transferBytes)} GB a month through our servers, then slower.`,
+    `The Free plan includes ${free.hosts} devices that run AI, ${free.devices} devices in all, the last ${free.retentionDays} days and up to ${gb(PLAN_TABLE.free!.storageBytes)} GiB of encrypted copies readable while a device is offline, and ${gb(free.transferBytes)} GB a month through our servers, then slower. Near the storage limit, the oldest copies are removed; when full, copies stop updating.`,
+    `Pro (up to ${gb(PLAN_TABLE.pro!.storageBytes)} GiB of encrypted copies) is not on sale yet.`,
     "We may change plans, their limits and their prices.",
     "Use our servers as a general-purpose tunnel, proxy or VPN, or as file storage",
     "it is provided “as is” and “as available”: there is no service-level agreement",
     "Features marked as in testing, such as renewing the identity key of a device that runs AI, may change or be withdrawn.",
     "We may suspend or close an account that breaks these terms",
-    "delete your account yourself, in its settings: it is gone at once",
+    "Our servers can't read your sessions, so we judge by what they can see: how much an account sends, when, and how.",
+    "delete your account yourself, in its settings: it is removed from our live systems at once",
     "These terms are the agreement between you and Droppen (“we”), which operates droppen.app.",
     `You must be at least ${MINIMUM_AGE} years old to use droppen.app.`,
     "Droppen operates droppen.app and the service on it.",
@@ -198,7 +201,8 @@ test("the terms say what the product is: encrypted, the hosted service only, the
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);
   }
-  assert.equal(TERMS_UPDATED, "2026-10-28");
+  assert.equal(TERMS_UPDATED, "2026-12-26");
+  assert.doesNotMatch(words, /We cannot read them|We can't read your sessions/);
   assert.equal(MINIMUM_AGE, 16);
   assert.doesNotMatch(words, /Postal address/, "no postal address is published");
   assert.match(html, new RegExp(`<a href="mailto:${PRIVACY_EMAIL.replace(/[[\]]/g, "\\$&")}"[^>]*data-testid="terms-email"`));

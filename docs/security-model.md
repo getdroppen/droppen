@@ -98,7 +98,9 @@ how to check them.
   [Install without trusting Droppen Hub](install.md#install-without-trusting-droppen-hub)
   takes the script from the GitHub release instead. The Hub cannot change a
   desktop app that is already installed, or its updates: the Mac app and the
-  AppImage take updates from GitHub and check them with a key built into the app.
+  AppImage take updates from GitHub and check them with a key built into the
+  app. Someone who also controls our GitHub account and its release keys could
+  still publish a signed release or update of their own.
 - **Releases are attested.** Every release file has a build provenance
   attestation that ties it to this repository's release workflow and its tag:
   [Verify a download](install.md#verify-a-download).
