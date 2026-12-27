@@ -240,6 +240,30 @@ test("the Mac App: one download and its requirements; the other platforms are be
   assert.match(off, /data-testid="app-sign-in-soon"/);
   assert.ok(text(off).includes("signing in to Droppen from the app is coming in an update"));
   assert.doesNotMatch(draw("en"), /data-testid="app-sign-in-soon"/);
+  assert.match(html, /data-testid="desktop-local-login-note"/);
+  assert.ok(text(html).includes("The desktop app creates its own local login and signs in for you"));
+  assert.match(html, /data-testid="cli-local-password-note"/);
+  assert.ok(text(html).includes("It protects only Droppen on this device and is separate from your Droppen account."));
+});
+
+test("Linux visitors get a Linux primary action on /download; phone and unknown keep Mac", () => {
+  const linux = draw("en", { hints: LINUX_FIREFOX, release: RELEASE });
+  const linuxHero = linux.slice(0, linux.indexOf('id="server"'));
+  assert.equal(primaries(linuxHero), 1, "one primary action on Linux");
+  const linuxBtn = tag(linux, "app-download");
+  assert.match(linuxBtn, /data-variant="primary"/);
+  assert.match(linuxBtn, new RegExp(`href="${RELEASE.releasesPage.replace(/[.?]/g, "\\$&")}"`));
+  assert.ok(text(linuxHero).includes("Download for Linux"));
+  assert.ok(!text(linuxHero).includes("Download for Mac"));
+  assert.ok(text(linuxHero).includes("AppImage and .deb · x86_64 or aarch64 · glibc 2.35+"));
+  assert.match(linuxHero, /data-testid="linux-cli-jump"/);
+  // Phone and unknown keep Mac as before.
+  for (const hints of [IPHONE, { userAgent: "" }]) {
+    const html = draw("en", { hints, release: RELEASE });
+    const hero = html.slice(0, html.indexOf('id="server"'));
+    assert.ok(text(hero).includes("Download for Mac"));
+    assert.ok(!text(hero).includes("Download for Linux"));
+  }
 });
 
 test("the server: three tabs, opening on the device's platform, with one set of three steps", () => {

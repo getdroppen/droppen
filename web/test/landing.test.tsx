@@ -95,10 +95,13 @@ test("every public page's header links the site's other pages and the client's s
     for (const [path, testId] of [["/download", "header-download"], ["/pricing", "header-pricing"], ["/security", "header-security"]]) {
       assert.match(header, new RegExp(`<a href="${path}"[^>]*data-testid="${testId}"`), `${lng}: ${path}`);
     }
+    assert.match(header, /<a href="https:\/\/github\.com\/getdroppen\/droppen\/blob\/main\/docs\/quickstart\.md"[^>]*data-testid="header-docs"/, lng);
     assert.match(header, /<a href="https:\/\/github\.com\/getdroppen\/droppen"[^>]*data-testid="header-source"/, lng);
     assert.doesNotMatch(header, /href="#/, `${lng}: no anchors into the page`);
   }
   assert.match(draw("zh-CN").slice(0, draw("zh-CN").indexOf("<main")), /data-testid="header-download"[^>]*>[\s\S]*?<span[^>]*>下载<\/span><\/a>/);
+  assert.match(draw("zh-CN"), /<a href="https:\/\/github\.com\/getdroppen\/droppen\/blob\/main\/docs\/quickstart\.md"[^>]*data-testid="footer-docs"[^>]*>文档<\/a>/);
+  assert.match(draw("en"), /<a href="https:\/\/github\.com\/getdroppen\/droppen\/blob\/main\/docs\/quickstart\.md"[^>]*data-testid="footer-docs"[^>]*>Docs<\/a>/);
 });
 
 test("privacy is said once: not in the header, not in the hero's numbers, one section near the end and the rest on /security", () => {
@@ -231,10 +234,11 @@ test("the hero is its action, not a screenshot: only supported coding agents are
   assert.ok(en.includes("Droppen is an independent project, not affiliated with or endorsed by Anthropic, OpenAI or Google."));
   assert.ok(
     en.includes(
-      "Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub, so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder.",
+      "Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub (along with your session list and device status) so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder; interactive terminals are encrypted in transit only and are not stored.",
     ),
   );
-  assert.ok(en.includes("There is no setting in the app that turns this off."));
+  assert.ok(en.includes("There is currently no switch to turn this off: if you do not want a computer's sessions copied, do not add it to an account."));
+  assert.ok(en.includes("The desktop app creates its own local login automatically and never asks for a local password."));
 });
 
 test("the hero is the first thing on the page: the beta caveat sits in the security section, never above the hero", () => {

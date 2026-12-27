@@ -15,7 +15,6 @@ export const PLATFORMS = ["macos", "linux", "windows"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
 /** How each platform is distributed today: direct macOS download, GitHub release Linux desktop + CLI, or CLI only (WSL). */
-const APP_BUILD: Record<Platform, "current" | "release" | "cli"> = { macos: "current", linux: "release", windows: "cli" };
 const MENU_LABELS: Record<Platform, string> = { macos: "macOS", linux: "Linux", windows: "Windows" };
 
 const MENU_NOTES: Record<Platform, string> = {
@@ -45,19 +44,20 @@ function jumpToSection(id: string, onSelect?: () => void) {
 }
 
 /**
- * The caret half of the segmented download button: macOS has the primary direct
- * download, Linux opens the Linux section (which links the desktop AppImage/.deb
- * alongside the command-line install), Windows opens the WSL command-line steps,
- * and the browser needs nothing installed.
+ * The caret half of the segmented download button: shows the active platform
+ * checked (`current`, defaulting to macOS), lets visitors switch to another
+ * platform, and offers the browser path.
  *
  * `anchor` is the whole control, not the caret: the list then opens from the
  * button's left edge instead of hanging under the narrow caret segment.
  */
 export function PlatformMenu({
   anchor,
+  current = "macos",
   onSelectPlatform,
 }: {
   anchor?: RefObject<HTMLDivElement | null>;
+  current?: Platform;
   onSelectPlatform?: (platform: Platform) => void;
 }) {
   const { t } = useTranslation();
@@ -72,9 +72,9 @@ export function PlatformMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="start" sideOffset={4} anchor={anchor} data-testid="platform-menu" className="w-60">
         {PLATFORMS.map((id) => {
-          const current = APP_BUILD[id] === "current";
+          const active = id === current;
           const note = MENU_NOTES[id];
-          if (current) {
+          if (active) {
             return (
               <DropdownMenuItem key={id} data-testid={`hero-os-${id}`} className={cn(MENU_ITEM, "items-start")}>
                 <PlatformMark os={id} className="mt-0.5 size-4 shrink-0" />
@@ -86,10 +86,21 @@ export function PlatformMenu({
               </DropdownMenuItem>
             );
           }
+          const href = id === "macos" ? `${DOWNLOAD_PATH}?os=macos-app` : `${DOWNLOAD_PATH}?os=${id}#server`;
+          const onClick =
+            id === "macos"
+              ? onSelectPlatform
+                ? (event: MouseEvent<HTMLAnchorElement>) => {
+                    event.preventDefault();
+                    onSelectPlatform("macos");
+                    history.replaceState(null, "", `${DOWNLOAD_PATH}?os=macos-app`);
+                  }
+                : undefined
+              : jumpToSection("server", onSelectPlatform ? () => onSelectPlatform(id) : undefined);
           return (
             <DropdownMenuItem
               key={id}
-              render={<a href={`${DOWNLOAD_PATH}?os=${id}#server`} onClick={jumpToSection("server", onSelectPlatform ? () => onSelectPlatform(id) : undefined)} />}
+              render={<a href={href} onClick={onClick} />}
               data-testid={`hero-os-${id}`}
               className={cn(MENU_ITEM, "items-start")}
             >

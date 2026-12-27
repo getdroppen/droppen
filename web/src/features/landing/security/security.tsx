@@ -6,6 +6,7 @@ import { CaretDownIcon, InfoIcon, XIcon } from "@phosphor-icons/react";
 import { useEventListener } from "usehooks-ts";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { cn } from "@/lib/cn";
+import { PLAN_TABLE } from "@/lib/hub/plan";
 import { cjkTracking, DocumentHead, MailLink, PASSIVE, PublicLayout, Section, SectionHead, SECURITY_EMAIL, SUBHEAD, TextLink, usePageMeta } from "../page-kit";
 import { RepoLink } from "./repo-link";
 import "../copy";
@@ -35,7 +36,7 @@ import "./security-copy";
  * host), a full device (its admin), the content key (`MK`).
  */
 
-export const SECURITY_UPDATED = "2026-12-26";
+export const SECURITY_UPDATED = "2026-12-28";
 
 /** Re-exported from the shared kit to keep it out of this lazy chunk. */
 export { SECURITY_EMAIL };
@@ -818,9 +819,7 @@ function OverviewSection() {
           />
           <P>{t("Stored records are **padded to fixed sizes** before they are encrypted and are not compressed, so a stored size says little; live channel traffic is **not padded**.")}</P>
         </Topic>
-        <Topic n="1.2" title={t("With no account")}>
-          <P>{t("On one device with no account, the local program **talks to no Droppen service at all**: it serves the app itself, and nothing goes through our servers. Everything below is about using Droppen with an account, across devices.")}</P>
-        </Topic>
+        <Topic n="1.2" title={t("With no account")}><P>{t("On one device with no account, the local program **talks to no Droppen service at all**: it serves the app itself, and nothing goes through our servers. Everything below is about using Droppen with an account, across devices.")}</P></Topic>
         <Note>{t("Droppen is in beta. Its encryption design has had internal security reviews, not an external audit. In a browser you trust the page code as it was loaded that time: that code can use your private keys, and could copy them out.")}</Note>
     </Section>
   );
@@ -875,9 +874,7 @@ function ChainSection() {
           <P>{t("Each entry carries its sequence number, the hash of the entry before it, the time, who signed it and one action. The signature covers that fixed binary structure behind a fixed label, so it can never be read as any other signature in the protocol. Ids are never reused, and every public key must be canonical, on the curve and not of small order.")}</P>
           <Formula block="chain" />
         </Topic>
-        <Topic n="2.2" title={t("The genesis and the account key")}>
-          <P>{t("The first browser makes the account key AK (Ed25519), signs the genesis entry with it, and **destroys the private key**: it is never stored and signs nothing else. Its fingerprint is the account's **root identity**. Each device that runs AI pins it when it joins; a new browser pins the genesis only once a pairing secret or the recovery words tie it to the real account, so Droppen Hub cannot hand it a chain of its own making. A new account starts on chain v3: the genesis names the first full device, and the app commits the first user key in the next entry.")}</P>
-        </Topic>
+        <Topic n="2.2" title={t("The genesis and the account key")}><P>{t("The first browser makes the account key AK (Ed25519), signs the genesis entry with it, and **destroys the private key**: it is never stored and signs nothing else. Its fingerprint is the account's **root identity**. Each device that runs AI pins it when it joins; a new browser pins the genesis only once a pairing secret or the recovery words tie it to the real account, so Droppen Hub cannot hand it a chain of its own making. A new account starts on chain v3: the genesis names the first full device, and the app commits the first user key in the next entry.")}</P></Topic>
         <Topic n="2.3" title={t("Chain v3: devices, AI and full devices")}>
           <P>{t("Every device on the chain has two flags: **host** (it runs AI) and **admin** (a full device: it signs entries and attestations of the chain head, and holds the user key). Every browser and phone you pair now is a full device; one paired earlier as a limited device (it holds no user key and signs nothing) stays limited until a full device makes it full. A device that runs AI is **never a full device**, and both verifiers, in Rust and in TypeScript, refuse any entry that would make it one. Entries that change the account are signed by a current, active full device; the account key signs only the genesis, and the recovery key only a recovery join and its activation. A passkey slot, which a full device puts on the chain, signs only a limited device's pending join ([[3.6|t3-6]]) (the protocol also lets a slot marked self-activating activate that device after 24 hours; no app writes such a slot). Accounts made before chain v3 follow the earlier rules until you upgrade them in My devices. The last full device cannot be removed.")}</P>
         </Topic>
@@ -939,6 +936,7 @@ function KeysSection() {
         <Topic n="3.2" title={t("Adding a device")}>
           <List
             items={[
+              t("A device you already have can show a **QR code for your phone's camera**. The code carries a one-time secret and your account key's fingerprint, after the link's #, which browsers do not send to a server. Droppen Hub gets only a value made from the secret, so it can let the phone ask to join but **cannot stand in for it**. The phone checks the account against the fingerprint, both screens show the same **check code**, and nothing is added until you confirm that they match. Whoever else scans the code gets no further than that question. It works once, for 5 minutes."),
               t("A new browser or phone shows a **QR code**, or text to paste, with its public keys and a one-time secret. A device you already have reads it, you **compare fingerprints**, and it signs the addition and delivers the keys under a MAC made with that secret."),
               t("Without a camera, an **8-digit code** instead runs CPace over X25519 through Droppen Hub: **one guess per run**, enforced at both ends, and the code is spent after one try."),
               t("A device that runs AI joins with a **one-time code** from a full device. It proves it knows the code's secret over its own two public keys, and the full device signs exactly those keys into the chain. Droppen Hub sees only values derived from the secret (a lookup token and the proof), never the secret, so it **cannot enroll a device of its own**."),
@@ -958,9 +956,7 @@ function KeysSection() {
             ]}
           />
         </Topic>
-        <Topic n="3.5" title={t("Losing every browser and phone")}>
-          <P>{t("With every browser and phone lost and no recovery words, **nobody can decrypt** the copies Droppen Hub stores, us included. You can still sign in, but no device is left to add a new one, and starting the account over is not offered yet. Each device that runs AI **pinned its account key and genesis** and refuses any other: a new genesis, made by you, by someone with your password or mailbox, or by Droppen Hub, is accepted by that device only once you add the device again, on the device itself.")}</P>
-        </Topic>
+        <Topic n="3.5" title={t("Losing every browser and phone")}><P>{t("With every browser and phone lost and no recovery words, **nobody can decrypt** the copies Droppen Hub stores, us included. You can still sign in, but no device is left to add a new one, and starting the account over is not offered yet. Each device that runs AI **pinned its account key and genesis** and refuses any other: a new genesis, made by you, by someone with your password or mailbox, or by Droppen Hub, is accepted by that device only once you add the device again, on the device itself.")}</P></Topic>
         <Topic n="3.6" title={t("Passkeys, today")}>
           <P>{t("A passkey **signs you in** to Droppen Hub: it gives the same short sign-in session a password does (Hub): 15 minutes, enough to see the account and its devices, read the chain and register this browser's device key. Everything else needs a **device session**, signed by a device key, and what a device may do is **decided by the chain**: a device the chain does not list gets only ciphertext. Adding or removing a passkey and setting, changing or removing the password take a full device and a fresh passkey or the current password, and each such change shows on your other full devices.")}</P>
           <P>{t("A passkey can also let a new browser **ask to join**: when you add one on a full device it does, unless you untick that (it needs a passkey that supports PRF); the passkey you signed up with does only once you switch it on. That puts a **passkey slot** on the chain: a key derived from the passkey's PRF output, which only that passkey can produce. A new browser that signs in with the passkey derives the same key, checks the slot on the chain, and adds itself as a pending, limited device, which every device announces. It gets no key until a full device pairs with it, by its 8-digit code or QR code, and approves exactly the keys on its screen; then it becomes a full device and receives the user key through the pairing. Any full device can remove it instead. A passkey **holds no encryption key and unlocks none**: a slot only lets a device ask.")}</P>
@@ -1026,6 +1022,7 @@ function OfflineSection() {
         <Topic n="5.4" title={t("When keys change")}>
           <P>{t("Each content key epoch has its **own stream names** once one of your devices has told the device that runs AI that it reads them (every current app does). After a rotation the device that runs AI moves its index and status to the new names at once, and its sessions within six hours, in random order, or at once when the rotation re-encrypts. With re-encryption it rebuilds its streams from its own transcripts under the new key, and Droppen Hub is asked to delete the old ciphertext. Drafts still being written are **never stored**: they are sent only to live readers, signed by the device that runs AI and accepted only under the current epoch.")}</P>
         </Topic>
+        <Note>{t("Copies hold the session list, device status, and recent sessions started through Droppen (including command output and any file contents or diffs shown in them); interactive terminals are encrypted in transit only and are not stored. Droppen Hub has no key to open them and keeps the last {{free}} days on Free ({{pro}} on Pro). There is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account.", { free: PLAN_TABLE.free!.retentionDays, pro: PLAN_TABLE.pro!.retentionDays })}</Note>
     </Section>
   );
 }

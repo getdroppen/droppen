@@ -79,6 +79,12 @@ const LINES: readonly CopyRow[] = [
     "將 <code> 替換為一次性註冊碼。帶上 DROPPEN_CODE 會一步完成安裝並加入帳號；去掉 DROPPEN_CODE 則僅本地安裝、不需要帳號。",
     "<code> をワンタイムコードに置き換えて実行します。DROPPEN_CODE を付けるとインストールと同時にアカウントへ参加します。アカウントなしでローカルにだけ入れる場合は DROPPEN_CODE を省いて実行してください。",
   ],
+  [
+    "During install, the script creates a local login using your system user name (or DROPPEN_USER) and asks you to set a password for this device's local page (or generates one if there is no terminal). It protects only Droppen on this device and is separate from your Droppen account.",
+    "安装时，脚本会用你的系统用户名（或 DROPPEN_USER）创建本地登录，并让你为这台设备的本地页面设一个密码（无终端时自动生成）。它只保护这台设备上的 Droppen，和 Droppen 账号是两回事。",
+    "安裝時，腳本會用你的系統使用者名稱（或 DROPPEN_USER）建立本地登入，並讓你為這台裝置的本地頁面設一個密碼（無終端機時自動產生）。它只保護這台裝置上的 Droppen，和 Droppen 帳號是兩回事。",
+    "インストール時にスクリプトがシステムのユーザー名（または DROPPEN_USER）でローカルログインを作り、このデバイスのローカルページ用パスワードの設定を求めます（ターミナルがない場合は自動生成します）。これはこのデバイス上の Droppen だけを保護するもので、Droppen アカウントとは別です。",
+  ],
 
   ["Check it is online", "确认在线", "確認在線", "オンラインを確認"],
   [
@@ -267,6 +273,20 @@ const LINES: readonly CopyRow[] = [
   ],
 
   ["Download for Mac", "下载 Mac 版", "下載 Mac 版", "Mac 版をダウンロード"],
+  ["Download for Linux", "下载 Linux 版", "下載 Linux 版", "Linux 版をダウンロード"],
+  [
+    "AppImage and .deb · x86_64 or aarch64 · glibc 2.35+",
+    "AppImage 和 .deb · x86_64 或 aarch64 · glibc 2.35+",
+    "AppImage 與 .deb · x86_64 或 aarch64 · glibc 2.35+",
+    "AppImage・.deb · x86_64 または aarch64 · glibc 2.35+",
+  ],
+  ["Headless server or terminal?", "无屏服务器或命令行？", "無螢幕伺服器或指令行？", "ヘッドレスサーバーやコマンドライン？"],
+  [
+    "The desktop app creates its own local login and signs in for you (it does not ask for a local password). To open it in a browser or set up your own local login, use Open in Browser and Settings → Access.",
+    "桌面应用会自动生成本地登录并为你登录（不会让你设本地密码）。想在浏览器里打开或自行创建本地登录，请用「在浏览器中打开」并前往「设置 → 访问」。",
+    "桌面應用程式會自動產生本地登入並為你登入（不會讓你設本地密碼）。想在瀏覽器裡打開或自行建立本地登入，請用「在瀏覽器中打開」並前往「設定 → 存取」。",
+    "デスクトップアプリは独自のローカルログインを自動生成してサインインします（ローカルパスワードは求めません）。ブラウザで開いたり自分のローカルログインを作ったりするには、「ブラウザで開く」から「設定 → アクセス」を使ってください。",
+  ],
   [
     "macOS 13 or later · Apple silicon and Intel",
     "需要 macOS 13 及以上 · 支持 Apple 芯片和 Intel",

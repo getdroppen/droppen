@@ -819,11 +819,12 @@ const LINES: readonly CopyRow[] = [
     "接收方只接受這樣的金鑰：發給自己、屬於本帳號、來自目前的完整裝置，並且與鏈上為該輪次提交的雜湊相符。復原包（為復原詞封裝的各輪使用者金鑰）可以來自鏈上出現過的任何裝置，因為確認它屬於本帳號的，正是這項承諾校驗。因此，Droppen Hub 和被移除的裝置都**無法放入自己選定的金鑰**，也**無法推進輪次**。",
     "受信者が鍵を受け取るのは、自分宛てで、このアカウントのもので、現在のフルデバイスから届き、チェーンがその世代にコミットしたハッシュと一致する場合だけです。リカバリーパッケージ（リカバリーワード用に封印された各世代のユーザー鍵）は、チェーンに載ったことのあるどのデバイスから届いてもかまいません。それをアカウントの鍵と認めるのはコミットメントの照合だからです。そのため Droppen Hub も削除されたデバイスも、自分で選んだ**鍵を紛れ込ませる**ことも、**世代を勝手に進める**こともできません。",
   ],
+  ["Adding a device", "添加设备", "新增裝置", "デバイスの追加"],
   [
-    "Adding a device",
-    "添加设备",
-    "新增裝置",
-    "デバイスの追加",
+    "A device you already have can show a **QR code for your phone's camera**. The code carries a one-time secret and your account key's fingerprint, after the link's #, which browsers do not send to a server. Droppen Hub gets only a value made from the secret, so it can let the phone ask to join but **cannot stand in for it**. The phone checks the account against the fingerprint, both screens show the same **check code**, and nothing is added until you confirm that they match. Whoever else scans the code gets no further than that question. It works once, for 5 minutes.",
+    "已有的设备可以显示一个**给手机相机扫的二维码**。码里有一个一次性秘密和你账户钥的指纹，都在链接的 # 后面，浏览器不会把这部分发给服务器。Droppen Hub 只拿到由秘密算出的一个值，能让手机来申请加入，但**无法冒充那部手机**。手机用指纹核对账户，两边屏幕显示同一串**核对码**，你确认一致之前什么都不会添加。别人扫了这个码，也只能走到这一步。码只能用一次，5 分钟有效。",
+    "已有的裝置可以顯示一個**給手機相機掃的 QR 碼**。碼裡有一個一次性秘密和你帳號金鑰的指紋，都在連結的 # 後面，瀏覽器不會把這部分傳給伺服器。Droppen Hub 只拿到由秘密算出的一個值，能讓手機來申請加入，但**無法冒充那支手機**。手機用指紋核對帳號，兩邊螢幕顯示同一串**核對碼**，你確認一致之前什麼都不會新增。別人掃了這個碼，也只能走到這一步。碼只能用一次，5 分鐘內有效。",
+    "手持ちのデバイスに、**スマートフォンのカメラで読み取る QR コード**を表示できます。コードには使い捨ての秘密とアカウント鍵のフィンガープリントが入っていて、どちらもリンクの # より後ろにあり、ブラウザはその部分をサーバーに送りません。Droppen Hub に渡るのは秘密から計算した値だけなので、スマートフォンに参加を申請させることはできても、**そのスマートフォンになりすますことはできません**。スマートフォンはフィンガープリントでアカウントを確かめ、両方の画面に同じ**確認コード**が表示され、一致していると確認するまで何も追加されません。ほかの人が読み取っても、進めるのはその確認までです。1 回だけ、5 分間有効です。",
   ],
   [
     "A new browser or phone shows a **QR code**, or text to paste, with its public keys and a one-time secret. A device you already have reads it, you **compare fingerprints**, and it signs the addition and delivers the keys under a MAC made with that secret.",
@@ -843,24 +844,14 @@ const LINES: readonly CopyRow[] = [
     "可執行 AI 的裝置用完整裝置給出的**一次性註冊碼**加入。它針對自己的兩把公鑰證明自己知道註冊碼中的秘密，完整裝置簽入鏈中的，正是這兩把公鑰。Droppen Hub 只見過由秘密衍生出的值（一個查詢用的權杖和那份證明），見不到秘密本身，所以它**無法註冊自己的裝置**。",
     "AI を実行できるデバイスは、フルデバイスが出す**使い捨てのコード**で参加します。自分の 2 つの公開鍵を対象に、コードの秘密を知っていることを証明し、フルデバイスはまさにその 2 つの鍵をチェーンに署名して書き込みます。Droppen Hub に見えるのは秘密から導いた値（照合用のトークンと証明）だけで、秘密そのものは見えないので、**自分のデバイスを登録することはできません**。",
   ],
-  [
-    "Keys in the browser",
-    "浏览器里的钥匙",
-    "瀏覽器裡的金鑰",
-    "ブラウザの中の鍵",
-  ],
+  ["Keys in the browser", "浏览器里的钥匙", "瀏覽器裡的金鑰", "ブラウザの中の鍵"],
   [
     "- The **device key** is stored as PKCS #8 sealed under a non-extractable AES-GCM key of this browser (WebKit cannot store non-extractable X25519 keys) and is loaded as a non-extractable WebCrypto key to be used; one made before keys were stored this way is still stored as the non-extractable key itself.\n- **User keys** are stored only encrypted, under another such key.\n- **Content keys** are not stored in the clear (a browser from the earliest test builds keeps its old copy only until it has moved it into the keyring, or, on a limited device, into its own sealed store; signing out and removing the browser deletes it in any case).\n- **Offline copies** are encrypted under a third such key and cleared when you sign out.\n- **Compatibility mode** (a browser whose WebCrypto lacks Ed25519 or X25519, once you agree to it there) computes the same keys and protocol in JavaScript (the noble-curves library) and stores them sealed the same way. But while the page is open the private keys are plain bytes in the page's memory rather than keys the browser holds; that curve arithmetic is not hardened against side channels as the browser's own is; and one more library runs in the page. The app shows “compatibility mode”.\nThis keeps keys out of storage in the clear. It does not stop code running on the page itself, which can unseal them just as the page does: see [[the threat model|threats]].",
     "- **设备钥**以 PKCS #8 形式存储，并用这个浏览器的一把不可导出的 AES-GCM 钥匙加密（WebKit 无法保存不可导出的 X25519 钥匙），加载后作为不可导出的 WebCrypto 钥匙使用；在改用这种存储方式之前生成的设备钥，仍以不可导出的钥匙本身存储。\n- **用户钥**只以加密形式存储，用的是另一把同类钥匙。\n- **内容密钥**不以明文存储（最早测试版本的浏览器里留下的旧副本，只保留到它被移入钥环、或在受限设备上移入它自己的加密存储为止；退出登录并移除这个浏览器时，无论如何都会删除）。\n- **离线副本**用第三把同类钥匙加密，退出登录时清除。\n- **兼容模式**（用于 WebCrypto 不支持 Ed25519 或 X25519 的浏览器，须经你在该浏览器上同意）用 JavaScript（noble-curves 库）计算同样的钥匙和协议，存储时同样加密。但页面打开期间，私钥是页面内存中的明文字节，而不是由浏览器保管的钥匙；这部分曲线运算不像浏览器自带的实现那样针对侧信道做过加固；页面里还多运行一个库。应用会显示「兼容模式」。\n这样，存储中不会有明文钥匙。但这无法阻止页面里运行的代码：那些代码能像页面本身一样把钥匙解开，见[[威胁模型|threats]]。",
     "- **裝置金鑰**以 PKCS #8 形式儲存，並用這個瀏覽器的一把不可匯出的 AES-GCM 金鑰加密（WebKit 無法儲存不可匯出的 X25519 金鑰），載入後作為不可匯出的 WebCrypto 金鑰使用；在改用這種儲存方式之前產生的裝置金鑰，仍以不可匯出的金鑰本身儲存。\n- **使用者金鑰**只以加密形式儲存，用的是另一把同類金鑰。\n- **內容金鑰**不以明文儲存（最早測試版本的瀏覽器裡留下的舊副本，只保留到它被移入金鑰環、或在受限裝置上移入它自己的加密儲存為止；登出並移除這個瀏覽器時，無論如何都會刪除）。\n- **離線副本**用第三把同類金鑰加密，登出時清除。\n- **相容模式**（用於 WebCrypto 不支援 Ed25519 或 X25519 的瀏覽器，須經你在該瀏覽器上同意）以 JavaScript（noble-curves 函式庫）計算同樣的金鑰與協定，儲存時同樣加密。但頁面開著時，私密金鑰是頁面記憶體中的明文位元組，而不是由瀏覽器保管的金鑰；這部分曲線運算不像瀏覽器內建的實作那樣針對旁通道做過強化；頁面中還多執行一個函式庫。應用程式會顯示「相容模式」。\n這樣，儲存中不會有明文金鑰。但這無法阻止頁面裡執行的程式碼：那些程式碼能像頁面本身一樣把金鑰解開，見[[威脅模型|threats]]。",
     "- **デバイス鍵**は PKCS #8 として、このブラウザのエクスポート不可の AES-GCM 鍵で暗号化して保存し（WebKit はエクスポート不可の X25519 鍵を保存できないため）、読み込んだ後はエクスポート不可の WebCrypto 鍵として使います。この保存方式より前に作られたデバイス鍵は、エクスポート不可の鍵そのものとして保存されています。\n- **ユーザー鍵**は別の同様の鍵で暗号化した形でしか保存しません。\n- **コンテンツ鍵**は平文では保存しません（最初期のテスト版のブラウザが持つ古いコピーは、キーリングに、制限付きデバイスでは自分の暗号化された保存領域に移すまでの間だけ残ります。サインアウトしてこのブラウザを削除すれば、いずれにせよ消えます）。\n- **オフラインコピー**は 3 つ目の同様の鍵で暗号化され、サインアウトで消去されます。\n- **互換モード**（WebCrypto が Ed25519 または X25519 に対応していないブラウザで、そのブラウザで同意した場合のみ）は、同じ鍵とプロトコルを JavaScript（noble-curves ライブラリ）で計算し、同じ方法で暗号化して保存します。ただしページを開いている間、秘密鍵はブラウザが保持する鍵ではなく、ページのメモリ上の生のバイト列になります。その曲線演算はブラウザ自身のものほどサイドチャネル対策が施されていません。また、ページではライブラリがひとつ余分に動きます。アプリには「互換モード」と表示されます。\nこれで保存領域に平文の鍵は残りません。ただし、ページ上で動くコード自体は防げません。そのコードはページと同じように鍵を開けます。[[脅威モデル|threats]]を参照してください。",
   ],
-  [
-    "Recovery words",
-    "恢复词",
-    "復原詞",
-    "リカバリーワード",
-  ],
+  ["Recovery words", "恢复词", "復原詞", "リカバリーワード"],
   [
     "Offered when you create the account, and **optional**: **12 words** that encode 128 random bits (only the BIP-39 encoding, with no passphrase stretching), shown once, three of them typed back. You can make new ones from a full device at any time.",
     "创建账户时提供，**可选**：**12 个词**，编码 128 位随机数（只借用 BIP-39 的编码，不做口令拉伸），只显示一次，再随机抽 3 个让你填回。之后随时可以在完整设备上换一组新的。",
@@ -897,12 +888,7 @@ const LINES: readonly CopyRow[] = [
     "遺失所有瀏覽器和手機、又沒有復原詞時，Droppen Hub 保存的副本**任何人都無法解密**，我們也不例外。你仍然可以登入，但已沒有裝置能新增新裝置，而且目前不提供重建帳號。每台可執行 AI 的裝置都**釘住了它的帳號金鑰和創世項目**，並拒絕其他任何創世項目：新的創世項目，無論是你建立的、取得你密碼或郵箱的人建立的，還是 Droppen Hub 建立的，都只有在你到那台裝置上親自重新新增這台裝置之後，才會被它接受。",
     "すべてのブラウザとスマホを失い、リカバリーワードもなければ、Droppen Hub が保存するコピーは私たちを含め**誰も復号できません**。サインインはまだできますが、新しいデバイスを追加できるデバイスが残っておらず、アカウントの作り直しもまだ提供していません。AI を実行できる各デバイスは、**自分のアカウント鍵とジェネシスを固定していて**、ほかのものは拒否します。新しいジェネシスは、あなたが作ったものでも、パスワードやメールボックスを手に入れた誰かが作ったものでも、Droppen Hub が作ったものでも、あなたがそのデバイス上でデバイスを追加し直すまで受け入れられません。",
   ],
-  [
-    "Passkeys, today",
-    "通行密钥：现状",
-    "通行金鑰：現況",
-    "パスキーの現状",
-  ],
+  ["Passkeys, today", "通行密钥：现状", "通行金鑰：現況", "パスキーの現状"],
   [
     "A passkey **signs you in** to Droppen Hub: it gives the same short sign-in session a password does (Hub): 15 minutes, enough to see the account and its devices, read the chain and register this browser's device key. Everything else needs a **device session**, signed by a device key, and what a device may do is **decided by the chain**: a device the chain does not list gets only ciphertext. Adding or removing a passkey and setting, changing or removing the password take a full device and a fresh passkey or the current password, and each such change shows on your other full devices.",
     "通行密钥用于**登录** Droppen Hub：由此获得的登录会话与用密码登录时同样短（Hub），只有 15 分钟，足以查看账户及其设备、读取设备链、登记这个浏览器的设备钥。其余操作都需要**设备会话**，它由设备钥签名换取，而一台设备能做什么**由链决定**：链上没有的设备，只能得到密文。添加或删除通行密钥，以及设置、更改或删除密码，都要在完整设备上进行，并再用一次通行密钥或输入当前密码；每一次这样的变化，都会显示在你的其它完整设备上。",
@@ -1025,24 +1011,14 @@ const LINES: readonly CopyRow[] = [
     "可執行 AI 的裝置把工作階段清單、狀態和各個工作階段寫成只追加的加密串流，交由 Droppen Hub 保存，Droppen Hub 無法讀取。你的裝置讀回這些串流時，只有當可執行 AI 的裝置簽章的串流頭涵蓋了某筆紀錄，才接受這筆紀錄：每筆紀錄都以串流金鑰驗證，並與前一筆鏈接，簽章串流頭則寫明最新的連結值。",
     "AI を実行できるデバイスは、セッション一覧、ステータス、各セッションを追記専用の暗号化ストリームとして書き、Droppen Hub が保存します。Hub には読めません。あなたのデバイスはそれを読み戻し、AI を実行できるデバイスが署名したヘッドが及ぶまではレコードを受け入れません。各レコードはストリーム鍵で認証され、1 つ前のレコードにつながっていて、署名付きヘッドが最新のリンク値を示します。",
   ],
-  [
-    "Records",
-    "记录",
-    "紀錄",
-    "レコード",
-  ],
+  ["Records", "记录", "紀錄", "レコード"],
   [
     "Each record is sealed with AES-256-GCM under a stream key derived from the content key. The AAD binds the stream, the sequence number and the epoch, so Droppen Hub **cannot move or reorder records**, and each record's plaintext carries a hash link to the one before. Records are padded to fixed sizes. A stream's name is an HMAC under a key derived from the content key, so it **cannot be matched to a session**.",
     "每条记录用 AES-256-GCM 封装，钥匙是从内容密钥派生的流钥。AAD 绑定流、序号和轮次，所以 Droppen Hub **无法挪动或重排记录**；每条记录的明文里还带有指向上一条的哈希链接。记录会填充到固定大小的档位。流名是以内容密钥派生的钥匙计算的 HMAC，因此**无法被对应到任何会话**。",
     "每筆紀錄用 AES-256-GCM 封裝，金鑰是從內容金鑰衍生的串流金鑰。AAD 綁定串流、序號和輪次，所以 Droppen Hub **無法挪動或重排紀錄**；每筆紀錄的明文裡還帶有指向上一筆的雜湊連結。紀錄會填充到固定大小的檔位。串流名稱是以內容金鑰衍生的金鑰計算的 HMAC，因此**無法被對應到任何工作階段**。",
     "各レコードは、コンテンツ鍵から導いたストリーム鍵で AES-256-GCM により封印されます。AAD がストリーム、連番、世代を束ねるので、Droppen Hub はレコードを**移したり並べ替えたりできず**、各レコードの平文には 1 つ前へのハッシュのリンクが入っています。レコードは決まったサイズまで埋められます。ストリーム名はコンテンツ鍵から導いた鍵による HMAC なので、**セッションと対応づけられません**。",
   ],
-  [
-    "Signed stream heads",
-    "签名流头",
-    "簽章串流頭",
-    "署名付きのストリームヘッド",
-  ],
+  ["Signed stream heads", "签名流头", "簽章串流頭", "署名付きのストリームヘッド"],
   [
     "After every append, and as a heartbeat every 5 minutes, the device that runs AI signs the head of the stream: how many records it holds, the epoch, the link value and the time. Readers release only records a signed head covers.\n- A head that counts more records than were received means Droppen Hub is **holding some back**.\n- A link that does not match means a record was **forged or replaced**.\n- The newest head's time shows **how current the copy is**, as “as of”.\nA removed device that still holds an old stream key can seal a record but cannot sign a head, which takes the identity key of the device that runs AI, so no reader accepts what it writes.",
     "每次追加之后，以及每 5 分钟一次的心跳，可运行 AI 的设备都会为流签发一个流头，写明记录条数、轮次、链接值和时间。读者（读取副本的一方）只接受被签名流头覆盖的记录。\n- 流头所记的条数多于实际收到的记录，表明 Droppen Hub **扣留了部分记录**。\n- 链接值不匹配，表明有记录**被伪造或替换**。\n- 最新流头中的时间表示副本的**新鲜程度**，显示为「截至」。\n被移除的设备即使仍持有旧的流钥，也只能封装记录，无法签发流头（流头须以可运行 AI 的设备的身份密钥签名），因此任何读者都不会接受它写入的记录。",
@@ -1072,6 +1048,12 @@ const LINES: readonly CopyRow[] = [
     "一旦你的某台设备向可运行 AI 的设备表明自己能读取按轮次区分的流名（当前各版本的应用都能），内容密钥的每一轮就有**自己的一套流名**。轮换后，可运行 AI 的设备立即把索引和状态迁移到新流名下，各个会话则在六小时内以随机顺序迁移；若这次轮换同时重加密，会话也立即迁移。重加密时，可运行 AI 的设备用本地的会话记录、以新钥匙重建各条流，并请求 Droppen Hub 删除旧密文。尚在生成中的草稿**从不存储**：它们只发送给在线的读者，由可运行 AI 的设备签名，并且只在当前轮次下才被接受。",
     "一旦你的某台裝置向可執行 AI 的裝置表明自己能讀取按輪次區分的串流名稱（目前各版本的應用程式都能），內容金鑰的每一輪就有**自己的一套串流名稱**。輪換後，可執行 AI 的裝置立即把索引和狀態遷移到新名稱下，各個工作階段則在六小時內以隨機順序遷移；若這次輪換同時重新加密，工作階段也立即遷移。重新加密時，可執行 AI 的裝置用本地的工作階段紀錄、以新金鑰重建各條串流，並請求 Droppen Hub 刪除舊密文。尚在產生中的草稿**從不儲存**：它們只發送給線上的讀者，由可執行 AI 的裝置簽章，並且只在目前輪次下才被接受。",
     "あなたのデバイスのどれかが、世代ごとのストリーム名を読めることを AI を実行できるデバイスに伝えると（今のアプリはどれも対応しています）、コンテンツ鍵の世代ごとに**ストリーム名が別になります**。鍵が替わると、AI を実行できるデバイスはインデックスとステータスをすぐに新しい名前へ移し、セッションは 6 時間以内にランダムな順序で移します。その鍵の切り替えで再暗号化するときは、セッションもすぐに移します。再暗号化では、AI を実行できるデバイスが手元の記録から新しい鍵でストリームを作り直し、古い暗号文の削除を Droppen Hub に求めます。書きかけの下書きは**保存されません**。オンラインの読み手にだけ送られ、AI を実行できるデバイスが署名し、現在の世代でのみ受け入れられます。",
+  ],
+  [
+    "Copies hold the session list, device status, and recent sessions started through Droppen (including command output and any file contents or diffs shown in them); interactive terminals are encrypted in transit only and are not stored. Droppen Hub has no key to open them and keeps the last {{free}} days on Free ({{pro}} on Pro). There is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account.",
+    "副本保存的是会话列表、设备状态，以及最近通过 Droppen 启动的会话（含命令输出、会话中出现的文件内容和改动）；交互式终端只在传输中加密，不留副本。Droppen Hub 没有打开它们的钥匙，免费版保留最近 {{free}} 天（Pro 为 {{pro}} 天）。目前没有开关可以关闭这项上传：如果不想保存某台设备的会话，请不要把这台设备加入账号。",
+    "副本儲存的是工作階段清單、裝置狀態，以及最近透過 Droppen 啟動的工作階段（含指令輸出、工作階段中出現的檔案內容和變更）；互動式終端機只在傳輸中加密，不留副本。Droppen Hub 沒有打開它們的金鑰，免費版保留最近 {{free}} 天（Pro 為 {{pro}} 天）。目前沒有開關可以關閉這項上傳：如果不想儲存某台裝置的工作階段，請不要把這台裝置加入帳號。",
+    "コピーに含まれるのは、セッション一覧、デバイスの状態、最近 Droppen から開始したセッション（コマンド出力や、セッション内に現れたファイル内容・差分を含む）です。対話型ターミナルは通信中に暗号化されるだけで、コピーは保存されません。Droppen Hub はこれらを開く鍵を持たず、無料プランでは直近 {{free}} 日間（Pro は {{pro}} 日間）保管します。現在これをオフにするスイッチはありません。デバイスのセッションを保存したくない場合は、そのデバイスをアカウントに追加しないでください。",
   ],
   [
     "Renewing the identity key of a device that runs AI.",

@@ -107,6 +107,15 @@ export function HeroGet({
               {t("Installs Droppen with no account, starts it and opens its page. To join your account in the same step, use a one-time code:")}{" "}
               <TabLink os="linux" label={t("how")} testId="hero-linux-tab" /> · <ReleaseLink release={release} />
             </p>
+            <p className={small} data-testid="hero-linux-local-password">
+              {t("The install script asks you to set a local password for this computer's page (separate from a Droppen account).")}
+            </p>
+            <p className={small} data-testid="hero-linux-desktop">
+              {t("Linux desktop (AppImage and .deb):")}{" "}
+              <TextLink href={release?.releasesPage ?? RELEASES_URL} target="_blank" rel="noopener noreferrer" quiet>
+                {t("download from the latest release")}
+              </TextLink>
+            </p>
             <LinuxTarballs release={release} cpu={cpu} testId="hero-tarballs" />
           </div>
           <div className={row}>
@@ -479,7 +488,7 @@ function Faq() {
     },
     {
       q: t("Will my code be uploaded?"),
-      a: t("Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub, so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is no setting in the app that turns this off. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.", {
+      a: t("Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub (along with your session list and device status) so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder; interactive terminals are encrypted in transit only and are not stored. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is currently no switch to turn this off: if you do not want a computer's sessions copied, do not add it to an account. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.", {
         free: free.retentionDays,
         pro: pro.retentionDays,
       }),
@@ -525,6 +534,9 @@ function FinalCta({ signup }: { signup: SignupMode }) {
           <ArrowLink {...publicLink(closed ? WAITLIST_HREF : SIGN_UP_PATH)}>{t(SIGNUP_COPY[signup].freeCta)}</ArrowLink>
           <ArrowLink {...publicLink(DOWNLOAD_PATH)}>{t("Download Droppen")}</ArrowLink>
         </div>
+        <p data-testid="start-local-login-note" className="mx-auto mt-5 max-w-[38em] text-xs leading-5 text-pretty text-muted">
+          {t("The desktop app creates its own local login automatically and never asks for a local password. A command-line install asks you to set a local password for that computer's page, separate from your Droppen account.")}
+        </p>
       </div>
     </Section>
   );

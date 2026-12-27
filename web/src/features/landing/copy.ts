@@ -30,6 +30,7 @@ const LINES: readonly CopyRow[] = [
   ],
   ["Site navigation", "网站导航", "網站導覽", "サイトナビゲーション"],
   ["Security", "安全", "安全", "セキュリティ"],
+  ["Docs", "文档", "文件", "ドキュメント"],
   ["Client source code", "客户端源代码", "客戶端原始碼", "クライアントのソースコード"],
   ["Third-party notices", "第三方软件声明", "第三方軟體聲明", "サードパーティ通知"],
   ["How it works", "工作原理", "運作方式", "しくみ"],
@@ -55,6 +56,24 @@ const LINES: readonly CopyRow[] = [
   ["Open web app", "打开网页版", "開啟網頁版", "Web アプリを開く"],
   ["Join the waitlist", "加入等候名单", "加入等候名單", "ウェイトリストに登録"],
   ["Run Droppen on a Linux server", "Linux 服务器上运行 Droppen", "在 Linux 伺服器上執行 Droppen", "Linux サーバーで Droppen を実行"],
+  [
+    "The install script asks you to set a local password for this computer's page (separate from a Droppen account).",
+    "安装脚本会让你为这台电脑的本地页面设一个密码（只保护这台电脑上的 Droppen，和 Droppen 账号是两回事）。",
+    "安裝腳本會讓你為這台電腦的本地頁面設一個密碼（只保護這台電腦上的 Droppen，和 Droppen 帳號是兩回事）。",
+    "インストールスクリプトはこのコンピュータのローカルページ用パスワードの設定を求めます（Droppen アカウントとは別です）。",
+  ],
+  [
+    "Linux desktop (AppImage and .deb):",
+    "Linux 桌面版（AppImage 和 .deb）：",
+    "Linux 桌面版（AppImage 與 .deb）：",
+    "Linux デスクトップ版（AppImage・.deb）：",
+  ],
+  [
+    "download from the latest release",
+    "下载最新版本",
+    "下載最新版本",
+    "最新リリースをダウンロード",
+  ],
   ["Invite-only for now: sign-up needs an invite code.", "目前邀请制，注册需要邀请码。", "目前採邀請制，註冊需要邀請碼。", "いまは招待制です。登録には招待コードが必要です。"],
   ["Sign-up is closed for now.", "目前暂停注册。", "目前暫停註冊。", "現在、新規登録を停止しています。"],
   [
@@ -153,6 +172,12 @@ const LINES: readonly CopyRow[] = [
     "免费开始，再在电脑上安装 Droppen。",
     "免費開始，再在電腦上安裝 Droppen。",
     "まず無料で始めて、コンピュータに Droppen をインストールします。",
+  ],
+  [
+    "The desktop app creates its own local login automatically and never asks for a local password. A command-line install asks you to set a local password for that computer's page, separate from your Droppen account.",
+    "桌面应用会自动创建本地登录，不会让你设本地密码。命令行安装会让你为那台电脑的本地页面设一个密码，它只保护那台电脑上的 Droppen，和 Droppen 账号是两回事。",
+    "桌面應用程式會自動建立本地登入，不會讓你設本地密碼。指令行安裝會讓你為那台電腦的本地頁面設一個密碼，它只保護那台電腦上的 Droppen，和 Droppen 帳號是兩回事。",
+    "デスクトップアプリは独自のローカルログインを自動作成するため、ローカルパスワードは求めません。コマンドラインでのインストールではそのコンピュータのローカルページ用パスワードの設定を求められますが、Droppen アカウントとは別です。",
   ],
 
   ["Choose a screen", "选择界面", "選擇介面", "画面を選ぶ"],
@@ -259,10 +284,10 @@ const LINES: readonly CopyRow[] = [
   ],
   ["Will my code be uploaded?", "我的代码会上传吗？", "我的程式碼會上傳嗎？", "コードはアップロードされますか？"],
   [
-    "Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub, so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is no setting in the app that turns this off. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.",
-    "你的代码仓库不会被上传。你的会话记录会上传：登录后，经由 Droppen 启动的会话（包括登录前最近一段时间的会话）会在你的电脑上加密并复制到 Droppen Hub，方便电脑离线时用手机阅读。副本包含你的提问、Agent 的回复、命令输出、会话中出现的文件内容和 diff，以及会话标题和文件夹。免费版保留最近 {{free}} 天，Pro 保留 {{pro}} 天。Droppen Hub 和中继都没有解密密钥。应用里没有关闭这项上传的设置。不登录账号时，Droppen 不联系任何 Droppen 服务；但桌面应用会向 GitHub 检查更新，你的 Agent 也会连接各自的服务商。",
-    "你的程式碼儲存庫不會被上傳。你的工作階段紀錄會上傳：登入後，經由 Droppen 啟動的工作階段（包括登入前最近一段時間的工作階段）會在你的電腦上加密並複製到 Droppen Hub，方便電腦離線時用手機閱讀。副本包含你的提問、Agent 的回覆、指令輸出、工作階段中出現的檔案內容與 diff，以及工作階段標題和資料夾。免費版保留最近 {{free}} 天，Pro 保留 {{pro}} 天。Droppen Hub 與中繼都沒有解密金鑰。應用程式裡沒有關閉這項上傳的設定。不登入帳號時，Droppen 不聯繫任何 Droppen 服務；但桌面應用程式會向 GitHub 檢查更新，你的 Agent 也會連線至各自服務商。",
-    "リポジトリ自体はアップロードされません。アップロードされるのはセッションです。サインインすると、Droppen から開始したセッション（サインイン前の直近のものも含む）がコンピュータ上で暗号化されて Droppen Hub にコピーされ、コンピュータがオフラインでもスマホから読めます。コピーにはプロンプト、Agent の返答、コマンド出力、セッション内に現れたファイル内容や diff、セッションのタイトルとフォルダが含まれます。無料プランは直近 {{free}} 日間、Pro は {{pro}} 日間保管されます。Droppen Hub も中継サーバーも鍵を持ちません。アプリ内にこれをオフにする設定はありません。アカウントなしでは Droppen のサービスには接続しませんが、デスクトップアプリは GitHub に更新を確認し、各 Agent はそれぞれのプロバイダと通信します。",
+    "Your repository is not uploaded. Your sessions are: once you sign in, the ones you started through Droppen, including recent ones from before you signed in, are encrypted on your computer and copied to Droppen Hub (along with your session list and device status) so your phone can read them while the computer is off. A copy holds your prompts, the agent's replies, command output, any file contents or diffs that appear, and the session's title and folder; interactive terminals are encrypted in transit only and are not stored. It is kept for the last {{free}} days on Free, {{pro}} on Pro. Neither Droppen Hub nor the relays hold a key. There is currently no switch to turn this off: if you do not want a computer's sessions copied, do not add it to an account. Without an account, Droppen contacts no Droppen service — though the desktop app checks GitHub for updates, and your agents still talk to their own providers.",
+    "你的代码仓库不会被上传。你的会话记录会上传：登录后，经由 Droppen 启动的会话（包括登录前最近一段时间的会话）会在你的电脑上加密并复制到 Droppen Hub（连同会话列表和设备状态），方便电脑离线时用手机阅读。副本包含你的提问、Agent 的回复、命令输出、会话中出现的文件内容和改动，以及会话标题和文件夹；交互式终端只在传输中加密，不留副本。免费版保留最近 {{free}} 天，Pro 保留 {{pro}} 天。Droppen Hub 和中继都没有解密密钥。目前没有开关可以关闭这项上传：如果不想上传某台电脑的会话，请不要把这台电脑加入账号。不登录账号时，Droppen 不联系任何 Droppen 服务；但桌面应用会向 GitHub 检查更新，你的 Agent 也会连接各自的服务商。",
+    "你的程式碼儲存庫不會被上傳。你的工作階段紀錄會上傳：登入後，經由 Droppen 啟動的工作階段（包括登入前最近一段時間的工作階段）會在你的電腦上加密並複製到 Droppen Hub（連同工作階段清單和裝置狀態），方便電腦離線時用手機閱讀。副本包含你的提問、Agent 的回覆、指令輸出、工作階段中出現的檔案內容與變更，以及工作階段標題和資料夾；互動式終端機只在傳輸中加密，不留副本。免費版保留最近 {{free}} 天，Pro 保留 {{pro}} 天。Droppen Hub 與中繼都沒有解密金鑰。目前沒有開關可以關閉這項上傳：如果不想上傳某台電腦的工作階段，請不要把這台電腦加入帳號。不登入帳號時，Droppen 不聯繫任何 Droppen 服務；但桌面應用程式會向 GitHub 檢查更新，你的 Agent 也會連線至各自服務商。",
+    "リポジトリ自体はアップロードされません。アップロードされるのはセッションです。サインインすると、Droppen から開始したセッション（サインイン前の直近のものも含む）がコンピュータ上で暗号化されて Droppen Hub にコピーされ（セッション一覧とデバイスの状態を含む）、コンピュータがオフラインでもスマホから読めます。コピーにはプロンプト、Agent の返答、コマンド出力、セッション内に現れたファイル内容や差分、セッションのタイトルとフォルダが含まれます。対話型ターミナルは通信中に暗号化されるだけで、コピーは保存されません。無料プランは直近 {{free}} 日間、Pro は {{pro}} 日間保管されます。Droppen Hub も中継サーバーも鍵を持ちません。現在これをオフにするスイッチはありません。コンピュータのセッションを保存したくない場合は、そのコンピュータをアカウントに追加しないでください。アカウントなしでは Droppen のサービスには接続しませんが、デスクトップアプリは GitHub に更新を確認し、各 Agent はそれぞれのプロバイダと通信します。",
   ],
   ["Is the free plan enough?", "免费版够用吗？", "免費版夠用嗎？", "無料プランで足りますか？"],
   [

@@ -366,10 +366,16 @@ const LINES: readonly CopyRow[] = [
   ],
   ["How long we keep it", "保存多久", "保存多久", "保管期間"],
   [
-    "The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.",
-    "你会话的加密副本：免费版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。适用于你的具体天数显示在账号的方案页上。设备离线超过这个天数，它的副本会被删除。",
-    "你工作階段的加密副本：免費版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。適用於你的具體天數顯示在帳號的方案頁上。裝置離線超過這個天數，它的副本會被刪除。",
-    "セッションの暗号化コピー：無料プランは直近 {{free}} 日分、Pro は {{pro}} 日分を保管します。ご自身に適用される日数はアカウントのプラン画面に表示されます。それより長くオフラインのデバイスは、そのコピーが削除されます。",
+    "The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Each copy holds recent sessions started through Droppen (including command output and any file contents or diffs shown in them), the session list and device status; interactive terminals are encrypted in transit only and are not stored. Droppen has no key to open these copies, and there is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.",
+    "你会话的加密副本：免费版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。副本保存的是最近通过 Droppen 启动的会话（含命令输出、会话中出现的文件内容和改动）、会话列表和设备状态；交互式终端只在传输中加密，不留副本。Droppen 没有打开这些副本的钥匙，目前也没有开关可以关闭这项上传：如果不想保存某台设备的会话，请不要把这台设备加入账号。适用于你的具体天数显示在账号的方案页上。设备离线超过这个天数，它的副本会被删除。",
+    "你工作階段的加密副本：免費版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。副本儲存的是最近透過 Droppen 啟動的工作階段（含指令輸出、工作階段中出現的檔案內容和變更）、工作階段清單和裝置狀態；互動式終端機只在傳輸中加密，不留副本。Droppen 沒有打開這些副本的金鑰，目前也沒有開關可以關閉這項上傳：如果不想儲存某台裝置的工作階段，請不要把這台裝置加入帳號。適用於你的具體天數顯示在帳號的方案頁上。裝置離線超過這個天數，它的副本會被刪除。",
+    "セッションの暗号化コピー：無料プランは直近 {{free}} 日分、Pro は {{pro}} 日分を保管します。コピーに含まれるのは、最近 Droppen から開始したセッション（コマンド出力や、セッション内に現れたファイル内容・差分を含む）、セッション一覧、デバイスの状態です。対話型ターミナルは通信中に暗号化されるだけで、コピーは保存されません。Droppen はこれらのコピーを開く鍵を持たず、現在これをオフにするスイッチもありません。デバイスのセッションを保存したくない場合は、そのデバイスをアカウントに追加しないでください。ご自身に適用される日数はアカウントのプラン画面に表示されます。それより長くオフラインのデバイスは、そのコピーが削除されます。",
+  ],
+  [
+    "When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that.",
+    "你显示让手机加入的二维码时，我们会留一条记录：由码里的秘密算出的值的带钥摘要、是哪台设备显示的、时间，以及用它登记的设备编号。记录里没有秘密、IP 地址和浏览器信息，在码过期 2 天后自动删除；删除账号时一并删除。",
+    "你顯示讓手機加入的 QR 碼時，我們會留一筆記錄：由碼裡的秘密算出的值的帶金鑰摘要、是哪台裝置顯示的、時間，以及用它登記的裝置編號。記錄裡沒有秘密、IP 位址和瀏覽器資訊，在碼過期 2 天後自動刪除；刪除帳號時一併刪除。",
+    "スマートフォンを参加させる QR コードを表示すると、その記録を残します。コードの秘密から計算した値の鍵付きダイジェスト、表示したデバイス、時刻、それを使って登録したデバイスの ID です。秘密、IP アドレス、ブラウザの情報は含まれません。コードの期限が切れてから 2 日後に自動で削除され、アカウントを削除すると一緒に削除されます。",
   ],
   [
     "An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.",
@@ -389,10 +395,10 @@ const LINES: readonly CopyRow[] = [
     "アカウントは設定からご自身で削除できます。削除すると稼働中のシステムからすぐに取り除かれ、元に戻せません。",
   ],
   [
-    "Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions and terminals, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address.",
-    "一并删除的有：你的设备、你添加的可运行 AI 的设备、会话和终端的加密副本、你的钥匙、你的方案、密码和通行密钥，以及发往你邮箱的验证邮件记录。",
-    "一併刪除的有：你的裝置、你新增的可執行 AI 的裝置、工作階段和終端機的加密副本、你的金鑰、你的方案、密碼和通行金鑰，以及寄往你信箱的驗證郵件紀錄。",
-    "あわせて削除されるもの：デバイス、追加した AI を実行できるデバイス、セッションとターミナルの暗号化コピー、鍵、プラン、パスワードとパスキー、そしてあなたのアドレスに送った確認メールの記録。",
+    "Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address.",
+    "一并删除的有：你的设备、你添加的可运行 AI 的设备、会话的加密副本、你的钥匙、你的方案、密码和通行密钥，以及发往你邮箱的验证邮件记录。",
+    "一併刪除的有：你的裝置、你新增的可執行 AI 的裝置、工作階段的加密副本、你的金鑰、你的方案、密碼和通行金鑰，以及寄往你信箱的驗證郵件紀錄。",
+    "あわせて削除されるもの：デバイス、追加した AI を実行できるデバイス、セッションの暗号化コピー、鍵、プラン、パスワードとパスキー、そしてあなたのアドレスに送った確認メールの記録。",
   ],
   [
     "Your address also leaves the waitlist, if it was on it.",

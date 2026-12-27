@@ -7,7 +7,7 @@ import { DocumentHead, MailLink, PRIVACY_EMAIL, PublicLayout, usePageMeta } from
 import { SECURITY_PATH } from "./route";
 
 /** When the notice last changed, as the page says it. */
-export const PRIVACY_UPDATED = "2026-12-26";
+export const PRIVACY_UPDATED = "2026-12-28";
 
 /** How long droppen.app keeps a deleted account's address hash (droppen.app's `SIGNUP_CONFIG.deletion`). */
 const DELETED_EMAIL_HOLD_DAYS = SIGNUP_CONFIG.deletion?.emailHoldDays ?? 0;
@@ -105,7 +105,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What is deleted"),
           items: [
             t("You can delete your account yourself, in its settings. Deleting removes it from our live systems at once, and you cannot undo it."),
-            t("Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions and terminals, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address."),
+            t("Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address."),
             t("Your address also leaves the waitlist, if it was on it."),
           ],
         }}
@@ -136,10 +136,11 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         right={{
           title: t("How long we keep it"),
           items: [
-            t("The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.", {
+            t("The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Each copy holds recent sessions started through Droppen (including command output and any file contents or diffs shown in them), the session list and device status; interactive terminals are encrypted in transit only and are not stored. Droppen has no key to open these copies, and there is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.", {
               free: PLAN_TABLE.free!.retentionDays,
               pro: PLAN_TABLE.pro!.retentionDays,
             }),
+            t("When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that."),
             t("An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.", { days: UNVERIFIED_ACCOUNT_DAYS }),
           ],
         }}

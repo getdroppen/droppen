@@ -194,6 +194,9 @@ test("only what ships is described as live: the renewal is in testing, a passkey
   assert.ok(words.includes("their source code is at github.com/getdroppen/droppen. Droppen Hub is not open source."));
   assert.doesNotMatch(words, /will be published|available on request|until the repository is public/i);
   assert.ok(words.includes("Internal security reviews only; no external audit yet."));
+  assert.ok(words.includes("A device you already have can show a QR code for your phone's camera."));
+  assert.ok(words.includes("interactive terminals are encrypted in transit only and are not stored."));
+  assert.ok(words.includes("There is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account."));
   assert.match(words, /Droppen is in beta\. Its encryption design has had internal security reviews, not an external audit\./);
   for (const claim of [/unhackable/i, /zero risk/i, /\baudited\b/i, /military[- ]grade/i, /100% secure/i, /is open[- ]source/i, /are open[- ]source/i]) assert.doesNotMatch(words, claim);
 });
@@ -374,9 +377,10 @@ test("every repository path on the page links to it on GitHub, at `main` until t
 
   const root = new URL("../../", import.meta.url);
   for (const lng of ["en", ...LANGS]) {
-    // Up to the footer, whose own "Source code" link is not a path.
+    // Inside `<main>` up to the footer, whose own "Source code" / "Docs" links are not page body paths.
     const html = draw(lng);
-    const page = html.slice(0, html.lastIndexOf("<a ", html.indexOf('data-testid="footer-source"')));
+    const mainStart = html.indexOf("<main");
+    const page = html.slice(mainStart, html.lastIndexOf("<a ", html.indexOf('data-testid="footer-docs"')));
     const links = [...page.matchAll(/<a href="(https:\/\/github\.com\/[^"]*)"[^>]*>([^<]*)<\/a>/g)].map(([, href, label]) => ({ href: href!, label: label! }));
     const paths = links.filter((l) => l.href !== REPO);
     assert.ok(paths.length >= 13, `${lng}: ${paths.length} paths`);
