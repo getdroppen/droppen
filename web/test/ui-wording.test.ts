@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { ja } from "../src/i18n/ja.js";
+import { emailSignInJa, emailSignInZhCN, emailSignInZhTW } from "../src/i18n/email-sign-in.js";
 import langCloudJa from "../src/i18n/lang-cloud-ja.js";
 import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
 import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
@@ -56,9 +57,9 @@ const ZH_TW = /機器|電腦|本機/;
 const JA = /マシン|コンピュータ|端末/;
 
 const TABLES = {
-  "zh-CN": { table: { ...onboardingZhCN, ...crossDeviceZhCN, ...linkZhCN, ...cloudDevicesZhCN, ...phoneJoinZhCN, ...signOutZhCN, ...voiceZhCN, ...setupZhCN, ...welcomeZhCN, ...zhCN }, forbidden: ZH_CN },
-  "zh-TW": { table: { ...onboardingZhTW, ...crossDeviceZhTW, ...linkZhTW, ...cloudDevicesZhTW, ...phoneJoinZhTW, ...signOutZhTW, ...voiceZhTW, ...setupZhTW, ...welcomeZhTW, ...zhTW }, forbidden: ZH_TW },
-  ja: { table: { ...onboardingJa, ...crossDeviceJa, ...linkJa, ...cloudDevicesJa, ...phoneJoinJa, ...signOutJa, ...voiceJa, ...setupJa, ...welcomeJa, ...ja }, forbidden: JA },
+  "zh-CN": { table: { ...onboardingZhCN, ...crossDeviceZhCN, ...linkZhCN, ...cloudDevicesZhCN, ...emailSignInZhCN, ...phoneJoinZhCN, ...signOutZhCN, ...voiceZhCN, ...setupZhCN, ...welcomeZhCN, ...zhCN }, forbidden: ZH_CN },
+  "zh-TW": { table: { ...onboardingZhTW, ...crossDeviceZhTW, ...linkZhTW, ...cloudDevicesZhTW, ...emailSignInZhTW, ...phoneJoinZhTW, ...signOutZhTW, ...voiceZhTW, ...setupZhTW, ...welcomeZhTW, ...zhTW }, forbidden: ZH_TW },
+  ja: { table: { ...onboardingJa, ...crossDeviceJa, ...linkJa, ...cloudDevicesJa, ...emailSignInJa, ...phoneJoinJa, ...signOutJa, ...voiceJa, ...setupJa, ...welcomeJa, ...ja }, forbidden: JA },
 };
 
 /** The download page's own table (`features/landing/download-copy.ts`): the product's words, not the landing's selling copy. */

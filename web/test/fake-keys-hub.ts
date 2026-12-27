@@ -91,7 +91,7 @@ export function browserOf(store: KeyStore): { storage: AccountStorage; seen: Mem
   return { storage: browserStorage(store), seen: browserSeen(store) };
 }
 
-type Who = { kind: "login" } | { kind: "device"; device: string };
+type Who = { kind: "login"; /** The sign-in link it came of, if it did. */ link?: string } | { kind: "device"; device: string };
 
 export class FakeKeysHub {
   readonly account = "a-test";
@@ -158,6 +158,19 @@ export class FakeKeysHub {
   accountGone = false;
   /** The account is suspended: every session refused (401), and a device session renewal with a good signature answers `403 account_suspended`. */
   suspended = false;
+  /**
+   * Links sent by e-mail to sign in with, by token: whose address, and whether
+   * it signed in ({@link sendLink}), or was used to register its one device.
+   */
+  links = new Map<string, { email: string; state: "sent" | "redeemed" | "registered" }>();
+  /** The devices a link's sign-in registered. */
+  linkDevices = new Set<string>();
+  /**
+   * Whether the hub signs in by e-mail. Off, it refuses (403) its routes and
+   * whatever came of a link before: its login session, and the device it
+   * registered until it is active in the chain, a renewal of whose session too.
+   */
+  linksOn = true;
   /** Mail posts per sender, by time (the 120/min cap). */
   private posts = new Map<string, number[]>();
   mailRatePerMin = 120;
@@ -449,6 +462,18 @@ export class FakeKeysHub {
     return "not a keyring name";
   }
 
+  /** A link to sign in with, as the mail to `email` would carry it: its token. */
+  sendLink(email = "someone@example.test"): string {
+    const token = `v1.link-${this.links.size + 1}.${this.now()}.${"t".repeat(43)}`;
+    this.links.set(token, { email, state: "sent" });
+    return token;
+  }
+
+  /** Off for `device`: it came of a link, and the chain does not name it. */
+  private linkedOut(device: string): boolean {
+    return !this.linksOn && this.linkDevices.has(device) && !this.state?.device(device);
+  }
+
   private newToken(who: Who, ttlMs: number): { token: string; expiresMs: number } {
     const token = `${who.kind === "login" ? "login" : `ds-${who.device}`}-${++this.sessionId}`;
     const expiresMs = this.now() + ttlMs;
@@ -465,6 +490,18 @@ export class FakeKeysHub {
     const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
     const denied = () => this.json(401, { error: "unauthorized", message: "sign in first" });
 
+    const off = () => this.json(403, { error: "email_sign_in_off", message: "this hub does not send sign-in links" });
+    if (path === "/.well-known/droppen-hub") return this.json(200, { app: "https://hub.test", site: "https://hub.test", hub: "https://hub.test", apex_mode: "app", ...(this.linksOn ? { email_sign_in: true } : {}) });
+    if (path.startsWith("/v1/login/email") && method === "POST") {
+      if (!this.linksOn) return off();
+      if (path === "/v1/login/email") return this.json(202, { expires_in_ms: 15 * 60_000 });
+      const link = this.links.get(body.token);
+      if (link?.state !== "sent") return this.json(404, { error: "sign_in_link_invalid", message: "this link does not work any more: ask for a new one" });
+      if (path === "/v1/login/email/look") return this.json(200, { email: link.email, expires_in_ms: 15 * 60_000 });
+      link.state = "redeemed";
+      const { token: t, expiresMs } = this.newToken({ kind: "login", link: body.token }, 15 * 60_000);
+      return this.json(200, { account: this.account, token: t, expires_ms: expiresMs, email_verified: true, verification: "required" });
+    }
     // No bearer needed: password sign-in, and a device's signature for a device session.
     if ((path === "/v1/login" || path === "/v1/signup") && method === "POST") {
       const { token: t, expiresMs } = this.newToken({ kind: "login" }, 15 * 60_000);
@@ -493,6 +530,7 @@ export class FakeKeysHub {
       if (!ok) return this.json(401, { error: "denied", message: "bad signature" });
       if (this.removed(body.device)) return this.json(403, { error: "device_removed", message: "this device was removed from the account" });
       if (this.suspended) return this.json(403, { error: "account_suspended", message: "this account is suspended" });
+      if (this.linkedOut(body.device)) return off();
       const s = this.newToken({ kind: "device", device: body.device }, this.deviceSessionMs);
       return this.json(200, { account: this.account, device: body.device, token: s.token, expires_ms: s.expiresMs });
     }
@@ -504,9 +542,12 @@ export class FakeKeysHub {
       this.sessions.delete(token);
       return denied();
     }
+    if (path !== "/v1/logout" && ((who.kind === "login" && who.link && !this.linksOn) || (who.kind === "device" && this.linkedOut(who.device)))) return off();
     // A login token: register a device, /v1/me, sign out, and read the chain.
     if (path === "/v1/devices" && method === "POST") {
       if (who.kind !== "login") return this.json(403, { error: "forbidden", message: "register with a login session" });
+      const link = who.link ? this.links.get(who.link) : undefined;
+      if (link?.state === "registered") return this.json(409, { error: "sign_in_link_used", message: "this sign-in link has added its one device already, or was cancelled: ask for a new link" });
       if (this.refuseRegistrations) return this.json(429, { error: this.refuseRegistrations, message: "no new devices for now" });
       // Never an id used before, even once a device was forgotten (as rh-hub's random ids).
       const id = this.nextDeviceId ?? `d-${++this.deviceSeq}`;
@@ -514,6 +555,10 @@ export class FakeKeysHub {
       this.devices.set(id, { sign: body.sign_key, dh: body.dh_key });
       this.registeredMs.set(id, this.now());
       this.registrations.push(id);
+      if (link) {
+        link.state = "registered";
+        this.linkDevices.add(id);
+      }
       if (typeof body.replaces === "string" && this.devices.has(body.replaces)) this.replaces.set(id, body.replaces);
       return this.json(200, { device: id });
     }

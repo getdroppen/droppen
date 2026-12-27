@@ -570,15 +570,16 @@ export function RegistrationList({
  * A passkey or the password added, renamed, changed or removed — by which
  * device, when — said on every full device of the account but the one that
  * did it, until "that was me" (the hub records and pushes each:
- * `sign_in_changed`). `onReview`: the way to the account's sign-in methods
- * (none on that page itself).
+ * `sign_in_changed`) — and a sign-in by a link sent by e-mail, which no
+ * device made. `onReview`: the way to the account's sign-in methods (none on
+ * that page itself); `onDevices`, to its devices (none on that one).
  */
-export function SignInChangeAlerts({ account, link, onReview }: { account: CloudAccount; link: HubLink; onReview?: () => void }) {
+export function SignInChangeAlerts({ account, link, onReview, onDevices }: { account: CloudAccount; link: HubLink; onReview?: () => void; onDevices?: () => void }) {
   const store = useMe(account, link);
   const names = useAccountDeviceNames(account, link);
   if (!store || account.standing !== "active" || !account.isAdmin) return null;
   const changes = store.signInChanges().filter((c) => c.device !== account.deviceId);
-  return <SignInChangeList changes={changes} names={names} onDismiss={(id) => store.dismissSignInChange(id)} onReview={onReview} />;
+  return <SignInChangeList changes={changes} names={names} onDismiss={(id) => store.dismissSignInChange(id)} onReview={onReview} onDevices={onDevices} />;
 }
 
 /** The sentence for one change: what, by which device, when. */
@@ -597,6 +598,8 @@ export function signInChangeText(c: SignInChange, device: string, time: string, 
       return t("Your password was changed from {{device}}, {{time}}.", vars);
     case "password_removed":
       return t("Your password was removed from {{device}}, {{time}}.", vars);
+    case "email_link_used":
+      return t("Someone signed in to your account with a link sent to your e-mail, {{time}}.", vars);
   }
 }
 
@@ -606,12 +609,14 @@ export function SignInChangeList({
   names,
   onDismiss,
   onReview,
+  onDevices,
 }: {
   changes: SignInChange[];
   /** Device id → its display name, where known. */
   names: ReadonlyMap<string, string>;
   onDismiss: (id: number) => void;
   onReview?: () => void;
+  onDevices?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   if (!changes.length) return null;
@@ -620,21 +625,33 @@ export function SignInChangeList({
       {changes.map((c) => {
         const iso = new Date(c.atMs).toISOString();
         const device = c.device ? formatAlertDevice(c.device, names, t) : t("a device of the account");
+        // Whoever opened the link reads the mailbox, and their browser is among the devices by now: not a matter of the sign-in methods.
+        const byLink = c.kind === "email_link_used";
         return (
           <div key={c.id} data-testid={`sign-in-change-${c.id}`} data-kind={c.kind} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5 last:border-b-0">
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
               <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               <span role="status" className="min-w-0 flex-1 text-xs leading-5 text-fg" title={formatExactTime(iso)}>
                 {signInChangeText(c, device, formatMoment(c.atMs, i18n.language), t)}
-                <span className="ms-1 text-muted">{t("If it was not you, check how your account signs in.")}</span>
+                <span className="ms-1 text-muted">
+                  {byLink
+                    ? t("If it was not you, look in my devices for one you do not know, and secure your mailbox: change its password.")
+                    : t("If it was not you, check how your account signs in.")}
+                </span>
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-2">
-              {onReview && (
-                <Button variant="secondary" onClick={onReview}>
-                  {t("sign-in methods")}
-                </Button>
-              )}
+              {byLink
+                ? onDevices && (
+                    <Button variant="secondary" data-testid="sign-in-change-devices" onClick={onDevices}>
+                      {t("my devices")}
+                    </Button>
+                  )
+                : onReview && (
+                    <Button variant="secondary" onClick={onReview}>
+                      {t("sign-in methods")}
+                    </Button>
+                  )}
               <Button variant="secondary" onClick={() => onDismiss(c.id)}>
                 {t("that was me")}
               </Button>

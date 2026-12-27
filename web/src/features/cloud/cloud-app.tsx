@@ -1,18 +1,22 @@
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { lazyView, ScreenErrorBoundary } from "@/components/lazy-boundary";
 import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, indexedDbKeyStore, keepStorage, type KeyStore, type UnreadableReason } from "@/lib/e2e";
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
-import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
+import { AccountError, CloudAccount, KeysUnreadableError, SignInPlace } from "@/lib/hub/account";
 import { gatedStore } from "@/lib/hub/account/gate";
-import { clearSession, HubApi, HubApiError, type HubSession, loadSession, saveSession } from "@/lib/hub/api";
+import { tellOtherPages } from "@/lib/hub/account/life";
+import { clearSession, HubApi, HubApiError, type HubSession, hubErrorKind, loadSession, saveSession } from "@/lib/hub/api";
+import { giveBack, type LinkTrouble } from "@/lib/hub/email-sign-in";
 import { isClockSkewError } from "@/lib/hub/clock-skew";
 import { hubOrigin } from "@/lib/hub/config";
 import { HubLink } from "@/lib/hub/link";
 import { startConnectionLog } from "@/lib/connection-log";
+import { cacheUnseal } from "@/lib/local-cache";
 import { isJoinPath } from "@/lib/join-boot";
+import { forgetSignInLink, lostSignInLink, onSignInLink, pendingSignInLink } from "@/lib/sign-in-link-boot";
 import { ChainFollower } from "@/lib/hub/follow";
 import { RelayPool } from "@/lib/hub/relays";
 import { meStore } from "@/lib/hub/me";
@@ -27,13 +31,14 @@ import { AccountDeletedScreen, RefusedScreen, RemovedScreen, StatusScreen } from
 import { isAccountPath } from "./devices-route";
 import { deletingAccount, type HeldSession, ownsKeptSession, signInAgainToPair, wipeAccountHere } from "./sign-out";
 import { SignOutChoice, SignOutDialog } from "./sign-out-dialog";
-import { Centered, ConfirmAlert, ErrorLine, errorText, Note, OfflineCopyNote, Panel, primary, quiet } from "./ui";
+import { Centered, ErrorLine, errorText, Note, OfflineCopyNote, Panel, primary, quiet } from "./ui";
 import { APP_PATH, bootRoute, frontPage, goPublic, isAuthPath, isFrontPath, publicPage, SIGN_IN_PATH, usePathname } from "@/features/landing/route";
 import { isLinkPath, LinkFlow, NoOpenerScreen, startHandshake, useNoOpener } from "@/features/link/link-popup";
 import { provideCloudParts } from "@/app/cloud-parts";
 import { prefetchViews } from "@/app/view-prefetch";
 import { CloudBar } from "./cloud-bar";
 import { ClockSkewScreen } from "./clock-skew-screen";
+import { KeysUnreadableScreen } from "./keys-unreadable-screen";
 import { AddDeviceHint, SideBySideTip } from "./onboarding-hints";
 import { CopyWindowNotice } from "./plan";
 
@@ -56,6 +61,7 @@ const PendingScreen = lazyView(() => import("./recovery"), "PendingScreen", { fa
 const RecoveryWords = lazyView(() => import("./recovery"), "RecoveryWords", { fallback: LAZY_FALLBACK, autoReload: false });
 const VerifyEmailPage = lazyView(() => import("./email-verify"), "VerifyEmailPage", { fallback: LAZY_FALLBACK, autoReload: false });
 const JoinPage = lazyView(() => import("./join-page"), "JoinPage", { fallback: LAZY_FALLBACK, autoReload: false });
+const SignInLinkScreen = lazyView(() => import("./sign-in-link"), "SignInLinkScreen", { fallback: LAZY_FALLBACK, autoReload: false });
 const UnsupportedBrowserScreen = lazyView(() => import("./browser-support"), "UnsupportedBrowserScreen", { fallback: LAZY_FALLBACK, autoReload: false });
 const FrontPageView = lazyView(() => import("@/features/landing/front-pages"), "FrontPageView", { fallback: LAZY_FALLBACK });
 const ConnectionLogHost = lazyView(() => import("./connection-log"), "ConnectionLogHost", { autoReload: false });
@@ -63,6 +69,7 @@ const ConnectionLogHost = lazyView(() => import("./connection-log"), "Connection
 // The sign-in screen and how it asks, for the tests that preview it.
 export { AuthScreen, authMethod } from "./auth-screen";
 export { ClockSkewScreen };
+export { KeysUnreadableScreen };
 export { ClearFailures };
 export { AccountDeletedScreen, RefusedScreen, RemovedScreen };
 export type { AuthMethod } from "./auth-screen";
@@ -92,7 +99,13 @@ provideCloudParts({ CloudBar, SideBySideTip, AddDeviceHint, CopyWindowNotice });
 
 type Phase =
   | { kind: "boot" }
-  | { kind: "auth"; error?: string }
+  /** Signed out. `link`: straight to asking for a sign-in link, or back from one the hub takes no more. */
+  | { kind: "auth"; error?: string; link?: "ask" | "off" }
+  /**
+   * Opened from the link in a sign-in mail (`sign-in-link.tsx`), signed in or not: `token` is what it signs in with,
+   * once the person says so. Without one, the page held it before a reload; `trouble`, what came of one that was used.
+   */
+  | { kind: "signInLink"; token: string | null; trouble?: LinkTrouble }
   /** Signed in, on the landing page at `/` or the download page: nothing started until "Open app" leaves it. */
   | { kind: "front"; session: HubSession }
   /** At `/join`, a join code's link: the page of its own that joins this device, signed in or not. */
@@ -123,8 +136,11 @@ type Phase =
   | { kind: "keysUnreadable"; session: HubSession; reason: UnreadableReason; message: string }
   /** The hub refused the device-session sign-in for `clock_skew`: keys and kept session stay intact. */
   | { kind: "clockSkew"; session: HubSession; serverTimeMs: number | null; detectedAtMs: number; held: HeldSession }
-  /** `held`: the hub session the page was using, ended by this screen's sign-out (no account is open to end it). */
-  | { kind: "error"; message: string; held?: HeldSession };
+  /**
+   * `held`: the hub session the page was using, ended by this screen's sign-out (no account is open to end it).
+   * `again`: a sign-in to go on with on this page, which a reload would lose (a link's: the link is spent).
+   */
+  | { kind: "error"; message: string; held?: HeldSession; again?: HubSession };
 
 function startLink(account: CloudAccount, origin: string): HubLink {
   // The connection log (`lib/connection-log.ts`) from the first connection on: the page before's read back, the network and the page's state followed.
@@ -245,11 +261,24 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     setPhase({ kind: "fork", message, held: { api: account.api, token: account.session.token, account: account.account, store } });
   }, [store, teardownActive]);
 
-  /** Where a signed-in session (a kept device session, or a password sign-in) goes next. */
+  /** The sign-in `session` keeps, opened as {@link proceed} opens it, to look at: it registers nothing, and whoever asked stops it. */
+  const openKept = useCallback(
+    (session: HubSession) => CloudAccount.open(new HubApi(), session, store, { origin, onSession: saveSession, keyReadRetryMs }),
+    [store, origin, keyReadRetryMs],
+  );
+
+  /**
+   * The sign-in a link in a mail gave this page ({@link proceed} has a word of its own for what the hub refuses it), and
+   * what the person saw this browser in as they used it: all it may take the place of, however long the way there.
+   */
+  const linkSignIn = useRef<{ session: HubSession; place: SignInPlace } | null>(null);
+
+  /** Where a signed-in session (a kept device session, a password's or a sign-in link's) goes next. */
   const proceed = useCallback(
     async (session: HubSession, { replaceUnreadableKeys = false, joined = false }: { replaceUnreadableKeys?: boolean; joined?: boolean } = {}) => {
       const run = ++proceedRun.current;
       const stale = () => !mounted.current || proceedRun.current !== run;
+      const byLink = linkSignIn.current?.session === session ? linkSignIn.current : null;
       try {
         teardownActive();
         // Before any key is read or made: a browser that cannot run the
@@ -260,7 +289,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         if (ready.kind === "unsupported") {
           return setPhase({ kind: "unsupported", missing: ready.missing, compat: ready.compat, session, held: { api, token: session.token, account: session.account, store } });
         }
-        const account = await CloudAccount.open(api, session, store, { origin, onSession: saveSession, replaceUnreadableKeys, keyReadRetryMs });
+        const account = await CloudAccount.open(api, session, store, { origin, onSession: saveSession, replaceUnreadableKeys, keyReadRetryMs, place: byLink?.place });
         if (stale()) {
           account.stopSession();
           return;
@@ -368,7 +397,15 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         Object.defineProperty(globalThis, "__rhCloud", { configurable: true, get: () => shell.diagnostics() });
         setPhase({ kind: "shell", account, link, shell });
       } catch (error) {
+        // Whatever stopped a link's sign-in: with another tab signed in meanwhile there is nothing to go on with here.
+        const elsewhere = byLink !== null && (await byLink.place.taken(store).catch(() => false));
         if (stale()) return;
+        if (elsewhere) {
+          // (Not by this page's own `api`, which may renew for an account half open.)
+          giveBack(new HubApi(), session);
+          linkSignIn.current = null;
+          return setPhase({ kind: "signInLink", token: null, trouble: { kind: "invalid" } });
+        }
         const held: HeldSession = { api, token: (opened.current?.account === session.account && opened.current.session.token) || session.token, account: session.account, store };
         if (isClockSkewError(error)) {
           return setPhase({ kind: "clockSkew", session, serverTimeMs: error.serverTimeMs ?? null, detectedAtMs: Date.now(), held });
@@ -380,7 +417,14 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           if (await ownsKeptSession(store, ended, held.token)) clearSession();
           // Someone who was signed in here: the sign-in form, not the landing page.
           if (publicPage(location.pathname) === "landing") goPublic(SIGN_IN_PATH, { replace: true });
+          // What a link signed in with is over (how the account signs in changed meanwhile): said, with a way to a new one.
+          if (byLink) return setPhase({ kind: "signInLink", token: null, trouble: { kind: "invalid" } });
           return setPhase({ kind: "auth", error: undefined });
+        }
+        if (byLink) {
+          const kind = hubErrorKind(error);
+          if (kind === "emailSignInOff") return setPhase({ kind: "auth", link: "off" });
+          if (kind === "signInLinkUsed") return setPhase({ kind: "signInLink", token: null, trouble: { kind: "used" } });
         }
         if (error instanceof AccountError && error.kind === "fork") return setPhase({ kind: "fork", message: error.message, held });
         // An algorithm the browser turned out not to know, past the check: the same screen, never "storage did not answer".
@@ -389,16 +433,45 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           return setPhase({ kind: "unsupported", missing: error.missing, compat, session, held });
         }
         if (error instanceof KeysUnreadableError) return setPhase({ kind: "keysUnreadable", session, reason: error.reason, message: error.message });
-        setPhase({ kind: "error", message: errorText(error), held });
+        setPhase({ kind: "error", message: errorText(error), held, again: byLink ? session : undefined });
       }
     },
     [api, store, origin, queryClient, refused, forked, checkSupport, keyReadRetryMs, teardownActive],
   );
 
+  // Another sign-in link opened in this very tab: only what follows the `#` changed, so nothing loads.
+  useEffect(
+    () =>
+      onSignInLink(() => {
+        proceedRun.current += 1;
+        setPhase({ kind: "signInLink", token: pendingSignInLink() });
+      }),
+    [],
+  );
+
+  /** From the sign-in pages on into the app with `session`. */
+  const goOnAs = (session: HubSession) => {
+    // What it reads may be kept here again, if this page signed out of another account first (a sign-in link's does).
+    cacheUnseal();
+    // The app's router knows no `/signin`: it starts at its start (a deep link keeps its path).
+    if (isAuthPath(location.pathname)) goPublic(APP_PATH, { replace: true });
+    setPhase({ kind: "boot" });
+    void proceed(session);
+  };
+  /** On as whoever this browser is signed in as now: the sign-in it kept, or the sign-in page when it kept none. */
+  const goOnAsKept = () => {
+    forgetSignInLink();
+    const session = loadSession();
+    if (session) goOnAs(session);
+    else setPhase({ kind: "auth" });
+  };
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
     const session = loadSession();
+    // A sign-in link is asked about first, whoever is signed in. One this page lost to a reload is only worth a word to someone who is not.
+    if (pendingSignInLink() !== null || (lostSignInLink() && !session)) return setPhase({ kind: "signInLink", token: pendingSignInLink() });
+    forgetSignInLink();
     const route = bootRoute(location.pathname, session !== null);
     // `/`, `/download`, `/pricing`, `/privacy`, `/security` and `/terms` are pages of their own, signed in or not; signed in, they start nothing until "Open app".
     if (route.show === "landing" || route.show === "download" || route.show === "pricing" || route.show === "privacy" || route.show === "security" || route.show === "terms") setPhase(session ? { kind: "front", session } : { kind: "auth" });
@@ -444,6 +517,11 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     <ScreenErrorBoundary resetKey={`${phase.kind}:${pathname}`}>{node}</ScreenErrorBoundary>
   );
 
+  /** This browser is in the account now: on into it, and its tabs that wait for that follow (`sign-in-elsewhere.ts`). */
+  const letIn = (account: CloudAccount) => {
+    tellOtherPages();
+    void proceed(account.session);
+  };
   // A browser that cannot run the encryption is told so first, before an
   // account is signed in to (or made, or joined) that it could not open here.
   const runs = (screen: () => ReactNode): ReactNode => {
@@ -486,17 +564,45 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       const front = frontPage(pathname);
       if (front) return wrapScreen(<FrontPageView page={front} signedIn={false} api={api} />);
       if (page === "verify") return wrapScreen(<VerifyEmailPage api={api} />);
+      const link = phase.link;
       return runs(() => wrapScreen(
         <AuthScreen
           api={api}
           initialMode={page === "signup" ? "signup" : "signin"}
-          onSignedIn={(session) => {
-            // The app's router knows no `/signin`: it starts at its start (a deep link keeps its path).
-            if (isAuthPath(location.pathname)) goPublic(APP_PATH, { replace: true });
-            // A login token is not kept: it gets this browser its device session, which is.
-            setPhase({ kind: "boot" });
-            void proceed(session);
+          // A login token is not kept: it gets this browser its device session, which is.
+          onSignedIn={goOnAs}
+          links={{
+            open: openKept,
+            onLink: (token) => setPhase({ kind: "signInLink", token }),
+            onHere: goOnAsKept,
+            asking: link === "ask",
+            off: link === "off",
+            popup: onLink,
           }}
+        />,
+      ));
+    }
+    case "signInLink": {
+      const leave = (link?: "ask" | "off") => {
+        forgetSignInLink();
+        setPhase({ kind: "auth", link });
+      };
+      return runs(() => wrapScreen(
+        <SignInLinkScreen
+          api={api}
+          token={phase.token}
+          trouble={phase.trouble}
+          open={openKept}
+          place={() => SignInPlace.read(store)}
+          onSignedIn={(session, place) => {
+            forgetSignInLink();
+            linkSignIn.current = { session, place };
+            goOnAs(session);
+          }}
+          onOpenApp={goOnAsKept}
+          onAsk={() => leave("ask")}
+          onSignIn={() => leave()}
+          onOff={() => leave("off")}
         />,
       ));
     }
@@ -511,7 +617,11 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             return CloudAccount.open(api, session, store, { origin, onSession: saveSession, keyReadRetryMs, ...opts });
           }}
           onApp={(session) => toApp(session)}
-          onJoined={(session) => toApp(session, { joined: true })}
+          onJoined={(session) => {
+            // In the account now: a tab of this browser that waits to be let in follows (`sign-in-elsewhere.ts`).
+            tellOtherPages();
+            toApp(session, { joined: true });
+          }}
           onSignIn={() => {
             goPublic(SIGN_IN_PATH, { replace: true });
             setPhase({ kind: "auth" });
@@ -522,11 +632,11 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       return (
         <GenesisScreen
           account={phase.account}
-          onDone={(words) => (words ? setPhase({ kind: "recovery", account: phase.account, words }) : void proceed(phase.account.session))}
+          onDone={(words) => (words ? setPhase({ kind: "recovery", account: phase.account, words }) : letIn(phase.account))}
         />
       );
     case "recovery":
-      return wrapScreen(<RecoveryWords words={phase.words} onDone={() => void proceed(phase.account.session)} />);
+      return wrapScreen(<RecoveryWords words={phase.words} onDone={() => letIn(phase.account)} />);
     case "pairing":
       return wrapScreen(
         withSignOut(
@@ -546,7 +656,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         withSignOut(
           <Waiting
             account={phase.account}
-            onActive={() => void proceed(phase.account.session)}
+            onActive={() => letIn(phase.account)}
             onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
             onSignOut={() => setAskSignOut(phase.account)}
           />,
@@ -636,7 +746,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       );
     }
     case "error":
-      return <ErrorScreen message={phase.message} held={phase.held} />;
+      return <ErrorScreen message={phase.message} held={phase.held} onRetry={phase.again && (() => goOnAs(phase.again!))} />;
   }
 }
 
@@ -674,115 +784,6 @@ export function ForkScreen({ message, held }: { message: string; held?: HeldSess
   );
 }
 
-/**
- * This browser's device keys did not come (`reason`), even read again:
- * nothing was replaced, and nothing signs in as a new device unless the
- * person asks — after a question of its own, with a confirm button of its
- * own (a double tap on "use this browser as a new device" cannot reach it)
- * and a way back. When the keys will never open again (`gone`) that is the
- * thing to do, and says so; otherwise trying again is. Exported so the
- * screen can be previewed on its own.
- */
-export function KeysUnreadableScreen({
-  reason,
-  message,
-  held,
-  onRetry,
-  onNewDevice,
-}: {
-  reason: UnreadableReason;
-  message: string;
-  held?: HeldSession;
-  onRetry: () => void;
-  onNewDevice: () => void;
-}) {
-  const { t } = useTranslation();
-  const [confirming, setConfirming] = useState(false);
-  const question = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const opened = useRef(false);
-  const warning = useId();
-  // The question takes the focus (and a screen reader's attention) when it
-  // opens; closed again, the focus goes back to the button that opened it.
-  useEffect(() => {
-    if (confirming) question.current?.focus();
-    else if (opened.current) trigger.current?.focus();
-    opened.current = confirming;
-  }, [confirming]);
-  const gone = reason === "gone";
-  const ask = (
-    <button
-      ref={trigger}
-      type="button"
-      data-testid="keys-new-device"
-      data-variant={gone ? "primary" : undefined}
-      className={gone ? primary : quiet}
-      disabled={confirming}
-      aria-expanded={confirming}
-      onClick={() => setConfirming(true)}
-    >
-      {t("use this browser as a new device")}
-    </button>
-  );
-  const retry = (
-    <button type="button" data-testid="keys-retry" data-variant={gone ? undefined : "primary"} className={gone ? quiet : primary} onClick={onRetry}>
-      {t("try again")}
-    </button>
-  );
-  return (
-    <Centered>
-      <Panel title={t("this browser could not open its device keys")}>
-        <Note tone={gone ? "danger" : "warn"}>
-          <p data-testid="keys-unreadable-why" className="text-xs leading-5">
-            {reason === "gone"
-              ? t(
-                  "This browser can no longer open the keys it stored for this device: the key it protects stored keys with has changed, so they will not come back. Use this browser as a new device; the old one then has to be removed in my devices on another device.",
-                )
-              : reason === "stored"
-                ? t(
-                    "The keys are still stored in this browser, but it would not hand them back just now. Nothing was replaced: this is often temporary, for example right after the page was reloaded in the background. Try again.",
-                  )
-                : t("This browser's storage did not answer when its device keys were read. Nothing was replaced: try again in a moment.")}
-          </p>
-          <div data-signal="keys-unreadable" className="font-mono text-2xs break-words text-faint">{message}</div>
-        </Note>
-        <div className="flex flex-wrap gap-2">
-          {gone ? ask : retry}
-          {gone ? retry : ask}
-          <SignOutChoice held={held}>
-            {(ask) => (
-              <button type="button" className={quiet} onClick={ask}>
-                {t("sign out")}
-              </button>
-            )}
-          </SignOutChoice>
-        </div>
-        {confirming && (
-          <ConfirmAlert
-            ref={question}
-            ariaLabel={t("use this browser as a new device")}
-            ariaDescribedBy={warning}
-            tabIndex={-1}
-            testId="keys-new-device-confirm"
-            tone="danger"
-            className="outline-none"
-            confirmTestId="keys-new-device-confirm-button"
-            confirmLabel={t("replace the keys and sign in as a new device")}
-            onConfirm={onNewDevice}
-            onCancel={() => setConfirming(false)}
-          >
-            <p id={warning} className="text-xs leading-5 text-danger">
-              {t(
-                "Signing in as a new device replaces these keys for good: this browser then has to be paired again, and its old device must be removed in my devices on another device.",
-              )}
-            </p>
-          </ConfirmAlert>
-        )}
-      </Panel>
-    </Centered>
-  );
-}
-
 let storageAsked = false;
 
 /** Ask once per page that the browser keep this site's storage (the device keys) out of eviction; what it answered goes to the console. */
@@ -795,13 +796,13 @@ function keepDeviceStorage(): void {
 }
 
 /** Exported so the screen can be previewed on its own. */
-export function ErrorScreen({ message, held }: { message: string; held?: HeldSession }) {
+export function ErrorScreen({ message, held, onRetry = () => location.reload() }: { message: string; held?: HeldSession; onRetry?: () => void }) {
   const { t } = useTranslation();
   return (
     <StatusScreen
       title={t("something went wrong")}
       primaryLabel={t("retry")}
-      onPrimary={() => location.reload()}
+      onPrimary={onRetry}
       secondary={
         <SignOutChoice held={held}>
           {(ask) => (
@@ -821,8 +822,8 @@ export function ErrorScreen({ message, held }: { message: string; held?: HeldSes
 
 /**
  * This device was removed from the account (the chain says so): forget its keys (user keys, the cached keyring,
- * its device keys) and every offline copy and the key that sealed them, and stop talking to the hub as it. Every
- * clear is waited for; what failed comes back, to be shown. The kept session goes too when it is this sign-in's
+ * and its device keys unless another account in this browser opens with them) and every offline copy and the key
+ * that sealed them, and stop talking to the hub as it. Every clear is waited for; what failed comes back, to be shown. The kept session goes too when it is this sign-in's
  * (`ownsKeptSession`). Found in a later sign-in of the account, the page goes to the sign-in page, as when another
  * page ends its sign-in, and nothing comes back: it shows nothing before it goes. Exported for tests.
  */
