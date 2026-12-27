@@ -61,11 +61,12 @@ how to check them.
   added before you have compared the check code on both screens and confirmed
   it. That last step is yours alone: anyone else who scans the code while it
   works sees your e-mail address and, if they join with it before you do, your
-  account's list of devices for up to 15 minutes. They see no session, and
-  nobody is added unless you confirm that the check codes match. A code works
-  once, within 5 minutes. The phone's page takes it off the address as it opens,
-  but the browser may have noted the address as it was opened in its own history
-  ([passkeys.md](passkeys.md), §3.11, in Chinese).
+  account's list of devices until you turn them away, or for about a day if you
+  do nothing. They see no session, and nobody is added unless you confirm that
+  the check codes match. A code works once, within 5 minutes. The phone's page
+  takes it off the address as it opens, but the browser may have noted the
+  address as it was opened in its own history ([passkeys.md](passkeys.md),
+  §3.11, in Chinese).
 - **Content is end-to-end encrypted.** Devices control a computer over a Noise
   channel, through a Droppen relay that only forwards its ciphertext or over a
   direct path; Droppen Hub carries no channel. Session lists and transcripts

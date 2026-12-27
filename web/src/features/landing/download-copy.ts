@@ -289,7 +289,7 @@ const LINES: readonly CopyRow[] = [
   ["Headless server or terminal?", "无屏服务器或命令行？", "無螢幕伺服器或指令行？", "ヘッドレスサーバーやコマンドライン？"],
   [
     "The desktop app creates its own local login and signs in for you (it does not ask you to set a local password). To use it in a browser, choose Open in Browser in its menu-bar or tray menu, or in Settings → Desktop app. To make your own local login, open Settings → Access on that browser page.",
-    "桌面应用会自动创建本地登录并为你登录（不会让你设本地密码）。要在浏览器里使用，请在菜单栏或托盘菜单、或「设置 → 桌面应用」中选择「在浏览器中打开」；要自行创建本地登录，请在那张浏览器页面里打开「设置 → 访问」。",
+    "桌面应用会自动创建本地登录并为你登录（不会让你设本地密码）。要在浏览器里使用，请在菜单栏或托盘菜单、或「设置 → 桌面 App」中选择「在浏览器中打开」；要自行创建本地登录，请在那张浏览器页面里打开「设置 → 访问」。",
     "桌面應用程式會自動建立本地登入並為你登入（不會讓你設本地密碼）。要在瀏覽器裡使用，請在選單列或系統匣選單、或「設定 → 桌面應用程式」中選擇「在瀏覽器中打開」；要自行建立本地登入，請在那張瀏覽器頁面裡開啟「設定 → 存取」。",
     "デスクトップアプリは独自のローカルログインを自動作成してサインインします（ローカルパスワードの設定は求めません）。ブラウザで使うには、メニューバーかトレイのメニュー、または「設定 → デスクトップアプリ」から「ブラウザで開く」を選びます。独自のローカルログインを作るには、そのブラウザページで「設定 → アクセス」を開いてください。",
   ],
