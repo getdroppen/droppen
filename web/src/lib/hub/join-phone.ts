@@ -428,7 +428,6 @@ export class JoinPhone {
       code,
       pollMs,
       page: this.page,
-      graceMs: Number.POSITIVE_INFINITY,
       ...this.deps.responder,
     });
     this.responder = responder;

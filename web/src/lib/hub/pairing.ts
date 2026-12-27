@@ -143,8 +143,6 @@ export function pairingCause(error: unknown): PairingCause {
 export type PairingTrouble = Extract<PairingCause, "offline" | "unavailable" | "rate">;
 const passing = (cause: PairingCause): cause is PairingTrouble => cause === "offline" || cause === "unavailable" || cause === "rate";
 
-/** How long the hub may stay unreachable (or unwell) before a waiting pairing gives up, where nothing else is said ({@link ResponderDeps.graceMs}). */
-export const TRANSIENT_GRACE_MS = 60_000;
 /** Between two tries while the hub is not reached, at most: the browser does not always say that the network is back. */
 const RETRY_MS = 5_000;
 /** A try that took this long to fail is said at once ({@link PairingResponder.trouble}); others once they are two in a row. */
@@ -208,8 +206,6 @@ export interface ResponderDeps {
   turnedAway?: (error: unknown) => boolean;
   now?: () => number;
   page?: ThisPage;
-  /** {@link TRANSIENT_GRACE_MS}, or longer: `Infinity`, for as long as what it waits for may still come. */
-  graceMs?: number;
 }
 
 /** The pairing rendezvous's own lifetime: no delivery can come later than this. */
@@ -218,10 +214,10 @@ export const DELIVERY_TIMEOUT_MS = 10 * 60 * 1000;
 /**
  * The new device: offers itself, answers one code run, waits for its delivery.
  *
- * Asked to, it waits on while the hub is not reached, however long that is: a
- * phone that waits is locked and put away while the person is at the other
- * device, and what it showed still works as it is back. That adds nothing to
- * what a code is good for. The hub keeps its ten minutes and drops it; one not
+ * It waits on while the hub is not reached, however long that is: a phone that
+ * waits is locked and put away while the person is at the other device, and
+ * what it showed still works as it is back. That adds nothing to what a code
+ * is good for. The hub keeps its ten minutes and drops it; one not
  * typed by then is over here too, the hub reached or not. The first run is the
  * only one ever answered. And once it is answered, only a round the hub took
  * part in ends the wait for the keys: they may be in the mailbox already.
@@ -249,8 +245,6 @@ export class PairingResponder {
   private reply: Bytes | null = null;
   /** Rounds the hub took no part in, in a row. */
   private misses = 0;
-  /** Since when, 0 while it answers. */
-  private missingSince = 0;
   private readonly serial = new Serial();
   private readonly pauses = new Pauses();
   private readonly answers = new Answers();
@@ -386,12 +380,10 @@ export class PairingResponder {
         try {
           await this.tick();
           this.misses = 0;
-          this.missingSince = 0;
           this.inTrouble(null);
         } catch (error) {
           const cause = pairingCause(error);
-          this.missingSince ||= (this.deps.now ?? Date.now)();
-          if (passing(cause) && (this.deps.now ?? Date.now)() - this.missingSince < (this.deps.graceMs ?? TRANSIENT_GRACE_MS)) {
+          if (passing(cause)) {
             this.misses++;
             console.warn(`pairing: ${cause}, still waiting: ${messageOf(error)}`);
             if (this.misses > 1 || Date.now() - from >= SAY_MS) this.inTrouble(cause);
