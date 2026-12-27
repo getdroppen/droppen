@@ -107,6 +107,7 @@ const INVENTORY: Record<string, Counts & { why: string }> = {
   "join-before.ts": { write: 2, why: "a phone that did not get in is what it was before the join: its device's notes and its kept session put back, once the accounts the join opened stopped" },
   "passkey-join.ts": { write: 2, why: "the tab's passkey sign-in, kept before the account opens (sessionStorage)" },
   "hosts.ts": { send: 1, why: "the page's own host's hub names, read before any account" },
+  "email-sign-in.ts": { send: 1, why: "whether the hub sends sign-in links, asked with no account" },
   "releases.ts": { send: 1, why: "the latest release, read with no account" },
   "waitlist.ts": { send: 1, why: "the waitlist, with no account" },
 };
@@ -143,6 +144,7 @@ const CACHE_INVENTORY: Record<string, { n: number; why: string }> = {
   },
   "lib/hub/machine-status.ts": { n: 1, why: "a status reader's default when handed none: openStatusReader hands it the account's (accountTransact)" },
   "features/cloud/hub-shell.ts": { n: 1, why: "the sweep's default when the shell is handed none: the page hands it the account's (cloud-app.tsx)" },
+  "features/cloud/cloud-app.tsx": { n: 1, why: "a sign-in on the page that signed out of another account first: unsealing the device cache, which that sign-out sealed" },
   "features/cloud/sign-out.ts": { n: 1, why: "a sign-out clearing the copies (cacheWipe, which seals them): forgetting, around the gates on purpose" },
   "features/sessions/feed-persist.ts": { n: 4, why: "the local app's own copy (never in cloud mode: keptHere), and its clearing of another user's" },
   "lib/auth.ts": { n: 5, why: "the local app's sign-in and sign-out: clearing and unsealing the device cache" },

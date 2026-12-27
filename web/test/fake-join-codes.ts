@@ -30,6 +30,7 @@ export class JoinHub extends FakeKeysHub {
       account: () => ({ id: this.account, email: "someone@example.test", verified: true }),
       full: (device) => this.state?.admin(device) !== undefined,
       inChain: (device) => this.state?.deviceRecord(device) !== undefined,
+      current: (device) => this.state?.device(device) !== undefined,
       proves: (_device, body) => {
         if (!this.askProof) return null;
         if (body.current_password == null && body.passkey == null) return "reauth_required";

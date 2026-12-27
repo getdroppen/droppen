@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CloudAccount } from "../src/lib/hub/account.js";
 import { CODE_PAIRING_WINDOW_MS, HubApiError } from "../src/lib/hub/api.js";
-import { pairingCause, PairingResponder, type ResponderState } from "../src/lib/hub/pairing.js";
+import { pairingCause, PairingResponder, type ResponderState, runCodeInitiator } from "../src/lib/hub/pairing.js";
 import { clearPairingResume, PAIRING_RESUME_KEY, pairingResume, signInAgainToPair } from "../src/features/cloud/sign-out.js";
 import { browserStorage, FakeKeysHub } from "./fake-keys-hub.js";
 import { MemoryStorage } from "./storage.js";
@@ -25,7 +25,7 @@ test.afterEach(() => {
   for (const r of made.splice(0)) r.stop();
 });
 
-function responderFor(b: CloudAccount, now?: () => number): PairingResponder {
+function responderFor(b: CloudAccount, now?: () => number, turnedAway?: (error: unknown) => boolean): PairingResponder {
   const r = new PairingResponder({
     api: b.api,
     token: b.session.token,
@@ -41,6 +41,7 @@ function responderFor(b: CloudAccount, now?: () => number): PairingResponder {
     pollMs: 1,
     chainRetries: 1,
     now,
+    turnedAway,
   });
   made.push(r);
   return r;
@@ -113,6 +114,47 @@ test("a code that lapses before anyone types it is `expired`; one too many open 
   const next = responderFor(b);
   await assert.rejects(next.startCode());
   assert.equal((next.state as { cause: string }).cause, "tooMany");
+});
+
+test("the hub turns the device away, not the pairing: wherever the pairing hears it, it ends without a word, and the app is told once", async () => {
+  const ends: AbortController[] = [];
+  for (const [code, refusal] of [["email_sign_in_off", "denied"], ["device_removed", "removed"]] as const) {
+    const refuse = () => Promise.reject(new HubApiError(403, code, "in the hub's own words"));
+    for (const at of ["mailbox", "openPairing", "postPairingMessage"] as const) {
+      const { a, b } = await twoDevices();
+      let told = 0;
+      b.onChange(() => void (b.refusal && told++));
+      const r = responderFor(b, undefined, (error) => b.turnedAway(error));
+      const kinds: string[] = [];
+      r.onState((s) => void kinds.push(s.kind));
+      if (at === "mailbox") b.api.mailbox = refuse;
+      if (at === "openPairing") {
+        b.api.openPairing = refuse;
+        await assert.rejects(r.startCode());
+      } else if (at === "postPairingMessage") {
+        b.api.postPairingMessage = refuse;
+        const typed = await r.startCode();
+        const [pairing] = await a.api.pairings(a.session.token);
+        const over = new AbortController();
+        ends.push(over);
+        void runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, signal: over.signal }, pairing!, typed).catch(() => undefined);
+      } else await r.startOffer();
+      const end = Date.now() + 2_000;
+      while (!b.refusal && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 2));
+      assert.equal(b.refusal, refusal, `${code} at ${at}`);
+      assert.equal(kinds.includes("failed"), false, `${code} at ${at}`);
+      assert.equal(told, 1);
+    }
+  }
+  for (const over of ends) over.abort();
+});
+
+test("an answer that says nothing of the device itself turns nobody away: not a 401, whose renewal decides, nor a busy hub", async () => {
+  const { b } = await twoDevices();
+  for (const error of [new HubApiError(401, "unauthorized", ""), new HubApiError(403, "pairing_window_closed", ""), new HubApiError(429, "rate", ""), new HubApiError(503, "unavailable", ""), new TypeError("Failed to fetch")]) assert.equal(b.turnedAway(error), false, String(error));
+  assert.equal(b.refusal, null);
+  assert.equal(b.turnedAway(new HubApiError(410, "account_deleted", "")), true);
+  assert.equal(b.refusal, "deleted");
 });
 
 test("a moment offline is waited through; offline for longer stops the pairing as `offline`", async () => {

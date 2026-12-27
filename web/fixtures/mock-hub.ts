@@ -52,6 +52,8 @@ export interface MockHubState {
   passkeys: hubComponents["schemas"]["PasskeyList"];
   /** The password that signs in (`null`: none was set in this page, so every sign-in with one is refused). */
   password: string | null;
+  /** Whether the hub sends links to sign in with (`email_sign_in`), as it says at `/.well-known/droppen-hub`. */
+  emailSignIn: boolean;
   keys: Map<string, hubComponents["schemas"]["KeyEntry"]>;
   mailbox: hubComponents["schemas"]["MailEntry"][];
   pairings: Map<string, MockPairingRecord>;
@@ -638,6 +640,43 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     return new Response(JSON.stringify(signedIn), { status: 200, headers: { "content-type": "application/json" } });
   });
 
+  // ---- Signing in with a link sent by e-mail (docs/hub-api/http.md "A link sent by e-mail")
+  // No mail goes anywhere here: a link's token says itself what becomes of it, `v1.preview-<what>.1.sample`.
+  const spentLinks = new Set<string>();
+  /** The one device a link's sign-in may register, by its login token. */
+  const linkLogins = new Map<string, "open" | "spent">();
+  const linkRefusal = (token: string): Response | null => {
+    if (!state.emailSignIn) return hubErrorResponse(403, { error: "email_sign_in_off", message: "this hub does not send sign-in links" });
+    if (token.startsWith("v1.preview-rate.")) return hubErrorResponse(429, { error: "rate", message: "too many tries", retry_after_ms: 57 * 60_000 });
+    if (token.startsWith("v1.preview-human.")) return hubErrorResponse(403, { error: "turnstile_required", message: "complete the human check first" });
+    const works = /^v1\.preview-(?:ok|another|added)[^.]*\./.test(token) && !spentLinks.has(token);
+    return works ? null : hubErrorResponse(404, { error: "sign_in_link_invalid", message: "this link does not work any more: ask for a new one" });
+  };
+  router.on("post", "/v1/login/email", () => ({ expires_in_ms: 15 * 60_000 }), { successStatus: 202 });
+  router.onRaw("post", "/v1/login/email/look", async ({ request }) => {
+    const { token } = (await request.json()) as hubComponents["schemas"]["LinkToken"];
+    const link: hubComponents["schemas"]["LinkOf"] = { email: token.startsWith("v1.preview-another") ? "riley@example.test" : state.email.address, expires_in_ms: 14 * 60_000 };
+    return linkRefusal(token) ?? new Response(JSON.stringify(link), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  router.onRaw("post", "/v1/login/email/redeem", async ({ request }) => {
+    const { token } = (await request.json()) as hubComponents["schemas"]["LinkToken"];
+    const refused = linkRefusal(token);
+    if (refused) return refused;
+    spentLinks.add(token);
+    const login = `preview-link-${spentLinks.size}`;
+    linkLogins.set(login, token.startsWith("v1.preview-added") ? "spent" : "open");
+    tellSignInChange({ id: nextChangeId++, at_ms: Date.now(), kind: "email_link_used", label: null, device: null });
+    const signedIn: hubComponents["schemas"]["SignedIn"] = {
+      account: state.account,
+      email_verified: true,
+      expires_ms: Date.now() + 600_000,
+      known_client: null,
+      token: login,
+      verification: "required",
+    };
+    return new Response(JSON.stringify(signedIn), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
   const passkeyOptions = (allow: readonly string[]): hubComponents["schemas"]["ChallengeOptions"] => ({
     challenge: "cHJldmlldy1jaGFsbGVuZ2U",
     options: {
@@ -666,7 +705,13 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     return new Response(JSON.stringify(session), { status: 200, headers: { "content-type": "application/json" } });
   });
 
-  router.on("post", "/v1/devices", ({ body }) => {
+  router.onRaw("post", "/v1/devices", async ({ request }) => {
+    const body = (await request.json()) as hubComponents["schemas"]["NewDevice"];
+    const login = /^Bearer (preview-link-\d+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+    if (login && linkLogins.get(login) === "spent") {
+      return hubErrorResponse(409, { error: "sign_in_link_used", message: "this sign-in link has added its one device already, or was cancelled: ask for a new link" });
+    }
+    if (login) linkLogins.set(login, "spent");
     const id = `d-preview-${nextDeviceSeq++}`;
     state.devices.push({
       id,
@@ -680,7 +725,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
       ua_label: "Mac · Chrome",
     });
     broadcastText(JSON.stringify({ t: "device_registered", device: id, created_ms: Date.now() }));
-    return { device: id };
+    return new Response(JSON.stringify({ device: id }), { status: 200, headers: { "content-type": "application/json" } });
   });
 
   router.on("delete", "/v1/devices/{id}", ({ params }) => {
@@ -914,6 +959,11 @@ export function createMockHub(state: MockHubState): MockHubHandle {
 
     if (!state.hubOnline) {
       throw new TypeError("Failed to fetch: preview hub is offline");
+    }
+
+    // What the hub says of itself (not one of its API's own routes).
+    if (url.pathname === "/.well-known/droppen-hub" && method === "GET") {
+      return new Response(JSON.stringify({ origin: PREVIEW_HUB_ORIGIN, app: null, site: null, ...(state.emailSignIn ? { email_sign_in: true } : {}) }), { status: 200, headers: { "content-type": "application/json" } });
     }
 
     if (url.pathname === "/v1/releases/latest" && method === "GET") {

@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { CheckIcon, CircleNotchIcon, CopyIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, CheckIcon, CircleNotchIcon, CopyIcon } from "@phosphor-icons/react";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -84,6 +84,10 @@ export function errorText(error: unknown): string {
       return t("too many new devices are waiting to be added to this account: add them from a device already in it, or try again in {{n}} minutes", { n: Math.round(CODE_PAIRING_WINDOW_MS / 60_000) });
     case "tooManyEnrollments":
       return t("too many devices are being added at once: finish adding them, or let them lapse, then try again");
+    case "signInLinkUsed":
+      return t("this link was used to add a browser already");
+    case "emailSignInOff":
+      return t("Signing in by e-mail is switched off for now. Sign in another way.");
     case "pairingWindowClosed":
       return t("this browser signed in too long ago to make a code: sign in again, or use the QR code");
     case "tooManyPairings":
@@ -411,6 +415,19 @@ export function Tabs<T extends string>({ value, options, onChange }: { value: T;
         </button>
       ))}
     </div>
+  );
+}
+
+/** A question few people have, folded until they ask it. */
+export function Fold({ question, children, testId }: { question: string; children: ReactNode; testId?: string }) {
+  return (
+    <details data-testid={testId} className="group/fold text-xs leading-5 text-muted">
+      <summary className="flex min-h-7 cursor-pointer list-none items-center gap-1.5 select-none hover:text-fg max-md:min-h-11 [&::-webkit-details-marker]:hidden">
+        <CaretRightIcon aria-hidden="true" className="size-3 shrink-0 transition-transform group-open/fold:rotate-90" />
+        {question}
+      </summary>
+      <p className="pt-1 pb-2">{children}</p>
+    </details>
   );
 }
 

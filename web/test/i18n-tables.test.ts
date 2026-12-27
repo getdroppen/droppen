@@ -20,6 +20,7 @@ import { sourceFiles } from "./screen-text.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { ja } from "../src/i18n/ja.js";
+import { emailSignInJa, emailSignInZhCN, emailSignInZhTW } from "../src/i18n/email-sign-in.js";
 import langCloudJa from "../src/i18n/lang-cloud-ja.js";
 import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
 import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
@@ -46,6 +47,7 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cross-device": crossDeviceZhCN,
     link: linkZhCN,
     "cloud-devices": cloudDevicesZhCN,
+    "email-sign-in": emailSignInZhCN,
     "phone-join": phoneJoinZhCN,
     "sign-out": signOutZhCN,
     updates: updatesZhCN,
@@ -59,6 +61,7 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cross-device": crossDeviceZhTW,
     link: linkZhTW,
     "cloud-devices": cloudDevicesZhTW,
+    "email-sign-in": emailSignInZhTW,
     "phone-join": phoneJoinZhTW,
     "sign-out": signOutZhTW,
     updates: updatesZhTW,
@@ -72,6 +75,7 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cross-device": crossDeviceJa,
     link: linkJa,
     "cloud-devices": cloudDevicesJa,
+    "email-sign-in": emailSignInJa,
     "phone-join": phoneJoinJa,
     "sign-out": signOutJa,
     updates: updatesJa,

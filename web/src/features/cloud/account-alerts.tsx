@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { blockedByHold } from "./add-device";
+import { openMyDevices } from "./devices-nav";
 import { ReportLines } from "./rotation-report";
 import { ClockSkewBanner } from "./clock-skew-screen";
 import { useAccountVersion } from "./context";
@@ -58,7 +59,7 @@ export function AccountAlerts({
       <PendingRecoveryBanner account={account} link={link} />
       {where !== "account" && <ChainAlerts account={account} link={link} />}
       {where !== "account" && <RegisteredDeviceAlerts account={account} link={link} />}
-      <SignInChangeAlerts account={account} link={link} onReview={onReview} />
+      <SignInChangeAlerts account={account} link={link} onReview={onReview} onDevices={where === "devices" ? undefined : () => openMyDevices()} />
       {where !== "bar" && <VerifyEmailBanner account={account} />}
       {where === "devices" && <PlanBanner account={account} link={link} />}
       {where !== "bar" && <AccountNotices account={account} link={link} />}
