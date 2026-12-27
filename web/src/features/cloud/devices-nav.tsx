@@ -1,8 +1,9 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { SquaresFourIcon, UserCircleIcon } from "@phosphor-icons/react";
+import { type Icon, SquaresFourIcon, UserCircleIcon } from "@phosphor-icons/react";
 import { goPublic } from "@/features/landing/route";
 import { hubShell } from "@/features/machines/shells";
-import { ACCOUNT_PATH, askedPlace, askRemoval, DEVICES_PATH, isAccountPath } from "./devices-route";
+import { ACCOUNT_PATH, askedPlace, askPassword, askRemoval, browserAsked, DEVICES_PATH, isAccountPath } from "./devices-route";
 
 /**
  * Go to 「我的设备」 — scrolled to the element `anchor` names (the relay
@@ -35,6 +36,47 @@ export function removePasskeyThere(credHash: string): void {
   openAccount();
 }
 
+/** Over to the account's settings, with the password form open; once it is set, on to {@link openAddBrowser}. */
+export function setPasswordThere(): void {
+  askPassword();
+  openAccount();
+}
+
+/** How often {@link openAddBrowser} asked, so the page opens afresh each time. */
+let asks = 0;
+
+/**
+ * Over to 「我的设备」 with 「添加浏览器或手机」 open, from anywhere on the
+ * page: on the code (`mode`), about the new device `device`, or on what
+ * suits this device. Adding it is as ever: its code or QR code, then the
+ * fingerprints compared.
+ */
+export function openAddBrowser(ask: { mode?: "code"; device?: string } = {}): void {
+  asks += 1;
+  browserAsked.set({ n: asks, ...ask });
+  openMyDevices();
+}
+
+/** A place's name in a sentence, its button's icon before it (never on the line above). */
+function Place({ icon: PlaceIcon, children }: { icon: Icon; children?: ReactNode }) {
+  return (
+    <span className="whitespace-nowrap">
+      <PlaceIcon className="mr-0.5 inline size-3.5 align-[-0.1875rem]" />
+      {children}
+    </span>
+  );
+}
+
+/**
+ * For a text that sends a person to one of the bar's two places (`<Trans
+ * components={BAR_PLACES}>`): the name with its button's icon, because on a
+ * phone the bar has room for the icon alone, so that is what they look for.
+ */
+export const BAR_PLACES = {
+  devices: <Place icon={SquaresFourIcon} />,
+  account: <Place icon={UserCircleIcon} />,
+};
+
 /** The bar's way to the account's settings: 「账户」. */
 export function AccountButton() {
   const { t } = useTranslation();
@@ -44,7 +86,7 @@ export function AccountButton() {
       data-testid="account-settings"
       onClick={() => openAccount()}
       className="flex h-5 items-center gap-1 rounded-sm px-1.5 text-muted hover:bg-hover hover:text-fg"
-      title={t("account settings")}
+      title={t("my account")}
     >
       <UserCircleIcon className="size-3" />
       <span className="max-sm:hidden">{t("my account")}</span>

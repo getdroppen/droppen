@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useTimeout } from "usehooks-ts";
 import { formatCountdown } from "@/lib/format";
 import { useTicker } from "@/lib/ticker";
-import { ArrowSquareOutIcon, ArrowsClockwiseIcon, CheckIcon, CircleNotchIcon, ColumnsIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
+import { ArrowSquareOutIcon, ArrowsClockwiseIcon, CheckIcon, CircleNotchIcon, ColumnsIcon, DownloadSimpleIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { hostRefusalText } from "@/api/errors";
 import { cn } from "@/lib/cn";
 import { type EnrollCode, formatEnrollCode } from "@/lib/e2e";
@@ -22,9 +22,11 @@ import { publicHref } from "@/features/landing/route";
 import { agentHub, appHost } from "@/lib/hub/hosts";
 import { hubShell, useShellMachines } from "@/features/machines/shells";
 import { addHostByCode } from "@/features/link/add-host";
+import { isPhone } from "./is-phone";
 import { type NewHost, partnerFor, watchNewHost } from "./onboarding";
 import { FirstMachineNote, LimitNote, useMe } from "./plan";
 import { makeSideBySide, shellScreenMaker, SideBySideError } from "./side-by-side";
+import { canShare, ShareButton } from "./share";
 import { CopyButton, ErrorLine, errorText, Note, primary, quiet, secondary } from "./ui";
 
 /*
@@ -193,6 +195,8 @@ export function CodeRoundView({
   now?: number;
 }) {
   const { t } = useTranslation();
+  // On a phone the command has to reach another device: the system's share sheet, where there is one.
+  const [share, setShare] = useState(() => isPhone() && canShare());
   const ticking = state.kind === "waiting" && fixedNow === undefined;
   const clock = useTicker(1000, ticking);
   const now = fixedNow ?? clock;
@@ -229,14 +233,26 @@ export function CodeRoundView({
   return (
     <div data-testid="enroll-code" data-state={state.kind} className="grid md:grid-cols-2">
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
-        <p className="text-xs leading-5 text-muted">{t("For a Linux server, or any device with no browser: it joins your account from its command line.")}</p>
+        <p className="text-xs leading-5 text-muted">{t("For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line.")}</p>
         <CapsLabel>{t("01 · on that device, run")}</CapsLabel>
         <code data-testid="enroll-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
           {command}
         </code>
-        <div className="flex">
-          <CopyButton text={command} label={t("copy command")} />
-        </div>
+        {share ? (
+          <>
+            <div className="flex flex-wrap gap-2">
+              <ShareButton text={command} title={t("Set up Droppen")} label={t("share command")} testId="enroll-share" onFailed={() => setShare(false)} />
+              <CopyButton text={command} label={t("copy command")} />
+            </div>
+            <p data-testid="enroll-share-note" className="text-2xs leading-4 text-muted">
+              {t("Send it only to yourself: until it is used, whoever runs it adds their device to your account.")}
+            </p>
+          </>
+        ) : (
+          <div className="flex">
+            <CopyButton text={command} label={t("copy command")} />
+          </div>
+        )}
         <p className="text-2xs leading-4 text-muted">
           {t("Already installed there with our install script? Run this command: it updates Droppen, joins your account, keeps your data, and restarts the service.")}
         </p>
@@ -338,7 +354,10 @@ export type GuideMode = "guide" | "code";
  *    that runs AI in the account, 「放进同一个屏幕」 makes a screen with both
  *    on the main device and opens it (`side-by-side.ts`).
  *
- * The one-time code for its command line stays, second (`AddMachine`). A
+ * The one-time code for its command line (`AddMachine`) stands beside them,
+ * of the same weight and with who it is for: Linux, a server, or a device
+ * whose browser the person would rather not sign in on. On a phone it comes
+ * first: its command is what a phone can send to that device. A
  * device that runs AI is never a full device (review D1: the chain keeps it
  * so, and nothing here says so); on an account upgraded to chain v3, only
  * while the hub takes v3 entries (it gates new hosts).
@@ -378,19 +397,21 @@ export function AddComputer({
   if (mode === "code") return <AddMachine account={account} link={link} origin={origin} onDone={onDone} />;
   if (watch.kind === "ready") return <NewDeviceReady account={account} added={watch.info} machines={machines} onDone={onDone} />;
   const hub = otherHub(agentHub(origin)) ? agentHub(origin) : null;
-  const pad = "flex min-w-0 flex-col gap-3 px-6 py-5 max-md:px-4";
+  const step = "flex min-w-0 flex-col gap-3 px-6 py-4 max-md:px-4";
   // The App, as it signs itself in (`APP_SIGN_IN_AVAILABLE`; off, in a preview, the background install): this guide is how a device joins the account.
   const viaApp = availability.app && availability.appSignIn;
-  return (
-    <div data-testid="add-computer" data-step={watch.kind}>
-      {(full || blocked) && (
-        <div className="flex flex-col gap-2 border-b border-border px-6 py-3 max-md:px-4">
-          {full && <LimitNote hit={full} />}
-          {blocked && <V3Pending waiting={me?.view?.chainV3?.waiting ?? []} blocker={v3Blocker(me?.view)} />}
-        </div>
-      )}
-      <ol className="grid md:grid-cols-3">
-        <li data-testid="add-step-install" data-app={viaApp} className={cn(pad, "border-border max-md:border-b md:border-r")}>
+  // On a phone, the way that asks least of the device it is for comes first: one command to send there, nothing to sign in to.
+  const codeFirst = isPhone();
+  // The rule between the two is the second one's: at its left, or above it where they stand one over the other.
+  const second = "border-border md:border-l max-md:border-t";
+  const appWay = (
+    <section key="app" data-testid="add-way-app" className={cn("flex min-w-0 flex-col", codeFirst && second)}>
+      <WayHead
+        title={viaApp ? t("With the Droppen App") : t("From its own page")}
+        who={t("For a Mac or a Linux desktop. You sign in to Droppen in a browser on that device.")}
+      />
+      <ol className="flex flex-col">
+        <li data-testid="add-step-install" data-app={viaApp} className={step}>
           {viaApp ? (
             <>
               <CapsLabel>{t("01 · install the Droppen App on that device")}</CapsLabel>
@@ -442,7 +463,7 @@ export function AddComputer({
             </>
           )}
         </li>
-        <li data-testid="add-step-sign-in" className={cn(pad, "border-border max-md:border-b md:border-r")}>
+        <li data-testid="add-step-sign-in" className={step}>
           <CapsLabel>{viaApp ? t("02 · in the App, click Sign in to Droppen") : t("02 · on its page, sign in to Droppen")}</CapsLabel>
           <p className="text-xs leading-5 text-muted">
             {viaApp
@@ -469,7 +490,7 @@ export function AddComputer({
               </p>
             ))}
         </li>
-        <li data-testid="add-step-wait" className={pad}>
+        <li data-testid="add-step-wait" className={step}>
           <CapsLabel>{t("03 · it comes online here")}</CapsLabel>
           <p data-testid="add-waiting" className="flex items-center gap-2 text-xs text-fg">
             <CircleNotchIcon className="size-3 shrink-0 animate-spin text-faint" />
@@ -480,6 +501,42 @@ export function AddComputer({
           <p className="text-2xs leading-4 text-muted">{t("Keep this page open: it notices the new device by itself.")}</p>
         </li>
       </ol>
+    </section>
+  );
+  const codeWay = (
+    <section key="code" data-testid="add-way-code" className={cn("flex min-w-0 flex-col", !codeFirst && second)}>
+      <WayHead
+        title={t("With a one-time code")}
+        who={t("For Linux, a server, or any device whose browser you would rather not sign in on.")}
+      />
+      <div className={step}>
+        <p className="text-xs leading-5 text-muted">
+          {t("You get one command to run in that device's terminal. It installs Droppen and joins your account: no browser and no sign-in there.")}
+        </p>
+        <button
+          type="button"
+          className={cn(secondary, "self-start max-md:min-h-11 max-md:w-full")}
+          disabled={blocked}
+          onClick={() => setMode("code")}
+          data-testid="add-computer-code"
+        >
+          <TerminalWindowIcon className="size-3.5" />
+          {t("show a one-time code")}
+        </button>
+        <p className="text-2xs leading-4 text-muted">{t("The code works once, within 10 minutes.")}</p>
+      </div>
+    </section>
+  );
+  return (
+    <div data-testid="add-computer" data-step={watch.kind}>
+      {(full || blocked) && (
+        <div className="flex flex-col gap-2 border-b border-border px-6 py-3 max-md:px-4">
+          {full && <LimitNote hit={full} />}
+          {blocked && <V3Pending waiting={me?.view?.chainV3?.waiting ?? []} blocker={v3Blocker(me?.view)} />}
+        </div>
+      )}
+      {/* Two ways of the same weight, side by side, the App's steps the wider; one above the other where it is narrow. The code's first on a phone or a tablet. */}
+      <div data-testid="add-ways" className={cn("grid", codeFirst ? "md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" : "md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>{codeFirst ? [codeWay, appWay] : [appWay, codeWay]}</div>
       <div data-testid="add-server" className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
         <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-2xs leading-4 text-muted">
           <span className="font-medium text-fg">{t("Server or running in the background?")}</span>
@@ -491,15 +548,21 @@ export function AddComputer({
           <a href={publicHref(downloadHref("linux"))} target="_blank" rel="noopener" data-testid="add-server-linux" className="text-fg underline underline-offset-2 hover:no-underline">
             {t("Linux server")}
           </a>
-          <span data-testid="add-code-for">{t("— no browser on it? Add it with a one-time code:")}</span>
         </p>
-        <button type="button" className={quiet} disabled={blocked} onClick={() => setMode("code")} data-testid="add-computer-code">
-          {t("show a one-time code")}
-        </button>
         <button type="button" className={quiet} onClick={onDone}>
           {t("cancel")}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** A way's head: what it is, and who it is for. */
+function WayHead({ title, who }: { title: string; who: string }) {
+  return (
+    <div className="flex flex-col gap-0.5 px-6 pt-5 max-md:px-4">
+      <h3 className="text-[13px] leading-5 font-semibold text-fg">{title}</h3>
+      <p className="text-xs leading-5 text-muted">{who}</p>
     </div>
   );
 }

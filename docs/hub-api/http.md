@@ -1144,14 +1144,19 @@ changed, 10–1024 bytes, after the proof above. Hashed like a sign-up's
 (argon2id, the same per-address and per-network slots, which wait rather
 than refuse). From then on the e-mail and this password sign in, under the
 login's lockout, backoffs and Turnstile rules as any password does.
+Whoever signed in before and is not in the chain is out: every login
+session, and every registered device still waiting to be added (its
+sessions, mail and open pairing with it; asking for a session again is
+`403 device_removed`). Signing in registers it afresh. Devices in the
+chain keep their sessions.
 Errors: `400 bad_request`, `403 not_a_full_device | email_unverified |
 reauth_required | reauth_failed`, `429 rate`.
 
 #### `DELETE /v1/password` — requires a current full device
 `{current_password? | passkey?}` → `{password: false}`: the account signs
 in with its passkeys only (a password login then answers exactly like a
-wrong password), after the proof above. Refused without a passkey (`409
-last_credential`). Errors: `403 not_a_full_device | email_unverified |
+wrong password), after the proof above. It signs out what setting one
+does. Refused without a passkey (`409 last_credential`). Errors: `403 not_a_full_device | email_unverified |
 reauth_required | reauth_failed`, `409 last_credential`, `429 rate`.
 
 ### `DELETE /v1/account` — requires a current full device

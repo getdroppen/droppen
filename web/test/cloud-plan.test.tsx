@@ -324,7 +324,7 @@ test("the offline copy's notice says so when the cloud storage is full", () => {
   assert.ok(html.includes("云端存储已满：设备在线时一切照常，离线副本停在 "));
 });
 
-test("a device registered with the password is an alert until “that was me”, and only while it matters", () => {
+test("a device that signed in is an alert until it is added or put away, and only while it matters; neither button reads as letting it in", () => {
   const now = 10 * DAY_MS;
   const seen = [
     { device: "d-new", createdMs: now - 60_000 },
@@ -337,12 +337,21 @@ test("a device registered with the password is an alert until “that was me”,
   assert.deepEqual(alerts.map((a) => a.device), ["d-new"], "not this device, not one in the chain, not a dismissed or stale one");
   const html = draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />);
   assert.match(html, /data-testid="registered-devices"/);
-  assert.ok(html.includes("A new device signed in with your password (d-new, "));
-  assert.ok(html.includes("If it was not you, change your password."));
-  assert.ok(html.includes(">that was me<"));
-  assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, "zh-CN").includes("有新设备用你的密码登录了（d-new，"));
-  assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, "zh-TW").includes("有新裝置用你的密碼登入了（d-new，"));
-  assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, "ja").includes("新しいデバイスがあなたのパスワードでサインインしました（d-new、"));
+  assert.ok(html.includes("A new device signed in to your account (d-new, "));
+  assert.ok(html.includes("It can read nothing until you add it."), "putting the line away is no approval, and it says so");
+  assert.ok(html.includes("If it was not you, do not add it, and change your password."));
+  assert.match(html, /data-testid="registered-hide"[^>]*>hide this</);
+  assert.doesNotMatch(html, /that was me/);
+  assert.doesNotMatch(html, /data-testid="registered-add"/, "nothing to add it with on a device that cannot add one");
+  const adds = draw(<RegistrationList alerts={alerts} onAdd={() => undefined} onDismiss={() => undefined} />);
+  assert.match(adds, /data-testid="registered-add"[^>]*>add it<[\s\S]*data-testid="registered-hide"[^>]*>hide this</);
+  for (const [lng, said] of [
+    ["zh-CN", "有新设备登录了你的账号（d-new，"],
+    ["zh-TW", "有新裝置登入了你的帳號（d-new，"],
+    ["ja", "新しいデバイスがあなたのアカウントにサインインしました（d-new、"],
+  ] as const) {
+    assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, lng).includes(said), lng);
+  }
   assert.equal(draw(<RegistrationList alerts={[]} onDismiss={() => undefined} />), "");
 
   // Anti-spoofing (H1): an off-chain device registered with the password NEVER displays its self-reported /v1/me uaLabel.
@@ -370,15 +379,20 @@ test("a device registered with the password is an alert until “that was me”,
   store.view = view;
   store.control({ t: "device_registered", device: "d-new", created_ms: Date.now() - 60_000 });
   for (const [lng, expected] of [
-    ["en", "A new device signed in with your password (d-new, "],
-    ["zh-CN", "有新设备用你的密码登录了（d-new，"],
-    ["zh-TW", "有新裝置用你的密碼登入了（d-new，"],
-    ["ja", "新しいデバイスがあなたのパスワードでサインインしました（d-new、"],
+    ["en", "A new device signed in to your account (d-new, "],
+    ["zh-CN", "有新设备登录了你的账号（d-new，"],
+    ["zh-TW", "有新裝置登入了你的帳號（d-new，"],
+    ["ja", "新しいデバイスがあなたのアカウントにサインインしました（d-new、"],
   ] as const) {
     const rendered = draw(<RegisteredDeviceAlerts account={fakeAccount} link={fakeLink} />, lng);
     assert.ok(rendered.includes(expected), `${lng}: ${rendered}`);
     assert.ok(!rendered.includes("Windows · Firefox"), `${lng}: off-chain registration must never show self-reported UA`);
+    assert.ok(!rendered.includes('data-testid="registered-add"'), "this device manages nothing: it cannot add one");
   }
+  const full = { ...fakeAccount, isAdmin: true } as CloudAccount;
+  meStore(full, fakeLink).view = view;
+  meStore(full, fakeLink).control({ t: "device_registered", device: "d-new", created_ms: Date.now() - 60_000 });
+  assert.ok(draw(<RegisteredDeviceAlerts account={full} link={fakeLink} />).includes('data-testid="registered-add"'), "a full device can");
   const resolved = resolveAccountDeviceNames({ meDevices: view.devices, chain: fakeAccount.chain });
   assert.equal(resolved.get("d-me"), "Mac · Safari");
   assert.equal(resolved.has("d-new"), false, "off-chain device never receives a /v1/me UA label");

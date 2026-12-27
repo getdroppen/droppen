@@ -16,7 +16,6 @@ export const onboardingJa: Record<string, string> = {
   "Install it with one line:": "コマンド 1 行でインストール：",
   "Mac in the background": "Mac のバックグラウンド",
   "Linux server": "Linux サーバー",
-  "— no browser on it? Add it with a one-time code:": "ブラウザがなければ、ワンタイムコードで追加：",
   "01 · install Droppen on that device": "01 · そのデバイスに Droppen をインストール",
   "On the Mac or Linux device your AI runs on, open a terminal and run:": "AI を動かす Mac または Linux デバイスでターミナルを開き、次を実行します：",
   "download page": "ダウンロードページ",
@@ -101,10 +100,24 @@ export const onboardingJa: Record<string, string> = {
   "Droppen is not on that device yet?": "そのデバイスにまだ Droppen が入っていない場合は",
 
   // The one-time code
-  "For a Linux server, or any device with no browser: it joins your account from its command line.": "Linux サーバーなど、ブラウザのないデバイス向けです。コマンドラインからアカウントに加わります。",
   "The code expires in {{time}}.": "コードの有効期限まであと {{time}}。",
   "Keep this page open: it is what adds the device once the command runs there.": "このページは開いたままにしてください。そのデバイスでコマンドを実行すると、このページが追加を完了します。",
   "This code has expired.": "このコードは有効期限が切れました。",
   "No device used it in time. Get a new code, and run the new command on that device.": "時間内に使ったデバイスはありませんでした。新しいコードを取得し、そのデバイスで新しいコマンドを実行してください。",
   "new code": "新しいコード",
+
+  // Two ways side by side: the App, or a one-time code
+  "With the Droppen App": "Droppen アプリで",
+  "From its own page": "そのデバイスのページから",
+  "For a Mac or a Linux desktop. You sign in to Droppen in a browser on that device.": "Mac や Linux デスクトップ向け。そのデバイスのブラウザで Droppen にサインインします。",
+  "With a one-time code": "ワンタイムコードで",
+  "For Linux, a server, or any device whose browser you would rather not sign in on.": "Linux、サーバー、またはブラウザでサインインしたくないデバイス向け。",
+  "You get one command to run in that device's terminal. It installs Droppen and joins your account: no browser and no sign-in there.":
+    "そのデバイスのターミナルで実行するコマンドが 1 つ表示されます。Droppen をインストールしてアカウントに加わるので、そちらでブラウザもサインインも必要ありません。",
+  "The code works once, within 10 minutes.": "コードは 10 分以内に 1 回だけ使えます。",
+  "For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line.":
+    "Linux、サーバー、またはブラウザでサインインしたくないデバイス向けです。コマンドラインからアカウントに加わります。",
+  "share command": "コマンドを共有",
+  "Send it only to yourself: until it is used, whoever runs it adds their device to your account.": "自分にだけ送ってください。使われるまでは、実行した人のデバイスがあなたのアカウントに加わります。",
+  "A server, or rather not sign in to Droppen in its browser?": "サーバーの場合や、そのブラウザで Droppen にサインインしたくない場合は",
 };

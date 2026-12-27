@@ -41,15 +41,18 @@ import { cn } from "@/lib/cn";
 import { formatMoment } from "@/lib/format";
 import { credentialHash, hex } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
-import { type AccountPasskey, HubApiError, PASSWORD_MIN_CHARS, type Proof, type Reauth, SIGNUP_CONFIG, type SignInMethods } from "@/lib/hub/api";
+import { type AccountPasskey, HubApiError, type Reauth, SIGNUP_CONFIG, type SignInMethods } from "@/lib/hub/api";
 import type { HubLink } from "@/lib/hub/link";
-import { fromBase64Url, pageCredentials, passkeyAdd, passkeyCancelled, passkeyPrf, passkeyReauth, signalUnknownCredential } from "@/lib/hub/passkey";
+import { waitingDevices } from "@/lib/hub/plan";
+import { fromBase64Url, pageCredentials, passkeyAdd, passkeyCancelled, passkeyPrf, signalUnknownCredential } from "@/lib/hub/passkey";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Switch } from "@/components/ui/switch";
 import { AccountAlerts } from "./account-alerts";
 import { useAccountVersion } from "./devices";
-import { askRemoval, takeAskedRemoval } from "./devices-route";
+import { openAddBrowser } from "./devices-nav";
+import { askRemoval, takeAskedPassword, takeAskedRemoval } from "./devices-route";
 import { AccountName, openMyDevices } from "./my-devices";
+import { PasswordForm, RemovePassword, useProof } from "./password-settings";
 import { useMe } from "./plan";
 import { RecoveryWords } from "./recovery";
 import { SignOutChoice } from "./sign-out-dialog";
@@ -98,7 +101,7 @@ export function AccountScreen({ account, link }: { account: CloudAccount; link: 
 }
 
 /** What the page edits at a time (one form open, so one primary action on the page). */
-type Editing = { kind: "add" } | { kind: "password" } | { kind: "removePassword" } | { kind: "rename"; id: string } | { kind: "remove"; id: string } | { kind: "words" } | { kind: "delete" } | null;
+type Editing = { kind: "add" } | { kind: "password"; forDevice?: boolean } | { kind: "removePassword" } | { kind: "rename"; id: string } | { kind: "remove"; id: string } | { kind: "words" } | { kind: "delete" } | null;
 
 /** The settings, with the account's sign-in methods read from the hub. */
 export function AccountPanel({ account, link, onWords }: { account: CloudAccount; link: HubLink; onWords: (words: string[]) => void }) {
@@ -141,7 +144,14 @@ export function AccountPanel({ account, link, onWords }: { account: CloudAccount
       rpId={rpId}
       holdDays={holdDays}
       token={token}
-      onChanged={() => void reload()}
+      waiting={waitingDevices(me?.registrations() ?? [], { self: account.deviceId, inChain: (id) => account.chain?.deviceRecord?.(id) !== undefined, now: Date.now() }).map((r) => r.device)}
+      onChanged={(password) => {
+        void reload();
+        // Said at once: the page this goes on to offers a password only while there is none.
+        if (password !== undefined) me?.passwordNow(password);
+        // What the other pages say of the ways to sign in (`credentials`).
+        me?.refresh().catch((error: unknown) => console.warn("cloud: /v1/me after a sign-in change:", error));
+      }}
       onWords={onWords}
     />
   );
@@ -158,8 +168,10 @@ export function AccountSettings({
   rpId,
   holdDays = null,
   token,
+  waiting,
   onChanged,
   onWords,
+  onPasswordForDevice = () => openAddBrowser(),
 }: {
   account: CloudAccount;
   email: string | null;
@@ -172,8 +184,13 @@ export function AccountSettings({
   /** For how many days a deleted account's address cannot sign up again (`null`: not said). */
   holdDays?: number | null;
   token: string;
-  onChanged: () => void;
+  /** The devices signed in and not added yet (their ids): a change of the password signs them out. */
+  waiting?: readonly string[];
+  /** The ways to sign in changed here; `password`: whether there is one now, where that is what changed. */
+  onChanged: (password?: boolean) => void;
   onWords: (words: string[]) => void;
+  /** The password asked for so that another device can sign in (`askPassword`) is there: on to adding that device. */
+  onPasswordForDevice?: () => void;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState<Editing>(null);
@@ -182,10 +199,21 @@ export function AccountSettings({
   const canAdd = manager && webauthn && !!rpId && methods !== null && methods.passkeys.length < methods.max;
   // Sent here to remove one passkey (a device that joined with it was not the person's: `passkey-join.tsx`): its removal, open.
   const [asked, setAsked] = useState<string | null>(null);
+  // Sent here to set the first password, for a device without one of the account's passkeys (`askPassword`): its form, open.
+  const [askedPassword, setAskedPassword] = useState(false);
   useEffect(() => {
     const removal = takeAskedRemoval();
     if (removal) setAsked(removal);
+    if (takeAskedPassword()) setAskedPassword(true);
   }, []);
+  useEffect(() => {
+    if (!askedPassword || !methods || !manager) return;
+    setAskedPassword(false);
+    // Set meanwhile (another tab, another device): nothing to do here any more.
+    if (methods.password) onPasswordForDevice();
+    // A browser that cannot set one opens no form: the row says why.
+    else if (editing === null && canSetPassword(methods, webauthn)) setEditing({ kind: "password", forDevice: true });
+  }, [askedPassword, methods, manager, webauthn, editing, onPasswordForDevice]);
   useEffect(() => {
     if (!asked || !methods || !manager) return;
     const p = methods.passkeys.find((k) => hashes.get(k.id) === asked);
@@ -241,7 +269,7 @@ export function AccountSettings({
           )
         ) : (
           <>
-            <PasswordRow account={account} token={token} methods={methods} manager={manager} webauthn={webauthn} editing={editing} setEditing={setEditing} onChanged={onChanged} />
+            <PasswordRow account={account} token={token} methods={methods} manager={manager} webauthn={webauthn} waiting={waiting} editing={editing} setEditing={setEditing} onChanged={onChanged} onForDevice={onPasswordForDevice} />
             <div className="flex h-10 items-center gap-2 border-t border-border px-6 max-md:px-4">
               <span className="text-xs font-medium text-fg">{t("passkeys")}</span>
               <span className="font-mono text-2xs text-faint tabular-nums">
@@ -390,7 +418,7 @@ function JoinExplainer() {
   return (
     <p data-testid="join-explainer" className="border-t border-border px-6 py-3 text-2xs leading-4 text-faint max-md:px-4">
       {t(
-        "“New devices can join”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.",
+        "“New devices can join with it”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.",
       )}
     </p>
   );
@@ -398,37 +426,56 @@ function JoinExplainer() {
 
 // ------------------------------------------------------------ the password
 
+/** Whether this browser can set the password: a first one takes one of the account's passkeys, changing it the password itself. */
+const canSetPassword = (methods: SignInMethods, webauthn: boolean) => methods.password || (webauthn && methods.passkeys.length > 0);
+
 function PasswordRow({
   account,
   token,
   methods,
   manager,
   webauthn,
+  waiting,
   editing,
   setEditing,
   onChanged,
+  onForDevice,
 }: {
   account: CloudAccount;
   token: string;
   methods: SignInMethods;
   manager: boolean;
   webauthn: boolean;
+  waiting?: readonly string[];
   editing: Editing;
   setEditing: (e: Editing) => void;
-  onChanged: () => void;
+  onChanged: (password?: boolean) => void;
+  onForDevice: () => void;
 }) {
   const { t } = useTranslation();
   const hasPasskey = methods.passkeys.length > 0;
+  const settable = canSetPassword(methods, webauthn);
   const open = editing?.kind === "password";
+  const forDevice = editing?.kind === "password" && editing.forDevice === true;
   const removing = editing?.kind === "removePassword";
   return (
     <div data-testid="password-row">
       <SettingRow
         title={t("password")}
         text={
-          methods.password
-            ? t("Set: you can sign in with your e-mail and this password.")
-            : t("Not set: you sign in with a passkey only. Set one to sign in with your e-mail and a password too.")
+          methods.password ? (
+            t("Set: you can sign in with your e-mail and this password.")
+          ) : (
+            <>
+              {t("Not set: you sign in with a passkey only. Set one to sign in with your e-mail and a password too.")}
+              {/* In the row, not only on the button that is off: a finger has nothing to hover with. */}
+              {manager && !settable && (
+                <span data-testid="password-blocked" className="mt-1 block text-warn-fg">
+                  {t("Setting a password asks for one of your passkeys, which this browser cannot use. Set it in a browser that can.")}
+                </span>
+              )}
+            </>
+          )
         }
       >
         {manager && !open && !removing && (
@@ -437,8 +484,7 @@ function PasswordRow({
               type="button"
               data-testid="password-edit"
               className={cn(secondary, rowButton)}
-              disabled={editing !== null || (!methods.password && !(hasPasskey && webauthn))}
-              title={!methods.password && !(hasPasskey && webauthn) ? t("setting a password asks for one of your passkeys, which this browser cannot use") : undefined}
+              disabled={editing !== null || !settable}
               onClick={() => setEditing({ kind: "password" })}
             >
               {methods.password ? t("change password") : t("set a password")}
@@ -451,132 +497,23 @@ function PasswordRow({
           </>
         )}
       </SettingRow>
-      {open && <PasswordForm account={account} token={token} methods={methods} webauthn={webauthn} onDone={() => { setEditing(null); onChanged(); }} onCancel={() => setEditing(null)} />}
-      {removing && <RemovePassword account={account} token={token} methods={methods} webauthn={webauthn} onDone={() => { setEditing(null); onChanged(); }} onCancel={() => setEditing(null)} />}
-    </div>
-  );
-}
-
-/** Ask one of the account's passkeys to prove it is still the person (a gesture). */
-async function passkeyProof(account: CloudAccount, token: string): Promise<Proof> {
-  const credentials = pageCredentials();
-  if (!credentials) throw new Error("no passkeys in this browser");
-  return { passkey: await passkeyReauth(account.api, { credentials }, { token }) };
-}
-
-/**
- * How a form proves it is still the person, as the hub asks before a way to
- * sign in is added or taken away: one of the account's passkeys (asked for
- * as the form is sent; the default where there is one and this browser can
- * use it), or the current password typed here (where there is one). `fields`
- * goes in the form; `ready` says whether it can be sent; `get` makes the proof.
- */
-function useProof(account: CloudAccount, token: string, methods: SignInMethods, webauthn: boolean) {
-  const { t } = useTranslation();
-  const canPasskey = webauthn && methods.passkeys.length > 0;
-  const [withPasskey, setWithPasskey] = useState(canPasskey || !methods.password);
-  const [current, setCurrent] = useState("");
-  const ready = withPasskey ? canPasskey : methods.password && current.length > 0;
-  const fields = (
-    <>
-      {!withPasskey && methods.password && (
-        <label className="flex flex-col gap-1.5">
-          <span className="text-2xs text-muted">{t("current password")}</span>
-          <input type="password" autoComplete="current-password" className={field} value={current} onChange={(e) => setCurrent(e.target.value)} />
-        </label>
+      {open && (
+        <PasswordForm
+          account={account}
+          token={token}
+          methods={methods}
+          webauthn={webauthn}
+          waiting={waiting}
+          forDevice={forDevice}
+          onDone={() => {
+            setEditing(null);
+            onChanged(true);
+            if (forDevice) onForDevice();
+          }}
+          onCancel={() => setEditing(null)}
+        />
       )}
-      {withPasskey && canPasskey && <p className="text-xs leading-5 text-muted">{t("First, one of your passkeys checks it is you.")}</p>}
-      {methods.password && canPasskey && (
-        <button type="button" className={cn(quiet, "h-7 self-start px-2 text-2xs")} onClick={() => setWithPasskey(!withPasskey)}>
-          {withPasskey ? t("use the current password instead") : t("use a passkey instead")}
-        </button>
-      )}
-    </>
-  );
-  const get = (): Promise<Proof> => (withPasskey ? passkeyProof(account, token) : Promise.resolve({ currentPassword: current }));
-  return { fields, ready, withPasskey, get };
-}
-
-/**
- * Set or change the password, once it is proved still the person: the
- * current password, or one of the account's passkeys. Setting the first one
- * (an account made with a passkey): a passkey, asked for as the form is sent.
- */
-function PasswordForm({ account, token, methods, webauthn, onDone, onCancel }: { account: CloudAccount; token: string; methods: SignInMethods; webauthn: boolean; onDone: () => void; onCancel: () => void }) {
-  const { t } = useTranslation();
-  const proof = useProof(account, token, methods, webauthn);
-  const [next, setNext] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const short = [...next].length < PASSWORD_MIN_CHARS;
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (busy) return;
-    if (short) return setError(t("a password needs at least {{n}} characters", { n: PASSWORD_MIN_CHARS }));
-    setBusy(true);
-    setError(null);
-    try {
-      await account.api.setPassword(token, next, await proof.get());
-      onDone();
-    } catch (err) {
-      setError(passkeyCancelled(err) ? t("no passkey was used") : errorText(err));
-      setBusy(false);
-    }
-  };
-  return (
-    <form data-testid="password-form" className="flex max-w-xl flex-col gap-3 px-6 pb-4 max-md:px-4" onSubmit={(e) => void submit(e)}>
-      {proof.fields}
-      <label className="flex flex-col gap-1.5">
-        <span className="text-2xs text-muted">{methods.password ? t("new password") : t("password")}</span>
-        <input type="password" autoComplete="new-password" className={field} value={next} onChange={(e) => setNext(e.target.value)} />
-      </label>
-      <div className="flex flex-wrap gap-2">
-        <button type="submit" data-variant="primary" className={primary} disabled={busy || next.length === 0 || !proof.ready}>
-          {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
-          {proof.withPasskey ? t("check with a passkey and save") : t("save")}
-        </button>
-        <button type="button" className={quiet} onClick={onCancel}>
-          {t("cancel")}
-        </button>
-      </div>
-      <ErrorLine message={error} />
-    </form>
-  );
-}
-
-/** Remove the password: the account then signs in with its passkeys only. A passkey (or the password itself) proves it is the person. */
-function RemovePassword({ account, token, methods, webauthn, onDone, onCancel }: { account: CloudAccount; token: string; methods: SignInMethods; webauthn: boolean; onDone: () => void; onCancel: () => void }) {
-  const { t } = useTranslation();
-  const proof = useProof(account, token, methods, webauthn);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const go = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await account.api.deletePassword(token, await proof.get());
-      onDone();
-    } catch (err) {
-      setError(passkeyCancelled(err) ? t("no passkey was used") : errorText(err));
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="px-6 pb-4 max-md:px-4">
-      <Note tone="warn" className="max-w-xl">
-        <p className="text-xs leading-5 text-muted">{t("Without a password this account signs in with its passkeys only.")}</p>
-        {proof.fields}
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={cn(danger, "h-7 px-3 text-xs pointer-coarse:h-9")} disabled={busy || !proof.ready} onClick={() => void go()}>
-            {busy && <CircleNotchIcon className="size-3 animate-spin" />}
-            {t("remove the password")}
-          </button>
-          <button type="button" className={cn(quiet, "h-7 pointer-coarse:h-9")} onClick={onCancel}>
-            {t("cancel")}
-          </button>
-        </div>
-        <ErrorLine message={error} />
-      </Note>
+      {removing && <RemovePassword account={account} token={token} methods={methods} webauthn={webauthn} waiting={waiting} onDone={() => { setEditing(null); onChanged(false); }} onCancel={() => setEditing(null)} />}
     </div>
   );
 }

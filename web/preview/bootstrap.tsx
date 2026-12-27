@@ -7,14 +7,17 @@ import { provideCloudParts } from "@/app/cloud-parts";
 import { router } from "@/app/router";
 import { AppErrorBoundary } from "@/components/error-boundary";
 import { AccountScreen } from "@/features/cloud/account-settings";
+import { CloudApp } from "@/features/cloud/cloud-app";
 import { CloudBar } from "@/features/cloud/cloud-bar";
 import { ConnectionLogHost } from "@/features/cloud/connection-log";
 import { ACCOUNT_PATH, DEVICES_PATH, isAccountPath } from "@/features/cloud/devices-route";
 import { MyDevicesScreen, openAccount, openMyDevices } from "@/features/cloud/my-devices";
 import { AddDeviceHint, SideBySideTip } from "@/features/cloud/onboarding-hints";
 import { PairingScreen } from "@/features/cloud/pairing-screen";
+import { useNeedsPassword } from "@/features/cloud/phone-password";
 import { CopyWindowNotice } from "@/features/cloud/plan";
 import { goPublic, usePathname } from "@/features/landing/route";
+import { isLinkPath, LinkDoneView } from "@/features/link/link-popup";
 import { resetKnownFeedIndexes } from "@/features/sessions/feed-persist";
 import { noteReloadCancel } from "@/features/voice-input/cancel-notice";
 import i18n, {
@@ -25,6 +28,7 @@ import i18n, {
   storedLanguagePref,
 } from "@/i18n";
 import { forgetAuthStatus } from "@/lib/auth";
+import { MemoryKeyStore } from "@/lib/e2e";
 import { ICON_CONTEXT } from "@/lib/icon";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { closeMachine, openMachine, openMachines, setShell, type MachineDriver } from "@/lib/machines/registry";
@@ -99,6 +103,43 @@ Object.defineProperty(window, "__previewVoiceUploads", {
 Object.defineProperty(window, "__previewVoiceAborted", {
   configurable: true,
   get: () => activeServer?.state.voiceTranscribe.aborted ?? 0,
+});
+
+/** A request to a mock hub, or its answer, as plain data: what a spec can carry from one page to another. */
+interface PreviewHubCall {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: readonly (readonly [string, string])[];
+  readonly body: string | null;
+}
+interface PreviewHubAnswer {
+  readonly status: number;
+  readonly headers: readonly (readonly [string, string])[];
+  readonly body: string | null;
+}
+
+/**
+ * Two devices of one account are two pages, and a mock hub lives in its page.
+ * For a spec that needs both: `__previewHub` answers for this page's hub, and
+ * a page that has `__previewSharedHub` sends its hub requests there instead of
+ * to its own. (Its sockets stay its own: they carry no more than the greeting.)
+ */
+declare global {
+  interface Window {
+    __previewSharedHub?: (call: PreviewHubCall) => Promise<PreviewHubAnswer>;
+  }
+}
+Object.defineProperty(window, "__previewHub", {
+  configurable: true,
+  value: async (call: PreviewHubCall): Promise<PreviewHubAnswer> => {
+    if (!activeCloud) throw new Error("no mock hub in this scenario");
+    const res = await activeCloud.hub.fetch(call.url, {
+      method: call.method,
+      headers: call.headers.map(([k, v]): [string, string] => [k, v]),
+      ...(call.body === null ? {} : { body: call.body }),
+    });
+    return { status: res.status, headers: [...res.headers], body: res.status === 204 ? null : await res.text() };
+  },
 });
 
 const extraDiagnostics: MockDiagnostic[] = [];
@@ -196,6 +237,10 @@ function installPreviewNetworkGuard(): void {
       return (async () => {
         const body =
           req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined;
+        if (window.__previewSharedHub) {
+          const answer = await window.__previewSharedHub({ url: req.url, method: req.method, headers: [...req.headers], body: body ?? null });
+          return new Response(answer.body, { status: answer.status, headers: answer.headers.map(([k, v]): [string, string] => [k, v]) });
+        }
         return activeCloud.hub.fetch(req.url, {
           method: req.method,
           headers: req.headers,
@@ -252,6 +297,8 @@ async function mountScenario(
   if (scenario.voice?.reloaded) noteReloadCancel();
   // Busy from the start, so a screenshot cannot be taken before `driveVoice` begins.
   if (scenario.voice?.drive) document.documentElement.setAttribute("data-preview-busy", "voice");
+  // The sign-in page checks what the browser can do before it asks for anything, IndexedDB included.
+  storage.closedIndexedDb(scenarioId === "cloud-sign-in");
   if (scenario.cloud && scenario.createCloudPreset) {
     syncPreviewHubMeta(true);
     if (!cloudPartsRegistered) {
@@ -262,7 +309,10 @@ async function mountScenario(
     if (opts.routeForCloud) {
       window.history.replaceState(null, "", opts.routeForCloud);
     }
+    const at = window.location.pathname;
     const cloud = await createMockCloud(scenario.createCloudPreset(), queryClient);
+    // The shell goes to a page of its own as it starts; production starts none in the sign-in window (`cloud-app.tsx`).
+    if (isLinkPath(at)) window.history.replaceState(null, "", at);
     activeCloud = cloud;
     return { server: null, cloud };
   }
@@ -405,6 +455,25 @@ function parseSessionFromRoute(route: string): { source: string; id: string } | 
 
 const NULL_FOCUS_STORE = constantStore<MachineKey | null>(null);
 
+/** The sign-in window after it added this device (`features/link`). What it opens in a tab of its own opens here: the mock hub is this page's. */
+function PreviewLinkDone({ cloud }: { cloud: MockCloudHandle }) {
+  const needsPassword = useNeedsPassword(cloud.account, cloud.link);
+  const machine = cloud.preset.hosts[0]?.id ?? "";
+  return <LinkDoneView machine={machine} already={false} needsPassword={needsPassword} onClose={() => undefined} onGo={(href) => goPublic(href)} />;
+}
+
+/** The whole of cloud mode from its sign-in page on, as a device that is new to the account opens it (keys in memory, gone with the page). */
+function PreviewSignIn({ queryClient }: { queryClient: QueryClient }) {
+  const [store] = useState(() => new MemoryKeyStore());
+  return (
+    <QueryClientProvider client={queryClient}>
+      <CloudApp store={store}>
+        <RouterProvider router={router} />
+      </CloudApp>
+    </QueryClientProvider>
+  );
+}
+
 function PreviewCloudApp({
   cloud,
   queryClient,
@@ -422,6 +491,8 @@ function PreviewCloudApp({
   useEffect(() => {
     onRouteChange(`${window.location.pathname}${window.location.search}`);
   }, [pathname, focus, onRouteChange]);
+
+  if (cloud.view === "signIn") return <PreviewSignIn key={mountKey} queryClient={queryClient} />;
 
   if (cloud.view === "pairing" || !cloud.shell) {
     return (
@@ -443,6 +514,8 @@ function PreviewCloudApp({
         <QueryClientProvider key={mountKey} client={queryClient}>
           <RouterProvider key={mountKey} router={router} />
         </QueryClientProvider>
+      ) : isLinkPath(pathname) ? (
+        <PreviewLinkDone cloud={cloud} />
       ) : isAccountPath(pathname) ? (
         <AccountScreen account={cloud.account} link={cloud.link} />
       ) : (

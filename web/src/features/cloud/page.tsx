@@ -30,8 +30,11 @@ export function CloudPage({ children, aside }: { children: ReactNode; aside?: Re
       <header className="sticky top-0 z-10 h-14 shrink-0 border-b border-border bg-bg xl:px-8">
         <div className="relative mx-auto flex h-full max-w-[1200px] items-center gap-3 px-6 max-md:px-4 md:border-x md:border-border">
           <BrandMark size={20} title="Droppen" />
-          <span className="font-mono text-sm font-medium text-fg">Droppen</span>
-          <span className="flex-1" />
+          {/* The name shows whole or not at all: with no room beside the buttons it wraps to a second line, which is cut off. */}
+          <span className="flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden">
+            <span className="h-5 w-0" />
+            <span className="font-mono text-sm font-medium text-fg">Droppen</span>
+          </span>
           {aside}
           <RegMark className="-bottom-[5px] -left-[5px] md:hidden xl:block" />
           <RegMark className="-right-[5px] -bottom-[5px] md:hidden xl:block" />

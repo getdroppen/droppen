@@ -128,7 +128,8 @@ test("after joining, the popup stays open with the phone next step, QR code, and
     assert.match(html, /This device has joined your account \(m-studio\)/);
     assert.doesNotMatch(html, /this window closes/, "must not promise auto-close");
     assert.match(html, /1\. On your phone, open my\.example\.test and sign in with the same account\./);
-    assert.match(html, /2\. Here, open my devices → add a device → add a browser or phone, and follow the steps to let your phone in\./);
+    assert.match(html, /2\. Your phone then shows an 8-digit code\. Here, open my devices → add a device → a browser or phone, and type it\./);
+    assert.doesNotMatch(html, /password-offer/, "an account with a password: nothing to set first");
     assert.match(html, /data-testid="link-next-url"[^>]*>my\.example\.test</);
     assert.match(html, /data-testid="link-open-devices"/);
     assert.match(html, /data-testid="link-close"/);
