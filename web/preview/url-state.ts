@@ -95,10 +95,11 @@ export function parsePreviewUrl(href: string): PreviewUrlConfig {
 
 /**
  * Determine the real application path + query string to hand to TanStack Router
- * on initial load, stripping preview-only query parameters.
+ * on initial load, stripping preview-only query parameters. What follows the
+ * `#` stays: a join code's link carries its code there.
  */
 export function resolveInitialRoute(
-  loc: Pick<Location, "pathname" | "search">,
+  loc: Pick<Location, "pathname" | "search"> & { hash?: string },
   config: PreviewUrlConfig,
 ): string {
   if (config.route) return config.route;
@@ -108,7 +109,7 @@ export function resolveInitialRoute(
   const kept = new URLSearchParams(loc.search);
   for (const key of PREVIEW_ONLY_PARAMS) kept.delete(key);
   const qs = kept.toString();
-  return qs ? `${loc.pathname}?${qs}` : loc.pathname;
+  return `${loc.pathname}${qs ? `?${qs}` : ""}${loc.hash ?? ""}`;
 }
 
 export interface ShareLinkInput {

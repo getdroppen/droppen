@@ -32,6 +32,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { default: i18n } = await import("./i18n-all.js");
 const { HubApi } = await import("../src/lib/hub/api.js");
+const { forgetJoinCodesAnswer, noteJoinCodes } = await import("../src/lib/hub/join-codes.js");
 const { webAuthnAvailable } = await import("../src/lib/hub/passkey.js");
 const { AuthScreen } = await import("../src/features/cloud/auth-screen.js");
 const { AccountButton, DevicesButton } = await import("../src/features/cloud/devices-nav.js");
@@ -70,7 +71,7 @@ function hub() {
     if (path === "/v1/passkeys/login/options") return answer(200, { challenge: "AQ", options: { challenge: "AQ", rpId: "hub.test", allowCredentials: [], timeout: 60_000 } });
     return answer(404, { error: "not_found", message: path });
   };
-  return { api: new HubApi("https://hub.test", fetch as never), sent };
+  return { api: new HubApi("https://hub.test", fetch as never), sent, fetch };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -215,3 +216,91 @@ test("signing up shows no sign-in help, and changing how to sign in puts away wh
   await click(tab("sign in"));
   assert.ok(at("signin-help"));
 });
+
+const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+/** `work`, on a phone. */
+async function onPhone(work: () => Promise<void>): Promise<void> {
+  const was = window.navigator.userAgent;
+  Object.defineProperty(window.navigator, "userAgent", { configurable: true, value: PHONE });
+  try {
+    await work();
+  } finally {
+    Object.defineProperty(window.navigator, "userAgent", { configurable: true, value: was });
+    await act(async () => forgetJoinCodesAnswer());
+  }
+}
+/** {@link hub}, which answers what a phone asks about join codes with `status` (`null`: it cannot be reached). */
+function hubTaking(status: number | null, error = "?") {
+  const sent: Sent[] = [];
+  const base = hub();
+  const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    const raw = await request.clone().text();
+    const path = new URL(request.url).pathname;
+    sent.push({ path, body: raw ? JSON.parse(raw) : null });
+    if (path !== "/v1/join-codes/look") return base.fetch(request);
+    if (status === null) throw new TypeError("Failed to fetch");
+    return new Response(JSON.stringify({ error, message: error }), { status, headers: { "content-type": "application/json" } });
+  };
+  return { api: new HubApi("https://hub.test", fetch as never), sent };
+}
+
+test("on a phone, a hub that takes join codes: the help says first to scan one, asked for once it is opened and with nothing of what was typed", () =>
+  onPhone(async () => {
+    const { api, sent } = hubTaking(400, "bad_request");
+    for (const lng of LANGS) {
+      await open(api, lng);
+      await type("auth-email", PEOPLE[0].email);
+      assert.equal(at("signin-help-body")!.hidden, true);
+      const before = sent.length;
+      await act(async () => sleep(5));
+      assert.equal(sent.length, before, "nothing is asked before the help is opened");
+      await click(at("signin-help-toggle"));
+      await until(() => at("signin-help-phone") !== null, `${lng}: the QR code's way`);
+      assert.equal(at("signin-help-body")!.firstElementChild, at("signin-help-phone"));
+      assert.ok(at("signin-help-phone")!.textContent!.includes(i18n.t("show the QR code")), lng);
+    }
+    assert.deepEqual(sent, [{ path: "/v1/join-codes/look", body: { token: "" } }], "asked once for all of the page's life");
+  }));
+
+test("on a phone, a hub that takes none, or does not say: the help reads as it does anywhere", () =>
+  onPhone(async () => {
+    const { api } = hub();
+    await open(api, "en");
+    const help = () => page("(none)").slice(page("(none)").indexOf('data-testid="signin-help-body"'));
+    await act(async () => noteJoinCodes("", false));
+    await click(at("signin-help-toggle"));
+    const asBefore = help();
+    for (const [status, error] of [[403, "join_codes_off"], [404, "not_found"], [500, "internal"], [null, ""]] as const) {
+      await act(async () => forgetJoinCodesAnswer());
+      const taking = hubTaking(status, error);
+      await open(taking.api, "en");
+      await click(at("signin-help-toggle"));
+      await until(() => taking.sent.length === 1, "the hub to be asked");
+      await act(async () => sleep(5));
+      assert.equal(help(), asBefore, `${status} ${error}`);
+    }
+  }));
+
+test("on a phone too, the three who cannot sign in read exactly alike, before and after the help is opened", () =>
+  onPhone(async () => {
+    for (const lng of LANGS) {
+      const pages = new Set<string>();
+      for (const { email } of PEOPLE) {
+        await act(async () => forgetJoinCodesAnswer());
+        const { api, sent } = hubTaking(400, "bad_request");
+        await open(api, lng);
+        await click(at("use-password"));
+        await type("auth-email", email);
+        await type("auth-password", "not the right one");
+        await click(at("password-submit"));
+        await until(() => at("signin-next") !== null, "what to do next");
+        const shut = page(email);
+        await click(at("signin-next-help"));
+        await until(() => at("signin-help-phone") !== null, "the QR code's way");
+        pages.add(`${shut}\n${page(email)}`);
+        assert.deepEqual(sent, [{ path: "/v1/login", body: { email, password: "not the right one" } }, { path: "/v1/join-codes/look", body: { token: "" } }]);
+      }
+      assert.equal(pages.size, 1, lng);
+    }
+  }));

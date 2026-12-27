@@ -804,6 +804,11 @@
         }
       }
     },
+    "joinToken": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "HMAC-SHA256(secret, \"rh/v1 join-token\")[..16], lower-case hex: the hub never sees the secret"
+    },
     "proof": {
       "type": "object",
       "description": "Proof it is still the person (http.md, \"The account's ways to sign in\"; also DELETE /v1/account): the current password (only where the account has one), or a passkey of the account's answering a challenge POST /v1/passkeys/reauth/options gave this device",
@@ -3130,6 +3135,132 @@
               }
             }
           }
+        }
+      }
+    },
+    "POST /v1/join-codes": {
+      "$defs": {
+        "request": {
+          "type": "object",
+          "required": [
+            "token"
+          ],
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/joinToken"
+            },
+            "current_password": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "passkey": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/reauthPasskey"
+                }
+              ]
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "id",
+            "expires_in_ms"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "expires_in_ms": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        }
+      }
+    },
+    "GET /v1/join-codes/{id}": {
+      "$defs": {
+        "response": {
+          "type": "object",
+          "required": [
+            "id",
+            "state"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "state": {
+              "enum": [
+                "waiting",
+                "redeemed",
+                "registered",
+                "rejected",
+                "void",
+                "expired"
+              ]
+            },
+            "device": {
+              "$ref": "#/$defs/id"
+            },
+            "expires_in_ms": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        }
+      }
+    },
+    "POST /v1/join-codes/look": {
+      "$defs": {
+        "request": {
+          "type": "object",
+          "required": [
+            "token"
+          ],
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/joinToken"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "email",
+            "expires_in_ms"
+          ],
+          "properties": {
+            "email": {
+              "type": "string"
+            },
+            "expires_in_ms": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        }
+      }
+    },
+    "POST /v1/join-codes/redeem": {
+      "$defs": {
+        "request": {
+          "type": "object",
+          "required": [
+            "token"
+          ],
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/joinToken"
+            }
+          }
+        },
+        "response": {
+          "$ref": "#/$defs/signedIn"
         }
       }
     },

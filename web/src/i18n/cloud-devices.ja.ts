@@ -192,7 +192,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "届いた鍵を検証できませんでした。使用しません",
   "pairing stopped": "ペアリングを中止しました",
   "start again": "やり直す",
-  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → <devices>マイデバイス</devices> → デバイスを追加 → ブラウザかスマートフォン → コードを入力 を開き、次を入力してください：",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, choose the 8-digit code there, and type:": "このアカウントの既存のデバイスで {{app}} → <devices>マイデバイス</devices> → デバイスを追加 → ブラウザかスマートフォン を開き、そこで 8 桁のコードを選んで、次を入力してください：",
   "code entered on the other device; waiting for it to confirm…": "もう一方のデバイスでコードが入力されました。確認を待っています…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "コードの入力を待っています：残り {{time}}、1 回限り",

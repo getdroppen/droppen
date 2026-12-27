@@ -159,7 +159,7 @@ import { ChainAlerts } from "./account/alerts";
 import { type AccountNote, accountBasics } from "./account/basics";
 import { ChainSync } from "./account/chain-sync";
 import { ChainTrust } from "./account/chain-trust";
-import { type Refusal, type SelfRemoval, type Standing } from "./account/devices";
+import { type Refusal, type SelfRemoval, type Standing, turnedAwayBy } from "./account/devices";
 import { HostEnrollment } from "./account/enrollment";
 import { AccountError, notUpgraded } from "./account/errors";
 import { ActivationHold } from "./account/held-back";
@@ -183,7 +183,7 @@ export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./a
 export { requestedFirst } from "./account/enrollment";
 export { AccountError, hostAdminRefused, KeysUnreadableError, v3NotWritableError } from "./account/errors";
 export type { AccountErrorKind } from "./account/errors";
-export { AccountLife, endLife, LIFE, LifeEnded, lifeEnd } from "./account/life";
+export { AccountLife, endLife, LIFE, LifeEnded, lifeEnd, SignInPlace } from "./account/life";
 export type { LifeEnd } from "./account/life";
 export { CHAIN_V3_WAIT, HOST_KEYS_WAIT, KEY_REQUEST_EVERY_MS, MAX_APPEND_ENTRIES, MAX_HOST_KEY_MAILS, RENEW_MARGIN_MS } from "./account/limits";
 export { CODE_WAIT_MS, RenewalError } from "./account/renewal";
@@ -628,6 +628,13 @@ export class CloudAccount {
   /** The hub will not have this device: stop renewing, tell the page. */
   setRefusal(refusal: Refusal): void {
     this.sessionFlow.setRefusal(refusal);
+  }
+
+  /** Whether a request failed (`error`) because the hub will not have this device any more ({@link turnedAwayBy}): the page is told then, and the caller need not ask again. */
+  turnedAway(error: unknown): boolean {
+    const refusal = turnedAwayBy(error);
+    if (refusal) this.setRefusal(refusal);
+    return refusal !== null;
   }
 
   /** Keep the device session fresh while the page is open (renewed shortly before it expires). */

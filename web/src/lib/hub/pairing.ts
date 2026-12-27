@@ -184,6 +184,8 @@ export interface ResponderDeps {
   chainRetries?: number;
   /** How long to wait for a delivery after answering a code (a wrong code never brings one). */
   deliveryTimeoutMs?: number;
+  /** The 8 digits to answer with, where the other device has them already (a join code's: `joinPairingCode`); else made up as one is opened, to be typed there. */
+  code?: string;
   /**
    * Only for a device that pinned the account before (it missed a
    * rotation's mail): take the keys mailed to it (purpose 1) and say which
@@ -192,6 +194,12 @@ export interface ResponderDeps {
    * screen's secret.
    */
   adopted?: () => Promise<number[] | null>;
+  /**
+   * Whether a request failed because the hub turned this device away, not
+   * this pairing (`CloudAccount.turnedAway`): starting again would only fail
+   * again. The app has a page for that, so the pairing ends without a word.
+   */
+  turnedAway?: (error: unknown) => boolean;
   now?: () => number;
 }
 
@@ -269,11 +277,11 @@ export class PairingResponder {
   private async openCode(): Promise<string> {
     this.fingerprint ||= await deviceFingerprint(this.deps.signPublic, this.deps.noise.publicKey);
     this.set({ kind: "opening" });
-    const code = newPairingCode();
+    const code = this.deps.code ?? newPairingCode();
     try {
       this.pairing = await this.deps.api.openPairing(this.deps.token, this.deps.device);
     } catch (error) {
-      this.fail("error", pairingCause(error), messageOf(error), retryAfterOf(error));
+      this.failed("error", error);
       throw error;
     }
     if (this.stopped) {
@@ -310,6 +318,13 @@ export class PairingResponder {
     this.stop();
   }
 
+  /** A request's `error` ends it: this pairing, or the device's whole wait ({@link ResponderDeps.turnedAway}). */
+  private failed(reason: "codeFailed" | "error", error: unknown, cause = pairingCause(error)): void {
+    if (this.done()) return;
+    if (this.deps.turnedAway?.(error)) return this.stop();
+    this.fail(reason, cause, messageOf(error), retryAfterOf(error));
+  }
+
   private loop(): void {
     if (this.running) return;
     this.running = true;
@@ -329,7 +344,7 @@ export class PairingResponder {
           if (passing(cause) && now - this.troubleSince < TRANSIENT_GRACE_MS) {
             console.warn(`pairing: ${cause}, still waiting: ${messageOf(error)}`);
             wait = Math.max(wait, retryAfterOf(error) ?? 0);
-          } else this.fail("error", cause, messageOf(error), retryAfterOf(error));
+          } else this.failed("error", error);
         }
         if (this.done()) break;
         await sleep(wait);
@@ -394,7 +409,7 @@ export class PairingResponder {
       } catch (error) {
         // The hub's refusal of the answer (the code lapsed, the pairing took all it may, offline), or the run itself.
         const cause = error instanceof HubApiError || isNetworkError(error) ? pairingCause(error) : "wrongCode";
-        return this.fail("codeFailed", cause, messageOf(error), retryAfterOf(error));
+        return this.failed("codeFailed", error, cause);
       }
       this.set({ kind: "answered", code: this.code!, fingerprint: this.fingerprint });
     }
