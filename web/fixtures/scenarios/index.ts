@@ -254,7 +254,7 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
       state.accounts = {
         ...state.accounts,
         accounts: [gateway],
-        defaultAccount: { ...state.accounts.defaultAccount, claude: gateway.id },
+        defaultAccountId: gateway.id,
       };
     }
     state.composerPrefs = { defaults: {}, sessions: {} };

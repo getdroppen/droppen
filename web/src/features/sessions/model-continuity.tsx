@@ -410,7 +410,7 @@ export function useAccountModelContinuity({
       ? accountSwitchBoundaryRef.current.afterIndex
       : undefined;
   const afterTimestamp =
-    sessionReplies?.rotation?.outcome === "switched" && sessionReplies.rotation.to.id === accountKey
+    sessionReplies?.rotation?.outcome === "switched" && sessionReplies.rotation.to?.id === accountKey
       ? sessionReplies.rotation.at
       : null;
   const replyVerified =
