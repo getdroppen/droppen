@@ -161,10 +161,17 @@ const LINES: readonly CopyRow[] = [
   ],
   ["Disconnect it", "在设备上断开连接", "在裝置上中斷連線", "デバイスで接続を解除する"],
   [
-    "On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. On a server with no screen, stop the service (systemctl --user stop droppen on Linux, sudo systemctl stop droppen for --system, or launchctl bootout gui/$(id -u)/app.droppen.server on macOS) and run ~/.local/share/remote-hand/bin/droppen agent unenroll. Both delete the Droppen keys stored on it; removing the device from your account leaves them in place.",
-    "在该设备的桌面应用或本地页面（不是 {{app}}）打开「设置 → 访问 → Droppen → 断开这台设备」。没有屏幕的服务器，先停掉服务（Linux 为 systemctl --user stop droppen，--system 安装为 sudo systemctl stop droppen，macOS 为 launchctl bootout gui/$(id -u)/app.droppen.server），再运行 ~/.local/share/remote-hand/bin/droppen agent unenroll。两种方式都会删除保存在该设备上的 Droppen 密钥；仅在账号中移除设备不会清除本地密钥。",
-    "在該裝置的桌面應用程式或本地頁面（不是 {{app}}）開啟「設定 → 存取 → Droppen → 中斷這台裝置」。沒有螢幕的伺服器，先停掉服務（Linux 為 systemctl --user stop droppen，--system 安裝為 sudo systemctl stop droppen，macOS 為 launchctl bootout gui/$(id -u)/app.droppen.server），再執行 ~/.local/share/remote-hand/bin/droppen agent unenroll。兩種方式都會刪除保存在該裝置上的 Droppen 金鑰；僅在帳號中移除裝置不會清除本地金鑰。",
-    "そのデバイスのデスクトップアプリまたはローカルページ（{{app}} ではありません）で「設定 → アクセス → Droppen → このデバイスの接続を解除」を開きます。画面のないサーバーでは、サービスを停止（Linux は systemctl --user stop droppen、--system の場合は sudo systemctl stop droppen、macOS は launchctl bootout gui/$(id -u)/app.droppen.server）してから ~/.local/share/remote-hand/bin/droppen agent unenroll を実行します。どちらもデバイス上の Droppen の鍵を削除します。アカウントから削除しただけではローカルの鍵は残ります。",
+    "On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.",
+    "在该设备的桌面应用或本地页面（不是 {{app}}）打开「设置 → 访问 → Droppen → 断开这台设备」。没有屏幕的服务器，请按安装说明里的步骤停掉服务、断开账号、再删掉。",
+    "在該裝置的桌面應用程式或本地頁面（不是 {{app}}）開啟「設定 → 存取 → Droppen → 中斷這台裝置」。沒有螢幕的伺服器，請照安裝說明裡的步驟停掉服務、中斷帳號、再刪掉。",
+    "そのデバイスのデスクトップアプリまたはローカルページ（{{app}} ではありません）で「設定 → アクセス → Droppen → このデバイスの接続を解除」を開きます。画面のないサーバーでは、インストールガイドの手順に従ってサービスを止め、接続を解除してから削除してください。",
+  ],
+  ["Headless uninstall steps", "无屏服务器卸载步骤", "無螢幕伺服器解除安裝步驟", "画面のないサーバーのアンインストール手順"],
+  [
+    "Both delete the Droppen keys stored on it; removing the device from your account leaves them in place.",
+    "两种方式都会删掉这台设备上的 Droppen 密钥；只在账号里移除，密钥还在。",
+    "兩種方式都會刪掉這台裝置上的 Droppen 金鑰；只在帳號裡移除，金鑰還在。",
+    "どちらの方法でもこのデバイス上の Droppen の鍵は削除されます。アカウントから削除しただけでは鍵は残ります。",
   ],
   ["Remove the program", "删除程序", "刪除程式", "プログラムを削除する"],
   [

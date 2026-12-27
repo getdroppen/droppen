@@ -21,6 +21,7 @@ import {
   osOfSearch,
   RELEASES_URL,
   UNINSTALL_COMMAND,
+  UNINSTALL_GUIDE_URL,
   VERIFY_DOWNLOAD_URL,
   WSL_SYSTEMD_URL,
 } from "./get-droppen";
@@ -362,9 +363,18 @@ function Manage({ availability }: { availability: Availability }) {
             },
             {
               title: t("Disconnect it"),
-              body: t(
-                "On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. On a server with no screen, stop the service (systemctl --user stop droppen on Linux, sudo systemctl stop droppen for --system, or launchctl bootout gui/$(id -u)/app.droppen.server on macOS) and run ~/.local/share/remote-hand/bin/droppen agent unenroll. Both delete the Droppen keys stored on it; removing the device from your account leaves them in place.",
-                { app: appHost() },
+              body: (
+                <span className="flex flex-col gap-2">
+                  <span>
+                    {t("On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.", { app: appHost() })}{" "}
+                    <TextLink href={UNINSTALL_GUIDE_URL} target="_blank" rel="noopener noreferrer" data-testid="uninstall-guide-link">
+                      {t("Headless uninstall steps")}
+                    </TextLink>
+                  </span>
+                  <span>
+                    {t("Both delete the Droppen keys stored on it; removing the device from your account leaves them in place.")}
+                  </span>
+                </span>
               ),
             },
             {
