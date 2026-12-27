@@ -9,6 +9,7 @@ import type { HubLink } from "@/lib/hub/link";
 import { accountMirrorStore } from "@/lib/hub/mirror";
 import { formatAlertDevice, useAccountDeviceNames, useMe } from "./device-names";
 import { shortDeviceId } from "./device-row";
+import { openAddBrowser } from "./devices-nav";
 import {
   type CopyWarning,
   DEVICES_KEY,
@@ -456,8 +457,10 @@ export function UsagePanel({
 }
 
 /**
- * A device someone registered with the account's password — not in the
- * chain (yet) — said next to the chain's own alerts until "that was me".
+ * A device someone registered by signing in to the account — not in the
+ * chain (yet) — said next to the chain's own alerts until it is added or the
+ * notice is put away. A full device can go on to add it from here: to the
+ * code the new device shows, checked and confirmed as ever.
  */
 export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccount; link: HubLink }) {
   const store = useMe(account, link);
@@ -468,20 +471,25 @@ export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccoun
     dismissed: store.dismissed,
     now: Date.now(),
   });
-  return <RegistrationList alerts={alerts} onDismiss={(device) => store.dismiss(device)} />;
+  return <RegistrationList alerts={alerts} onAdd={account.isAdmin ? (device) => openAddBrowser({ mode: "code", device }) : undefined} onDismiss={(device) => store.dismiss(device)} />;
 }
 
 /**
- * The alerts themselves (exported for the render tests).
+ * The alerts themselves (exported for the render tests). Neither button lets
+ * the device in: "add it" opens the pairing, "hide this" only puts the line
+ * away — and the line says the device still reads nothing.
  *
  * Devices shown here are off-chain, unapproved password registrations: they
  * always render their bare full device id (never a self-reported UA label).
  */
 export function RegistrationList({
   alerts,
+  onAdd,
   onDismiss,
 }: {
   alerts: { device: string; createdMs: number }[];
+  /** On to adding it (absent on a device that cannot add one). */
+  onAdd?: (device: string) => void;
   onDismiss: (device: string) => void;
 }) {
   const { t } = useTranslation();
@@ -495,15 +503,20 @@ export function RegistrationList({
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
               <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               <span className="min-w-0 flex-1 text-xs leading-5 text-fg" title={formatExactTime(iso)}>
-                {t("A new device signed in with your password ({{device}}, {{time}}). If it was not you, change your password.", {
+                {t("A new device signed in to your account ({{device}}, {{time}}). It can read nothing until you add it. If it was not you, do not add it, and change your password.", {
                   device: a.device,
                   time: formatRelative(iso),
                 })}
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-2">
-              <Button variant="secondary" onClick={() => onDismiss(a.device)}>
-                {t("that was me")}
+              {onAdd && (
+                <Button variant="secondary" data-testid="registered-add" onClick={() => onAdd(a.device)}>
+                  {t("add it")}
+                </Button>
+              )}
+              <Button variant={onAdd ? "ghost" : "secondary"} data-testid="registered-hide" onClick={() => onDismiss(a.device)}>
+                {t("hide this")}
               </Button>
             </span>
           </div>

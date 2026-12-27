@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { SquaresFourIcon, UserCircleIcon } from "@phosphor-icons/react";
 import { goPublic } from "@/features/landing/route";
 import { hubShell } from "@/features/machines/shells";
-import { ACCOUNT_PATH, askedPlace, askRemoval, DEVICES_PATH, isAccountPath } from "./devices-route";
+import { ACCOUNT_PATH, askedPlace, askPassword, askRemoval, browserAsked, DEVICES_PATH, isAccountPath } from "./devices-route";
 
 /**
  * Go to 「我的设备」 — scrolled to the element `anchor` names (the relay
@@ -33,6 +33,27 @@ export function openAccount(): void {
 export function removePasskeyThere(credHash: string): void {
   askRemoval(credHash);
   openAccount();
+}
+
+/** Over to the account's settings, with the password form open; once it is set, on to {@link openAddBrowser}. */
+export function setPasswordThere(): void {
+  askPassword();
+  openAccount();
+}
+
+/** How often {@link openAddBrowser} asked, so the page opens afresh each time. */
+let asks = 0;
+
+/**
+ * Over to 「我的设备」 with 「添加浏览器或手机」 open, from anywhere on the
+ * page: on the code (`mode`), about the new device `device`, or on what
+ * suits this device. Adding it is as ever: its code or QR code, then the
+ * fingerprints compared.
+ */
+export function openAddBrowser(ask: { mode?: "code"; device?: string } = {}): void {
+  asks += 1;
+  browserAsked.set({ n: asks, ...ask });
+  openMyDevices();
 }
 
 /** The bar's way to the account's settings: 「账户」. */

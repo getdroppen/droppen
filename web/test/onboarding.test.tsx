@@ -198,19 +198,20 @@ test("the guide once the App is out and signs itself in — as every published A
   }
 });
 
-test("the one-time code is the way for a Linux server or a device with no browser, said where it is offered and on it", () => {
+test("the one-time code stands beside the App, with who it is for: Linux, a server, or a browser not to sign in on", () => {
   const { shell: s } = shell([info("m-1")]);
   setHubShell(s as never);
   try {
     for (const availability of [{ app: true, appSignIn: true, linux: true }, { app: false, appSignIn: false, linux: false }]) {
       const html = draw(<AddComputer account={account(["m-1"]) as never} link={link as never} origin="wss://droppen.app" onDone={() => undefined} availability={availability} />);
-      assert.match(html, /data-testid="add-code-for"[^>]*>— no browser on it\? Add it with a one-time code:</);
-      // Said once: the line before it names the Linux server already.
-      assert.equal((text(html).match(/Linux server/g) ?? []).length, 1, text(html));
-      assert.match(html, /data-testid="add-computer-code"[^>]*>show a one-time code</);
+      const way = html.slice(html.indexOf('data-testid="add-way-code"'), html.indexOf('data-testid="add-server"'));
+      assert.ok(text(way).includes("For Linux, a server, or any device whose browser you would rather not sign in on."), text(way));
+      assert.ok(text(way).includes("The code works once, within 10 minutes."));
+      assert.match(way, /data-testid="add-computer-code"[^>]*>.*show a one-time code</);
+      assert.ok(html.indexOf('data-testid="add-way-app"') < html.indexOf('data-testid="add-way-code"'), "the App first where there is a keyboard");
     }
     const zh = text(draw(<AddComputer account={account(["m-1"]) as never} link={link as never} origin="wss://droppen.app" onDone={() => undefined} />, "zh-CN"));
-    assert.ok(zh.includes("没有浏览器？用一次性注册码添加："));
+    assert.ok(zh.includes("适合 Linux、服务器，或你不想在它的浏览器里登录的设备。"));
   } finally {
     setHubShell(null);
   }
@@ -242,7 +243,7 @@ test("the one-time code counts down, says to keep this page open, and offers a n
   assert.match(fresh, /data-testid="enroll-command"[^>]*>curl -fsSL https:\/\/droppen\.app\/install\.sh \| DROPPEN_CODE=RH1-/);
   assert.match(fresh, /data-testid="enroll-countdown"[^>]*>The code expires in 10:00\.</);
   assert.match(fresh, /data-testid="enroll-keep-open"[^>]*>Keep this page open: it is what adds the device once the command runs there\.</);
-  assert.ok(text(fresh).includes("For a Linux server, or any device with no browser: it joins your account from its command line."));
+  assert.ok(text(fresh).includes("For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line."));
   assert.doesNotMatch(fresh, /enroll-new-code|enroll-expired/);
   // Later on: less time.
   assert.match(view(waiting, at + 4 * 60_000 + 55_000), /The code expires in 5:05\./);
@@ -268,7 +269,7 @@ test("the one-time code counts down, says to keep this page open, and offers a n
 
   // zh-CN reads as the app does.
   const zh = text(view(waiting, at + 9 * 60_000 + 18_000, "zh-CN"));
-  for (const line of ["注册码有效期还剩 0:42。", "请保持这个页面打开", "适用于 Linux 服务器，或任何没有浏览器的设备"]) assert.ok(zh.includes(line), `zh-CN missing: ${line}`);
+  for (const line of ["注册码有效期还剩 0:42。", "请保持这个页面打开", "适合 Linux、服务器，或你不想在它的浏览器里登录的设备"]) assert.ok(zh.includes(line), `zh-CN missing: ${line}`);
   const zhOut = text(view({ kind: "expired" }, at, "zh-CN"));
   for (const line of ["这个注册码已过期。", "换个新注册码"]) assert.ok(zhOut.includes(line), `zh-CN missing: ${line}`);
   assert.deepEqual(asked, [], "drawing asks for nothing");

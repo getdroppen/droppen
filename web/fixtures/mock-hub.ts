@@ -49,6 +49,8 @@ export interface MockHubState {
   meRotations: hubComponents["schemas"]["MeRotations"];
   signInChanges: hubComponents["schemas"]["SignInChange"][];
   passkeys: hubComponents["schemas"]["PasskeyList"];
+  /** The password that signs in (`null`: none was set in this page, so every sign-in with one is refused). */
+  password: string | null;
   keys: Map<string, hubComponents["schemas"]["KeyEntry"]>;
   mailbox: hubComponents["schemas"]["MailEntry"][];
   pairings: Map<string, MockPairingRecord>;
@@ -501,6 +503,26 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     },
   });
   const sockets = new Set<MockHubLinkSocket>();
+  /** The device a request comes from, by its session's token (each names its own), else the account's first. */
+  const callerOf = (request: Request): string =>
+    /^Bearer preview-(?:dev|session)-(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ??
+    state.devices[0]?.id ??
+    "d-browser-mac";
+  /** Who each mail is for: a device reads its own only. */
+  const mailFor = new Map<number, string>();
+  const tellSignInChange = (change: hubComponents["schemas"]["SignInChange"]) => {
+    state.signInChanges.push(change);
+    broadcastText(
+      JSON.stringify({
+        t: "sign_in_changed",
+        id: change.id,
+        at_ms: change.at_ms,
+        kind: change.kind,
+        label: change.label,
+        device: change.device,
+      }),
+    );
+  };
   let nextMailId = Math.max(0, ...state.mailbox.map((m) => m.id)) + 1;
   let nextPairingSeq = 1;
   let nextDeviceSeq = 1;
@@ -547,6 +569,38 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     return { account: state.account, verified: true };
   });
 
+  // ---- Signing in
+  // Refused the same way whatever the reason, as the real hub (docs/hub-api/http.md).
+  router.onRaw("post", "/v1/login", async ({ request }) => {
+    const body = (await request.json()) as hubComponents["schemas"]["Login"];
+    const known = body.email.trim().toLowerCase() === state.email.address.toLowerCase();
+    if (!known || !state.passkeys.password || state.password === null || body.password !== state.password) {
+      return hubErrorResponse(401, { error: "bad_login", message: "wrong e-mail or password" });
+    }
+    const signedIn: hubComponents["schemas"]["SignedIn"] = {
+      account: state.account,
+      email_verified: state.email.verified,
+      expires_ms: Date.now() + 600_000,
+      known_client: null,
+      token: "preview-login",
+      verification: state.email.verification,
+    };
+    return new Response(JSON.stringify(signedIn), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const passkeyOptions = (allow: readonly string[]): hubComponents["schemas"]["ChallengeOptions"] => ({
+    challenge: "cHJldmlldy1jaGFsbGVuZ2U",
+    options: {
+      challenge: "cHJldmlldy1jaGFsbGVuZ2U",
+      rpId: "hub.example.test",
+      timeout: 60_000,
+      userVerification: "required",
+      allowCredentials: allow.map((id) => ({ type: "public-key", id })),
+    },
+  });
+  router.on("post", "/v1/passkeys/login/options", () => passkeyOptions([]));
+  router.on("post", "/v1/passkeys/reauth/options", () => passkeyOptions(state.passkeys.passkeys.map((pk) => pk.credential_id)));
+
   // ---- Sessions & Device Registration
   router.on("post", "/v1/session/challenge", () => ({ nonce: "11".repeat(32) }));
 
@@ -570,6 +624,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
       replaces: body.replaces ?? null,
       ua_label: "Mac · Chrome",
     });
+    broadcastText(JSON.stringify({ t: "device_registered", device: id, created_ms: Date.now() }));
     return { device: id };
   });
 
@@ -613,13 +668,23 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     return { id: params.id, removed: true };
   });
 
-  router.on("put", "/v1/password", () => {
+  router.on("put", "/v1/password", ({ body, request }) => {
+    const had = state.passkeys.password;
     state.passkeys.password = true;
+    state.password = body.password;
+    tellSignInChange({
+      id: nextChangeId++,
+      at_ms: Date.now(),
+      kind: had ? "password_changed" : "password_set",
+      label: null,
+      device: callerOf(request),
+    });
     return { password: true };
   });
 
   router.on("delete", "/v1/password", () => {
     state.passkeys.password = false;
+    state.password = null;
     return { password: false };
   });
 
@@ -636,6 +701,10 @@ export function createMockHub(state: MockHubState): MockHubHandle {
   router.on("post", "/v1/chain", ({ body }) => {
     for (const entry of body.entries) {
       state.chain.push(entry);
+      const { action } = decodeEntry(fromHex(entry)).draft;
+      if (action.type !== "addDevice" && action.type !== "addDevice3") continue;
+      const added = state.devices.find((d) => d.id === action.device.id);
+      if (added) added.in_chain = true;
     }
     return { seq: state.chain.length - 1 };
   });
@@ -644,7 +713,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     keys: [...state.keys.values()].map((k) => ({ ...k })),
   }));
 
-  router.on("put", "/v1/keys/{name}", ({ params, body }) => {
+  router.on("put", "/v1/keys/{name}", ({ params, body, request }) => {
     const name = params.name;
     const existing = state.keys.has(name);
     if (!existing) {
@@ -652,28 +721,30 @@ export function createMockHub(state: MockHubState): MockHubHandle {
         name,
         blob: body.blob,
         updated_ms: Date.now(),
-        writer: state.devices[0]?.id ?? "d-browser-mac",
+        writer: callerOf(request),
       });
     }
     return { name, stored: !existing };
   });
 
-  router.on("get", "/v1/mailbox", ({ query }) => {
+  router.on("get", "/v1/mailbox", ({ query, request }) => {
     const after = Number.parseInt(query.after ?? "0", 10);
     const floor = Number.isFinite(after) ? after : 0;
+    const reader = callerOf(request);
     return {
-      mail: state.mailbox.filter((m) => m.id > floor).map((m) => ({ ...m })),
+      mail: state.mailbox.filter((m) => m.id > floor && (mailFor.get(m.id) ?? reader) === reader).map((m) => ({ ...m })),
     };
   });
 
   router.on("post", "/v1/mailbox", ({ body }) => {
     const id = nextMailId++;
+    mailFor.set(id, body.recipient);
     state.mailbox.push({
       id,
       epoch: body.epoch,
       purpose: body.purpose,
       sealed: body.sealed,
-      sender: state.devices[0]?.id ?? "d-browser-mac",
+      sender: body.sender,
     });
     return { id };
   });
@@ -685,11 +756,11 @@ export function createMockHub(state: MockHubState): MockHubHandle {
   }, { successStatus: 204 });
 
   // ---- Pairings
-  router.on("post", "/v1/pairings", ({ body }) => {
+  router.on("post", "/v1/pairings", ({ body, request }) => {
     const id = `p-preview-${nextPairingSeq++}`;
     state.pairings.set(id, {
       id,
-      device: body.device ?? state.devices[0]?.id ?? "d-browser-mac",
+      device: body.device ?? callerOf(request),
       created_ms: Date.now(),
       messages: [],
     });
@@ -888,24 +959,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
       broadcastText(presenceFrameOf(state));
     },
     pushSignInChange(kind, label, device = state.devices[0]?.id ?? null) {
-      const change: hubComponents["schemas"]["SignInChange"] = {
-        id: nextChangeId++,
-        at_ms: Date.now(),
-        kind,
-        label,
-        device,
-      };
-      state.signInChanges.push(change);
-      broadcastText(
-        JSON.stringify({
-          t: "sign_in_changed",
-          id: change.id,
-          at_ms: change.at_ms,
-          kind: change.kind,
-          label: change.label,
-          device: change.device,
-        }),
-      );
+      tellSignInChange({ id: nextChangeId++, at_ms: Date.now(), kind, label, device });
     },
     pushControl(message) {
       broadcastText(JSON.stringify(message));

@@ -7,7 +7,9 @@
  *
  * Scope boundaries:
  * - Isolated here: `localStorage`, `sessionStorage`, and `indexedDB` (shadowed
- *   with `undefined` so `lib/local-cache.ts` treats lookups as instant misses).
+ *   with `undefined` so `lib/local-cache.ts` treats lookups as instant misses;
+ *   or, for a page that asks whether the browser has one, with a factory that
+ *   opens nothing: {@link PreviewStorageHandle.closedIndexedDb}).
  * - NOT isolated here: same-origin Service Workers, `CacheStorage`, and
  *   cookies. Keep preview on its own dedicated origin (default `vite` port
  *   `5181`, distinct from `5180` / `8700`) so an existing production Service
@@ -36,6 +38,22 @@ export interface PreviewStorageHandle {
   readonly session: Storage;
   /** Clear isolated storage while optionally keeping keys such as theme/lang. */
   reset(preserveLocalKeys?: readonly string[]): void;
+  /** Whether `indexedDB` is there but opens nothing (as in a browser that keeps none), or is not there at all (as it starts). */
+  closedIndexedDb(there: boolean): void;
+}
+
+/** An `indexedDB` every open of which fails, as a browser that keeps no storage answers. Nothing is read or written. */
+function createClosedIndexedDb() {
+  return {
+    open() {
+      const request = {
+        error: new DOMException("the preview keeps no IndexedDB", "InvalidStateError"),
+        onerror: null as ((event: Event) => void) | null,
+      };
+      queueMicrotask(() => request.onerror?.(new Event("error")));
+      return request;
+    },
+  };
 }
 
 export function createMemoryStorage(): Storage {
@@ -104,6 +122,9 @@ export function installPreviewStorage(target: typeof globalThis = globalThis): P
       local.clear();
       session.clear();
       for (const [key, val] of kept) local.setItem(key, val);
+    },
+    closedIndexedDb(there) {
+      shadowProperty(target, "indexedDB", there ? createClosedIndexedDb() : undefined);
     },
   };
 }

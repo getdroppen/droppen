@@ -48,7 +48,9 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Switch } from "@/components/ui/switch";
 import { AccountAlerts } from "./account-alerts";
 import { useAccountVersion } from "./devices";
-import { askRemoval, takeAskedRemoval } from "./devices-route";
+import { openAddBrowser } from "./devices-nav";
+import { askRemoval, takeAskedPassword, takeAskedRemoval } from "./devices-route";
+import { isPhone } from "./is-phone";
 import { AccountName, openMyDevices } from "./my-devices";
 import { useMe } from "./plan";
 import { RecoveryWords } from "./recovery";
@@ -98,7 +100,7 @@ export function AccountScreen({ account, link }: { account: CloudAccount; link: 
 }
 
 /** What the page edits at a time (one form open, so one primary action on the page). */
-type Editing = { kind: "add" } | { kind: "password" } | { kind: "removePassword" } | { kind: "rename"; id: string } | { kind: "remove"; id: string } | { kind: "words" } | { kind: "delete" } | null;
+type Editing = { kind: "add" } | { kind: "password"; forDevice?: boolean } | { kind: "removePassword" } | { kind: "rename"; id: string } | { kind: "remove"; id: string } | { kind: "words" } | { kind: "delete" } | null;
 
 /** The settings, with the account's sign-in methods read from the hub. */
 export function AccountPanel({ account, link, onWords }: { account: CloudAccount; link: HubLink; onWords: (words: string[]) => void }) {
@@ -141,7 +143,11 @@ export function AccountPanel({ account, link, onWords }: { account: CloudAccount
       rpId={rpId}
       holdDays={holdDays}
       token={token}
-      onChanged={() => void reload()}
+      onChanged={() => {
+        void reload();
+        // What the other pages say of the ways to sign in (`credentials`).
+        me?.refresh().catch((error: unknown) => console.warn("cloud: /v1/me after a sign-in change:", error));
+      }}
       onWords={onWords}
     />
   );
@@ -160,6 +166,7 @@ export function AccountSettings({
   token,
   onChanged,
   onWords,
+  onPasswordForDevice = () => openAddBrowser(),
 }: {
   account: CloudAccount;
   email: string | null;
@@ -174,6 +181,8 @@ export function AccountSettings({
   token: string;
   onChanged: () => void;
   onWords: (words: string[]) => void;
+  /** The password asked for so that another device can sign in (`askPassword`) is there: on to adding that device. */
+  onPasswordForDevice?: () => void;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState<Editing>(null);
@@ -182,10 +191,20 @@ export function AccountSettings({
   const canAdd = manager && webauthn && !!rpId && methods !== null && methods.passkeys.length < methods.max;
   // Sent here to remove one passkey (a device that joined with it was not the person's: `passkey-join.tsx`): its removal, open.
   const [asked, setAsked] = useState<string | null>(null);
+  // Sent here to set the first password, for a device without one of the account's passkeys (`askPassword`): its form, open.
+  const [askedPassword, setAskedPassword] = useState(false);
   useEffect(() => {
     const removal = takeAskedRemoval();
     if (removal) setAsked(removal);
+    if (takeAskedPassword()) setAskedPassword(true);
   }, []);
+  useEffect(() => {
+    if (!askedPassword || !methods || !manager) return;
+    setAskedPassword(false);
+    // Set meanwhile (another tab, another device): nothing to do here any more.
+    if (methods.password) onPasswordForDevice();
+    else if (editing === null) setEditing({ kind: "password", forDevice: true });
+  }, [askedPassword, methods, manager, editing, onPasswordForDevice]);
   useEffect(() => {
     if (!asked || !methods || !manager) return;
     const p = methods.passkeys.find((k) => hashes.get(k.id) === asked);
@@ -241,7 +260,7 @@ export function AccountSettings({
           )
         ) : (
           <>
-            <PasswordRow account={account} token={token} methods={methods} manager={manager} webauthn={webauthn} editing={editing} setEditing={setEditing} onChanged={onChanged} />
+            <PasswordRow account={account} token={token} methods={methods} manager={manager} webauthn={webauthn} editing={editing} setEditing={setEditing} onChanged={onChanged} onForDevice={onPasswordForDevice} />
             <div className="flex h-10 items-center gap-2 border-t border-border px-6 max-md:px-4">
               <span className="text-xs font-medium text-fg">{t("passkeys")}</span>
               <span className="font-mono text-2xs text-faint tabular-nums">
@@ -407,6 +426,7 @@ function PasswordRow({
   editing,
   setEditing,
   onChanged,
+  onForDevice,
 }: {
   account: CloudAccount;
   token: string;
@@ -416,10 +436,12 @@ function PasswordRow({
   editing: Editing;
   setEditing: (e: Editing) => void;
   onChanged: () => void;
+  onForDevice: () => void;
 }) {
   const { t } = useTranslation();
   const hasPasskey = methods.passkeys.length > 0;
   const open = editing?.kind === "password";
+  const forDevice = editing?.kind === "password" && editing.forDevice === true;
   const removing = editing?.kind === "removePassword";
   return (
     <div data-testid="password-row">
@@ -451,7 +473,21 @@ function PasswordRow({
           </>
         )}
       </SettingRow>
-      {open && <PasswordForm account={account} token={token} methods={methods} webauthn={webauthn} onDone={() => { setEditing(null); onChanged(); }} onCancel={() => setEditing(null)} />}
+      {open && (
+        <PasswordForm
+          account={account}
+          token={token}
+          methods={methods}
+          webauthn={webauthn}
+          forDevice={forDevice}
+          onDone={() => {
+            setEditing(null);
+            onChanged();
+            if (forDevice) onForDevice();
+          }}
+          onCancel={() => setEditing(null)}
+        />
+      )}
       {removing && <RemovePassword account={account} token={token} methods={methods} webauthn={webauthn} onDone={() => { setEditing(null); onChanged(); }} onCancel={() => setEditing(null)} />}
     </div>
   );
@@ -502,7 +538,24 @@ function useProof(account: CloudAccount, token: string, methods: SignInMethods, 
  * current password, or one of the account's passkeys. Setting the first one
  * (an account made with a passkey): a passkey, asked for as the form is sent.
  */
-function PasswordForm({ account, token, methods, webauthn, onDone, onCancel }: { account: CloudAccount; token: string; methods: SignInMethods; webauthn: boolean; onDone: () => void; onCancel: () => void }) {
+function PasswordForm({
+  account,
+  token,
+  methods,
+  webauthn,
+  forDevice,
+  onDone,
+  onCancel,
+}: {
+  account: CloudAccount;
+  token: string;
+  methods: SignInMethods;
+  webauthn: boolean;
+  /** Set for another device to sign in with: said what it is for, and what comes next. */
+  forDevice: boolean;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
   const { t } = useTranslation();
   const proof = useProof(account, token, methods, webauthn);
   const [next, setNext] = useState("");
@@ -525,11 +578,19 @@ function PasswordForm({ account, token, methods, webauthn, onDone, onCancel }: {
   };
   return (
     <form data-testid="password-form" className="flex max-w-xl flex-col gap-3 px-6 pb-4 max-md:px-4" onSubmit={(e) => void submit(e)}>
+      {forDevice && (
+        <p data-testid="password-for-device" className="text-xs leading-5 text-fg">
+          {isPhone()
+            ? t("Choose a password to sign in with on your other device. Next, this page helps you add that device.")
+            : t("Choose a password to sign in with on your phone. Next, this page helps you add the phone.")}
+        </p>
+      )}
       {proof.fields}
       <label className="flex flex-col gap-1.5">
         <span className="text-2xs text-muted">{methods.password ? t("new password") : t("password")}</span>
-        <input type="password" autoComplete="new-password" className={field} value={next} onChange={(e) => setNext(e.target.value)} />
+        <input type="password" autoComplete="new-password" className={field} value={next} onChange={(e) => setNext(e.target.value)} autoFocus={forDevice} />
       </label>
+      {!methods.password && <p className="text-2xs leading-4 text-faint">{t("At least 10 characters. Your password signs you in; it cannot decrypt anything.")}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="submit" data-variant="primary" className={primary} disabled={busy || next.length === 0 || !proof.ready}>
           {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}

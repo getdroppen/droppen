@@ -75,7 +75,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "add a device that runs AI": "AI を実行できるデバイスを追加",
   // 「我的设备」 as one page (features/cloud/devices.tsx, device-row.tsx, plan.tsx): adding, this device, the usage, a row's badges, details and menu.
   "a browser or phone": "ブラウザかスマートフォン",
-  "Sign in to this account on it, then scan its QR code, paste its text or type the code it shows.": "そのデバイスでこのアカウントにサインインし、表示された QR コードを読み取るか、テキストを貼り付けるか、コードを入力します。",
   "a device that runs AI": "AI を実行できるデバイス",
   "The device your AI CLIs run on, with Droppen installed: your sessions run there, and you open it from here.": "Droppen を入れて AI CLI を動かすデバイスです。セッションはそこで実行され、ここから開けます。",
   "This device": "このデバイス",
@@ -177,7 +176,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "the text under its QR code": "QR コードの下のテキスト",
   "read it": "読み込む",
   "paste from clipboard": "クリップボードから貼り付け",
-  "On the new browser, choose “use a code instead”, then type the 8 digits it shows.": "新しいブラウザで「代わりにコードを使う」を選び、表示された 8 桁を入力してください。",
   "no device is showing a code yet…": "コードを表示しているデバイスはまだありません…",
   "That did not work, and the code is spent. On the new device, start again for a new code.": "確認できませんでした。このコードは使用済みです。新しいデバイスでやり直して新しいコードを表示してください。",
   "check the code": "コードを確認",
@@ -242,7 +240,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "waiting for the other device…": "もう一方のデバイスを待っています…",
   "add this browser to your account": "このブラウザをアカウントに追加",
   "QR code": "QR コード",
-  "use a code instead": "代わりにコードを使う",
   "recovery words": "リカバリーワード",
   "Write these words down, in order, and keep them somewhere safe. They are shown only now; with them you can get back in if you lose every device.":
     "これらの単語を順番どおりに書き留め、安全な場所に保管してください。表示は今回限りです。すべてのデバイスを失ってもこれで戻れます。",
@@ -270,7 +267,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "it can activate itself from {{time}}": "{{time}} から自分で有効化できます",
   "Type the recovery words again to activate this device.": "このデバイスを有効化するには、リカバリーワードをもう一度入力してください。",
   "activate this device": "このデバイスを有効化",
-  "this browser cannot use a camera here": "このブラウザではここでカメラを使えません",
   "point the camera at the QR code on the new device": "新しいデバイスの QR コードにカメラを向けてください",
   "scan again": "もう一度スキャン",
   "this device was removed from the account": "このデバイスはアカウントから削除されました",
@@ -466,7 +462,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "Account keys": "アカウントの鍵",
   "Cloud storage {{used}} used: the oldest session copies are cleaned up first": "クラウドストレージ使用量 {{used}}：古いセッションのコピーから順に整理されます",
   "A device offline for more than {{days}} days has its offline copy in the cloud deleted; what is on the device is not affected.": "デバイスが {{days}} 日を超えてオフラインだと、クラウドのオフラインコピーは削除されます。デバイス上の記録は残ります。",
-  "A new device signed in with your password ({{device}}, {{time}}). If it was not you, change your password.": "新しいデバイスがあなたのパスワードでサインインしました（{{device}}、{{time}}）。心当たりがなければパスワードを変更してください。",
   "The cloud keeps the last {{days}} days; the {{count}} earlier entries are on the device, readable while it is online": "クラウドに残るのは直近 {{days}} 日分のみです。それより前の {{count}} 件はデバイス上にあり、オンラインの間に閲覧できます",
   "The {{count}} earlier entries are on the device, readable while it is online": "それより前の {{count}} 件はデバイス上にあり、オンラインの間に閲覧できます",
   "upgrade the account first": "先にアカウントをアップグレードしてください",
@@ -848,4 +843,60 @@ export const cloudDevicesJa: Record<string, string> = {
   "Turn on automatic date and time (NTP) in your device's system settings, then try again. Your device keys and session stay saved in this browser.":
     "デバイスのシステム設定で自動日時設定（NTP）を有効にしてから、もう一度お試しください。デバイスの鍵とセッションはこのブラウザーに保持されたままです。",
   "this device's clock is too far off from server time: sync system time and try again": "このデバイスのシステム時刻がサーバーと大きくずれています：時刻を同期してから再試行してください",
+
+  // Can't sign in (`auth-screen.tsx`)
+  "Can't sign in?": "ログインできない場合",
+  "See what to do": "対処方法を見る",
+  "A passkey may be on another device only.": "パスキーが別のデバイスにしかないことがあります。",
+  "An account made with a passkey has no password until one is set.": "パスキーで作ったアカウントには、設定するまでパスワードがありません。",
+  "Passkey not on this device?": "パスキーがこのデバイスにない場合",
+  "On a device where you are already signed in, open my devices → my account and set a password (or add a passkey), then sign in here with it.":
+    "すでにログインしているデバイスで マイデバイス → マイアカウント を開き、パスワードを設定（またはパスキーを追加）してから、それを使ってここでログインしてください。",
+  "Forgot your password?": "パスワードを忘れた場合",
+  "Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.":
+    "まだメールでの再設定はできません。すでにログインしているデバイスはそのまま使えます。パスキーもお持ちなら、そちらでログインしてください。",
+
+  // A password for a device without the account's passkey (`phone-password.tsx`, `account-settings.tsx`)
+  "set a password for your phone": "スマートフォン用にパスワードを設定",
+  "set a password for your other devices": "ほかのデバイス用にパスワードを設定",
+  "You sign in with a passkey only. Your phone may have it already if it uses the same iCloud or Google account as this device. If not, set a password here first, and sign in there with your e-mail and that password.":
+    "今はパスキーでのみサインインできます。スマートフォンがこのデバイスと同じ iCloud または Google アカウントを使っていれば、パスキーがすでに入っていることがあります。なければ、先にここでパスワードを設定し、スマートフォンでメールアドレスとそのパスワードを使ってサインインしてください。",
+  "You sign in with a passkey only. Your other devices may have it already if they use the same iCloud or Google account. If not, set a password here first, and sign in there with your e-mail and that password.":
+    "今はパスキーでのみサインインできます。ほかのデバイスが同じ iCloud または Google アカウントを使っていれば、パスキーがすでに入っていることがあります。なければ、先にここでパスワードを設定し、そのデバイスでメールアドレスとそのパスワードを使ってサインインしてください。",
+  "Choose a password to sign in with on your phone. Next, this page helps you add the phone.": "スマートフォンでのサインインに使うパスワードを決めてください。次に、このページでスマートフォンを追加します。",
+  "Choose a password to sign in with on your other device. Next, this page helps you add that device.":
+    "もう 1 台のデバイスでのサインインに使うパスワードを決めてください。次に、このページでそのデバイスを追加します。",
+
+  // Letting a browser or phone in, step by step (`devices.tsx`, `add-device.tsx`)
+  "On the new device, open {{app}} and sign in to this account with your e-mail and password, or your passkey.":
+    "新しいデバイスで {{app}} を開き、メールアドレスとパスワード、またはパスキーでこのアカウントにサインインします。",
+  "On the new device, open {{app}} and sign in to this account with your e-mail and password.": "新しいデバイスで {{app}} を開き、メールアドレスとパスワードでこのアカウントにサインインします。",
+  "On the new device, open {{app}} and sign in to this account with your passkey. If your passkey is not on it, set a password here first.":
+    "新しいデバイスで {{app}} を開き、パスキーでこのアカウントにサインインします。そのデバイスにパスキーがなければ、先にここでパスワードを設定してください。",
+  "It then shows an 8-digit code, or a QR code.": "すると、8 桁のコードか QR コードが表示されます。",
+  "Back here, type the code or scan the QR code. Check that both devices show the same fingerprint, then add it.":
+    "ここに戻って、コードを入力するか QR コードを読み取ります。両方のデバイスに同じフィンガープリントが表示されていることを確かめてから追加します。",
+  "8-digit code": "8 桁のコード",
+  "Type the 8 digits the new device shows. If it shows a QR code, choose “8-digit code” there.":
+    "新しいデバイスに表示された 8 桁を入力してください。QR コードが表示されている場合は、そのデバイスで「8 桁のコード」を選びます。",
+  "the 8 digits the new device shows": "新しいデバイスに表示された 8 桁",
+
+  // No camera to scan with (`qr.tsx`)
+  "no camera found": "カメラが見つかりません",
+  "This device has no camera this page can use.": "このデバイスには、このページで使えるカメラがありません。",
+  "the camera is not allowed": "カメラが許可されていません",
+  "This browser does not let this page use the camera. Allow the camera for this site in the browser's settings, then try again.":
+    "ブラウザがこのページにカメラの使用を許可していません。ブラウザの設定でこのサイトのカメラを許可してから、もう一度お試しください。",
+  "the camera did not start": "カメラが起動しませんでした",
+  "Another app may be using it. Close that app, then try again.": "ほかのアプリが使っている可能性があります。そのアプリを閉じてから、もう一度お試しください。",
+  "Something kept the camera from starting.": "何らかの理由でカメラを起動できませんでした。",
+  "This browser cannot use a camera on this page.": "このブラウザでは、このページでカメラを使えません。",
+  "You can type a code instead: on the new device, choose “8-digit code”, then type it here.": "代わりにコードを入力できます。新しいデバイスで「8 桁のコード」を選び、ここに入力してください。",
+  "enter the 8-digit code": "8 桁のコードを入力",
+
+  // A new device signed in (`plan.tsx`)
+  "A new device signed in to your account ({{device}}, {{time}}). It can read nothing until you add it. If it was not you, do not add it, and change your password.":
+    "新しいデバイスがあなたのアカウントにサインインしました（{{device}}、{{time}}）。追加するまで、そのデバイスは何も読めません。心当たりがなければ追加せず、パスワードを変更してください。",
+  "add it": "追加する",
+  "hide this": "この通知を隠す",
 };

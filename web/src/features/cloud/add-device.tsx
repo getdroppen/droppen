@@ -19,6 +19,7 @@ import { atLimit, DEVICES_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
 import { shellCourier } from "./hub-shell";
 import { freshLimit } from "@/lib/hub/me";
 import { LimitNote, useMe } from "./plan";
+import { isPhone } from "./is-phone";
 import { QrScanner } from "./qr";
 import { ConfirmAlert, ErrorLine, errorText, field, Fingerprint, Note, primary, quiet, Tabs } from "./ui";
 import { ReportLines } from "./rotation-report";
@@ -154,14 +155,37 @@ export function RetireReplacedPrompt({
 }
 
 /**
+ * What pairing opens on here: a phone holds a camera up to the new device's
+ * QR code; any other device — few have a camera to hold — types the code it
+ * shows. The other ways are a tab away.
+ */
+export const defaultAddMode = (): AddMode => (isPhone() ? "scan" : "code");
+
+/**
  * Pairing a browser or phone from this device — and approving one that
- * joined with a passkey and waits, the same way (`initialMode`: the tab it
- * opens on). Exported for the 「添加可运行 AI 的设备」 guide, whose sign-in
+ * joined with a passkey and waits, the same way. `initialMode`: the tab it
+ * opens on ({@link defaultAddMode} unless said); `device`: the new device it
+ * is about, whose code is the one picked; `focusCode`: the code's field takes
+ * the focus. Exported for the 「添加可运行 AI 的设备」 guide, whose sign-in
  * window may need it, and for the passkey join's notice.
  */
-export function AddDevice({ account, link, onDone, initialMode = "paste" }: { account: CloudAccount; link: HubLink; onDone: () => void; initialMode?: AddMode }) {
+export function AddDevice({
+  account,
+  link,
+  onDone,
+  initialMode,
+  device,
+  focusCode = false,
+}: {
+  account: CloudAccount;
+  link: HubLink;
+  onDone: () => void;
+  initialMode?: AddMode;
+  device?: string;
+  focusCode?: boolean;
+}) {
   const { t } = useTranslation();
-  const [mode, setMode] = useState<AddMode>(initialMode);
+  const [mode, setMode] = useState<AddMode>(() => initialMode ?? defaultAddMode());
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
@@ -243,28 +267,31 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
       />
     );
   }
+  const choose = (m: AddMode) => {
+    // Away from the code: a run still waiting for its answer ends here (the code is spent).
+    if (m !== "code") endRun();
+    setMode(m);
+    setError(null);
+  };
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-border p-3">
+    <div data-testid="add-device-pairing" data-mode={mode} className="flex flex-col gap-2 rounded-md border border-border p-3">
       {full && <LimitNote hit={full} />}
       <Tabs
         value={mode}
-        onChange={(m) => {
-          // Away from the code: a run still waiting for its answer ends here (the code is spent).
-          if (m !== "code") endRun();
-          setMode(m);
-          setError(null);
-        }}
+        onChange={choose}
         options={[
-          { id: "paste", label: t("paste its text") },
-          { id: "scan", label: t("scan its QR code") },
           { id: "code", label: t("enter a code") },
+          { id: "scan", label: t("scan its QR code") },
+          { id: "paste", label: t("paste its text") },
         ]}
       />
       {mode === "paste" && <PasteOffer onText={(text) => void fromText(text)} />}
-      {mode === "scan" && <QrScanner accept={scannedOffer} onText={(text) => void fromText(text)} onAgain={() => setError(null)} />}
+      {mode === "scan" && <QrScanner accept={scannedOffer} onText={(text) => void fromText(text)} onAgain={() => setError(null)} onEnterCode={() => choose("code")} />}
       {mode === "code" && (
         <EnterCode
           account={account}
+          device={device}
+          focus={focusCode}
           newRun={() => {
             endRun();
             run.current = new CodeRun({ api: account.api, token: account.session.token, account: account.account });
@@ -340,10 +367,25 @@ function PasteOffer({ onText }: { onText: (text: string) => void }) {
   );
 }
 
-function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; newRun: () => CodeRun; onCandidate: (c: Candidate) => void }) {
+function EnterCode({
+  account,
+  device,
+  focus,
+  newRun,
+  onCandidate,
+}: {
+  account: CloudAccount;
+  /** The device this is about (`AddDevice`): its code is picked over a newer one of another's. */
+  device?: string;
+  focus: boolean;
+  newRun: () => CodeRun;
+  onCandidate: (c: Candidate) => void;
+}) {
   const { t } = useTranslation();
   const [pairings, setPairings] = useState<PairingSummary[] | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  // The person picked one themselves: theirs stays.
+  const byHand = useRef(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -355,7 +397,8 @@ function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; ne
         const list = await account.api.pairings(account.session.token);
         if (!live) return;
         setPairings(list);
-        setPicked((p) => (p && list.some((x) => x.id === p) ? p : (list.at(-1)?.id ?? null)));
+        const about = device && !byHand.current ? list.filter((x) => x.device === device).at(-1) : undefined;
+        setPicked((p) => about?.id ?? (p && list.some((x) => x.id === p) ? p : (list.at(-1)?.id ?? null)));
       } catch (err) {
         if (live) setError(errorText(err));
       }
@@ -366,7 +409,7 @@ function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; ne
       live = false;
       clearInterval(timer);
     };
-  }, [account]);
+  }, [account, device]);
   const digits = code.replace(/\D/g, "");
   const pairing = pairings?.find((p) => p.id === picked) ?? null;
   return (
@@ -396,7 +439,7 @@ function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; ne
         }
       }}
     >
-      <p className="text-xs leading-5 text-muted">{t("On the new browser, choose “use a code instead”, then type the 8 digits it shows.")}</p>
+      <p className="text-xs leading-5 text-muted">{t("Type the 8 digits the new device shows. If it shows a QR code, choose “8-digit code” there.")}</p>
       {pairings === null ? (
         <CircleNotchIcon className="size-4 animate-spin text-faint" />
       ) : pairings.length === 0 ? (
@@ -409,7 +452,7 @@ function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; ne
           {pairings.map((p) => (
             <li key={p.id}>
               <label className="flex items-center gap-2 font-mono text-2xs text-muted">
-                <input type="radio" name="pairing" checked={picked === p.id} onChange={() => setPicked(p.id)} />
+                <input type="radio" name="pairing" checked={picked === p.id} onChange={() => { byHand.current = true; setPicked(p.id); }} />
                 <span className="text-fg">{p.device}</span>
                 <span className="text-faint">{formatRelative(new Date(p.createdMs).toISOString())}</span>
                 {/* Any full device may close one it does not recognise (M2 re-review). */}
@@ -436,6 +479,8 @@ function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; ne
         onChange={(e) => setCode(e.target.value)}
         inputMode="numeric"
         autoComplete="one-time-code"
+        aria-label={t("the 8 digits the new device shows")}
+        autoFocus={focus}
         placeholder="0000 0000"
         maxLength={9}
         className={cn(field, "text-center text-base tracking-[0.3em]")}

@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeftIcon, ArrowRightIcon, CaretRightIcon, CircleNotchIcon, DevicesIcon, HardDrivesIcon, KeyIcon, PlusIcon } from "@phosphor-icons/react";
@@ -7,7 +8,8 @@ import { needsYou, recentSessions } from "@/features/machines/needs-you";
 import { NeedsYouLedger } from "@/features/machines/needs-you-ledger";
 import { type DeviceRecord, hex } from "@/lib/e2e";
 import { type CloudAccount, deviceFingerprint, hasRunAi, hostsExposedBy, limitedDevice, type ReEnrollLine, type RotationReport } from "@/lib/hub/account";
-import { chainV3Writable } from "@/lib/hub/api";
+import { chainV3Writable, type CredentialsView, passkeyOnly } from "@/lib/hub/api";
+import { appHost } from "@/lib/hub/hosts";
 import { hubOrigin } from "@/lib/hub/config";
 import type { MachineKeyCourier } from "@/lib/hub/deliver";
 import type { HubLink, PresenceState } from "@/lib/hub/link";
@@ -23,13 +25,15 @@ import { AddComputer, NewDeviceReady } from "./add-computer";
 import { useAgentKeyState, usePresenceVersion, useShellCopies } from "./context";
 import { DeviceRow, type DeviceRowView, shortDeviceId } from "./device-row";
 import { mayNameDevice, rememberHostName, rememberHostNames, useRememberedHostNames } from "./device-names";
-import { askedPlace } from "./devices-route";
+import { askedPlace, browserAsked } from "./devices-route";
 import { FirstHostCard } from "./first-host";
 import { sessionPath, shellCourier } from "./hub-shell";
+import { isPhone } from "./is-phone";
 import { hubShell, useFocusedMachine, useShellMachines } from "@/features/machines/shells";
 import { MachineNotes, noteRenamed, RenameMachineForm, renameThroughNewChannel, shownName, useMachineStatuses, useRenamed } from "./machine-name";
 import { addAsked } from "./onboarding";
 import { AddDeviceHint } from "./onboarding-hints";
+import { PasswordHint, PasswordOffer, useNeedsPassword } from "./phone-password";
 import { RelaySection } from "./relays";
 import { AlwaysConfirmSetting, EndPauseConfirm, RenewalsAhead, RenewPanel, useRenewals } from "./renewal";
 import { UsageSummary, useMe } from "./plan";
@@ -38,7 +42,7 @@ import { ConfirmAlert, danger, ErrorLine, errorText, Fingerprint, Note, primary,
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { useAccountVersion } from "./context";
-import { AddDevice, blockedByHold } from "./add-device";
+import { AddDevice, type AddMode, blockedByHold } from "./add-device";
 import { HostControl } from "./host-control";
 import { DisclosureOpenContext, KeyStateAndTimeline, SecuritySettingsSection } from "./key-state-timeline";
 import { ReportLines } from "./rotation-report";
@@ -103,7 +107,8 @@ export type Section =
   | { kind: "list" }
   /** 「添加设备」: which kind, a browser or phone or a device that runs AI. */
   | { kind: "add" }
-  | { kind: "addBrowser" }
+  /** Pairing one: `mode`, what it opens on (else what suits this device); `device`, the new device it is about; `ask`, which ask of {@link browserAsked} opened it. */
+  | { kind: "addBrowser"; mode?: AddMode; device?: string; ask?: number }
   /** The 「添加可运行 AI 的设备」 guide; `code`: opened on its one-time code (a device with no browser). */
   | { kind: "addComputer"; code?: boolean }
   | { kind: "remove"; device: string }
@@ -120,11 +125,6 @@ export type Section =
   /** 「结束暂停」 of an open renewal pause on host `device`'s list, asked first (docs/host-identity-rotation.md §4.1). */
   | { kind: "endPause"; device: string; op: Uint8Array }
   | { kind: "words"; words: string[] };
-
-/** What this browser is, for its own row: a phone or a browser (the hub is not told). */
-function useIsPhone(): boolean {
-  return typeof navigator !== "undefined" && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent ?? "");
-}
 
 /** This page's own label ("Mac · Safari"; an iPad asking for the desktop site: "iPad · Safari"), as the hub would make it of its User-Agent. */
 function ownLabel(): string | null {
@@ -200,12 +200,14 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   usePresenceVersion(link);
   useRenamed();
   const me = useMe(account, link);
+  const needsPassword = useNeedsPassword(account, link);
   const [section, setSection] = useState<Section>({ kind: "list" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const resend = useResend(account);
-  const phone = useIsPhone();
+  // What this browser is, for its own row: a phone or a browser (the hub is not told).
+  const phone = isPhone();
   const shell = hubShell();
   // The relay picker's machine: the one in view, or the one the app last showed (「我的设备」 is out of the app).
   const inView = useFocusedMachine() ?? shell?.lastShown ?? null;
@@ -252,6 +254,13 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
     addAsked.set(false);
     if (account.isAdmin) setSection({ kind: "addComputer" });
   }, [asked, account]);
+  // Pairing a browser or phone asked for from elsewhere (`openAddBrowser`: a new device's notice, a password just set for one).
+  const askedBrowser = useStore(browserAsked);
+  useEffect(() => {
+    if (!askedBrowser) return;
+    browserAsked.set(null);
+    if (account.isAdmin) setSection({ kind: "addBrowser", mode: askedBrowser.mode, device: askedBrowser.device, ask: askedBrowser.n });
+  }, [askedBrowser, account]);
   // Just signed up — the chain read, this a full device, no device that runs AI in it: the first-run card, and 「更多设置」 folded.
   const noHostYet = chain != null && viewerAdmin && hostIds.length === 0;
   const adding = section.kind === "add" || section.kind === "addBrowser" || section.kind === "addComputer";
@@ -610,12 +619,14 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         )}
       </div>
       <div className="flex flex-col gap-8 pb-12">
-      {section.kind === "add" && <AddChooser onPick={(kind) => setSection({ kind })} onCancel={() => setSection({ kind: "list" })} />}
+      {section.kind === "add" && <AddChooser credentials={me?.view?.credentials} onPick={(kind) => setSection({ kind })} onCancel={() => setSection({ kind: "list" })} />}
       {section.kind === "addBrowser" && (
         <section data-testid="add-browser-section">
           <AddHead title={t("add a browser or phone")} onBack={() => setSection({ kind: "add" })} />
-          <div className="flex max-w-xl flex-col gap-3 px-6 py-5 max-md:px-4">
-            <AddDevice account={account} link={link} onDone={() => setSection({ kind: "list" })} />
+          <div className="flex max-w-xl flex-col gap-4 px-6 py-5 max-md:px-4">
+            <NewBrowserSteps credentials={me?.view?.credentials} />
+            {needsPassword && <PasswordOffer className="border-l border-border-strong pl-3" />}
+            <AddDevice key={section.ask} account={account} link={link} onDone={() => setSection({ kind: "list" })} initialMode={section.mode} device={section.device} focusCode />
           </div>
         </section>
       )}
@@ -676,6 +687,8 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
       )}
       {/* One device that runs AI: a second one puts both on one screen (put away with its ×). */}
       {!adding && <AddDeviceHint variant="row" onAdd={() => setSection({ kind: "addComputer" })} className="max-md:mt-2" />}
+      {/* No password on the account: what a phone without its passkey needs before it can sign in (put away with its ×). */}
+      {!adding && <PasswordHint account={account} link={link} />}
       {needs.entries.length > 0 && (
         <NeedsYouLedger
           needs={needs}
@@ -745,11 +758,46 @@ function AddHead({ title, onBack }: { title: string; onBack: () => void }) {
   );
 }
 
+/**
+ * Letting a browser or phone in, in the order it is done, the new device's
+ * side first — and what to sign in there with, by what the account has
+ * (`credentials`; not known: either way).
+ */
+function newBrowserSteps(credentials: CredentialsView | null | undefined, t: TFunction): string[] {
+  const vars = { app: appHost() };
+  return [
+    passkeyOnly(credentials)
+      ? t("On the new device, open {{app}} and sign in to this account with your passkey. If your passkey is not on it, set a password here first.", vars)
+      : credentials?.passkeys === 0
+        ? t("On the new device, open {{app}} and sign in to this account with your e-mail and password.", vars)
+        : t("On the new device, open {{app}} and sign in to this account with your e-mail and password, or your passkey.", vars),
+    t("It then shows an 8-digit code, or a QR code."),
+    t("Back here, type the code or scan the QR code. Check that both devices show the same fingerprint, then add it."),
+  ];
+}
+
+/** {@link newBrowserSteps}, numbered. In spans: a choice's card is a button, which holds no list. */
+function NewBrowserSteps({ credentials, inButton = false }: { credentials: CredentialsView | null | undefined; inButton?: boolean }) {
+  const { t } = useTranslation();
+  const List = inButton ? "span" : "ol";
+  const Item = inButton ? "span" : "li";
+  return (
+    <List data-testid="new-browser-steps" className="flex flex-col gap-1">
+      {newBrowserSteps(credentials, t).map((step, i) => (
+        <Item key={step} className="flex gap-2 text-xs leading-5 text-muted">
+          <span className="shrink-0 font-mono text-2xs leading-5 text-faint tabular-nums">{i + 1}.</span>
+          <span className="min-w-0">{step}</span>
+        </Item>
+      ))}
+    </List>
+  );
+}
+
 /** 「添加设备」: a browser or phone (paired from here), or a device that runs AI (its guide). */
-export function AddChooser({ onPick, onCancel }: { onPick: (kind: "addBrowser" | "addComputer") => void; onCancel: () => void }) {
+export function AddChooser({ credentials, onPick, onCancel }: { credentials?: CredentialsView | null; onPick: (kind: "addBrowser" | "addComputer") => void; onCancel: () => void }) {
   const { t } = useTranslation();
   const choices = [
-    { kind: "addBrowser" as const, testId: "add-browser", Icon: DevicesIcon, title: t("a browser or phone"), body: t("Sign in to this account on it, then scan its QR code, paste its text or type the code it shows.") },
+    { kind: "addBrowser" as const, testId: "add-browser", Icon: DevicesIcon, title: t("a browser or phone"), body: <NewBrowserSteps credentials={credentials} inButton /> },
     { kind: "addComputer" as const, testId: "add-computer", Icon: HardDrivesIcon, title: t("a device that runs AI"), body: t("The device your AI CLIs run on, with Droppen installed: your sessions run there, and you open it from here.") },
   ];
   return (

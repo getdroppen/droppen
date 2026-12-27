@@ -75,7 +75,10 @@ export type PreviewScenarioId =
   | "cloud-pairing-failed"
   | "cloud-hub-offline"
   | "cloud-second-computer"
-  | "cloud-second-computer-offline";
+  | "cloud-second-computer-offline"
+  | "cloud-passkey-only"
+  | "cloud-link-done"
+  | "cloud-sign-in";
 
 export type PreviewScenarioGroup = "sessions" | "workspace" | "settings" | "states" | "cloud";
 
@@ -680,6 +683,30 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "cloud",
     description: "Viewing Linux Workstation while the main device Studio Mac is offline",
     defaultRoute: "/m/m-workstation-linux/sessions/codex/sess-cloud-node-bump",
+    cloud: true,
+  },
+  {
+    id: "cloud-passkey-only",
+    label: "Cloud · Passkey, no password",
+    group: "cloud",
+    description: "An account that signs in with a passkey alone: the offer to set a password for the phone",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "cloud-link-done",
+    label: "Cloud · Device added, next step",
+    group: "cloud",
+    description: "The sign-in window after adding this device (/link), for an account with a passkey alone: the phone is next",
+    defaultRoute: "/link",
+    cloud: true,
+  },
+  {
+    id: "cloud-sign-in",
+    label: "Cloud · Sign in",
+    group: "cloud",
+    description: "The real sign-in page on a device without the account's passkey; every password is refused until one is set",
+    defaultRoute: "/signin",
     cloud: true,
   },
 ];

@@ -16,7 +16,6 @@ export const onboardingZhTW: Record<string, string> = {
   "Install it with one line:": "一行指令安裝：",
   "Mac in the background": "Mac 背景執行",
   "Linux server": "Linux 伺服器",
-  "— no browser on it? Add it with a one-time code:": "沒有瀏覽器？用一次性註冊碼新增：",
   "01 · install Droppen on that device": "01 · 在那台裝置上安裝 Droppen",
   "On the Mac or Linux device your AI runs on, open a terminal and run:": "在執行 AI 的那台 Mac 或 Linux 裝置上，打開終端機執行：",
   "download page": "下載頁",
@@ -101,10 +100,24 @@ export const onboardingZhTW: Record<string, string> = {
   "Droppen is not on that device yet?": "那台裝置上還沒裝 Droppen？",
 
   // The one-time code
-  "For a Linux server, or any device with no browser: it joins your account from its command line.": "適用於 Linux 伺服器，或任何沒有瀏覽器的裝置：它從命令列加入你的帳號。",
   "The code expires in {{time}}.": "註冊碼有效期還剩 {{time}}。",
   "Keep this page open: it is what adds the device once the command runs there.": "請保持這個頁面開著：命令在那台裝置上執行後，由這個頁面完成新增。",
   "This code has expired.": "這個註冊碼已過期。",
   "No device used it in time. Get a new code, and run the new command on that device.": "沒有裝置及時用上它。換一個新註冊碼，再在那台裝置上執行新的命令。",
   "new code": "換個新註冊碼",
+
+  // Two ways side by side: the App, or a one-time code
+  "With the Droppen App": "用 Droppen App",
+  "From its own page": "在它自己的頁面上",
+  "For a Mac or a Linux desktop. You sign in to Droppen in a browser on that device.": "適合 Mac 或 Linux 桌面裝置。要在那台裝置的瀏覽器裡登入 Droppen。",
+  "With a one-time code": "用一次性註冊碼",
+  "For Linux, a server, or any device whose browser you would rather not sign in on.": "適合 Linux、伺服器，或你不想在它的瀏覽器裡登入的裝置。",
+  "You get one command to run in that device's terminal. It installs Droppen and joins your account: no browser and no sign-in there.":
+    "你會得到一條指令，在那台裝置的終端機裡執行。它會裝好 Droppen 並加入你的帳號，那邊不用瀏覽器，也不用登入。",
+  "The code works once, within 10 minutes.": "註冊碼 10 分鐘內有效，只能用一次。",
+  "For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line.":
+    "適合 Linux、伺服器，或你不想在它的瀏覽器裡登入的裝置：它從命令列加入你的帳號。",
+  "share command": "分享指令",
+  "Send it only to yourself: until it is used, whoever runs it adds their device to your account.": "只傳給你自己：在它被用掉之前，誰執行它，誰的裝置就會加入你的帳號。",
+  "A server, or rather not sign in to Droppen in its browser?": "那台裝置是伺服器，或者不想在它的瀏覽器裡登入 Droppen？",
 };

@@ -75,7 +75,6 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "add a device that runs AI": "添加可运行 AI 的设备",
   // 「我的设备」 as one page (features/cloud/devices.tsx, device-row.tsx, plan.tsx): adding, this device, the usage, a row's badges, details and menu.
   "a browser or phone": "浏览器或手机",
-  "Sign in to this account on it, then scan its QR code, paste its text or type the code it shows.": "在它上面登录这个账号，再扫它的二维码、粘贴它的文字，或输入它显示的代码。",
   "a device that runs AI": "可运行 AI 的设备",
   "The device your AI CLIs run on, with Droppen installed: your sessions run there, and you open it from here.": "装好 Droppen、运行你的 AI CLI 的设备：会话在它上面运行，你在这里打开它。",
   "This device": "这台设备",
@@ -177,7 +176,6 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "the text under its QR code": "二维码下方的文本",
   "read it": "读取",
   "paste from clipboard": "从剪贴板粘贴",
-  "On the new browser, choose “use a code instead”, then type the 8 digits it shows.": "在新浏览器上选择「改用数字码」，然后输入它显示的 8 位数字。",
   "no device is showing a code yet…": "还没有设备在显示数字码…",
   "That did not work, and the code is spent. On the new device, start again for a new code.": "验证失败，这个数字码已作废。请在新设备上重新开始，获取新的数字码。",
   "check the code": "验证数字码",
@@ -242,7 +240,6 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "waiting for the other device…": "等待另一台设备…",
   "add this browser to your account": "将这个浏览器加入你的账号",
   "QR code": "二维码",
-  "use a code instead": "改用数字码",
   "recovery words": "恢复词",
   "Write these words down, in order, and keep them somewhere safe. They are shown only now; with them you can get back in if you lose every device.":
     "请按顺序抄下这些词，并妥善保管。它们只显示这一次；丢失所有设备时，可以凭它们找回账号。",
@@ -270,7 +267,6 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "it can activate itself from {{time}}": "从 {{time}} 起可以自行激活",
   "Type the recovery words again to activate this device.": "再次输入恢复词以激活这台设备。",
   "activate this device": "激活这台设备",
-  "this browser cannot use a camera here": "这个浏览器在此无法使用摄像头",
   "point the camera at the QR code on the new device": "将摄像头对准新设备上的二维码",
   "scan again": "再扫一次",
   "this device was removed from the account": "这台设备已从账号中移除",
@@ -466,7 +462,6 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "Account keys": "账号密钥",
   "Cloud storage {{used}} used: the oldest session copies are cleaned up first": "云端存储已用 {{used}}，最旧的会话副本会先被清理",
   "A device offline for more than {{days}} days has its offline copy in the cloud deleted; what is on the device is not affected.": "设备离线超过 {{days}} 天，云端的离线副本会被删除；设备上的记录不受影响。",
-  "A new device signed in with your password ({{device}}, {{time}}). If it was not you, change your password.": "有新设备用你的密码登录了（{{device}}，{{time}}）。如果不是你，请修改密码。",
   "The cloud keeps the last {{days}} days; the {{count}} earlier entries are on the device, readable while it is online": "云端只保留最近 {{days}} 天；更早的 {{count}} 条在设备上，设备在线时可看",
   "The {{count}} earlier entries are on the device, readable while it is online": "更早的 {{count}} 条在设备上，设备在线时可看",
   "upgrade the account first": "请先升级账号",
@@ -848,4 +843,56 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "Turn on automatic date and time (NTP) in your device's system settings, then try again. Your device keys and session stay saved in this browser.":
     "请在设备的系统设置中开启自动日期与时间（NTP），然后重试。这台设备的密钥和登录会话仍安全保留在当前浏览器中。",
   "this device's clock is too far off from server time: sync system time and try again": "这台设备的系统时间与服务器相差过大：请校准系统时间后重试",
+
+  // Can't sign in (`auth-screen.tsx`)
+  "Can't sign in?": "登录不了？",
+  "See what to do": "看看怎么办",
+  "A passkey may be on another device only.": "通行密钥可能只在你的另一台设备上。",
+  "An account made with a passkey has no password until one is set.": "用通行密钥注册的账号，在设置密码之前没有密码。",
+  "Passkey not on this device?": "通行密钥不在这台设备上？",
+  "On a device where you are already signed in, open my devices → my account and set a password (or add a passkey), then sign in here with it.":
+    "在你已经登录的设备上，打开 我的设备 → 我的账号，设置一个密码（或添加一个通行密钥），再用它在这里登录。",
+  "Forgot your password?": "忘了密码？",
+  "Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.":
+    "Droppen 暂时不能通过邮件重设密码。你已经登录的设备可以照常使用。如果你还有通行密钥，请用它登录。",
+
+  // A password for a device without the account's passkey (`phone-password.tsx`, `account-settings.tsx`)
+  "set a password for your phone": "给手机设一个密码",
+  "set a password for your other devices": "给其他设备设一个密码",
+  "You sign in with a passkey only. Your phone may have it already if it uses the same iCloud or Google account as this device. If not, set a password here first, and sign in there with your e-mail and that password.":
+    "你现在只能用通行密钥登录。如果手机和这台设备用的是同一个 iCloud 或 Google 账号，通行密钥可能已经在手机上了。如果没有，请先在这里设一个密码，再到手机上用邮箱和这个密码登录。",
+  "You sign in with a passkey only. Your other devices may have it already if they use the same iCloud or Google account. If not, set a password here first, and sign in there with your e-mail and that password.":
+    "你现在只能用通行密钥登录。如果你的其他设备用的是同一个 iCloud 或 Google 账号，通行密钥可能已经在上面了。如果没有，请先在这里设一个密码，再到那台设备上用邮箱和这个密码登录。",
+  "Choose a password to sign in with on your phone. Next, this page helps you add the phone.": "设一个密码，用来在手机上登录。下一步，这个页面会带你添加手机。",
+  "Choose a password to sign in with on your other device. Next, this page helps you add that device.": "设一个密码，用来在另一台设备上登录。下一步，这个页面会带你添加那台设备。",
+
+  // Letting a browser or phone in, step by step (`devices.tsx`, `add-device.tsx`)
+  "On the new device, open {{app}} and sign in to this account with your e-mail and password, or your passkey.": "在新设备上打开 {{app}}，用邮箱和密码，或通行密钥，登录这个账号。",
+  "On the new device, open {{app}} and sign in to this account with your e-mail and password.": "在新设备上打开 {{app}}，用邮箱和密码登录这个账号。",
+  "On the new device, open {{app}} and sign in to this account with your passkey. If your passkey is not on it, set a password here first.":
+    "在新设备上打开 {{app}}，用通行密钥登录这个账号。如果通行密钥不在那台设备上，请先在这里设一个密码。",
+  "It then shows an 8-digit code, or a QR code.": "登录后，它会显示一个 8 位数字码，或一个二维码。",
+  "Back here, type the code or scan the QR code. Check that both devices show the same fingerprint, then add it.": "回到这里，输入数字码或扫描二维码。核对两台设备显示的指纹一致，再添加它。",
+  "8-digit code": "8 位数字码",
+  "Type the 8 digits the new device shows. If it shows a QR code, choose “8-digit code” there.": "输入新设备上显示的 8 位数字。如果它显示的是二维码，请在它上面选「8 位数字码」。",
+  "the 8 digits the new device shows": "新设备上显示的 8 位数字",
+
+  // No camera to scan with (`qr.tsx`)
+  "no camera found": "没有找到摄像头",
+  "This device has no camera this page can use.": "这台设备没有这个页面能用的摄像头。",
+  "the camera is not allowed": "没有摄像头权限",
+  "This browser does not let this page use the camera. Allow the camera for this site in the browser's settings, then try again.":
+    "浏览器没有允许这个页面使用摄像头。请在浏览器设置里允许本站使用摄像头，再重试。",
+  "the camera did not start": "摄像头没有启动",
+  "Another app may be using it. Close that app, then try again.": "可能有别的应用正在使用它。关掉那个应用，再重试。",
+  "Something kept the camera from starting.": "摄像头因为某种原因没能启动。",
+  "This browser cannot use a camera on this page.": "这个浏览器在这个页面上用不了摄像头。",
+  "You can type a code instead: on the new device, choose “8-digit code”, then type it here.": "也可以改为输入数字码：在新设备上选「8 位数字码」，再在这里输入。",
+  "enter the 8-digit code": "输入 8 位数字码",
+
+  // A new device signed in (`plan.tsx`)
+  "A new device signed in to your account ({{device}}, {{time}}). It can read nothing until you add it. If it was not you, do not add it, and change your password.":
+    "有新设备登录了你的账号（{{device}}，{{time}}）。在你添加它之前，它什么都读不到。如果不是你，请不要添加它，并修改密码。",
+  "add it": "添加它",
+  "hide this": "隐藏这条提示",
 };

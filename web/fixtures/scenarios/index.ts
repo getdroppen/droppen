@@ -6,9 +6,11 @@ import {
   createCloudOutdatedPreset,
   createCloudPairingFailedPreset,
   createCloudPairingPreset,
+  createCloudPasskeyOnlyPreset,
   createCloudSecondComputerOfflinePreset,
   createCloudSecondComputerPreset,
   createCloudSecurityAlertsPreset,
+  createCloudSignInPreset,
   type CloudScenarioPreset,
 } from "../datasets/cloud-rich";
 import { createClock, type Clock } from "../datasets/common";
@@ -457,6 +459,9 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "cloud-hub-offline": (clock) => createDefaultMockState(clock),
   "cloud-second-computer": (clock) => createDefaultMockState(clock),
   "cloud-second-computer-offline": (clock) => createDefaultMockState(clock),
+  "cloud-passkey-only": (clock) => createDefaultMockState(clock),
+  "cloud-link-done": (clock) => createDefaultMockState(clock),
+  "cloud-sign-in": (clock) => createDefaultMockState(clock),
 };
 
 const CLOUD_BUILDERS: Partial<Record<PreviewScenarioId, () => CloudScenarioPreset>> = {
@@ -470,6 +475,9 @@ const CLOUD_BUILDERS: Partial<Record<PreviewScenarioId, () => CloudScenarioPrese
   "cloud-hub-offline": createCloudHubOfflinePreset,
   "cloud-second-computer": createCloudSecondComputerPreset,
   "cloud-second-computer-offline": createCloudSecondComputerOfflinePreset,
+  "cloud-passkey-only": createCloudPasskeyOnlyPreset,
+  "cloud-link-done": createCloudPasskeyOnlyPreset,
+  "cloud-sign-in": createCloudSignInPreset,
 };
 
 export const PREVIEW_SCENARIOS: readonly PreviewScenario[] = PREVIEW_SCENARIO_META.map((meta) => {

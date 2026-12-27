@@ -183,7 +183,8 @@ export class MeStore {
       if (change) {
         this.changes.set(change.id, change);
         this.emit();
-        if (change.device && !this.view?.devices.some((d) => d.id === change.device)) this.soon();
+        // What the account signs in with is not in the message (`credentials`), nor a device not heard of yet: read them.
+        this.soon();
       }
       return true;
     }

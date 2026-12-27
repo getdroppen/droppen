@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CircleNotchIcon, DownloadSimpleIcon, ShareNetworkIcon } from "@phosphor-icons/react";
+import { CircleNotchIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { browserHints, type DeviceKind, detectKind, type EnvironmentHints } from "@/features/landing/detect";
 import { type Availability, AVAILABILITY, DROPPEN_SITE_ORIGIN, INSTALL_COMMAND, WSL_SYSTEMD_URL } from "@/features/landing/get-droppen";
@@ -9,6 +9,7 @@ import { DOWNLOAD_PATH, publicHref } from "@/features/landing/route";
 import { cn } from "@/lib/cn";
 import { appHost } from "@/lib/hub/hosts";
 import type { LatestRelease } from "@/lib/hub/releases";
+import { canShare, ShareButton } from "./share";
 import { CopyButton, primary, quiet, secondary } from "./ui";
 
 /*
@@ -29,7 +30,8 @@ import { CopyButton, primary, quiet, secondary } from "./ui";
  *   systemd turned on (the installer runs Droppen as a systemd user service);
  * - **a phone or tablet**: Droppen goes on the device the AI runs on, so the
  *   link to open there (the download page, which opens on that device's way),
- *   shared or copied.
+ *   shared or copied — and the one-time code, for a device whose browser the
+ *   person would rather not sign in on.
  *
  * Every one says first what that device needs: Claude Code or Codex
  * installed on that device, with a sign-in, an API key or a gateway.
@@ -66,11 +68,6 @@ export function firstHostWay(kind: DeviceKind): FirstHostWay {
 export function setupLink(origin: string = globalThis.location?.origin ?? DROPPEN_SITE_ORIGIN): string {
   const href = publicHref(DOWNLOAD_PATH);
   return /^https?:\/\//.test(href) ? href : `${origin.replace(/\/+$/, "")}${href}`;
-}
-
-/** Whether this browser can hand a link to the system's share sheet. */
-function canShareHere(): boolean {
-  return typeof navigator !== "undefined" && typeof navigator.share === "function";
 }
 
 /** Numbered steps, short. */
@@ -210,15 +207,9 @@ function WindowsWay({ onWay }: { onWay: (way: FirstHostWay) => void }) {
   );
 }
 
-function PhoneWay({ link, share }: { link: string; share: boolean }) {
+function PhoneWay({ link, share, onCode }: { link: string; share: boolean; onCode?: () => void }) {
   const { t } = useTranslation();
   const [shareFailed, setShareFailed] = useState(false);
-  const shareIt = () => {
-    void navigator.share({ title: t("Set up Droppen"), url: link }).catch((error: unknown) => {
-      // Closed by the person: nothing to say. Anything else: the copy button is beside it.
-      if (!(error instanceof DOMException && error.name === "AbortError")) setShareFailed(true);
-    });
-  };
   return (
     <div data-testid="first-host-phone" className="flex flex-col gap-3">
       <p className="text-xs leading-5 font-medium text-fg">{t("Set it up on the device your AI runs on.")}</p>
@@ -228,13 +219,18 @@ function PhoneWay({ link, share }: { link: string; share: boolean }) {
       </code>
       <div className="flex flex-wrap gap-2">
         {share && !shareFailed && (
-          <button type="button" data-variant="primary" data-testid="first-host-share" className={primary} onClick={shareIt}>
-            <ShareNetworkIcon className="size-3.5" />
-            {t("share link")}
-          </button>
+          <ShareButton url={link} title={t("Set up Droppen")} label={t("share link")} testId="first-host-share" onFailed={() => setShareFailed(true)} />
         )}
         <CopyButton text={link} label={t("copy link")} primary={!share || shareFailed} testId="first-host-copy-link" />
       </div>
+      {onCode && (
+        <p className="text-xs leading-5 text-muted">
+          {t("A server, or rather not sign in to Droppen in its browser?")}{" "}
+          <button type="button" data-testid="first-host-code" className="text-fg underline underline-offset-2 hover:no-underline" onClick={onCode}>
+            {t("use a one-time code")}
+          </button>
+        </p>
+      )}
       <p className="text-xs leading-5 text-muted">{t("Once it is connected, you can watch and answer your AI from here too.")}</p>
     </div>
   );
@@ -271,7 +267,7 @@ export function FirstHostCard({
   const [pairing, setPairing] = useState(false);
   // The App's file, as the hub names it: asked only while the card offers it.
   const latest = useLatestRelease(way === "mac" && availability.app && availability.appSignIn ? release : null);
-  const [shareable] = useState(() => share ?? canShareHere());
+  const [shareable] = useState(() => share ?? canShare());
   const label = (w: FirstHostWay) => (w === "mac" ? t("Mac") : w === "linux" ? t("Linux") : w === "windows" ? t("Windows") : t("phone or tablet"));
   return (
     <section data-testid="first-host" data-way={way} data-detected={detected} className="border-b border-border">
@@ -287,7 +283,7 @@ export function FirstHostCard({
         {way === "mac" && <MacWay availability={availability} release={latest} />}
         {way === "linux" && <LinuxWay onCode={onCode} chromebook={kind === "chromeos"} />}
         {way === "windows" && <WindowsWay onWay={setWay} />}
-        {way === "phone" && <PhoneWay link={setupLink()} share={shareable} />}
+        {way === "phone" && <PhoneWay link={setupLink()} share={shareable} onCode={onCode} />}
         {(way === "mac" || way === "linux" || way === "phone") && (
           <div className="flex flex-col gap-2">
             <p data-testid="first-host-waiting" className="flex items-center gap-2 text-2xs leading-4 text-muted">

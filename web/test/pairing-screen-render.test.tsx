@@ -278,7 +278,7 @@ test("the window shuts while a code is open: to the QR code and back, the code i
     await waitFor(() => /In 0:1[0-5] a new code needs a fresh sign-in/.test(m.shown()) || m.shown().includes("This code still works"));
     tab("QR code");
     await waitFor(() => m.shown().includes("scan this code"));
-    tab("use a code instead");
+    tab("8-digit code");
     await waitFor(() => /left, once/.test(m.shown()) || m.shown().includes("sign in again to use a code"));
     assert.match(m.shown(), /left, once/, "the open code, not the closed window");
     assert.equal(calls.openPairing, 1, "the same code: none asked for");
@@ -358,6 +358,65 @@ test("the pairing screen includes the configured app address on both QR and code
   } finally {
     setHostMode(null);
   }
+});
+
+const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+/** Run `body` with the page open on a phone. */
+async function onPhone(body: () => Promise<void>): Promise<void> {
+  const before = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: PHONE });
+  try {
+    await body();
+  } finally {
+    if (before) Object.defineProperty(navigator, "userAgent", before);
+    else delete (navigator as unknown as Record<string, unknown>).userAgent;
+  }
+}
+const tabs = () => [...container.querySelectorAll('[role="tab"]')].map((n) => n.textContent);
+
+test("a new phone opens on the 8-digit code, any other browser on the QR code; the other one is the next tab", async () => {
+  sessionStorage.removeItem(PAIRING_RESUME_KEY);
+  await onPhone(async () => {
+    const { account, calls } = browser({ registeredAgoMs: MIN });
+    const m = await mount(<PairingScreen account={account} onPaired={noop} onPending={noop} onSignOut={noop} />);
+    try {
+      await waitFor(() => /left, once/.test(m.shown()));
+      assert.equal(calls.openPairing, 1, "one code");
+      assert.deepEqual(tabs().slice(0, 2), ["8-digit code", "QR code"]);
+      tab("QR code");
+      await waitFor(() => m.shown().includes("scan this code"));
+    } finally {
+      m.root.unmount();
+    }
+  });
+  const { account, calls } = browser({ registeredAgoMs: MIN });
+  const m = await mount(<PairingScreen account={account} onPaired={noop} onPending={noop} onSignOut={noop} />);
+  try {
+    await waitFor(() => m.shown().includes("scan this code"));
+    assert.deepEqual(tabs().slice(0, 2), ["QR code", "8-digit code"]);
+    assert.equal(calls.openPairing, 0, "no code opened that nobody asked for");
+  } finally {
+    m.root.unmount();
+  }
+});
+
+test("a phone that signed in too long ago to make a code opens on the QR code, which it still can show; asked for, the code says why not", async () => {
+  sessionStorage.removeItem(PAIRING_RESUME_KEY);
+  await onPhone(async () => {
+    const { account, calls } = browser({ registeredAgoMs: 31 * MIN });
+    const m = await mount(<PairingScreen account={account} onPaired={noop} onPending={noop} onSignOut={noop} />);
+    try {
+      await waitFor(() => m.shown().includes("scan this code"));
+      assert.doesNotMatch(m.shown(), /sign in again to use a code/);
+      tab("8-digit code");
+      await waitFor(() => m.shown().includes("sign in again to use a code"));
+      assert.equal(calls.openPairing, 0, "never asked of the hub");
+      assert.deepEqual(m.errors, []);
+    } finally {
+      m.root.unmount();
+    }
+  });
 });
 
 test("the sign-in screen says why the reader is back, only after the pairing screen's sign in again", async () => {

@@ -66,7 +66,8 @@ export interface CloudPasskeySpec {
 }
 
 export interface CloudScenarioPreset {
-  readonly view: "shell" | "pairing";
+  /** What the page shows: the account's app, a browser waiting to be let in, or one that has not signed in yet. */
+  readonly view: "shell" | "pairing" | "signIn";
   readonly pairingStartMode?: "qr" | "code";
   readonly pairingError?: MockPairingErrorPreset;
   readonly hubOnline?: boolean;
@@ -576,5 +577,36 @@ export function createCloudSecondComputerOfflinePreset(): CloudScenarioPreset {
   return {
     ...createCloudSecondComputerPreset(),
     hosts,
+  };
+}
+
+/**
+ * An account made with a passkey, on the device it was made on, which runs AI
+ * too: no password, so a phone the passkey does not sync to cannot sign in
+ * until one is set here.
+ */
+export function createCloudPasskeyOnlyPreset(): CloudScenarioPreset {
+  return {
+    view: "shell",
+    hubOnline: true,
+    account: CLOUD_PREVIEW_ACCOUNT,
+    email: CLOUD_PREVIEW_EMAIL,
+    emailVerified: true,
+    planId: "free",
+    thisDeviceId: CLOUD_THIS_DEVICE_ID,
+    thisDeviceUa: "Mac · Chrome",
+    hosts: createDefaultHosts().slice(0, 1),
+    browsers: [],
+    hasPassword: false,
+    passkeys: defaultPasskeys().slice(0, 1),
+  };
+}
+
+/** The same account from a device that has not signed in yet (and does not hold its passkey). */
+export function createCloudSignInPreset(): CloudScenarioPreset {
+  return {
+    ...createCloudPasskeyOnlyPreset(),
+    view: "signIn",
+    thisDeviceId: "d-new-browser",
   };
 }

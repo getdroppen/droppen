@@ -248,7 +248,7 @@ function PairShot() {
   const { t } = useTranslation();
   const options = [
     { id: "qr" as const, label: t("QR code") },
-    { id: "code" as const, label: t("use a code instead") },
+    { id: "code" as const, label: t("8-digit code") },
     { id: "recover" as const, label: t("recovery words") },
   ];
   return (
