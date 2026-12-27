@@ -37,6 +37,8 @@ import {
   useComposerChoice,
   useComposerStart,
 } from "@/features/sessions/composer-controls";
+import { useShowingCopy } from "@/features/machines/copy-mode";
+import { isAccountChoiceReady } from "@/features/sessions/use-account-choice";
 import { SessionHeader } from "@/features/sessions/session-header";
 import { useCreateConversation } from "@/features/sessions/use-create-conversation";
 import type { NewConversation } from "@/features/sessions/new-session-flow";
@@ -89,7 +91,18 @@ export function ChatHome() {
   const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
   const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
   const legacyLocal = legacyMode ? localLoginOf(accountList, cliSource) : null;
-  const accountReady = backend === "api" || (accountList !== undefined && (picked !== null || pickedLegacyLocal || startReady || accounts.length === 0));
+  const showingCopy = useShowingCopy();
+  const accountReady = isAccountChoiceReady({
+    noAccountSource: backend === "api",
+    showingCopy,
+    accountListLoaded: accountList !== undefined,
+    picked,
+    pickedLegacyLocal,
+    effectiveAccountId,
+    legacyMode,
+    startReady,
+    accountCount: accounts.length,
+  });
   const choice = useComposerChoice(
     cliSource,
     undefined,
