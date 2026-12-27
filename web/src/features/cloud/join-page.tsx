@@ -21,6 +21,8 @@ import { SECURITY_EMAIL } from "@/features/landing/contacts";
 import { cn } from "@/lib/cn";
 import { type JoinCode, type KeyStore, parseJoinCode } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
+import { defaultLifeHints } from "@/lib/hub/account/life";
+import { defaultStorage } from "@/lib/hub/account-storage";
 import { clearSession, type HubApi, type HubSession, loadSession } from "@/lib/hub/api";
 import { lookAtJoinCode } from "@/lib/hub/join-codes";
 import { type Here, JoinPhone, type JoinPhoneState, type JoinTrouble, type OpenForJoin, whoIsHere } from "@/lib/hub/join-phone";
@@ -136,8 +138,11 @@ interface Run {
   codeOf: string | null;
   /** The join that used the code, ended by a sign-in in another tab. */
   ended: Extract<JoinPhoneState, { kind: "stopped" }> | null;
+  /** The session the browser kept as {@link ended} was said. */
+  kept: string | null;
 }
-const newRun = (): Run => ({ phone: null, account: null, waiting: false, gone: false, codeOf: null, ended: null });
+const newRun = (): Run => ({ phone: null, account: null, waiting: false, gone: false, codeOf: null, ended: null, kept: null });
+const keptToken = () => loadSession()?.token ?? null;
 
 function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPageProps & { code: JoinCode }) {
   const { t } = useTranslation();
@@ -189,6 +194,7 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     run.waiting = who.waiting !== null;
     // The other tab is in no account after all, or not yet: there is the join's own end to say.
     if (run.ended && run.phone) {
+      run.kept = keptToken();
       setState(run.ended);
       return setBefore({ kind: "joining", phone: run.phone });
     }
@@ -225,6 +231,18 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
       run.account?.stopSession();
     };
   }, [here, begin]);
+
+  // The other tab's sign-in is made before the hub gives it a session. Once it has one, this page says whose it is.
+  const elsewhere = state.kind === "stopped" && state.why === "elsewhere" && before.kind === "joining";
+  useEffect(() => {
+    if (!elsewhere) return;
+    const run = live.current;
+    const look = () => {
+      if (!run.gone && keptToken() !== run.kept) void begin();
+    };
+    look();
+    return defaultLifeHints(defaultStorage())?.subscribe(look);
+  }, [elsewhere, begin]);
 
   // Another way in than the code. A phone that waits to be added already goes back to that: the app shows its 8-digit code.
   const instead = () => {

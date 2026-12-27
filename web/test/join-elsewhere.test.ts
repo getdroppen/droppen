@@ -184,6 +184,8 @@ test("another tab signs in before the join is through, to another account or thi
         }, store);
         const end = await reaches(phone, "stopped", 2_000).catch((e: Error) => assert.fail(`${what}: ${e.message}`));
         assert.equal(end.why, "elsewhere", `${what}: ${String(end.error)}`);
+        // The join hears of the sign-in as its record is made, and may have ended before that one is through.
+        for (const until = Date.now() + 2_000; theirs === null && Date.now() < until; ) await new Promise((r) => setTimeout(r, 2));
         await new Promise((settled) => setTimeout(settled, 5));
         const now = await held(store);
         assert.deepEqual(now.life, theirs!.life, what);

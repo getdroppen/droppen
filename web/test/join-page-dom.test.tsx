@@ -175,6 +175,9 @@ test("signed in to another account: both named, nothing used and nothing signed 
   offer.close();
 });
 
+/** What a browser tells this tab when another one changes the kept session. */
+const toldOfSession = () => void window.dispatchEvent(new window.StorageEvent("storage", { key: "rh.hub.session" }));
+
 /** The codes' hub and another account's behind one address, as the page finds them; and another tab of this browser signing in to that account. */
 async function bothAccounts() {
   const s = await shown();
@@ -190,6 +193,7 @@ async function bothAccounts() {
   const signIn = async () => {
     const account = await CloudAccount.open(other.api(), await other.api().login("someone@example.test", "a password"), store, { origin: HUB_ORIGIN, seen: browserSeen(store), onSession: saveSession });
     account.stopSession();
+    toldOfSession();
     return account.session;
   };
   return { ...s, other, store, signIn };
@@ -251,6 +255,29 @@ test("another tab signs in to this account meanwhile: on to the app, as that", a
   for (const end = Date.now() + 8_000; went.app.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
   assert.equal(went.app[0]?.token, loadSession()!.token);
   assert.equal(pendingJoin(), null);
+  offer.close();
+});
+
+test("another tab's sign-in that gets its session only once the join has ended: whose it is, then", async () => {
+  const { hub, other, offer, link, store, signIn } = await bothAccounts();
+  await open(hub, link, { store });
+  await reach("ask");
+  await click(at("join-go"));
+  await reach("check");
+  // Held where it asks the hub for its session, its record made.
+  let go = () => undefined as void;
+  other.gate = (request) => (request === "POST /v1/session" ? new Promise<void>((resolve) => (go = resolve)) : Promise.resolve());
+  const theirs = signIn();
+  await reach("unfinished");
+  assert.equal(container.querySelector("h1")!.textContent, "The join did not finish.");
+  await act(async () => toldOfSession());
+  assert.equal(step(), "unfinished", "nothing to say yet");
+  await act(async () => {
+    go();
+    await theirs;
+  });
+  await reach("other");
+  assert.match(at("join-other")!.textContent!, /is used up/);
   offer.close();
 });
 
