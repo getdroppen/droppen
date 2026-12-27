@@ -78,9 +78,13 @@ export type PreviewScenarioId =
   | "cloud-second-computer-offline"
   | "cloud-passkey-only"
   | "cloud-link-done"
-  | "cloud-sign-in";
+  | "cloud-sign-in"
+  | "tour-app"
+  | "tour-devices"
+  | "tour-phone"
+  | "tour-pair";
 
-export type PreviewScenarioGroup = "sessions" | "workspace" | "settings" | "states" | "cloud";
+export type PreviewScenarioGroup = "sessions" | "workspace" | "settings" | "states" | "cloud" | "tour";
 
 export type PreviewDesktopUpdatePreset =
   | "ready"
@@ -707,6 +711,39 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "cloud",
     description: "The real sign-in page on a device without the account's passkey; every password is refused until one is set",
     defaultRoute: "/signin",
+    cloud: true,
+  },
+
+  // --- Product tour (`pnpm shots:product`) ---
+  {
+    id: "tour-app",
+    label: "Tour · Mac app",
+    group: "tour",
+    description: "The Mac app signed in to an account with two more computers: every computer's sessions in one list, a question, a split screen, terminals",
+    defaultRoute: "/sessions/claude/tour-rate-limit",
+  },
+  {
+    id: "tour-devices",
+    label: "Tour · my.droppen.app in a browser",
+    group: "tour",
+    description: "The same account's devices page, with what needs you on every computer",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "tour-phone",
+    label: "Tour · my.droppen.app on a phone",
+    group: "tour",
+    description: "The same account from the phone that is looking; opening the MacBook Pro shows its sessions live",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "tour-pair",
+    label: "Tour · Adding a phone",
+    group: "tour",
+    description: "A phone that signed in and shows the QR code another device scans to let it in",
+    defaultRoute: "/devices",
     cloud: true,
   },
 ];

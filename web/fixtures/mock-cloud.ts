@@ -63,7 +63,7 @@ import {
   type Transact,
 } from "@/lib/hub/mirror";
 import { RelayLink } from "@/lib/hub/relay-link";
-import { RelayPool } from "@/lib/hub/relays";
+import { type RelayEntry, RelayPool } from "@/lib/hub/relays";
 import { MemorySeenStore } from "@/lib/hub/seen-store";
 import type { SocketLike } from "@/lib/hub/socket-link";
 import type { FeedCopy, IndexState, StatusState } from "@/lib/hub/streams";
@@ -1069,7 +1069,7 @@ export async function createMockCloud(
       const mainMachine = shell.machine(mainHost.id);
       if (mainMachine) {
         const mainClock = createClock();
-        const mainState = createDefaultMockState(mainClock);
+        const mainState = preset.createMainState?.() ?? createDefaultMockState(mainClock);
         mainState.sessions.clear();
         for (const rec of mainHost.sessions) {
           mainState.sessions.set(sessionRecordKey(rec.summary.source, rec.summary.id), rec);
@@ -1115,6 +1115,17 @@ export async function createMockCloud(
           if (disposedMain || mainPresence !== "online") return;
           switching.setMode("live");
           info.set({ ...info.get(), state: "online", live: "live", retrying: undefined });
+          const known = preset.mainLivePath ? (buildRelays(preset, Date.now()).relays as RelayEntry[]) : [];
+          const relay = known.find((r) => r.id === mainHost.relay?.id);
+          if (relay) {
+            const { channel, transport } = mainMachine;
+            // The app's own channel has nobody to answer it here: end its try, and say what an open one would.
+            channel.close();
+            channel.route = { kind: "relay", relay, mode: "auto" };
+            channel.paths = { direct: false, relayRttMs: mainHost.relay!.rttMs, directRttMs: null, relayProbeAgeMs: null, relayQuietMs: null, ups: 0, downs: 0, resent: 0, duplicates: 0 };
+            transport.setMode("live");
+            channel["setStatus"]("open");
+          }
         };
         const beginConnect = () => {
           if (disposedMain || mainPresence !== "online" || switching.current === "live") return;

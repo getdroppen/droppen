@@ -28,17 +28,19 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 75);
+  assert.equal(PREVIEW_SCENARIOS.length, 79);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud === true);
-  assert.equal(cloudScenarios.length, 13);
+  assert.equal(cloudScenarios.length, 16);
   for (const cs of cloudScenarios) {
     assert.equal(typeof cs.createCloudPreset, "function", `${cs.id} must provide createCloudPreset`);
     const preset = cs.createCloudPreset!();
-    assert.equal(preset.account, "a-preview");
-    assert.ok(preset.email.endsWith(".example.test") || preset.email.endsWith("@example.test"));
+    // The product tour's pictures show an address people know as a placeholder.
+    const tour = cs.group === "tour";
+    assert.equal(preset.account, tour ? "a-tour" : "a-preview");
+    assert.match(preset.email, tour ? /^dev@example\.com$/ : /[@.]example\.test$/);
   }
 
   for (const scenario of PREVIEW_SCENARIOS) {
@@ -464,8 +466,8 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 62);
-  assert.equal(cloudScenarios.length, 13);
+  assert.equal(localScenarios.length, 63);
+  assert.equal(cloudScenarios.length, 16);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 
   for (const scenario of PREVIEW_SCENARIOS) {
