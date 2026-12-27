@@ -504,6 +504,11 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
+      # Only says so when most of the UI has changed since the pictures on the
+      # website and in the READMEs were taken; never fatal.
+      - name: Are the product pictures old?
+        continue-on-error: true
+        run: node scripts/product-shots.mjs --check
       - name: Build the public distribution
         id: pack
         env:

@@ -26,6 +26,7 @@ import { machineOffline, offlineState, restingRow } from "@/lib/transport/offlin
 import type { CloudMode, SwitchingTransport } from "@/lib/transport/switching";
 import type { SocketLike, Transport } from "@/lib/transport/types";
 import { createDiagnosticLog } from "./diagnostics";
+import { type MockGatewayDevice, MockGatewaySocket } from "./mock-gateway";
 import {
   type Clock,
   createClock,
@@ -191,6 +192,10 @@ export interface MockServerState extends ScheduleState {
   blobs: Map<string, MockBlobEntry>;
   connectionMode: MockConnectionMode;
   versionDriftTo: string | null;
+  /** What a terminal has printed when it is opened, by id; the built-in sample otherwise. */
+  terminalReplays?: Readonly<Record<string, string>>;
+  /** The account's other computers, shown through the local gateway (`cloudStatus.seesOtherDevices`). */
+  gateway?: readonly MockGatewayDevice[];
 }
 
 export function sessionRecordKey(source: string, id: string): string {
@@ -722,6 +727,7 @@ export class MockTerminalSocket implements SocketLike {
     private readonly exists: boolean = true,
     private readonly holdGate?: (emit: () => void) => (() => void) | null,
     private readonly onInput?: (data: string) => void,
+    private readonly replay?: string,
   ) {
     queueMicrotask(() => {
       if (this.readyState !== CONNECTING) return;
@@ -735,7 +741,7 @@ export class MockTerminalSocket implements SocketLike {
           this.close();
           return;
         }
-        const replay = [
+        const replay = this.replay ?? [
           `\x1b[36m${this.title}\x1b[0m (${SYNTHETIC_HOST.hostname}) ${this.cwd}`,
           "\x1b[90m$ pnpm test src/retry.test.ts\x1b[0m",
           "\x1b[32mPASS\x1b[0m src/retry.test.ts (4 passed · 118ms)",
@@ -3187,10 +3193,12 @@ export function createMockServer(
           (input) => {
             terminalReceivedInputs.push(input);
           },
+          state.terminalReplays?.[termId],
         );
         termSockets.add(term);
         return term;
       }
+      if (pathname === "/api/agg/ws" && state.gateway) return new MockGatewaySocket(state.gateway);
       const message = `MockTransport does not mock socket "${pathname}" (closed with 4404)`;
       recordDiagnostic("unsupported-socket", pathname, message);
       return new UnsupportedMockSocket(message);
