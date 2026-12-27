@@ -470,7 +470,7 @@ test("the product showcase shows the product: three screens in their frames, in 
   const entries = [
     ["sessions", "需要你的会话，跨电脑汇总。", "把多台 Mac 和 Linux 电脑接入同一个账号。在问你、未读或仍在运行的会话会汇总在一张列表里；点进某台电脑可查看它的全部会话。"],
     ["split", "左边代码，右边终端。", "AI 会话与终端并排运行。在同一窗口查看代码改动、测试日志和命令输出，不必切换应用。"],
-    ["phone", "离开电脑，在手机上接手。", "在手机浏览器打开 droppen.app，会话立即同步。等待你批准的任务会置顶。"],
+    ["phone", "离开电脑，在手机上接手。", "在手机浏览器里打开 droppen.app。会话即时同步，等你处理的排在「需要你」的最前面。"],
   ] as const;
   const [first] = entries;
   assert.ok(text(tour).includes(first[1]), `${first[0]}: the open screen's headline`);
@@ -480,6 +480,8 @@ test("the product showcase shows the product: three screens in their frames, in 
   for (const [value, title, body] of entries.slice(1)) {
     assert.ok(!text(tour).includes(title), `${value}: its headline waits for its turn`);
     assert.ok(!text(tour).includes(body), `${value}: its body waits for its turn`);
+    // On a phone they hold their room, so the page under the tour stays put when the screen changes.
+    assert.ok(tour.includes(`data-text="${title}"`) && tour.includes(`data-text="${body}"`), `${value}: its caption's room is held`);
   }
   // No 01/02/03 numbering beside the entries, and no list of the entries as an index.
   assert.doesNotMatch(tour, />0[123]<\/span>/, "no numbered entries");
@@ -515,16 +517,18 @@ test("the product showcase shows the product: three screens in their frames, in 
   // Nothing counts the screens on the page: the capsules say where the tour is, and the
   // caption says which screen it belongs to. No `01 / 03`, no `01`/`02`/`03` entries.
   assert.doesNotMatch(text(tour), /\b0\d\s*\/\s*0\d\b/, "no position counter");
-  // One screenshot per screen, in both themes, in the page's language: the app window,
-  // its split view and the phone, with the alt texts that describe them.
+  // One screenshot per frame, in both themes, in the page's language: the app window,
+  // its split view and the two phones, with the alt texts that describe them.
   const shots: Record<string, string> = {
     "app-session": "Mac 上的 Droppen：Claude Code 和 Codex 的会话列表，以及一个等你回答的会话",
     "app-split": "Mac 上的 Droppen 分成三栏：两个会话和一个终端",
     "phone-needs-you": "手机上的 Droppen：「需要你」清单，以及一个会话的提问",
+    "phone-session": "手机上的 Droppen：「需要你」清单，以及一个会话的提问",
   };
   for (const [shot, alt] of Object.entries(shots)) {
     for (const theme of ["light", "dark"] as const) {
       assert.ok(tour.includes(`src="/tour/${shot}-zh-CN-${theme}.webp" alt="${alt}"`), `${shot} (${theme}): ${alt}`);
+      assert.equal(tour.split(`/tour/${shot}-zh-CN-${theme}.webp`).length, 2, `${shot} (${theme}): once, so the two phones show the list and the question`);
     }
   }
   // The dark variant is a real picture with the same alt, not hidden from assistive

@@ -52,6 +52,7 @@ import { createScheduleFixture, RUNNING_SESSION, type ScheduleFixture } from "..
 import { createMultiDeviceSettingsState } from "../datasets/settings-multi-device";
 import { createMcpData, type McpMode } from "../mcp";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
+import { createTourAppState, createTourDevicesPreset, createTourPairPreset, createTourPhonePreset } from "../tour/state";
 import {
   createEmptyVoiceProviders,
   createFullVoiceProviders,
@@ -457,6 +458,11 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "cloud-hub-offline": (clock) => createDefaultMockState(clock),
   "cloud-second-computer": (clock) => createDefaultMockState(clock),
   "cloud-second-computer-offline": (clock) => createDefaultMockState(clock),
+
+  "tour-app": createTourAppState,
+  "tour-devices": createTourAppState,
+  "tour-phone": createTourAppState,
+  "tour-pair": createTourAppState,
 };
 
 const CLOUD_BUILDERS: Partial<Record<PreviewScenarioId, () => CloudScenarioPreset>> = {
@@ -470,6 +476,9 @@ const CLOUD_BUILDERS: Partial<Record<PreviewScenarioId, () => CloudScenarioPrese
   "cloud-hub-offline": createCloudHubOfflinePreset,
   "cloud-second-computer": createCloudSecondComputerPreset,
   "cloud-second-computer-offline": createCloudSecondComputerOfflinePreset,
+  "tour-devices": createTourDevicesPreset,
+  "tour-phone": createTourPhonePreset,
+  "tour-pair": createTourPairPreset,
 };
 
 export const PREVIEW_SCENARIOS: readonly PreviewScenario[] = PREVIEW_SCENARIO_META.map((meta) => {

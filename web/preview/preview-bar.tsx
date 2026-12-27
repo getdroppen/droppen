@@ -21,9 +21,10 @@ const GROUP_LABELS: Record<PreviewScenarioGroup, string> = {
   settings: "Settings & Accounts",
   states: "Alerts & States",
   cloud: "Cloud & Devices",
+  tour: "Product Tour",
 };
 
-const GROUPS: readonly PreviewScenarioGroup[] = ["sessions", "workspace", "settings", "states", "cloud"];
+const GROUPS: readonly PreviewScenarioGroup[] = ["sessions", "workspace", "settings", "states", "cloud", "tour"];
 
 const PAIRING_ERRORS: readonly { id: MockPairingErrorPreset; label: string }[] = [
   { id: "none", label: "None (pairing succeeds)" },

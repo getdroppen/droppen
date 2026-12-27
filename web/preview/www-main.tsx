@@ -52,6 +52,9 @@ if (
   storage.local.setItem("rh.lang", requestedLang);
 }
 
+/** The pictures of the two READMEs instead of a page (`scripts/product-shots.mjs`). */
+const readmePicture = params.get("picture");
+
 const mockWaitlistApi: WaitlistApi = {
   async joinWaitlist() {
     // Pure in-memory preview mock: succeeds locally without any network call.
@@ -112,6 +115,12 @@ async function bootWebsitePreview(): Promise<void> {
   const root = rootInLanguage(createRoot(container), (children) => (
     <IconContext.Provider value={ICON_CONTEXT}>{children}</IconContext.Provider>
   ));
+
+  if (readmePicture === "readme-app" || readmePicture === "readme-phone") {
+    const { ReadmePicture } = await import("./readme-picture");
+    root.render(<ReadmePicture picture={readmePicture} />);
+    return;
+  }
 
   root.render(
     <StrictMode>
