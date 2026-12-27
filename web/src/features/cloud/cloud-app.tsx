@@ -615,7 +615,11 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             return CloudAccount.open(api, session, store, { origin, onSession: saveSession, keyReadRetryMs, ...opts });
           }}
           onApp={(session) => toApp(session)}
-          onJoined={(session) => toApp(session, { joined: true })}
+          onJoined={(session) => {
+            // In the account now: a tab of this browser that waits to be let in follows (`sign-in-elsewhere.ts`).
+            tellOtherPages();
+            toApp(session, { joined: true });
+          }}
           onSignIn={() => {
             goPublic(SIGN_IN_PATH, { replace: true });
             setPhase({ kind: "auth" });
