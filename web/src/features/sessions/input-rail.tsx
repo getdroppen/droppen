@@ -203,7 +203,13 @@ function firstLine(input: Pick<SessionInput, "preview">): string {
  */
 function Cap({ up, flush, n, onClick, busy = false }: { up: boolean; flush: boolean; n: number; onClick: () => void; busy?: boolean }) {
   const { t } = useTranslation();
-  const label = up ? t("{{n}} earlier inputs", { n: formatInt(n) }) : t("{{n}} later inputs", { n: formatInt(n) });
+  const label = up
+    ? n === 1
+      ? t("1 earlier input")
+      : t("{{n}} earlier inputs", { n: formatInt(n) })
+    : n === 1
+      ? t("1 later input")
+      : t("{{n}} later inputs", { n: formatInt(n) });
   const text = capCount(n);
   const tight = text.length >= 5;
   const Icon = up ? CaretUpIcon : CaretDownIcon;

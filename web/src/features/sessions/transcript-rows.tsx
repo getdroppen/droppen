@@ -173,7 +173,7 @@ export const StepGroup = memo(function StepGroup({
   const lead = (
     <>
       <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
-      <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
+      <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{steps === 1 ? t("1 step") : t("{{n}} steps", { n: steps })}</span>
       <span className={cn("min-w-0 truncate text-muted", !allowWrap && !inBubble && "mr-1.5")} title={fullSummary}>{summary}</span>
     </>
   );
@@ -473,7 +473,7 @@ export function AgentTranscriptBody({
                 data-subagent-omitted=""
                 className="my-1 border-y border-border px-3 py-1 font-mono text-2xs tabular-nums text-faint"
               >
-                {t("…{{n}} earlier steps omitted", { n: omitted })}
+                {omitted === 1 ? t("…1 earlier step omitted") : t("…{{n}} earlier steps omitted", { n: omitted })}
               </div>
             )}
             {tailItems.map((sub: TranscriptItem, i: number) => (
@@ -655,7 +655,7 @@ export const SubagentTool = memo(function SubagentTool({
           <span className="min-w-0 flex-1 truncate text-muted">{data?.description ?? item.text}</span>
           {data && (
             <span className="shrink-0 text-faint">
-              {data.agentType ?? ""} · {t("{{n}} items", { n: data.totalItems })}
+              {data.agentType ?? ""} · {data.totalItems === 1 ? t("1 item") : t("{{n}} items", { n: data.totalItems })}
             </span>
           )}
           {needsLive ? (

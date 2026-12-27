@@ -665,15 +665,15 @@ export function createApprovalSessions(clock: Clock = createClock()): SessionRec
   const claudePerm: SessionPermission = {
     requestId: "req-perm-claude",
     state: "pending",
-    title: "Run database migration script",
+    title: "Bash: pnpm --filter shop-api db:migrate --preview",
     toolName: "Bash",
     toolCallId: "tu-perm-migrate",
-    reason: "Modifies local SQLite preview database schema",
+    reason: "This command requires approval",
     input: JSON.stringify({ command: "pnpm --filter shop-api db:migrate --preview" }, null, 2),
     options: [
-      { id: "allow_once", kind: "allow_once", name: "Allow once" },
+      { id: "allow", kind: "allow_once", name: "Allow" },
       { id: "allow_always", kind: "allow_always", name: "Always allow" },
-      { id: "reject_once", kind: "reject_once", name: "Deny" },
+      { id: "deny", kind: "reject_once", name: "Deny" },
     ],
     selectedOptionId: null,
     createdAt: clock.minutesAgo(2),
@@ -815,6 +815,81 @@ export function createApprovalSessions(clock: Clock = createClock()): SessionRec
       interruptedTasks: 0,
       usedPercent: 100,
     },
+  });
+
+  return [record, ...createCoreSessions(clock)];
+}
+
+/**
+ * Approval-only session: pending Claude tool permission with no pending
+ * question, so the session header shows "needs approval" while the sidebar
+ * shows the list-level waiting badge.
+ */
+export function createApprovalOnlySessions(clock: Clock = createClock()): SessionRecord[] {
+  const claudePerm: SessionPermission = {
+    requestId: "req-perm-only-claude",
+    state: "pending",
+    title: "Bash: pnpm --filter shop-api db:migrate --preview",
+    toolName: "Bash",
+    toolCallId: "tu-perm-only-migrate",
+    reason: "This command requires approval",
+    input: JSON.stringify({ command: "pnpm --filter shop-api db:migrate --preview" }, null, 2),
+    options: [
+      { id: "allow", kind: "allow_once", name: "Allow" },
+      { id: "allow_always", kind: "allow_always", name: "Always allow" },
+      { id: "deny", kind: "reject_once", name: "Deny" },
+    ],
+    selectedOptionId: null,
+    createdAt: clock.minutesAgo(2),
+    answeredAt: null,
+    answeredBy: null,
+  };
+
+  const summary = createSessionSummary(
+    {
+      id: "sess-approval-only",
+      source: "claude",
+      title: "Run preview database migration",
+      cwd: SYNTHETIC_PROJECTS.shopApi,
+      gitBranch: "feat/approvals-flow",
+      accountId: "acct-claude-team",
+      asking: true,
+      attentionAt: clock.minutesAgo(2),
+      activity: "working",
+      status: "waiting",
+      pinned: true,
+      resident: createResident({
+        phase: "working",
+        asking: true,
+        turnStartedAt: clock.minutesAgo(3),
+      }),
+      updatedAt: clock.minutesAgo(1),
+      createdAt: clock.minutesAgo(20),
+      sizeBytes: 12_400,
+    },
+    clock,
+  );
+
+  const items: TranscriptItem[] = [
+    createTranscriptItem({
+      role: "user",
+      kind: "text",
+      text: "Run the preview database migration and verify the schema diff.",
+      timestamp: clock.minutesAgo(4),
+    }),
+    createTranscriptItem({
+      role: "assistant",
+      kind: "text",
+      text: "I am ready to apply the preview migration; please approve the shell command below.",
+      model: "claude-sonnet-4-6",
+      timestamp: clock.minutesAgo(2),
+    }),
+  ];
+
+  const record = createSessionRecord(summary, items, {
+    contextTokens: 24_800,
+    permissions: [claudePerm],
+    questions: [],
   });
 
   return [record, ...createCoreSessions(clock)];

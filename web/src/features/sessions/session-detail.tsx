@@ -74,7 +74,7 @@ import {
   type LiveSubtask,
 } from "@/features/sessions/session-activity";
 import { BackgroundTaskPanel } from "@/features/sessions/background-panel";
-import { rejectedToolCallIdsOf } from "@/features/sessions/session-permissions";
+import { pendingPermissionsOf, rejectedToolCallIdsOf } from "@/features/sessions/session-permissions";
 import { questionsByToolUse } from "@/features/sessions/session-questions";
 import { usePendingDeliveries } from "@/features/sessions/delivery-preview-view";
 import { SessionAccountBadge } from "@/features/sessions/session-account-badge";
@@ -1449,7 +1449,14 @@ export function SessionDetailInner({
           </MachineLink>}
           <span className="min-w-0 flex-1 truncate text-[13px] font-semibold max-md:text-[15px]" title={displayTitle}>{displayTitle}</span>
           <PaneUnreadPill />
-          <StatusBadge session={summary} />
+          <StatusBadge
+            session={summary}
+            approvalPending={
+              pendingPermissionsOf(data.permissions).length > 0 &&
+              !(data.questions ?? []).some((q) => q.state === "pending")
+            }
+            questionPending={(data.questions ?? []).some((q) => q.state === "pending")}
+          />
           {data.injection?.state === "failed" && !data.injection.interrupted && (
             <span
               data-signal="failed"
