@@ -1934,6 +1934,5 @@ export const ja: Record<string, string> = {
   "1 model unpriced": "価格未設定のモデル 1 件",
   "1 hour": "1 時間",
   "1 needs you": "対応待ち 1 件",
-  "1 agent": "1 個のエージェント",
   "1 notice — open {{name}} to read it": "お知らせ 1 件 · 「{{name}}」を開いて確認",
 };

@@ -1929,6 +1929,5 @@ export const zhCN: Record<string, string> = {
   "1 model unpriced": "1 个模型暂无定价",
   "1 hour": "1 小时",
   "1 needs you": "1 件需要你",
-  "1 agent": "1 个智能体",
   "1 notice — open {{name}} to read it": "1 条提醒 · 打开「{{name}}」查看",
 };

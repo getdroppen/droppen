@@ -1929,6 +1929,5 @@ export const zhTW: Record<string, string> = {
   "1 model unpriced": "1 個模型暫無定價",
   "1 hour": "1 小時",
   "1 needs you": "1 件需要你",
-  "1 agent": "1 個代理",
   "1 notice — open {{name}} to read it": "1 則提醒 · 開啟「{{name}}」查看",
 };
