@@ -9,6 +9,9 @@ import { handshake, readFrames, sendText } from "./ws.mjs";
 
 const DEVICE_TOKEN = "e2e-device-session";
 const NONCE = "9f".repeat(32);
+/** Whose account every sign-in link is for, and the one token that works (`tests/helpers.ts`). */
+const LINK_EMAIL = "ada@example.test";
+const LINK_TOKEN = "v1.e2e-link.1.sample";
 
 function json(res, status, value, cors) {
   res.writeHead(status, { "content-type": "application/json", ...cors });
@@ -43,6 +46,20 @@ export function createHub({ origins, mutation = "", logFile }) {
     };
   };
 
+  /** The JSON a request carries (`null`: none, or not JSON). */
+  const bodyOf = (req) =>
+    new Promise((done) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        try {
+          done(JSON.parse(body));
+        } catch {
+          done(null);
+        }
+      });
+    });
+
   function handle(req, res) {
     let url;
     try {
@@ -66,7 +83,7 @@ export function createHub({ origins, mutation = "", logFile }) {
       return res.end("ok");
     }
     if (path === "/.well-known/droppen-hub") {
-      return json(res, 200, { origin: origins.hub, app: origins.app, site: origins.site }, cors);
+      return json(res, 200, { origin: origins.hub, app: origins.app, site: origins.site, email_sign_in: true }, cors);
     }
     if (path === "/v1/signup/config") {
       return json(res, 200, { signup: "open", invite_required: false, verification: "off", passkeys: null }, cors);
@@ -91,6 +108,18 @@ export function createHub({ origins, mutation = "", logFile }) {
           cors,
         ),
       );
+      return;
+    }
+    // Signing in with a link sent by e-mail (docs/hub-api/http.md): asked for, looked at, used.
+    if (path === "/v1/login/email" && req.method === "POST") {
+      return json(res, 202, { expires_in_ms: 15 * 60 * 1000 }, cors);
+    }
+    if ((path === "/v1/login/email/look" || path === "/v1/login/email/redeem") && req.method === "POST") {
+      bodyOf(req).then((body) => {
+        if (body?.token !== LINK_TOKEN) return json(res, 404, { error: "sign_in_link_invalid", message: "this link does not work any more" }, cors);
+        if (path.endsWith("/look")) return json(res, 200, { email: LINK_EMAIL, expires_in_ms: 14 * 60 * 1000 }, cors);
+        return json(res, 200, { account: "acct-e2e", token: "e2e-login", expires_ms: Date.now() + 10 * 60 * 1000, email_verified: true, verification: "off", known_client: null }, cors);
+      });
       return;
     }
     if (path === "/v1/me") {
