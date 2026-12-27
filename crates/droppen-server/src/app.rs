@@ -32,11 +32,15 @@ use droppen_drive::feed::FeedRegistry;
 use droppen_provider::{InjectionRegistry, ProviderRegistry};
 use droppen_instance::instance::{InstanceDirs, InstanceLock};
 use droppen_instance::paths::Paths;
-use droppen_sessions::account::{RotationOutcome, RotationTrigger};
-use droppen_sessions::{DriverStates, InjectionRunState, Source, TranscriptSources};
+#[cfg(doc)]
+use droppen_sessions::Source;
+use droppen_sessions::TranscriptSources;
 use crate::shutdown::{self, Cleanups};
 use droppen_base::time::iso8601;
 
+mod adapters;
+use adapters::PushAlerts;
+pub(crate) use adapters::{NotifyDecoration, PluginHost, PushLinkHost};
 mod capabilities;
 pub(crate) use capabilities::loopback_credentials;
 

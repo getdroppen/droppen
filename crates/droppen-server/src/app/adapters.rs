@@ -1,9 +1,19 @@
+//! Port adapters wired at the entry crate: ports declared by one crate and
+//! answered by another crate's types.
+
+use std::sync::Arc;
+
+use droppen_instance::instance::InstanceDirs;
+use droppen_instance::paths::Paths;
+use droppen_sessions::account::{RotationOutcome, RotationTrigger};
+use droppen_sessions::{DriverStates, InjectionRunState, Source, TranscriptSources};
+
 /// The drivers' alerts, sent by [`droppen_notify::push`]: Web Push to every subscribed
 /// browser, and the Bark endpoint too for a question or a rotation. Each push
 /// function spawns its sending and returns, as [`droppen_provider::Alerts`] asks.
-struct PushAlerts {
+pub(super) struct PushAlerts {
     /// What the alerts read the session's row through.
-    transcripts: TranscriptSources,
+    pub(super) transcripts: TranscriptSources,
 }
 
 impl droppen_provider::Alerts for PushAlerts {
