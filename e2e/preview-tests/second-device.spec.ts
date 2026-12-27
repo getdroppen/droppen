@@ -1,65 +1,14 @@
-import { type Browser, type BrowserContext, devices, expect, type Page, test } from "@playwright/test";
+import { devices, expect, type Page, test } from "@playwright/test";
+import { fakePasskeys, openComputer, openPhone } from "./two-devices";
 
 /**
  * An account made with a passkey, on the computer it was made on, and a phone
  * the passkey does not reach: from the computer's "next step" to the phone
- * signed in and let in. Two pages, one mock hub — the computer's, which the
- * phone's requests are carried to — and the real app on both: the account's
- * chain, the 8-digit code's exchange and the keys handed over are the ones a
- * person's devices do.
+ * signed in and let in, by the 8-digit code — all there is where the hub takes
+ * no join codes (`phone-join.spec.ts` is the way there is where it does).
  */
 
 const PASSWORD = "synthetic battery staple";
-
-type HubCall = { url: string; method: string; headers: [string, string][]; body: string | null };
-type HubAnswer = { status: number; headers: [string, string][]; body: string | null };
-
-/** The computer's browser holds the account's passkey and answers with it; the phone's has none, and its prompt is closed. */
-function fakePasskeys(holdsOne: boolean): void {
-  const bytes = (...n: number[]) => new Uint8Array(n).buffer;
-  const w = window as unknown as Record<string, unknown>;
-  if (typeof w.PublicKeyCredential !== "function") w.PublicKeyCredential = function PublicKeyCredential() {};
-  Object.defineProperty(w.PublicKeyCredential, "isConditionalMediationAvailable", { configurable: true, value: async () => false });
-  Object.defineProperty(navigator, "credentials", {
-    configurable: true,
-    value: {
-      create: async () => null,
-      get: async () => {
-        if (!holdsOne) throw new DOMException("closed", "NotAllowedError");
-        return {
-          id: "AQID",
-          rawId: bytes(1, 2, 3),
-          type: "public-key",
-          authenticatorAttachment: "platform",
-          response: { clientDataJSON: bytes(4), authenticatorData: bytes(5), signature: bytes(6), userHandle: bytes(7) },
-          getClientExtensionResults: () => ({}),
-        };
-      },
-    },
-  });
-}
-
-async function openComputer(browser: Browser, baseURL: string): Promise<{ context: BrowserContext; page: Page }> {
-  // Named in full: a context made here starts from the project's own, which may be a phone's.
-  const { defaultBrowserType: _, ...desktop } = devices[browser.browserType().name() === "webkit" ? "Desktop Safari" : "Desktop Chrome"];
-  const context = await browser.newContext({ ...desktop, viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false, locale: "en-US", baseURL });
-  const page = await context.newPage();
-  await page.addInitScript(fakePasskeys, true);
-  await page.goto("/?scenario=cloud-link-done&theme=light&lang=en&chrome=0");
-  return { context, page };
-}
-
-async function openPhone(browser: Browser, baseURL: string, computer: Page): Promise<{ context: BrowserContext; page: Page }> {
-  const { defaultBrowserType: _, ...iphone } = devices["iPhone 13"];
-  const context = await browser.newContext({ ...iphone, locale: "en-US", baseURL });
-  const page = await context.newPage();
-  await page.addInitScript(fakePasskeys, false);
-  await page.exposeFunction("__previewSharedHub", (call: HubCall) =>
-    computer.evaluate((c) => (window as unknown as { __previewHub: (call: HubCall) => Promise<HubAnswer> }).__previewHub(c), call),
-  );
-  await page.goto("/?scenario=cloud-sign-in&theme=light&lang=en&chrome=0");
-  return { context, page };
-}
 
 /** The fingerprint a pairing page shows, to compare with the other device's. */
 async function fingerprintOn(page: Page): Promise<string> {
@@ -70,7 +19,7 @@ async function fingerprintOn(page: Page): Promise<string> {
 }
 
 test("an account with a passkey alone: from the computer's next step to the phone signed in", async ({ browser, baseURL }) => {
-  const { context: atDesk, page: computer } = await openComputer(browser, baseURL!);
+  const { context: atDesk, page: computer } = await openComputer(browser, baseURL!, { joinCodes: false });
   const { context: inHand, page: phone } = await openPhone(browser, baseURL!, computer);
   try {
     // The phone first, as a person tries it: its passkey is not here, and no password works. It says where to go.
@@ -145,7 +94,7 @@ async function signInOnPhone(phone: Page, password: string): Promise<string> {
 }
 
 test("the password changed while a phone waits to be added: the computer says so first, the phone says what happened, and signs in again", async ({ browser, baseURL }) => {
-  const { context: atDesk, page: computer } = await openComputer(browser, baseURL!);
+  const { context: atDesk, page: computer } = await openComputer(browser, baseURL!, { joinCodes: false });
   const { context: inHand, page: phone } = await openPhone(browser, baseURL!, computer);
   const change = async (password: string) => {
     await computer.getByTestId("password-form").locator('input[autocomplete="new-password"]').fill(password);
@@ -221,7 +170,9 @@ test("on a phone, the way the sign-in page gives is what is there: its two icons
     ]) {
       await page.goto(`/?scenario=cloud-sign-in&theme=light&lang=${lang}&chrome=0`);
       await page.getByTestId("signin-help-toggle").click();
-      const [devicesIcon, accountIcon] = await page.getByTestId("signin-help-body").evaluate(drawn);
+      const icons = [...new Set(await page.getByTestId("signin-help-body").evaluate(drawn))];
+      expect(icons).toHaveLength(2);
+      const [devicesIcon, accountIcon] = icons;
 
       await page.goto(`/?scenario=cloud-second-computer&theme=light&lang=${lang}&chrome=0`);
       const toDevices = page.getByRole("button", { name: devicesName, exact: true });

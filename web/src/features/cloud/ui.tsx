@@ -74,6 +74,8 @@ export function errorText(error: unknown): string {
       return t("the hub says this device was removed from the account");
     case "emailUnverified":
       return t("verify this account's e-mail first: open the link we sent you");
+    case "joinCodesOff":
+      return t("Joining by QR code is not available right now.");
     case "rate":
       return retryText(error);
     case "deviceRate":
@@ -371,6 +373,21 @@ export function CopyButton({ text, label, primary: main = false, testId }: { tex
 /** A device's keys as both screens show them, to compare by eye. */
 export function Fingerprint({ value }: { value: string }) {
   return <span className="font-mono text-xs tracking-wider text-fg select-all">{value}</span>;
+}
+
+/**
+ * A joining phone's check code, drawn alike on the phone and on the device
+ * that adds it: large, in its groups of four, and read out letter by letter.
+ */
+export function CheckCode({ value }: { value: string }) {
+  return (
+    <div data-testid="join-check-code" data-code={value} className="rounded-sm border border-border bg-raised px-2 py-4 text-center">
+      <span aria-hidden="true" className="font-mono text-xl font-medium tracking-wider whitespace-nowrap text-fg select-all max-[22rem]:text-base">
+        {value}
+      </span>
+      <span className="sr-only">{value.split("-").map((group) => [...group].join(" ")).join(", ")}</span>
+    </div>
+  );
 }
 
 /** Tabs as the auth screen draws them: joined boxes, the chosen one inked in. */

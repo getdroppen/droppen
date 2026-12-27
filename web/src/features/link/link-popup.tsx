@@ -17,6 +17,8 @@ import { hubShell } from "@/features/machines/shells";
 import { DOWNLOAD_PATH, publicHref } from "@/features/landing/route";
 import { appHost, appUrl, appWebOrigin, hubHosts } from "@/lib/hub/hosts";
 import { DEVICES_PATH, SET_PASSWORD_PATH } from "@/features/cloud/devices-route";
+import { PhoneInstead, SwitchedOff } from "@/features/cloud/add-browser";
+import { PhoneJoin, usePhoneJoin } from "@/features/cloud/phone-join";
 import { PasswordOffer, useNeedsPassword } from "@/features/cloud/phone-password";
 import { LimitNote, useMe } from "@/features/cloud/plan";
 import { QrCode } from "@/features/cloud/qr";
@@ -252,6 +254,7 @@ export function LinkDoneView({
   already,
   handoff = false,
   needsPassword = false,
+  phone,
   onClose = () => window.close(),
   onGo,
 }: {
@@ -260,6 +263,8 @@ export function LinkDoneView({
   handoff?: boolean;
   /** The account signs in with passkeys alone (`useNeedsPassword`): a phone without one of them needs a password set first. */
   needsPassword?: boolean;
+  /** This window can show a phone a QR code that lets it in (`usePhoneJoin`): the next step is that, the steps by hand behind it. */
+  phone?: { account: CloudAccount; link: HubLink };
   onClose?: () => void;
   /** Where the window goes on to, instead of a tab of its own (a preview, whose next page is this one). */
   onGo?: (href: string) => void;
@@ -273,6 +278,9 @@ export function LinkDoneView({
     if (handoff) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
+    leaveFor(href);
+  };
+  const leaveFor = (href: string) => {
     if (onGo) return onGo(href);
     const tab = window.open(href, "_blank");
     if (tab) {
@@ -286,6 +294,30 @@ export function LinkDoneView({
       location.assign(href);
     }
   };
+  // Kept once given: a hub that stops taking codes with one out is said here, not a step that changes by itself.
+  const given = useRef(phone);
+  if (phone) given.current = phone;
+  const [byCode, setByCode] = useState<{ switchedOff: boolean } | null>(null);
+  const [codes, setCodes] = useState(0);
+  const byPhone = byCode ? undefined : given.current;
+  const byHand = (
+    <>
+      {byCode?.switchedOff && <SwitchedOff />}
+      <ol className="flex flex-col gap-1.5 text-sm leading-5 text-fg">
+        <li>
+          {t("1. On your phone, open {{app}} and sign in with the same account.", { app })}
+          {needsPassword && <PasswordOffer href={appUrl(SET_PASSWORD_PATH)} onClick={(event) => goOn(event, appUrl(SET_PASSWORD_PATH))} className="mt-1.5 mb-1 border-l border-border-strong pl-3" />}
+        </li>
+        <li>{t("2. Your phone then shows an 8-digit code. Here, open my devices → add a device → a browser or phone, and type it.")}</li>
+      </ol>
+      <div className="flex flex-col items-center gap-1.5">
+        <QrCode text={appHref} label={t("QR code for {{app}}", { app })} testId="link-next-qr" className="max-w-36" />
+        <code data-testid="link-next-url" className="font-mono text-xs text-fg select-all">
+          {app}
+        </code>
+      </div>
+    </>
+  );
   return (
     <Centered>
       <Panel title={already ? t("already in your account") : t("device added")}>
@@ -299,28 +331,27 @@ export function LinkDoneView({
                 : t("This device has joined your account ({{id}}). It comes online in a moment.", { id: machine })}
           </span>
         </Note>
-        <div className="flex flex-col gap-2.5 rounded-md border border-border p-3" data-testid="link-next-step">
+        <div className={cn("flex flex-col gap-2.5", byPhone ? "pt-1" : "rounded-md border border-border p-3")} data-testid="link-next-step">
           <CapsLabel>{t("next step")}</CapsLabel>
-          <ol className="flex flex-col gap-1.5 text-sm leading-5 text-fg">
-            <li>
-              {t("1. On your phone, open {{app}} and sign in with the same account.", { app })}
-              {needsPassword && <PasswordOffer href={appUrl(SET_PASSWORD_PATH)} onClick={(event) => goOn(event, appUrl(SET_PASSWORD_PATH))} className="mt-1.5 mb-1 border-l border-border-strong pl-3" />}
-            </li>
-            <li>{t("2. Your phone then shows an 8-digit code. Here, open my devices → add a device → a browser or phone, and type it.")}</li>
-          </ol>
-          <div className="flex flex-col items-center gap-1.5">
-            <QrCode text={appHref} label={t("QR code for {{app}}", { app })} testId="link-next-qr" className="max-w-36" />
-            <code data-testid="link-next-url" className="font-mono text-xs text-fg select-all">
-              {app}
-            </code>
-          </div>
+          {byPhone ? (
+            <PhoneJoin
+              key={codes}
+              {...byPhone}
+              onCode={(why) => setByCode({ switchedOff: why === "off" })}
+              onDevices={() => leaveFor(devicesHref)}
+              onDone={() => setCodes((n) => n + 1)}
+            />
+          ) : (
+            byHand
+          )}
+          {!byPhone && phone && <PhoneInstead onPhone={() => setByCode(null)} />}
         </div>
         <div className="flex flex-col gap-2 pt-1 min-[420px]:flex-row">
           <a
             href={devicesHref}
-            data-variant="primary"
+            data-variant={byPhone ? undefined : "primary"}
             data-testid="link-open-devices"
-            className={cn(primary, "h-11 shrink-0 px-5 text-sm min-[420px]:flex-1")}
+            className={cn(byPhone ? secondary : primary, "h-11 shrink-0 px-5 text-sm min-[420px]:flex-1")}
             onClick={(event) => goOn(event, devicesHref)}
           >
             {t("open my devices")}
@@ -374,6 +405,8 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
   const tier = useMemo(() => (hs.cb ? callbackTier(hs.cb, location.origin, hubHosts()) : "refuse"), [hs.cb]);
   const email = me?.view?.email.address ?? "";
   const needsPassword = useNeedsPassword(account, link);
+  // Asked as the window opens, so the last page has its answer.
+  const byPhone = usePhoneJoin(account);
 
   useEffect(() => {
     if (!request) return;
@@ -557,7 +590,7 @@ export function LinkFlow({ account, link }: { account: CloudAccount; link: HubLi
 
   const done = step.kind === "done" ? step : step.kind === "consent" ? recalledDone : null;
   if (done) {
-    return <LinkDoneView machine={done.machine} already={done.already} handoff={handoff !== null} needsPassword={needsPassword} />;
+    return <LinkDoneView machine={done.machine} already={done.already} handoff={handoff !== null} needsPassword={needsPassword} phone={byPhone !== undefined && byPhone !== false ? { account, link } : undefined} />;
   }
 
   // Expired only stops a consent not given yet: an adding under way finishes.

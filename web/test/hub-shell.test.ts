@@ -801,6 +801,33 @@ test("「我的设备」 is /devices: the app's address is kept to go back to, a
   assert.equal(place.pathname, "/sessions", "nothing to go back to: the app's start");
 });
 
+test("a browser a code has just let in: the one device that runs AI in view, at its own address; with none or several, 「我的设备」", (t) => {
+  const { place } = addressBar(t);
+  const start = (hosts: { id: string; active?: boolean }[], opts?: { joined: boolean }, remembered?: string) => {
+    place.pathname = "/sessions";
+    const { shell } = world(hosts);
+    if (remembered) storage.setItem("rh.hub.home.a-1", remembered);
+    shell.start(opts);
+    const at = [shell.focus.get(), place.pathname];
+    const home = homeMachine();
+    shell.stop();
+    return { at, home };
+  };
+  const joined = { joined: true };
+  assert.deepEqual(start([], joined).at, [null, "/devices"]);
+  const one = start([{ id: "m-a" }], joined);
+  assert.deepEqual(one, { at: ["m-a", "/sessions"], home: "m-a" });
+  assert.deepEqual(start([{ id: "m-gone", active: false }, { id: "m-a" }], joined).at, ["m-a", "/sessions"], "one removed is none to pick");
+  assert.deepEqual(start([{ id: "m-a" }, { id: "m-b" }], joined).at, [null, "/devices"]);
+  // In the account once before, on a device that is no longer in it: the one there is.
+  assert.equal(start([{ id: "m-a" }], joined, "m-gone").at[0], "m-a");
+  // …and on one that still is: that one, as ever.
+  assert.deepEqual(start([{ id: "m-a" }, { id: "m-b" }], joined, "m-b").at, ["m-b", "/sessions"]);
+  // Not let in by a code: 「我的设备」, with one device too.
+  assert.deepEqual(start([{ id: "m-a" }]).at, [null, "/devices"]);
+  assert.deepEqual(start([{ id: "m-a" }], { joined: false }).at, [null, "/devices"]);
+});
+
 test("the account's settings are /account, a page of the shell like 「我的设备」: no device in view, its address kept; Back and Forward between the two keep it so", (t) => {
   const { place, back } = addressBar(t);
   // Opened at /account (a reload, a link), with a device remembered: the page, not the device.

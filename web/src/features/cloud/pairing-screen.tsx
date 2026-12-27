@@ -96,6 +96,7 @@ function useResponder(account: CloudAccount, startMode: Mode): { responder: Pair
         return account.chain;
       },
       storeUserKeys: (keys) => account.storeUserKeys(keys),
+      turnedAway: (error) => account.turnedAway(error),
       // Keys mailed to it (purpose 1) only for a device that trusted this account before:
       // one that never pinned it takes keys from a delivery MAC'd with this screen's secret alone.
       adopted: account.pinned
@@ -436,7 +437,7 @@ export function CodeShown({
   return (
     <div className="flex flex-col gap-2">
       <p className="text-xs leading-5 text-muted">
-        <Trans i18nKey="On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:" values={{ app: appHost() }} components={BAR_PLACES} />
+        <Trans i18nKey="On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, choose the 8-digit code there, and type:" values={{ app: appHost() }} components={BAR_PLACES} />
       </p>
       <div data-testid="pairing-code" className="rounded-md border border-border p-4 text-center font-mono text-[40px] leading-none font-semibold tracking-[0.12em] text-fg select-all max-md:text-[32px]">
         {state.code.slice(0, 4)} {state.code.slice(4)}

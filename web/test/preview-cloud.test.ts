@@ -621,3 +621,39 @@ test("cloud-second-computer presets model viewing a second computer with main di
     }
   }
 });
+
+test("the preview's hub answers join codes as the real one: only a device that manages the account makes them, a sign-in ends with its code, and one that ran out can still be turned down", async () => {
+  const cloud = await createMockCloud(createCloudDevicesPreset(), makeClient());
+  try {
+    const { hub } = cloud;
+    const call = async (method: string, path: string, token: string, body?: object) => {
+      const res = await hub.fetch(`${PREVIEW_HUB_HTTP_ORIGIN}${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: res.status, body: res.status === 204 ? null : ((await res.json()) as Record<string, unknown>) };
+    };
+    const device = cloud.account.deviceId;
+    const token = (i: number) => String(i).repeat(32);
+    const made = await call("POST", "/v1/join-codes", `preview-dev-${device}`, { token: token(1) });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    // One in the chain that does not manage the account.
+    await cloud.account.append({ type: "addDevice3", device: { id: "d-limited", ...(await generateDeviceKeys().then((k) => ({ signKey: k.signPublic, dhKey: k.dhPublic }))), flags: { host: false, admin: false } } });
+    hub.state.devices.push({ ...hub.state.devices.find((d) => d.id === device)!, id: "d-limited" });
+    const limited = await call("POST", "/v1/join-codes", "preview-dev-d-limited", { token: token(2) });
+    assert.deepEqual([limited.status, limited.body!.error], [403, "not_a_full_device"]);
+    // The sign-in a code gave ends as the code is turned down.
+    const login = await call("POST", "/v1/join-codes/redeem", "none", { token: token(1) });
+    assert.equal(login.status, 200);
+    const session = login.body!.token as string;
+    assert.equal((await call("GET", "/v1/me", session)).status, 200);
+    const id = made.body!.id as string;
+    assert.equal((await call("DELETE", `/v1/join-codes/${id}`, `preview-dev-${device}`)).status, 204);
+    assert.equal((await call("GET", "/v1/me", session)).status, 401);
+    const second = await call("POST", "/v1/join-codes", `preview-dev-${device}`, { token: token(3) });
+    hub.joinCodes.expire();
+    const stands = async () => (await call("GET", `/v1/join-codes/${second.body!.id as string}`, `preview-dev-${device}`)).body!.state;
+    assert.equal(await stands(), "expired");
+    assert.equal((await call("DELETE", `/v1/join-codes/${second.body!.id as string}`, `preview-dev-${device}`)).status, 204);
+    assert.equal(await stands(), "rejected");
+  } finally {
+    cloud.dispose();
+  }
+});

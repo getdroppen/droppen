@@ -9,7 +9,9 @@
  *
  * Shown only while the account has no password (`/v1/me` `credentials`), on a
  * device that can set one: a full device whose browser does passkeys (the hub
- * asks for one of the account's before it takes a first password).
+ * asks for one of the account's before it takes a first password). And, as a
+ * hint, only where the hub takes no join codes: with one, a phone needs no
+ * password at all (`phone-join.tsx`).
  */
 import type { MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -22,6 +24,7 @@ import { pageCredentials } from "@/lib/hub/passkey";
 import { setPasswordThere } from "./devices-nav";
 import { isPhone } from "./is-phone";
 import { dismissHint, useHint } from "./onboarding";
+import { usePhoneJoin } from "./phone-join";
 import { useMe } from "./plan";
 import { secondary } from "./ui";
 
@@ -82,7 +85,8 @@ export function PasswordHint({ account, link, className }: { account: CloudAccou
   const { t } = useTranslation();
   const open = useHint("phone-password", account.account);
   const needed = useNeedsPassword(account, link);
-  if (!open || !needed) return null;
+  const byCode = usePhoneJoin(account);
+  if (!open || !needed || byCode !== false) return null;
   return (
     <div data-testid="password-hint" className={cn("flex items-start gap-3 px-6 md:items-center max-md:px-4", className)}>
       <PasswordOffer row className="min-w-0 flex-1" />

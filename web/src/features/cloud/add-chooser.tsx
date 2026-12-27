@@ -61,10 +61,10 @@ export function NewBrowserSteps({ credentials, inButton = false }: { credentials
 }
 
 /** 「添加设备」: a browser or phone (paired from here), or a device that runs AI (its guide). */
-export function AddChooser({ credentials, onPick, onCancel }: { credentials?: CredentialsView | null; onPick: (kind: "addBrowser" | "addComputer") => void; onCancel: () => void }) {
+export function AddChooser({ credentials, phoneJoin = false, onPick, onCancel }: { credentials?: CredentialsView | null; /** A phone may join by a QR code shown here (`phone-join.tsx`). */ phoneJoin?: boolean; onPick: (kind: "addBrowser" | "addComputer") => void; onCancel: () => void }) {
   const { t } = useTranslation();
   const choices = [
-    { kind: "addBrowser" as const, testId: "add-browser", Icon: DevicesIcon, title: t("a browser or phone"), body: <NewBrowserSteps credentials={credentials} inButton /> },
+    { kind: "addBrowser" as const, testId: "add-browser", Icon: DevicesIcon, title: t("a browser or phone"), body: phoneJoin ? t("A phone scans a QR code you show here: nothing to type on it. Any other browser signs in and shows an 8-digit code.") : <NewBrowserSteps credentials={credentials} inButton /> },
     { kind: "addComputer" as const, testId: "add-computer", Icon: HardDrivesIcon, title: t("a device that runs AI"), body: t("The device your AI CLIs run on, with Droppen installed: your sessions run there, and you open it from here.") },
   ];
   return (

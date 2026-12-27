@@ -14,6 +14,7 @@ export const APP_PATHS = [
   "/signup",
   "/verify",
   "/link",
+  "/join",
   "/move",
   "/devices",
   "/account",

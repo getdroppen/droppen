@@ -11,9 +11,11 @@ import { CaretRightIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import { authErrorKind, HubApi, type HubSession, type PasskeySignedIn, PASSWORD_MIN_CHARS, SIGNUP_CONFIG, type SignedIn, type SignupConfig } from "@/lib/hub/api";
 import { finishPasskeyLogin, type PasskeyAnswer, PasskeyAutofill, passkeyCancelled, passkeyLogin, passkeySignUp, pageCredentials, probePasskeys, webAuthnAvailable } from "@/lib/hub/passkey";
 import { rememberPasskeySignIn } from "@/lib/hub/passkey-join";
+import { useJoinCodes } from "@/lib/hub/join-codes";
 import { pairingResume, takeAccountDeleted, takeSignOutFailures, takeStillListed } from "./sign-out";
 import { StillListedNote } from "./sign-out-dialog";
 import { BAR_PLACES } from "./devices-nav";
+import { isPhone } from "./is-phone";
 import { authErrorText, CloudPage, ErrorLine, Field, field, Note, primary, quiet, Tabs } from "./ui";
 import { CheckEmailScreen } from "./email-verify";
 import { BrandMark } from "@/components/brand-mark";
@@ -413,7 +415,7 @@ export function AuthScreen({
               ) : null
             )}
           </form>
-          {mode === "signin" && <SignInHelp open={help} onToggle={() => setHelp((v) => !v)} />}
+          {mode === "signin" && <SignInHelp api={api} open={help} onToggle={() => setHelp((v) => !v)} />}
           <a {...publicLink("/")} className="mt-6 self-center text-xs text-muted underline-offset-4 hover:text-fg hover:underline">
             {t("What is Droppen?")}
           </a>
@@ -461,10 +463,14 @@ function SignInNext({ hint, onHelp }: { hint: SignInHint; onHelp: () => void }) 
 /**
  * "Can't sign in?", under the form: folded until asked for, then the two ways
  * a person is stuck here and what helps — said to anyone, before or after a
- * try, so it says nothing of any account.
+ * try, so it says nothing of any account. A phone can also join with no
+ * sign-in at all, by a QR code (`phone-join.tsx`): said first on a phone,
+ * where the hub takes those — which it is asked once this is opened, not
+ * before, and with nothing of what was typed.
  */
-function SignInHelp({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+function SignInHelp({ api, open, onToggle }: { api: HubApi; open: boolean; onToggle: () => void }) {
   const { t } = useTranslation();
+  const byCode = useJoinCodes(api, "", null, open && isPhone());
   const body = useId();
   return (
     <div id={HELP_ID} data-testid="signin-help" className="mt-3 flex flex-col">
@@ -473,6 +479,17 @@ function SignInHelp({ open, onToggle }: { open: boolean; onToggle: () => void })
         {t("Can't sign in?")}
       </button>
       <div id={body} hidden={!open} data-testid="signin-help-body" className="mt-2 flex flex-col gap-3 rounded-md border border-border p-3 text-xs leading-5 text-muted">
+        {byCode === true && isPhone() && (
+          <div data-testid="signin-help-phone" className="flex flex-col gap-0.5">
+            <h2 className="font-medium text-fg">{t("Signing in on a phone?")}</h2>
+            <p>
+              <Trans
+                i18nKey="On a device where you are already signed in, open <devices>my devices</devices> → add a device → a browser or phone, and choose “show the QR code”. Scan it with this phone's camera: nothing to type here."
+                components={BAR_PLACES}
+              />
+            </p>
+          </div>
+        )}
         <div className="flex flex-col gap-0.5">
           <h2 className="font-medium text-fg">{t("Passkey not on this device?")}</h2>
           <p>
