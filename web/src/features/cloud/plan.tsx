@@ -495,7 +495,7 @@ export function RegistrationList({
   const { t } = useTranslation();
   if (!alerts.length) return null;
   return (
-    <div role="alert" data-testid="registered-devices" data-signal="warn" className="flex flex-col border-b border-border bg-warn/7 shadow-[inset_2px_0_0_var(--color-warn)]">
+    <div data-testid="registered-devices" data-signal="warn" className="flex flex-col border-b border-border bg-warn/7 shadow-[inset_2px_0_0_var(--color-warn)]">
       {alerts.map((a) => {
         const iso = new Date(a.createdMs).toISOString();
         return (
@@ -503,10 +503,12 @@ export function RegistrationList({
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
               <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               <span className="min-w-0 flex-1 text-xs leading-5 text-fg" title={formatExactTime(iso)}>
-                {t("A new device signed in to your account ({{device}}, {{time}}). It can read nothing until you add it. If it was not you, do not add it, and change your password.", {
-                  device: a.device,
-                  time: formatRelative(iso),
-                })}
+                <span role="alert">
+                  {t("A new device signed in to your account ({{device}}, {{time}}). It can read nothing until you add it. If it was not you, do not add it, and change your password.", {
+                    device: a.device,
+                    time: formatRelative(iso),
+                  })}
+                </span>
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-2">

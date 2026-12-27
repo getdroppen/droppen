@@ -239,6 +239,17 @@ export class FakeKeysHub {
     return this.state?.admin(device) !== undefined;
   }
 
+  /**
+   * The password was set, changed or removed: as `rh-hub`, every login and
+   * every device registered but not in the chain is signed out for good
+   * (`403 device_removed` when it asks for a session again).
+   */
+  passwordChanged(): void {
+    for (const device of this.devices.keys()) if (!this.state?.deviceRecord(device)) this.claimRemoved.add(device);
+    for (const [token, who] of this.sessions) if (who.kind === "login") this.sessions.delete(token);
+    this.revokeRemoved();
+  }
+
   /** The hub's push and every session of a removed device: gone (`rh-hub` revokes them as the removal lands). */
   private revokeRemoved(): void {
     for (const [token, who] of this.sessions) if (who.kind === "device" && this.removed(who.device)) this.sessions.delete(token);

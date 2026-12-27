@@ -565,7 +565,7 @@ test("every string the page and the passkey join use is translated into zh-CN, z
   // Pairing while this device holds an activation back (`CloudAccount.pairDevice`).
   keys.add("{{id}} activated itself sooner than this device allows: approve it or remove it first. Until then this device adds no device and pairs none again.");
   // Approving a passkey's join any other way than by pairing (`CloudAccount.approveDevice`).
-  keys.add("{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a browser or phone");
+  keys.add("{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a device → a browser or phone");
   for (const src of files) {
     for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);
     for (const m of src.matchAll(/AccountError\(\s*"[a-zA-Z]+",\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);

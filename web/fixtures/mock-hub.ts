@@ -508,6 +508,16 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     /^Bearer preview-(?:dev|session)-(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ??
     state.devices[0]?.id ??
     "d-browser-mac";
+  /** As the real hub: a change of the password signs out every device still waiting to be added, for good. */
+  const signOutWaiting = () => {
+    for (const device of state.devices) {
+      if (device.in_chain || device.removed_ms) continue;
+      device.removed_ms = Date.now();
+      device.online = false;
+      for (const [id, pairing] of state.pairings) if (pairing.device === device.id) state.pairings.delete(id);
+    }
+  };
+  const signedOut = (device: string) => state.devices.some((d) => d.id === device && !d.in_chain && !!d.removed_ms);
   /** Who each mail is for: a device reads its own only. */
   const mailFor = new Map<number, string>();
   const tellSignInChange = (change: hubComponents["schemas"]["SignInChange"]) => {
@@ -604,12 +614,17 @@ export function createMockHub(state: MockHubState): MockHubHandle {
   // ---- Sessions & Device Registration
   router.on("post", "/v1/session/challenge", () => ({ nonce: "11".repeat(32) }));
 
-  router.on("post", "/v1/session", ({ body }) => ({
-    account: body.account,
-    device: body.device,
-    expires_ms: Date.now() + 3_600_000,
-    token: `preview-dev-${body.device}`,
-  }));
+  router.onRaw("post", "/v1/session", async ({ request }) => {
+    const body = (await request.json()) as hubComponents["schemas"]["NewDeviceSession"];
+    if (signedOut(body.device)) return hubErrorResponse(403, { error: "device_removed", message: "this device was removed from the account" });
+    const session: hubComponents["schemas"]["SignedInDevice"] = {
+      account: body.account,
+      device: body.device,
+      expires_ms: Date.now() + 3_600_000,
+      token: `preview-dev-${body.device}`,
+    };
+    return new Response(JSON.stringify(session), { status: 200, headers: { "content-type": "application/json" } });
+  });
 
   router.on("post", "/v1/devices", ({ body }) => {
     const id = `d-preview-${nextDeviceSeq++}`;
@@ -672,6 +687,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     const had = state.passkeys.password;
     state.passkeys.password = true;
     state.password = body.password;
+    signOutWaiting();
     tellSignInChange({
       id: nextChangeId++,
       at_ms: Date.now(),
@@ -685,6 +701,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
   router.on("delete", "/v1/password", () => {
     state.passkeys.password = false;
     state.password = null;
+    signOutWaiting();
     return { password: false };
   });
 
@@ -910,6 +927,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     }
 
     const req = new Request(dispatchUrl, init);
+    if (req.headers.has("authorization") && signedOut(callerOf(req))) return hubErrorResponse(401, { error: "unauthorized", message: "sign in first" });
     return router.handle(req);
   };
 

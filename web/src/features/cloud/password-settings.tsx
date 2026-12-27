@@ -5,8 +5,9 @@ import { cn } from "@/lib/cn";
 import type { CloudAccount } from "@/lib/hub/account";
 import { PASSWORD_MIN_CHARS, type Proof, type SignInMethods } from "@/lib/hub/api";
 import { pageCredentials, passkeyCancelled, passkeyReauth } from "@/lib/hub/passkey";
+import { openAddBrowser } from "./devices-nav";
 import { isPhone } from "./is-phone";
-import { danger, ErrorLine, errorText, field, Note, primary, quiet } from "./ui";
+import { danger, ErrorLine, errorText, field, Note, primary, quiet, secondary } from "./ui";
 
 /*
  * The account's password on its settings page (`account-settings.tsx`): the
@@ -55,6 +56,27 @@ export function useProof(account: CloudAccount, token: string, methods: SignInMe
 }
 
 /**
+ * Before the password is set, changed or removed while devices wait to be
+ * added (`waiting`, their ids): the hub signs those out with it, and each
+ * has to sign in again. The way to add them first, which keeps them.
+ */
+function WaitingSignedOut({ waiting }: { waiting: readonly string[] }) {
+  const { t } = useTranslation();
+  const newest = waiting.at(-1);
+  if (newest === undefined) return null;
+  return (
+    <div data-testid="password-waiting" data-signal="warn" className="flex flex-col items-start gap-2 border-l-2 border-warn pl-3">
+      <p className="text-xs leading-5 text-fg [overflow-wrap:anywhere]">
+        {t("Devices still waiting to be added ({{devices}}) are signed out when the password is set, changed or removed. Add them first, or sign in on them again afterwards.", { devices: waiting.join(", ") })}
+      </p>
+      <button type="button" data-testid="password-waiting-add" className={cn(secondary, "h-7 px-3 text-xs pointer-coarse:h-9")} onClick={() => openAddBrowser({ mode: "code", device: newest })}>
+        {t("add a browser or phone")}
+      </button>
+    </div>
+  );
+}
+
+/**
  * Set or change the password, once it is proved still the person: the
  * current password, or one of the account's passkeys. Setting the first one
  * (an account made with a passkey): a passkey, asked for as the form is sent.
@@ -64,6 +86,7 @@ export function PasswordForm({
   token,
   methods,
   webauthn,
+  waiting = [],
   forDevice,
   onDone,
   onCancel,
@@ -72,6 +95,8 @@ export function PasswordForm({
   token: string;
   methods: SignInMethods;
   webauthn: boolean;
+  /** The devices signed in and not added yet, oldest first: this signs them out. */
+  waiting?: readonly string[];
   /** Set for another device to sign in with: said what it is for, and what comes next. */
   forDevice: boolean;
   onDone: () => void;
@@ -106,6 +131,7 @@ export function PasswordForm({
             : t("Choose a password to sign in with on your phone. Next, this page helps you add the phone.")}
         </p>
       )}
+      <WaitingSignedOut waiting={waiting} />
       {proof.fields}
       <label className="flex flex-col gap-1.5">
         <span className="text-2xs text-muted">{methods.password ? t("new password") : t("password")}</span>
@@ -127,7 +153,7 @@ export function PasswordForm({
 }
 
 /** Remove the password: the account then signs in with its passkeys only. A passkey (or the password itself) proves it is the person. */
-export function RemovePassword({ account, token, methods, webauthn, onDone, onCancel }: { account: CloudAccount; token: string; methods: SignInMethods; webauthn: boolean; onDone: () => void; onCancel: () => void }) {
+export function RemovePassword({ account, token, methods, webauthn, waiting = [], onDone, onCancel }: { account: CloudAccount; token: string; methods: SignInMethods; webauthn: boolean; waiting?: readonly string[]; onDone: () => void; onCancel: () => void }) {
   const { t } = useTranslation();
   const proof = useProof(account, token, methods, webauthn);
   const [busy, setBusy] = useState(false);
@@ -147,6 +173,7 @@ export function RemovePassword({ account, token, methods, webauthn, onDone, onCa
     <div className="px-6 pb-4 max-md:px-4">
       <Note tone="warn" className="max-w-xl">
         <p className="text-xs leading-5 text-muted">{t("Without a password this account signs in with its passkeys only.")}</p>
+        <WaitingSignedOut waiting={waiting} />
         {proof.fields}
         <div className="flex flex-wrap gap-2">
           <button type="button" className={cn(danger, "h-7 px-3 text-xs pointer-coarse:h-9")} disabled={busy || !proof.ready} onClick={() => void go()}>

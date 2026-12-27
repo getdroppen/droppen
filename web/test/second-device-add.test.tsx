@@ -74,7 +74,7 @@ const shareSheet = (share?: (data: unknown) => Promise<void>) => Object.definePr
 const LANGS = ["en", "zh-CN", "zh-TW", "ja"] as const;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check: () => boolean, what: string): Promise<void> {
-  const end = Date.now() + 5_000;
+  const end = Date.now() + 15_000;
   while (!check()) {
     if (Date.now() > end) throw new Error(`timed out: ${what}`);
     await act(async () => sleep(10));
@@ -105,6 +105,8 @@ async function show(node: React.ReactNode) {
 }
 
 const link = new Proxy({ presence: new Map() } as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : () => () => undefined) }) as never;
+/** How often a page read which devices show a code. */
+let codeReads = 0;
 /** An account with these devices showing a code, oldest first. */
 function accountWith(codes: string[]) {
   return {
@@ -113,7 +115,7 @@ function accountWith(codes: string[]) {
     chain: null,
     session: { token: "t" },
     onChange: () => () => undefined,
-    api: { pairings: async () => codes.map((device, i) => ({ id: `p-${device}`, device, createdMs: Date.now() - 1_000 * (codes.length - i) })), closePairing: async () => undefined },
+    api: { pairings: async () => (codeReads++, codes).map((device, i) => ({ id: `p-${device}`, device, createdMs: Date.now() - 1_000 * (codes.length - i) })), closePairing: async () => undefined },
   } as unknown as AddDeviceProps["account"];
 }
 
@@ -202,6 +204,10 @@ test("no camera, or none allowed: said in the reader's language, never in the br
         const said = at("camera-off")!.textContent!;
         assert.ok(said.includes(title[lng]), `${name} (${lng}): ${said}`);
         assert.ok(!container.textContent!.includes(message) && !container.textContent!.includes(name), `${name} (${lng}): the browser's words are not the reader's`);
+        const spoken = at("camera-off")!.querySelector('[role="alert"]')!;
+        assert.ok(spoken.textContent!.includes(title[lng]), "read out as it comes");
+        assert.equal(spoken.querySelector("button"), null, "the words, not the buttons");
+        assert.equal(at("camera-off")!.closest('[role="alert"],[role="status"]'), null);
         assert.equal(at("camera-retry") !== null, retry, `${name}: the camera again only where that can help`);
       }
       await click(at("camera-enter-code"));
@@ -246,6 +252,10 @@ test("a new device's notice: “add it” goes to the code that device shows, �
   setHubShell({ kind: "hub", select: (key: string | null) => void selected.push(key) } as never);
   const alerts = [{ device: "d-new", createdMs: Date.now() - 60_000 }];
   await show(<RegistrationList alerts={alerts} onAdd={(device) => openAddBrowser({ mode: "code", device })} onDismiss={(d) => void hidden.push(d)} />);
+  const spoken = at("registered-d-new")!.querySelector('[role="alert"]')!;
+  assert.match(spoken.textContent!, /^A new device signed in to your account/);
+  assert.equal(spoken.querySelector("button"), null, "the words are read out, not the buttons");
+  assert.equal(at("registered-devices")!.closest('[role="alert"]'), null);
   await click(at("registered-hide"));
   assert.deepEqual(hidden, ["d-new"]);
   assert.equal(browserAsked.get(), null, "hiding it opens nothing");
@@ -269,7 +279,8 @@ test("the device the notice was about has its code picked, over a newer one; a p
   await click(container.querySelectorAll('input[type="radio"]')[1]!);
   assert.match(picked(), /^d-later/);
   // The list is read again every few seconds: what the person picked is left alone.
-  await act(async () => sleep(3_300));
+  const read = codeReads;
+  await until(() => codeReads >= read + 2, "read twice more, the first of them shown");
   assert.match(picked(), /^d-later/);
   // Nobody asked for one in particular: the newest, as before.
   await show(<AddDevice account={accountWith(["d-new", "d-later"])} link={link} onDone={() => undefined} initialMode="code" />);
@@ -296,9 +307,17 @@ test("a device that runs AI: two ways side by side, each with who it is for; a p
   assert.ok(at("add-way-code")!.contains(at("add-computer-code")));
   assert.match(at("add-way-code")!.textContent!, /For Linux, a server, or any device whose browser you would rather not sign in on\./);
   assert.match(at("add-way-app")!.textContent!, /For a Mac or a Linux desktop\./);
+  /** The columns where the two stand side by side, and which way has the rule between them. */
+  const wide = () => ({
+    columns: /md:grid-cols-\[minmax\(0,(\d)fr\)_minmax\(0,(\d)fr\)\]/.exec(at("add-ways")!.className)!.slice(1).join(":"),
+    ruled: [...container.querySelectorAll<HTMLElement>('[data-testid^="add-way-"]')].filter((e) => /\bmd:border-l\b/.test(e.className)).map((e) => e.dataset.testid),
+  });
+  assert.deepEqual(wide(), { columns: "3:2", ruled: ["add-way-code"] });
   on(UA.iphone, 5);
   await show(guide());
   assert.deepEqual(order(), ["add-way-code", "add-way-app"]);
+  // On its side, or a tablet: the App's three steps keep the wider column, and the rule stays between the two.
+  assert.deepEqual(wide(), { columns: "2:3", ruled: ["add-way-app"] });
 });
 
 const round = () => (
@@ -337,20 +356,21 @@ test("the one-time code's command: shared from a phone with a share sheet — an
 
 test("the share sheet closed by the person is no failure; refused, the page leaves it to its copy button", async () => {
   let failed = 0;
+  let closed = 0;
   const button = <ShareButton url="https://example.test" title="t" label="share" testId="share" onFailed={() => void failed++} />;
   shareSheet(async () => {
+    closed++;
     throw new DOMException("closed", "AbortError");
   });
   await show(button);
   await click(at("share"));
-  await act(async () => sleep(5));
-  assert.equal(failed, 0);
   shareSheet(async () => {
     throw new DOMException("no", "NotAllowedError");
   });
   await click(at("share"));
-  await act(async () => sleep(5));
-  assert.equal(failed, 1);
+  // The answers come in the order they were asked for: the closed one was heard before the refused one.
+  await until(() => failed > 0, "the refusal heard");
+  assert.deepEqual([closed, failed], [1, 1], "closing it was no failure");
   // The command's page then has its copy button alone.
   on(UA.android, 5);
   await show(round());

@@ -347,6 +347,8 @@ export interface RegisteredDevice {
   createdMs: number | null;
   lastSeenMs: number | null;
   inChain: boolean;
+  /** The hub signed it out for good (`removed_ms`): off the chain, or never on it (turned away, or the account's password changed as it waited). */
+  removed: boolean;
   /**
    * What it said it is when it registered (metadata only, never a reason to
    * allow anything): `host` for a computer that runs AI and signed in as a
@@ -815,6 +817,7 @@ export function registeredDevices(raw: unknown): RegisteredDevice[] {
         createdMs: num(r.created_ms),
         lastSeenMs: num(r.last_seen_ms),
         inChain: r.in_chain === true,
+        removed: num(r.removed_ms) !== null,
         kind: str(r.kind),
         uaLabel: str(r.ua_label),
         replaces: str(r.replaces),

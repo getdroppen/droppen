@@ -402,8 +402,10 @@ export function AddComputer({
   const viaApp = availability.app && availability.appSignIn;
   // On a phone, the way that asks least of the device it is for comes first: one command to send there, nothing to sign in to.
   const codeFirst = isPhone();
+  // The rule between the two is the second one's: at its left, or above it where they stand one over the other.
+  const second = "border-border md:border-l max-md:border-t";
   const appWay = (
-    <section key="app" data-testid="add-way-app" className={cn("flex min-w-0 flex-col", codeFirst ? "max-md:border-t max-md:border-border" : "")}>
+    <section key="app" data-testid="add-way-app" className={cn("flex min-w-0 flex-col", codeFirst && second)}>
       <WayHead
         title={viaApp ? t("With the Droppen App") : t("From its own page")}
         who={t("For a Mac or a Linux desktop. You sign in to Droppen in a browser on that device.")}
@@ -502,7 +504,7 @@ export function AddComputer({
     </section>
   );
   const codeWay = (
-    <section key="code" data-testid="add-way-code" className={cn("flex min-w-0 flex-col md:border-l md:border-border", codeFirst ? "" : "max-md:border-t max-md:border-border")}>
+    <section key="code" data-testid="add-way-code" className={cn("flex min-w-0 flex-col", !codeFirst && second)}>
       <WayHead
         title={t("With a one-time code")}
         who={t("For Linux, a server, or any device whose browser you would rather not sign in on.")}
@@ -533,8 +535,8 @@ export function AddComputer({
           {blocked && <V3Pending waiting={me?.view?.chainV3?.waiting ?? []} blocker={v3Blocker(me?.view)} />}
         </div>
       )}
-      {/* Two ways of the same weight, side by side; one above the other on a phone, the code's first there. */}
-      <div className="grid md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">{codeFirst ? [codeWay, appWay] : [appWay, codeWay]}</div>
+      {/* Two ways of the same weight, side by side, the App's steps the wider; one above the other where it is narrow. The code's first on a phone or a tablet. */}
+      <div data-testid="add-ways" className={cn("grid", codeFirst ? "md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" : "md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>{codeFirst ? [codeWay, appWay] : [appWay, codeWay]}</div>
       <div data-testid="add-server" className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
         <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-2xs leading-4 text-muted">
           <span className="font-medium text-fg">{t("Server or running in the background?")}</span>

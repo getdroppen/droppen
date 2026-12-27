@@ -76,6 +76,8 @@ export class MeStore {
   private inflight: Promise<void> | null = null;
   /** `plan` messages heard: a read that left before the latest one carries an older plan than the page has. */
   private planPushes = 0;
+  /** {@link passwordNow} said: a read that left before the latest one knows the account's ways to sign in as they were. */
+  private passwordNotes = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Bumped by {@link stop}: a read from before it asks for no other. */
   private life = 0;
@@ -121,17 +123,20 @@ export class MeStore {
     if (this.inflight) return this.inflight;
     this.lastReadMs = this.now();
     const pushes = this.planPushes;
+    const notes = this.passwordNotes;
     const life = this.life;
     this.inflight = (async () => {
       try {
         const view = await this.read();
         // A read from before a stop: a newer one (after it) may have said already what holds; this one says nothing.
         if (life !== this.life) return;
-        this.view = view;
+        this.view = notes === this.passwordNotes || !this.view ? view : { ...view, credentials: this.view.credentials };
         if (view.plan && pushes === this.planPushes) this.plan = view.plan;
         const now = this.now();
         for (const d of view.devices) {
-          if (!d.inChain && d.createdMs !== null && now - d.createdMs <= REGISTRATION_TTL_MS) this.noteRegistered(d.id, d.createdMs);
+          // Signed out before it was added: nothing waits any more.
+          if (d.removed) this.registered.delete(d.id);
+          else if (!d.inChain && d.createdMs !== null && now - d.createdMs <= REGISTRATION_TTL_MS) this.noteRegistered(d.id, d.createdMs);
         }
         // (A view made by hand — a test's, the preview's — may have none.)
         const changes = view.signInChanges ?? [];
@@ -142,11 +147,22 @@ export class MeStore {
       } finally {
         if (life === this.life) {
           this.inflight = null;
-          if (pushes !== this.planPushes) this.soon();
+          if (pushes !== this.planPushes || notes !== this.passwordNotes) this.soon();
         }
       }
     })();
     return this.inflight;
+  }
+
+  /**
+   * This page just set the account's password, or removed it: so for every
+   * page of it at once, and over a read that left before (another follows).
+   */
+  passwordNow(password: boolean): void {
+    this.passwordNotes++;
+    if (!this.view?.credentials) return;
+    this.view = { ...this.view, credentials: { ...this.view.credentials, password } };
+    this.emit();
   }
 
   /** Read again unless a read is recent (`minGapMs`); errors are logged, not thrown. */

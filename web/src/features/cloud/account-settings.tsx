@@ -43,6 +43,7 @@ import { credentialHash, hex } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
 import { type AccountPasskey, HubApiError, type Reauth, SIGNUP_CONFIG, type SignInMethods } from "@/lib/hub/api";
 import type { HubLink } from "@/lib/hub/link";
+import { waitingDevices } from "@/lib/hub/plan";
 import { fromBase64Url, pageCredentials, passkeyAdd, passkeyCancelled, passkeyPrf, signalUnknownCredential } from "@/lib/hub/passkey";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Switch } from "@/components/ui/switch";
@@ -143,8 +144,11 @@ export function AccountPanel({ account, link, onWords }: { account: CloudAccount
       rpId={rpId}
       holdDays={holdDays}
       token={token}
-      onChanged={() => {
+      waiting={waitingDevices(me?.registrations() ?? [], { self: account.deviceId, inChain: (id) => account.chain?.deviceRecord?.(id) !== undefined, now: Date.now() }).map((r) => r.device)}
+      onChanged={(password) => {
         void reload();
+        // Said at once: the page this goes on to offers a password only while there is none.
+        if (password !== undefined) me?.passwordNow(password);
         // What the other pages say of the ways to sign in (`credentials`).
         me?.refresh().catch((error: unknown) => console.warn("cloud: /v1/me after a sign-in change:", error));
       }}
@@ -164,6 +168,7 @@ export function AccountSettings({
   rpId,
   holdDays = null,
   token,
+  waiting,
   onChanged,
   onWords,
   onPasswordForDevice = () => openAddBrowser(),
@@ -179,7 +184,10 @@ export function AccountSettings({
   /** For how many days a deleted account's address cannot sign up again (`null`: not said). */
   holdDays?: number | null;
   token: string;
-  onChanged: () => void;
+  /** The devices signed in and not added yet (their ids): a change of the password signs them out. */
+  waiting?: readonly string[];
+  /** The ways to sign in changed here; `password`: whether there is one now, where that is what changed. */
+  onChanged: (password?: boolean) => void;
   onWords: (words: string[]) => void;
   /** The password asked for so that another device can sign in (`askPassword`) is there: on to adding that device. */
   onPasswordForDevice?: () => void;
@@ -203,8 +211,9 @@ export function AccountSettings({
     setAskedPassword(false);
     // Set meanwhile (another tab, another device): nothing to do here any more.
     if (methods.password) onPasswordForDevice();
-    else if (editing === null) setEditing({ kind: "password", forDevice: true });
-  }, [askedPassword, methods, manager, editing, onPasswordForDevice]);
+    // A browser that cannot set one opens no form: the row says why.
+    else if (editing === null && canSetPassword(methods, webauthn)) setEditing({ kind: "password", forDevice: true });
+  }, [askedPassword, methods, manager, webauthn, editing, onPasswordForDevice]);
   useEffect(() => {
     if (!asked || !methods || !manager) return;
     const p = methods.passkeys.find((k) => hashes.get(k.id) === asked);
@@ -260,7 +269,7 @@ export function AccountSettings({
           )
         ) : (
           <>
-            <PasswordRow account={account} token={token} methods={methods} manager={manager} webauthn={webauthn} editing={editing} setEditing={setEditing} onChanged={onChanged} onForDevice={onPasswordForDevice} />
+            <PasswordRow account={account} token={token} methods={methods} manager={manager} webauthn={webauthn} waiting={waiting} editing={editing} setEditing={setEditing} onChanged={onChanged} onForDevice={onPasswordForDevice} />
             <div className="flex h-10 items-center gap-2 border-t border-border px-6 max-md:px-4">
               <span className="text-xs font-medium text-fg">{t("passkeys")}</span>
               <span className="font-mono text-2xs text-faint tabular-nums">
@@ -409,7 +418,7 @@ function JoinExplainer() {
   return (
     <p data-testid="join-explainer" className="border-t border-border px-6 py-3 text-2xs leading-4 text-faint max-md:px-4">
       {t(
-        "“New devices can join”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.",
+        "“New devices can join with it”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.",
       )}
     </p>
   );
@@ -417,12 +426,16 @@ function JoinExplainer() {
 
 // ------------------------------------------------------------ the password
 
+/** Whether this browser can set the password: a first one takes one of the account's passkeys, changing it the password itself. */
+const canSetPassword = (methods: SignInMethods, webauthn: boolean) => methods.password || (webauthn && methods.passkeys.length > 0);
+
 function PasswordRow({
   account,
   token,
   methods,
   manager,
   webauthn,
+  waiting,
   editing,
   setEditing,
   onChanged,
@@ -433,13 +446,15 @@ function PasswordRow({
   methods: SignInMethods;
   manager: boolean;
   webauthn: boolean;
+  waiting?: readonly string[];
   editing: Editing;
   setEditing: (e: Editing) => void;
-  onChanged: () => void;
+  onChanged: (password?: boolean) => void;
   onForDevice: () => void;
 }) {
   const { t } = useTranslation();
   const hasPasskey = methods.passkeys.length > 0;
+  const settable = canSetPassword(methods, webauthn);
   const open = editing?.kind === "password";
   const forDevice = editing?.kind === "password" && editing.forDevice === true;
   const removing = editing?.kind === "removePassword";
@@ -448,9 +463,19 @@ function PasswordRow({
       <SettingRow
         title={t("password")}
         text={
-          methods.password
-            ? t("Set: you can sign in with your e-mail and this password.")
-            : t("Not set: you sign in with a passkey only. Set one to sign in with your e-mail and a password too.")
+          methods.password ? (
+            t("Set: you can sign in with your e-mail and this password.")
+          ) : (
+            <>
+              {t("Not set: you sign in with a passkey only. Set one to sign in with your e-mail and a password too.")}
+              {/* In the row, not only on the button that is off: a finger has nothing to hover with. */}
+              {manager && !settable && (
+                <span data-testid="password-blocked" className="mt-1 block text-warn-fg">
+                  {t("Setting a password asks for one of your passkeys, which this browser cannot use. Set it in a browser that can.")}
+                </span>
+              )}
+            </>
+          )
         }
       >
         {manager && !open && !removing && (
@@ -459,8 +484,7 @@ function PasswordRow({
               type="button"
               data-testid="password-edit"
               className={cn(secondary, rowButton)}
-              disabled={editing !== null || (!methods.password && !(hasPasskey && webauthn))}
-              title={!methods.password && !(hasPasskey && webauthn) ? t("setting a password asks for one of your passkeys, which this browser cannot use") : undefined}
+              disabled={editing !== null || !settable}
               onClick={() => setEditing({ kind: "password" })}
             >
               {methods.password ? t("change password") : t("set a password")}
@@ -479,16 +503,17 @@ function PasswordRow({
           token={token}
           methods={methods}
           webauthn={webauthn}
+          waiting={waiting}
           forDevice={forDevice}
           onDone={() => {
             setEditing(null);
-            onChanged();
+            onChanged(true);
             if (forDevice) onForDevice();
           }}
           onCancel={() => setEditing(null)}
         />
       )}
-      {removing && <RemovePassword account={account} token={token} methods={methods} webauthn={webauthn} onDone={() => { setEditing(null); onChanged(); }} onCancel={() => setEditing(null)} />}
+      {removing && <RemovePassword account={account} token={token} methods={methods} webauthn={webauthn} waiting={waiting} onDone={() => { setEditing(null); onChanged(false); }} onCancel={() => setEditing(null)} />}
     </div>
   );
 }

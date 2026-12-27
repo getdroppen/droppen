@@ -160,12 +160,15 @@ function CameraOff({ trouble, onEnterCode, onRetry }: { trouble: CameraTrouble; 
   const again = trouble !== "none" && trouble !== "unsupported";
   return (
     <Note tone="warn">
-      <div role="alert" data-testid="camera-off" data-trouble={trouble} className="flex flex-col gap-2">
-        <span data-signal="warn" className="font-mono text-xs text-warn-fg">
-          {title}
-        </span>
-        <p className="text-xs leading-5 text-muted">{why}</p>
-        {onEnterCode && <p className="text-xs leading-5 text-muted">{t("You can type a code instead: on the new device, choose “8-digit code”, then type it here.")}</p>}
+      <div data-testid="camera-off" data-trouble={trouble} className="flex flex-col gap-2">
+        {/* The words alone are read out: the buttons are found as any are. */}
+        <div role="alert" className="flex flex-col gap-2">
+          <span data-signal="warn" className="font-mono text-xs text-warn-fg">
+            {title}
+          </span>
+          <p className="text-xs leading-5 text-muted">{why}</p>
+          {onEnterCode && <p className="text-xs leading-5 text-muted">{t("You can type a code instead: on the new device, choose “8-digit code”, then type it here.")}</p>}
+        </div>
         <div className="flex flex-wrap gap-2">
           {onEnterCode && (
             <button type="button" data-variant="primary" data-testid="camera-enter-code" className={cn(primary, "max-md:min-h-11")} onClick={onEnterCode}>

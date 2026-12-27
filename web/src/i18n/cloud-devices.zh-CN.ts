@@ -192,7 +192,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的密钥校验未通过，不会使用",
   "pairing stopped": "配对已中止",
   "start again": "重新开始",
-  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加设备 → 添加浏览器或手机 → 输入数字码，输入：",
+  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone → enter a code, and type:": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加设备 → 浏览器或手机 → 输入数字码，输入：",
   "code entered on the other device; waiting for it to confirm…": "另一台设备已输入数字码，等待它确认…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待输入数字码：还剩 {{time}}，仅限一次",
@@ -234,7 +234,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen 没有接受这个邮箱地址：请检查后再试",
   "Droppen did not accept what was typed: check it and try again": "Droppen 没有接受这次输入：请检查后再试",
   "the other device said the code was wrong? start again": "另一台设备提示数字码错误？重新开始",
-  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加设备 → 添加浏览器或手机，扫描这个二维码，或粘贴它的文本。",
+  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone, and scan this code — or paste its text there.": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加设备 → 浏览器或手机，扫描这个二维码，或粘贴它的文本。",
   "pairing code for this device": "这台设备的配对二维码",
   "copy the text": "复制文本",
   "waiting for the other device…": "等待另一台设备…",
@@ -548,7 +548,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "No passkeys yet. With one you sign in with Face ID, Touch ID or your device's PIN — and new devices can use it to ask to join the account.": "还没有通行密钥。有了它，就能用面容 ID、触控 ID 或设备 PIN 登录——新设备也能用它申请加入账号。",
   "Set: you can sign in with your e-mail and this password.": "已设置：可以用邮箱和这个密码登录。",
   "Not set: you sign in with a passkey only. Set one to sign in with your e-mail and a password too.": "未设置：目前只能用通行密钥登录。设置密码后，也可以用邮箱和密码登录。",
-  "setting a password asks for one of your passkeys, which this browser cannot use": "设置密码需要先用你的通行密钥验证，但这个浏览器用不了通行密钥",
+  "Setting a password asks for one of your passkeys, which this browser cannot use. Set it in a browser that can.": "设置密码需要先用你的一个通行密钥验证，但这个浏览器用不了通行密钥。请换一个能用的浏览器来设置。",
   "set a password": "设置密码",
   "use the current password instead": "改用当前密码验证",
   "use a passkey instead": "改用通行密钥验证",
@@ -595,7 +595,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "that passkey is in an account already": "这个通行密钥已经属于一个账号",
   "this account has no passkey: give its current password": "这个账号没有通行密钥：请输入当前密码",
   "that passkey could not be checked: try again": "无法核验这个通行密钥：请再试一次",
-  "“New devices can join”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.": "「新设备可加入」：在新手机或新浏览器上用这个通行密钥登录，它就会申请加入账号。它会先等待——读不到任何内容，也控制不了你的任何设备——直到你在另一台设备上扫描它显示的二维码或输入它的数字码来批准；任何一台完整设备都可以拒绝它。部分浏览器或密码管理器不支持。",
+  "“New devices can join with it”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.": "「新设备可用它加入」：在新手机或新浏览器上用这个通行密钥登录，它就会申请加入账号。它会先等待——读不到任何内容，也控制不了你的任何设备——直到你在另一台设备上扫描它显示的二维码或输入它的数字码来批准；任何一台完整设备都可以拒绝它。部分浏览器或密码管理器不支持。",
   "A new phone or browser that signs in with this passkey asks to join, and waits until you approve it from another of your devices with the QR code or code it shows.": "用这个通行密钥登录的新手机或新浏览器会申请加入，并等待你在另一台设备上用它显示的二维码或数字码批准。",
   "not synced: on this device or security key only": "不同步：只在这台设备或这把安全密钥上",
   "It then waits: it reads nothing and controls none of your devices until you approve it from another device of the account, with the code or QR code it shows. Any full device of the account can refuse it.": "之后它会等待：直到你在账号的另一台设备上用它显示的数字码或二维码批准之前，它读不到任何内容，也控制不了你的任何设备。账号的任何一台完整设备都可以拒绝它。",
@@ -636,7 +636,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "{{id}} activated itself sooner than this device allows: approve it or remove it first. Until then this device adds no device and pairs none again.": "{{id}} 自行激活得比这台设备允许的更早：请先批准或移除它。在此之前，这台设备不添加任何设备，也不与任何设备重新配对。",
   "approve {{id}}, which asked to join with a passkey?": "批准用通行密钥申请加入的 {{id}}？",
   "the fingerprints match: approve it": "指纹一致，批准",
-  "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a browser or phone": "{{id}} 是用通行密钥申请加入的：请在「我的设备」→「添加浏览器或手机」里扫描它的二维码或输入它的数字码来批准",
+  "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a device → a browser or phone": "{{id}} 是用通行密钥申请加入的：请在 我的设备 → 添加设备 → 浏览器或手机 里扫描它的二维码或输入它的数字码来批准",
   "the device that showed this code is not the one that asked to join as {{id}}: nothing was approved": "显示这个码的设备不是以 {{id}} 申请加入的那一台：什么都没有批准",
   "the device that showed this code is not the one that asked to join with a passkey: nothing was approved": "显示这个码的设备不是用通行密钥申请加入的那一台：什么都没有批准",
   "new devices cannot join with this passkey in this browser (some browsers and password managers do not support it): try another browser, or another passkey": "在这个浏览器里，新设备不能用这个通行密钥加入（部分浏览器或密码管理器不支持）：请换一个浏览器或另一个通行密钥再试",
@@ -895,4 +895,12 @@ export const cloudDevicesZhCN: Record<string, string> = {
     "有新设备登录了你的账号（{{device}}，{{time}}）。在你添加它之前，它什么都读不到。如果不是你，请不要添加它，并修改密码。",
   "add it": "添加它",
   "hide this": "隐藏这条提示",
+
+  // Signed out before it was added: the password changed meanwhile (`cloud-app.tsx`, `password-settings.tsx`)
+  "this device was signed out": "这台设备已退出登录",
+  "signed out before it was added to the account": "还没加入账号，就已退出登录",
+  "This happens when the account's password is set, changed or removed on another device, when that device turns this one away, or when this one waited too long. Nothing is lost. Sign in again here, with the new password if there is one, then add this device from the other one.":
+    "在另一台设备上设置、修改或删除了账号密码，那台设备没有让这台加入，或者这台等得太久，都会这样。没有丢失任何内容。请在这里重新登录（设了新密码就用新密码），再从另一台设备添加这台。",
+  "Devices still waiting to be added ({{devices}}) are signed out when the password is set, changed or removed. Add them first, or sign in on them again afterwards.":
+    "设置、修改或删除密码时，还在等待添加的设备（{{devices}}）会退出登录。请先添加它们，或者之后在它们上面重新登录。",
 };

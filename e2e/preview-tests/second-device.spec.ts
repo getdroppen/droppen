@@ -133,6 +133,82 @@ test("an account with a passkey alone: from the computer's next step to the phon
   }
 });
 
+/** On the phone: its e-mail and `password`, up to the 8-digit code it shows. */
+async function signInOnPhone(phone: Page, password: string): Promise<string> {
+  await phone.getByTestId("use-password").click();
+  await phone.getByTestId("auth-email").fill("alex@example.test");
+  await phone.getByTestId("auth-password").fill(password);
+  await phone.getByTestId("password-submit").click();
+  const shown = phone.getByTestId("pairing-code");
+  await expect(shown).toBeVisible();
+  return ((await shown.textContent()) ?? "").replace(/\D/g, "");
+}
+
+test("the password changed while a phone waits to be added: the computer says so first, the phone says what happened, and signs in again", async ({ browser, baseURL }) => {
+  const { context: atDesk, page: computer } = await openComputer(browser, baseURL!);
+  const { context: inHand, page: phone } = await openPhone(browser, baseURL!, computer);
+  const change = async (password: string) => {
+    await computer.getByTestId("password-form").locator('input[autocomplete="new-password"]').fill(password);
+    await computer.getByTestId("password-form").locator('button[type="submit"]').click();
+  };
+  try {
+    await computer.getByTestId("password-offer-set").click();
+    await expect(computer.getByTestId("password-form")).toBeVisible();
+    await expect(computer.getByTestId("password-waiting")).toHaveCount(0);
+    await change(PASSWORD);
+    await expect(computer.getByTestId("add-browser-section")).toBeVisible();
+    const first = await signInOnPhone(phone, PASSWORD);
+    await expect(computer.getByTestId("registered-d-preview-1")).toBeVisible();
+
+    // Back to the password on the computer: it names the phone that waits, before anything is sent.
+    await computer.getByTestId("my-devices-account").click();
+    await computer.getByTestId("password-edit").click();
+    await expect(computer.getByTestId("password-waiting")).toContainText("Devices still waiting to be added (d-preview-1) are signed out");
+    await expect(phone.getByTestId("pairing-code")).toBeVisible();
+    await change(`${PASSWORD} two`);
+
+    // The phone, on its own: signed out, why, and the way on. The computer has nothing left to add.
+    await expect(phone.getByTestId("device-refused")).toHaveText("signed out before it was added to the account");
+    await expect(phone.getByTestId("refused-why")).toContainText("Sign in again here, with the new password if there is one");
+    await expect(phone.getByRole("button", { name: "sign in again" })).toBeVisible();
+    await computer.getByTestId("account-back").click();
+    await expect(computer.getByRole("heading", { name: "my devices" })).toBeVisible();
+    await expect(computer.getByTestId("registered-devices")).toHaveCount(0);
+
+    // Signed in again with the new one, it waits as before, with a new code. (A page of the preview keeps nothing over a reload: a new device to the hub.)
+    await phone.goto("/?scenario=cloud-sign-in&theme=light&lang=en&chrome=0");
+    const second = await signInOnPhone(phone, `${PASSWORD} two`);
+    expect(second).toMatch(/^\d{8}$/);
+    expect(second).not.toBe(first);
+    await expect(computer.getByTestId("registered-d-preview-2")).toBeVisible();
+  } finally {
+    await inHand.close();
+    await atDesk.close();
+  }
+});
+
+test("a tablet, or a phone on its side: the one-time code first and narrow, the App's steps wide, one rule between them", async ({ browser, baseURL }) => {
+  const { defaultBrowserType: _, ...ipad } = devices["iPad Mini"];
+  const context = await browser.newContext({ ...ipad, locale: "en-US", baseURL });
+  const page = await context.newPage();
+  try {
+    for (const viewport of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, { width: 844, height: 390 }]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/?scenario=cloud-devices&theme=light&lang=en&chrome=0");
+      await page.getByRole("button", { name: "add a device", exact: true }).first().click();
+      await page.getByTestId("add-computer").click();
+      const [code, app] = await Promise.all(["add-way-code", "add-way-app"].map((id) => page.getByTestId(id).evaluate((e) => ({ x: e.getBoundingClientRect().x, y: e.getBoundingClientRect().y, width: e.getBoundingClientRect().width, rule: getComputedStyle(e).borderLeftWidth, above: getComputedStyle(e).borderTopWidth }))));
+      const at = `${viewport.width}x${viewport.height}`;
+      expect(code!.x + code!.width, at).toBeCloseTo(app!.x, 0);
+      expect(code!.y, at).toBeCloseTo(app!.y, 0);
+      expect(app!.width / code!.width, at).toBeCloseTo(1.5, 1);
+      expect([code!.rule, app!.rule, code!.above, app!.above], at).toEqual(["0px", "1px", "0px", "0px"]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("the way to set that password from a window of its own: the account's page opens on its form, once", async ({ page }) => {
   await page.addInitScript(fakePasskeys, true);
   await page.goto("/?scenario=cloud-passkey-only&route=%2Faccount%3Fset%3Dpassword&theme=light&lang=en&chrome=0");

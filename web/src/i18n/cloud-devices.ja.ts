@@ -192,7 +192,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "届いた鍵を検証できませんでした。使用しません",
   "pairing stopped": "ペアリングを中止しました",
   "start again": "やり直す",
-  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 → コードを入力 を開き、次を入力してください：",
+  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォン → コードを入力 を開き、次を入力してください：",
   "code entered on the other device; waiting for it to confirm…": "もう一方のデバイスでコードが入力されました。確認を待っています…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "コードの入力を待っています：残り {{time}}、1 回限り",
@@ -234,7 +234,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen はこのメールアドレスを受け付けませんでした。確認してもう一度お試しください",
   "Droppen did not accept what was typed: check it and try again": "Droppen が入力を受け付けませんでした。確認してもう一度お試しください",
   "the other device said the code was wrong? start again": "もう一方のデバイスでコードが違うと表示されましたか？やり直す",
-  "On a device already in this account, open {{app}} → my devices → add a device → add a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォンを追加 を開き、このコードを読み取るか、テキストを貼り付けてください。",
+  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォン を開き、このコードを読み取るか、テキストを貼り付けてください。",
   "pairing code for this device": "このデバイスのペアリング用 QR コード",
   "copy the text": "テキストをコピー",
   "waiting for the other device…": "もう一方のデバイスを待っています…",
@@ -548,7 +548,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "No passkeys yet. With one you sign in with Face ID, Touch ID or your device's PIN — and new devices can use it to ask to join the account.": "パスキーはまだありません。パスキーがあれば Face ID、Touch ID、デバイスの PIN でログインでき、新しいデバイスもそれでアカウントへの参加を申請できます。",
   "Set: you can sign in with your e-mail and this password.": "設定済み：メールアドレスとこのパスワードでログインできます。",
   "Not set: you sign in with a passkey only. Set one to sign in with your e-mail and a password too.": "未設定：今はパスキーでのみログインできます。設定すると、メールアドレスとパスワードでもログインできます。",
-  "setting a password asks for one of your passkeys, which this browser cannot use": "パスワードの設定にはパスキーでの確認が必要ですが、このブラウザではパスキーを使えません",
+  "Setting a password asks for one of your passkeys, which this browser cannot use. Set it in a browser that can.": "パスワードの設定にはパスキーでの確認が必要ですが、このブラウザではパスキーを使えません。パスキーを使えるブラウザで設定してください。",
   "set a password": "パスワードを設定",
   "use the current password instead": "現在のパスワードで確認する",
   "use a passkey instead": "パスキーで確認する",
@@ -595,7 +595,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "that passkey is in an account already": "そのパスキーはすでにアカウントに登録されています",
   "this account has no passkey: give its current password": "このアカウントにはパスキーがありません。現在のパスワードを入力してください",
   "that passkey could not be checked: try again": "そのパスキーを確認できませんでした。もう一度お試しください",
-  "“New devices can join”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.": "「新しいデバイスの参加」：新しいスマートフォンやブラウザでそのパスキーでログインすると、アカウントへの参加を申請します。あなたの別のデバイスで、表示された QR コードを読み取るかコードを入力して承認するまで、何も読めず、どのデバイスも操作できないまま待ちます。どのフルデバイスからでも拒否できます。一部のブラウザやパスワードマネージャーは対応していません。",
+  "“New devices can join with it”: sign in with that passkey on a new phone or browser and it asks to join the account. It waits — reading nothing, controlling none of your devices — until you approve it from another of your devices by scanning the QR code it shows or typing its code; any full device can refuse it. Some browsers and password managers do not support this.": "「新しいデバイスの参加に使う」：新しいスマートフォンやブラウザでそのパスキーでログインすると、アカウントへの参加を申請します。あなたの別のデバイスで、表示された QR コードを読み取るかコードを入力して承認するまで、何も読めず、どのデバイスも操作できないまま待ちます。どのフルデバイスからでも拒否できます。一部のブラウザやパスワードマネージャーは対応していません。",
   "A new phone or browser that signs in with this passkey asks to join, and waits until you approve it from another of your devices with the QR code or code it shows.": "このパスキーでログインした新しいスマートフォンやブラウザは参加を申請し、表示された QR コードかコードであなたの別のデバイスから承認されるまで待ちます。",
   "not synced: on this device or security key only": "同期しない：このデバイスかセキュリティキーにのみ保存",
   "It then waits: it reads nothing and controls none of your devices until you approve it from another device of the account, with the code or QR code it shows. Any full device of the account can refuse it.": "その後は待機します。表示されるコードか QR コードでアカウントの別のデバイスから承認するまで、何も読めず、どのデバイスも操作できません。アカウントのどのフルデバイスからでも拒否できます。",
@@ -636,7 +636,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "{{id}} activated itself sooner than this device allows: approve it or remove it first. Until then this device adds no device and pairs none again.": "{{id}} はこのデバイスが認めるより早く自分で有効化しました。先に承認するか削除してください。それまでこのデバイスはデバイスを追加せず、ペアリングし直しもしません。",
   "approve {{id}}, which asked to join with a passkey?": "パスキーで参加を申請した {{id}} を承認しますか？",
   "the fingerprints match: approve it": "一致しているので承認",
-  "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a browser or phone": "{{id}} はパスキーで参加を申請しました。マイデバイス →「ブラウザかスマートフォンを追加」で QR コードを読み取るかコードを入力して承認してください",
+  "{{id}} joined with a passkey: approve it by scanning its QR code or typing its code in my devices → add a device → a browser or phone": "{{id}} はパスキーで参加を申請しました。マイデバイス → デバイスを追加 → ブラウザかスマートフォン で QR コードを読み取るかコードを入力して承認してください",
   "the device that showed this code is not the one that asked to join as {{id}}: nothing was approved": "このコードを表示したデバイスは、{{id}} として参加を申請したデバイスではありません。何も承認していません",
   "the device that showed this code is not the one that asked to join with a passkey: nothing was approved": "このコードを表示したデバイスは、パスキーで参加を申請したデバイスではありません。何も承認していません",
   "new devices cannot join with this passkey in this browser (some browsers and password managers do not support it): try another browser, or another passkey": "このブラウザでは、このパスキーで新しいデバイスを参加させられません（一部のブラウザやパスワードマネージャーは対応していません）。別のブラウザか別のパスキーで試してください",
@@ -899,4 +899,12 @@ export const cloudDevicesJa: Record<string, string> = {
     "新しいデバイスがあなたのアカウントにサインインしました（{{device}}、{{time}}）。追加するまで、そのデバイスは何も読めません。心当たりがなければ追加せず、パスワードを変更してください。",
   "add it": "追加する",
   "hide this": "この通知を隠す",
+
+  // Signed out before it was added: the password changed meanwhile (`cloud-app.tsx`, `password-settings.tsx`)
+  "this device was signed out": "このデバイスはサインアウトされました",
+  "signed out before it was added to the account": "アカウントに追加される前にサインアウトされました",
+  "This happens when the account's password is set, changed or removed on another device, when that device turns this one away, or when this one waited too long. Nothing is lost. Sign in again here, with the new password if there is one, then add this device from the other one.":
+    "別のデバイスでアカウントのパスワードを設定、変更、削除したとき、そのデバイスがこのデバイスの追加を断ったとき、またはこのデバイスが長く待ちすぎたときに起こります。失われたものはありません。ここでもう一度サインインし（新しいパスワードがあればそれを使います）、別のデバイスからこのデバイスを追加してください。",
+  "Devices still waiting to be added ({{devices}}) are signed out when the password is set, changed or removed. Add them first, or sign in on them again afterwards.":
+    "パスワードを設定、変更、削除すると、追加待ちのデバイス（{{devices}}）はサインアウトされます。先に追加するか、あとでそのデバイスでもう一度サインインしてください。",
 };

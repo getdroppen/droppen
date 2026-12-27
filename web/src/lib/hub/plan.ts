@@ -225,6 +225,11 @@ export interface Registration {
 /** How long a registered device that never joined the chain is kept (and so worth showing). */
 export const REGISTRATION_TTL_MS = DAY_MS;
 
+/** Everyone still waiting to be added, their notice put away or not ({@link registrationAlerts}). */
+export function waitingDevices(seen: Iterable<Registration>, opts: { self: string; inChain: (id: string) => boolean; now: number }): Registration[] {
+  return registrationAlerts(seen, { ...opts, dismissed: new Set() });
+}
+
 /**
  * The registrations to show: not this device, not one the chain knows (its
  * own alerts take over once it is added), not dismissed here, and recent.
