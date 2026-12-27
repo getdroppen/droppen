@@ -104,7 +104,7 @@ const INVENTORY: Record<string, Counts & { why: string }> = {
   "relay-failback.ts": { write: 2, why: "the relays' timing cache, through RelayPool's storage: none once the account stopped" },
   "relay-link.ts": { send: 1, why: "a relay connection, made only by RelayPool.link (refused once the account stopped) and closed with the pool" },
   "join-guard.ts": { send: 1, why: "the word to the browser's other tabs which registration is a phone's that scans a code shown here (device ids, never the code)" },
-  "join-phone.ts": { write: 2, why: "a phone that did not get in is the device it was again: which one, as it was noted before the join, once the account the join opened stopped" },
+  "join-before.ts": { write: 2, why: "a phone that did not get in is what it was before the join: its device's notes and its kept session put back, once the accounts the join opened stopped" },
   "passkey-join.ts": { write: 2, why: "the tab's passkey sign-in, kept before the account opens (sessionStorage)" },
   "hosts.ts": { send: 1, why: "the page's own host's hub names, read before any account" },
   "releases.ts": { send: 1, why: "the latest release, read with no account" },

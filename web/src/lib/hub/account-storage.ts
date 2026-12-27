@@ -234,10 +234,14 @@ export function forgetIn(storage: AccountStorage, key: string): void {
   }
 }
 
-/** Forget this browser's device id `id` for `account`, with what it noted under it (what it sealed each device lately too): the next sign-in registers it anew. */
+/** Where this browser notes that it is device `id` of `account`, and what it notes as that one (what it sealed each device lately too); `null`: no device, the names that say so. */
+export function deviceNoteKeys(storage: AccountStorage, account: string, id: string | null): string[] {
+  const which = [deviceKey(account), deviceSignKey(account), afreshKey(account)];
+  if (id === null) return which;
+  return [...which, joinedKey(account, id), keyRequestKey(account, id), hostKeyRequestKey(account, id), ackKey(account, id), ...keysIn(storage, hostKeysSentKey(account, id, ""))];
+}
+
+/** Forget this browser's device id `id` for `account`, with what it noted under it: the next sign-in registers it anew. */
 export function forgetDeviceIdIn(storage: AccountStorage, account: string, id: string): void {
-  const sent = keysIn(storage, hostKeysSentKey(account, id, ""));
-  for (const key of [deviceKey(account), deviceSignKey(account), afreshKey(account), joinedKey(account, id), keyRequestKey(account, id), hostKeyRequestKey(account, id), ackKey(account, id), ...sent]) {
-    forgetIn(storage, key);
-  }
+  for (const key of deviceNoteKeys(storage, account, id)) forgetIn(storage, key);
 }

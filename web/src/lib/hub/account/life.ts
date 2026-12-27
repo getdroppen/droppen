@@ -181,6 +181,32 @@ export async function endLife(store: KeyStore, of: LifeOf, storage: AccountStora
   return found.end;
 }
 
+/** What the browser is in once a sign-in made on trial was undone ({@link undoLife}): what it was in before, none (another page signed it out meanwhile), or a sign-in made since. */
+export type LifeUndone = "before" | "none" | "since";
+
+/**
+ * Undo the sign-ins `made` (their ids) — a join's, which got nowhere
+ * (`join-before.ts`) — in one transaction: `life/v1` holds `before` again,
+ * what it held as they began (`undefined`: nothing). Only while it is one of
+ * them: what another page did to it since stands.
+ */
+export async function undoLife(store: KeyStore, made: ReadonlySet<string>, before: unknown): Promise<LifeUndone> {
+  const found: { now: LifeUndone; undone: boolean } = { now: "since", undone: false };
+  await store.update({ names: [LIFE] }, (seen) => {
+    const value = seen.get(LIFE);
+    const held = lifeOf(value);
+    if (held && made.has(held.id)) {
+      Object.assign(found, { now: "before", undone: true });
+      return before === undefined ? { delete: [LIFE] } : { put: [[LIFE, before]] };
+    }
+    const same = before === undefined ? value === undefined : held !== null && held.id === lifeOf(before)?.id;
+    found.now = same ? "before" : value === undefined ? "none" : "since";
+    return undefined;
+  });
+  if (found.undone) tellOtherPages();
+  return found.now;
+}
+
 /**
  * The sign-in a page's account opened into, for good, and the key store as it
  * writes to it; and whether the account stopped on this page ({@link stop}):

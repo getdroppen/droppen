@@ -72,7 +72,7 @@ async function open(hub: Hub, link: string | null, { store = new MemoryKeyStore(
       <JoinPage
         api={api}
         store={store}
-        open={(session, opts) => CloudAccount.open(api, session, store, { origin: HUB_ORIGIN, seen: browserSeen(store), ...opts })}
+        open={(session, opts) => CloudAccount.open(api, session, store, { origin: HUB_ORIGIN, seen: browserSeen(store), onSession: saveSession, ...opts })}
         onApp={(session) => void went.app.push(session)}
         onSignIn={() => void went.signIn++}
         userAgent={userAgent}
@@ -255,6 +255,100 @@ test("codes switched off while the check code is up: said there too, and in by a
   assert.equal(went.signIn, 1);
   assert.equal(went.app.length, 0);
   offer.close();
+});
+
+test("the last word of a join is read out and takes the focus, whatever step it comes after", async () => {
+  const regions = () => [...container.querySelectorAll<HTMLElement>('[role="status"].sr-only, [role="alert"].sr-only')];
+  for (const [from, end] of [
+    ["ask", async (hub: Hub) => (hub.joins.expire(), click(at("join-go")))],
+    ["check", async (_hub: Hub, offer: { reject(): Promise<void> }) => act(async () => offer.reject())],
+  ] as const) {
+    const { hub, offer, link } = await shown();
+    await open(hub, link);
+    await reach("ask");
+    if (from === "check") {
+      await click(at("join-go"));
+      await reach("check");
+      await reaches(offer, "confirm");
+    }
+    const before = regions();
+    const page = at("join-page");
+    assert.deepEqual(before.map((r) => r.getAttribute("role")), ["status", "alert"]);
+    assert.equal(before[1]!.textContent, "");
+    await end(hub, offer);
+    await reach(from === "ask" ? "invalid" : "cancelled");
+    assert.deepEqual(regions(), before, `${from}: the regions were there before they had something to say`);
+    assert.deepEqual(before.map((r) => r.textContent), ["", container.querySelector("h1")!.textContent]);
+    assert.equal(at("join-page"), page);
+    assert.equal(window.document.activeElement, page, `${from}: the focus went to it`);
+    await act(async () => root?.unmount());
+    offer.close();
+  }
+});
+
+/** A phone that signed in with the password and waits to be added, in this page's browser. */
+async function waitingHere(hub: Hub): Promise<{ store: Store; token: string }> {
+  const store = new MemoryKeyStore();
+  const waiting = await hub.device("tok", store);
+  waiting.stopSession();
+  signedInHere(waiting, store);
+  return { store, token: waiting.session.token };
+}
+
+test("a phone that waits to be added opens a link: until Join is tapped it goes on waiting — looked at, put off, or the code run out", async () => {
+  const ways: Record<string, (hub: Hub) => Promise<void>> = {
+    "looked at": async () => reach("ask"),
+    "put off": async () => {
+      await reach("ask");
+      await click(at("join-not-now"));
+      await reach("declined");
+    },
+    "run out": async () => reach("invalid"),
+    "switched off": async () => reach("off"),
+  };
+  for (const [way, go] of Object.entries(ways)) {
+    const { hub, offer, link } = await shown();
+    const { store, token } = await waitingHere(hub);
+    if (way === "run out") hub.joins.expire();
+    if (way === "switched off") hub.joins.mode = "off";
+    const kept = JSON.stringify({ ...localStorage });
+    await open(hub, link, { store });
+    await go(hub);
+    assert.ok(hub.sessions.has(token), way);
+    assert.equal(JSON.stringify({ ...localStorage }), kept, way);
+    assert.ok(!hub.sent.some((s) => s.includes("/v1/logout")), way);
+    // The other way in, for it, is the page it was waiting on.
+    if (way === "run out" || way === "switched off") {
+      await click(at("join-use-code"));
+      assert.equal(went.app.at(-1)?.token, token, way);
+      assert.equal(went.signIn, 0, way);
+    }
+    await act(async () => root?.unmount());
+    offer.close();
+    localStorage.clear();
+  }
+});
+
+test("…and a join that got nowhere puts it back to waiting", async () => {
+  const { hub, offer, link } = await shown();
+  const { store, token } = await waitingHere(hub);
+  const kept = { ...localStorage };
+  await open(hub, link, { store });
+  await reach("ask");
+  await click(at("join-go"));
+  await reach("check");
+  await reaches(offer, "confirm");
+  assert.notDeepEqual({ ...localStorage }, kept);
+  await act(async () => offer.reject());
+  await reach("cancelled");
+  for (const end = Date.now() + 3_000; localStorage.length && JSON.stringify({ ...localStorage }) !== JSON.stringify(kept) && Date.now() < end; ) await act(async () => sleep(10));
+  const now = { ...localStorage };
+  delete now["rh.hub.life-in-idb"];
+  delete kept["rh.hub.life-in-idb"];
+  assert.deepEqual(now, kept);
+  assert.ok(hub.sessions.has(token));
+  await click(at("join-use-code"));
+  assert.equal(went.app.at(-1)?.token, token);
 });
 
 test("offline as it opens: said, and asked again on a click — the code is still there", async () => {

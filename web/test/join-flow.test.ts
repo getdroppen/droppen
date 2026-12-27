@@ -4,10 +4,11 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { type JoinCode, joinPairingCode, joinToken, base32, hex, MemoryKeyStore } from "../src/lib/e2e/index.js";
-import { CloudAccount } from "../src/lib/hub/account.js";
-import { HubApiError } from "../src/lib/hub/api.js";
+import { AccountError, type AccountLife, CloudAccount, endLife, LIFE } from "../src/lib/hub/account.js";
+import { deviceKey, deviceSignKey, LIFE_IN_IDB } from "../src/lib/hub/account-storage.js";
+import { HubApiError, loadSession, saveSession } from "../src/lib/hub/api.js";
 import type { JoinOffer, JoinOfferDeps } from "../src/lib/hub/join-offer.js";
-import type { JoinPhone } from "../src/lib/hub/join-phone.js";
+import type { JoinPhone, OpenForJoin } from "../src/lib/hub/join-phone.js";
 import { whoIsHere } from "../src/lib/hub/join-phone.js";
 import { MeStore } from "../src/lib/hub/me.js";
 import { PairingResponder, runCodeInitiator } from "../src/lib/hub/pairing.js";
@@ -189,6 +190,182 @@ test("a browser that was a device of the account before registers a new one, in 
   await reaches(phone, "joined");
 });
 
+/** What this browser is and keeps: every note of `localStorage`, the sign-in it is in, and whether the hub takes its session. */
+async function browserNow(hub: JoinHub, store: MemoryKeyStore) {
+  const kept = loadSession(browserStorage(store));
+  return {
+    notes: Object.fromEntries([...browserStorage(store).values].filter(([key]) => key !== LIFE_IN_IDB).sort()),
+    life: await store.get(LIFE),
+    signedIn: kept !== null && hub.sessions.has(kept.token),
+  };
+}
+
+/** The phones there are: one that never was in the account, one signed out of it that knows which device it was, and one that signed in with the password and waits to be added. */
+const PHONES = {
+  "a new phone": async () => new MemoryKeyStore(),
+  "one signed out, its old device noted": async (hub: JoinHub, computer: CloudAccount) => {
+    const store = new MemoryKeyStore();
+    const old = await pairBrowser(hub, computer, { store });
+    await old.life.end();
+    return store;
+  },
+  "one waiting to be added": async (hub: JoinHub) => {
+    const store = new MemoryKeyStore();
+    const waiting = await hub.device("tok", store);
+    waiting.stopSession();
+    saveSession(waiting.session, browserStorage(store));
+    return store;
+  },
+} as const;
+
+/** Every step a join can stop at once Join is tapped: what makes it stop there, and what is said. */
+const STOPS: Record<string, { why: string; stop: (hub: JoinHub, store: MemoryKeyStore, offer: JoinOffer) => void | (() => Promise<unknown>) }> = {
+  "the code ran out": { why: "invalid", stop: (hub) => void hub.joins.expire() },
+  "the registration is refused": { why: "refused", stop: (hub) => void (hub.refuseRegistrations = "device_rate") },
+  "codes are switched off once it registered, before it has a session": {
+    why: "off",
+    stop: (hub) => {
+      hub.gate = async (request) => void (request === "POST /v1/devices" && (hub.joins.mode = "off"));
+    },
+  },
+  "codes are switched off once it has a session, as it reads the chain": {
+    why: "off",
+    stop: (hub) => {
+      hub.gate = async (request) => void (request === "POST /v1/session" && (hub.joins.mode = "off"));
+    },
+  },
+  "the chain it is served does not verify": {
+    why: "mismatch",
+    stop: (hub) => {
+      // Its second entry in the first one's place.
+      hub.chainServed = async (from) => (from === 0 ? hub.chain.slice(1) : undefined);
+    },
+  },
+  "turned away on the other device": { why: "cancelled", stop: (_hub, _store, offer) => () => reaches(offer, "confirm").then(() => offer.reject()) },
+};
+
+test("wherever a join stops, the browser is what it was before Join, and nothing of the join is left signed in or running", async () => {
+  for (const [who, made] of Object.entries(PHONES)) {
+    for (const [at, { why, stop }] of Object.entries(STOPS)) {
+      const what = `${who}: ${at}`;
+      const { hub, computer, offer, code } = await shown();
+      const store = await made(hub, computer);
+      const before = await browserNow(hub, store);
+      assert.equal(before.signedIn, who === "one waiting to be added", what);
+      const sessions = new Set(hub.sessions.keys());
+      const opened: AccountLife[] = [];
+      const phone = track(hub.phone(code, store));
+      const { deps } = phone as unknown as { deps: { open: OpenForJoin } };
+      const { open } = deps;
+      deps.open = (session, opts) => open(session, { ...opts, opening: (a, life) => (opened.push(life), opts!.opening!(a, life)) });
+      await phone.look();
+      assert.deepEqual(await browserNow(hub, store), before, `${what}: looking changes nothing`);
+      const then = stop(hub, store, offer);
+      const registered = hub.registrations.length;
+      await phone.join();
+      await then?.();
+      const end = await reaches(phone, "stopped").catch((e: Error) => assert.fail(`${what}: ${e.message}`));
+      assert.equal(end.why, why, `${what}: ${String(end.error)}`);
+      await settle(30);
+      assert.deepEqual(await browserNow(hub, store), before, what);
+      if (why !== "invalid" && why !== "refused") assert.equal(hub.registrations.length, registered + 1, `${what}: it had got that far`);
+      assert.deepEqual([...hub.sessions].filter(([token, s]) => !sessions.has(token) && (s.kind === "login" || hub.registrations.indexOf(s.device) >= registered)), [], `${what}: its sign-ins ended at the hub`);
+      assert.ok(opened.every((life) => life.stopped), `${what}: nothing of it runs on`);
+      const asked = hub.sent.filter((s) => !s.includes("/v1/join-codes") && !s.includes("/v1/pairings")).length;
+      await settle(20);
+      assert.equal(hub.sent.filter((s) => !s.includes("/v1/join-codes") && !s.includes("/v1/pairings")).length, asked, `${what}: nor asks`);
+      offer.close();
+    }
+  }
+});
+
+test("the page left while the join was half done: the browser is what it was all the same", async () => {
+  for (const at of ["POST /v1/devices", "POST /v1/session", "GET /v1/chain"]) {
+    const { hub, code } = await shown();
+    const store = await PHONES["one waiting to be added"](hub);
+    const before = await browserNow(hub, store);
+    const phone = track(hub.phone(code, store));
+    await phone.look();
+    let go: (() => void) | null = null;
+    hub.gate = async (request) => (request === at ? new Promise<void>((r) => (go = r)) : undefined);
+    const joining = phone.join();
+    await until(() => go !== null, at);
+    phone.stop();
+    go!();
+    await joining;
+    assert.deepEqual(await browserNow(hub, store), before, at);
+    assert.ok(!hub.sessions.has(hub.joins.last!.login!), `${at}: the sign-in the code gave is over`);
+  }
+});
+
+test("a chain that forks from the one this browser verified is no refusal: do not continue — and the browser is as it was, whether it knows its old device or not", async () => {
+  for (const knows of [true, false]) {
+    const { hub, computer, code } = await shown();
+    const store = new MemoryKeyStore();
+    const old = await pairBrowser(hub, computer, { store });
+    await old.life.end();
+    // Taken out of the browser, the device leaves the account's pinned key: what a chain is held against.
+    if (!knows) for (const key of [deviceKey(hub.account), deviceSignKey(hub.account)]) browserStorage(store).removeItem(key);
+    const before = await browserNow(hub, store);
+    assert.equal(deviceKey(hub.account) in before.notes, knows);
+    // The session is there; the chain read with it is another's.
+    const other = new JoinHub();
+    await other.computer();
+    hub.chainServed = async (from) => (from === 0 ? other.chain : []);
+    const phone = track(hub.phone(code, store));
+    await phone.look();
+    await phone.join();
+    const end = await reaches(phone, "stopped");
+    assert.ok(end.error instanceof AccountError && end.error.kind === "fork", String(end.error));
+    assert.equal(end.why, "mismatch");
+    assert.deepEqual(await browserNow(hub, store), before);
+    const device = hub.registrations.at(-1)!;
+    assert.notEqual(device, old.deviceId);
+    assert.ok(![...hub.sessions.values()].some((s) => s.kind === "device" && s.device === device), "signed out");
+  }
+});
+
+test("another page signed out, or in again, while the join was under way: that stands", async () => {
+  for (const since of ["out", "in"] as const) {
+    const { hub, computer, offer, code } = await shown();
+    const store = await PHONES["one waiting to be added"](hub);
+    const phone = track(hub.phone(code, store));
+    await phone.look();
+    await phone.join();
+    await reaches(offer, "confirm");
+    const storage = browserStorage(store);
+    if (since === "out") await endLife(store, "any", storage);
+    else {
+      const again = await hub.device("tok", store);
+      again.stopSession();
+      saveSession(again.session, storage);
+    }
+    const kept = loadSession(storage);
+    await offer.reject();
+    await reaches(phone, "stopped");
+    await settle(30);
+    assert.deepEqual(loadSession(storage), since === "in" ? kept : null, since);
+    assert.equal(await store.get(LIFE).then((v) => v === undefined), since === "out");
+    computer.stopSession();
+  }
+});
+
+test("a phone that was waiting to be added stays signed in while it joins, and is signed out as that once it is in", async () => {
+  const { hub, offer, code } = await shown();
+  const store = await PHONES["one waiting to be added"](hub);
+  const waited = loadSession(browserStorage(store))!;
+  const phone = track(hub.phone(code, store));
+  await phone.look();
+  await phone.join();
+  await reaches(offer, "confirm");
+  assert.ok(hub.sessions.has(waited.token), "not before");
+  await offer.add();
+  const { session } = await reaches(phone, "joined");
+  await until(() => !hub.sessions.has(waited.token), "the old sign-in to end");
+  assert.notEqual(session.device, waited.device);
+  assert.deepEqual(loadSession(browserStorage(store)), session, "the browser is signed in as the new one");
+});
+
 test("a registration refused leaves the browser the device it was", async () => {
   const { hub, computer, code } = await shown();
   const store = new MemoryKeyStore();
@@ -211,7 +388,7 @@ test("a sign-in from the code never registers a second device by itself", async 
   await reaches(offer, "confirm");
   assert.equal(hub.registrations.length, 2);
   await assert.rejects(
-    CloudAccount.open(hub.api(), { account: hub.account, token: hub.joins.last!.login!, expiresMs: Date.now() + 60_000 }, new MemoryKeyStore(), { origin: HUB_ORIGIN, ...browserOf(new MemoryKeyStore()), newDevice: true }),
+    CloudAccount.open(hub.api(), { account: hub.account, token: hub.joins.last!.login!, expiresMs: Date.now() + 60_000 }, new MemoryKeyStore(), { origin: HUB_ORIGIN, ...browserOf(new MemoryKeyStore()), newDevice: { insteadOf: null } }),
     (e) => e instanceof HubApiError && e.code === "join_code_used",
   );
 });
@@ -243,7 +420,12 @@ test("who is here: this account goes on to the app, another is said, nobody join
   // Signed in to it with a password once, never added: this join goes on, as a new device.
   const waiting = new MemoryKeyStore();
   const never = await hub.device("tok", waiting);
-  assert.equal((await ask(waiting, { ...never.session })).kind, "nobody");
+  const kept = { ...never.session };
+  const before = await browserNow(hub, waiting);
+  const asked = await ask(waiting, kept);
+  assert.deepEqual(asked, { kind: "nobody", waiting: kept });
+  assert.ok(hub.sessions.has(kept.token), "nobody said Join yet: it is signed in still");
+  assert.deepEqual(await browserNow(hub, waiting), before);
 });
 
 // ---- the person's answer
@@ -736,55 +918,141 @@ test("left before it settled with the hub out of reach, the phone is said after 
   await until(() => !me.joins.hides(mine), "it to be said");
 });
 
-test("the same browser's other tab is told; a tab that dies leaves nothing held back for good", async (t) => {
-  const tabs: MessagePort[] = [];
-  t.after(() => tabs.forEach((p) => p.close()));
+/** Tabs of one browser that hear of the same registrations (`known`), each with its guard. */
+async function tabs(count: number, known: () => string[]) {
   const { JoinGuard, WORD_MS } = await import("../src/lib/hub/join-guard.js");
-  const heard: ((e: { data: unknown }) => void)[][] = [[], []];
-  const channel = (i: number) => ({
-    postMessage: (data: unknown) => heard.forEach((fns, j) => j !== i && fns.forEach((fn) => fn({ data: structuredClone(data) }))),
-    addEventListener: (_type: string, fn: unknown) => void heard[i]!.push(fn as (e: { data: unknown }) => void),
-    close: () => {},
-  });
-  let known: string[] = ["d-old"];
-  const make = (i: number, account = "a-1") => {
-    const guard = new JoinGuard(account, () => known, () => {});
-    guard.listen(channel(i) as never);
+  const heard: ((e: { data: unknown }) => void)[][] = Array.from({ length: count }, () => []);
+  let changes = 0;
+  const guards = heard.map((mine, i) => {
+    const guard = new JoinGuard("a-1", known, () => void changes++);
+    guard.listen({
+      postMessage: (data: unknown) => heard.forEach((fns, j) => j !== i && fns.forEach((fn) => fn({ data: structuredClone(data) }))),
+      addEventListener: (_type: string, fn: unknown) => void mine.push(fn as (e: { data: unknown }) => void),
+      close: () => {},
+    } as never);
     return guard;
-  };
+  });
+  return { guards, WORD_MS, changes: () => changes };
+}
+
+test("the same browser's other tab is told; a tab that dies leaves nothing held back, its own phone neither", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const showing = make(0);
-  const other = make(1);
-  showing.begin();
+  let known = ["d-old"];
+  const { guards, WORD_MS, changes } = await tabs(2, () => known);
+  const [showing, other] = guards as [(typeof guards)[0], (typeof guards)[0]];
+  const hold = showing.begin();
   known = ["d-old", "d-phone"];
   assert.ok(other.hides("d-phone"), "not judged yet");
   assert.ok(!other.hides("d-old"), "from before the code");
-  showing.answered(showing.asking(), "d-phone");
-  assert.ok(other.hides("d-phone"));
+  showing.answered(hold, showing.asking(), "d-phone");
   known = [...known, "d-stranger"];
   assert.ok(other.hides("d-stranger"));
-  showing.answered(showing.asking(), "d-phone");
+  showing.answered(hold, showing.asking(), "d-phone");
   assert.ok(!other.hides("d-stranger"));
+  // As long as it goes on saying so, for however long.
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(WORD_MS - 1_000);
+    assert.ok(other.hides("d-phone"));
+    showing.answered(hold, showing.asking(), "d-phone");
+  }
   // It dies here: no more word of it.
   known = [...known, "d-late"];
   assert.ok(other.hides("d-late"));
+  const told = changes();
   t.mock.timers.tick(WORD_MS + 1);
   assert.ok(!other.hides("d-late"));
-  showing.end("d-phone");
-  assert.ok(!other.hides("d-phone"), "left behind, it is said on both");
-  assert.ok(!showing.hides("d-phone"));
+  assert.ok(!other.hides("d-phone"), "nobody added it or turned it away: it waits, and is said");
+  assert.equal(changes(), told + 1, "and the page draws it");
+});
+
+test("two tabs with a code each: one that is done, or dies, says nothing for the other", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let known: string[] = [];
+  const { guards, WORD_MS } = await tabs(3, () => known);
+  const [a, b, c] = guards as [(typeof guards)[0], (typeof guards)[0], (typeof guards)[0]];
+  const first = a.begin();
+  known = ["d-a"];
+  a.answered(first, a.asking(), "d-a");
+  const second = b.begin();
+  known = ["d-a", "d-b"];
+  b.answered(second, b.asking(), "d-b");
+  a.answered(first, a.asking(), "d-a");
+  for (const tab of [a, b, c]) assert.ok(tab.hides("d-a") && tab.hides("d-b"));
+  a.end(first, false);
+  for (const tab of [a, b, c]) assert.ok(!tab.hides("d-a") && tab.hides("d-b"), "the other's stays");
+  t.mock.timers.tick(WORD_MS / 2);
+  a.answered(first, a.asking(), "d-a");
+  a.begin();
+  t.mock.timers.tick(WORD_MS / 2 + 1);
+  assert.ok(!c.hides("d-b"), "b said nothing for its time: a's word does not stand for it");
+});
+
+test("only what is settled — in the account, or turned away — is not said for good; what is being taken back waits to hear", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const settled of [true, false]) {
+    let known: string[] = [];
+    const { guards, WORD_MS } = await tabs(2, () => known);
+    const [showing, other] = guards as [(typeof guards)[0], (typeof guards)[0]];
+    const hold = showing.begin();
+    known = ["d-phone"];
+    showing.answered(hold, showing.asking(), "d-phone");
+    showing.leave(hold);
+    known = ["d-phone", "d-stranger"];
+    for (const tab of [showing, other]) assert.ok(tab.hides("d-phone") && !tab.hides("d-stranger"), "its own alone");
+    showing.end(hold, settled);
+    t.mock.timers.tick(WORD_MS + 1);
+    for (const tab of [showing, other]) assert.equal(tab.hides("d-phone"), settled);
+  }
 });
 
 test("answers missed hold nothing back for long", async () => {
-  const { JoinGuard } = await import("../src/lib/hub/join-guard.js");
   let known: string[] = [];
-  const guard = new JoinGuard("a-1", () => known, () => {});
-  guard.begin();
+  const [guard] = (await tabs(1, () => known)).guards as [Awaited<ReturnType<typeof tabs>>["guards"][0]];
+  const hold = guard.begin();
   known = ["d-stranger"];
   assert.ok(guard.hides("d-stranger"));
-  guard.missed();
-  guard.missed();
+  guard.missed(hold);
+  guard.missed(hold);
   assert.ok(guard.hides("d-stranger"));
-  guard.missed();
+  guard.missed(hold);
   assert.ok(!guard.hides("d-stranger"));
+});
+
+test("how a code ended says what becomes of its phone's notice: settled only once it is in, or turned away at the hub", async () => {
+  const ends: Record<string, { act: (n: { hub: JoinHub; offer: JoinOffer }) => Promise<void> | void; hidden: boolean }> = {
+    added: { act: ({ offer }) => offer.add(), hidden: true },
+    "turned away": { act: ({ offer }) => offer.reject(), hidden: true },
+    "left, and taken back": { act: ({ offer }) => offer.close(), hidden: true },
+    "left, the hub not reached": { act: ({ hub, offer }) => (hub.joins.next.set(REJECT, "offline"), offer.close()), hidden: false },
+    "codes switched off": { act: ({ hub }) => void (hub.joins.mode = "off"), hidden: false },
+  };
+  for (const [how, { act, hidden }] of Object.entries(ends)) {
+    const hub = new JoinHub();
+    const computer = await hub.computer();
+    const me = new MeStore(() => computer.api.me(computer.session.token), { account: computer.account });
+    hub.link.onControl((m) => void me.control(m));
+    const { offer } = await compared({ me, guard: me.joins }, Object.assign(hub, { computer: async () => computer }));
+    const mine = hub.registrations.at(-1)!;
+    assert.ok(me.joins.hides(mine), how);
+    await act({ hub, offer });
+    if (!hidden) await until(() => !me.joins.hides(mine), `${how}: it to be said`);
+    await settle(20);
+    assert.equal(me.joins.hides(mine), hidden, how);
+  }
+});
+
+test("the page left while its code was being made, and the hub refusing it: the secret is not kept", async () => {
+  const hub = new JoinHub();
+  hub.askProof = true;
+  const offer = track(hub.offer(await hub.computer()));
+  let go: (() => void) | null = null;
+  hub.gate = async (request) => (request === MAKE ? new Promise<void>((r) => (go = r)) : undefined);
+  const making = offer.start();
+  await until(() => go !== null, "the request");
+  const { secret } = (offer as unknown as { fresh: JoinCode }).fresh;
+  assert.ok(secret.some((b) => b !== 0));
+  offer.close();
+  go!();
+  await making;
+  assert.equal(hex(secret), "00".repeat(16));
 });

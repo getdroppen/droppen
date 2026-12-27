@@ -40,6 +40,22 @@ test("another code opened in the same tab is taken the same way, and said", asyn
   stop();
 });
 
+test("another code where the history may not be written (a sandboxed frame): none is kept, and nothing is thrown", async () => {
+  const { replaceState } = window.history;
+  const thrown: unknown[] = [];
+  window.addEventListener("error", (e) => thrown.push((e as ErrorEvent).error));
+  forgetJoin();
+  window.history.replaceState = () => {
+    throw new window.DOMException("not here", "SecurityError");
+  };
+  window.location.hash = `${CODE}x`;
+  await new Promise((resolve) => window.addEventListener("hashchange", resolve, { once: true }));
+  window.history.replaceState = replaceState;
+  assert.deepEqual(thrown, []);
+  assert.equal(pendingJoin(), null);
+  window.history.replaceState(null, "", "/join");
+});
+
 test("over, the page forgets it; a page opened with none has none", () => {
   forgetJoin();
   assert.equal(pendingJoin(), null);

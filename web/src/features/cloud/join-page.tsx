@@ -13,7 +13,8 @@
  * page in the system browser, the address has no secret: the page says to
  * scan the code again, which it cannot do by itself.
  */
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { SECURITY_EMAIL } from "@/features/landing/contacts";
@@ -55,7 +56,12 @@ export function JoinPage(props: JoinPageProps) {
 
 const big = "h-12 w-full text-sm";
 
-/** One step of the page: its heading read out and focused as it comes, then what can be done about it. */
+/**
+ * One step of the page: its heading read out and focused as it comes, then
+ * what can be done about it. {@link Join} draws this one and nothing round it
+ * at every step, so it stays while the steps change: the focus is moved, and
+ * the two live regions are there before they have something to say.
+ */
 function Step({ id, title, alert = false, busy = false, children }: { id: string; title: string; alert?: boolean; busy?: boolean; children?: ReactNode }) {
   const said = useRef<HTMLDivElement>(null);
   const first = useRef(true);
@@ -68,7 +74,8 @@ function Step({ id, title, alert = false, busy = false, children }: { id: string
     <Centered>
       <div ref={said} tabIndex={-1} data-testid="join-page" data-step={id} className="flex w-full justify-center outline-none">
         <Panel title={title}>
-          <div role={alert ? "alert" : "status"} className="sr-only">{title}</div>
+          <div role="status" className="sr-only">{alert ? "" : title}</div>
+          <div role="alert" className="sr-only">{alert ? title : ""}</div>
           {busy && <CircleNotchIcon aria-hidden="true" className="size-4 animate-spin text-faint" />}
           {children}
         </Panel>
@@ -131,17 +138,8 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     },
     [store],
   );
-  const release = useCallback(
-    async (account: CloudAccount) => {
-      account.stopSession();
-      const ended = await account.life.end().catch(() => null);
-      if (await ownsKeptSession(store, ended, account.session.token)) clearSession();
-      await account.api.logout(account.session.token).catch(() => undefined);
-    },
-    [store],
-  );
 
-  const live = useRef<{ phone: JoinPhone | null; account: CloudAccount | null; gone: boolean }>({ phone: null, account: null, gone: false });
+  const live = useRef<{ phone: JoinPhone | null; account: CloudAccount | null; waiting: boolean; gone: boolean }>({ phone: null, account: null, waiting: false, gone: false });
   const begin = useCallback(async () => {
     const run = live.current;
     setBefore({ kind: "asking" });
@@ -161,7 +159,7 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
       return deps.current.onApp(who.session);
     }
     if (who.kind === "other") {
-      // Whose the code is, if it still says: looking spends nothing.
+      // Whose the code is, if it still says: looking does not use it up.
       const codeOf = await joinToken(code)
         .then((token) => lookAtJoinCode(api, token))
         .then((of) => of.email, () => null);
@@ -169,7 +167,8 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
       run.account = who.account;
       return setBefore({ kind: "other", account: who.account, email: who.email, codeOf });
     }
-    const phone = new JoinPhone({ api, code, open: (...args) => deps.current.open(...args), release });
+    run.waiting = who.waiting !== null;
+    const phone = new JoinPhone({ api, code, store, open: (...args) => deps.current.open(...args) });
     run.phone = phone;
     phone.onState((next) => {
       if (next.kind === "stopped" || next.kind === "joined") forgetJoin();
@@ -178,11 +177,11 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     });
     setBefore({ kind: "joining", phone });
     await phone.look();
-  }, [api, store, code, wipe, release]);
+  }, [api, store, code, wipe]);
 
   useEffect(() => {
     if (!here) return;
-    const run = { phone: null, account: null, gone: false } as typeof live.current;
+    const run = { phone: null, account: null, waiting: false, gone: false } as typeof live.current;
     live.current = run;
     // Not in the effect itself: one undone at once (a strict render) asks nothing — and forgets nothing.
     const timer = setTimeout(() => void begin(), 0);
@@ -194,6 +193,12 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     };
   }, [here, begin]);
 
+  // Another way in than the code. A phone that waits to be added already goes back to that: the app shows its 8-digit code.
+  const instead = () => {
+    const kept = live.current.waiting ? loadSession() : null;
+    if (kept) onApp(kept);
+    else onSignIn();
+  };
   const phoneHere = isPhone();
   if (!here) {
     return (
@@ -304,7 +309,7 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     case "joined":
       return <Step id="confirmed" title={t("Opening your sessions…")} busy />;
     case "stopped":
-      return <Stopped state={state} onSignIn={onSignIn} />;
+      return stopped(state, t, instead);
   }
 }
 
@@ -331,10 +336,9 @@ function Again({ onAgain }: { onAgain: () => void }) {
   );
 }
 
-/** The join ended with this phone outside: why, and what to do on the other device. */
-function Stopped({ state, onSignIn }: { state: Extract<JoinPhoneState, { kind: "stopped" }>; onSignIn: () => void }) {
-  const { t } = useTranslation();
-  const instead = <CodeInstead onSignIn={onSignIn} />;
+/** The join ended with this phone outside: why, and what to do on the other device. Not a component: {@link Step} is to be the one that was there. */
+function stopped(state: Extract<JoinPhoneState, { kind: "stopped" }>, t: TFunction, onInstead: () => void): ReactElement {
+  const instead = <CodeInstead onSignIn={onInstead} />;
   switch (state.why) {
     case "invalid":
       return (
@@ -364,7 +368,7 @@ function Stopped({ state, onSignIn }: { state: Extract<JoinPhoneState, { kind: "
       return (
         <Step id="off" title={t("Joining by QR code is not available right now.")} alert>
           <Text>{t("Nothing was joined. Sign in here instead: this phone then shows an 8-digit code to type on your other device.")}</Text>
-          <button type="button" data-testid="join-use-code" data-variant="primary" className={cn(primary, big)} onClick={onSignIn}>
+          <button type="button" data-testid="join-use-code" data-variant="primary" className={cn(primary, big)} onClick={onInstead}>
             {t("sign in")}
           </button>
         </Step>

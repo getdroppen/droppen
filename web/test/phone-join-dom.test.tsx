@@ -139,13 +139,20 @@ test("“not mine”, with no network: not finished, stay; then done, or the per
 test("a code that ran out, was replaced, or whose phone went: each in its own words, and another in place", async () => {
   let made = 0;
   const said = new Set<string>();
-  for (const why of ["expired", "replaced", "lost"] as const) {
+  for (const why of ["expired", "replaced", "lost", "waited"] as const) {
     await show(card({ kind: "over", why }, { start: async () => void made++ }));
     said.add(container.querySelector("h3")!.textContent!);
     await click(at("phone-join-again"));
   }
-  assert.equal(said.size, 3);
-  assert.equal(made, 3);
+  assert.equal(said.size, 4);
+  assert.equal(made, 4);
+  assert.match(container.textContent!, /The phone stopped waiting\.[\s\S]*Nothing was added\. Show a new code/);
+});
+
+test("offline with the code up: said in a colour that has a mark of its own, as every coloured line has", async () => {
+  await show(card({ kind: "waiting", link: "https://my.example.test/join#J1-A", endsMs: Date.now() + 60_000, offline: true }));
+  const said = [...container.querySelectorAll<HTMLElement>('[role="status"]')].find((e) => /This device is offline\./.test(e.textContent!))!;
+  assert.equal(said.dataset.signal, "warn");
 });
 
 let accounts = 0;

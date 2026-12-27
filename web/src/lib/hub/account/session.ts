@@ -252,10 +252,14 @@ export interface OpenAccountOptions {
   replaceUnreadableKeys?: boolean;
   /**
    * The login session registers one new device and no other, whatever this
-   * browser was in the account before (a join code's: `join-phone.ts`). The
-   * device it was goes along as the one this takes the place of (`replaces`).
+   * browser was in the account before (a join code's: `join-phone.ts`).
+   * `insteadOf`: the device it was then, if any, which goes along as the one
+   * the new one takes the place of (`replaces`); any other id noted here is
+   * the new one, registered by an earlier try.
    */
-  newDevice?: boolean;
+  newDevice?: { insteadOf: string | null };
+  /** Handed the account as it is made, before the hub is asked anything for it, and the sign-in it opens into: opening may fail after, and whoever asked for it has it to stop and undo (`join-before.ts`). */
+  opening?: (account: OpenableAccount, life: AccountLife) => void;
   /** The waits between reads of a key store that did not give the device keys (`DEVICE_KEYS_RETRY_MS`; tests). */
   keyReadRetryMs?: readonly number[];
   /** Where the account hears that another page may have ended its sign-in (`AccountLife`; `null`: none). Defaults to the browser's, with `localStorage`. */
@@ -314,7 +318,7 @@ export async function openAccount<T extends OpenableAccount>(
     forgetDeviceIdIn(storage, session.account, id);
     id = null;
   }
-  const before = opts.newDevice && loginToken ? id : null;
+  const before = opts.newDevice && loginToken && id === opts.newDevice.insteadOf ? id : null;
   if (before) id = null;
   if (!id) {
     if (!loginToken) {
@@ -338,6 +342,7 @@ export async function openAccount<T extends OpenableAccount>(
   const own: HubSession = session.device === id ? { ...session } : { account: session.account, token: "", expiresMs: 0, device: id };
   const life = new AccountLife(lifeId, session.account, store, storage, opts.lifeHints === undefined ? defaultLifeHints(storage) : opts.lifeHints);
   const { account, session: sessionFlow } = create(own, id, keys, storage, life);
+  opts.opening?.(account, life);
   // What the account opened notes from here on: nothing once it stopped (a device registered afresh in its stead notes its own).
   const notes = gatedStorage(storage, life);
   account.lostDevice = readFrom(storage, lostDeviceKey(session.account));

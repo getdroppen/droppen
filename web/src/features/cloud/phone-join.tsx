@@ -217,7 +217,10 @@ function useSaid(state: JoinOfferState): Say {
     case "inChain":
       return { title: t("It is already in your account."), tone: "danger", alert: true };
     case "over":
-      return { title: state.why === "expired" ? t("This code ran out.") : state.why === "replaced" ? t("This code was replaced.") : t("The phone went away.") };
+      return {
+        title:
+          state.why === "expired" ? t("This code ran out.") : state.why === "replaced" ? t("This code was replaced.") : state.why === "waited" ? t("The phone stopped waiting.") : t("The phone went away."),
+      };
     case "failed":
       return { title: hubErrorKind(state.error) === "rate" ? t("Too many codes for now.") : t("The code could not be made."), tone: "danger", alert: true };
   }
@@ -360,6 +363,7 @@ export function PhoneJoinCard({
       {state.kind === "over" && (
         <>
           {state.why === "replaced" && <Text>{t("A newer one was made in another tab or window, or how you sign in changed.")}</Text>}
+          {state.why === "waited" && <Text>{t("The codes were not compared in time. Nothing was added. Show a new code and scan it again.")}</Text>}
           {state.why === "lost" && <Text>{t("It closed the page or lost its connection before it was done. Nothing was added.")}</Text>}
           <Row>
             {makeAnother}
@@ -409,7 +413,7 @@ function Waiting({ state, onCode, onCancel }: { state: Extract<JoinOfferState, {
       </p>
       <Text>{t("Only scan it yourself: whoever scans it asks to join your account.")}</Text>
       {state.offline && (
-        <p role="status" className="text-xs leading-5 text-warn-fg">
+        <p role="status" data-signal="warn" className="text-xs leading-5 text-warn-fg">
           {t("This device is offline. It goes on as soon as it is back.")}
         </p>
       )}

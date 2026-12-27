@@ -5,6 +5,7 @@
 import { FakeJoinCodes, type JoinCaller } from "../fixtures/join-codes.js";
 import { type KeyStore, MemoryKeyStore, type JoinCode, parseJoinCode } from "../src/lib/e2e/index.js";
 import { CloudAccount } from "../src/lib/hub/account.js";
+import { saveSession } from "../src/lib/hub/api.js";
 import { JoinOffer, type JoinOfferDeps, type JoinOfferState } from "../src/lib/hub/join-offer.js";
 import { JoinPhone, type JoinPhoneDeps, type JoinPhoneState } from "../src/lib/hub/join-phone.js";
 import { browserOf, browserStorage, FakeKeysHub, HUB_ORIGIN } from "./fake-keys-hub.js";
@@ -109,11 +110,8 @@ export class JoinHub extends FakeKeysHub {
     return new JoinPhone({
       api,
       code,
-      open: (session, opts) => CloudAccount.open(api, session, store, { origin: HUB_ORIGIN, ...browserOf(store), ...opts }),
-      release: async (account) => {
-        account.stopSession();
-        await account.api.logout(account.session.token).catch(() => undefined);
-      },
+      store,
+      open: (session, opts) => CloudAccount.open(api, session, store, { origin: HUB_ORIGIN, onSession: (s) => saveSession(s, browserStorage(store)), ...browserOf(store), ...opts }),
       storage: browserStorage(store),
       pollMs: 5,
       ...deps,

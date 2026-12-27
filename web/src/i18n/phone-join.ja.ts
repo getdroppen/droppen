@@ -52,6 +52,9 @@ export const phoneJoinJa: Record<string, string> = {
   "This code ran out.": "このコードは期限切れです。",
   "This code was replaced.": "このコードは置き換えられました。",
   "A newer one was made in another tab or window, or how you sign in changed.": "別のタブやウィンドウで新しいコードが作られたか、ログイン方法が変わりました。",
+  "The phone stopped waiting.": "スマートフォンが待つのをやめました。",
+  "The codes were not compared in time. Nothing was added. Show a new code and scan it again.":
+    "時間内に確認コードを見比べませんでした。何も追加されていません。新しいコードを表示して、もう一度読み取ってください。",
   "The phone went away.": "スマートフォンとの接続が切れました。",
   "It closed the page or lost its connection before it was done. Nothing was added.": "完了する前にページが閉じられたか、接続が切れました。何も追加されていません。",
   "Too many codes for now.": "コードの作成回数が多すぎます。",

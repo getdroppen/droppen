@@ -49,6 +49,9 @@ export const phoneJoinZhTW: Record<string, string> = {
   "This code ran out.": "這個 QR 碼過期了。",
   "This code was replaced.": "這個 QR 碼被換掉了。",
   "A newer one was made in another tab or window, or how you sign in changed.": "在別的分頁或視窗裡產生了更新的，或者你的登入方式有改動。",
+  "The phone stopped waiting.": "手機不等了。",
+  "The codes were not compared in time. Nothing was added. Show a new code and scan it again.":
+    "沒有及時比對核對碼。什麼都沒有新增。請顯示新的 QR 碼，再掃一次。",
   "The phone went away.": "手機離開了。",
   "It closed the page or lost its connection before it was done. Nothing was added.": "還沒完成，它就關了頁面或斷了線。什麼都沒有新增。",
   "Too many codes for now.": "QR 碼產生得太多了。",

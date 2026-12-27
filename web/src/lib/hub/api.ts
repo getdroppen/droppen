@@ -187,13 +187,16 @@ export async function knownClientKey(email: string): Promise<string | null> {
 /** This page's `localStorage`, where it may be had. */
 const pageStorage = (): Storage | undefined => safeLocalStorage() ?? undefined;
 
+/** Where the browser's session is kept: `localStorage`, or a stand-in. */
+type SessionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
 /**
  * The device session kept in this browser — even an expired one: it names the
  * account and device to renew a session for (with a new signature; its token
  * alone is worth nothing then). A login token, or a session from before
  * sessions were bound to devices, is not kept.
  */
-export function loadSession(storage: Storage | undefined = globalThis.localStorage): HubSession | null {
+export function loadSession(storage: SessionStorage | undefined = globalThis.localStorage): HubSession | null {
   try {
     const raw = storage?.getItem(SESSION_KEY);
     if (!raw) return null;
@@ -206,7 +209,7 @@ export function loadSession(storage: Storage | undefined = globalThis.localStora
 }
 
 /** Keep a device session (a login token is never kept). */
-export function saveSession(session: HubSession, storage: Storage | undefined = globalThis.localStorage): void {
+export function saveSession(session: HubSession, storage: SessionStorage | undefined = globalThis.localStorage): void {
   if (!session.device) return;
   try {
     storage?.setItem(SESSION_KEY, JSON.stringify({ account: session.account, token: session.token, expiresMs: session.expiresMs, device: session.device }));
@@ -215,7 +218,7 @@ export function saveSession(session: HubSession, storage: Storage | undefined = 
   }
 }
 
-export function clearSession(storage: Storage | undefined = globalThis.localStorage): void {
+export function clearSession(storage: SessionStorage | undefined = globalThis.localStorage): void {
   try {
     storage?.removeItem(SESSION_KEY);
   } catch {

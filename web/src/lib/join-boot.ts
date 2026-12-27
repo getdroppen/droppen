@@ -52,11 +52,16 @@ export function onJoin(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-if (typeof window !== "undefined") {
+/** {@link captureJoin}, of this page. */
+function capture(): void {
   try {
     captureJoin();
   } catch {
     // No history to rewrite (a sandboxed frame): nothing is kept either.
   }
-  window.addEventListener("hashchange", () => captureJoin());
+}
+
+if (typeof window !== "undefined") {
+  capture();
+  window.addEventListener("hashchange", capture);
 }

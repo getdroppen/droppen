@@ -49,6 +49,9 @@ export const phoneJoinZhCN: Record<string, string> = {
   "This code ran out.": "这个二维码过期了。",
   "This code was replaced.": "这个二维码被换掉了。",
   "A newer one was made in another tab or window, or how you sign in changed.": "在别的标签页或窗口里生成了更新的，或者你的登录方式有改动。",
+  "The phone stopped waiting.": "手机不等了。",
+  "The codes were not compared in time. Nothing was added. Show a new code and scan it again.":
+    "没有及时比对核对码。什么都没有添加。请显示新的二维码，再扫一次。",
   "The phone went away.": "手机离开了。",
   "It closed the page or lost its connection before it was done. Nothing was added.": "还没完成，它就关了页面或断了网。什么都没有添加。",
   "Too many codes for now.": "二维码生成得太多了。",

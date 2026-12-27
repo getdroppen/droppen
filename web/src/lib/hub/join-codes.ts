@@ -8,8 +8,11 @@
  * switched them off `403 join_codes_off`: either way a phone gets in as it
  * did before, by signing in and an 8-digit code. The pages offer the one that
  * works, so they ask first ({@link askJoinCodes}): with a token that is none,
- * which a hub that takes codes refuses (`400 bad_request`) — nothing is made
- * or spent.
+ * which a hub that takes codes refuses (`400 bad_request`). No code is made
+ * or used up. Signed in, the question costs nothing else either; signed out it
+ * counts as a look, of which a network has 30 in 10 minutes — asked only as
+ * the part of the page that offers a code is opened, and not again for
+ * {@link ASK_AGAIN_MS}.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import type { components } from "@/api/hub-schema";
@@ -44,7 +47,7 @@ export async function makeJoinCode(api: Api, session: string, token: string, pro
   return { id: r.id, expiresInMs: inMs(r.expires_in_ms) };
 }
 
-/** Whose account the code is for, and how much longer it works. No sign-in; spends nothing. */
+/** Whose account the code is for, and how much longer it works. No sign-in; the code is not used up, but the look counts towards the network's limit. */
 export async function lookAtJoinCode(api: Api, token: string): Promise<{ email: string; expiresInMs: number }> {
   const r = await api.typed<components["schemas"]["JoinCodeOf"]>((headers) => api.client.POST("/v1/join-codes/look", { body: { token }, headers }));
   // Said to the person before they join: without it there is nothing to say yes to.

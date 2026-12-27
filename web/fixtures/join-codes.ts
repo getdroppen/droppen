@@ -105,7 +105,8 @@ export class FakeJoinCodes {
     if (!this.hub.full(caller.device)) return refuse(403, "not_a_full_device");
     if (!code) return refuse(404, "not_found");
     if (code.device !== null && this.hub.inChain(code.device)) return refuse(409, "in_chain");
-    if (this.stateOf(code) !== "expired") this.end(code, "rejected");
+    // One that ran out ends as rejected too; one ended already stays as it ended.
+    if (code.state !== "rejected" && code.state !== "void") this.end(code, "rejected");
     return { status: 204 };
   }
 

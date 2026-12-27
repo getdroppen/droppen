@@ -4,18 +4,23 @@
  * does, and every full device of the account hears of it — "a new device
  * signed in to your account" (`features/cloud/plan.tsx`). On the device that
  * shows the code that would be the same phone said twice, the second time as a
- * stranger. So there, and there only:
+ * stranger. So there, and there only, each code out ({@link JoinHold}) holds
+ * back:
  *
- * - from the code being out, a registration is held back until the hub was
- *   asked where the code stands (at once as one is heard of): it names the
- *   device that used it;
- * - that one device is not said again; any other is said then;
- * - the code given up before it settled, what was held back is said.
+ * - what registers, until the hub was asked where the code stands (at once as
+ *   one is heard of): it names the device that used it;
+ * - that one device, until the code is settled; any other is said then.
+ *
+ * A code is settled once its device is in the account or was turned away: that
+ * device is not said again while the page is open. A code that ends any other
+ * way — given up with the hub out of reach — holds nothing back any more, and
+ * its device is said like any that waits.
  *
  * One browser is one device, whichever tab shows the code, so its other pages
  * on the account are told (a `BroadcastChannel`: device ids, never the code).
- * They take each word for {@link WORD_MS}: a tab that shows a code and dies
- * leaves nothing held back for longer.
+ * They keep each tab's word apart, and only for {@link WORD_MS}: a tab that
+ * dies leaves nothing held back for longer, not even its own phone, and one
+ * that is done says nothing for another.
  */
 
 /** How long another tab's word holds: past the minute a browser slows the timers of a tab in the background to. */
@@ -24,15 +29,25 @@ export const WORD_MS = 90_000;
 const MISSES = 3;
 const CHANNEL = "rh.hub.join";
 
+/** What one code holds back. */
+export interface JoinHold {
+  /** Whether registrations nobody judged yet are held back too: not once the code is being taken back. */
+  open: boolean;
+  /** The registrations the hub's last answer already covers: none of them but {@link device} is the code's. */
+  judged: Set<string>;
+  /** The device that used the code. */
+  device: string | null;
+  misses: number;
+}
+
 interface Word {
   account: string;
-  /** A code is out. */
-  out: boolean;
-  /** The registrations the hub's last answer already covers: none of them but {@link hidden} is the code's. */
-  judged: string[];
-  hidden: string[];
-  /** One that is hidden no more. */
-  released: string | null;
+  /** Which tab says it. */
+  from: string;
+  /** Its codes out: none, once it is done with them. */
+  holds: { open: boolean; judged: string[]; device: string | null }[];
+  /** The devices of its codes that are settled. */
+  settled: string[];
 }
 
 type Channel = Pick<BroadcastChannel, "postMessage" | "addEventListener" | "close">;
@@ -47,14 +62,14 @@ function openChannel(): Channel | null {
   }
 }
 
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+
 export class JoinGuard {
-  private out = false;
-  private judged = new Set<string>();
-  private misses = 0;
-  /** The devices that used a code shown here: never said as strangers on this browser while the page is open. */
-  private readonly hidden = new Set<string>();
-  /** The last word of another tab showing a code. */
-  private theirs: { word: Word; timer: ReturnType<typeof setTimeout> } | null = null;
+  private readonly holds = new Set<JoinHold>();
+  private readonly settled = new Set<string>();
+  /** The last word of each other tab with a code out. */
+  private readonly theirs = new Map<string, { holds: Word["holds"]; timer: ReturnType<typeof setTimeout> }>();
+  private readonly me = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
   private channel: Channel | null = null;
 
   constructor(
@@ -71,36 +86,41 @@ export class JoinGuard {
     this.channel = channel;
     channel.addEventListener("message", (event) => {
       const word = (event as MessageEvent).data as Partial<Word> | null;
-      if (word?.account !== this.account || !Array.isArray(word.judged) || !Array.isArray(word.hidden)) return;
-      if (this.theirs) clearTimeout(this.theirs.timer);
-      for (const device of word.hidden) if (typeof device === "string") this.hidden.add(device);
-      if (word.released) this.hidden.delete(word.released);
-      this.theirs = null;
-      if (word.out) {
+      if (word?.account !== this.account || typeof word.from !== "string" || !Array.isArray(word.holds)) return;
+      for (const device of strings(word.settled)) this.settled.add(device);
+      this.forget(word.from);
+      if (word.holds.length) {
+        const { from } = word;
         const timer = setTimeout(() => {
-          this.theirs = null;
+          this.forget(from);
           this.changed();
         }, WORD_MS);
         (timer as { unref?: () => void }).unref?.();
-        this.theirs = { word: word as Word, timer };
+        const holds = word.holds.map((h) => ({ open: h.open === true, judged: strings(h.judged), device: typeof h.device === "string" ? h.device : null }));
+        this.theirs.set(from, { holds, timer });
       }
       this.changed();
     });
   }
 
+  private forget(from: string): void {
+    const had = this.theirs.get(from);
+    if (had) clearTimeout(had.timer);
+    this.theirs.delete(from);
+  }
+
   close(): void {
     this.channel?.close();
     this.channel = null;
-    if (this.theirs) clearTimeout(this.theirs.timer);
-    this.theirs = null;
+    for (const from of [...this.theirs.keys()]) this.forget(from);
   }
 
   /** A code is out: what registers from now on may be the phone it is for. */
-  begin(): void {
-    this.out = true;
-    this.misses = 0;
-    this.judged = new Set(this.known());
+  begin(): JoinHold {
+    const hold: JoinHold = { open: true, judged: new Set(this.known()), device: null, misses: 0 };
+    this.holds.add(hold);
     this.tell();
+    return hold;
   }
 
   /** The hub is asked where the code stands; what its answer covers is what was heard of by now. */
@@ -109,38 +129,50 @@ export class JoinGuard {
   }
 
   /** The hub's answer to {@link asking}: `device` used the code (`null`: none yet), and nobody else of `covered`. */
-  answered(covered: readonly string[], device: string | null): void {
-    if (!this.out) return;
-    this.misses = 0;
-    for (const id of covered) this.judged.add(id);
-    if (device !== null) this.hidden.add(device);
+  answered(hold: JoinHold, covered: readonly string[], device: string | null): void {
+    if (!this.holds.has(hold)) return;
+    hold.misses = 0;
+    for (const id of covered) hold.judged.add(id);
+    if (device !== null) hold.device = device;
     this.tell();
   }
 
   /** No answer came. */
-  missed(): void {
-    if (!this.out || ++this.misses < MISSES) return;
-    for (const id of this.known()) this.judged.add(id);
+  missed(hold: JoinHold): void {
+    if (!this.holds.has(hold) || ++hold.misses < MISSES) return;
+    for (const id of this.known()) hold.judged.add(id);
     this.tell();
   }
 
-  /** The code is over. `release`: the device that used it was left where it was, waiting: said like any other from now on. */
-  end(release: string | null = null): void {
-    if (release !== null) this.hidden.delete(release);
-    if (!this.out && release === null) return;
-    this.out = false;
-    this.tell(release);
+  /** The code is being taken back: only its own device waits to hear how that went ({@link end}). */
+  leave(hold: JoinHold): void {
+    if (!this.holds.has(hold)) return;
+    hold.open = false;
+    this.tell();
+  }
+
+  /** The code is over. `settled`: its device is in the account, or was turned away; else it waits like any other, and is said as one. */
+  end(hold: JoinHold, settled: boolean): void {
+    if (!this.holds.delete(hold)) return;
+    if (settled && hold.device !== null) this.settled.add(hold.device);
+    this.tell();
   }
 
   /** Whether `device`'s registration is not to be said (now). */
   hides(device: string): boolean {
-    if (this.hidden.has(device)) return true;
-    if (this.out && !this.judged.has(device)) return true;
-    return this.theirs !== null && !this.theirs.word.judged.includes(device);
+    if (this.settled.has(device)) return true;
+    for (const hold of this.holds) if (hold.device === device || (hold.open && !hold.judged.has(device))) return true;
+    for (const { holds } of this.theirs.values()) for (const hold of holds) if (hold.device === device || (hold.open && !hold.judged.includes(device))) return true;
+    return false;
   }
 
-  private tell(released: string | null = null): void {
-    const word: Word = { account: this.account, out: this.out, judged: [...this.judged], hidden: [...this.hidden], released };
+  private tell(): void {
+    const word: Word = {
+      account: this.account,
+      from: this.me,
+      holds: [...this.holds].map((h) => ({ open: h.open, judged: [...h.judged], device: h.device })),
+      settled: [...this.settled],
+    };
     try {
       this.channel?.postMessage(word);
     } catch {

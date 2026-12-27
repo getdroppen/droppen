@@ -12,7 +12,9 @@
  *    browser was in the account before — and the account opens as after any
  *    sign-in: its chain fetched and verified from genesis.
  * 4. That chain's account key must be the one the code named: here, and again
- *    before any key is taken. Else it stops, and says not to go on.
+ *    before any key is taken. Else it stops, and says not to go on. So it does
+ *    where the chain conflicts with what this browser verified before, or does
+ *    not verify.
  * 5. It pairs (`pairing.ts`) with the 8 digits the code's secret makes, which
  *    the device that showed the code has too and nobody types: a CPace run
  *    authenticates this phone's keys there, the person compares the check code
@@ -20,23 +22,26 @@
  *
  * A step the network or the hub kept from finishing is taken up again where
  * it stood ({@link JoinPhone.again}). Anything else ends the join: a code is
- * good once, so the way on is a new one from the device that showed this.
+ * good once, so the way on is a new one from the device that showed this. The
+ * browser is then what it was before Join, whatever step it stopped at
+ * (`join-before.ts`); until Join, nothing of it changes.
  */
-import { equal, forgetJoinCode, type JoinCode, joinPairingCode, joinToken, type KeyStore } from "@/lib/e2e";
-import { AccountError, type CloudAccount, deviceFingerprint } from "./account";
+import { ChainError, equal, forgetJoinCode, type JoinCode, joinPairingCode, joinToken, type KeyStore } from "@/lib/e2e";
+import { AccountError, type AccountOptions, type CloudAccount, deviceFingerprint } from "./account";
 import { mayResumeLife } from "./account/life";
-import { type AccountStorage, defaultStorage, deviceKey, deviceSignKey, forgetDeviceIdIn, readFrom, writeTo } from "./account-storage";
+import { type AccountStorage, defaultStorage } from "./account-storage";
 import { type HubApi, HubApiError, type HubSession, hubErrorKind, isNetworkError, loadSession } from "./api";
+import { BeforeJoin, type JoinOpened } from "./join-before";
 import { joinCodesOff, lookAtJoinCode, redeemJoinCode } from "./join-codes";
 import { type PairingCause, PairingResponder, type ResponderDeps, type ResponderState } from "./pairing";
 
-/** Opens this browser's account for `session`, as the page does (`cloud-app.tsx`); `newDevice`: `OpenAccountOptions.newDevice`. */
-export type OpenForJoin = (session: HubSession, opts?: { newDevice?: boolean }) => Promise<CloudAccount>;
+/** Opens this browser's account for `session`, as the page does (`cloud-app.tsx`); what a join asks besides, `AccountOptions` says. */
+export type OpenForJoin = (session: HubSession, opts?: Pick<AccountOptions, "newDevice" | "opening">) => Promise<CloudAccount>;
 
 /** Who the browser is signed in as when it opens a join link. */
 export type Here =
-  /** Nobody, or a sign-in to this account that never got in: the join goes on. */
-  | { kind: "nobody" }
+  /** Nobody, or a sign-in to this account that never got in: the join goes on. `waiting`: that one's session, good still; it is left alone until this phone is in. */
+  | { kind: "nobody"; waiting: HubSession | null }
   /** In the account the code is for, or in a state the app itself has a page for: on to the app. */
   | { kind: "app"; session: HubSession }
   /** Another account: `email`, if the hub said. */
@@ -56,15 +61,16 @@ export async function whoIsHere(deps: {
   storage?: AccountStorage;
   kept?: HubSession | null;
 }): Promise<Here> {
+  const nobody: Here = { kind: "nobody", waiting: null };
   const kept = deps.kept === undefined ? loadSession() : deps.kept;
-  if (!kept) return { kind: "nobody" };
-  if ((await mayResumeLife(deps.store, kept.account, deps.storage ?? defaultStorage())) === null) return { kind: "nobody" };
+  if (!kept) return nobody;
+  if ((await mayResumeLife(deps.store, kept.account, deps.storage ?? defaultStorage())) === null) return nobody;
   let account: CloudAccount;
   try {
     account = await deps.open(kept);
   } catch (error) {
     // The kept sign-in is over: nobody.
-    if ((error instanceof AccountError && error.kind === "refused") || (error instanceof HubApiError && error.status === 401 && hubErrorKind(error) !== "clockSkew")) return { kind: "nobody" };
+    if ((error instanceof AccountError && error.kind === "refused") || (error instanceof HubApiError && error.status === 401 && hubErrorKind(error) !== "clockSkew")) return nobody;
     if (passing(error)) throw error;
     // Its keys would not open, its chain conflicts with what this browser verified, …: the app has the words.
     return { kind: "app", session: kept };
@@ -73,16 +79,12 @@ export async function whoIsHere(deps: {
   if (account.forked !== null) return left(account, { kind: "app", session });
   if (account.standing === "removed" || account.refusal === "deleted") {
     await deps.wipe(account);
-    return { kind: "nobody" };
+    return nobody;
   }
   const same = await isAccountOf(account, deps.code);
   if (same && account.standing !== "absent") return left(account, { kind: "app", session });
-  if (same || account.refusal) {
-    // Signed in, never added: this join registers a new device in its place.
-    account.stopSession();
-    await account.api.logout(session.token).catch(() => undefined);
-    return { kind: "nobody" };
-  }
+  // Signed in, never added: a join registers a new device in its place. Not before the person says so: opening a link changes nothing.
+  if (same || account.refusal) return left(account, { kind: "nobody", waiting: account.refusal ? null : session });
   const email = await account.api.me(session.token).then(
     (me) => me.email.address || null,
     () => null,
@@ -132,9 +134,9 @@ export type JoinPhoneState =
 export interface JoinPhoneDeps {
   api: HubApi;
   code: JoinCode;
+  /** The browser's key store, as {@link open} opens it. */
+  store: KeyStore;
   open: OpenForJoin;
-  /** End the browser's sign-in as `account`, which joined nothing. */
-  release: (account: CloudAccount) => Promise<unknown>;
   storage?: AccountStorage;
   pollMs?: number;
   responder?: Partial<Pick<ResponderDeps, "chainRetries" | "deliveryTimeoutMs" | "now">>;
@@ -161,8 +163,10 @@ export class JoinPhone {
   private session: HubSession | null = null;
   private account: CloudAccount | null = null;
   private responder: PairingResponder | null = null;
-  /** The device this browser was in the account before the join, and the key it registered with, read as the code is used. */
-  private before: { device: string | null; signKey: string | null } | null = null;
+  /** What this browser was as the person said Join: read before anything of it changes. */
+  private before: BeforeJoin | null = null;
+  /** Every account opened for this join, the ones that failed halfway too. */
+  private readonly opened: JoinOpened[] = [];
   private expiry: ReturnType<typeof setTimeout> | null = null;
   /** The hub said it takes no codes while this phone waited. */
   private off = false;
@@ -212,7 +216,7 @@ export class JoinPhone {
   stop(): void {
     this.stopped = true;
     this.quiet();
-    this.account?.stopSession();
+    this.stopOpened();
     forgetJoinCode(this.deps.code);
   }
 
@@ -230,7 +234,8 @@ export class JoinPhone {
     try {
       await work();
     } catch (error) {
-      if (!this.stopped) await this.failed(error);
+      // The page went away with the step half done: nobody to tell, and the browser is put back all the same.
+      await (this.stopped ? this.undo() : this.failed(error));
     } finally {
       this.busy = false;
     }
@@ -247,6 +252,8 @@ export class JoinPhone {
 
   private whyOf(error: unknown): JoinStop {
     if (joinCodesOff(error)) return "off";
+    // The hub's chain conflicts with the one this browser verified, or does not verify (one of a newer version is not judged).
+    if ((error instanceof AccountError && error.kind === "fork") || (error instanceof ChainError && error.kind !== "version")) return "mismatch";
     if (!(error instanceof HubApiError)) return "refused";
     if (error.status === 404 && error.code === "join_code_invalid") return "invalid";
     // The link's secret made no token the hub takes: as good as a code that does not work.
@@ -264,21 +271,40 @@ export class JoinPhone {
     this.set({ kind: "joining", trouble: null });
     this.session ??= await redeemJoinCode(this.deps.api, await joinToken(this.deps.code));
     if (this.stopped) return;
-    this.account ??= await this.register(this.session);
-    // Opened after the page went away: it stops with it.
-    if (this.stopped) return this.account.stopSession();
+    this.before ??= await BeforeJoin.read(this.session.account, this.deps.store, this.storage);
+    if (this.stopped) return;
+    this.account ??= await this.register(this.session, this.before);
+    if (this.stopped) return;
     const account = this.account;
     if (account.refusal) return this.end("cancelled");
     if (!(await isAccountOf(account, this.deps.code))) return this.end("mismatch");
     this.pair(account, await joinPairingCode(this.deps.code), await deviceFingerprint(account.keys.signPublic, account.noiseKeys.publicKey));
   }
 
+  private get storage(): AccountStorage {
+    return this.deps.storage ?? defaultStorage();
+  }
+
   /** This phone as a new device of the account. Taken again after a device was registered, it opens that one. */
-  private register(session: HubSession): Promise<CloudAccount> {
-    const storage = this.deps.storage ?? defaultStorage();
-    const now = readFrom(storage, deviceKey(session.account));
-    this.before ??= { device: now, signKey: readFrom(storage, deviceSignKey(session.account)) };
-    return this.deps.open(session, { newDevice: now === this.before.device });
+  private async register(session: HubSession, before: BeforeJoin): Promise<CloudAccount> {
+    try {
+      return await this.deps.open(session, {
+        newDevice: { insteadOf: before.device },
+        opening: (account, life) => {
+          this.opened.push({ account, life });
+          // The page went away meanwhile: it stops with it.
+          if (this.stopped) account.stopSession();
+        },
+      });
+    } catch (error) {
+      // Half open, it renews and follows nothing.
+      this.stopOpened();
+      throw error;
+    }
+  }
+
+  private stopOpened(): void {
+    for (const { account } of this.opened) account.stopSession();
   }
 
   private pair(account: CloudAccount, code: string, fingerprint: string): void {
@@ -329,9 +355,11 @@ export class JoinPhone {
         off();
         account.pairing = false;
         const session = { ...account.session };
-        account.stopSession();
+        this.stopOpened();
         forgetJoinCode(this.deps.code);
         this.set({ kind: "joined", session });
+        // What this browser was signed in as, and an earlier try's: this phone is in, in their place.
+        void this.logOut([this.before?.session?.token, ...this.opened.map((o) => o.account.session.token)].filter((token) => token !== session.token));
       } else if (s.kind === "failed") {
         off();
         void this.end(this.stopOf(account, s));
@@ -349,29 +377,30 @@ export class JoinPhone {
     return lapsed.includes(s.cause) ? "lapsed" : "unfinished";
   }
 
-  /** The device registered for this join is none of the browser's: it is again the one it was, if any. */
-  private forget(account: CloudAccount): void {
-    const storage = this.deps.storage ?? defaultStorage();
-    const { before } = this;
-    if (!before || before.device === account.deviceId) return;
-    forgetDeviceIdIn(storage, account.account, account.deviceId);
-    if (before.device === null) return;
-    writeTo(storage, deviceKey(account.account), before.device);
-    if (before.signKey !== null) writeTo(storage, deviceSignKey(account.account), before.signKey);
-  }
-
-  /** The join ends with this phone outside: the sign-in the code gave it is let go of, and then it is said why. */
+  /**
+   * The join ends with this phone outside, at whatever step: it is said why,
+   * the browser is again what it was before Join, and the sign-ins the code
+   * gave it end at the hub.
+   */
   private async end(why: JoinStop, error?: unknown): Promise<void> {
     if (this.stopped || this.state.kind === "stopped" || this.state.kind === "joined") return;
     this.quiet();
-    const { account, session } = this;
+    this.stopOpened();
     this.account = null;
     this.responder = null;
     if (error !== undefined) console.warn(`join: ${why}:`, error);
     this.set({ kind: "stopped", why, ...(error === undefined ? {} : { error }) });
     forgetJoinCode(this.deps.code);
-    if (account) this.forget(account);
-    if (account) await this.deps.release(account).catch((e: unknown) => console.warn("join: could not end the sign-in:", e));
-    else if (session) await this.deps.api.logout(session.token).catch(() => undefined);
+    await this.undo();
+  }
+
+  private async undo(): Promise<void> {
+    await this.before?.putBack(this.opened).catch((e: unknown) => console.warn("join: this browser could not be put back as it was:", e));
+    await this.logOut([this.session?.token, ...this.opened.map((o) => o.account.session.token)]);
+  }
+
+  /** End these sessions at the hub, as far as it can be reached. */
+  private async logOut(tokens: (string | undefined)[]): Promise<void> {
+    await Promise.all([...new Set(tokens)].map((token) => (token ? this.deps.api.logout(token).catch(() => undefined) : undefined)));
   }
 }
