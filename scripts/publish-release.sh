@@ -38,6 +38,7 @@
 #   6. checks that .../releases/latest/download/latest.json is now this file.
 #
 #   scripts/publish-release.sh <version> --server <dir> [--desktop <dir> [--desktop-linux <dir>]]
+#                              [--notarised-dmg <sha256>]
 #                              [--manifest-from <tag> | --no-manifest]
 #                              [--verify-pubkey <file>] [--dry-run [--local-only]]
 #                              [--sums-out <file>] [--sums-expected <file>]
@@ -57,6 +58,12 @@
 #                    Droppen-<x.y.z>-linux-sources.tar. Once a published
 #                    latest.json offers the AppImages, --desktop without it is
 #                    refused: AppImage installs would find no update again
+#   --notarised-dmg  with --desktop off a Mac, where nothing can ask Gatekeeper:
+#                    the sha256 of the DMG that `stapler validate` and `spctl`
+#                    accepted on a Mac (release.yml's release job puts it out).
+#                    The DMG must be that very file, and its ticket is read by
+#                    scripts/dmg-ticket.mjs. On a Mac, stapler checks it here,
+#                    and it must be that file too when this is given
 #   --manifest-from  without --desktop, when the latest release has no
 #                    latest.json: carry this release's
 #   --no-manifest    without --desktop: publish no latest.json; refused once
@@ -134,11 +141,13 @@ VERIFY_TAG=0
 SUMS_OUT=""
 SUMS_EXPECTED=""
 VERIFY_PUBKEY=""
+NOTARISED_DMG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --server) SERVER=${2:?--server needs a directory}; shift 2 ;;
     --desktop) DESKTOP=${2:?--desktop needs a directory}; shift 2 ;;
     --desktop-linux) DESKTOP_LINUX=${2:?--desktop-linux needs a directory}; shift 2 ;;
+    --notarised-dmg) NOTARISED_DMG=${2:?--notarised-dmg needs a sha256}; shift 2 ;;
     --manifest-from) MANIFEST_FROM=${2:?--manifest-from needs a tag}; shift 2 ;;
     --no-manifest) NO_MANIFEST=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -172,10 +181,12 @@ fi
 if [ "$PRERELEASE" = 1 ] && { [ -n "$DESKTOP" ] || [ -n "$MANIFEST_FROM" ]; }; then
   die "$VERSION is a prerelease: it never becomes the latest release, so it carries neither the desktop app's update nor latest.json"
 fi
-# The desktop files' checks include the DMG's notarisation ticket (stapler),
-# which only a Mac can read.
-if [ -n "$DESKTOP" ] && [ "$(uname -s)" != Darwin ]; then
-  die "--desktop needs a Mac: the DMG's notarisation ticket is checked with xcrun stapler"
+# Only a Mac can ask whether Gatekeeper accepts the DMG. Anywhere else, the
+# caller names the file a Mac accepted.
+[ -z "$NOTARISED_DMG" ] || [ -n "$DESKTOP" ] || die "--notarised-dmg is for the DMG of --desktop"
+[ -z "$NOTARISED_DMG" ] || [[ "$NOTARISED_DMG" =~ ^[0-9a-f]{64}$ ]] || die "--notarised-dmg $NOTARISED_DMG is not a sha256"
+if [ -n "$DESKTOP" ] && [ -z "$NOTARISED_DMG" ] && ! on_mac; then
+  die "--desktop needs a Mac, whose stapler checks the DMG's notarisation, or --notarised-dmg with the sha256 of the DMG a Mac accepted"
 fi
 
 REPO_PUBLIC=${DROPPEN_RELEASE_REPO:-getdroppen/droppen}
@@ -238,6 +249,16 @@ older() {
     if ((10#${a[i]} > 10#${b[i]})); then return 1; fi
   done
   return 1
+}
+
+# Whether DMG $1 carries its notarisation ticket: as macOS sees it, or off a
+# Mac as the file says (scripts/dmg-ticket.mjs, whose reason goes to stderr).
+dmg_ticket() {
+  if on_mac; then
+    xcrun stapler validate "$1" >/dev/null 2>&1
+  else
+    node "$ROOT/scripts/dmg-ticket.mjs" "$1"
+  fi
 }
 
 size_of() { wc -c <"$1" | tr -d ' '; }
@@ -390,7 +411,12 @@ if [ -n "$DESKTOP" ]; then
   done
   [ -z "$(ls "$DESKTOP"/E2E-TEST-BUILD.txt 2>/dev/null)" ] || die "$DESKTOP is an end-to-end test build: never published"
   # What desktop/notarise.sh left: a signed, notarised DMG with its ticket.
-  xcrun stapler validate "$DMG" >/dev/null 2>&1 \
+  if [ -n "$NOTARISED_DMG" ]; then
+    [ "$(shasum -a 256 "$DMG" | awk '{ print $1 }')" = "$NOTARISED_DMG" ] \
+      || die "$DMG is not the DMG whose notarisation was checked on a Mac (--notarised-dmg $NOTARISED_DMG)"
+    echo "ok: $(basename "$DMG") is the file a Mac's stapler and Gatekeeper accepted ($NOTARISED_DMG)"
+  fi
+  dmg_ticket "$DMG" \
     || die "$DMG has no stapled notarisation ticket: run desktop/notarise.sh first (desktop/SIGNING.md)"
   [ "$(json_field "$UPDATER/latest.json" version)" = "$PLAIN" ] \
     || die "$UPDATER/latest.json announces $(json_field "$UPDATER/latest.json" version), not $PLAIN"
@@ -580,11 +606,8 @@ if [ -n "$CARRY_APPS_FROM" ]; then
       mkdir -p "$WORK/carried"
       gh release download "$CARRY_APPS_FROM" --repo "$REPO_PUBLIC" --pattern "$DMGS" --dir "$WORK/carried" \
         || die "cannot download $DMGS from $CARRY_APPS_FROM"
-      if [ -n "$MANIFEST" ] && [ "$(uname -s)" = Darwin ]; then
-        xcrun stapler validate "$WORK/carried/$DMGS" >/dev/null 2>&1 \
-          || die "$CARRY_APPS_FROM's $DMGS has no stapled notarisation ticket"
-      elif [ -n "$MANIFEST" ]; then
-        echo "WARNING: not on a Mac, so $DMGS's notarisation ticket is not checked (it was when $CARRY_APPS_FROM was published)"
+      if [ -n "$MANIFEST" ]; then
+        dmg_ticket "$WORK/carried/$DMGS" || die "$CARRY_APPS_FROM's $DMGS has no stapled notarisation ticket"
       fi
       DESKTOP_ASSETS=("$WORK/carried/$DMGS")
       echo "ok: $CARRY_APPS_FROM's $DMGS goes on $VERSION unchanged"

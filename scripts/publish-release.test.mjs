@@ -126,6 +126,50 @@ const [tool, verb, file] = process.argv.slice(2);
 process.exit(tool === "stapler" && verb === "validate" && fs.readFileSync(file, "utf8").includes("stapled") ? 0 : 65);
 `;
 
+/**
+ * A signed and stapled disk image holding `data`, as scripts/dmg-ticket.mjs
+ * reads one: the data, a signature (code directory, certificate signature,
+ * ticket) and the trailer. `without` leaves one of the three blobs out;
+ * `ticketFor` staples the ticket of another code directory.
+ */
+function dmgImage(data, { without = "", ticketFor = null } = {}) {
+  const bytes = Buffer.from(data);
+  const blob = (magic, body) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(magic, 0);
+    head.writeUInt32BE(8 + body.length, 4);
+    return Buffer.concat([head, body]);
+  };
+  const directory = Buffer.alloc(36);
+  directory.writeUInt32BE(44, 8); // where its hash is, from the blob's start
+  directory.writeUInt32BE(1, 20); // one of them
+  directory.writeUInt32BE(bytes.length, 24); // of everything before the signature
+  directory[28] = 32;
+  directory[29] = 2; // SHA-256
+  const cd = blob(0xfade0c02, Buffer.concat([directory, createHash("sha256").update(bytes).digest()]));
+  const cdhash = ticketFor ?? createHash("sha256").update(cd).digest().subarray(0, 20);
+  const blobs = [
+    ["directory", 0, cd],
+    ["certificate", 0x10000, blob(0xfade0b01, Buffer.from("a certificate's signature"))],
+    ["ticket", 0x10002, blob(0xfade0b01, Buffer.concat([Buffer.from("s8ch"), cdhash]))],
+  ].filter(([name]) => name !== without);
+  const index = Buffer.alloc(12 + blobs.length * 8);
+  let at = index.length;
+  blobs.forEach(([, slot, body], i) => {
+    index.writeUInt32BE(slot, 12 + i * 8);
+    index.writeUInt32BE(at, 16 + i * 8);
+    at += body.length;
+  });
+  index.writeUInt32BE(0xfade0cc0, 0);
+  index.writeUInt32BE(at, 4);
+  index.writeUInt32BE(blobs.length, 8);
+  const trailer = Buffer.alloc(512);
+  trailer.write("koly", 0);
+  trailer.writeBigUInt64BE(BigInt(bytes.length), 296);
+  trailer.writeBigUInt64BE(BigInt(at), 304);
+  return Buffer.concat([bytes, index, ...blobs.map(([, , body]) => body), trailer]);
+}
+
 const FAKE_UNAME = String.raw`
 process.stdout.write((process.env.FAKE_UNAME || "Darwin") + "\n");
 `;
@@ -376,6 +420,22 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("publishing a release", () => {
+  test("off a Mac: the DMG a Mac accepted goes up, and a carried one with its ticket", async () => {
+    env.FAKE_UNAME = "Linux";
+    const dmg = dmgImage("dmg 0.2.126");
+    const r = await run(["v0.2.126", "--server", serverDir("v0.2.126"), "--desktop", desktopDir("0.2.126", { dmg }), "--notarised-dmg", sha256(dmg)]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Droppen-0\.2\.126\.dmg is the file a Mac's stapler and Gatekeeper accepted/);
+    assert.match(r.stdout, /its notarisation ticket names it \(cdhash [0-9a-f]{40}\)/);
+    assert.deepEqual(readFileSync(join(filesDir, "v0.2.126", "Droppen-0.2.126.dmg")), dmg);
+    assert.equal(state().latest, "v0.2.126");
+
+    // A server-only release after it carries that DMG.
+    const next = await run(["v0.2.127", "--server", serverDir("v0.2.127")]);
+    assert.equal(next.code, 0, next.stderr);
+    assert.deepEqual(readFileSync(join(filesDir, "v0.2.127", "Droppen-0.2.126.dmg")), dmg);
+  });
+
   test("with the desktop app: a draft first, latest.json uploaded last and alone, then published as latest", async () => {
     const r = await run(["v0.2.126", "--server", serverDir("v0.2.126"), "--desktop", desktopDir("0.2.126")]);
     assert.equal(r.code, 0, r.stderr);
@@ -638,9 +698,41 @@ describe("what it refuses, before writing anything", () => {
     await refused(["v0.2.127", "--server", other], /files release-public\.sh does not make: notes\.txt/);
   });
 
-  test("--desktop off a Mac, where the DMG's ticket cannot be checked", async () => {
+  test("--desktop off a Mac, unless the caller names the DMG a Mac accepted, and it is that one with its ticket", async () => {
     env.FAKE_UNAME = "Linux";
-    await refused(["v0.2.126", "--server", serverDir("v0.2.126"), "--desktop", desktopDir("0.2.126")], /--desktop needs a Mac/);
+    const args = ["v0.2.126", "--server", serverDir("v0.2.126"), "--desktop"];
+    const desktop = desktopDir("0.2.126", { dmg: dmgImage("dmg 0.2.126") });
+    await refused([...args, desktop], /--desktop needs a Mac, .* or --notarised-dmg/);
+    await refused([...args, desktop, "--notarised-dmg", "yes"], /--notarised-dmg yes is not a sha256/);
+    await refused([...args, desktop, "--notarised-dmg", sha256("another DMG")], /is not the DMG whose notarisation was checked on a Mac/);
+    await refused(["v0.2.126", "--server", join(root, "server-v0.2.126"), "--notarised-dmg", sha256("x")], /--notarised-dmg is for the DMG of --desktop/);
+    // The file the caller names, but nothing a Mac would have accepted.
+    const flipped = dmgImage("dmg 0.2.126");
+    flipped[0] ^= 1;
+    for (const [dmg, why] of [
+      ["stapled dmg", /not a disk image/],
+      [dmgImage("dmg", { without: "ticket" }), /no stapled notarisation ticket in its signature/],
+      [dmgImage("dmg", { without: "certificate" }), /no certificate signature/],
+      [dmgImage("dmg", { without: "directory" }), /no code directory/],
+      [dmgImage("dmg", { ticketFor: Buffer.alloc(20, 7) }), /its notarisation ticket is for another file/],
+      [flipped, /its data is not what was signed/],
+    ]) {
+      writeFileSync(join(desktop, "Droppen-0.2.126.dmg"), dmg);
+      const r = await refused([...args, desktop, "--notarised-dmg", sha256(dmg)], /no stapled notarisation ticket: run desktop\/notarise\.sh/);
+      assert.match(r.stderr, why);
+    }
+  });
+
+  test("on a Mac too, a DMG that is not the one --notarised-dmg names", async () => {
+    await refused(
+      ["v0.2.126", "--server", serverDir("v0.2.126"), "--desktop", desktopDir("0.2.126"), "--notarised-dmg", sha256("another DMG")],
+      /is not the DMG whose notarisation was checked on a Mac/,
+    );
+  });
+
+  test("off a Mac, a carried DMG without its ticket", async () => {
+    env.FAKE_UNAME = "Linux";
+    await refused(["v0.2.126", "--server", serverDir("v0.2.126")], /v0\.2\.125's Droppen-0\.2\.125\.dmg has no stapled notarisation ticket/);
   });
 
   test("the desktop app's latest.json that does not verify against its archive", async () => {
