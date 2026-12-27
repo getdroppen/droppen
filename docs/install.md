@@ -159,18 +159,27 @@ yourself.
 **What stays after `--uninstall`:**
 
 - **Droppen's data, config and log folders.** `--uninstall` keeps them so
-  installing again picks them up, and prints the `rm -rf` command to delete
+  installing again picks them up, and prints an `rm -rf` command to delete
   them (sessions, local accounts, settings and this device's Droppen key — if
   you delete the data folder right away, you do not need to run
   `droppen agent unenroll` separately, though you should still remove the
-  device in *my devices* on `my.droppen.app`).
+  device in *my devices* on `my.droppen.app`). A script newer than v0.2.163
+  checks whether another Droppen instance (such as the desktop app) shares
+  these folders — or cannot check — and prints only the single-instance
+  command below in that case; older scripts always print the full-folder
+  command.
 
   **These folders are shared.** The desktop app and any other Droppen instance
   on this computer keep their sessions, accounts, settings and keys in the same
   `~/.local/share/remote-hand` and `~/.config/remote-hand`. If you use the
   desktop app here, do not run the full `rm -rf` commands below: they delete
-  its data too. Delete only `~/.local/share/remote-hand/instances/default`
-  instead. That removes this instance's Droppen keys, local login accounts,
+  its data too. Delete only this instance instead:
+
+  ```sh
+  rm -rf ~/.local/share/remote-hand/instances/default
+  ```
+
+  That removes this instance's Droppen keys, local login accounts,
   managed sessions and instance database while leaving other instances
   (including the desktop app's `instances/droppen-app`), the folders all
   instances share in `~/.local/share/remote-hand` (`accounts/`, `uploads/`

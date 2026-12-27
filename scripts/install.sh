@@ -2442,6 +2442,146 @@ warn_if_inside_droppen() {
   sleep 1
 }
 
+# Shell single-quoting for a path printed in a copy-pasteable command.
+sh_quote() {
+  sq_rest=$1
+  sq_q="'"
+  printf "'"
+  while :; do
+    case "$sq_rest" in
+      *"$sq_q"*)
+        printf "%s'\\''" "${sq_rest%%"$sq_q"*}"
+        sq_rest=${sq_rest#*"$sq_q"} ;;
+      *)
+        printf "%s'" "$sq_rest"
+        return 0 ;;
+    esac
+  done
+}
+
+# Set OTHER_INSTANCES to:
+#   "yes"     another Droppen (desktop app, another --instance, or another
+#             service found by find_others) shares these folders;
+#   "unknown" a directory could not be read or searched to check;
+#   "none"    verified no other Droppen instance is present.
+check_other_instances() {
+  OTHER_INSTANCES=none
+  oip_unknown=0
+
+  if [ -n "${OTHERS:-}" ] || [ -n "${CONFLICT:-}" ]; then
+    OTHER_INSTANCES=yes
+    return 0
+  fi
+
+  if [ ! -d "$HOME" ] || [ ! -x "$HOME" ]; then
+    oip_unknown=1
+  fi
+
+  # Desktop app footprints under $HOME (or XDG_* on Linux): catches a desktop
+  # app that is running or was installed/opened even once.
+  if [ "$OS" = macos ]; then
+    for oip_parent in \
+      "$HOME/Library" \
+      "$HOME/Library/Application Support" \
+      "$HOME/Library/Logs" \
+      "$HOME/Library/Logs/Droppen"; do
+      if [ -e "$oip_parent" ] && { ! [ -d "$oip_parent" ] || ! [ -x "$oip_parent" ]; }; then
+        oip_unknown=1
+      fi
+    done
+    for oip_path in \
+      "$HOME/Library/Application Support/app.droppen.desktop" \
+      "$HOME/Library/Application Support/app.droppen.desktop.e2e" \
+      "$HOME/Library/Logs/Droppen/desktop.log" \
+      "$HOME/Library/Logs/Droppen/server.log" \
+      "$HOME/Applications/Droppen.app"; do
+      if [ -e "$oip_path" ] || [ -L "$oip_path" ]; then
+        OTHER_INSTANCES=yes
+        return 0
+      fi
+    done
+  else
+    case "${XDG_DATA_HOME:-}" in /*) oip_xdg_data=$XDG_DATA_HOME ;; *) oip_xdg_data=$HOME/.local/share ;; esac
+    case "${XDG_STATE_HOME:-}" in /*) oip_xdg_state=$XDG_STATE_HOME ;; *) oip_xdg_state=$HOME/.local/state ;; esac
+    case "${XDG_CONFIG_HOME:-}" in /*) oip_xdg_cfg=$XDG_CONFIG_HOME ;; *) oip_xdg_cfg=$HOME/.config ;; esac
+    for oip_parent in "$oip_xdg_data" "$oip_xdg_state" "$oip_xdg_cfg" "$oip_xdg_cfg/autostart"; do
+      if [ -e "$oip_parent" ] && { ! [ -d "$oip_parent" ] || ! [ -x "$oip_parent" ]; }; then
+        oip_unknown=1
+      fi
+    done
+    for oip_path in \
+      "$oip_xdg_data/app.droppen.desktop" \
+      "$oip_xdg_data/app.droppen.desktop.e2e" \
+      "$oip_xdg_state/app.droppen.desktop" \
+      "$oip_xdg_state/app.droppen.desktop.e2e" \
+      "$oip_xdg_cfg/autostart/droppen.desktop" \
+      "$oip_xdg_cfg/autostart/droppen-e2e.desktop"; do
+      if [ -e "$oip_path" ] || [ -L "$oip_path" ]; then
+        OTHER_INSTANCES=yes
+        return 0
+      fi
+    done
+  fi
+
+  # Check searchability along $HOME/.local/share/remote-hand/instances so an
+  # unsearchable parent cannot make instances/ look absent.
+  for oip_parent in "$HOME/.local" "$HOME/.local/share"; do
+    if [ -e "$oip_parent" ] && { ! [ -d "$oip_parent" ] || ! [ -x "$oip_parent" ]; }; then
+      oip_unknown=1
+    fi
+  done
+
+  if [ -e "$DATA_DIR" ] || [ -L "$DATA_DIR" ]; then
+    if ! [ -d "$DATA_DIR" ] || ! [ -r "$DATA_DIR" ] || ! [ -x "$DATA_DIR" ]; then
+      oip_unknown=1
+    fi
+  fi
+
+  oip_inst_dir=$DATA_DIR/instances
+  if [ -e "$oip_inst_dir" ] || [ -L "$oip_inst_dir" ]; then
+    if ! [ -d "$oip_inst_dir" ] || ! [ -r "$oip_inst_dir" ] || ! [ -x "$oip_inst_dir" ] || ! ls -A "$oip_inst_dir/" >/dev/null 2>&1; then
+      oip_unknown=1
+    else
+      for oip_entry in "$oip_inst_dir"/* "$oip_inst_dir"/.[!.]* "$oip_inst_dir"/..?*; do
+        if [ -e "$oip_entry" ] || [ -L "$oip_entry" ]; then
+          oip_name=${oip_entry##*/}
+          if [ "$oip_name" != "$INSTANCE" ]; then
+            OTHER_INSTANCES=yes
+            return 0
+          fi
+        fi
+      done
+    fi
+  fi
+
+  if [ "$oip_unknown" = 1 ]; then
+    OTHER_INSTANCES=unknown
+  fi
+}
+
+# Whether a log folder holds only this instance's own logs (or does not exist).
+# Returns 1 if another instance's logs/files are present or it cannot be read.
+log_dir_only_ours() { # dir
+  ldo_dir=$1
+  [ -n "$ldo_dir" ] || return 1
+  if [ ! -e "$ldo_dir" ] && [ ! -L "$ldo_dir" ]; then
+    return 0
+  fi
+  if ! [ -d "$ldo_dir" ] || ! [ -r "$ldo_dir" ] || ! [ -x "$ldo_dir" ] || ! ls -A "$ldo_dir/" >/dev/null 2>&1; then
+    return 1
+  fi
+  for ldo_entry in "$ldo_dir"/* "$ldo_dir"/.[!.]* "$ldo_dir"/..?*; do
+    if [ -e "$ldo_entry" ] || [ -L "$ldo_entry" ]; then
+      ldo_name=${ldo_entry##*/}
+      case "$ldo_name" in
+        "$INSTANCE.log" | "$INSTANCE.err.log") ;;
+        *) return 1 ;;
+      esac
+    fi
+  done
+  return 0
+}
+
 do_uninstall() {
   check_platform
   trap uninstall_on_exit EXIT
@@ -2497,6 +2637,7 @@ do_uninstall() {
   fi
   report_others
   logs_note=$(log_paths_note)
+  check_other_instances
   say ""
   say "Droppen is uninstalled. Your data was kept, so installing again picks it up:"
   say_zh "Droppen 已卸载；数据已保留，重新安装即可继续使用："
@@ -2505,9 +2646,29 @@ do_uninstall() {
     $CONFIG_DIR
     $logs_note
 If this device joined a Droppen account, remove it on my.droppen.app too (my devices).
-To delete the data as well (sessions, accounts, settings, this device's key), run:
-    rm -rf "$DATA_DIR" "$CONFIG_DIR" "$LOG_DIR" "$OLD_LOG_DIR"
 EOF
+  case "$OTHER_INSTANCES" in
+    yes)
+      inst_q=$(sh_quote "$DATA_DIR/instances/$INSTANCE")
+      say "Another Droppen (such as the desktop app) shares these folders on this computer. To delete only this server's data without touching it, run:"
+      say_zh "这台电脑上还有别的 Droppen（例如桌面应用）在用同一个文件夹。只删这个服务器的数据、不动其它实例，请运行："
+      say "    rm -rf $inst_q" ;;
+    unknown)
+      inst_q=$(sh_quote "$DATA_DIR/instances/$INSTANCE")
+      say "Could not check whether another Droppen (such as the desktop app) shares these folders on this computer. To delete only this server's data without touching anything else, run:"
+      say_zh "无法确认这台电脑上是否还有别的 Droppen（例如桌面应用）在用同一个文件夹。为免误删，只删这个服务器的数据，请运行："
+      say "    rm -rf $inst_q" ;;
+    *)
+      purge_args="$(sh_quote "$DATA_DIR") $(sh_quote "$CONFIG_DIR")"
+      if log_dir_only_ours "$LOG_DIR"; then
+        purge_args="$purge_args $(sh_quote "$LOG_DIR")"
+      fi
+      if [ -n "$OLD_LOG_DIR" ] && [ "$OLD_LOG_DIR" != "$LOG_DIR" ] && log_dir_only_ours "$OLD_LOG_DIR"; then
+        purge_args="$purge_args $(sh_quote "$OLD_LOG_DIR")"
+      fi
+      say "To delete the data as well (sessions, accounts, settings, this device's key), run:"
+      say "    rm -rf $purge_args" ;;
+  esac
 }
 
 # `--code -`: the code from the terminal, not echoed.

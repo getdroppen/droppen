@@ -670,7 +670,7 @@ describe("install.sh locale output (LC_ALL / LC_MESSAGES / LANG)", () => {
         assert.ok(gated, `line ${i + 1} has unguarded CJK: ${line.trim()}`);
       }
     }
-    assert.equal(cjkLines.length, 8, "all 8 Chinese messages remain available for zh* locales");
+    assert.equal(cjkLines.length, 10, "all 10 Chinese messages remain available for zh* locales");
   });
 
   test("refuse_conflict, enroll, and do_uninstall emit no Chinese under en_US.UTF-8 and keep Chinese under zh_CN.UTF-8", () => {
@@ -2408,5 +2408,320 @@ describe("install.sh post-install login URL and url_encode", () => {
     assert.equal(runDoInstall({ os: "linux", fresh: false }), "xdg-open:http://127.0.0.1:8700/");
     assert.equal(runDoInstall({ os: "linux", fresh: true, noOpen: "1" }), "", "DROPPEN_NO_OPEN=1 skips browser");
     assert.equal(runDoInstall({ os: "macos", fresh: true, code: "ABC-123" }), "", "--code skips browser");
+  });
+});
+
+describe("install.sh uninstall purge hint (shared instances safety)", () => {
+  const hashFiles = (paths) => Object.fromEntries(paths.map((p) => [p, sha256(readFileSync(p))]));
+
+  const extractPurgeCommands = (stdout) =>
+    stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("rm -rf "));
+
+  const makeInstalledHome = (prefix, { os = "linux", service = "none", label = "droppen", xdgState = null } = {}) => {
+    const home = mkdtempSync(join(root, prefix));
+    const dataDir = join(home, ".local/share/remote-hand");
+    const cfgDir = join(home, ".config/remote-hand");
+    const defDir = join(dataDir, "instances/default");
+    const binDir = join(dataDir, "bin");
+    const logDir = os === "macos" ? join(home, "Library/Logs/Droppen/server") : join(xdgState ?? join(home, ".local/state"), "droppen");
+    const oldLogDir = os === "macos" ? join(home, "Library/Logs/remote-hand") : join(xdgState ?? join(home, ".local/state"), "remote-hand");
+    mkdirSync(defDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(cfgDir, { recursive: true });
+    mkdirSync(logDir, { recursive: true });
+    mkdirSync(oldLogDir, { recursive: true });
+    writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+    writeFileSync(join(defDir, "state.db"), "default-instance-db");
+    writeFileSync(join(defDir, "agent-key"), "default-secret-key");
+    writeFileSync(join(cfgDir, "state.db"), "shared-machine-state");
+    writeFileSync(
+      join(cfgDir, "droppen-install.env"),
+      `label=${label}\nservice=${service}\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n`,
+    );
+    writeFileSync(join(logDir, "default.log"), "default-new-log\n");
+    writeFileSync(join(oldLogDir, "default.log"), "default-old-log\n");
+    return { home, dataDir, cfgDir, defDir, logDir, oldLogDir };
+  };
+
+  const runUninstall = (home, { os = "linux", env = {} } = {}) =>
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        `
+          . "$1"
+          set_paths
+          OS="${os}"
+          log_dirs
+          if [ "$OS" = macos ]; then
+            LABEL=app.droppen.server
+            PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+          else
+            USER_UNIT_DIR="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+          fi
+          check_platform() { :; }
+          find_others() { OTHERS=""; CONFLICT=""; }
+          service_stop() { :; }
+          stop_instance_shims() { :; }
+          stop_instance_code_servers() { :; }
+          do_uninstall
+        `,
+        "sh",
+        libraryOfRepo(),
+      ],
+      {
+        env: { PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", ...env },
+        encoding: "utf8",
+      },
+    );
+
+  test("no other instances: prints full purge command and executing it deletes all four folders", () => {
+    for (const [os, service, label] of [
+      ["linux", "none", "droppen"],
+      ["linux", "systemd-system", "droppen-alice"],
+      ["macos", "launchd", "app.droppen.server"],
+    ]) {
+      const { home, dataDir, cfgDir, logDir, oldLogDir } = makeInstalledHome(`purge-alone-${os}-`, { os, service, label });
+      const out = runUninstall(home, { os });
+      assert.doesNotMatch(out, CJK, `${os}/${service}: no CJK under en_US.UTF-8`);
+      const cmds = extractPurgeCommands(out);
+      assert.equal(cmds.length, 1, `${os}/${service}: exactly one rm -rf command`);
+      const cmd = cmds[0];
+      assert.ok(cmd.includes(dataDir) && cmd.includes(cfgDir) && cmd.includes(logDir) && cmd.includes(oldLogDir), `${os}/${service}: full purge command: ${cmd}`);
+      assert.doesNotMatch(cmd, /instances\/default/, `${os}/${service}: full purge targets root folders`);
+
+      execFileSync("sh", ["-c", cmd], { env: { PATH: process.env.PATH, HOME: home } });
+      assert.equal(existsSync(dataDir), false, "DATA_DIR removed");
+      assert.equal(existsSync(cfgDir), false, "CONFIG_DIR removed");
+      assert.equal(existsSync(logDir), false, "LOG_DIR removed");
+      assert.equal(existsSync(oldLogDir), false, "OLD_LOG_DIR removed");
+    }
+  });
+
+  test("desktop app instance present: warns, prints only single-instance command, and executing it preserves every byte of desktop app data", () => {
+    for (const [locale, expectZh] of [
+      [{ LANG: "en_US.UTF-8" }, false],
+      [{ LANG: "zh_CN.UTF-8" }, true],
+    ]) {
+      const { home, dataDir, cfgDir, defDir, logDir, oldLogDir } = makeInstalledHome("purge-desktop-");
+      const appDir = join(dataDir, "instances/droppen-app");
+      const accountsDir = join(dataDir, "accounts");
+      const uploadsDir = join(dataDir, "uploads");
+      const apiChatsDir = join(dataDir, "api-chats");
+      for (const d of [appDir, accountsDir, uploadsDir, apiChatsDir]) mkdirSync(d, { recursive: true });
+      const preserved = [
+        join(appDir, "droppen-app.json"),
+        join(appDir, "state.db"),
+        join(appDir, "agent-key"),
+        join(accountsDir, "acct.json"),
+        join(uploadsDir, "photo.bin"),
+        join(apiChatsDir, "chat-1.json"),
+        join(cfgDir, "state.db"),
+        join(cfgDir, "droppen-install.env"),
+        join(logDir, "default.log"),
+        join(oldLogDir, "default.log"),
+      ];
+      writeFileSync(preserved[0], '{"createdBy":"app.droppen.desktop"}');
+      writeFileSync(preserved[1], "desktop-app-sessions-binary-\x00\x01\x02");
+      writeFileSync(preserved[2], "desktop-app-device-key-exact-bytes");
+      writeFileSync(preserved[3], '{"provider":"anthropic"}');
+      writeFileSync(preserved[4], "attachment-bytes-12345");
+      writeFileSync(preserved[5], '{"messages":["hello"]}');
+      const out = runUninstall(home, { env: locale });
+      // `do_uninstall` rewrites droppen-install.env (clearing service=); hash
+      // everything right before running the printed rm -rf command so we verify
+      // executing the command touches zero bytes outside instances/default.
+      const before = hashFiles(preserved);
+      if (expectZh) {
+        assert.match(out, /别的 Droppen（例如桌面应用）/);
+      } else {
+        assert.doesNotMatch(out, CJK);
+      }
+      assert.match(out, /Another Droppen \(such as the desktop app\) shares these folders/);
+      const cmds = extractPurgeCommands(out);
+      assert.equal(cmds.length, 1, "only the single-instance rm -rf command is printed");
+      const cmd = cmds[0];
+      assert.ok(cmd.includes(defDir), `command targets instances/default: ${cmd}`);
+      assert.ok(!cmd.includes(cfgDir), `command must not delete CONFIG_DIR: ${cmd}`);
+      assert.ok(!cmd.includes(logDir), `command must not delete LOG_DIR: ${cmd}`);
+      assert.ok(!cmd.includes(oldLogDir), `command must not delete OLD_LOG_DIR: ${cmd}`);
+
+      execFileSync("sh", ["-c", cmd], { env: { PATH: process.env.PATH, HOME: home } });
+      assert.equal(existsSync(defDir), false, "instances/default removed");
+      assert.deepEqual(hashFiles(preserved), before, "desktop app instance, shared folders, config, and logs are untouched byte-for-byte");
+    }
+  });
+
+  test("desktop app footprint without instances/droppen-app still triggers single-instance purge (Linux XDG and macOS)", () => {
+    // Linux: desktop app support dir under custom XDG_DATA_HOME
+    const xdgBase = mkdtempSync(join(root, "purge-xdg-app-"));
+    const linux = makeInstalledHome("purge-linux-app-foot-", { xdgState: join(xdgBase, "state") });
+    const linuxAppSupport = join(xdgBase, "data/app.droppen.desktop");
+    mkdirSync(linuxAppSupport, { recursive: true });
+    const linuxCanary = join(linux.cfgDir, "state.db");
+    const linuxBefore = hashFiles([linuxCanary]);
+    const linuxOut = runUninstall(linux.home, {
+      os: "linux",
+      env: { XDG_DATA_HOME: join(xdgBase, "data"), XDG_STATE_HOME: join(xdgBase, "state"), XDG_CONFIG_HOME: join(xdgBase, "config") },
+    });
+    const linuxCmds = extractPurgeCommands(linuxOut);
+    assert.equal(linuxCmds.length, 1);
+    assert.ok(linuxCmds[0].includes(linux.defDir) && !linuxCmds[0].includes(linux.cfgDir), linuxCmds[0]);
+    execFileSync("sh", ["-c", linuxCmds[0]], { env: { PATH: process.env.PATH, HOME: linux.home } });
+    assert.equal(existsSync(linux.defDir), false);
+    assert.deepEqual(hashFiles([linuxCanary]), linuxBefore);
+
+    // macOS: desktop app log under ~/Library/Logs/Droppen/desktop.log
+    const mac = makeInstalledHome("purge-mac-app-foot-", { os: "macos", service: "launchd", label: "app.droppen.server" });
+    const macDesktopLog = join(mac.home, "Library/Logs/Droppen/desktop.log");
+    writeFileSync(macDesktopLog, "desktop app started\n");
+    const macBefore = hashFiles([macDesktopLog, join(mac.cfgDir, "state.db")]);
+    const macOut = runUninstall(mac.home, { os: "macos" });
+    const macCmds = extractPurgeCommands(macOut);
+    assert.equal(macCmds.length, 1);
+    assert.ok(macCmds[0].includes(mac.defDir) && !macCmds[0].includes(mac.cfgDir), macCmds[0]);
+    execFileSync("sh", ["-c", macCmds[0]], { env: { PATH: process.env.PATH, HOME: mac.home } });
+    assert.equal(existsSync(mac.defDir), false);
+    assert.deepEqual(hashFiles([macDesktopLog, join(mac.cfgDir, "state.db")]), macBefore);
+  });
+
+  test("another --instance directory present: prints single-instance command and preserves every byte of sibling instance", () => {
+    const { home, dataDir, cfgDir, defDir, logDir, oldLogDir } = makeInstalledHome("purge-other-inst-");
+    const workDir = join(dataDir, "instances/work");
+    mkdirSync(workDir, { recursive: true });
+    const workState = join(workDir, "state.db");
+    const workKey = join(workDir, "agent-key");
+    writeFileSync(workState, "work-instance-state-bytes");
+    writeFileSync(workKey, "work-instance-key-bytes");
+    const preserved = [workState, workKey, join(cfgDir, "state.db"), join(logDir, "default.log"), join(oldLogDir, "default.log")];
+    const before = hashFiles(preserved);
+
+    const out = runUninstall(home);
+    assert.match(out, /Another Droppen \(such as the desktop app\) shares these folders/);
+    const cmds = extractPurgeCommands(out);
+    assert.equal(cmds.length, 1);
+    assert.ok(cmds[0].includes(defDir) && !cmds[0].includes(cfgDir), cmds[0]);
+
+    execFileSync("sh", ["-c", cmds[0]], { env: { PATH: process.env.PATH, HOME: home } });
+    assert.equal(existsSync(defDir), false, "instances/default removed");
+    assert.deepEqual(hashFiles(preserved), before, "sibling instance and shared files untouched byte-for-byte");
+  });
+
+  test("unreadable instances directory fails safe to single-instance purge (never prints full-folder rm -rf)", (t) => {
+    // Non-directory `instances` fails safe even as root.
+    const bad = makeInstalledHome("purge-bad-inst-");
+    rmSync(join(bad.dataDir, "instances"), { recursive: true, force: true });
+    writeFileSync(join(bad.dataDir, "instances"), "not-a-directory");
+    const badOut = runUninstall(bad.home);
+    assert.match(badOut, /Could not check whether another Droppen/);
+    const badCmds = extractPurgeCommands(badOut);
+    assert.equal(badCmds.length, 1);
+    assert.ok(badCmds[0].includes(bad.defDir) && !badCmds[0].includes(bad.cfgDir), badCmds[0]);
+
+    if (typeof process.getuid === "function" && process.getuid() === 0) {
+      t.skip("chmod 000 permission denial requires a non-root user");
+      return;
+    }
+
+    const { home, dataDir, cfgDir, defDir } = makeInstalledHome("purge-unreadable-");
+    const appDir = join(dataDir, "instances/droppen-app");
+    mkdirSync(appDir, { recursive: true });
+    const appFile = join(appDir, "key.bin");
+    writeFileSync(appFile, "must-survive-unreadable-check");
+    const before = hashFiles([appFile, join(cfgDir, "state.db")]);
+    const instRoot = join(dataDir, "instances");
+    chmodSync(instRoot, 0o000);
+    let out;
+    try {
+      out = runUninstall(home, { env: { LANG: "zh_CN.UTF-8" } });
+    } finally {
+      chmodSync(instRoot, 0o700);
+    }
+    assert.match(out, /Could not check whether another Droppen/);
+    assert.match(out, /无法确认这台电脑上是否还有别的 Droppen/);
+    const cmds = extractPurgeCommands(out);
+    assert.equal(cmds.length, 1);
+    assert.ok(cmds[0].includes(defDir) && !cmds[0].includes(cfgDir), cmds[0]);
+
+    execFileSync("sh", ["-c", cmds[0]], { env: { PATH: process.env.PATH, HOME: home } });
+    assert.equal(existsSync(defDir), false, "instances/default removed");
+    assert.deepEqual(hashFiles([appFile, join(cfgDir, "state.db")]), before, "unreadable sibling instance untouched byte-for-byte");
+  });
+
+  test("paths with spaces, single quotes, custom XDG_STATE_HOME, and --system quote safely and execute cleanly", () => {
+    const outer = mkdtempSync(join(root, "purge-special-"));
+    const spacedHome = join(outer, "alice's $HOME dir");
+    const spacedState = join(outer, 'my xdg\'s "state"');
+    mkdirSync(spacedHome, { recursive: true });
+    mkdirSync(spacedState, { recursive: true });
+
+    const dataDir = join(spacedHome, ".local/share/remote-hand");
+    const cfgDir = join(spacedHome, ".config/remote-hand");
+    const defDir = join(dataDir, "instances/default");
+    const appDir = join(dataDir, "instances/droppen-app");
+    const binDir = join(dataDir, "bin");
+    const logDir = join(spacedState, "droppen");
+    const oldLogDir = join(spacedState, "remote-hand");
+    for (const d of [defDir, appDir, binDir, cfgDir, logDir, oldLogDir]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+    writeFileSync(join(defDir, "state.db"), "default-db");
+    writeFileSync(join(appDir, "state.db"), "desktop-db-with-spaces");
+    writeFileSync(join(cfgDir, "state.db"), "cfg-db");
+    writeFileSync(
+      join(cfgDir, "droppen-install.env"),
+      "label=droppen-alice\nservice=systemd-system\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n",
+    );
+    writeFileSync(join(logDir, "default.log"), "new-log\n");
+    writeFileSync(join(oldLogDir, "default.log"), "old-log\n");
+
+    // 1. With desktop app present: single-instance quoted command removes only instances/default.
+    const preserved = [join(appDir, "state.db"), join(cfgDir, "state.db"), join(logDir, "default.log"), join(oldLogDir, "default.log")];
+    const before = hashFiles(preserved);
+    const sharedOut = runUninstall(spacedHome, { env: { XDG_STATE_HOME: spacedState } });
+    const sharedCmds = extractPurgeCommands(sharedOut);
+    assert.equal(sharedCmds.length, 1);
+    execFileSync("sh", ["-c", sharedCmds[0]], { env: { PATH: process.env.PATH, HOME: spacedHome } });
+    assert.equal(existsSync(defDir), false, "spaced instances/default removed");
+    assert.deepEqual(hashFiles(preserved), before, "spaced desktop app and XDG logs untouched");
+
+    // 2. Without other instances: full purge command removes spaced DATA_DIR, CONFIG_DIR, and XDG_STATE_HOME log dirs.
+    rmSync(appDir, { recursive: true, force: true });
+    mkdirSync(defDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "remote-hand-server"), "#!/bin/sh\n");
+    writeFileSync(
+      join(cfgDir, "droppen-install.env"),
+      "label=droppen-alice\nservice=systemd-system\ninstance=default\nport=8700\nversion=v9.9.9\nrestart=\n",
+    );
+    const soloOut = runUninstall(spacedHome, { env: { XDG_STATE_HOME: spacedState } });
+    const soloCmds = extractPurgeCommands(soloOut);
+    assert.equal(soloCmds.length, 1);
+    execFileSync("sh", ["-c", soloCmds[0]], { env: { PATH: process.env.PATH, HOME: spacedHome } });
+    assert.equal(existsSync(dataDir), false, "spaced DATA_DIR removed");
+    assert.equal(existsSync(cfgDir), false, "spaced CONFIG_DIR removed");
+    assert.equal(existsSync(logDir), false, "spaced XDG LOG_DIR removed");
+    assert.equal(existsSync(oldLogDir), false, "spaced XDG OLD_LOG_DIR removed");
+  });
+
+  test("shared OLD_LOG_DIR or LOG_DIR containing another instance's log is omitted from full purge command", () => {
+    const { home, dataDir, cfgDir, logDir, oldLogDir } = makeInstalledHome("purge-shared-logs-");
+    const otherOldLog = join(oldLogDir, "work.log");
+    writeFileSync(otherOldLog, "other-instance-old-log-bytes\n");
+    const before = hashFiles([otherOldLog]);
+
+    const out = runUninstall(home);
+    const cmds = extractPurgeCommands(out);
+    assert.equal(cmds.length, 1);
+    assert.ok(cmds[0].includes(dataDir) && cmds[0].includes(cfgDir) && cmds[0].includes(logDir), cmds[0]);
+    assert.ok(!cmds[0].includes(oldLogDir), `shared OLD_LOG_DIR must not be in purge command: ${cmds[0]}`);
+
+    execFileSync("sh", ["-c", cmds[0]], { env: { PATH: process.env.PATH, HOME: home } });
+    assert.equal(existsSync(dataDir), false, "DATA_DIR removed");
+    assert.equal(existsSync(cfgDir), false, "CONFIG_DIR removed");
+    assert.equal(existsSync(logDir), false, "unshared LOG_DIR removed");
+    assert.deepEqual(hashFiles([otherOldLog]), before, "other instance log in OLD_LOG_DIR preserved byte-for-byte");
   });
 });
