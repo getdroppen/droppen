@@ -8,9 +8,11 @@
 // Usage:
 //   pnpm --filter @droppen/web gen:og
 //   node web/scripts/gen-og.mjs [--headline "<text>"] [--subtitle "<text>"] [--out <path>]
+//     [--shots <folder with newer tour screenshots>] [--index <index.html to put the hash in>]
+// With --out, no index.html is updated unless --index names one.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +38,8 @@ const { values } = parseArgs({
     headline: { type: "string" },
     subtitle: { type: "string" },
     out: { type: "string" },
+    shots: { type: "string" },
+    index: { type: "string" },
   },
   strict: true,
 });
@@ -47,6 +51,7 @@ for (const [name, val] of Object.entries(values)) {
 const headline = (values.headline ?? DEFAULT_HEADLINE).replace(/\\n/g, "\n");
 const subtitle = values.subtitle ?? DEFAULT_SUBTITLE;
 const customOut = values.out ?? null;
+const indexPath = values.index ? resolve(process.cwd(), values.index) : customOut ? null : join(webDir, "index.html");
 const outPath = customOut ? resolve(process.cwd(), customOut) : join(webDir, "public", "og.png");
 
 const esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -54,14 +59,14 @@ const dataUri = (p, mime) => `data:${mime};base64,${readFileSync(p).toString("ba
 
 function buildHtml() {
   const fontsDir = join(webDir, "src", "fonts");
-  const tourDir = join(webDir, "public", "tour");
+  const shot = (name) => [values.shots && resolve(process.cwd(), values.shots, name), join(webDir, "public", "tour", name)].find((file) => file && existsSync(file));
   const fontFace = (family, weight, file, range) =>
     `@font-face{font-family:"${family}";font-style:normal;font-weight:${weight};src:url("${dataUri(join(fontsDir, file), "font/woff2")}") format("woff2");unicode-range:${range};}`;
   const LATIN = "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
   const LATIN_EXT = "U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF";
 
-  const desktopShot = dataUri(join(tourDir, "app-session-en-dark.webp"), "image/webp");
-  const phoneShot = dataUri(join(tourDir, "phone-needs-you-en-dark.webp"), "image/webp");
+  const desktopShot = dataUri(shot("app-session-en-dark.webp"), "image/webp");
+  const phoneShot = dataUri(shot("phone-needs-you-en-dark.webp"), "image/webp");
   const headlineHtml = headline.split("\n").map((l) => `<span>${esc(l)}</span>`).join("<br />");
   const agentsHtml = AGENTS.map((a) => `<span>${esc(a)}</span>`).join(`<span class="sep">·</span>`);
   const chipsHtml = CHIPS.map((c) => `<span class="chip">${esc(c)}</span>`).join("");
@@ -199,14 +204,13 @@ async function main() {
   writeFileSync(outPath, png);
 
   const hash = createHash("sha256").update(png).digest("hex").slice(0, 12);
-  if (!customOut) {
-    const htmlPath = join(webDir, "index.html");
-    const before = readFileSync(htmlPath, "utf8");
+  if (indexPath) {
+    const before = readFileSync(indexPath, "utf8");
     const after = before.replace(
       /https:\/\/www\.droppen\.app\/og\.png(?:\?v=[a-f0-9]{12})?/g,
       `https://www.droppen.app/og.png?v=${hash}`,
     );
-    if (after !== before) writeFileSync(htmlPath, after);
+    if (after !== before) writeFileSync(indexPath, after);
   }
 
   console.log(`${outPath}: ${w}x${h}, ${(png.length / 1024).toFixed(1)} KiB (${png.length} bytes), sha256=${hash}`);

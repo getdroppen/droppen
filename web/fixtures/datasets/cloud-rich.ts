@@ -8,6 +8,7 @@
  */
 import type { StatusState } from "@/lib/hub/streams";
 import type { MockPairingErrorPreset } from "../mock-hub";
+import type { MockServerState } from "../mock-transport";
 import { createClock, SYNTHETIC_PROJECTS } from "./common";
 import {
   createResident,
@@ -77,6 +78,10 @@ export interface CloudScenarioPreset {
    * (when its presence is `online`), backed by an in-memory `MockServer`.
    */
   readonly mainLiveConnectMs?: number;
+  /** Once live, the strip shows the main host's `relay` as the way to it; without this it goes on saying what it connects through. */
+  readonly mainLivePath?: boolean;
+  /** The main host's server once live, without its sessions (they are `hosts`'); the default workspace otherwise. */
+  readonly createMainState?: () => MockServerState;
   readonly account: string;
   readonly email: string;
   readonly emailVerified: boolean;

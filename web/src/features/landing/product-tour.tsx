@@ -78,60 +78,79 @@ export function AppWindow({ children, className }: { children: ReactNode; classN
   );
 }
 
+/**
+ * A phone at any size is the same phone. Each length in its frame is a count of
+ * `--px`, the frame's own pixel: one CSS pixel when the shell is 297px wide, and
+ * smaller or larger with the shell. A browser without container units gets CSS
+ * pixels, which are right at that size.
+ */
+const PHONE = "relative aspect-[657/1440] w-full [container-type:inline-size]";
+const PHONE_SHELL =
+  "absolute inset-0 border-[length:var(--px)] border-border-strong bg-raised shadow-[0_calc(24*var(--px))_calc(60*var(--px))_calc(-28*var(--px))_rgb(0_0_0/0.35)] [--px:1px] supports-[width:1cqw]:[--px:calc(100cqw/297)]";
+const PHONE_BUTTON = "absolute w-[calc(2*var(--px))] bg-border-strong";
+const PHONE_SCREEN = "absolute inset-[calc(6*var(--px))] overflow-hidden border-[length:var(--px)] border-border bg-bg";
+const PHONE_BAR = "relative flex h-[calc(32*var(--px))] items-center justify-between text-[length:calc(12*var(--px))] leading-none font-semibold text-fg tabular-nums";
+
 function StatusMarks({ android = false }: { android?: boolean }) {
   return (
-    <span aria-hidden="true" className="flex items-center gap-1">
-      <span className="flex items-end gap-px">
-        {[4, 6, 8, 10].map((h) => (
-          <span key={h} className="w-[3px] rounded-[1px] bg-fg" style={{ height: h }} />
+    <span aria-hidden="true" className="flex items-center gap-[calc(4*var(--px))]">
+      <span className="flex items-end gap-[var(--px)]">
+        {["h-[calc(4*var(--px))]", "h-[calc(6*var(--px))]", "h-[calc(8*var(--px))]", "h-[calc(10*var(--px))]"].map((height) => (
+          <span key={height} className={cn("w-[calc(3*var(--px))] rounded-[var(--px)] bg-fg", height)} />
         ))}
       </span>
       {android ? (
-        <svg viewBox="0 0 16 12" className="size-3 fill-fg">
+        <svg viewBox="0 0 16 12" className="size-[calc(12*var(--px))] fill-fg">
           <path d="M8 11.2 5.4 8.3a3.7 3.7 0 0 1 5.2 0L8 11.2Zm-4.4-4.9a7.4 7.4 0 0 1 8.8 0l1.2-1.4a9.4 9.4 0 0 0-11.2 0l1.2 1.4Z" />
         </svg>
       ) : (
-        <svg viewBox="0 0 16 12" className="size-3 fill-fg">
+        <svg viewBox="0 0 16 12" className="size-[calc(12*var(--px))] fill-fg">
           <path d="M8 11.2 5.4 8.3a3.7 3.7 0 0 1 5.2 0L8 11.2Zm-2.9-3.2-1-1.1a6 6 0 0 1 7.8 0l-1 1.1a4.5 4.5 0 0 0-5.8 0Zm-2-2.2-1-1.1a9 9 0 0 1 11.8 0l-1 1.1a7.5 7.5 0 0 0-9.8 0Z" />
         </svg>
       )}
-      <span className={android ? "ml-0.5 flex h-[10px] w-[6px] flex-col items-center" : "ml-1 flex h-[10px] w-[20px] items-center rounded-[3px] border border-fg p-px"}>
+      <span
+        className={
+          android
+            ? "ml-[calc(2*var(--px))] flex h-[calc(10*var(--px))] w-[calc(6*var(--px))] flex-col items-center"
+            : "ml-[calc(4*var(--px))] flex h-[calc(10*var(--px))] w-[calc(20*var(--px))] items-center rounded-[calc(3*var(--px))] border-[length:var(--px)] border-fg p-[var(--px)]"
+        }
+      >
         {android ? (
           <>
-            <span className="h-[2px] w-[3px] bg-fg" />
-            <span className="mt-px h-full w-full rounded-[1px] border border-fg p-px">
+            <span className="h-[calc(2*var(--px))] w-[calc(3*var(--px))] bg-fg" />
+            <span className="mt-[var(--px)] h-full w-full rounded-[var(--px)] border-[length:var(--px)] border-fg p-[var(--px)]">
               <span className="block h-full w-3/4 bg-fg" />
             </span>
           </>
         ) : (
-          <span className="h-full w-3/4 rounded-[1px] bg-fg" />
+          <span className="h-full w-3/4 rounded-[var(--px)] bg-fg" />
         )}
       </span>
     </span>
   );
 }
 
-/** The screen is 9:19.5, the ratio of the shots in `public/tour`. */
-function IPhone({ children, className }: { children: ReactNode; className?: string }) {
+/**
+ * The shell is a rim around a 9:19.5 screen, the ratio of the shots in
+ * `public/tour`. Given only a height, it takes its width from that ratio, so two
+ * of them fit into the tour's frame; given only a width, it fills it.
+ */
+export function IPhone({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    // The shell is its 6px rim around a 9:19.5 screen (the shots' ratio). Given only a
-    // height, a shell takes its width from that ratio, so two of them can be fitted into
-    // the tour's frame; given only a width, they fill it and keep the same proportions.
-    <div className={cn("relative aspect-[657/1440] rounded-[3rem] border border-border-strong bg-raised p-[6px] shadow-[0_24px_60px_-28px_rgb(0_0_0/0.35)] w-full", className)}>
-      <span aria-hidden="true" className="absolute top-[22%] -left-px h-[7%] w-[2px] rounded-l bg-border-strong" />
-      <span aria-hidden="true" className="absolute top-[33%] -left-px h-[11%] w-[2px] rounded-l bg-border-strong" />
-      <span aria-hidden="true" className="absolute top-[47%] -left-px h-[11%] w-[2px] rounded-l bg-border-strong" />
-      <span aria-hidden="true" className="absolute top-[36%] -right-px h-[16%] w-[2px] rounded-r bg-border-strong" />
-      <div className="absolute inset-[6px] overflow-hidden rounded-[2.6rem] border border-border bg-bg">
-        {/* The bar keeps its two ends clear of the island: the island is a share of the
-            shell's width, so a narrow shell gets a narrow island rather than one that
-            swallows the clock. */}
-        <div aria-hidden="true" className="relative flex h-8 items-center justify-between px-4 text-xs font-semibold text-fg tabular-nums">
-          <span>9:41</span>
-          <span className="absolute top-1/2 left-1/2 h-[1.1em] w-[38%] max-w-[68px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg" />
-          <StatusMarks />
+    <div className={cn(PHONE, className)}>
+      <div className={cn(PHONE_SHELL, "rounded-[calc(48*var(--px))]")}>
+        <span aria-hidden="true" className={cn(PHONE_BUTTON, "top-[22%] left-[calc(-1*var(--px))] h-[7%] rounded-l-[calc(4*var(--px))]")} />
+        <span aria-hidden="true" className={cn(PHONE_BUTTON, "top-[33%] left-[calc(-1*var(--px))] h-[11%] rounded-l-[calc(4*var(--px))]")} />
+        <span aria-hidden="true" className={cn(PHONE_BUTTON, "top-[47%] left-[calc(-1*var(--px))] h-[11%] rounded-l-[calc(4*var(--px))]")} />
+        <span aria-hidden="true" className={cn(PHONE_BUTTON, "top-[36%] right-[calc(-1*var(--px))] h-[16%] rounded-r-[calc(4*var(--px))]")} />
+        <div className={cn(PHONE_SCREEN, "rounded-[calc(41.6*var(--px))]")}>
+          <div aria-hidden="true" className={cn(PHONE_BAR, "px-[calc(16*var(--px))]")}>
+            <span>9:41</span>
+            <span className="absolute top-1/2 left-1/2 h-[1.1em] w-[calc(68*var(--px))] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg" />
+            <StatusMarks />
+          </div>
+          {children}
         </div>
-        {children}
       </div>
     </div>
   );
@@ -139,15 +158,17 @@ function IPhone({ children, className }: { children: ReactNode; className?: stri
 
 export function Android({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn("relative aspect-[657/1440] rounded-[2rem] border border-border-strong bg-raised p-[6px] shadow-[0_24px_60px_-28px_rgb(0_0_0/0.35)] w-full", className)}>
-      <span aria-hidden="true" className="absolute top-[28%] -right-px h-[14%] w-[2px] rounded-r bg-border-strong" />
-      <div className="absolute inset-[6px] overflow-hidden rounded-[1.7rem] border border-border bg-bg">
-        <div aria-hidden="true" className="relative flex h-8 items-center justify-between px-3.5 text-xs font-semibold text-fg tabular-nums">
-          <span>9:41</span>
-          <span className="absolute top-1/2 left-1/2 size-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg" />
-          <StatusMarks android />
+    <div className={cn(PHONE, className)}>
+      <div className={cn(PHONE_SHELL, "rounded-[calc(32*var(--px))]")}>
+        <span aria-hidden="true" className={cn(PHONE_BUTTON, "top-[28%] right-[calc(-1*var(--px))] h-[14%] rounded-r-[calc(4*var(--px))]")} />
+        <div className={cn(PHONE_SCREEN, "rounded-[calc(27.2*var(--px))]")}>
+          <div aria-hidden="true" className={cn(PHONE_BAR, "px-[calc(14*var(--px))]")}>
+            <span>9:41</span>
+            <span className="absolute top-1/2 left-1/2 size-[calc(7*var(--px))] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg" />
+            <StatusMarks android />
+          </div>
+          {children}
         </div>
-        {children}
       </div>
     </div>
   );
@@ -157,12 +178,12 @@ type TourScreen = {
   value: string;
   title: string;
   body: string;
-  shot: string;
   alt: string;
-  device: "app" | "phones";
-};
+} & ({ device: "app"; shot: string } | { device: "phones"; shots: readonly [iphone: string, android: string] });
 
 const ROTATE_MS = 6000;
+const CAPTION_TITLE = "text-xl leading-7 font-semibold tracking-tight text-balance cjk-wrap md:cjk-keep";
+const CAPTION_BODY = "mt-3 max-w-[44rem] text-sm leading-6 text-pretty";
 
 function Live({ index, total }: { index: number; total: number }) {
   const { t } = useTranslation();
@@ -184,7 +205,8 @@ export function ProductTour({ screens }: { screens: readonly TourScreen[] }) {
   const [held, setHeld] = useState(false);
   const reduced = usePrefersReducedMotion();
   const [away, setAway] = useState(false);
-  const [inViewRef, inView] = useIntersectionObserver({ threshold: 0.35 });
+  // With less than half of it on screen, as when the page has just opened, nobody is looking at it yet.
+  const [inViewRef, inView] = useIntersectionObserver({ threshold: 0.5 });
   const index = Math.max(
     0,
     screens.findIndex((screen) => screen.value === value),
@@ -206,29 +228,30 @@ export function ProductTour({ screens }: { screens: readonly TourScreen[] }) {
 
   const choose = (next: number) => setValue(screens[(next + screens.length) % screens.length]!.value);
   const fill = reduced ? "still" : rotating ? "running" : "paused";
-  // Fixed-height frames keep automatic rotation from moving the page under the reader.
   const stage = (
     <div ref={inViewRef} className="relative isolate min-w-0">
-      {/* Size both device types from the fixed frame so phone shells cannot stretch it. */}
-      <div className="relative grid aspect-[16/10] place-items-center lg:aspect-auto lg:h-[var(--tour-picture,44rem)]">
+      {/* The stage is the app window's size by itself: a 16:10 picture, the window's border and its
+          2rem title bar. Every screen lies over it, so nothing below moves when the screen changes.
+          Beside the captions it also stays within the window's height, `--tour-picture`. */}
+      <div className="relative mx-auto box-content aspect-[16/10] p-px pt-[calc(2rem+1px)] lg:max-w-[calc((var(--tour-picture,44rem)-2rem-2px)*1.6)]">
         {screens.map((entry, at) => (
           <Tabs.Panel
             key={entry.value}
             value={entry.value}
             keepMounted
-            className="col-start-1 row-start-1 flex size-full min-h-0 min-w-0 items-center justify-center transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 motion-reduce:transition-none"
+            className="absolute inset-0 transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 motion-reduce:transition-none"
           >
             {entry.device === "phones" ? (
               <div className="flex h-full w-full items-center justify-center gap-3 max-[22rem]:gap-2 lg:gap-6">
                 <IPhone className="h-full w-auto shrink-0">
-                  <ProductShot shot={entry.shot} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
+                  <ProductShot shot={entry.shots[0]} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
                 </IPhone>
                 <Android className="h-full w-auto shrink-0">
-                  <ProductShot shot={entry.shot} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
+                  <ProductShot shot={entry.shots[1]} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
                 </Android>
               </div>
             ) : (
-              <AppWindow className="w-full lg:h-full lg:max-w-[calc(var(--tour-picture,44rem)*1.6)]">
+              <AppWindow>
                 <ProductShot shot={entry.shot} alt={entry.alt} eager priority={at === 0} width={2560} height={1600} />
               </AppWindow>
             )}
@@ -282,10 +305,20 @@ export function ProductTour({ screens }: { screens: readonly TourScreen[] }) {
     </Tabs.List>
   );
 
+  // Above the stage, the captions of the other screens hold their room, unseen and not as text of
+  // the page: without that the longest one would push everything under it down on its turn.
   const caption = (
-    <div className="min-h-20 min-w-0">
-      <p id={`tour-${screen.value}`} className="text-xl leading-7 font-semibold tracking-tight text-balance text-fg cjk-wrap md:cjk-keep">{screen.title}</p>
-      <p className="mt-3 max-w-[44rem] text-sm leading-6 text-pretty text-muted">{screen.body}</p>
+    <div className="grid min-h-20 min-w-0">
+      <div className="col-start-1 row-start-1 min-w-0">
+        <p id={`tour-${screen.value}`} className={cn(CAPTION_TITLE, "text-fg")}>{screen.title}</p>
+        <p className={cn(CAPTION_BODY, "text-muted")}>{screen.body}</p>
+      </div>
+      {screens.map((entry) => entry !== screen && (
+        <div key={entry.value} aria-hidden="true" className="invisible col-start-1 row-start-1 min-w-0 lg:hidden">
+          <p data-text={entry.title} className={cn(CAPTION_TITLE, "before:content-[attr(data-text)]")} />
+          <p data-text={entry.body} className={cn(CAPTION_BODY, "before:content-[attr(data-text)]")} />
+        </div>
+      ))}
     </div>
   );
 
