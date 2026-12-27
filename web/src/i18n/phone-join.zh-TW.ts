@@ -32,7 +32,7 @@ export const phoneJoinZhTW: Record<string, string> = {
   "Look at both codes first: the button works in a moment.": "先看看兩邊的碼：按鈕馬上就能按。",
   "They match: add it": "一致，新增",
   "Your phone is in.": "手機已經進來了。",
-  "It opens your sessions by itself.": "它會自己開啟你的工作階段。",
+  "It opens Droppen by itself.": "它會自己開啟 Droppen。",
   "Turning it away…": "正在拒絕它…",
   "Not finished yet. Don't close this page.": "還沒完成，先別關這個頁面。",
   "This device is offline. It tries again by itself as soon as it is back.": "這台裝置斷線了。一恢復就會自動再試一次。",
@@ -75,7 +75,8 @@ export const phoneJoinZhTW: Record<string, string> = {
   "It should show this code:": "它上面應該顯示這個碼：",
   "If it does, choose “They match: add it” there. If it shows a different code, choose “Not mine”.": "如果一樣，在那邊選「一致，新增」。如果顯示的是別的碼，選「不是我的」。",
   "Keep this page open. It goes on by itself.": "讓這個頁面開著，它會自動繼續。",
-  "Opening your sessions…": "正在開啟你的工作階段…",
+  "Nothing there any more? Show a new code on that device and scan it.": "那邊什麼都沒有了？在那台裝置上重新顯示一個 QR 碼，再掃一次。",
+  "Opening Droppen…": "正在開啟 Droppen…",
   "Scan the code again": "請重新掃 QR 碼",
   "This page no longer has the code. Scan it again with this phone's camera. If it no longer works, show a new one on your other device.":
     "這個頁面已經沒有那個碼了。請用這支手機的相機再掃一次。如果掃了不管用，就在另一台裝置上顯示一個新的。",

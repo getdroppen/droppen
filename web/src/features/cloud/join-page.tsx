@@ -41,6 +41,8 @@ export interface JoinPageProps {
   open: OpenForJoin;
   /** On into the app, signed in as `session`. */
   onApp: (session: HubSession) => void;
+  /** …as the device the code has just added. */
+  onJoined: (session: HubSession) => void;
   /** To the sign-in form: the way in with an 8-digit code. */
   onSignIn: () => void;
   /** This browser's User-Agent (tests). */
@@ -144,15 +146,15 @@ interface Run {
 const newRun = (): Run => ({ phone: null, account: null, waiting: false, gone: false, codeOf: null, ended: null, kept: null });
 const keptToken = () => loadSession()?.token ?? null;
 
-function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPageProps & { code: JoinCode }) {
+function Join({ api, store, open, onApp, onJoined, onSignIn, userAgent, code }: JoinPageProps & { code: JoinCode }) {
   const { t } = useTranslation();
   const [before, setBefore] = useState<Before>({ kind: "asking" });
   const [state, setState] = useState<JoinPhoneState>({ kind: "looking", trouble: null });
   // In another app's own browser, which many people never come back to: their phone's own is where to join.
   const [here, setHere] = useState(() => inAppBrowser(userAgent) === null);
   const [declined, setDeclined] = useState(false);
-  const deps = useRef({ open, onApp });
-  deps.current = { open, onApp };
+  const deps = useRef({ open, onApp, onJoined });
+  deps.current = { open, onApp, onJoined };
 
   const wipe = useCallback(
     async (account: CloudAccount) => {
@@ -211,7 +213,7 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
         return void begin();
       }
       if (next.kind === "stopped" || next.kind === "joined") forgetJoin();
-      if (next.kind === "joined") return deps.current.onApp(next.session);
+      if (next.kind === "joined") return deps.current.onJoined(next.session);
       setState(next);
     });
     setBefore({ kind: "joining", phone });
@@ -347,7 +349,7 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
       );
     case "check":
       return state.confirmed ? (
-        <Step id="confirmed" title={t("Opening your sessions…")} busy />
+        <Step id="confirmed" title={t("Opening Droppen…")} busy />
       ) : (
         <Step id="check" title={t("Check your other device")}>
           <Text>{t("It should show this code:")}</Text>
@@ -357,10 +359,13 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
             <CircleNotchIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
             {t("Keep this page open. It goes on by itself.")}
           </p>
+          <p data-testid="join-nothing-there" className="text-xs leading-5 [overflow-wrap:anywhere] text-faint">
+            {t("Nothing there any more? Show a new code on that device and scan it.")}
+          </p>
         </Step>
       );
     case "joined":
-      return <Step id="confirmed" title={t("Opening your sessions…")} busy />;
+      return <Step id="confirmed" title={t("Opening Droppen…")} busy />;
     case "stopped":
       return stopped(state, t, instead);
   }

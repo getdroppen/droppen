@@ -316,7 +316,7 @@ export function PhoneJoinCard({
       {(state.kind === "confirm" || state.kind === "adding") && <Compare state={state} offer={offer} notMine={notMine} onDevices={onDevices} />}
       {state.kind === "added" && (
         <>
-          <Text>{t("It opens your sessions by itself.")}</Text>
+          <Text>{t("It opens Droppen by itself.")}</Text>
           <RetireReplaced account={account} link={link} added={state.device} />
           <Row>
             <button type="button" data-testid="phone-join-done" className={cn(secondary, "max-md:h-11")} onClick={onDone}>

@@ -58,6 +58,12 @@ async function checkCode(page: Page): Promise<string> {
   return code!;
 }
 
+/** The phone is in the app, on a device's sessions. */
+async function inSessions(phone: Page): Promise<void> {
+  await expect(phone.getByPlaceholder("filter title / path…")).toBeVisible({ timeout: 20_000 });
+  expect(new URL(phone.url()).pathname).toBe("/sessions");
+}
+
 /** The bytes of the secret in a join link, whose last 26 characters are its base32. */
 function secretOf(link: URL): { text: string; bytes: Buffer } {
   const text = link.hash.split("-").at(-1)!;
@@ -104,13 +110,14 @@ test("from the computer's next step to the phone in the app: three clicks, nothi
     await match.click();
 
     await card(computer, "added");
-    // In: the app, by itself, with the account's devices and this one. (No device of the preview answers the phone's page, so it opens on them; else on the main one's sessions.)
-    await expect(phone.getByRole("heading", { name: "my devices" })).toBeVisible({ timeout: 20_000 });
-    await expect(phone.getByText("3 devices", { exact: true })).toBeVisible();
+    // In: the app, by itself, on the sessions of the account's one device that runs AI. (No device of the preview answers the phone's page: none are listed.)
+    await inSessions(phone);
     const seconds = (Date.now() - started) / 1000;
     test.info().annotations.push({ type: "from the page to the phone in", description: `${seconds.toFixed(1)} s, 3 clicks` });
     console.log(`the whole way: ${seconds.toFixed(1)} s, 3 clicks, nothing typed`);
     expect(seconds).toBeLessThan(60);
+    await phone.getByRole("button", { name: "my devices" }).click();
+    await expect(phone.getByText("3 devices", { exact: true })).toBeVisible();
     await expect(computer.getByTestId("registered-devices")).toHaveCount(0);
 
     // The hub was given what is made of the secret, and never the secret; nor is it anywhere on the phone.
@@ -141,6 +148,31 @@ test("the address keeps nothing of the code: a reload says to scan again, and Ba
     // It was not used by any of that.
     await phone.goto(opened(link));
     await step(phone, "ask");
+  } finally {
+    await close();
+  }
+});
+
+test("the phone waits, and says how to go on with a new code; one scanned into the same tab lets it in, and Back goes to no join page", async ({ browser, baseURL }) => {
+  const { computer, phone, close } = await scanned(browser, baseURL!);
+  try {
+    await phone.getByTestId("join-go").click();
+    await step(phone, "check");
+    await expect(phone.getByText("Nothing there any more? Show a new code on that device and scan it.")).toBeVisible();
+    // Another code is made, which ends the first.
+    await hub(computer, "voidAll");
+    await computer.getByTestId("phone-join-again").click();
+    const next = await scan(computer);
+    await phone.evaluate((hash) => void (location.hash = hash), next.hash);
+    await step(phone, "ask");
+    expect(phone.url()).not.toContain("J1-");
+    await phone.getByTestId("join-go").click();
+    await computer.getByTestId("phone-join-match").click();
+    await inSessions(phone);
+    // (The page the first code opened is in this tab's history still.)
+    await phone.goBack();
+    await inSessions(phone);
+    await expect(phone.getByTestId("join-page")).toHaveCount(0);
   } finally {
     await close();
   }

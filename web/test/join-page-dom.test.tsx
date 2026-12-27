@@ -21,9 +21,10 @@ const { createRoot } = await import("react-dom/client");
 const { default: i18n } = await import("./i18n-all.js");
 const { JoinHub, reaches } = await import("./fake-join-codes.js");
 const { browserSeen, browserStorage, HUB_ORIGIN, pairBrowser } = await import("./fake-keys-hub.js");
-const { MemoryKeyStore } = await import("../src/lib/e2e/index.js");
+const { MemoryKeyStore, parseJoinCode } = await import("../src/lib/e2e/index.js");
 const { CloudAccount } = await import("../src/lib/hub/account.js");
-const { loadSession, saveSession } = await import("../src/lib/hub/api.js");
+const { HubApi, loadSession, saveSession } = await import("../src/lib/hub/api.js");
+const { JoinPhone } = await import("../src/lib/hub/join-phone.js");
 const { startLife } = await import("../src/lib/hub/account/life.js");
 const { captureJoin, forgetJoin, pendingJoin } = await import("../src/lib/join-boot.js");
 const { JoinPage } = await import("../src/features/cloud/join-page.js");
@@ -51,10 +52,11 @@ const requests = (hub: Hub) => hub.joins.calls.map((c) => c.request.replace("/v1
 const used = (hub: Hub) => requests(hub).includes("POST /redeem");
 
 let root: ReturnType<typeof createRoot> | null = null;
-const went: { app: HubSession[]; signIn: number } = { app: [], signIn: 0 };
+/** Where the page went on to: the app, as somebody in it already or as the device the code has just added; the sign-in form. */
+const went: { app: HubSession[]; joined: HubSession[]; signIn: number } = { app: [], joined: [], signIn: 0 };
 beforeEach(async () => {
   localStorage.clear();
-  Object.assign(went, { app: [], signIn: 0 });
+  Object.assign(went, { app: [], joined: [], signIn: 0 });
   await act(async () => void (await i18n.changeLanguage("en")));
 });
 afterEach(async () => {
@@ -75,6 +77,7 @@ async function open(hub: Hub, link: string | null, { store = new MemoryKeyStore(
         store={store}
         open={(session, opts) => CloudAccount.open(api, session, store, { origin: HUB_ORIGIN, seen: browserSeen(store), onSession: saveSession, ...opts })}
         onApp={(session) => void went.app.push(session)}
+        onJoined={(session) => void went.joined.push(session)}
         onSignIn={() => void went.signIn++}
         userAgent={userAgent}
       />,
@@ -115,11 +118,18 @@ test("whose account it is comes first, and nothing is used until Join; then the 
   assert.match(asked.fingerprint, /^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$/, "all 16 characters");
   assert.equal(window.document.activeElement, at("join-page"), "the new step has the focus, as a reader follows it");
   assert.equal(container.querySelector('[role="status"].sr-only')!.textContent, "Check your other device");
-  assert.equal(went.app.length, 0);
+  // Its other end may be gone, and cannot say so: what to do then is there from the start.
+  assert.equal(at("join-nothing-there")!.textContent, "Nothing there any more? Show a new code on that device and scan it.");
+  assert.equal(went.joined.length, 0);
   await act(async () => offer.add());
-  for (const end = Date.now() + 8_000; went.app.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
-  assert.equal(went.app.length, 1);
-  assert.equal(went.app[0]!.device, hub.registrations.at(-1));
+  for (const end = Date.now() + 8_000; went.joined.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
+  assert.equal(went.joined.length, 1);
+  assert.equal(went.joined[0]!.device, hub.registrations.at(-1));
+  assert.equal(went.app.length, 0, "as the device just added, and nothing else");
+  // What opens is for the account to say (`join-lands-dom.test.tsx`): nothing is promised of it here.
+  assert.equal(step(), "confirmed");
+  assert.equal(container.querySelector("h1")!.textContent, "Opening Droppen…");
+  assert.equal(at("join-nothing-there"), null);
   assert.equal(pendingJoin(), null, "the code is forgotten");
   assert.equal(container.querySelectorAll("input, textarea").length, 0);
   await computer.sync();
@@ -338,7 +348,7 @@ test("an account other than the code's: do not continue, said plainly, with wher
   assert.equal(container.querySelector("h1")!.textContent, "Do not continue.");
   assert.equal(at("join-tell-us")!.getAttribute("href"), "mailto:security@droppen.app");
   assert.equal(container.querySelectorAll("button").length, 0);
-  assert.equal(went.app.length, 0);
+  assert.equal(went.app.length + went.joined.length, 0);
   assert.equal(pendingJoin(), null);
   offer.close();
 });
@@ -383,7 +393,7 @@ test("codes switched off while the check code is up: said there too, and in by a
   assert.equal(at("join-check-code"), null);
   await click(at("join-use-code"));
   assert.equal(went.signIn, 1);
-  assert.equal(went.app.length, 0);
+  assert.equal(went.app.length + went.joined.length, 0);
   offer.close();
 });
 
@@ -486,6 +496,116 @@ test("…and a join that got nowhere puts it back to waiting", async () => {
   assert.ok(hub.sessions.has(token));
   await click(at("join-use-code"));
   assert.equal(went.app.at(-1)?.token, token);
+});
+
+/** When the page that waits, its tab still open, hears that its code is over: as the new code's page is at … */
+const HEARS = ["before the new code is scanned", "as the new question is up", "as the phone registers again", "as the new check code is up", "once the phone is in", "never"] as const;
+
+test("a phone that waits for a device no longer there: a new code from it, scanned, lets the phone in — with one Join, whatever became of the page that waits", async () => {
+  for (const [hears, gone] of [...HEARS.map((h) => [h, "its page shut"] as const), ["as the new question is up", "signed out, and in again"] as const]) {
+    const what = `${gone}; the first page hears of it ${hears}`;
+    const { hub, computer, offer, link } = await shown();
+    const store = new MemoryKeyStore();
+    // The first page, in a tab of its own, which the phone may put to sleep.
+    let wake: () => void = () => undefined;
+    let asleep: Promise<void> | null = null;
+    const api = new HubApi("https://hub.test", async (input, init) => {
+      await asleep;
+      return hub.fetch(String(input), init);
+    });
+    const first = new JoinPhone({
+      api,
+      store,
+      code: parseJoinCode(new URL(link).hash)!,
+      open: (session, opts) => CloudAccount.open(api, session, store, { origin: HUB_ORIGIN, seen: browserSeen(store), onSession: saveSession, ...opts }),
+      pollMs: 5,
+    });
+    await first.look();
+    await first.join();
+    await reaches(first, "check");
+    await reaches(offer, "confirm");
+    const waited = loadSession()!;
+    if (hears !== "before the new code is scanned") asleep = new Promise((resolve) => (wake = resolve));
+    const heard = async () => {
+      wake();
+      for (const end = Date.now() + 5_000; first.state.kind !== "stopped" && Date.now() < end; ) await act(async () => sleep(5));
+      assert.equal(first.state.kind, "stopped", what);
+    };
+
+    // The other device goes, and what its page says as it goes does not get through.
+    hub.gate = async (request) => {
+      if (request.startsWith("DELETE /v1/join-codes")) throw new TypeError("Failed to fetch");
+    };
+    offer.close();
+    await sleep(20);
+    hub.gate = null;
+    assert.equal(first.state.kind, "check", `${what}: it waits on, and is not told`);
+    let back = computer;
+    if (gone === "signed out, and in again") {
+      await computer.life.end();
+      back = await hub.device("tok", computer.store as Store);
+      assert.equal(back.standing, "active");
+    }
+    const next = hub.offer(back, { goneMs: 30_000 });
+    await next.start();
+    if (next.state.kind !== "waiting") throw new Error(`${what}: ${next.state.kind}`);
+    if (hears === "before the new code is scanned") await heard();
+
+    await open(hub, next.state.link, { store });
+    await reach("ask");
+    if (hears === "as the new question is up") await heard();
+    if (hears === "as the phone registers again") hub.gate = async (request) => void (request === "POST /v1/devices" && ((hub.gate = null), await heard()));
+    await click(at("join-go"));
+    await reach("check");
+    const asks = await reaches(next, "confirm");
+    assert.equal(at("join-check-code")!.dataset.code, asks.fingerprint, what);
+    if (hears === "as the new check code is up") await heard();
+    await act(async () => next.add());
+    for (const end = Date.now() + 8_000; went.joined.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
+    if (hears === "once the phone is in") await heard();
+    await act(async () => sleep(20));
+    assert.equal(went.joined.length, 1, what);
+    const session = went.joined.pop()!;
+    assert.equal(session.device, hub.registrations.at(-1), what);
+    assert.notEqual(session.device, waited.device, what);
+    assert.deepEqual(loadSession(), session, `${what}: signed in as the device that is in`);
+    assert.ok(hub.sessions.has(session.token), what);
+    assert.ok(!hub.sessions.has(waited.token), `${what}: what the first page kept is over`);
+    first.stop();
+    wake();
+    next.close();
+    await act(async () => root?.unmount());
+    localStorage.clear();
+  }
+});
+
+test("…and scanned into the very tab that waits", async () => {
+  const { hub, computer, offer, link } = await shown();
+  await open(hub, link);
+  await reach("ask");
+  await click(at("join-go"));
+  await reach("check");
+  await reaches(offer, "confirm");
+  hub.gate = async (request) => {
+    if (request.startsWith("DELETE /v1/join-codes")) throw new TypeError("Failed to fetch");
+  };
+  offer.close();
+  await sleep(20);
+  hub.gate = null;
+  const next = hub.offer(computer, { goneMs: 30_000 });
+  await next.start();
+  if (next.state.kind !== "waiting") throw new Error(next.state.kind);
+  const { hash } = new URL(next.state.link);
+  await act(async () => captureJoin({ pathname: "/join", search: "", hash }, { state: null, replaceState: () => undefined }));
+  await reach("ask");
+  await click(at("join-go"));
+  await reach("check");
+  assert.equal(at("join-check-code")!.dataset.code, (await reaches(next, "confirm")).fingerprint);
+  await act(async () => next.add());
+  for (const end = Date.now() + 8_000; went.joined.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
+  assert.equal(went.joined[0]?.device, hub.registrations.at(-1));
+  assert.deepEqual(loadSession(), went.joined[0]);
+  next.close();
 });
 
 test("offline as it opens: said, and asked again on a click — the code is still there", async () => {

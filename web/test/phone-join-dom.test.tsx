@@ -200,7 +200,7 @@ test("the whole way on the page: one click shows the code, one more adds the pho
   await click(at("phone-join-match"));
   await until(() => at("phone-join")!.dataset.state === "added", "the phone to be in");
   await act(async () => void (await reaches(phone, "joined")));
-  assert.match(container.textContent!, /Your phone is in\./);
+  assert.match(container.textContent!, /Your phone is in\.It opens Droppen by itself\./, "and of what it finds there, nothing");
   // It offered this for the first phone; from here on it is under "add a device".
   await show(<PhoneJoinRow account={account} onOpen={nothing} />);
   assert.equal(container.innerHTML, "");

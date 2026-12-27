@@ -12,6 +12,7 @@ import { isClockSkewError } from "@/lib/hub/clock-skew";
 import { hubOrigin } from "@/lib/hub/config";
 import { HubLink } from "@/lib/hub/link";
 import { startConnectionLog } from "@/lib/connection-log";
+import { isJoinPath } from "@/lib/join-boot";
 import { ChainFollower } from "@/lib/hub/follow";
 import { RelayPool } from "@/lib/hub/relays";
 import { meStore } from "@/lib/hub/me";
@@ -246,7 +247,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
 
   /** Where a signed-in session (a kept device session, or a password sign-in) goes next. */
   const proceed = useCallback(
-    async (session: HubSession, { replaceUnreadableKeys = false }: { replaceUnreadableKeys?: boolean } = {}) => {
+    async (session: HubSession, { replaceUnreadableKeys = false, joined = false }: { replaceUnreadableKeys?: boolean; joined?: boolean } = {}) => {
       const run = ++proceedRun.current;
       const stale = () => !mounted.current || proceedRun.current !== run;
       try {
@@ -360,7 +361,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         // This browser's push subscription follows its device's renewed key (§2.2 推送).
         activeCleanups.current.push(followPushRenewals(account));
         // The sign-in popup (`/link`) opens no machine: it adds one.
-        if (!isLinkPath(location.pathname)) shell.start();
+        if (!isLinkPath(location.pathname)) shell.start({ joined });
         // For diagnostics (and the acceptance harness's latency probe): the
         // page's own way to the machine in view. Exposes nothing a script in
         // this page could not already reach.
@@ -425,15 +426,19 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
   // load. The app's router would send `/` on to the sessions (and back would
   // never get past it); a navigation started here outlives that redirect.
   // The download, pricing, privacy, security and terms pages likewise.
+  // A join page this tab left for another code (a second scan) has none any
+  // more, and the app has no such page: its start, in that one's place.
   const signedIn = phase.kind !== "auth" && phase.kind !== "front";
+  const joining = phase.kind === "join";
   useEffect(() => {
     if (!signedIn) return;
     const back = () => {
       if (isFrontPath(location.pathname)) location.replace(location.pathname);
+      else if (isJoinPath(location.pathname) && !joining) goPublic(APP_PATH, { replace: true });
     };
     addEventListener("popstate", back);
     return () => removeEventListener("popstate", back);
-  }, [signedIn]);
+  }, [signedIn, joining]);
 
   const wrapScreen = (node: ReactNode) => (
     <ScreenErrorBoundary resetKey={`${phase.kind}:${pathname}`}>{node}</ScreenErrorBoundary>
@@ -452,6 +457,13 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     return wrapScreen(<UnsupportedBrowserScreen missing={support.missing} compat={compat} onTrust={compat ? trust : undefined} />);
   };
 
+  /** From a page of its own on to the app, in its place: Back does not come to it again. */
+  const toApp = (session: HubSession, opts?: { joined: boolean }) => {
+    goPublic(APP_PATH, { replace: true });
+    setPhase({ kind: "boot" });
+    void proceed(session, opts);
+  };
+
   if (onLink && noOpener) return <NoOpenerScreen />;
   switch (phase.kind) {
     case "boot":
@@ -462,11 +474,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       return wrapScreen(
         <VerifyEmailPage
           api={api}
-          onContinue={() => {
-            goPublic(APP_PATH, { replace: true });
-            setPhase({ kind: "boot" });
-            void proceed(phase.session);
-          }}
+          onContinue={() => toApp(phase.session)}
         />,
       );
     case "auth": {
@@ -502,11 +510,8 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             await e2eReadiness(await checkSupport());
             return CloudAccount.open(api, session, store, { origin, onSession: saveSession, keyReadRetryMs, ...opts });
           }}
-          onApp={(session) => {
-            goPublic(APP_PATH, { replace: true });
-            setPhase({ kind: "boot" });
-            void proceed(session);
-          }}
+          onApp={(session) => toApp(session)}
+          onJoined={(session) => toApp(session, { joined: true })}
           onSignIn={() => {
             goPublic(SIGN_IN_PATH, { replace: true });
             setPhase({ kind: "auth" });

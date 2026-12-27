@@ -870,7 +870,7 @@ test("…and with the session it kept: signed out, said as such, and another cod
   const account = await open(kept);
   assert.equal(account.refusal, "denied");
   const here = await whoIsHere({ api: hub.api(), store, code, open, wipe: async (a) => a.stopSession(), storage: browserStorage(store), kept });
-  assert.equal(here.kind, "nobody", "not stuck on a sign-in that is over");
+  assert.deepEqual(here, { kind: "nobody", waiting: null }, "not stuck on a sign-in that is over, nor sent back to it");
 });
 
 test("…and with the app open, waiting to be added: turned away once, whichever request hears it, not a pairing to start again", async () => {

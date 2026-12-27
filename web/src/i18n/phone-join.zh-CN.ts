@@ -32,7 +32,7 @@ export const phoneJoinZhCN: Record<string, string> = {
   "Look at both codes first: the button works in a moment.": "先看看两边的码：按钮马上就能按。",
   "They match: add it": "一致，添加",
   "Your phone is in.": "手机已经进来了。",
-  "It opens your sessions by itself.": "它会自己打开你的会话。",
+  "It opens Droppen by itself.": "它会自己打开 Droppen。",
   "Turning it away…": "正在拒绝它…",
   "Not finished yet. Don't close this page.": "还没完成，先别关这个页面。",
   "This device is offline. It tries again by itself as soon as it is back.": "这台设备断网了。一恢复就会自动再试一次。",
@@ -75,7 +75,8 @@ export const phoneJoinZhCN: Record<string, string> = {
   "It should show this code:": "它上面应该显示这个码：",
   "If it does, choose “They match: add it” there. If it shows a different code, choose “Not mine”.": "如果一样，在那边选「一致，添加」。如果显示的是别的码，选「不是我的」。",
   "Keep this page open. It goes on by itself.": "让这个页面开着，它会自动继续。",
-  "Opening your sessions…": "正在打开你的会话…",
+  "Nothing there any more? Show a new code on that device and scan it.": "那边什么都没有了？在那台设备上重新显示一个二维码，再扫一次。",
+  "Opening Droppen…": "正在打开 Droppen…",
   "Scan the code again": "请重新扫二维码",
   "This page no longer has the code. Scan it again with this phone's camera. If it no longer works, show a new one on your other device.":
     "这个页面已经没有那个码了。请用这部手机的相机再扫一次。如果扫了不管用，就在另一台设备上显示一个新的。",

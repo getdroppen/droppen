@@ -35,7 +35,7 @@ export const phoneJoinJa: Record<string, string> = {
   "Look at both codes first: the button works in a moment.": "先に両方のコードを見てください。ボタンはすぐに使えるようになります。",
   "They match: add it": "一致しているので追加する",
   "Your phone is in.": "スマートフォンが参加しました。",
-  "It opens your sessions by itself.": "セッションは自動的に開きます。",
+  "It opens Droppen by itself.": "Droppen は自動的に開きます。",
   "Turning it away…": "拒否しています…",
   "Not finished yet. Don't close this page.": "まだ完了していません。このページを閉じないでください。",
   "This device is offline. It tries again by itself as soon as it is back.": "このデバイスはオフラインです。つながりしだい、自動的にもう一度試します。",
@@ -79,7 +79,8 @@ export const phoneJoinJa: Record<string, string> = {
   "If it does, choose “They match: add it” there. If it shows a different code, choose “Not mine”.":
     "同じなら、そちらで「一致しているので追加する」を選んでください。違うコードなら「自分のものではない」を選んでください。",
   "Keep this page open. It goes on by itself.": "このページを開いたままにしてください。自動的に進みます。",
-  "Opening your sessions…": "セッションを開いています…",
+  "Nothing there any more? Show a new code on that device and scan it.": "もう一方のデバイスに何も表示されていませんか？そのデバイスで新しいコードを表示し、読み取ってください。",
+  "Opening Droppen…": "Droppen を開いています…",
   "Scan the code again": "コードをもう一度読み取ってください",
   "This page no longer has the code. Scan it again with this phone's camera. If it no longer works, show a new one on your other device.":
     "このページにはもうコードがありません。このスマートフォンのカメラでもう一度読み取ってください。使えない場合は、もう 1 台のデバイスに新しいコードを表示してください。",
