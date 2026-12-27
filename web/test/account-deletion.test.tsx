@@ -127,14 +127,15 @@ test("the typed address confirms only as the hub compares it: trimmed, in any ca
 test("what deleting means: gone for good, every device stops, this browser wiped — and the hub's days, if it said", () => {
   const t = (key: string, vars?: Record<string, unknown>) => key.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => String(vars?.[k] ?? ""));
   const said = deletionPoints(7, t);
-  assert.equal(said.length, 4);
+  assert.equal(said.length, 5);
   assert.match(said[0]!, /Nobody can bring any of it back — not you, not us\./);
   assert.match(said[1]!, /Every device of the account stops working at once\. To use a device that runs AI again, add it to another account\./);
   assert.match(said[2]!, /This browser forgets the account's keys now\. Your other browsers and phones are not wiped from here/);
-  assert.equal(said[3], "For 7 days, this e-mail address cannot be used to sign up again.");
-  assert.equal(deletionPoints(1, t)[3], "For a day, this e-mail address cannot be used to sign up again.");
-  assert.equal(deletionPoints(null, t)[3], "For a few days, this e-mail address cannot be used to sign up again.", "no number when the hub did not say");
-  assert.equal(deletionPoints(0, t).length, 3, "none kept: nothing to say");
+  assert.equal(said[3], "Other accounts used in this browser keep their keys.");
+  assert.equal(said[4], "For 7 days, this e-mail address cannot be used to sign up again.");
+  assert.equal(deletionPoints(1, t)[4], "For a day, this e-mail address cannot be used to sign up again.");
+  assert.equal(deletionPoints(null, t)[4], "For a few days, this e-mail address cannot be used to sign up again.", "no number when the hub did not say");
+  assert.equal(deletionPoints(0, t).length, 4, "none kept: nothing to say");
 });
 
 const methods = (over: Partial<SignInMethods> = {}): SignInMethods => ({ password: true, max: 10, passkeys: [], ...over });
@@ -219,7 +220,8 @@ test("the form: what it means, the address to type, the proof, and its button he
   const form = (m: SignInMethods, holdDays: number | null, lng = "en") =>
     draw(<DeleteAccountForm account={account()} token="dev" email="me@example.test" methods={m} webauthn={true} holdDays={holdDays} onCancel={() => undefined} />, lng);
   const html = form(methods(), 7);
-  assert.equal(html.match(/<li>/g)?.length, 4);
+  assert.equal(html.match(/<li>/g)?.length, 5);
+  assert.ok(html.includes("Other accounts used in this browser keep their keys."));
   assert.ok(html.includes("For 7 days, this e-mail address cannot be used to sign up again."));
   assert.ok(html.includes("To confirm, type the account&#x27;s e-mail address:"));
   assert.match(html, /<span class="font-mono text-fg">me@example.test<\/span>/, "the address shown, to type");

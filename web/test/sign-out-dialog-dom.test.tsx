@@ -75,6 +75,7 @@ test("the last full device: said plainly when the account has no recovery words,
   await render(<SignOutDialog account={account} onOpenChange={() => undefined} />);
   assert.ok(byTestId("sign-out-keep") && byTestId("sign-out-remove"), "both ways are offered");
   assert.match(byTestId("sign-out-remove-why")!.textContent ?? "", /The account has no recovery words/);
+  assert.equal(byTestId("sign-out-remove-others")?.textContent, "Other accounts used in this browser keep their keys.");
   await click(byTestId("sign-out-remove"));
   await settle();
   assert.deepEqual(calls, [], "the first click deletes nothing");
@@ -119,4 +120,5 @@ test("a screen that could not open the account offers the removal too, as a loca
   assert.ok(byTestId("sign-out-remove"));
   assert.equal(byTestId("sign-out-remove-why")!.getAttribute("data-why"), "unopened");
   assert.match(byTestId("sign-out-remove-why")!.textContent ?? "", /The account could not be opened, so it stays on your account's devices/);
+  assert.ok(byTestId("sign-out-remove-others"), "what it leaves alone is said here too");
 });

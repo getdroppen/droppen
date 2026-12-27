@@ -20,6 +20,7 @@ export const signOutZhCN: Record<string, string> = {
   "On a shared or borrowed device: its keys are deleted here, but it stays on your account's devices while a device's activation is held back. Remove it in my devices on another full device.":
     "适合共用或借来的设备：它在这里的密钥会被删除，但在一台设备的激活被暂缓期间，它仍留在你账号的设备列表中。请在另一台完整设备的「我的设备」里把它移除。",
   "On a shared or borrowed device: its keys are deleted here.": "适合共用或借来的设备：它在这里的密钥会被删除。",
+  "Other accounts used in this browser keep their keys.": "在这个浏览器里用过的其他账号会保留各自的密钥。",
   "This browser's keys were deleted, but it is still one of your account's devices. Remove it in my devices on another device.":
     "这个浏览器的密钥已删除，但它仍是你账号里的设备。请在另一台设备的「我的设备」里把它移除。",
   "Sign out on this browser. Its offline copies are cleared and its notifications stop. On a device of your own it stays a device of the account; on a shared one, sign out and remove it.":

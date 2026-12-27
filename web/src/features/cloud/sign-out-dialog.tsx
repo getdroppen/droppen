@@ -15,7 +15,8 @@ export type RemoveCase = SelfRemoval | "unopened";
  * What "sign out and remove this browser" does, in one line, by what this
  * device may do about the account's devices (`CloudAccount.selfRemoval`):
  * its keys go from this browser whatever it is; it takes itself off the
- * account's devices only where that takes nothing else with it.
+ * account's devices only where that takes nothing else with it. What other
+ * accounts keep in the browser is said beside it, whatever the case.
  * `recoveryWords`: whether the account has any (the chain's current key).
  */
 export function removeBrowserText(why: RemoveCase, t: T, recoveryWords = true): string {
@@ -88,6 +89,9 @@ export function SignOutDialog({ account, held, onOpenChange }: { account?: Cloud
             </button>
             <p data-testid="sign-out-remove-why" data-why={why} className="text-2xs leading-4 text-muted">
               {removeBrowserText(why, t, recoveryWords)}
+            </p>
+            <p data-testid="sign-out-remove-others" className="text-2xs leading-4 text-muted">
+              {t("Other accounts used in this browser keep their keys.")}
             </p>
           </div>
           {!confirming && (

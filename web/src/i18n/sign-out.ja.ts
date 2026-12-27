@@ -20,6 +20,7 @@ export const signOutJa: Record<string, string> = {
   "On a shared or borrowed device: its keys are deleted here, but it stays on your account's devices while a device's activation is held back. Remove it in my devices on another full device.":
     "共用や借りたデバイス向け：ここにある鍵は削除されますが、デバイスの有効化が保留されている間は、デバイスの一覧に残ります。別のフルデバイスの「マイデバイス」で削除してください。",
   "On a shared or borrowed device: its keys are deleted here.": "共用や借りたデバイス向け：ここにある鍵は削除されます。",
+  "Other accounts used in this browser keep their keys.": "このブラウザで使ったほかのアカウントの鍵は残ります。",
   "This browser's keys were deleted, but it is still one of your account's devices. Remove it in my devices on another device.":
     "このブラウザの鍵は削除されましたが、まだアカウントのデバイスです。別のデバイスの「マイデバイス」で削除してください。",
   "Sign out on this browser. Its offline copies are cleared and its notifications stop. On a device of your own it stays a device of the account; on a shared one, sign out and remove it.":
