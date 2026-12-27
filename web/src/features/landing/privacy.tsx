@@ -78,7 +78,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           items: [
             t("Your e-mail address, and when you sign in"),
             t("If you ask for a sign-in link: when it was asked for, sent and used, and the id of the device it added. This record holds no link, e-mail address, IP address or browser information, and is deleted 2 days after the link runs out"),
-            t("Changes to how you sign in, and each use of a sign-in link: what happened, when, from which device, and the passkey's name. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device we also keep how it first signed in, such as by a link or a QR code, until you delete your account"),
+            t("Changes to how you sign in (what happened, when, from which device, and the passkey's name), and when each sign-in link was used. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device that joined we also keep how it first signed in, such as by a link or a QR code, until you delete your account"),
             t("Which of your devices are online, when they connect and from which IP address"),
             t("What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to {{days}} days) and the web server in front of the Guangzhou relay do (see below)", { days: PROVIDER_LOG_DAYS }),
             t("How much data moves and when. What we store is padded to fixed sizes; live connections are not, so while our servers carry one they see its timing, its volume and the rhythm of typing in a terminal: roughly when you are working"),
@@ -142,7 +142,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
               free: PLAN_TABLE.free!.retentionDays,
               pro: PLAN_TABLE.pro!.retentionDays,
             }),
-            t("When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. The device's own record keeps that it first signed in by a QR code until you delete your account, even after you remove the device."),
+            t("When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. If that device joins your account, its own record keeps that it first signed in by a QR code until you delete your account, even after you remove the device."),
             t("An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.", { days: UNVERIFIED_ACCOUNT_DAYS }),
           ],
         }}

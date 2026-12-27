@@ -292,10 +292,10 @@ const LINES: readonly CopyRow[] = [
     "サインインリンクを依頼したとき：依頼・送信・使用の時刻と、それで追加されたデバイスの ID。この記録にはリンク、メールアドレス、IP アドレス、ブラウザの情報は含まれず、リンクの期限が切れて 2 日後に削除されます",
   ],
   [
-    "Changes to how you sign in, and each use of a sign-in link: what happened, when, from which device, and the passkey's name. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device we also keep how it first signed in, such as by a link or a QR code, until you delete your account",
-    "登录方式的变化，以及每次用掉登录链接：发生了什么、什么时候、在哪台设备上、通行密钥的名字。你的设备上显示最近 30 天的；更早的在写入下一条时删除，或随账号一起删除。每台设备还会记下它最初是怎么登录的，例如用链接或二维码，直到你删除账号",
-    "登入方式的變化，以及每次用掉登入連結：發生了什麼、什麼時候、在哪台裝置上、通行金鑰的名字。你的裝置上顯示最近 30 天的；更早的在寫入下一筆時刪除，或隨帳號一起刪除。每台裝置還會記下它最初是怎麼登入的，例如用連結或 QR 碼，直到你刪除帳號",
-    "サインイン方法の変更と、サインインリンクが使われた各回の記録（何がいつ、どのデバイスから起きたか、およびパスキーの名前）。デバイスには直近 30 日分が表示されますが、それより古い記録は次の一件が書き込まれるとき、またはアカウント削除時に削除されます。また各デバイスについて、リンクや QR コードなど最初にどの方法でサインインしたかも、アカウントを削除するまで保持します",
+    "Changes to how you sign in (what happened, when, from which device, and the passkey's name), and when each sign-in link was used. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device that joined we also keep how it first signed in, such as by a link or a QR code, until you delete your account",
+    "登录方式的变化（发生了什么、什么时候、在哪台设备上、通行密钥的名字），以及每次登录链接的使用时间。你的设备上显示最近 30 天的；更早的在写入下一条时删除，或随账号一起删除。每台加入过的设备还会记下它最初是怎么登录的，例如用链接或二维码，直到你删除账号",
+    "登入方式的變化（發生了什麼、什麼時候、在哪台裝置上、通行金鑰的名字），以及每次登入連結的使用時間。你的裝置上顯示最近 30 天的；更早的在寫入下一筆時刪除，或隨帳號一起刪除。每台加入過的裝置還會記下它最初是怎麼登入的，例如用連結或 QR 碼，直到你刪除帳號",
+    "サインイン方法の変更（何がいつ、どのデバイスから起きたか、およびパスキーの名前）と、各サインインリンクが使われた時刻。デバイスには直近 30 日分が表示されますが、それより古い記録は次の一件が書き込まれるとき、またはアカウント削除時に削除されます。参加した各デバイスについて、リンクや QR コードなど最初にどの方法でサインインしたかも、アカウントを削除するまで保持します",
   ],
   [
     "Which of your devices are online, when they connect and from which IP address",
@@ -384,10 +384,10 @@ const LINES: readonly CopyRow[] = [
     "セッションの暗号化コピー：無料プランは直近 {{free}} 日分、Pro は {{pro}} 日分を保管します。コピーに含まれるのは、最近 Droppen から開始したセッション（コマンド出力や、セッション内に現れたファイル内容・差分を含む）、セッション一覧、デバイスの状態（デバイス名、OS やバージョン、一部の設定、AI アカウントの名前・メールアドレス・使用枠など）です。対話型ターミナルもエンドツーエンドで暗号化されますが、コピーは保存されません。Droppen はこれらのコピーを開く鍵を持たず、現在これをオフにするスイッチもありません。デバイスのセッションを保存したくない場合は、そのデバイスをアカウントに追加しないでください。コピーを止めるには、そのデバイスで「設定 → アクセス → Droppen → このデバイスの接続を解除」を開いてください。そこで Droppen Hub 上の暗号化コピーも削除できます。ご自身に適用される日数はアカウントのプラン画面に表示されます。それより長くオフラインのデバイスは、そのコピーが削除されます。",
   ],
   [
-    "When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. The device's own record keeps that it first signed in by a QR code until you delete your account, even after you remove the device.",
-    "你显示让手机加入的二维码时，我们会留一条记录：由码里的秘密算出的值的带钥摘要、是哪台设备显示的、时间，以及用它登记的设备编号。记录里没有秘密、IP 地址和浏览器信息，在码过期 2 天后自动删除；删除账号时一并删除。该设备自身的记录会保留它是通过二维码首次登录的，移除设备后也还在，直到你删除账号。",
-    "你顯示讓手機加入的 QR 碼時，我們會留一筆記錄：由碼裡的秘密算出的值的帶金鑰摘要、是哪台裝置顯示的、時間，以及用它登記的裝置編號。記錄裡沒有秘密、IP 位址和瀏覽器資訊，在碼過期 2 天後自動刪除；刪除帳號時一併刪除。該裝置自身的紀錄會保留它是透過 QR 碼首次登入的，移除裝置後也還在，直到你刪除帳號。",
-    "スマートフォンを参加させる QR コードを表示すると、その記録を残します。コードの秘密から計算した値の鍵付きダイジェスト、表示したデバイス、時刻、それを使って登録したデバイスの ID です。秘密、IP アドレス、ブラウザの情報は含まれません。コードの期限が切れてから 2 日後に自動で削除され、アカウントを削除すると一緒に削除されます。デバイス自身の記録には QR コードで初めてサインインしたことが残り、そのデバイスを削除した後もアカウントを削除するまで保持されます。",
+    "When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. If that device joins your account, its own record keeps that it first signed in by a QR code until you delete your account, even after you remove the device.",
+    "你显示让手机加入的二维码时，我们会留一条记录：由码里的秘密算出的值的带钥摘要、是哪台设备显示的、时间，以及用它登记的设备编号。记录里没有秘密、IP 地址和浏览器信息，在码过期 2 天后自动删除；删除账号时一并删除。如果该设备加入了你的账号，它自身的记录会保留它是通过二维码首次登录的，移除设备后也还在，直到你删除账号。",
+    "你顯示讓手機加入的 QR 碼時，我們會留一筆記錄：由碼裡的秘密算出的值的帶金鑰摘要、是哪台裝置顯示的、時間，以及用它登記的裝置編號。記錄裡沒有秘密、IP 位址和瀏覽器資訊，在碼過期 2 天後自動刪除；刪除帳號時一併刪除。如果該裝置加入了你的帳號，它自身的紀錄會保留它是透過 QR 碼首次登入的，移除裝置後也還在，直到你刪除帳號。",
+    "スマートフォンを参加させる QR コードを表示すると、その記録を残します。コードの秘密から計算した値の鍵付きダイジェスト、表示したデバイス、時刻、それを使って登録したデバイスの ID です。秘密、IP アドレス、ブラウザの情報は含まれません。コードの期限が切れてから 2 日後に自動で削除され、アカウントを削除すると一緒に削除されます。そのデバイスがアカウントに参加すると、デバイス自身の記録には QR コードで初めてサインインしたことが残り、そのデバイスを削除した後もアカウントを削除するまで保持されます。",
   ],
   [
     "An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.",

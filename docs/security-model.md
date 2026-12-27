@@ -43,9 +43,11 @@ how to check them.
   by e-mail lets a browser register as a device; what it may read is decided by
   the chain, which a device already in the account, or your recovery words, has
   to add it to. Someone who can read your mail can therefore sign in with a link
-  and wait there, and every device of the account is told so; they cannot
-  read a session, add a passkey, or change the password without the current
-  one or one of your passkeys. A browser that signed out keeps its device keys
+  and wait there, and every device of the account is told so; while waiting for
+  confirmation, that browser can see your account and its list of devices for
+  about a day before the unconfirmed registration expires, but it cannot read a
+  session, add a passkey, or change the password without the current one or one
+  of your passkeys. A browser that signed out keeps its device keys
   and stays in the account: signed in again, by whichever way, it opens your
   sessions at once. Whoever has both that browser and your mailbox can do the
   same, so remove a browser you gave away in my devices. The token in such a
@@ -79,8 +81,8 @@ how to check them.
     its AAGUID, and the name you gave it), the plan (and the invite it came
     with, if any), and the usage it is counted on (bytes stored and
     transferred);
-  - a record of changes to how you sign in, and each use of a link sent by
-    e-mail: which change, from which device, and the passkey's name. Devices
+  - a record of changes to how you sign in (which change, from which device,
+    and the passkey's name), and when each link sent by e-mail was used. Devices
     show the last 30 days; older entries are deleted when the next one is
     written, or with your account;
   - for a sign-in link you ask for: when it was asked for, sent and used, and
@@ -97,9 +99,10 @@ how to check them.
     2 days after it ran out;
   - each device's and computer's random id and public keys, when it was
     registered and last seen, how it first signed in (such as by a link or a QR
-    code), when a computer went online or offline, which relays it is on and
-    its round trip to each (a rough location), and the version and protocol
-    features the local program declares;
+    code; kept until you delete your account for devices that joined), when a
+    computer went online or offline, which relays it is on and its round trip to
+    each (a rough location), and the version and protocol features the local
+    program declares;
   - the device chain: which devices belong to the account, which of them run
     AI, which device added which, and which computer is the account's main
     device;

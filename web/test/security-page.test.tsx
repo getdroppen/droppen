@@ -187,7 +187,8 @@ test("only what ships is described as live: the renewal is in testing, a passkey
   // On by default only for a passkey added on a full device (with PRF); the sign-up passkey only once switched on.
   assert.ok(words.includes("when you add one on a full device it does, unless you untick that (it needs a passkey that supports PRF); the passkey you signed up with does only once you switch it on"));
   assert.ok(words.includes("no app writes such a slot"));
-  assert.ok(words.includes("A record of changes to how you sign in, and that a sign-in link was used"));
+  assert.ok(words.includes("A record of changes to how you sign in (which change, from which device, and the passkey's name)"));
+  assert.ok(words.includes("and when a sign-in link was used."));
   assert.ok(words.includes("For a sign-in link or a QR code that lets a phone join"));
   assert.ok(words.includes("A passkey holds no encryption key and unlocks none: a slot only lets a device ask."));
   // No e-mail recovery, password reset or start-over exists.
@@ -199,6 +200,7 @@ test("only what ships is described as live: the renewal is in testing, a passkey
   assert.ok(words.includes("A device you already have can show a QR code for your phone's camera."));
   assert.ok(words.includes("Anyone else who scans it while it works sees your e-mail address and, if they join with it before you do, your account's list of devices until you turn them away, or for about a day if you do nothing."));
   assert.ok(words.includes("A link sent by e-mail signs in the same way, for whoever forgot the password (Hub)"));
+  assert.ok(words.includes("A browser that signed in and is still waiting for confirmation can see your account and its list of devices for about a day before the unconfirmed registration expires (Hub), but sees no session."));
   assert.ok(words.includes("Signing in alone opens no session in a new browser."));
   assert.ok(words.includes("A stolen password, passkey or mailbox"));
   assert.ok(words.includes("Without such a browser: read or delete data"));
