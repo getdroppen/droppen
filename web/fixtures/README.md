@@ -13,4 +13,5 @@ Single source of synthetic data and in-memory transport mocks used by the standa
    - Hosts: `studio-mac`, `workstation-linux`, `mini-office`
    - Emails & accounts: `*.example.test` or `*.example.com` only (e.g. `alex@example.test`, `team@example.test`)
    - Paths & projects: fictional home `/Users/alex` and projects `~/code/shop-api`, `~/code/web-app`, `~/code/docs-site`
+   - The product tour (`tour/`) has its own, since its pictures are public: the user `dev` (`dev@example.com`), the hosts `macbook`, `server` and `mini`, and projects under `/Users/dev/code`
    - Never copy real user accounts, real emails, real machine hostnames, real local paths, real session transcripts, or internal issue/infrastructure identifiers into fixtures.
