@@ -101,7 +101,11 @@ async function addHostEnrollment(
   if (opts.signal?.aborted) throw opts.signal.reason ?? new DOMException("aborted", "AbortError");
   opts.onStep?.("proof");
   const writable = typeof opts.writable === "function" ? opts.writable() : opts.writable;
-  const machine = await account.completeEnrollment(code, opts.signal, opts.pollMs, opts.keys, { writable, admin: opts.admin, confirmProved: opts.confirmProved });
+  const machine = await account.completeEnrollment(code, opts.signal, opts.pollMs, opts.keys, {
+    writable,
+    admin: opts.admin,
+    ...(opts.confirmProved ? { confirmProved: opts.confirmProved } : {}),
+  });
   opts.onStep?.("key");
   const { result } = await account.handOverMachineKey(machine.id, opts.courier);
   opts.onStep?.("hostKeys");

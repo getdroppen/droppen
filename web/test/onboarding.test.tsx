@@ -244,7 +244,8 @@ test("the one-time code counts down, says to keep this page open, and offers a n
   assert.match(fresh, /data-testid="enroll-countdown"[^>]*>The code expires in 10:00\.</);
   assert.match(fresh, /data-testid="enroll-keep-open"[^>]*>Keep this page open: it is what adds the device once the command runs there\.</);
   assert.ok(text(fresh).includes("For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line."));
-  assert.doesNotMatch(fresh, /enroll-new-code|enroll-expired/);
+  assert.doesNotMatch(fresh, /enroll-expired/);
+  assert.match(fresh, /data-testid="enroll-new-code"/);
   // Later on: less time.
   assert.match(view(waiting, at + 4 * 60_000 + 55_000), /The code expires in 5:05\./);
   assert.match(view(waiting, at + ENROLL_CODE_MS - 400), /The code expires in 0:01\./);
