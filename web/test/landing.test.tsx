@@ -517,16 +517,18 @@ test("the product showcase shows the product: three screens in their frames, in 
   // Nothing counts the screens on the page: the capsules say where the tour is, and the
   // caption says which screen it belongs to. No `01 / 03`, no `01`/`02`/`03` entries.
   assert.doesNotMatch(text(tour), /\b0\d\s*\/\s*0\d\b/, "no position counter");
-  // One screenshot per screen, in both themes, in the page's language: the app window,
-  // its split view and the phone, with the alt texts that describe them.
+  // One screenshot per frame, in both themes, in the page's language: the app window,
+  // its split view and the two phones, with the alt texts that describe them.
   const shots: Record<string, string> = {
     "app-session": "Mac 上的 Droppen：Claude Code 和 Codex 的会话列表，以及一个等你回答的会话",
     "app-split": "Mac 上的 Droppen 分成三栏：两个会话和一个终端",
     "phone-needs-you": "手机上的 Droppen：「需要你」清单，以及一个会话的提问",
+    "phone-session": "手机上的 Droppen：「需要你」清单，以及一个会话的提问",
   };
   for (const [shot, alt] of Object.entries(shots)) {
     for (const theme of ["light", "dark"] as const) {
       assert.ok(tour.includes(`src="/tour/${shot}-zh-CN-${theme}.webp" alt="${alt}"`), `${shot} (${theme}): ${alt}`);
+      assert.equal(tour.split(`/tour/${shot}-zh-CN-${theme}.webp`).length, 2, `${shot} (${theme}): once, so the two phones show the list and the question`);
     }
   }
   // The dark variant is a real picture with the same alt, not hidden from assistive

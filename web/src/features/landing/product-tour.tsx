@@ -178,10 +178,8 @@ type TourScreen = {
   value: string;
   title: string;
   body: string;
-  shot: string;
   alt: string;
-  device: "app" | "phones";
-};
+} & ({ device: "app"; shot: string } | { device: "phones"; shots: readonly [iphone: string, android: string] });
 
 const ROTATE_MS = 6000;
 const CAPTION_TITLE = "text-xl leading-7 font-semibold tracking-tight text-balance cjk-wrap md:cjk-keep";
@@ -246,10 +244,10 @@ export function ProductTour({ screens }: { screens: readonly TourScreen[] }) {
             {entry.device === "phones" ? (
               <div className="flex h-full w-full items-center justify-center gap-3 max-[22rem]:gap-2 lg:gap-6">
                 <IPhone className="h-full w-auto shrink-0">
-                  <ProductShot shot={entry.shot} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
+                  <ProductShot shot={entry.shots[0]} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
                 </IPhone>
                 <Android className="h-full w-auto shrink-0">
-                  <ProductShot shot={entry.shot} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
+                  <ProductShot shot={entry.shots[1]} alt={entry.alt} eager priority={at === 0} width={640} height={1386} />
                 </Android>
               </div>
             ) : (
