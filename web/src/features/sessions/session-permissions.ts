@@ -54,10 +54,88 @@ export function hasRejectOption(options: readonly PermissionOption[]): boolean {
   return options.some((option) => option.kind === "reject_once" || option.kind === "reject_always");
 }
 
+type Source = components["schemas"]["Source"];
+type TranslateFn = (key: string, vars?: Record<string, unknown>) => string;
+
+/**
+ * Translate only the fixed permission option labels that Droppen itself
+ * constructs for Claude Code (`allow` / `allow_always` / `deny`) and Codex
+ * (`allow` / `allow_session` / `deny`). External ACP/other sources, unknown
+ * IDs, mismatched kinds, or custom names are returned verbatim — never guessed.
+ */
+export function permissionOptionLabel(option: PermissionOption, t: TranslateFn, source?: Source): string {
+  if (source !== "claude" && source !== "codex") return option.name;
+  if (option.id === "allow" && option.kind === "allow_once" && option.name === "Allow") {
+    return t("Allow");
+  }
+  if (source === "claude" && option.id === "allow_always" && option.kind === "allow_always" && option.name === "Always allow") {
+    return t("Always allow");
+  }
+  if (source === "codex" && option.id === "allow_session" && option.kind === "allow_always" && option.name === "Allow for this session") {
+    return t("Allow for this session");
+  }
+  if (option.id === "deny" && option.kind === "reject_once" && option.name === "Deny") {
+    return t("Deny");
+  }
+  return option.name;
+}
+
+const CODEX_MCP_REASON = /^Allow (\S+) to run (\S+)$/;
+
+/**
+ * Translate known fixed permission reason strings for `claude` and `codex`;
+ * return any other source or unrecognised reason verbatim.
+ */
+export function permissionReasonText(
+  permission: Pick<SessionPermission, "reason" | "toolName">,
+  t: TranslateFn,
+  source?: Source,
+): string | null {
+  const reason = permission.reason;
+  if (!reason) return null;
+  if (source === "claude" && reason === "This command requires approval") {
+    return t("This command requires approval");
+  }
+  if (source === "codex") {
+    const match = CODEX_MCP_REASON.exec(reason);
+    if (match && permission.toolName === `${match[1]}/${match[2]}`) {
+      return t("Allow {{server}} to run {{tool}}", { server: match[1], tool: match[2] });
+    }
+  }
+  return reason;
+}
+
+/**
+ * Explain where a persistent "always allow" choice writes and what scope it
+ * covers, strictly for Droppen's known built-in Claude and Codex options.
+ * Unknown ACP/other sources return `null` rather than guessing.
+ */
+export function alwaysAllowNote(options: readonly PermissionOption[], t: TranslateFn, source?: Source): string | null {
+  if (
+    source === "claude" &&
+    options.some((o) => o.id === "allow_always" && o.kind === "allow_always" && o.name === "Always allow")
+  ) {
+    return t(
+      "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing or deleting project files until your next message starts running.",
+    );
+  }
+  if (
+    source === "codex" &&
+    options.some((o) => o.id === "allow_session" && o.kind === "allow_always" && o.name === "Allow for this session")
+  ) {
+    return t(
+      "“Allow for this session” applies only to this tool until this session's process exits or restarts, and is not saved to Codex config.",
+    );
+  }
+  return null;
+}
+
 /** Label of the option the user chose, if any. */
-export function selectedOptionName(permission: SessionPermission): string | null {
+export function selectedOptionName(permission: SessionPermission, t?: TranslateFn, source?: Source): string | null {
   if (!permission.selectedOptionId) return null;
-  return permission.options.find((option) => option.id === permission.selectedOptionId)?.name ?? permission.selectedOptionId;
+  const option = permission.options.find((o) => o.id === permission.selectedOptionId);
+  if (!option) return permission.selectedOptionId;
+  return t ? permissionOptionLabel(option, t, source) : option.name;
 }
 
 /** Whether a settled permission prompt ended in a rejection or cancellation. */

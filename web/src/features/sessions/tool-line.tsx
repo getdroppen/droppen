@@ -315,7 +315,7 @@ function DiffRows({ rows, surfaceClass }: { rows: DiffRow[]; surfaceClass: strin
         </div>
       ))}
       {hidden > 0 && (
-        <div className="px-2 py-0.5 text-faint">{t("…{{n}} more lines", { n: hidden })}</div>
+        <div className="px-2 py-0.5 text-faint">{hidden === 1 ? t("…1 more line") : t("…{{n}} more lines", { n: hidden })}</div>
       )}
     </div>
   );

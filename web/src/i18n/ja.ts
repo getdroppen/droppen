@@ -601,7 +601,7 @@ export const ja: Record<string, string> = {
   "show {{n}} subagents": "サブエージェント {{n}} 件を表示",
   "hide {{n}} subagents": "サブエージェント {{n}} 件を隠す",
   "{{n}} subagents working": "サブエージェント {{n}} 件が作業中",
-  "{{n}} subagents asking you": "サブエージェント {{n}} 件が質問中",
+  "{{n}} subagents asking you": "サブエージェント {{n}} 件が返答待ち",
   "{{n}} subagents unread": "サブエージェント {{n}} 件が未読",
   "not read yet": "未読",
   "this subagent is still running": "このサブエージェントはまだ実行中です",
@@ -1168,12 +1168,12 @@ export const ja: Record<string, string> = {
   "too many matches, only the first {{n}} are shown": "一致が多すぎるため、最初の {{n}} 件のみ表示しています",
   "working": "作業中",
   "background": "バックグラウンド",
-  "asking you": "質問中",
+  "asking you": "返答待ち",
   "{{n}} unread messages": "未読メッセージ {{n}} 件",
   "{{n}} working": "{{n}} 件のセッションが作業中",
   "1 session has background tasks": "1 件のセッションでバックグラウンドタスクが実行中",
   "{{n}} sessions have background tasks": "{{n}} 件のセッションでバックグラウンドタスクが実行中",
-  "{{n}} asking you": "{{n}} 件のセッションが質問中",
+  "{{n}} asking you": "{{n}} 件のセッションが返答待ち",
   "a session on this screen is working": "このスクリーンに作業中のセッションがあります",
   "the agent is asking you a question": "エージェントがあなたに質問しています",
   "{{n}} unread · jump to the first": "未読 {{n}} 件 · 最初へ移動",
@@ -1819,7 +1819,7 @@ export const ja: Record<string, string> = {
   "Unavailable": "現在利用不可",
   "running commands finish": "実行中のコマンドは続行",
   "Asks before editing files and before most commands": "ファイル編集や大半のコマンド実行の前に確認",
-  "Edits, moves and deletes project files without asking; asks before most other commands": "プロジェクトファイルの編集・移動・削除は自動、他の大半のコマンドは確認",
+  "Edits and deletes project files without asking; asks before most other commands": "プロジェクトファイルの編集・削除は自動、他の大半のコマンドは確認",
   "Edits files and runs commands without asking; blocks what a safety check judges risky, which can miss things": "確認せず編集・コマンドを実行、安全チェックが危険と判断した操作を止めるが見逃すこともある",
   "Explores and writes a plan; doesn't edit files directly, but commands it runs can still change them": "調査して計画を作成、ファイルは直接編集しないが実行するコマンドが変更することがある",
   "Never asks; reads files and runs what you allowed in advance, denies the rest": "確認せず、ファイル参照と事前許可された操作のみ実行し、残りは拒否",
@@ -1886,4 +1886,52 @@ export const ja: Record<string, string> = {
     "モデルが {{from}} から {{to}} に変わりました（このアカウントの一覧に {{from}} がありません）。",
   "Model changed from {{from}} to {{to}} — this account sets {{to}}.":
     "モデルが {{from}} から {{to}} に変わりました（このアカウントが {{to}} を指定しています）。",
+
+  // Offline copy upfront notice (`ui.tsx`, `cloud-app.tsx`, `first-host.tsx`, `add-computer.tsx`)
+  "Once signed in, a device that runs AI saves encrypted copies of recent sessions started through Droppen to Droppen Hub so your phone can read them while that device is offline. We cannot read them, and there is currently no switch to turn this off.":
+    "サインイン後、AI を実行できるデバイスは、Droppen 経由で開始した最近のセッションの暗号化コピーを Droppen Hub に保存し、そのデバイスがオフラインでもスマートフォンから閲覧できるようにします。当社が内容を読むことはできず、現在これをオフにするスイッチはありません。",
+  "Learn more": "詳しく見る",
+
+  // Model fallback default (`composer-controls.tsx`, `model-continuity.tsx`, `use-schedule-choice.ts`)
+  "Claude Code's own default": "Claude Code の既定",
+  "1 of the agent's models is not shown: its id looks like a credential": "エージェントのモデル 1 件は表示していません（ID が認証情報に見えるため）",
+
+  // Permission approval card & status (`permission-card.tsx`, `session-permissions.ts`, `session-attention.ts`, `attention-badges.tsx`)
+  "Allow": "許可",
+  "Always allow": "常に許可",
+  "Allow for this session": "このセッション中は許可",
+  "Deny": "拒否",
+  "This command requires approval": "このコマンドの実行には承認が必要です",
+  "Allow {{server}} to run {{tool}}": "{{server}} が {{tool}} を実行することを許可",
+  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing or deleting project files until your next message starts running.":
+    "「常に許可」は、このリクエストに対する Claude Code の提案を実行します（複数が同時に適用される場合もあります）。このプロジェクトの .claude/settings.local.json にルールを保存する、このセッションのプロセスが終了または再起動するまで対象フォルダへのアクセスを許可する、次のメッセージの実行が始まるまでプロジェクトファイルの編集・削除の確認を省く、のいずれかまたは複数です。",
+  "“Allow for this session” applies only to this tool until this session's process exits or restarts, and is not saved to Codex config.":
+    "「このセッション中は許可」はこのツールにのみ適用され、このセッションのプロセスが終了または再起動するまで有効です（Codex の設定には保存されません）。",
+  "needs approval": "承認待ち",
+  "waiting for your approval": "あなたの承認を待っています",
+  "the agent is waiting for you": "エージェントが返答を待っています",
+
+  // Singular count forms
+  "1 background subtask was interrupted": "バックグラウンドのサブタスク 1 件が中断されました",
+  "1 item": "1 件",
+  "1 unread message": "未読メッセージ 1 件",
+  "1 message queued": "キュー待ち 1 件",
+  "1 session is asking you": "1 件のセッションが返答待ち",
+  "1 session is working": "1 件のセッションが作業中",
+  "1 background task running": "バックグラウンドタスクが 1 件実行中",
+  "1 earlier input": "前の入力 1 件",
+  "1 later input": "後の入力 1 件",
+  "1 subagent": "サブエージェント 1 件",
+  "1 subagent working": "サブエージェント 1 件が作業中",
+  "1 subagent asking you": "サブエージェント 1 件が返答待ち",
+  "1 subagent unread": "サブエージェント 1 件に未読あり",
+  "…1 more line": "…残り 1 行",
+  "1 step": "1 ステップ",
+  "…1 earlier step omitted": "…前の 1 ステップを省略",
+  "1 message": "1 件のメッセージ",
+  "Delete {{name}}? Its 1 session stays readable; sending to it needs an agent with this id again.":
+    "{{name}} を削除しますか？1 件のセッションは引き続き閲覧できますが、再び送信するには同じ ID のエージェントが必要です。",
+  "1 model unpriced": "価格未設定のモデル 1 件",
+  "1 hour": "1 時間",
+  "1 notice — open {{name}} to read it": "お知らせ 1 件 · 「{{name}}」を開いて確認",
 };

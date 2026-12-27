@@ -3,8 +3,8 @@
  *
  * Each hint matches what Droppen actually passes to the CLI:
  * - Claude Code (`--permission-mode`, per
- *   https://code.claude.com/docs/en/permission-modes): `acceptEdits` edits,
- *   moves and deletes project files without asking; `auto` runs without asking
+ *   https://code.claude.com/docs/en/permission-modes): `acceptEdits` edits and
+ *   deletes project files without asking; `auto` runs without asking
  *   while a safety check blocks what it judges risky (not guaranteed); `plan`
  *   does not edit files directly, has no ExitPlanMode approval step in Droppen
  *   (`resident/spawn.rs:45`), and commands run during planning can still
@@ -25,7 +25,7 @@ type Source = components["schemas"]["Source"];
 /** English i18n keys for Claude Code's `--permission-mode` values. */
 export const CLAUDE_PERMISSION_HINTS: Readonly<Record<string, string>> = {
   default: "Asks before editing files and before most commands",
-  acceptEdits: "Edits, moves and deletes project files without asking; asks before most other commands",
+  acceptEdits: "Edits and deletes project files without asking; asks before most other commands",
   auto: "Edits files and runs commands without asking; blocks what a safety check judges risky, which can miss things",
   plan: "Explores and writes a plan; doesn't edit files directly, but commands it runs can still change them",
   dontAsk: "Never asks; reads files and runs what you allowed in advance, denies the rest",

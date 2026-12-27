@@ -27,7 +27,7 @@ import { AccountDeletedScreen, RefusedScreen, RemovedScreen, StatusScreen } from
 import { isAccountPath } from "./devices-route";
 import { deletingAccount, type HeldSession, ownsKeptSession, signInAgainToPair, wipeAccountHere } from "./sign-out";
 import { SignOutChoice, SignOutDialog } from "./sign-out-dialog";
-import { Centered, ConfirmAlert, ErrorLine, errorText, Note, Panel, primary, quiet } from "./ui";
+import { Centered, ConfirmAlert, ErrorLine, errorText, Note, OfflineCopyNote, Panel, primary, quiet } from "./ui";
 import { APP_PATH, bootRoute, frontPage, goPublic, isAuthPath, isFrontPath, publicPage, SIGN_IN_PATH, usePathname } from "@/features/landing/route";
 import { isLinkPath, LinkFlow, NoOpenerScreen, startHandshake, useNoOpener } from "@/features/link/link-popup";
 import { provideCloudParts } from "@/app/cloud-parts";
@@ -859,6 +859,7 @@ export function GenesisScreen({ account, onDone }: { account: CloudAccount; onDo
         <p className="text-xs leading-5 text-muted">
           {t("This browser now holds this account's device keys. They stay on this device and are never sent to our servers: everything you see here is decrypted on this device.")}
         </p>
+        <OfflineCopyNote />
         <p className="text-xs leading-5 text-muted">
           {t("You can add 12 recovery words now or any time later from your account settings to get back in if you lose every device.")}
         </p>
