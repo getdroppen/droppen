@@ -8,10 +8,10 @@ import { hostRefusalText } from "@/api/errors";
 import { cn } from "@/lib/cn";
 import { type EnrollCode, formatEnrollCode } from "@/lib/e2e";
 import { AccountError, type CloudAccount, v3NotWritableError } from "@/lib/hub/account";
-import { type AccountView, chainV3Writable } from "@/lib/hub/api";
+import { type AccountView, chainV3Writable, HubApiError } from "@/lib/hub/api";
 import { type DeliveryResult, linkCourier } from "@/lib/hub/deliver";
 import type { HubLink } from "@/lib/hub/link";
-import { atLimit, HOSTS_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
+import { atLimit, HOSTS_KEY, type LimitHit, limitOf, MACHINES_KEY } from "@/lib/hub/plan";
 import { CapsLabel } from "@/components/ui/caps-label";
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
@@ -22,6 +22,7 @@ import { publicHref } from "@/features/landing/route";
 import { agentHub, appHost } from "@/lib/hub/hosts";
 import { hubShell, useShellMachines } from "@/features/machines/shells";
 import { addHostByCode } from "@/features/link/add-host";
+import { clearCachedEnrollCode, getCachedEnrollCode, rememberEnrollCode } from "./enroll-code-cache";
 import { isPhone } from "./is-phone";
 import { type NewHost, partnerFor, watchNewHost } from "./onboarding";
 import { FirstMachineNote, LimitNote, useMe } from "./plan";
@@ -41,10 +42,31 @@ import { CopyButton, ErrorLine, errorText, InstallLocalPasswordNote, Note, Offli
  * the hub takes v3 entries (it gates new hosts).
  */
 
+interface PendingCodesLimit {
+  active: number;
+  limit: number;
+  retryAfterMs: number | null;
+}
+
+/** Explanation when unused setup codes occupy the remaining AI-device slots (distinct from a genuinely full device list). */
+export function pendingCodesLimitText(
+  info: PendingCodesLimit,
+  t: (key: string, vars?: Record<string, unknown>) => string,
+): string {
+  const { active, limit, retryAfterMs } = info;
+  if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    const minutes = Math.max(1, Math.ceil(retryAfterMs / 60_000));
+    return minutes === 1
+      ? t("Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). Try again in about 1 minute once they expire.", { active, limit })
+      : t("Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). Try again in about {{minutes}} minutes once they expire.", { active, limit, minutes });
+  }
+  return t("Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). They expire in a few minutes and free those slots — try again shortly.", { active, limit });
+}
+
 type AddState =
   | { kind: "starting" }
-  /** The plan's devices that run AI are all in use (or being added): nothing was started. */
-  | { kind: "limit"; hit: LimitHit }
+  /** The plan's devices that run AI are all in use, or unused setup codes hold the remaining slots. */
+  | { kind: "limit"; hit: LimitHit; pendingCodes: PendingCodesLimit | null }
   /** `deadline`: when the code runs out, by this page's clock ({@link codeDeadline}). */
   | { kind: "waiting"; code: EnrollCode; deadline: number }
   | { kind: "adding"; code: EnrollCode }
@@ -86,7 +108,16 @@ export function codeTimeLeft(deadline: number, now: number): number {
  */
 export function AddMachine(props: { account: CloudAccount; link: HubLink; origin: string; onDone: () => void }) {
   const [round, setRound] = useState(0);
-  return <AddMachineRound key={round} {...props} onNewCode={() => setRound((n) => n + 1)} />;
+  return (
+    <AddMachineRound
+      key={round}
+      {...props}
+      onNewCode={() => {
+        clearCachedEnrollCode();
+        setRound((n) => n + 1);
+      }}
+    />
+  );
 }
 
 function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account: CloudAccount; link: HubLink; origin: string; onDone: () => void; onNewCode: () => void }) {
@@ -97,32 +128,46 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
   const hubUrl = agentHub(origin);
   useEffect(() => {
     const abort = new AbortController();
+    const cacheKey = { account: account.account, deviceId: account.deviceId, origin };
     void (async () => {
+      const store = me;
+      let before = (account.chain?.hosts() ?? []).filter((m) => m.status.type === "active").length;
+      let reused = false;
       try {
         // The plan's limit of devices that run AI first (§3.8): at it, nothing is started.
         // The hub checks too (enrollments in progress count), answered below.
-        const store = me;
         const hit = await freshLimit(store, HOSTS_KEY, (error) => console.warn("cloud: /v1/me before adding a machine:", error));
         if (abort.signal.aborted) return;
-        if (hit) return setState({ kind: "limit", hit });
-        const before = (account.chain?.hosts() ?? []).filter((m) => m.status.type === "active").length;
+        if (hit) {
+          clearCachedEnrollCode();
+          return setState({ kind: "limit", hit, pendingCodes: null });
+        }
+        before = (account.chain?.hosts() ?? []).filter((m) => m.status.type === "active").length;
         // On a v3 chain the hub must take v3 entries (it gates a new host): said before a code is issued.
         const notWritable = v3NotWritableError(account.chain?.isV3, store?.view);
         if (notWritable) throw notWritable;
+        // Reuse an unexpired code already issued in this tab so leaving and coming back does not consume another slot.
+        const cached = getCachedEnrollCode(cacheKey, Date.now());
+        reused = cached !== null;
         const added = await addHostByCode(account, {
           // Read again as it is signed: on a v3 chain the hub must take v3 entries (it gates a new host).
           writable: () => chainV3Writable(store?.view),
           courier: linkCourier(link, account, undefined, hubShell()?.relays),
+          existing: cached ? { code: cached.code, expiresMs: cached.deadline } : undefined,
           onCode: (code, expiresMs) => {
-            if (!abort.signal.aborted) setState({ kind: "waiting", code, deadline: codeDeadline(Date.now(), expiresMs) });
+            const deadline = cached ? cached.deadline : codeDeadline(Date.now(), expiresMs);
+            if (!cached) rememberEnrollCode(cacheKey, code, deadline, account.life?.signal);
+            if (!abort.signal.aborted) setState({ kind: "waiting", code, deadline });
           },
           onStep: (step) => {
+            if (step === "key") clearCachedEnrollCode();
             if (!abort.signal.aborted && step === "key") {
               setState((state) => (state.kind === "waiting" ? { kind: "key", code: state.code } : state));
             }
           },
           signal: abort.signal,
         });
+        clearCachedEnrollCode();
         if (abort.signal.aborted) return;
         setState({ kind: "done", machine: added.machine, via: added.result, first: before === 0 });
         // Its usage and copy from now on.
@@ -130,13 +175,28 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
       } catch (err) {
         if (abort.signal.aborted) return;
         const hit = limitOf(err);
-        if (hit) return setState({ kind: "limit", hit });
-        if (err instanceof AccountError && err.kind === "expired") return setState({ kind: "expired" });
+        if (hit) {
+          const active = store?.plan ? (store.plan.usage.hosts ?? store.plan.usage.machines) : before;
+          const isHostLimit = hit.key === HOSTS_KEY || hit.key === MACHINES_KEY;
+          const pendingCodes =
+            isHostLimit && hit.limit !== null && active < hit.limit
+              ? { active, limit: hit.limit, retryAfterMs: err instanceof HubApiError ? (err.retryAfterMs ?? null) : null }
+              : null;
+          return setState({ kind: "limit", hit, pendingCodes });
+        }
+        if (err instanceof AccountError && err.kind === "expired") {
+          clearCachedEnrollCode();
+          return setState({ kind: "expired" });
+        }
+        if (reused && err instanceof HubApiError && err.status === 404) {
+          clearCachedEnrollCode();
+          return setState({ kind: "expired" });
+        }
         setState({ kind: "error", message: errorText(err) });
       }
     })();
     return () => abort.abort();
-  }, [account, link, me]);
+  }, [account, link, me, origin]);
 
   const pad = "px-6 py-5 max-md:px-4";
   if (state.kind === "starting") return <div className={pad}><CircleNotchIcon className="size-4 animate-spin text-faint" /></div>;
@@ -144,7 +204,12 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
   if (state.kind === "limit") {
     return (
       <div className={pad}>
-        <LimitNote hit={state.hit} action={{ label: t("devices"), onClick: onDone }} />
+        <LimitNote
+          hit={state.hit}
+          reason={state.pendingCodes ? "pending-codes" : "full"}
+          message={state.pendingCodes ? pendingCodesLimitText(state.pendingCodes, t) : undefined}
+          action={{ label: t("devices"), onClick: onDone }}
+        />
       </div>
     );
   }

@@ -72,19 +72,32 @@ export function limitText(hit: LimitHit, t: T): string {
 }
 
 /** A limit hit, said where the adding was, with the way on (to the devices page, back to the machine list). */
-export function LimitNote({ hit, action }: { hit: LimitHit; action?: { label: string; onClick: () => void } }) {
+export function LimitNote({
+  hit,
+  message,
+  reason = "full",
+  action,
+}: {
+  hit: LimitHit;
+  /** Custom explanation overriding {@link limitText} (e.g. unused setup codes holding slots). */
+  message?: string;
+  /** Distinguishes a genuinely full plan limit from temporary pending setup codes. */
+  reason?: "full" | "pending-codes";
+  action?: { label: string; onClick: () => void };
+}) {
   const { t } = useTranslation();
   return (
     <div
       role="alert"
       data-testid="plan-limit"
       data-limit={hit.key}
+      data-limit-reason={reason}
       data-signal="warn"
       className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]"
     >
       <span className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-2">
         <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("limit")}</span>
-        <span className="min-w-0 flex-1 text-xs leading-5 text-fg">{limitText(hit, t)}</span>
+        <span className="min-w-0 flex-1 text-xs leading-5 text-fg">{message ?? limitText(hit, t)}</span>
       </span>
       {action && (
         <Button variant="secondary" onClick={action.onClick}>

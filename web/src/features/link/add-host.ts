@@ -58,6 +58,8 @@ export interface AddHostByCodeOptions extends AddHostCommon {
   writable: () => boolean;
   /** The code the hub issued, and when it runs out, for the screen's countdown. */
   onCode: (code: EnrollCode, expiresMs: number | null) => void;
+  /** An unexpired code already issued in this tab, reused without asking the hub for another. */
+  existing?: { code: EnrollCode; expiresMs: number | null };
 }
 
 /** What was added. */
@@ -143,7 +145,7 @@ export async function addHostByCode(account: CloudAccount, opts: AddHostByCodeOp
     courier: opts.courier,
     onStep: opts.onStep,
     signal: opts.signal,
-    issue: () => account.startTimedEnrollment(),
+    issue: opts.existing ? async () => opts.existing! : () => account.startTimedEnrollment(),
     onCode: opts.onCode,
     admin: false,
   });
