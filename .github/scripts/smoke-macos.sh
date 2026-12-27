@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prove a freshly built binary is worth shipping.
 #
-# This runs in `release.yml` *before* packaging, and is a plain script rather
+# This runs in `release.yml` *before* packaging, on the Mac that built the
+# binary, and is a plain script rather
 # than an inline `run:` block so the same checks can be run by hand against any
 # binary — including one unpacked from a release tarball, which is the round
 # trip that actually matters.
@@ -18,6 +19,9 @@
 #      a crash and starts climbing down its rollback ladder.
 #
 # Usage: smoke-macos.sh <path-to-binary>
+#
+# EXPECT_VERSION: a part `--version` must contain, e.g. the commit (`+g<rev>`),
+# as in smoke-linux.sh. A binary called `droppen` must also say so in `--help`.
 set -euo pipefail
 
 BIN="${1:?usage: smoke-macos.sh <path-to-binary>}"
@@ -39,7 +43,14 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== version =="
-"$BIN" --version
+version="$("$BIN" --version)"
+echo "$version"
+case "$version" in *"${EXPECT_VERSION:-}"*) ;; *) echo "--version says '$version', not '${EXPECT_VERSION}'" >&2; exit 1 ;; esac
+if [ "$(basename "$BIN")" = droppen ]; then
+  # sed reads to the end, so the binary never writes into a closed pipe.
+  help="$("$BIN" --help | sed -n 1p)"
+  case "$help" in "Droppen server: \`droppen\`"*) ;; *) echo "--help says '$help', not droppen's" >&2; exit 1 ;; esac
+fi
 
 echo "== boot on 127.0.0.1:${PORT} (APP_HOME_DIR=${HOME_DIR}) =="
 APP_HOME_DIR="$HOME_DIR" APP_SERVER__PORT="$PORT" APP_SERVER__HOST=127.0.0.1 \

@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # The lines of .github/release-tools.lock for the versions the source pins
 # (ABOUT_VERSION in scripts/release-public.sh, TAURI_CLI_VERSION in
-# desktop/build.sh) and the AppImage tools' versions the lock pins now, or the
-# ones given: downloads each upstream release file, takes its sha256, checks it
+# desktop/build.sh) and the versions of llvm-lipo and the AppImage tools the
+# lock pins now, or the ones given: downloads each upstream release file, takes its sha256, checks it
 # against what upstream publishes beside it, and prints the lines. Nothing is
 # written: a person reads the checks, puts the lines in
 # .github/release-tools.lock and commits them.
 #
 #   scripts/update-release-tool-pins.sh [--about <version>] [--tauri <version>]
+#                                       [--llvm <version>]
 #                                       [--linuxdeploy <tag>] [--apprun <tag>]
 #                                       [--appimage-runtime <tag>]
 #
+#   --llvm         a release of llvm/llvm-project (its archive is 1.2 GB)
 #   --linuxdeploy  the build tauri-cli's bundler names: LINUXDEPLOY_COMMIT_HASH
 #                  in tauri-bundler's src/bundle/linux/appimage/linuxdeploy.rs,
 #                  of the tauri-bundler version tauri-cli's Cargo.toml requires
@@ -35,6 +37,7 @@ ABOUT=$(sed -n 's/^ABOUT_VERSION=//p' "$ROOT/scripts/release-public.sh")
 TAURI=$(sed -n 's/^TAURI_CLI_VERSION=//p' "$ROOT/desktop/build.sh")
 # What the lock pins now, for the tools it alone pins.
 locked() { awk -v tool="$1" '!/^#/ && $1 == tool { print $2; exit }' "$ROOT/.github/release-tools.lock"; }
+LLVM=$(locked llvm-lipo)
 LINUXDEPLOY=$(locked linuxdeploy)
 APPRUN=$(locked apprun)
 RUNTIME=$(locked appimage-runtime)
@@ -42,6 +45,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --about) ABOUT=${2:?--about needs a version}; shift 2 ;;
     --tauri) TAURI=${2:?--tauri needs a version}; shift 2 ;;
+    --llvm) LLVM=${2:?--llvm needs a version}; shift 2 ;;
     --linuxdeploy) LINUXDEPLOY=${2:?--linuxdeploy needs a tag}; shift 2 ;;
     --apprun) APPRUN=${2:?--apprun needs a tag}; shift 2 ;;
     --appimage-runtime) RUNTIME=${2:?--appimage-runtime needs a tag}; shift 2 ;;
@@ -50,11 +54,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 for tool in curl gh awk; do command -v "$tool" >/dev/null || die "missing $tool"; done
-for tag in "$LINUXDEPLOY" "$APPRUN" "$RUNTIME"; do
-  case "$tag" in "" | continuous | latest | nightly) die "'$tag' is not a tagged release (--linuxdeploy, --apprun, --appimage-runtime)" ;; esac
+for tag in "$LLVM" "$LINUXDEPLOY" "$APPRUN" "$RUNTIME"; do
+  case "$tag" in "" | continuous | latest | nightly) die "'$tag' is not a tagged release (--llvm, --linuxdeploy, --apprun, --appimage-runtime)" ;; esac
 done
-# The platforms the release's jobs run the tools on: macOS runners for the
-# notices and the Mac app, Linux ones for the Linux app.
+# The platforms the release's jobs run the tools on: macOS runners for the Mac
+# app, Linux ones for everything else.
 MAC_PLATFORMS=(aarch64-apple-darwin)
 LINUX_PLATFORMS=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu)
 
@@ -108,6 +112,9 @@ for PLATFORM in x86_64-unknown-linux-musl; do
 done
 for PLATFORM in "${LINUX_PLATFORMS[@]}"; do
   pin tauri-cli "$TAURI" tauri-apps/tauri "tauri-cli-v$TAURI" "cargo-tauri-$PLATFORM.tgz"
+done
+for PLATFORM in x86_64-unknown-linux-gnu; do
+  pin llvm-lipo "$LLVM" llvm/llvm-project "llvmorg-$LLVM" "LLVM-$LLVM-Linux-X64.tar.zst"
 done
 for PLATFORM in "${LINUX_PLATFORMS[@]}"; do
   pin linuxdeploy "$LINUXDEPLOY" tauri-apps/binary-releases "linuxdeploy-$LINUXDEPLOY" "linuxdeploy-${PLATFORM%%-*}.AppImage"
