@@ -5,7 +5,9 @@ use gotcha::axum::response::IntoResponse;
 use gotcha::axum::routing::post;
 use gotcha::axum::{Json, Router};
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::stdio::{StderrTail, LONG_RUN_OMITTED, MAX_STDERR_BYTES, STDERR_REDACT_WINDOW};
 use super::*;
 use crate::mcp::store::HttpHeader;
 use droppen_base::env_block::EnvVar;
