@@ -117,7 +117,7 @@ them. There are three places involved, and each removes different state:
    | `install.sh` on Linux (user service) | `systemctl --user stop droppen` |
    | `install.sh --system` on Linux | `sudo systemctl stop "droppen-$(id -un)"` |
    | `install.sh` on macOS | `launchctl bootout gui/$(id -u)/app.droppen.server` |
-   | Started manually (no systemd) | `pkill -u "$(id -un)" -f "$HOME/.local/share/remote-hand/bin/remote-hand-server up"` |
+   | Started manually (Linux without systemd) | `pkill -u "$(id -un)" -f "$HOME/.local/share/remote-hand/bin/remote-hand-server up"` |
 
    If you set `DROPPEN_LABEL` when installing, use that name instead. For a
    server started manually, run
