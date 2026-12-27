@@ -797,8 +797,8 @@ export function ErrorScreen({ message, held }: { message: string; held?: HeldSes
 
 /**
  * This device was removed from the account (the chain says so): forget its keys (user keys, the cached keyring,
- * its device keys) and every offline copy and the key that sealed them, and stop talking to the hub as it. Every
- * clear is waited for; what failed comes back, to be shown. The kept session goes too when it is this sign-in's
+ * and its device keys unless another account in this browser opens with them) and every offline copy and the key
+ * that sealed them, and stop talking to the hub as it. Every clear is waited for; what failed comes back, to be shown. The kept session goes too when it is this sign-in's
  * (`ownsKeptSession`). Found in a later sign-in of the account, the page goes to the sign-in page, as when another
  * page ends its sign-in, and nothing comes back: it shows nothing before it goes. Exported for tests.
  */

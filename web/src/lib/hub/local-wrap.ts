@@ -29,8 +29,9 @@
  *   meanwhile stays. A read clears it and makes none; a record sealed
  *   installs the new key in the same transaction, so a store that will not
  *   take one clears nothing;
- * - forget: a wipe empties the whole key store, the two with it, in one
- *   transaction (`account/wipe.ts`).
+ * - forget: a wipe that finds no other account in the browser empties the
+ *   whole key store, the two with it, in one transaction; with another one
+ *   they stay, for what is sealed of it (`account/wipe.ts`).
  */
 import { hex, type KeyStore, type KeyStoreChange, type KeyStoreView, readKept, storeKeepsCryptoKeys } from "@/lib/e2e";
 import { isAesKey } from "./device-key";

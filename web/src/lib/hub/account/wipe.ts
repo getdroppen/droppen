@@ -3,11 +3,12 @@
  * `CloudAccount.wipeLocal`): the key store in one transaction, then what the
  * account keeps elsewhere.
  */
-import type { KeyStore } from "@/lib/e2e";
+import { DEVICE_KEYS_PREFIX, type KeyStore } from "@/lib/e2e";
 import {
   type AccountStorage,
   ackKey,
   afreshKey,
+  DEVICE_NOTE_PREFIX,
   deviceKey,
   deviceSignKey,
   forgetIn,
@@ -34,6 +35,7 @@ import {
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
 import { forgetRememberedHostNames } from "../host-names";
+import { LOCAL_WRAP } from "../local-wrap";
 import { parseStored, type SeenStore, seenKey } from "../seen-store";
 import { type AccountLife, LIFE, type LifeEnd, lifeEnd, tellOtherPages } from "./life";
 
@@ -54,24 +56,56 @@ export function wipeFailures(error: unknown): string[] {
   return [error instanceof Error ? error.message : String(error)];
 }
 
-/** What is `account`'s alone in the key store: its sealed keys (each listed under its prefix) with their lists, and its keyring copy. */
-const ownPrefixes = (account: string) => [`uk/${account}/`, `hk/${account}/`, `rn/${account}/`];
-const ownNames = (account: string) => [`uk-epochs/${account}`, `hk-index/${account}`, `keyring/${account}`];
+/**
+ * The kinds of record the key store keeps for one account, each named
+ * `<kind><account>` or `<kind><account>/…`: its sealed keys with their lists,
+ * the renewals under way, its keyring copy (`keyring.ts`).
+ */
+const ACCOUNT_KINDS = ["uk/", "uk-epochs/", "hk/", "hk-index/", "rn/", "keyring/"];
+
+/** Whose record `name` is (`null`: no one account's). */
+function ownerOf(name: string): string | null {
+  const kind = ACCOUNT_KINDS.find((k) => name.startsWith(k));
+  return kind === undefined ? null : name.slice(kind.length).split("/", 1)[0]!;
+}
+
+/** Whether `name` is a record of an account other than `account`. */
+function isOthers(name: string, account: string): boolean {
+  const owner = ownerOf(name);
+  return owner !== null && owner !== account;
+}
+
+/** Whether `name` is what every account of the browser shares: the device keys with their seal keys, the local wrap key with its id. */
+const isShared = (name: string) => name.startsWith(DEVICE_KEYS_PREFIX) || name.startsWith(LOCAL_WRAP);
+
+/**
+ * Whether the browser keeps anything of an account other than `account`: a
+ * record of its own in the key store (`names`, all there are), or the device
+ * it is of that account (`storage`) — all there may be of a device still
+ * waiting to be added. A storage that cannot be read says nothing; the key
+ * store still does.
+ */
+function othersKept(names: readonly string[], storage: AccountStorage, account: string): boolean {
+  return names.some((name) => isOthers(name, account)) || keysIn(storage, DEVICE_NOTE_PREFIX).some((key) => key !== deviceKey(account));
+}
 
 /**
  * Everything a browser keeps for `account` (as device `deviceId`, when it
  * noted one), forgotten as far as the sign-in the browser is in lets it. The
- * key store goes in one transaction, which reads `life/v1` and decides there:
+ * key store goes in one transaction, which reads `life/v1` and every name
+ * there is, and decides there:
  * - `ended` — the page's own sign-in (`life`'s id), or, for a page that could
  *   not open the account (`life` null: "sign out and remove this browser" on
- *   it), any sign-in of `account`, or none: the whole store is emptied — the
- *   record, the device keys, the local wrap key and its id, the mirror key,
- *   every account's sealed keys with their lists, the keyring copies. The
- *   wrap key is the browser's, so nothing sealed under it outlives it.
+ *   it), any sign-in of `account`, or none. With no other account in the
+ *   browser ({@link othersKept}) the whole store is emptied, the device keys
+ *   and the local wrap key with the rest. With one, those keys are what it
+ *   opens with: they stay, and its own records do; everything else goes — the
+ *   record, all that is `account`'s, the mirror key, any name this does not
+ *   know. What is left is a browser signed out of the other account.
  * - `other` — another account's sign-in — or `none` — signed out since
  *   (or ended by a refusal): the device keys and the wrap key are the
  *   browser's, for that sign-in or the next, and stay; what is `account`'s
- *   alone goes, every record under its prefixes, listed or not. No sign-in
+ *   alone goes, every record under its name, listed or not. No sign-in
  *   uses them: a later one of `account` finds `again`.
  * - `again` — a later sign-in of `account`: nothing, here or anywhere else.
  *   What is kept is that sign-in's.
@@ -108,11 +142,14 @@ export async function forgetBrowser(input: {
   };
   const read: { end: LifeEnd | null } = { end: null };
   await step("device keys", async () => {
-    await store.update({ names: [LIFE], prefixes: ownPrefixes(account) }, (view) => {
+    await store.update({ names: [LIFE], prefixes: [""] }, (view) => {
       const end = (read.end = decide(view.get(LIFE)));
-      if (end === "ended") return { clear: true };
-      if (end === "other" || end === "none") return { delete: [...ownPrefixes(account).flatMap((prefix) => view.list(prefix)), ...ownNames(account)] };
-      return undefined;
+      if (end === "again") return undefined;
+      const names = view.list("");
+      if (end !== "ended") return { delete: names.filter((name) => ownerOf(name) === account) };
+      // The browser's notes are read here too, as late as they can be: a device another page notes before this is seen.
+      if (!othersKept(names, storage, account)) return { clear: true };
+      return { delete: names.filter((name) => !isShared(name) && !isOthers(name, account)) };
     });
     if (read.end === "ended") tellOtherPages();
   });

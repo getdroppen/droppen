@@ -64,7 +64,8 @@ export function takeSignOutFailures(storage: Storage | undefined = globalThis.se
 
 /**
  * Forget everything this browser holds for `account`: its keys
- * (`CloudAccount.wipe`: user keys, the cached keyring, the device keys) and
+ * (`CloudAccount.wipe`: user keys, the cached keyring, the device keys unless
+ * another account in this browser opens with them) and
  * then every offline copy with the key that sealed them
  * (`clearDeviceCopies`) — not when the wipe found the browser in a later
  * sign-in of the account, whose copies they are now. Found in another
@@ -142,9 +143,10 @@ export interface SignOutOptions {
   /**
    * "Sign out and remove this browser" (a shared or borrowed computer): it
    * takes itself out of the account's devices where it may
-   * (`CloudAccount.selfRemoval`), then forgets its device keys, user keys and
+   * (`CloudAccount.selfRemoval`), then forgets its user keys and
    * everything else it kept for the account (`CloudAccount.wipe`), whether it
-   * could take itself out or not. Without it (the default: a computer of
+   * could take itself out or not — its device keys too, unless another
+   * account in this browser opens with them. Without it (the default: a computer of
    * one's own) the device keys stay, and signing in again opens it as before.
    */
   removeBrowser?: boolean;
