@@ -159,33 +159,34 @@ yourself.
 **What stays after `--uninstall`:**
 
 - **Droppen's data, config and log folders.** `--uninstall` keeps them so
-  installing again picks them up, and prints an `rm -rf` command to delete
-  them (sessions, local accounts, settings and this device's Droppen key — if
-  you delete the data folder right away, you do not need to run
-  `droppen agent unenroll` separately, though you should still remove the
-  device in *my devices* on `my.droppen.app`). A script newer than v0.2.163
-  checks whether another Droppen instance (such as the desktop app) shares
-  these folders — or cannot check — and prints only the single-instance
-  command below in that case; older scripts always print the full-folder
-  command.
+  installing again picks them up. A script newer than v0.2.163 prints only a
+  command to delete this server's own data (this instance's folder, plus
+  `~/.config/remote-hand/initial-password` and this instance's `default.log` /
+  `default.err.log` if present) and never prints a full-folder `rm -rf`; it
+  prints no delete command at all if there is a service conflict, another
+  service uses this instance, or a running process still holds the instance
+  lock. If you delete this instance's folder right away, you do not need to
+  run `droppen agent unenroll` separately, though you should still remove the
+  device in *my devices* on `my.droppen.app`. Scripts from v0.2.163 or older
+  always print the full-folder `rm -rf` command: if you also use the desktop
+  app or another Droppen instance here, do not copy that command.
 
   **These folders are shared.** The desktop app and any other Droppen instance
   on this computer keep their sessions, accounts, settings and keys in the same
   `~/.local/share/remote-hand` and `~/.config/remote-hand`. If you use the
-  desktop app here, do not run the full `rm -rf` commands below (and do not
-  reuse a full `rm -rf` command if you install the desktop app later): they
-  delete its data too. Delete only this instance instead (the script also
-  includes `~/.config/remote-hand/initial-password` and this instance's
-  `default.log` / `default.err.log` files when present):
+  desktop app here, do not run the full `rm -rf` commands below: they delete
+  its data too. Delete only this instance instead:
 
   ```sh
   rm -rf ~/.local/share/remote-hand/instances/default
   ```
 
-  That removes this instance's Droppen keys, local login accounts,
-  managed sessions and instance database while leaving other instances
-  (including the desktop app's `instances/droppen-app`), the folders all
-  instances share in `~/.local/share/remote-hand` (`accounts/`, `uploads/`
+  (Add `~/.config/remote-hand/initial-password` and this instance's
+  `default.log` / `default.err.log` if present; the script prints the exact
+  paths for your machine.) That removes this instance's Droppen keys, local
+  login accounts, managed sessions and instance database while leaving other
+  instances (including the desktop app's `instances/droppen-app`), the folders
+  all instances share in `~/.local/share/remote-hand` (`accounts/`, `uploads/`
   with files you attached, and `api-chats/` with chats that used an API
   account), shared machine-wide state in `~/.config/remote-hand/state.db`
   (saved AI API accounts and their keys, session titles, read state),
