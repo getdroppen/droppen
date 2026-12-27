@@ -32,7 +32,8 @@
 #  - the release checks build the web and test scripts/ whose tests read
 #    desktop/src-tauri/tauri.conf.json, install.sh, release-public.sh,
 #    install-key.sh, LICENSE, scripts/notices/attributions.txt and
-#    web/owner-placeholders.txt;
+#    web/owner-placeholders.txt, and run desktop/build.sh and what
+#    publish-release.sh runs (dmg-ticket.mjs, release-lib.sh);
 #  - the macOS file guard job builds droppen-acp and runs only the ACP file
 #    guard's tests, which live in its src/client.rs (or a client/ module
 #    split from it), drive the file tools' requests (src/protocol.rs) and
@@ -157,7 +158,7 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|docs/install.md|crates/droppen-agent/src/enroll.rs|scripts/web-manifest.mjs|scripts/verify-web.mjs|scripts/verify-web.test.mjs|scripts/install.sh|scripts/install.test.mjs|scripts/install-service.test.mjs|scripts/publish-release.sh|scripts/publish-release.test.mjs|scripts/release-notes.sh|scripts/release-notes.test.mjs|scripts/release-public.sh|scripts/install-key.sh|desktop/src-tauri/tauri.conf.json)
+    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|docs/install.md|crates/droppen-agent/src/enroll.rs|scripts/web-manifest.mjs|scripts/verify-web.mjs|scripts/verify-web.test.mjs|scripts/install.sh|scripts/install.test.mjs|scripts/install-service.test.mjs|scripts/publish-release.sh|scripts/publish-release.test.mjs|scripts/dmg-ticket.mjs|scripts/dmg-ticket.fixture.mjs|scripts/dmg-ticket.test.mjs|scripts/release-lib.sh|scripts/release-notes.sh|scripts/release-notes.test.mjs|scripts/release-public.sh|scripts/install-key.sh|desktop/src-tauri/tauri.conf.json)
       web_reproducible=1; matched=1 ;;
   esac
 
@@ -172,7 +173,7 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    scripts/publish-release.sh|scripts/publish-release.test.mjs|scripts/verify-web.mjs|scripts/verify-web.test.mjs|scripts/web-manifest.mjs|scripts/release-notes.sh|scripts/release-notes.test.mjs|scripts/release-public.sh|scripts/install.sh|scripts/install.test.mjs|scripts/install-key.sh|scripts/release-text-check.sh|scripts/release-text-check.test.sh|scripts/notices/attributions.txt|desktop/linux/build-in-container.test.sh|LICENSE|web/owner-placeholders.txt|docs/releases/*|docs/releasing.md|scripts/cut-rc.sh|scripts/cut-rc.test.sh|desktop/src-tauri/tauri.conf.json)
+    scripts/publish-release.sh|scripts/publish-release.test.mjs|scripts/verify-web.mjs|scripts/verify-web.test.mjs|scripts/web-manifest.mjs|scripts/release-notes.sh|scripts/release-notes.test.mjs|scripts/release-public.sh|scripts/install.sh|scripts/install.test.mjs|scripts/install-key.sh|scripts/release-text-check.sh|scripts/release-text-check.test.sh|scripts/release-lib.sh|scripts/release-lib.test.sh|scripts/update-release-tool-pins.sh|scripts/update-release-tool-pins.test.sh|desktop/build.sh|scripts/notices/attributions.txt|desktop/linux/build-in-container.test.sh|LICENSE|web/owner-placeholders.txt|docs/releases/*|docs/releasing.md|scripts/cut-rc.sh|scripts/cut-rc.test.sh|desktop/src-tauri/tauri.conf.json)
       release_tooling=1; matched=1 ;;
   esac
 

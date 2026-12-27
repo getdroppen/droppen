@@ -25,7 +25,10 @@
 #      and without --desktop, the app's DMG for the download page: the one on
 #      the release the manifest comes from (or the latest release), carried
 #      forward too, with the Linux app's files when its latest.json offers
-#      the AppImages (never an AppImage without its sources tar);
+#      the AppImages (never an AppImage without its sources tar). The DMG must
+#      be the file that release's SHA256SUMS lists, and release.yml must have
+#      attested that SHA256SUMS on that release's tag (without the
+#      attestation, only a Mac can carry the DMG: stapler checks it there);
 #      and, when the release's install.sh pins a release key (SUMS_KEY,
 #      scripts/install-key.sh), that SHA256SUMS-server.sig in the server's
 #      directory is a good signature over its SHA256SUMS with that key;
@@ -259,6 +262,36 @@ dmg_ticket() {
   else
     node "$ROOT/scripts/dmg-ticket.mjs" "$1"
   fi
+}
+
+# File $2, a DMG carried forward from release $1 and downloaded to
+# $WORK/carried, is the one release.yml published there: the release's
+# SHA256SUMS lists its bytes, and release.yml's run on that very tag attested
+# that SHA256SUMS (it attests every file it publishes, and puts the bundle on
+# the release). Off a Mac this stands in for stapler, so a release without the
+# attestation, made by hand, can be carried from only on a Mac.
+carried_dmg() {
+  local dir=$WORK/carried-from bundle=droppen-$1.sigstore.json listed
+  mkdir -p "$dir"
+  gh release download "$1" --repo "$REPO_PUBLIC" --pattern SHA256SUMS --dir "$dir" || die "cannot download SHA256SUMS from $1"
+  listed=$(awk -v name="./$2" '$2 == name { print $1 }' "$dir/SHA256SUMS")
+  [ -n "$listed" ] || die "$1's SHA256SUMS does not list $2"
+  [ "$listed" = "$(shasum -a 256 "$WORK/carried/$2" | awk '{ print $1 }')" ] || die "$1's $2 is not the file its SHA256SUMS lists"
+  echo "ok: $1's $2 is the file its SHA256SUMS lists ($listed)"
+  case ",$(assets_of "$1")," in
+    *",$bundle,"*)
+      gh release download "$1" --repo "$REPO_PUBLIC" --pattern "$bundle" --dir "$dir" || die "cannot download $bundle from $1"
+      gh attestation verify "$dir/SHA256SUMS" --repo "$REPO_PUBLIC" --bundle "$dir/$bundle" \
+        --signer-workflow "$REPO_PUBLIC/.github/workflows/release.yml" --source-ref "refs/tags/$1" --deny-self-hosted-runners \
+        >"$WORK/attestation" 2>&1 \
+        || die "$1's SHA256SUMS is not attested by release.yml's run on $1: $(grep -m 1 . "$WORK/attestation" || echo "gh failed")"
+      echo "ok: $1's SHA256SUMS is attested by release.yml's run on $1"
+      ;;
+    *)
+      on_mac || die "$1 has no $bundle, the attestation of its files: its DMG can be carried forward only on a Mac, whose stapler checks the notarisation"
+      echo "note: $1 has no $bundle: its SHA256SUMS is not attested"
+      ;;
+  esac
 }
 
 size_of() { wc -c <"$1" | tr -d ' '; }
@@ -607,6 +640,7 @@ if [ -n "$CARRY_APPS_FROM" ]; then
       gh release download "$CARRY_APPS_FROM" --repo "$REPO_PUBLIC" --pattern "$DMGS" --dir "$WORK/carried" \
         || die "cannot download $DMGS from $CARRY_APPS_FROM"
       if [ -n "$MANIFEST" ]; then
+        carried_dmg "$CARRY_APPS_FROM" "$DMGS"
         dmg_ticket "$WORK/carried/$DMGS" || die "$CARRY_APPS_FROM's $DMGS has no stapled notarisation ticket"
       fi
       DESKTOP_ASSETS=("$WORK/carried/$DMGS")

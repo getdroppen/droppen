@@ -75,6 +75,11 @@ expect "prose and the lock file" "README.md
 Cargo.lock" server
 expect "the lock file and the file guard" "Cargo.lock
 crates/droppen-acp/src/client.rs" server fs_guard_macos
+expect "what publishes a DMG" "scripts/dmg-ticket.mjs" web_reproducible
+expect "what the release scripts share" "scripts/release-lib.sh" web_reproducible release_tooling
+expect "the pins' script" "scripts/update-release-tool-pins.sh" release_tooling
+expect "what builds the Mac app" "desktop/build.sh" release_tooling desktop_core
+expect "the desktop app" "desktop/src-tauri/src/lib.rs" desktop_core
 
 # Anything it cannot place runs every job.
 expect "a workflow" ".github/workflows/ci.yml" all

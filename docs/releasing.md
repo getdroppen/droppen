@@ -298,8 +298,18 @@ The rest reads, repacks or checks files, which gives the same result anywhere:
   a Mac, take `desktop-app-<arch>` from `mac-build`, which is sealed.
 - The DMG's notarisation: `release` puts out the DMG's sha256 once
   `stapler validate` and `spctl` accepted that file. `verify` and `publish`
-  take that file only, and `scripts/dmg-ticket.mjs` checks that the ticket in
-  it names its signature, and the signature its data.
+  take that file only, byte for byte: that is what vouches for it.
+  `scripts/dmg-ticket.mjs` checks its structure besides: every byte outside
+  its signature is what was signed, and the stapled ticket lists that
+  signature. It cannot tell who signed either. Only a Mac asks Apple.
+- A release without the app carries the DMG of the release before it, and no
+  job of it on a Mac looks at that DMG. It must be the file that release's
+  `SHA256SUMS` lists, and `gh attestation verify` must accept that
+  `SHA256SUMS` as attested by `release.yml`, on that release's tag, with the
+  bundle on the release. The release that first had the DMG had stapler and
+  Gatekeeper accept it. `scripts/publish-release.sh` does this, and refuses a
+  release without the attestation (one made by hand): on a Mac, by hand, it
+  can still be carried from, where stapler checks the DMG.
 - That the web app builds to the same bytes on macOS is `macos-nightly.yml`'s
   `web-reproducible-macos`, which compares every file of both web builds. Run
   it on the commit before the tag ([Cutting a release](#cutting-a-release)).
@@ -411,10 +421,10 @@ The trust boundaries:
   our pinned hash. Of them, only LLVM publishes an attestation for its file.
   When a person makes new pins for a version bump,
   `scripts/update-release-tool-pins.sh` checks them against the sha256
-  GitHub records, LLVM's attestation, cargo-about's `.sha256` and the
-  runtime's upstream GPG signature. The workflow never fetches a hash, and the tools run in build
-  jobs only; the Linux app's build runs the AppImage tools without the
-  network.
+  GitHub records, LLVM's attestation (it stops without one that verifies),
+  cargo-about's `.sha256` and the runtime's upstream GPG signature. The
+  workflow never fetches a hash, and the tools run in build jobs only; the
+  Linux app's build runs the AppImage tools without the network.
 - **Pinned inputs.** Every action by commit; Rust 1.98.1 (rustup checks its
   downloads; the Linux app's image takes rustup-init by sha256); Node as in
   `.nvmrc`; pnpm as in `package.json`; the Linux images by digest (the

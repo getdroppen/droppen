@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { dmgImage } from "./dmg-ticket.fixture.mjs";
 
 const SCRIPT = process.env.PUBLISH_RELEASE_SCRIPT ?? fileURLToPath(new URL("./publish-release.sh", import.meta.url));
 const REPO = "droppen-test/no-such-releases";
@@ -49,8 +50,19 @@ if (args[0] === "api") {
   } else fail("unexpected api call " + endpoint);
   process.exit(0);
 }
-if (args[0] !== "release") fail("unexpected gh " + args.join(" "));
 if (repo !== process.env.REPO) fail("wrong repo " + repo);
+// A bundle is JSON here, written by attestation() below: the digest of the
+// file, and the workflow and the ref it was attested by.
+if (args[0] === "attestation" && args[1] === "verify") {
+  const bundle = JSON.parse(fs.readFileSync(flag("--bundle"), "utf8"));
+  const digest = require("crypto").createHash("sha256").update(fs.readFileSync(args[2])).digest("hex");
+  if (!args.includes("--deny-self-hosted-runners")) fail("self-hosted runners are not denied");
+  if (bundle.digest !== digest) fail("Error: verifying with issuer sigstore.dev");
+  if (bundle.workflow !== flag("--signer-workflow")) fail("Error: expected another workflow");
+  if (bundle.ref !== flag("--source-ref")) fail("Error: expected SourceRepositoryRef to be " + flag("--source-ref") + ", got " + bundle.ref);
+  process.exit(0);
+}
+if (args[0] !== "release") fail("unexpected gh " + args.join(" "));
 const tag = args[2];
 const find = (t) => state.releases.find((r) => r.tag_name === t);
 const positional = () => {
@@ -126,50 +138,6 @@ const [tool, verb, file] = process.argv.slice(2);
 process.exit(tool === "stapler" && verb === "validate" && fs.readFileSync(file, "utf8").includes("stapled") ? 0 : 65);
 `;
 
-/**
- * A signed and stapled disk image holding `data`, as scripts/dmg-ticket.mjs
- * reads one: the data, a signature (code directory, certificate signature,
- * ticket) and the trailer. `without` leaves one of the three blobs out;
- * `ticketFor` staples the ticket of another code directory.
- */
-function dmgImage(data, { without = "", ticketFor = null } = {}) {
-  const bytes = Buffer.from(data);
-  const blob = (magic, body) => {
-    const head = Buffer.alloc(8);
-    head.writeUInt32BE(magic, 0);
-    head.writeUInt32BE(8 + body.length, 4);
-    return Buffer.concat([head, body]);
-  };
-  const directory = Buffer.alloc(36);
-  directory.writeUInt32BE(44, 8); // where its hash is, from the blob's start
-  directory.writeUInt32BE(1, 20); // one of them
-  directory.writeUInt32BE(bytes.length, 24); // of everything before the signature
-  directory[28] = 32;
-  directory[29] = 2; // SHA-256
-  const cd = blob(0xfade0c02, Buffer.concat([directory, createHash("sha256").update(bytes).digest()]));
-  const cdhash = ticketFor ?? createHash("sha256").update(cd).digest().subarray(0, 20);
-  const blobs = [
-    ["directory", 0, cd],
-    ["certificate", 0x10000, blob(0xfade0b01, Buffer.from("a certificate's signature"))],
-    ["ticket", 0x10002, blob(0xfade0b01, Buffer.concat([Buffer.from("s8ch"), cdhash]))],
-  ].filter(([name]) => name !== without);
-  const index = Buffer.alloc(12 + blobs.length * 8);
-  let at = index.length;
-  blobs.forEach(([, slot, body], i) => {
-    index.writeUInt32BE(slot, 12 + i * 8);
-    index.writeUInt32BE(at, 16 + i * 8);
-    at += body.length;
-  });
-  index.writeUInt32BE(0xfade0cc0, 0);
-  index.writeUInt32BE(at, 4);
-  index.writeUInt32BE(blobs.length, 8);
-  const trailer = Buffer.alloc(512);
-  trailer.write("koly", 0);
-  trailer.writeBigUInt64BE(BigInt(bytes.length), 296);
-  trailer.writeBigUInt64BE(BigInt(at), 304);
-  return Buffer.concat([bytes, index, ...blobs.map(([, , body]) => body), trailer]);
-}
-
 const FAKE_UNAME = String.raw`
 process.stdout.write((process.env.FAKE_UNAME || "Darwin") + "\n");
 `;
@@ -243,10 +211,34 @@ function release(tag, assets, { draft = false, prerelease = false } = {}) {
   };
 }
 
+const SUMS = "SHA256SUMS";
+const bundleOf = (tag) => `droppen-${tag}.sigstore.json`;
+/** Puts `content` on release `r` as `name`, in the place of what was there. */
+function put(r, name, content) {
+  writeFileSync(join(filesDir, r.tag_name, name), content);
+  r.assets = [...r.assets.filter((a) => a.name !== name), { name, size: Buffer.byteLength(content), state: "uploaded" }];
+}
+/** The attestation release.yml puts on the release of `tag`, of its SHA256SUMS. */
+const attestation = (tag, sums, { ref = `refs/tags/${tag}`, workflow = `${REPO}/.github/workflows/release.yml` } = {}) =>
+  JSON.stringify({ digest: sha256(sums), ref, workflow });
+
+/** The releases as release.yml leaves them: each with its SHA256SUMS, attested. */
 function setState(releases, latest) {
+  for (const r of releases) {
+    const listed = r.assets.map((a) => a.name).filter((name) => name !== SUMS && name !== bundleOf(r.tag_name));
+    const sums = listed.map((name) => `${sha256(readFileSync(join(filesDir, r.tag_name, name)))}  ./${name}\n`).join("");
+    put(r, SUMS, sums);
+    put(r, bundleOf(r.tag_name), attestation(r.tag_name, sums));
+  }
   writeFileSync(stateFile, JSON.stringify({ releases, latest }, null, 2));
 }
 const state = () => JSON.parse(readFileSync(stateFile, "utf8"));
+/** release.yml's attestation of a release the script made. */
+function attest(tag) {
+  const s = state();
+  put(s.releases.find((r) => r.tag_name === tag), bundleOf(tag), attestation(tag, readFileSync(join(filesDir, tag, SUMS))));
+  writeFileSync(stateFile, JSON.stringify(s));
+}
 const calls = () =>
   existsSync(logFile)
     ? readFileSync(logFile, "utf8")
@@ -431,9 +423,18 @@ describe("publishing a release", () => {
     assert.equal(state().latest, "v0.2.126");
 
     // A server-only release after it carries that DMG.
+    attest("v0.2.126");
     const next = await run(["v0.2.127", "--server", serverDir("v0.2.127")]);
     assert.equal(next.code, 0, next.stderr);
+    assert.ok(next.stdout.includes(`v0.2.126's Droppen-0.2.126.dmg is the file its SHA256SUMS lists (${sha256(dmg)})`), next.stdout);
+    assert.match(next.stdout, /v0\.2\.126's SHA256SUMS is attested by release\.yml's run on v0\.2\.126/);
     assert.deepEqual(readFileSync(join(filesDir, "v0.2.127", "Droppen-0.2.126.dmg")), dmg);
+
+    // And one after that, from there: v0.2.127's SHA256SUMS lists it too.
+    attest("v0.2.127");
+    const after = await run(["v0.2.128", "--server", serverDir("v0.2.128")]);
+    assert.equal(after.code, 0, after.stderr);
+    assert.deepEqual(readFileSync(join(filesDir, "v0.2.128", "Droppen-0.2.126.dmg")), dmg);
   });
 
   test("with the desktop app: a draft first, latest.json uploaded last and alone, then published as latest", async () => {
@@ -474,7 +475,7 @@ describe("publishing a release", () => {
     const downloads = calls().filter((c) => c[1] === "download");
     assert.deepEqual(
       downloads.map((c) => [c[2], c[c.indexOf("--pattern") + 1]]),
-      [["v0.2.125", "latest.json"], ["v0.2.125", "Droppen.app.tar.gz"], ["v0.2.125", "Droppen-0.2.125.dmg"]],
+      ["latest.json", "Droppen.app.tar.gz", "Droppen-0.2.125.dmg", "SHA256SUMS", "droppen-v0.2.125.sigstore.json"].map((name) => ["v0.2.125", name]),
     );
     const w = writes();
     assert.deepEqual(
@@ -623,6 +624,54 @@ describe("what it refuses, before writing anything", () => {
       await refused(["v0.2.126", "--server", join(root, "server-v0.2.126")], /Droppen-0\.2\.125\.dmg has no stapled notarisation ticket/);
     }
   });
+
+  for (const os of ["Linux", "Darwin"]) {
+    test(`a carried DMG that is not the one its release lists, or whose list release.yml did not attest (${os})`, async () => {
+      env.FAKE_UNAME = os;
+      const args = ["v0.2.126", "--server", serverDir("v0.2.126")];
+      const name = "Droppen-0.2.125.dmg";
+      const mine = dmgImage("stapled dmg 0.2.125");
+      const other = dmgImage("stapled dmg, another");
+      const s = state();
+      const r = s.releases.find((x) => x.tag_name === "v0.2.125");
+      const bundle = bundleOf("v0.2.125");
+      const listing = (...lines) => sums.replace(/^.*Droppen-0\.2\.125\.dmg\n/m, lines.map((dmg) => `${sha256(dmg)}  ./${name}\n`).join(""));
+      const fresh = () => {
+        put(r, name, mine);
+        setState(s.releases, "v0.2.125");
+      };
+      fresh();
+      const sums = readFileSync(join(filesDir, "v0.2.125", SUMS), "utf8");
+      const ok = await run([...args, "--dry-run"]);
+      assert.equal(ok.code, 0, ok.stderr);
+      for (const [change, why] of [
+        // Replaced by one with a ticket of its own.
+        [() => put(r, name, other), /Droppen-0\.2\.125\.dmg is not the file its SHA256SUMS lists/],
+        [() => put(r, SUMS, listing()), /SHA256SUMS does not list Droppen-0\.2\.125\.dmg/],
+        [() => put(r, SUMS, listing(mine, other)), /Droppen-0\.2\.125\.dmg is not the file its SHA256SUMS lists/],
+        // The list replaced with it.
+        [() => (put(r, name, other), put(r, SUMS, listing(other))), /SHA256SUMS is not attested by .*: Error: verifying/],
+        // An attestation of another release's run, or of another workflow's.
+        [() => put(r, bundle, attestation("v0.2.125", sums, { ref: "refs/tags/v0.2.124" })), /SHA256SUMS is not attested by .*got refs\/tags\/v0\.2\.124/],
+        [() => put(r, bundle, attestation("v0.2.125", sums, { workflow: `${REPO}/.github/workflows/ci.yml` })), /SHA256SUMS is not attested by .*another workflow/],
+      ]) {
+        fresh();
+        change();
+        writeFileSync(stateFile, JSON.stringify(s));
+        await refused(args, why);
+      }
+      // No attestation at all: only a Mac's stapler can say then.
+      fresh();
+      r.assets = r.assets.filter((a) => a.name !== bundle);
+      writeFileSync(stateFile, JSON.stringify(s));
+      if (os === "Linux") await refused(args, /has no droppen-v0\.2\.125\.sigstore\.json, .*only on a Mac/);
+      else {
+        const carried = await run([...args, "--dry-run"]);
+        assert.equal(carried.code, 0, carried.stderr);
+        assert.match(carried.stdout, /note: .*its SHA256SUMS is not attested/);
+      }
+    });
+  }
 
   test("no release has had latest.json yet: --no-manifest is the way", async () => {
     setState([release("v0.2.124", { "Droppen-0.2.124.dmg": "dmg" })], "v0.2.124");
@@ -1074,6 +1123,8 @@ describe("the Linux app", () => {
         ["v0.2.126", "latest.json"],
         ["v0.2.126", "Droppen.app.tar.gz"],
         ["v0.2.126", "Droppen-0.2.126.dmg"],
+        ["v0.2.126", "SHA256SUMS"],
+        ["v0.2.126", "droppen-v0.2.126.sigstore.json"],
         ...linuxNames("0.2.126").map((name) => ["v0.2.126", name]),
       ],
     );

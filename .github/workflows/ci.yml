@@ -201,7 +201,7 @@ jobs:
       # The installer's download checks (a fake release on 127.0.0.1), the
       # release publisher's checks (a stand-in gh; nothing reaches GitHub) and
       # the release page's files table.
-      - run: node --test first/scripts/install.test.mjs first/scripts/publish-release.test.mjs first/scripts/release-notes.test.mjs
+      - run: node --test first/scripts/install.test.mjs first/scripts/publish-release.test.mjs first/scripts/dmg-ticket.test.mjs first/scripts/release-notes.test.mjs
       - name: Build in the first checkout
         working-directory: first
         env:
@@ -379,7 +379,7 @@ jobs:
   # The release tooling's own checks that no other job runs: the personal-name
   # rule of scripts/release-public.sh's text checks (scripts/release-text-
   # check.sh), and the release workflow's tool helpers. The node release tests
-  # (verify-web, install, publish-release, release-notes) already run in
+  # (verify-web, install, publish-release, dmg-ticket, release-notes) already run in
   # `web-reproducible`, so they are not repeated here. No network, no
   # credentials, no build.
   release-tooling:
