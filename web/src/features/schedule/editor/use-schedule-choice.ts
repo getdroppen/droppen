@@ -118,9 +118,16 @@ export function useScheduleChoice({
     : modelsFailed
       ? "fallback"
       : "pending";
+  const emptyModelLabel = acp
+    ? t("agent default")
+    : kept?.legacy
+      ? source === "claude"
+        ? t("Claude Code's own default")
+        : t("CLI default")
+      : t("New Session default");
   const ownDefaultOption = useMemo(
-    () => claudeDefaultModelOption(t("Claude Code's own default")),
-    [t],
+    () => claudeDefaultModelOption(emptyModelLabel),
+    [emptyModelLabel],
   );
   const catalog = useMemo(() => {
     if (source !== "claude") return rawCatalog;
@@ -137,10 +144,11 @@ export function useScheduleChoice({
   const last = prefs?.defaults[source];
 
   // 「Follow the default」 is offered only where a task already does, or on a
-  // Claude fallback list. Both new and reopened Claude tasks share the same name.
+  // Claude fallback list. New and non-legacy tasks follow the New Session
+  // default; legacy tasks follow the CLI's own default.
   const unset: ModelInfo = {
     id: "",
-    label: acp ? t("agent default") : source === "claude" ? t("Claude Code's own default") : t("CLI default"),
+    label: emptyModelLabel,
     efforts: null,
     defaultEffort: null,
   };

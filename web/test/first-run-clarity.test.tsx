@@ -32,7 +32,8 @@ const { constantStore } = await import("../src/lib/machines/store.js");
 const { meStore } = await import("../src/lib/hub/me.js");
 const { NewSessionView } = await import("../src/features/sessions/new-session-view.js");
 const { ScheduleEditor } = await import("../src/features/schedule/editor/schedule-editor.js");
-const { newForm } = await import("../src/features/schedule/editor/editor-model.js");
+const { ScheduleApprovalDialog } = await import("../src/features/schedule/approval-dialog.js");
+const { formOf, newForm } = await import("../src/features/schedule/editor/editor-model.js");
 const { Composer } = await import("../src/features/sessions/composer.js");
 const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
@@ -814,6 +815,7 @@ function makeGatewayDevice(
       if (url.pathname === "/api/sessions/new" && request.method === "POST") return Response.json({ id: "sess-own-default" });
       if (url.pathname.endsWith("/message") && request.method === "POST") return Response.json({});
       if (url.pathname === "/api/schedules" && request.method === "POST") return Response.json({ id: "sched-1" });
+      if (url.pathname.startsWith("/api/schedules/") && request.method === "PATCH") return Response.json({ id: url.pathname.split("/").pop() });
       return Response.json({ error: "not found" }, { status: 404 });
     },
     socketUrl: async (path) => path,
@@ -1147,7 +1149,7 @@ test("promoted alias stays first on fallback gateway; switching from auto own-de
   assert.equal(changeNotice(), undefined, "switching from auto own-default to listed account must not show model-changed notice");
 });
 
-test("ScheduleEditor keeps display and saved model identical across account switch and uses Claude Code's own default when reopening", async (t) => {
+test("ScheduleEditor keeps display and saved model identical across account switch and matches ScheduleApprovalDialog on empty model labels", async (t) => {
   localStorage.clear();
   const sent: Sent[] = [];
   openLocalMachine(
@@ -1159,7 +1161,33 @@ test("ScheduleEditor keeps display and saved model identical across account swit
     ),
   );
 
-  // New task picks "Claude Code's own default" on fallback gateway, then switches to Listed Pro (no own-default option).
+  // 1. New task with no picked model on fallback gateway shows "New Session default" and saves `model: null`.
+  const freshEditor = await mountTree(
+    <ScheduleEditor
+      title="New scheduled task"
+      initial={{ form: { ...newForm({ source: "claude", acpAgent: null }), prompt: "nightly check" }, cwd: "/home/demo/app" }}
+      opened={null}
+      replaces={null}
+      support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+      clockDiff={0}
+      onLeave={() => {}}
+      onReload={() => {}}
+      onReplace={() => {}}
+    />,
+    { initialEntries: ["/settings"], queryOptions: { retry: false } },
+  );
+  await until("new task starts on New Session default", () => modelTrigger()?.textContent.trim() === "New Session default");
+  assert.equal(fallbackHint(), undefined, "no fallback warning when New Session default is active");
+  propsOf(sendButton()!).onClick!();
+  await until("new task saved", () => sent.some((s) => s.path === "/api/schedules" && s.method === "POST"));
+  const freshSaved = sent.find((s) => s.path === "/api/schedules" && s.method === "POST")!.body as { action?: { model?: string | null } };
+  assert.equal(freshSaved.action?.model, null, "new task on New Session default saves model: null");
+  freshEditor.root.unmount();
+  await flush();
+
+  // 2. Picking "New Session default" on fallback gateway, then switching to Listed Pro (no empty option)
+  // keeps display and saved `model` identical (`claude-opus-5-6`).
+  sent.length = 0;
   const editor = await mountTree(
     <ScheduleEditor
       title="New scheduled task"
@@ -1174,11 +1202,8 @@ test("ScheduleEditor keeps display and saved model identical across account swit
     />,
     { initialEntries: ["/settings"], queryOptions: { retry: false } },
   );
-  t.after(() => editor.root.unmount());
 
-  await until("starts on Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
-  assert.equal(fallbackHint(), undefined, "no fallback warning when Claude Code's own default is active");
-  // Explicitly pick "" ("Claude Code's own default") to set `picks.model = ""`.
+  await until("starts on New Session default", () => modelTrigger()?.textContent.trim() === "New Session default");
   const schedModelSelect = findInFiber(
     rootFiberOf(editor.root as never),
     (f) => typeof f.memoizedProps?.onChange === "function" && Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === ""),
@@ -1197,53 +1222,102 @@ test("ScheduleEditor keeps display and saved model identical across account swit
   editor.root.unmount();
   await flush();
 
-  // Reopening a saved Claude schedule with `model: null` uses "Claude Code's own default" (not "CLI default").
-  const openedSchedule = {
-    id: "sched-reopen",
-    name: "Nightly",
-    trigger: { cron: "0 9 * * *" },
-    missed: "skip",
-    overlap: "skip",
-    state: "active",
-    expiresAt: null,
-    maxRuns: null,
-    notifyOnFailure: null,
-    action: {
-      kind: "startSession",
-      source: "claude",
-      cwd: "/home/demo/app",
-      prompt: "nightly check",
-      model: null,
-      effort: null,
-      permission: "acceptEdits",
-      account: GATEWAY_A,
-    },
-  } as unknown as Schedule;
-  const reopened = await mountTree(
-    <ScheduleEditor
-      title="Edit scheduled task"
-      initial={{
-        form: {
-          ...newForm({ source: "claude", acpAgent: null }),
-          prompt: "nightly check",
-          account: GATEWAY_A,
-        },
+  // 3. Reopening saved tasks with `model: null` must match `ScheduleApprovalDialog` word for word
+  // and preserve `model: null` when saved:
+  // - legacyStart: false (Claude & Codex) -> "New Session default"
+  // - legacyStart: true (Claude) -> "Claude Code's own default"
+  // - legacyStart: true (Codex) -> "CLI default"
+  const makeSavedSchedule = (id: string, source: "claude" | "codex", legacyStart: boolean): Schedule =>
+    ({
+      id,
+      name: `Task ${id}`,
+      legacyStart,
+      trigger: { cron: "0 9 * * *" },
+      missed: "skip",
+      overlap: "skip",
+      state: "needs_approval",
+      expiresAt: null,
+      maxRuns: null,
+      notifyOnFailure: null,
+      updatedAt: "2026-12-27T10:00:00Z",
+      approval: {
+        askedAt: "2026-12-27T09:59:00Z",
+        askedBy: "claude/11111111-2222-3333-4444-555555555555",
+        changed: ["created"],
+        then: "active",
+      },
+      action: {
+        kind: "start_session",
+        source,
         cwd: "/home/demo/app",
-      }}
-      opened={openedSchedule}
-      replaces={null}
-      support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
-      clockDiff={0}
-      onLeave={() => {}}
-      onReload={() => {}}
-      onReplace={() => {}}
-    />,
-    { initialEntries: ["/settings"], queryOptions: { retry: false } },
-  );
-  t.after(() => reopened.root.unmount());
+        prompt: "nightly check",
+        model: null,
+        effort: null,
+        permission: "acceptEdits",
+        account: source === "claude" ? GATEWAY_A : null,
+      },
+    }) as unknown as Schedule;
 
-  await until("reopened Claude task uses Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
-  assert.notEqual(modelTrigger()?.textContent.trim(), "CLI default");
+  for (const [id, source, legacyStart, expectedLabel] of [
+    ["sched-modern-claude", "claude", false, "New Session default"],
+    ["sched-modern-codex", "codex", false, "New Session default"],
+    ["sched-legacy-claude", "claude", true, "Claude Code's own default"],
+    ["sched-legacy-codex", "codex", true, "CLI default"],
+  ] as const) {
+    sent.length = 0;
+    const sched = makeSavedSchedule(id, source, legacyStart);
+    const base = makeGatewayDevice(
+      sent,
+      [makeAccount(GATEWAY_A, "Gateway A"), makeAccount(LISTED_ID, "Listed Pro", "oauth_token")],
+      { [GATEWAY_A]: FALLBACK_LIST, [LISTED_ID]: CACHE_LIST },
+      GATEWAY_A,
+    );
+    openLocalMachine({
+      ...base,
+      fetch: async (r: Request) => {
+        const u = new URL(r.url);
+        if (r.method === "GET" && u.pathname === "/api/schedules") {
+          return Response.json({ schedules: [sched], total: 1, unsupported: [] });
+        }
+        return base.fetch(r);
+      },
+    } as never);
+    const initialForm = { ...formOf(sched as never), prompt: "nightly check updated" };
+    const reopened = await mountTree(
+      <ScheduleEditor
+        title="Edit scheduled task"
+        initial={{ form: initialForm, cwd: "/home/demo/app" }}
+        opened={sched}
+        replaces={null}
+        support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+        clockDiff={0}
+        onLeave={() => {}}
+        onReload={() => {}}
+        onReplace={() => {}}
+      />,
+      { initialEntries: ["/settings"], queryOptions: { retry: false } },
+    );
+    await until(`${id} editor shows ${expectedLabel}`, () => modelTrigger()?.textContent.trim() === expectedLabel);
+    const editorLabel = modelTrigger()!.textContent.trim();
+    propsOf(sendButton()!).onClick!();
+    await until(`${id} patch saved`, () => sent.some((s) => s.path === `/api/schedules/${id}` && s.method === "PATCH"));
+    const patched = sent.find((s) => s.path === `/api/schedules/${id}` && s.method === "PATCH")!.body as { action?: { model?: string | null } };
+    assert.equal(patched.action?.model ?? null, null, `${id} preserves null model on save`);
+    reopened.root.unmount();
+    await flush();
+
+    // Render ScheduleApprovalDialog on the exact same Schedule and confirm both show the identical label.
+    const approval = await mountTree(
+      <ScheduleApprovalDialog schedule={sched} onClose={() => {}} onApproved={() => {}} onDeleted={() => {}} />,
+      { initialEntries: ["/settings"], queryOptions: { retry: false } },
+    );
+    await until(`${id} approval dialog shows model field`, () => document.querySelector('[data-detail-field="model"]') !== null);
+    const dialogModelText = document.querySelector('[data-detail-field="model"]')?.textContent ?? "";
+    assert.ok(dialogModelText.includes(expectedLabel), `${id} approval dialog displays "${expectedLabel}" (got "${dialogModelText}")`);
+    assert.ok(dialogModelText.includes(editorLabel), `${id} approval dialog matches ScheduleEditor label "${editorLabel}"`);
+    approval.root.unmount();
+    await flush();
+  }
 });
 
 test("Composer keeps fallback warning across unmount/remount after manual account switch and after auto-rotation until a reply arrives after the boundary", async (t) => {
@@ -1600,7 +1674,7 @@ test("explicit Claude Code's own default persists when switching between gateway
   assert.equal("model" in sent.find((s) => s.path === "/api/sessions/new")!.body!, false, "start omits model on Gateway B");
 });
 
-test("ScheduleEditor preserves own default while switched gateway list is pending and shows model-changed notice when explicitly picked own default switches to a listed account", async (t) => {
+test("ScheduleEditor preserves New Session default while switched gateway list is pending and shows model-changed notice when explicitly picked default switches to a listed account", async (t) => {
   localStorage.clear();
   const sent: Sent[] = [];
   let releaseB: () => void = () => {};
@@ -1638,7 +1712,7 @@ test("ScheduleEditor preserves own default while switched gateway list is pendin
   );
   t.after(() => editor.root.unmount());
 
-  await until("starts on own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  await until("starts on New Session default", () => modelTrigger()?.textContent.trim() === "New Session default");
   const selectFiber = findInFiber(
     rootFiberOf(editor.root as never),
     (f) => typeof f.memoizedProps?.onChange === "function" && Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === ""),
@@ -1649,23 +1723,23 @@ test("ScheduleEditor preserves own default while switched gateway list is pendin
   // Switch to Gateway B while its model list is still pending and save immediately.
   await React.act(async () => pickAccountViaFiber(GATEWAY_B));
   await flush();
-  assert.equal(modelTrigger()?.textContent.trim(), "Claude Code's own default", "keeps own default visible while Gateway B list is pending");
+  assert.equal(modelTrigger()?.textContent.trim(), "New Session default", "keeps New Session default visible while Gateway B list is pending");
   propsOf(sendButton()!).onClick!();
   await until("schedule saved while B list pending", () => sent.some((s) => s.path === "/api/schedules" && s.method === "POST"));
   const saved = sent.find((s) => s.path === "/api/schedules" && s.method === "POST")!.body as { action?: { model?: string | null } };
   assert.equal(saved.action?.model, null, "saves model: null instead of fallback fable while list is pending");
 
   releaseB();
-  await until("stays on own default after Gateway B list arrives", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  await until("stays on New Session default after Gateway B list arrives", () => modelTrigger()?.textContent.trim() === "New Session default");
 
-  // Switching from explicitly picked own default to Listed Pro must show the model-changed notice.
+  // Switching from explicitly picked New Session default to Listed Pro must show the model-changed notice with the matching label.
   await React.act(async () => pickAccountViaFiber(LISTED_ID));
   await until("switches to listed model with notice", () => modelTrigger()?.textContent.trim() === "claude-opus-5-6" && !!changeNotice());
-  assert.match(changeNotice()!.textContent ?? "", /Claude Code's own default.*claude-opus-5-6/);
+  assert.match(changeNotice()!.textContent ?? "", /New Session default.*claude-opus-5-6/);
 
-  // Switching back to Gateway B restores own default and clears the notice.
+  // Switching back to Gateway B restores New Session default and clears the notice.
   await React.act(async () => pickAccountViaFiber(GATEWAY_B));
-  await until("restores own default and clears notice", () => modelTrigger()?.textContent.trim() === "Claude Code's own default" && !changeNotice());
+  await until("restores New Session default and clears notice", () => modelTrigger()?.textContent.trim() === "New Session default" && !changeNotice());
 });
 
 test("hasVerifiedReplyForModel matches only normalized full names (ignoring [1m]) or Claude tier aliases, never prefix-similar models", () => {
