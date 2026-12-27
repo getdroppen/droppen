@@ -48,7 +48,9 @@ how to check them.
   added before you have compared the check code on both screens and confirmed
   it. That last step is yours alone: someone who scanned the code before you did
   gets as far as that question, with another check code. A code works once,
-  within 5 minutes ([passkeys.md](passkeys.md), §3.11, in Chinese).
+  within 5 minutes. The phone's page takes it off the address as it opens, but
+  the browser may have noted the address as it was opened in its own history
+  ([passkeys.md](passkeys.md), §3.11, in Chinese).
 - **Content is end-to-end encrypted.** Devices control a computer over a Noise
   channel, through a Droppen relay that only forwards its ciphertext or over a
   direct path; Droppen Hub carries no channel. Session lists and transcripts

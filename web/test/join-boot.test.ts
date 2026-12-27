@@ -1,7 +1,8 @@
 // What a join code's link carries after its `#` lets whoever holds it ask to
 // join the account (`lib/join-boot.ts`): it is off the address as soon as the
 // page runs, and in no place but this page's memory — so nothing that reads
-// the address later, and no reload, Back or share, has it.
+// the address later, and no reload, Back or share, has it. (The browser's own
+// list of pages visited is out of a page's reach, and may have it.)
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ const { captureJoin, forgetJoin, isJoinPath, onJoin, pendingJoin } = await impor
 /** All a page keeps that something else could read. */
 const kept = () => JSON.stringify([window.location.href, window.history.state, { ...window.localStorage }, { ...window.sessionStorage }, window.document.cookie]);
 
-test("as the page runs, the code is off the address and out of the history, and only this page has it", () => {
+test("as the page runs, the code is off the address and out of this tab's history, and of all a page can keep only its memory has it", () => {
   assert.equal(window.location.href, "https://my.example.test/join?lang=en");
   assert.equal(window.history.length, before, "the entry it came in is the one rewritten: Back has nothing of it");
   assert.equal(pendingJoin(), CODE);

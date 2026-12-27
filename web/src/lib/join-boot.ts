@@ -5,10 +5,16 @@
  * What follows the `#` lets whoever holds it ask to join the account, so it
  * is taken off the address before anything else on the page runs
  * (`main.tsx` imports this among the first): the router, the service worker,
- * the history and whatever is shared from this page see `/join` alone. It is
- * kept here, in this page's memory, until the join ends ({@link forgetJoin}) —
- * never in storage, a log or a request. A reload, or the page opened again,
- * has none, and says to scan the code again.
+ * this tab's own history (Back, a reload) and whatever is shared from this
+ * page see `/join` alone. It is kept here, in this page's memory, until the
+ * join ends ({@link forgetJoin}) — never in storage, a log or a request. A
+ * reload, or the page opened again, has none, and says to scan the code again.
+ *
+ * What the browser noted before any of this ran is not ours to change: it may
+ * keep the address as it was opened, code and all, in its own list of pages
+ * visited (Chromium does). What is left there is good for nothing for long: a
+ * code works once, within minutes, and only with a yes on the device that
+ * showed it.
  *
  * Nothing in this module imports anything, so it runs before any other.
  */
