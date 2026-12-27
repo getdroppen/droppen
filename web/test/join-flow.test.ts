@@ -244,6 +244,15 @@ const STOPS: Record<string, { why: string; stop: (hub: JoinHub, store: MemoryKey
   "turned away on the other device": { why: "cancelled", stop: (_hub, _store, offer) => () => reaches(offer, "confirm").then(() => offer.reject()) },
 };
 
+/** The sign-ins `phone` opens, as it opens them. */
+function openedBy(phone: JoinPhone): AccountLife[] {
+  const opened: AccountLife[] = [];
+  const { deps } = phone as unknown as { deps: { open: OpenForJoin } };
+  const { open } = deps;
+  deps.open = (session, opts) => open(session, { ...opts, opening: (a, life) => (opened.push(life), opts!.opening!(a, life)) });
+  return opened;
+}
+
 test("wherever a join stops, the browser is what it was before Join, and nothing of the join is left signed in or running", async () => {
   for (const [who, made] of Object.entries(PHONES)) {
     for (const [at, { why, stop }] of Object.entries(STOPS)) {
@@ -253,11 +262,8 @@ test("wherever a join stops, the browser is what it was before Join, and nothing
       const before = await browserNow(hub, store);
       assert.equal(before.signedIn, who === "one waiting to be added", what);
       const sessions = new Set(hub.sessions.keys());
-      const opened: AccountLife[] = [];
       const phone = track(hub.phone(code, store));
-      const { deps } = phone as unknown as { deps: { open: OpenForJoin } };
-      const { open } = deps;
-      deps.open = (session, opts) => open(session, { ...opts, opening: (a, life) => (opened.push(life), opts!.opening!(a, life)) });
+      const opened = openedBy(phone);
       await phone.look();
       assert.deepEqual(await browserNow(hub, store), before, `${what}: looking changes nothing`);
       const then = stop(hub, store, offer);
@@ -860,7 +866,9 @@ test("offline right after registering: the device it registered is the one that 
   hub.gate = async (request) => {
     if (request.startsWith("POST /v1/session")) throw new TypeError("Failed to fetch");
   };
+  const opened = openedBy(phone);
   await phone.join();
+  assert.deepEqual(opened.map((life) => life.stopped), [true], "half open, it does nothing while the person is asked to try again");
   assert.deepEqual(phone.state, { kind: "joining", trouble: { cause: "offline" } });
   assert.equal(hub.registrations.length, 2);
   hub.gate = null;
