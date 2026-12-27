@@ -34,7 +34,8 @@ cargo clippy -p droppen-server --all-targets --all-features -- -D warnings
 | 路径 | 负责 |
 | --- | --- |
 | `crates/droppen-server/src/api/` | 路由：每个子系统的路由各占一行注册、`AppState` 与它造出的各子系统状态（`state.rs`），以及要同时读几个子系统的会话列表、详情、会话 websocket 和设置 |
-| `crates/droppen-server/src/app.rs` | 应用装配：config / state / 用 `Gotcha` builder 组装 routes 与文档端点 / bind、本服务驱动的 CLI（`register_providers`、`transcript_sources`、`logins`）、一个 crate 声明而由另一个 crate 的类型回答的端口，以及自己的 listener 与可停机 serve loop（gotcha 的 `run`/`bind` 不带 `ConnectInfo`） |
+| `crates/droppen-server/src/app.rs` | 应用装配：config / state / 用 `Gotcha` builder 组装 routes 与文档端点 / bind、本服务驱动的 CLI（`register_providers`、`transcript_sources`、`logins`），以及自己的 listener 与可停机 serve loop（gotcha 的 `run`/`bind` 不带 `ConnectInfo`） |
+| `crates/droppen-server/src/app/adapters.rs` | 一个 crate 声明而由另一个 crate 的类型回答的端口 |
 | `crates/droppen-server/src/stream_source.rs` | link 从本机会话复制的内容：agent 的 `StreamSource`，读会话与 drive 的实时状态 |
 | `crates/droppen-server/src/cli.rs`、`crates/droppen-server/src/cli/` | 命令行：一棵 clap 树；`crates/droppen-server/src/export.rs` 是其中的 `export-openapi` |
 | `crates/droppen-server/src/static_files.rs` | 打进二进制的前端 |
