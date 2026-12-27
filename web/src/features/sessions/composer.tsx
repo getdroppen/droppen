@@ -353,7 +353,8 @@ export const Composer = memo(function Composer({
         : { note: agent.why === "unnamed" ? t("this session does not say which agent it ran on") : t("checking that this session's agent is still set up…") };
   // Another device's session in the local app (its gateway, S1-7): nothing
   // here can go to it — not a message, a model or an attachment — until S2.
-  const otherDevice = useInfoOf(useMachine()).readOnly === true;
+  const machine = useMachine();
+  const otherDevice = useInfoOf(machine).readOnly === true;
   const mountedDraftRef = useRef(false);
   useEffect(() => {
     if (!mountedDraftRef.current) {
