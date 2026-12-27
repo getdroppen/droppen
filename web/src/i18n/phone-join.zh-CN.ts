@@ -87,6 +87,7 @@ export const phoneJoinZhCN: Record<string, string> = {
   "This phone is signed in to {{email}}": "这部手机登录着 {{email}}",
   "This phone is signed in to another account": "这部手机登录着另一个账号",
   "This code is for {{email}}. To join that account here, sign out first, then scan the code again.": "这个二维码是 {{email}} 的。要在这里加入那个账号，请先登出，再重新扫一次。",
+  "This code was for {{email}} and is used up. To join that account here, sign out first. Then show a new code on your other device and scan it.": "这个二维码是 {{email}} 的，已经用掉了。要在这里加入那个账号，请先登出，再在另一台设备上显示一个新的二维码，扫一下。",
   "This code is for another account. To join that one here, sign out first, then scan the code again.": "这个二维码是另一个账号的。要在这里加入那个账号，请先登出，再重新扫一次。",
   "This code does not work any more.": "这个二维码不能用了。",
   "It ran out, was already used, or was replaced. Show a new code on your other device and scan it.": "它过期了、已经用过了，或者被换掉了。请在另一台设备上显示一个新的，再扫一次。",

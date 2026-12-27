@@ -80,8 +80,8 @@ const INVENTORY: Record<string, Counts & { why: string }> = {
   "account.ts": { write: 2, why: "CloudAccount.write/forget: the account's own notes, gated (nothing once it stopped)" },
   "account-storage.ts": { write: 3, why: "writeTo/forgetIn themselves, and forgetDeviceIdIn (forgetting); their callers are counted here" },
   "account/session.ts": {
-    write: 10,
-    why: "opening the account (before the page holds it), and a device registered afresh in place of one that stopped; what the opened account forgets after goes through gatedStorage",
+    write: 12,
+    why: "opening the account (before the page holds it), a new device in the place of the one it was (a join's), and a device registered afresh in place of one that stopped; what the opened account forgets after goes through gatedStorage",
   },
   "account/life.ts": {
     write: 3,

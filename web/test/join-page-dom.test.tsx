@@ -23,7 +23,8 @@ const { JoinHub, reaches } = await import("./fake-join-codes.js");
 const { browserSeen, browserStorage, HUB_ORIGIN, pairBrowser } = await import("./fake-keys-hub.js");
 const { MemoryKeyStore } = await import("../src/lib/e2e/index.js");
 const { CloudAccount } = await import("../src/lib/hub/account.js");
-const { saveSession } = await import("../src/lib/hub/api.js");
+const { loadSession, saveSession } = await import("../src/lib/hub/api.js");
+const { startLife } = await import("../src/lib/hub/account/life.js");
 const { captureJoin, forgetJoin, pendingJoin } = await import("../src/lib/join-boot.js");
 const { JoinPage } = await import("../src/features/cloud/join-page.js");
 type HubSession = import("../src/lib/hub/api.js").HubSession;
@@ -172,6 +173,108 @@ test("signed in to another account: both named, nothing used and nothing signed 
   await click(at("join-open-app"));
   assert.equal(went.app[0]?.account, theirs.session.account);
   offer.close();
+});
+
+/** The codes' hub and another account's behind one address, as the page finds them; and another tab of this browser signing in to that account. */
+async function bothAccounts() {
+  const s = await shown();
+  // (Its sessions named apart from the first one's.)
+  const other = Object.assign(new JoinHub(), { account: "a-other", sessionId: 1000 });
+  const own = other.fetch;
+  const codes = s.hub.fetch;
+  s.hub.fetch = async (input, init) => {
+    const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
+    return other.sessions.has(token) ? own(input, init) : codes(input, init);
+  };
+  const store = new MemoryKeyStore();
+  const signIn = async () => {
+    const account = await CloudAccount.open(other.api(), await other.api().login("someone@example.test", "a password"), store, { origin: HUB_ORIGIN, seen: browserSeen(store), onSession: saveSession });
+    account.stopSession();
+    return account.session;
+  };
+  return { ...s, other, store, signIn };
+}
+
+test("another tab signs in to another account meanwhile: that one stays, the page says whose it is, and what a used code takes now", async () => {
+  for (const when of ["the question still up", "as the code is used", "as the phone registers", "the check code up"]) {
+    const { hub, other, offer, link, store, signIn } = await bothAccounts();
+    await open(hub, link, { store });
+    await reach("ask");
+    let session: HubSession | null = null;
+    const theySignIn = async () => void (session = await signIn());
+    const held = { "as the code is used": "POST /v1/join-codes/redeem", "as the phone registers": "POST /v1/devices" }[when];
+    if (held) hub.gate = async (request) => void (request === held && ((hub.gate = null), await theySignIn()));
+    if (when === "the question still up") await act(theySignIn);
+    await click(at("join-go"));
+    if (when === "the check code up") {
+      await reach("check");
+      await act(theySignIn);
+    }
+    await reach("other");
+    assert.equal(container.querySelector("h1")!.textContent, "This phone is signed in to someone@example.test", when);
+    const spent = when !== "the question still up";
+    assert.equal(used(hub), spent, when);
+    assert.equal(
+      at("join-other")!.textContent,
+      spent
+        ? "This code was for someone@example.test and is used up. To join that account here, sign out first. Then show a new code on your other device and scan it."
+        : "This code is for someone@example.test. To join that account here, sign out first, then scan the code again.",
+      when,
+    );
+    assert.equal(pendingJoin() === null, spent, when);
+    assert.deepEqual(JSON.parse(localStorage.getItem("rh.hub.session")!), session, when);
+    assert.ok(other.sessions.has(session!.token), when);
+    const { login } = hub.joins.last!;
+    if (login) for (const end = Date.now() + 3_000; hub.sessions.has(login) && Date.now() < end; ) await act(async () => sleep(10));
+    assert.ok(!login || !hub.sessions.has(login), `${when}: the code's own sign-in is over`);
+    assert.equal(went.app.length, 0, when);
+    await click(at("join-open-app"));
+    assert.equal(went.app.pop()?.account, "a-other", when);
+    await act(async () => root?.unmount());
+    offer.close();
+    localStorage.clear();
+  }
+});
+
+test("another tab signs in to this account meanwhile: on to the app, as that", async () => {
+  const { hub, offer, link, computer } = await shown();
+  const store = new MemoryKeyStore();
+  await open(hub, link, { store });
+  await reach("ask");
+  hub.gate = async (request) => {
+    if (request !== "POST /v1/join-codes/redeem") return;
+    hub.gate = null;
+    const here = await pairBrowser(hub, computer, { store });
+    signedInHere(here, store);
+  };
+  await click(at("join-go"));
+  for (const end = Date.now() + 8_000; went.app.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
+  assert.equal(went.app[0]?.token, loadSession()!.token);
+  assert.equal(pendingJoin(), null);
+  offer.close();
+});
+
+test("another tab's sign-in that has no session yet, or ended again: the join did not finish, and a code not used asks once more", async () => {
+  for (const spent of [true, false]) {
+    const { hub, offer, link } = await shown();
+    const store = new MemoryKeyStore();
+    await open(hub, link, { store });
+    await reach("ask");
+    const theirs = () => startLife(store, "a-other", localStorage);
+    if (spent) hub.gate = async (request) => void (request === "POST /v1/devices" && ((hub.gate = null), await theirs()));
+    else await theirs();
+    await click(at("join-go"));
+    await reach(spent ? "unfinished" : "ask");
+    assert.equal(used(hub), spent);
+    if (!spent) {
+      // Put again, it is asked of the browser as it is now.
+      await click(at("join-go"));
+      await reach("check");
+    }
+    await act(async () => root?.unmount());
+    offer.close();
+    localStorage.clear();
+  }
 });
 
 test("opened inside another app: said before anything is asked, and going on there is the person's choice", async () => {

@@ -87,6 +87,7 @@ export const phoneJoinZhTW: Record<string, string> = {
   "This phone is signed in to {{email}}": "這支手機登入著 {{email}}",
   "This phone is signed in to another account": "這支手機登入著另一個帳號",
   "This code is for {{email}}. To join that account here, sign out first, then scan the code again.": "這個 QR 碼是 {{email}} 的。要在這裡加入那個帳號，請先登出，再重新掃一次。",
+  "This code was for {{email}} and is used up. To join that account here, sign out first. Then show a new code on your other device and scan it.": "這個 QR 碼是 {{email}} 的，已經用掉了。要在這裡加入那個帳號，請先登出，再在另一台裝置上顯示一個新的 QR 碼，掃一下。",
   "This code is for another account. To join that one here, sign out first, then scan the code again.": "這個 QR 碼是另一個帳號的。要在這裡加入那個帳號，請先登出，再重新掃一次。",
   "This code does not work any more.": "這個 QR 碼不能用了。",
   "It ran out, was already used, or was replaced. Show a new code on your other device and scan it.": "它過期了、已經用過了，或者被換掉了。請在另一台裝置上顯示一個新的，再掃一次。",

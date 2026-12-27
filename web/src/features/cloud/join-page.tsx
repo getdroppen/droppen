@@ -118,7 +118,26 @@ function ScanAgain({ onApp, onSignIn }: JoinPageProps) {
 }
 
 /** What the page knows of who is signed in here, before the code is looked at. */
-type Before = { kind: "asking" } | { kind: "stuck"; error: unknown } | { kind: "other"; account: CloudAccount; email: string | null; codeOf: string | null } | { kind: "joining"; phone: JoinPhone };
+type Before =
+  | { kind: "asking" }
+  | { kind: "stuck"; error: unknown }
+  /** `spent`: the code is used up, by a join another tab's sign-in ended. */
+  | { kind: "other"; account: CloudAccount; email: string | null; codeOf: string | null; spent: boolean }
+  | { kind: "joining"; phone: JoinPhone };
+
+/** One run of the page over its code. */
+interface Run {
+  phone: JoinPhone | null;
+  account: CloudAccount | null;
+  /** A phone that waits to be added already. */
+  waiting: boolean;
+  gone: boolean;
+  /** Whose the code is, once the hub said. */
+  codeOf: string | null;
+  /** The join that used the code, ended by a sign-in in another tab. */
+  ended: Extract<JoinPhoneState, { kind: "stopped" }> | null;
+}
+const newRun = (): Run => ({ phone: null, account: null, waiting: false, gone: false, codeOf: null, ended: null });
 
 function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPageProps & { code: JoinCode }) {
   const { t } = useTranslation();
@@ -139,7 +158,7 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     [store],
   );
 
-  const live = useRef<{ phone: JoinPhone | null; account: CloudAccount | null; waiting: boolean; gone: boolean }>({ phone: null, account: null, waiting: false, gone: false });
+  const live = useRef<Run>(newRun());
   const begin = useCallback(async () => {
     const run = live.current;
     setBefore({ kind: "asking" });
@@ -160,17 +179,31 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     }
     if (who.kind === "other") {
       // Whose the code is, if it still says: looking does not use it up.
-      const codeOf = await joinToken(code)
+      run.codeOf ??= await joinToken(code)
         .then((token) => lookAtJoinCode(api, token))
         .then((of) => of.email, () => null);
       if (run.gone) return who.account.stopSession();
       run.account = who.account;
-      return setBefore({ kind: "other", account: who.account, email: who.email, codeOf });
+      return setBefore({ kind: "other", account: who.account, email: who.email, codeOf: run.codeOf, spent: run.ended !== null });
     }
     run.waiting = who.waiting !== null;
+    // The other tab is in no account after all, or not yet: there is the join's own end to say.
+    if (run.ended && run.phone) {
+      setState(run.ended);
+      return setBefore({ kind: "joining", phone: run.phone });
+    }
     const phone = new JoinPhone({ api, code, store, open: (...args) => deps.current.open(...args) });
     run.phone = phone;
     phone.onState((next) => {
+      if (next.kind === "ask") run.codeOf = next.email;
+      // Another tab signed in, and stays: who that is. A code not used yet is still good.
+      if (next.kind === "stopped" && next.why === "elsewhere") {
+        if (phone.spent) {
+          run.ended = next;
+          forgetJoin();
+        }
+        return void begin();
+      }
       if (next.kind === "stopped" || next.kind === "joined") forgetJoin();
       if (next.kind === "joined") return deps.current.onApp(next.session);
       setState(next);
@@ -181,7 +214,7 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
 
   useEffect(() => {
     if (!here) return;
-    const run = { phone: null, account: null, waiting: false, gone: false } as typeof live.current;
+    const run = newRun();
     live.current = run;
     // Not in the effect itself: one undone at once (a strict render) asks nothing — and forgets nothing.
     const timer = setTimeout(() => void begin(), 0);
@@ -229,11 +262,13 @@ function Join({ api, store, open, onApp, onSignIn, userAgent, code }: JoinPagePr
     );
   }
   if (before.kind === "other") {
-    const { account, email, codeOf } = before;
+    const { account, email, codeOf, spent } = before;
     return (
       <Step id="other" title={email ? t("This phone is signed in to {{email}}", { email }) : t("This phone is signed in to another account")} alert>
         <Text testId="join-other">
-          {codeOf ? t("This code is for {{email}}. To join that account here, sign out first, then scan the code again.", { email: codeOf }) : t("This code is for another account. To join that one here, sign out first, then scan the code again.")}
+          {codeOf && spent
+            ? t("This code was for {{email}} and is used up. To join that account here, sign out first. Then show a new code on your other device and scan it.", { email: codeOf })
+            : codeOf ? t("This code is for {{email}}. To join that account here, sign out first, then scan the code again.", { email: codeOf }) : t("This code is for another account. To join that one here, sign out first, then scan the code again.")}
         </Text>
         <button type="button" data-testid="join-open-app" data-variant="primary" className={cn(primary, big)} onClick={() => (forgetJoin(), onApp({ ...account.session }))}>
           {t("Open Droppen")}
@@ -380,6 +415,7 @@ function stopped(state: Extract<JoinPhoneState, { kind: "stopped" }>, t: TFuncti
           {instead}
         </Step>
       );
+    case "elsewhere":
     case "unfinished":
       return (
         <Step id="unfinished" title={t("The join did not finish.")} alert>

@@ -25,10 +25,15 @@
  * good once, so the way on is a new one from the device that showed this. The
  * browser is then what it was before Join, whatever step it stopped at
  * (`join-before.ts`); until Join, nothing of it changes.
+ *
+ * Another page of the browser may sign in while the question is up or the
+ * join is under way. Nobody chose to end that sign-in: the join takes the
+ * place of what was there as the question was put (`SignInPlace`) or of
+ * nothing, and stops ({@link JoinStop} `elsewhere`).
  */
 import { ChainError, equal, forgetJoinCode, type JoinCode, joinPairingCode, joinToken, type KeyStore } from "@/lib/e2e";
 import { AccountError, type AccountOptions, type CloudAccount, deviceFingerprint } from "./account";
-import { mayResumeLife } from "./account/life";
+import { mayResumeLife, SignedInElsewhere, SignInPlace } from "./account/life";
 import { type AccountStorage, defaultStorage } from "./account-storage";
 import { type HubApi, HubApiError, type HubSession, hubErrorKind, isNetworkError, loadSession } from "./api";
 import { BeforeJoin, type JoinOpened } from "./join-before";
@@ -36,7 +41,7 @@ import { joinCodesOff, lookAtJoinCode, redeemJoinCode } from "./join-codes";
 import { type PairingCause, PairingResponder, type ResponderDeps, type ResponderState } from "./pairing";
 
 /** Opens this browser's account for `session`, as the page does (`cloud-app.tsx`); what a join asks besides, `AccountOptions` says. */
-export type OpenForJoin = (session: HubSession, opts?: Pick<AccountOptions, "newDevice" | "opening">) => Promise<CloudAccount>;
+export type OpenForJoin = (session: HubSession, opts?: Pick<AccountOptions, "newDevice" | "opening" | "place">) => Promise<CloudAccount>;
 
 /** Who the browser is signed in as when it opens a join link. */
 export type Here =
@@ -52,17 +57,35 @@ export type Here =
  * address the hub gives. A device the chain no longer has is wiped first
  * (`wipe`), as the app does. Rejects while the hub cannot be asked.
  */
-export async function whoIsHere(deps: {
+export async function whoIsHere(deps: WhoIsHere): Promise<Here> {
+  const kept = deps.kept === undefined ? loadSession() : deps.kept;
+  const opened: CloudAccount[] = [];
+  const open: OpenForJoin = async (session, opts) => {
+    const account = await deps.open(session, opts);
+    opened.push(account);
+    return account;
+  };
+  const here = await whoKept({ ...deps, open }, kept);
+  // Opening the kept sign-in may renew its session. Any other is of a page that signed in meanwhile: what was found is not of that one.
+  const now = deps.kept === undefined ? loadSession()?.token : undefined;
+  if (now === undefined || now === kept?.token || opened.some((account) => account.session.token === now)) return here;
+  if (here.kind === "other") here.account.stopSession();
+  return whoIsHere(deps);
+}
+
+export interface WhoIsHere {
   api: HubApi;
   store: KeyStore;
   code: JoinCode;
   open: OpenForJoin;
   wipe: (account: CloudAccount) => Promise<unknown>;
   storage?: AccountStorage;
+  /** The sign-in the browser kept, if not to be read (tests). */
   kept?: HubSession | null;
-}): Promise<Here> {
+}
+
+async function whoKept(deps: WhoIsHere, kept: HubSession | null): Promise<Here> {
   const nobody: Here = { kind: "nobody", waiting: null };
-  const kept = deps.kept === undefined ? loadSession() : deps.kept;
   if (!kept) return nobody;
   if ((await mayResumeLife(deps.store, kept.account, deps.storage ?? defaultStorage())) === null) return nobody;
   let account: CloudAccount;
@@ -119,6 +142,8 @@ export type JoinStop =
   | "lapsed"
   /** The code is used and the join did not get through (the connection, most often). */
   | "unfinished"
+  /** Another page of this browser signed in meanwhile, and that sign-in stays. The code is used up only if the join is {@link JoinPhone.spent}. */
+  | "elsewhere"
   /** Refused for a reason with words of its own (`error`). */
   | "refused";
 
@@ -160,6 +185,10 @@ export class JoinPhone {
   private readonly listeners = new Set<(s: JoinPhoneState) => void>();
   private busy = false;
   private stopped = false;
+  /** On its way to `stopped`. */
+  private ending = false;
+  /** What this browser was signed in as when the question was put: all the join may take the place of. */
+  private place: SignInPlace | null = null;
   private session: HubSession | null = null;
   private account: CloudAccount | null = null;
   private responder: PairingResponder | null = null;
@@ -184,10 +213,16 @@ export class JoinPhone {
     for (const fn of [...this.listeners]) fn(next);
   }
 
+  /** Whether the code gave this phone its sign-in: it is good for no other. */
+  get spent(): boolean {
+    return this.session !== null;
+  }
+
   /** Whose account the code is for. Nothing is used. */
   look(): Promise<void> {
     return this.step(async () => {
       this.set({ kind: "looking", trouble: null });
+      this.place ??= await SignInPlace.read(this.deps.store);
       const { email, expiresInMs } = await lookAtJoinCode(this.deps.api, await joinToken(this.deps.code));
       if (this.stopped) return;
       this.set({ kind: "ask", email, trouble: null });
@@ -251,6 +286,7 @@ export class JoinPhone {
   }
 
   private whyOf(error: unknown): JoinStop {
+    if (error instanceof SignedInElsewhere) return "elsewhere";
     if (joinCodesOff(error)) return "off";
     // The hub's chain conflicts with the one this browser verified, or does not verify (one of a newer version is not judged).
     if ((error instanceof AccountError && error.kind === "fork") || (error instanceof ChainError && error.kind !== "version")) return "mismatch";
@@ -269,6 +305,9 @@ export class JoinPhone {
     if (this.expiry) clearTimeout(this.expiry);
     this.expiry = null;
     this.set({ kind: "joining", trouble: null });
+    // Before the code is used; and once more before anything is written (`place` below).
+    if (await this.place?.taken(this.deps.store)) throw new SignedInElsewhere();
+    if (this.stopped) return;
     this.session ??= await redeemJoinCode(this.deps.api, await joinToken(this.deps.code));
     if (this.stopped) return;
     this.before ??= await BeforeJoin.read(this.session.account, this.deps.store, this.storage);
@@ -290,6 +329,7 @@ export class JoinPhone {
     try {
       return await this.deps.open(session, {
         newDevice: { insteadOf: before.device },
+        place: this.place ?? undefined,
         opening: (account, life) => {
           this.opened.push({ account, life });
           // The page went away meanwhile: it stops with it.
@@ -383,14 +423,18 @@ export class JoinPhone {
    * gave it end at the hub.
    */
   private async end(why: JoinStop, error?: unknown): Promise<void> {
-    if (this.stopped || this.state.kind === "stopped" || this.state.kind === "joined") return;
+    if (this.stopped || this.ending || this.state.kind === "joined") return;
+    this.ending = true;
     this.quiet();
     this.stopOpened();
     this.account = null;
     this.responder = null;
+    // A page that signs in ends the sign-in this one had made: whatever step that broke, it is why.
+    if ((why === "unfinished" || why === "refused") && (await this.place?.taken(this.deps.store).catch(() => false))) why = "elsewhere";
     if (error !== undefined) console.warn(`join: ${why}:`, error);
     this.set({ kind: "stopped", why, ...(error === undefined ? {} : { error }) });
-    forgetJoinCode(this.deps.code);
+    // Not used, it is still good: the page asks again.
+    if (why !== "elsewhere" || this.spent) forgetJoinCode(this.deps.code);
     await this.undo();
   }
 

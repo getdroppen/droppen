@@ -92,6 +92,8 @@ export const phoneJoinJa: Record<string, string> = {
   "This phone is signed in to another account": "このスマートフォンは別のアカウントでログイン中です",
   "This code is for {{email}}. To join that account here, sign out first, then scan the code again.":
     "このコードは {{email}} のものです。ここでそのアカウントに参加するには、先にログアウトしてから、もう一度読み取ってください。",
+  "This code was for {{email}} and is used up. To join that account here, sign out first. Then show a new code on your other device and scan it.":
+    "このコードは {{email}} のもので、もう使用済みです。ここでそのアカウントに参加するには、先にログアウトしてください。そのあと、もう 1 台のデバイスに新しいコードを表示して、読み取ってください。",
   "This code is for another account. To join that one here, sign out first, then scan the code again.":
     "このコードは別のアカウントのものです。ここでそのアカウントに参加するには、先にログアウトしてから、もう一度読み取ってください。",
   "This code does not work any more.": "このコードはもう使えません。",
