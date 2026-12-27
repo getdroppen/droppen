@@ -75,6 +75,7 @@ test("the last full device: said plainly when the account has no recovery words,
   await render(<SignOutDialog account={account} onOpenChange={() => undefined} />);
   assert.ok(byTestId("sign-out-keep") && byTestId("sign-out-remove"), "both ways are offered");
   assert.match(byTestId("sign-out-remove-why")!.textContent ?? "", /The account has no recovery words/);
+  assert.equal(byTestId("sign-out-remove-others")?.textContent, "Other accounts used in this browser keep working: the browser's own device key stays for them.");
   await click(byTestId("sign-out-remove"));
   await settle();
   assert.deepEqual(calls, [], "the first click deletes nothing");
@@ -112,11 +113,25 @@ test("with recovery words the last full device's line says they bring a full dev
   assert.deepEqual(replaced, ["/signin"]);
 });
 
+test("a browser that is not active says it stays on the account's devices when it joined and waits, and not when it only signed in", async () => {
+  await i18n.changeLanguage("en");
+  for (const [standing, stays] of [["pending", true], ["absent", false]] as const) {
+    const { account } = fakeAccount("notActive", true);
+    await render(<SignOutDialog account={Object.assign(account, { standing })} onOpenChange={() => undefined} />);
+    const said = byTestId("sign-out-remove-why")!.textContent ?? "";
+    assert.match(said, /the account's keys are deleted here/);
+    assert.equal(/this browser stays on your account's devices\. Remove it in my devices on another device/.test(said), stays, standing);
+    await act(async () => root?.unmount());
+    root = null;
+  }
+});
+
 test("a screen that could not open the account offers the removal too, as a local wipe", async () => {
   await i18n.changeLanguage("en");
   const held = { api: { logout: async () => undefined }, token: "t", account: "a-1", store: new MemoryKeyStore() };
   await render(<SignOutDialog held={held} onOpenChange={() => undefined} />);
   assert.ok(byTestId("sign-out-remove"));
   assert.equal(byTestId("sign-out-remove-why")!.getAttribute("data-why"), "unopened");
-  assert.match(byTestId("sign-out-remove-why")!.textContent ?? "", /The account could not be opened, so it stays on your account's devices/);
+  assert.match(byTestId("sign-out-remove-why")!.textContent ?? "", /The account could not be opened, so this browser stays on your account's devices/);
+  assert.ok(byTestId("sign-out-remove-others"), "what it leaves alone is said here too");
 });
