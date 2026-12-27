@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-const SHOT_PATH = process.env.MODEL_NOTICE_SHOT ?? "";
+declare global {
+  interface Window {
+    __previewMainConnect?: {
+      pause(): void;
+      release(): void;
+      isWaiting(): boolean;
+    };
+  }
+}
 
 test.describe("opening a session from needs-you over an offline copy", () => {
   test("does not emit a false model-changed notice once live state arrives", async ({ page }) => {
@@ -13,6 +21,10 @@ test.describe("opening a session from needs-you over an offline copy", () => {
     await myDevices.click();
     await expect(page).toHaveURL(/\/devices/, { timeout: 10_000 });
 
+    // Hold the live handshake so the offline-copy phase is observed deterministically
+    // before the machine's live session state arrives.
+    await page.evaluate(() => window.__previewMainConnect?.pause());
+
     // Open the first "needs you" row (Studio Mac — Add rate limiting to the orders API).
     const ledger = page.locator('[data-testid="needs-you-ledger"]');
     await expect(ledger).toBeVisible({ timeout: 10_000 });
@@ -20,20 +32,26 @@ test.describe("opening a session from needs-you over an offline copy", () => {
     await expect(row).toBeVisible({ timeout: 10_000 });
     await row.click();
 
-    // Positive control: wait until the live session state and its real account model arrive
-    // (while on copy the model picker is absent and the composer says "loading session…";
-    // once live, the picker is rendered inside the collapsible composer with the account's model).
+    // Assert the offline-copy frame actually appeared first (composer waiting on copy,
+    // no model picker rendered yet, live connect paused in flight).
+    await expect(page.locator("textarea")).toHaveAttribute("placeholder", /loading session…|read-only copy/i, { timeout: 10_000 });
+    await expect(page.locator('button[aria-label="model"]')).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__previewMainConnect?.isWaiting() ?? false)).toBe(true);
+
+    // Release the live handshake and wait for the session's live state and real account model.
+    await page.evaluate(() => window.__previewMainConnect?.release());
+
     await expect(page.getByPlaceholder(/send a message/i)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: /Work Pro/i })).toBeVisible({ timeout: 15_000 });
     const modelButton = page.locator('button[aria-label="model"]');
     await expect(modelButton).toBeAttached({ timeout: 15_000 });
-    await expect(modelButton).toContainText(/Claude/i, { timeout: 15_000 });
+    await expect(modelButton).toContainText(/Claude Sonnet 4\.6/i, { timeout: 15_000 });
     await expect(modelButton).not.toContainText(/fable/i);
+    await expect(page.locator('button[aria-label="effort"]')).toBeAttached({ timeout: 10_000 });
 
-    // Give any late transition effect a beat to settle, then verify no false model-changed notice appeared.
-    await page.waitForTimeout(1_000);
-    if (SHOT_PATH) {
-      await page.screenshot({ path: SHOT_PATH, fullPage: false });
-    }
+    // Let the post-commit React effects from the live model render flush cleanly.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
     await expect(page.locator("[data-model-change]")).toHaveCount(0);
     await expect(page.getByText(/Model changed from/i)).toHaveCount(0);
   });

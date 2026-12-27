@@ -108,7 +108,7 @@ export function useScheduleChoice({
         })
       ).data,
     staleTime: 5 * 60_000,
-    enabled: (!acp || acpAgent !== null) && accountReady,
+    enabled: !acp || acpAgent !== null,
   });
   const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
   const modelSource: components["schemas"]["ModelListSource"] | "pending" = modelData

@@ -988,3 +988,154 @@ test("ChatHome: switching machines does not emit a false model-changed notice ac
   await flush(60);
   assert.equal(changeNotice(), undefined, "switching machines must not emit a model-changed notice");
 });
+
+function makeModelsWithBrokenOrSlowAccounts(sent: Sent[], mode: "500" | "slow") {
+  let releaseAccounts: (() => void) | null = null;
+  const accountsGate = new Promise<void>((resolve) => {
+    releaseAccounts = resolve;
+  });
+  const transport: Transport = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      const body = request.method === "GET" ? null : ((await request.json().catch(() => null)) as Record<string, unknown> | null);
+      sent.push({ method: request.method, path: url.pathname, body });
+      if (url.pathname === "/api/accounts") {
+        if (mode === "slow") {
+          await accountsGate;
+        }
+        return Response.json({ error: "internal error" }, { status: 500 });
+      }
+      if (url.pathname === "/api/accounts/start") {
+        return Response.json({ error: "internal error" }, { status: 500 });
+      }
+      if (url.pathname === "/api/models") {
+        const src = url.searchParams.get("source");
+        if (src === "codex") {
+          return Response.json({
+            models: [{ id: "gpt-6.3-astra", label: null, efforts: ["low", "medium", "high"], defaultEffort: "medium" }],
+            source: "cache",
+          });
+        }
+        if (src === "agy") {
+          return Response.json({
+            models: [{ id: "gemini-3-pro", label: "Gemini 3 Pro", efforts: ["low", "high"], defaultEffort: "high" }],
+            permissions: [{ id: "auto", label: "Auto" }],
+            defaultPermission: "auto",
+            source: "cache",
+          });
+        }
+        return Response.json(PROBED_OPUS);
+      }
+      if (url.pathname === "/api/composer-prefs") {
+        return Response.json({ defaults: { agy: { model: "gemini-3-pro" } }, sessions: {} });
+      }
+      if (url.pathname === "/api/prefs") return Response.json({ composerSend: "enter" });
+      if (url.pathname === "/api/stats/quota") return Response.json({ accounts: [], claude: null, codex: null });
+      if (url.pathname === "/api/sessions/recent-cwds") return Response.json({ cwds: ["/home/demo/app"] });
+      if (url.pathname === "/api/sessions/gone-cwds") return Response.json({ gone: [] });
+      if (url.pathname === "/api/sessions/new" && request.method === "POST") return Response.json({ id: "new-s1" });
+      if (url.pathname === "/api/schedules" && request.method === "POST") return Response.json({ id: "sch-1" });
+      if (url.pathname === "/api/schedules") return Response.json({ schedules: [] });
+      if (url.pathname === "/api/acp/agents") return Response.json({ agents: [] });
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: noopSocket,
+  };
+  return { transport, release: () => releaseAccounts?.() };
+}
+
+test("NewSessionView: /api/models still loads for codex and agy when /api/accounts returns 500 or is slow", async (t) => {
+  for (const mode of ["500", "slow"] as const) {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    const { transport, release } = makeModelsWithBrokenOrSlowAccounts(sent, mode);
+    t.after(release);
+    openLocalMachine(transport);
+
+    // Codex: must load gpt-6.3-astra from /api/models instead of falling back to hardcoded gpt-5.5.
+    const codex = await mountTree(
+      <NewSessionView prefill={{ cwd: "/home/demo/app", text: `codex ${mode}`, source: "codex" }} onCreated={() => {}} />,
+      { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+    );
+    t.after(() => codex.root.unmount());
+    await until(`codex (${mode}) loads gpt-6.3-astra`, () => modelTrigger()?.textContent.trim() === "gpt-6.3-astra", 1_000);
+    propsOf(sendButton()!).onClick!();
+    await until(`codex (${mode}) session created`, () => sent.some((s) => s.path === "/api/sessions/new"));
+    assert.equal(sent.find((s) => s.path === "/api/sessions/new")!.body!.model, "gpt-6.3-astra");
+    codex.root.unmount();
+
+    // Antigravity (agy): must load its dynamic catalog and send stored gemini-3-pro.
+    sent.length = 0;
+    const agy = await mountTree(
+      <NewSessionView prefill={{ cwd: "/home/demo/app", text: `agy ${mode}`, source: "agy" }} onCreated={() => {}} />,
+      { initialEntries: ["/sessions/new"], queryOptions: { retry: false } },
+    );
+    t.after(() => agy.root.unmount());
+    await until(`agy (${mode}) loads Gemini 3 Pro`, () => modelTrigger()?.textContent.trim() === "Gemini 3 Pro", 1_000);
+    propsOf(sendButton()!).onClick!();
+    await until(`agy (${mode}) session created`, () => sent.some((s) => s.path === "/api/sessions/new"));
+    assert.equal(sent.find((s) => s.path === "/api/sessions/new")!.body!.model, "gemini-3-pro");
+    agy.root.unmount();
+    release();
+  }
+});
+
+test("ScheduleEditor: /api/models still loads for codex and agy when /api/accounts returns 500 or is slow", async (t) => {
+  for (const mode of ["500", "slow"] as const) {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    const { transport, release } = makeModelsWithBrokenOrSlowAccounts(sent, mode);
+    t.after(release);
+    openLocalMachine(transport);
+
+    // Codex schedule: saves gpt-6.3-astra rather than hardcoded gpt-5.5.
+    const codexEditor = await mountTree(
+      <ScheduleEditor
+        title="New scheduled task"
+        initial={{ form: { ...newForm({ source: "codex", acpAgent: null }), prompt: `nightly codex ${mode}` }, cwd: "/home/demo/app" }}
+        opened={null}
+        replaces={null}
+        support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+        clockDiff={0}
+        onLeave={() => {}}
+        onReload={() => {}}
+        onReplace={() => {}}
+      />,
+      { initialEntries: ["/settings"], queryOptions: { retry: false } },
+    );
+    t.after(() => codexEditor.root.unmount());
+    await until(`ScheduleEditor codex (${mode}) loads gpt-6.3-astra`, () => modelTrigger()?.textContent.trim() === "gpt-6.3-astra", 1_000);
+    propsOf(sendButton()!).onClick!();
+    await until(`ScheduleEditor codex (${mode}) saved`, () => sent.some((s) => s.method === "POST" && s.path === "/api/schedules"));
+    const codexAction = (sent.find((s) => s.method === "POST" && s.path === "/api/schedules")!.body!.action ?? {}) as Record<string, unknown>;
+    assert.equal(codexAction.model, "gpt-6.3-astra");
+    codexEditor.root.unmount();
+
+    // Antigravity (agy) schedule: saves real model and permission rather than null.
+    sent.length = 0;
+    const agyEditor = await mountTree(
+      <ScheduleEditor
+        title="New scheduled task"
+        initial={{ form: { ...newForm({ source: "agy", acpAgent: null }), prompt: `nightly agy ${mode}` }, cwd: "/home/demo/app" }}
+        opened={null}
+        replaces={null}
+        support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+        clockDiff={0}
+        onLeave={() => {}}
+        onReload={() => {}}
+        onReplace={() => {}}
+      />,
+      { initialEntries: ["/settings"], queryOptions: { retry: false } },
+    );
+    t.after(() => agyEditor.root.unmount());
+    await until(`ScheduleEditor agy (${mode}) loads Gemini 3 Pro`, () => modelTrigger()?.textContent.trim() === "Gemini 3 Pro", 1_000);
+    propsOf(sendButton()!).onClick!();
+    await until(`ScheduleEditor agy (${mode}) saved`, () => sent.some((s) => s.method === "POST" && s.path === "/api/schedules"));
+    const agyAction = (sent.find((s) => s.method === "POST" && s.path === "/api/schedules")!.body!.action ?? {}) as Record<string, unknown>;
+    assert.equal(agyAction.model, "gemini-3-pro");
+    assert.equal(agyAction.permission, "auto");
+    agyEditor.root.unmount();
+    release();
+  }
+});

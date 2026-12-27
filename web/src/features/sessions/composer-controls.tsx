@@ -647,7 +647,7 @@ export function useComposerChoice(
         },
       })).data,
     staleTime: 5 * 60_000,
-    enabled: (!acp || modelAgent !== null) && accountReady,
+    enabled: !acp || modelAgent !== null,
   });
   // An ACP/Antigravity agent's list is the agent's own (its `model` option);
   // there is no static guess to fall back on.
