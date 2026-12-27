@@ -232,8 +232,8 @@ jobs:
   # The same build on macOS (`web-reproducible-macos`) is not here but in
   # macos-nightly.yml: at busy hours a macOS runner can stay unassigned until
   # GitHub cancels the job, so it runs once a day on main, and on demand on
-  # any branch. A release still checks its macOS build against the Linux
-  # bytes (release.yml's `notices`).
+  # any branch. A release looks at that job's result on its commit
+  # (release.yml's `meta`).
 
   server:
     needs: changes

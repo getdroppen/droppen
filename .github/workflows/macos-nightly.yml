@@ -9,10 +9,10 @@ name: macos-nightly
 # hand during 00:00–07:00 UTC.
 #
 # - `web-reproducible-macos` runs only here. A macOS-only change to the web
-#   build's bytes shows here, up to a day after it merged; a release still
-#   builds the web app on macOS and checks it against the Linux bytes
-#   (release.yml's `notices`). The site host's build (www.droppen.app) is
-#   checked on macOS here only: no release builds it there.
+#   build's bytes shows here, up to a day after it merged. A release does not
+#   build the web app on macOS itself: it looks at this job's result on its
+#   commit (release.yml's `meta`), so run this workflow on the commit before
+#   the tag (docs/releasing.md).
 # - `fs-guard-macos` also runs in ci.yml, on a pull request that touches the
 #   ACP file guard or the hosted MCP servers' process handling. Here it runs
 #   whatever changed, so a dependency bump that breaks either on macOS shows
@@ -70,8 +70,9 @@ jobs:
           retention-days: 3
 
   # The same build on macOS (APFS with its own directory order, other native
-  # binaries for esbuild, rollup and Tailwind) must give the Linux bytes: the
-  # release's macOS job requires it, and this finds out before a tag does.
+  # binaries for esbuild, rollup and Tailwind) must give the Linux bytes,
+  # every file of both builds. release.yml's `meta` looks this job up by its
+  # name and stops a release whose commit failed it.
   web-reproducible-macos:
     needs: web-manifest-linux
     runs-on: macos-latest
@@ -86,6 +87,8 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - name: Build
+        env:
+          TZ: UTC
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
           pnpm install --frozen-lockfile --filter "@droppen/web..."

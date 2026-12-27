@@ -249,30 +249,68 @@ request to a branch other than main is refused too.
 
 | job | runner | holds | what |
 |---|---|---|---|
-| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's) |
+| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's); and what `web-reproducible-macos` said of the commit: a failure stops a release, no result is a warning to the approver |
 | `web` | Linux | nothing | the public web build, once, for every binary to embed; and the site host's build of the same source (`www.droppen.app`'s pages), which no binary embeds and `web-manifest.json` lists |
-| `tools` | Linux | nothing | cargo-about and tauri-cli for the build jobs: upstream's release files, each checked against `.github/release-tools.lock` (nothing built) |
-| `signer` | macOS | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests) and `droppen-update-manifest`, built from this repository's locked sources, for the `release` job |
-| `server-macos` | macOS ×2 | nothing | the server for aarch64 and x86_64, as `scripts/release-public.sh` builds it |
+| `tools` | Linux | nothing | cargo-about and tauri-cli, and llvm-lipo in an artifact of its own, for the build jobs: upstream's release files, each checked against `.github/release-tools.lock` (nothing built) |
+| `signer` | macOS | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests), built from this repository's locked sources, for the `release` job |
+| `manifest-tool` | Linux | nothing | `droppen-update-manifest` (`desktop/core`), built from this repository's locked sources, for `verify`; apart from `signer`, so that none of its dependencies' build scripts runs beside the program that meets the updater key |
+| `mac-build` | macOS ×2 | nothing | everything compiled for macOS, one job for aarch64 and one for x86_64, in this order: the server, as `scripts/release-public.sh` builds it; the smoke tests, which start that server once under each of its names (`.github/scripts/smoke-macos.sh`; the x86_64 one under Rosetta); the server packed and uploaded; then, with the app, `desktop/build.sh --arch` around that server, with the app's notices from `notices` (sealed ad hoc, no DMG) |
 | `server-linux` | Linux ×2 | nothing | the server for x86_64 and aarch64 (glibc 2.28): `scripts/build-linux-in-container.sh` in the image `scripts/build-linux.sh` pins |
-| `notices` | macOS | nothing | `THIRD_PARTY_NOTICES` of the server's files (`scripts/third-party-notices.sh`) and of the app (`desktop/third-party-notices.sh`, and `--platform linux` for the Linux app), beside the builds: cargo-about reads the locked dependency graph, not the binaries; then the web app built once more, on macOS, which must be `web`'s build byte for byte |
-| `stage` | macOS | nothing | `scripts/release-public.sh --prebuilt --web-dist --site-dist --notices` with `web`'s builds (not built again here: CI's `web-reproducible` checks that the build is reproducible, and `notices` that a macOS build gives the same bytes) and `notices`' file: macOS smoke tests (Apple silicon and Intel, under Rosetta), the universal binary, the tarballs and their checks (the binary checks on the programs in them, the tarballs in parallel), `SHA256SUMS`, `install.sh`, the INSTALL texts, `NOTES.md`, `web-manifest.json` (checked against the web build the binaries embed) |
+| `notices` | Linux | nothing | `THIRD_PARTY_NOTICES` of the server's files (`scripts/third-party-notices.sh`) and of the app (`desktop/third-party-notices.sh`, and `--platform linux` for the Linux app): cargo-about reads the locked dependency graph for the targets it is given, not the binaries, so any machine writes the same file |
+| `stage` | Linux | nothing | `scripts/release-public.sh --prebuilt --web-dist --site-dist --notices --no-macos-smoke --no-linux-smoke` with `web`'s builds (not built again here) and `notices`' file: the universal binary (`llvm-lipo`), whose slices must be the two servers `mac-build` started, byte for byte; the tarballs and their checks (the binary checks on the programs in them, the tarballs in parallel), `SHA256SUMS`, `install.sh`, the INSTALL texts, `NOTES.md`, `web-manifest.json` (checked against the web build the binaries embed) |
 | `smoke-linux` | Linux x86_64, Linux arm64 | nothing | both Linux tarballs, unpacked, on Debian 10 |
-| `desktop-arch` | macOS ×2 | nothing | `desktop/build.sh --arch aarch64` and `--arch x86_64`, each with that architecture's server from `server-macos` and the app's notices from `notices`, beside `stage` (unsigned, no DMG) |
-| `desktop` | macOS | nothing | `desktop/build.sh --from-apps`: the two apps' main programs fused with `lipo`, the staged universal server put in, sealed ad hoc and checked as a build (unsigned; nothing compiled) |
+| `desktop` | Linux | nothing | `desktop/build.sh --from-apps`: the two apps' main programs fused with `llvm-lipo`, the staged universal server put in, and checked as a build (nothing compiled; not sealed, which only a Mac can do and `release` does over any seal) |
 | `desktop-linux` | Linux x86_64, Linux arm64, Linux | nothing | only with the Linux app: `.github/workflows/desktop-linux.yml`, which `desktop-linux-nightly.yml` also runs daily at 00:00 UTC on `main` (and on demand via `workflow_dispatch`). `desktop/build-linux.sh` for each architecture, with that architecture's server from `server-linux` and the Linux notices from `notices`: Ubuntu 22.04 by digest, the bundling without the network with the AppImage tools of `.github/release-tools.lock`, every check, `LIBRARIES-<arch>.txt`, then the Ubuntu source of every package the AppImage carries, from the same image's apt lists. The smoke tests: each `.deb` and AppImage on Ubuntu 22.04, Debian 12 and Ubuntu 24.04, and the AppImage through FUSE. `Droppen-X.Y.Z-linux-sources.tar` (`desktop/linux/sources-tar.sh`) |
 | `release` | macOS | every secret (no write token, no OIDC token); approved once per run | the text check with the names; `install.sh`, `LICENSE`, the INSTALL texts and `NOTES.md` compared with the source; with the app, `desktop/notarise.sh` (Developer ID, notarised, stapled, the DMG) and the keychain deleted, then `desktop/updater-artifacts.sh --no-manifest` with `droppen-update-signer` (the archive and its signature); with the Linux app, its text checked with the names (`.github/scripts/release-text-check-linux.sh`: the `LIBRARIES` files, the `.deb`s' control file, licence and notices read out by name, `README.AppImage`; for a release, the `.deb`s' `Maintainer` a contact), then each AppImage's update signature (`droppen-update-signer sign`, which reads its bytes); once `install.sh` pins the release key, the signature over the server's `SHA256SUMS` ([The release key](#the-release-key)) |
-| `verify` | macOS | nothing | `latest.json` by `droppen-update-manifest write` (which verifies the signature with `tauri.conf.json`'s key; with the Linux app, `--linux` for both AppImages); `scripts/publish-release.sh --dry-run` (with the Linux app `--desktop-linux`), every check (`latest.json` against its archive, its AppImages and the key included) against this repository's releases, read-only; its `SHA256SUMS` |
-| `publish` | macOS | `contents: write`, the OIDC token; only when publishing a `v*` tag | the attestations of every file (the Linux app's nine with it) and `scripts/publish-release.sh --verify-tag --skip-manifest-check --sums-expected` (with the Linux app `--desktop-linux`): the release of the tag, made once |
+| `verify` | Linux | nothing | `latest.json` by `droppen-update-manifest write` (which verifies the signature with `tauri.conf.json`'s key; with the Linux app, `--linux` for both AppImages); `scripts/publish-release.sh --dry-run` (with the Linux app `--desktop-linux`), every check (`latest.json` against its archive, its AppImages and the key included) against this repository's releases, read-only, the DMG held to the sha256 `release` put out for the one its Mac accepted (`--notarised-dmg`); its `SHA256SUMS` |
+| `publish` | Linux | `contents: write`, the OIDC token; only when publishing a `v*` tag | the attestations of every file (the Linux app's nine with it) and `scripts/publish-release.sh --verify-tag --skip-manifest-check --notarised-dmg --sums-expected` (with the Linux app `--desktop-linux`): the release of the tag, made once |
+
+### What needs a Mac, and what does not
+
+GitHub often has no macOS runner to give. A job that never gets one is
+cancelled after about 15 minutes, and one such job stops the release, so a job
+runs on a Mac only when it has to:
+
+- **Compiling for macOS** links against Apple's SDK, which is licensed for use
+  on Macs. `mac-build` does it, one job per architecture; each also starts
+  its server, which only a Mac can.
+- **Signing, notarising, stapling, and asking Gatekeeper** use Apple's tools.
+  `release` does all of it, and holds the secrets, so none of them is ever on
+  another machine.
+- **The updater's signer** is a program `release` runs, so `signer` builds it
+  on a Mac.
+
+The rest reads, repacks or checks files, which gives the same result anywhere:
+
+- Universal binaries: `llvm-lipo` writes the bytes Apple's `lipo` writes.
+  Either way `stage` takes the result apart again and compares each slice
+  with the binary that ran on the Mac. The universal server itself is not
+  started on a Mac.
+- The app from `desktop` has no ad hoc seal, because only `codesign` makes
+  one. `desktop/notarise.sh` signs with `--force` over whatever is there, and
+  gives the same signature with or without it. To try the app of a dry run on
+  a Mac, take `desktop-app-<arch>` from `mac-build`, which is sealed.
+- The DMG's notarisation: `release` puts out the DMG's sha256 once
+  `stapler validate` and `spctl` accepted that file. `verify` and `publish`
+  take that file only, and `scripts/dmg-ticket.mjs` checks that the ticket in
+  it names its signature, and the signature its data.
+- That the web app builds to the same bytes on macOS is `macos-nightly.yml`'s
+  `web-reproducible-macos`, which compares every file of both web builds. Run
+  it on the commit before the tag ([Cutting a release](#cutting-a-release));
+  `meta` looks at its result.
 
 The trust boundaries:
 
 - **The build jobs run dependency code and hold nothing.** `web`, `tools`,
-  `notices`, the server builds, `stage`, `smoke-linux`, `desktop-arch`,
-  `desktop` and `desktop-linux` run npm install scripts, Rust build scripts
+  `notices`, `manifest-tool`, `mac-build`, `server-linux`, `stage`,
+  `smoke-linux`, `desktop` and `desktop-linux` run npm install scripts, Rust build scripts
   and the programs they build, so they have no secret, no write token and no
   OIDC token.
-  Whatever they make is untrusted data from then on.
+  Whatever they make is untrusted data from then on. `mac-build` builds the
+  server and then the app on one machine, so the two are less apart than when
+  each had its own: what the app's build runs starts only after the server is
+  checked, uploaded and its sha256 put out, but a build script that took over
+  the machine could still reach that output.
 - **Artifacts are pinned and fenced.** Each artifact is a tar whose sha256
   its job puts out as a job output, which no other job can change. A job
   that takes one checks the download against that output, so an artifact
@@ -336,9 +374,9 @@ The trust boundaries:
   attestation names the workflow and the ref it ran for: a release attested
   for anything but `refs/tags/vX.Y.Z` by `release.yml` fails the check
   users run ([Verifying a download](#verifying-a-download)). It runs this
-  repository's scripts, `gh`, Apple's `stapler` and GitHub's attest action,
-  on files handed over by sha256 (`publish-release.sh --skip-manifest-check`:
-  `verify` checked `latest.json`).
+  repository's scripts, `gh` and GitHub's attest action, on files handed over
+  by sha256 (`publish-release.sh --skip-manifest-check`: `verify` checked
+  `latest.json`; `--notarised-dmg`: `release` checked the DMG).
 - **What is attested is what was checked, and what is published.** `verify`
   writes the release's `SHA256SUMS`; `publish` attests it with every file,
   and refuses to write anything unless its own is the same
@@ -349,18 +387,20 @@ The trust boundaries:
   app's build, for macOS and Linux) are not built here, nor the AppImage
   tools tauri-cli's bundler runs for the Linux app (linuxdeploy, AppRun and
   the type2 AppImage runtime, a tagged release of each, never `continuous`).
-  They are upstream's release files (EmbarkStudios/cargo-about,
-  tauri-apps/tauri, tauri-apps/binary-releases, AppImage/type2-runtime), for
+  Nor is llvm-lipo (universal binaries on Linux), one program out of LLVM's
+  release archive. They are upstream's release files
+  (EmbarkStudios/cargo-about, tauri-apps/tauri, llvm/llvm-project,
+  tauri-apps/binary-releases, AppImage/type2-runtime), for
   the versions the source or the lock pins, each downloaded from the one URL
   `.github/scripts/fetch-release-tool.sh` makes from the tool, the version
   and the platform (the lock's url must be exactly it) and checked against
   the sha256 in `.github/release-tools.lock`; any difference fails the run,
   and nothing falls back to building. The trust is upstream's release plus
-  our pinned hash. None of them publishes an attestation for these files.
+  our pinned hash. Of them, only LLVM publishes an attestation for its file.
   When a person makes new pins for a version bump,
   `scripts/update-release-tool-pins.sh` checks them against the sha256
-  GitHub records, cargo-about's `.sha256` and the runtime's upstream GPG
-  signature. The workflow never fetches a hash, and the tools run in build
+  GitHub records, LLVM's attestation, cargo-about's `.sha256` and the
+  runtime's upstream GPG signature. The workflow never fetches a hash, and the tools run in build
   jobs only; the Linux app's build runs the AppImage tools without the
   network.
 - **Pinned inputs.** Every action by commit; Rust 1.98.1 (rustup checks its

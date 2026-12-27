@@ -114,7 +114,7 @@ cd web/dist && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum
 
 画的时候不读构建机器的时间、语言和时区，所以同一份源码给出同样的字节，`site` 的文件与别的文件一样可以逐字节核对。
 
-CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同，站点构建也是。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上把普通构建和站点构建各做一次，必须与 Linux 的清单相同（站点构建只在这里查 macOS，发版不查）；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版时 `stage` 任务还核对：写清单的那次构建（macOS 上）与二进制内嵌的那份网页（`web` 任务在 Linux 上构建）逐字节相同。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
+CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同，站点构建也是。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上把普通构建和站点构建各做一次，必须与 Linux 的清单相同；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版本身不在 macOS 上构建网页：`meta` 任务查这个提交的 `web-reproducible-macos` 结果，失败就停，没跑过就给审批人警告。`stage` 任务还核对：发布的清单写的就是二进制内嵌的那份网页（`web` 任务在 Linux 上构建）。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
 
 **清单。** 每次发版，`release.yml` 的 `web` 任务按 Hub 镜像构建网页时同样的命令构建，作为构建产物交给构建二进制的任务；`stage` 任务里的 `scripts/release-public.sh` 用同样的命令再构建一次，用 `scripts/web-manifest.mjs` 写出 `web-manifest.json`（[`docs/releasing.md`](releasing.md)）：
 
