@@ -398,6 +398,7 @@ jobs:
       - run: bash .github/scripts/release-linux.test.sh
       - run: bash desktop/linux/build-in-container.test.sh
       - run: bash .github/scripts/release-rc-commit.test.sh
+      - run: bash .github/scripts/release-web-macos.test.sh
       - run: bash .github/scripts/apt-install.test.sh
       - run: bash .github/scripts/install-playwright.test.sh
       - run: bash scripts/cut-rc.test.sh

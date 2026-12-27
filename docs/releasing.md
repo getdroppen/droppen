@@ -249,7 +249,7 @@ request to a branch other than main is refused too.
 
 | job | runner | holds | what |
 |---|---|---|---|
-| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's); and what `web-reproducible-macos` said of the commit: a failure stops a release, no result is a warning to the approver |
+| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's); and what `web-reproducible-macos` said of the commit (`.github/scripts/release-web-macos.sh`): a failure stops a release, or GitHub not answering; no verdict is a warning to the approver |
 | `web` | Linux | nothing | the public web build, once, for every binary to embed; and the site host's build of the same source (`www.droppen.app`'s pages), which no binary embeds and `web-manifest.json` lists |
 | `tools` | Linux | nothing | cargo-about and tauri-cli, and llvm-lipo in an artifact of its own, for the build jobs: upstream's release files, each checked against `.github/release-tools.lock` (nothing built) |
 | `signer` | Linux | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests), built from this repository's locked sources as WebAssembly, for the `release` job; `sign.test.sh` holds it to the native program: the updater accepts both signatures of one file, with one key |
@@ -302,8 +302,12 @@ The rest reads, repacks or checks files, which gives the same result anywhere:
   it names its signature, and the signature its data.
 - That the web app builds to the same bytes on macOS is `macos-nightly.yml`'s
   `web-reproducible-macos`, which compares every file of both web builds. Run
-  it on the commit before the tag ([Cutting a release](#cutting-a-release));
-  `meta` looks at its result.
+  it on the commit before the tag ([Cutting a release](#cutting-a-release)).
+  `meta` looks up what it said of the commit
+  (`.github/scripts/release-web-macos.sh`): the newest run that passed or
+  failed counts, and one that was cancelled for want of a Mac says nothing. A
+  failure stops a release, and so does GitHub not answering; a commit it has
+  not judged is a warning in the run's summary, for whoever approves.
 
 The trust boundaries:
 
