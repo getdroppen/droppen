@@ -505,17 +505,17 @@ test("permission approval card translates only matching claude/codex options and
   const enClaude = draw(<PermissionCardView permission={claudePerm} source="claude" onSelect={() => {}} />, "en");
   assert.ok(
     enClaude.includes(
-      "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project&#x27;s .claude/settings.local.json, opens the folder while this session stays running, or stops asking before file edits until you send your next message.",
+      "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project&#x27;s .claude/settings.local.json; allow access to the folder until this session&#x27;s process exits or restarts; stop asking before editing, moving or deleting project files until your next message starts running.",
     ),
-    "English Claude note lists all three suggestion classes with accurate lifetimes",
+    "English Claude note lists all three suggestion classes with exact scopes and lifetimes",
   );
   assert.doesNotMatch(enClaude, /session ends/i, "English Claude note does not promise file-edit approval lasts until session ends");
   const enCodex = draw(<PermissionCardView permission={codexPerm} source="codex" onSelect={() => {}} />, "en");
   assert.ok(
-    enCodex.includes("applies only to this tool while this session stays running and is not saved to Codex config."),
-    "English Codex note specifies single-tool running-process scope",
+    enCodex.includes("applies only to this tool until this session&#x27;s process exits or restarts, and is not saved to Codex config."),
+    "English Codex note specifies single-tool process lifetime scope",
   );
-  assert.doesNotMatch(enCodex, /session ends/i, "English Codex note does not promise approval survives process stop");
+  assert.doesNotMatch(enCodex, /session ends/i, "English Codex note does not promise approval survives process exit");
 
   for (const [lng, expectAllow, expectAlways, expectDeny, expectReason, expectClaudeNote, expectCodexNote, forbidSessionEnds] of [
     [
@@ -524,8 +524,8 @@ test("permission approval card translates only matching claude/codex options and
       "总是允许",
       "拒绝",
       "此命令需要批准",
-      /在本会话运行期间允许访问这次文件所在的目录；或在你发下一条消息之前，不再询问文件修改/,
-      /只对这一个工具有效，仅在本会话运行期间保持/,
+      /可能不止一样.*在本会话的进程退出或重启前，允许访问这次文件所在的目录；在你的下一条消息开始执行前，编辑、移动和删除项目文件都不再询问/,
+      /只对这一个工具有效，在本会话的进程退出或重启前保持有效/,
       /会话结束/,
     ],
     [
@@ -534,8 +534,8 @@ test("permission approval card translates only matching claude/codex options and
       "一律允許",
       "拒絕",
       "此指令需要核准",
-      /在本工作階段執行期間允許存取這次檔案所在的目錄；或在你發送下一則訊息之前，不再詢問檔案修改/,
-      /只對這一個工具有效，僅在本工作階段執行期間保持/,
+      /可能不止一樣.*在本工作階段的行程退出或重啟前，允許存取這次檔案所在的目錄；在你的下一則訊息開始執行前，編輯、移動和刪除專案檔案都不再詢問/,
+      /只對這一個工具有效，在本工作階段的行程退出或重啟前保持有效/,
       /工作階段結束/,
     ],
     [
@@ -544,8 +544,8 @@ test("permission approval card translates only matching claude/codex options and
       "常に許可",
       "拒否",
       "このコマンドの実行には承認が必要です",
-      /このセッションが動いている間は対象フォルダへのアクセスを許可するか、次のメッセージを送るまでファイル編集の確認を省きます/,
-      /このツールにのみ適用され、このセッションが動いている間だけ有効/,
+      /複数が同時に適用.*このセッションのプロセスが終了または再起動するまで対象フォルダへのアクセスを許可する、次のメッセージの実行が始まるまでプロジェクトファイルの編集・移動・削除の確認を省く/,
+      /このツールにのみ適用され、このセッションのプロセスが終了または再起動するまで有効/,
       /セッション(?:終了|が終わる)/,
     ],
   ] as const) {
@@ -1901,4 +1901,146 @@ test("ACP session started while model list was pending still sends the saved def
     }),
   );
   await until("ACP Composer adopts agent-reported m1", () => modelTrigger()?.textContent.trim() === "m1");
+});
+
+test("legacy Codex schedule switched to Claude in ScheduleEditor keeps Claude Code's own default label and saves null model", async (t) => {
+  localStorage.clear();
+  const sent: Sent[] = [];
+  const legacyCodex = {
+    id: "sched-legacy-switch",
+    name: "Legacy task",
+    legacyStart: true,
+    trigger: { cron: "0 9 * * *" },
+    missed: "skip",
+    overlap: "skip",
+    state: "active",
+    expiresAt: null,
+    maxRuns: null,
+    notifyOnFailure: null,
+    updatedAt: "2026-12-27T10:00:00Z",
+    approval: null,
+    action: {
+      kind: "start_session",
+      source: "codex",
+      cwd: "/home/demo/app",
+      prompt: "nightly",
+      model: null,
+      effort: null,
+      permission: "acceptEdits",
+      account: null,
+    },
+  } as unknown as Schedule;
+  const base = makeGatewayDevice(sent, [makeAccount(GATEWAY_A, "Gateway A")], { [GATEWAY_A]: FALLBACK_LIST }, GATEWAY_A);
+  openLocalMachine({
+    ...base,
+    fetch: async (r: Request) => {
+      if (r.method === "GET" && new URL(r.url).pathname === "/api/schedules") {
+        return Response.json({ schedules: [legacyCodex], total: 1, unsupported: [] });
+      }
+      return base.fetch(r);
+    },
+  } as never);
+
+  const initialForm = {
+    ...formOf(legacyCodex as never),
+    prompt: "nightly updated",
+    agent: { source: "claude" as const, acpAgent: null },
+  };
+  const view = await mountTree(
+    <ScheduleEditor
+      title="Edit scheduled task"
+      initial={{ form: initialForm, cwd: "/home/demo/app" }}
+      opened={legacyCodex}
+      replaces={null}
+      support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+      clockDiff={0}
+      onLeave={() => {}}
+      onReload={() => {}}
+      onReplace={() => {}}
+    />,
+    { initialEntries: ["/settings"], queryOptions: { retry: false } },
+  );
+  t.after(() => view.root.unmount());
+
+  await until("switched legacy task shows Claude Code's own default", () => modelTrigger()?.textContent.trim() === "Claude Code's own default");
+  assert.equal(fallbackHint(), undefined, "legacy Claude task on own default hides fallback warning");
+  propsOf(sendButton()!).onClick!();
+  await until("patched legacy schedule", () => sent.some((s) => s.path === "/api/schedules/sched-legacy-switch" && s.method === "PATCH"));
+  const patched = sent.find((s) => s.path === "/api/schedules/sched-legacy-switch" && s.method === "PATCH")!.body as {
+    action?: { source?: string; model?: string | null };
+  };
+  assert.equal(patched.action?.source, "claude", "saved source updated to claude");
+  assert.equal(patched.action?.model ?? null, null, "saved legacy task preserves null model");
+});
+
+test("ScheduleEditor shows fallback warning on New Session default when a saved default model exists and hides it when none is saved", async (t) => {
+  // 1. Saved default `opus` exists -> picking "New Session default" on gateway keeps yellow fallback warning visible.
+  {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    openLocalMachine(
+      makeGatewayDevice(
+        sent,
+        [makeAccount(GATEWAY_A, "Gateway A")],
+        { [GATEWAY_A]: FALLBACK_LIST },
+        GATEWAY_A,
+        { defaults: { claude: { model: "opus" } }, sessions: {} },
+      ),
+    );
+    const view = await mountTree(
+      <ScheduleEditor
+        title="New scheduled task"
+        initial={{ form: { ...newForm({ source: "claude", acpAgent: null }), prompt: "nightly" }, cwd: "/home/demo/app" }}
+        opened={null}
+        replaces={null}
+        support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+        clockDiff={0}
+        onLeave={() => {}}
+        onReload={() => {}}
+        onReplace={() => {}}
+      />,
+      { initialEntries: ["/settings"], queryOptions: { retry: false } },
+    );
+    await until("starts on saved opus with warning", () => modelTrigger()?.textContent.trim() === "opus (latest)" && !!fallbackHint());
+    const selectFiber = findInFiber(
+      rootFiberOf(view.root as never),
+      (f) => typeof f.memoizedProps?.onChange === "function" && Array.isArray(f.memoizedProps?.options) && (f.memoizedProps.options as { value: string }[]).some((o) => o.value === ""),
+    );
+    assert.ok(selectFiber);
+    await React.act(async () => (selectFiber!.memoizedProps!.onChange as (id: string) => void)(""));
+    await until("picks New Session default while keeping fallback warning", () => modelTrigger()?.textContent.trim() === "New Session default" && !!fallbackHint());
+    await React.act(async () => view.root.unmount());
+  }
+
+  // 2. No saved default model -> "New Session default" on gateway hides yellow fallback warning.
+  {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    openLocalMachine(
+      makeGatewayDevice(
+        sent,
+        [makeAccount(GATEWAY_A, "Gateway A")],
+        { [GATEWAY_A]: FALLBACK_LIST },
+        GATEWAY_A,
+        { defaults: {}, sessions: {} },
+      ),
+    );
+    const view = await mountTree(
+      <ScheduleEditor
+        title="New scheduled task"
+        initial={{ form: { ...newForm({ source: "claude", acpAgent: null }), prompt: "nightly" }, cwd: "/home/demo/app" }}
+        opened={null}
+        replaces={null}
+        support={{ kind: "full", canNameAccount: true, canTargetSession: true, canRunAcp: true }}
+        clockDiff={0}
+        onLeave={() => {}}
+        onReload={() => {}}
+        onReplace={() => {}}
+      />,
+      { initialEntries: ["/settings"], queryOptions: { retry: false } },
+    );
+    t.after(() => view.root.unmount());
+    await until("starts on New Session default without fallback warning", () => modelTrigger()?.textContent.trim() === "New Session default");
+    assert.equal(fallbackHint(), undefined, "no fallback warning when no default model is saved");
+  }
 });

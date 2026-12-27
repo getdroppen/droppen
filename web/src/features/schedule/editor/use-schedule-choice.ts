@@ -40,8 +40,6 @@ export interface KeptChoice {
   model: string | null;
   effort: string | null;
   permission: string | null;
-  /** Made through the older routes, where nothing set means the CLI's own default. */
-  legacy: boolean;
 }
 
 /** The mode every agent has for running without a person beside it, and the one a started session gets when none is named. */
@@ -68,6 +66,7 @@ export function useScheduleChoice({
   picks,
   onPick,
   kept,
+  legacy = false,
 }: {
   source: SessionSource;
   acpAgent: string | null;
@@ -80,6 +79,8 @@ export function useScheduleChoice({
   picks: ChoicePicks;
   onPick: (picks: ChoicePicks) => void;
   kept: KeptChoice | null;
+  /** True for a task made through the older routes, where nothing set means the CLI's own default. */
+  legacy?: boolean;
 }): { choice: ComposerChoice; model: string | null; effort: string | null; permission: string | null; dangerous: boolean } {
   const { t } = useTranslation();
   const api = useApi();
@@ -120,7 +121,7 @@ export function useScheduleChoice({
       : "pending";
   const emptyModelLabel = acp
     ? t("agent default")
-    : kept?.legacy
+    : legacy
       ? source === "claude"
         ? t("Claude Code's own default")
         : t("CLI default")
@@ -208,7 +209,7 @@ export function useScheduleChoice({
   const startsIn = acp ? "" : (listed.find((o) => o.value === SAFE_MODE)?.value ?? modelData?.defaultPermission ?? listed[0]?.value ?? "");
   const permission = picks.permission ?? (kept ? (kept.permission ?? "") : startsIn);
   const offersUnset = acp || (kept !== null && kept.permission === null);
-  const unsetWords = acp ? t("agent default") : kept?.legacy ? t("CLI default") : t("safe default");
+  const unsetWords = acp ? t("agent default") : legacy ? t("CLI default") : t("safe default");
   const permissionOptions = [
     ...(offersUnset ? [{ value: "", label: unsetWords }] : []),
     ...listed,
@@ -230,6 +231,11 @@ export function useScheduleChoice({
     onPick({ ...picks, model: id, ...(converged ? { effort: converged } : {}) });
   };
 
+  const followsSavedNewSessionModel =
+    !legacy && source === "claude" && active.id === "" && Boolean(last?.model?.trim());
+  const modelsAreFallback =
+    continuity.modelsAreFallback || (modelSource === "fallback" && followsSavedNewSessionModel);
+
   return {
     choice: {
       models,
@@ -237,7 +243,7 @@ export function useScheduleChoice({
       customModel: custom ? active.id : null,
       effortOptions,
       activeEffort: effort ?? (effortOptions.includes(ownEffort) ? ownEffort : null),
-      modelsAreFallback: continuity.modelsAreFallback,
+      modelsAreFallback,
       modelsHidden: dynamic ? (modelData?.hidden ?? 0) : 0,
       modelChange: continuity.modelChange,
       dismissModelChange: continuity.dismissModelChange,

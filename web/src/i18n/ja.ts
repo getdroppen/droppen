@@ -1903,10 +1903,10 @@ export const ja: Record<string, string> = {
   "Deny": "拒否",
   "This command requires approval": "このコマンドの実行には承認が必要です",
   "Allow {{server}} to run {{tool}}": "{{server}} が {{tool}} を実行することを許可",
-  "“Always allow” does what Claude Code suggests for this request: it saves a rule in this project's .claude/settings.local.json, opens the folder while this session stays running, or stops asking before file edits until you send your next message.":
-    "「常に許可」は、このリクエストに対する Claude Code の提案を実行します。このプロジェクトの .claude/settings.local.json にルールを保存するか、このセッションが動いている間は対象フォルダへのアクセスを許可するか、次のメッセージを送るまでファイル編集の確認を省きます。",
-  "“Allow for this session” applies only to this tool while this session stays running and is not saved to Codex config.":
-    "「このセッション中は許可」はこのツールにのみ適用され、このセッションが動いている間だけ有効です（Codex の設定には保存されません）。",
+  "“Always allow” does what Claude Code suggests for this request, sometimes more than one of these: save a rule in this project's .claude/settings.local.json; allow access to the folder until this session's process exits or restarts; stop asking before editing, moving or deleting project files until your next message starts running.":
+    "「常に許可」は、このリクエストに対する Claude Code の提案を実行します（複数が同時に適用される場合もあります）。このプロジェクトの .claude/settings.local.json にルールを保存する、このセッションのプロセスが終了または再起動するまで対象フォルダへのアクセスを許可する、次のメッセージの実行が始まるまでプロジェクトファイルの編集・移動・削除の確認を省く、のいずれかまたは複数です。",
+  "“Allow for this session” applies only to this tool until this session's process exits or restarts, and is not saved to Codex config.":
+    "「このセッション中は許可」はこのツールにのみ適用され、このセッションのプロセスが終了または再起動するまで有効です（Codex の設定には保存されません）。",
   "needs approval": "承認待ち",
   "waiting for your approval": "あなたの承認を待っています",
   "the agent is waiting for you": "エージェントが返答を待っています",

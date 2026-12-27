@@ -97,7 +97,7 @@ export function ScheduleEditor({
   // While the form still names the agent the task has, what was not picked over stays.
   const { action } = opened ?? {};
   const same = action !== undefined && action.source === source && (action.acpAgent ?? null) === acpAgent;
-  const kept = same ? { model: action.model ?? null, effort: action.effort ?? null, permission: action.permission ?? null, legacy } : null;
+  const kept = same ? { model: action.model ?? null, effort: action.effort ?? null, permission: action.permission ?? null } : null;
 
   const { data: accountList } = useAccounts();
   const pickedAccount = accountOf(accountList?.accounts ?? [], source, form.account);
@@ -118,6 +118,7 @@ export function ScheduleEditor({
     picks: form.picks,
     onPick: (picks) => change({ picks }),
     kept,
+    legacy,
   });
   const attachments = useComposerAttachments(() => []);
 
