@@ -209,6 +209,48 @@ test("a tablet, or a phone on its side: the one-time code first and narrow, the 
   }
 });
 
+test("on a phone, the way the sign-in page gives is what is there: its two icons in the top bar, then the account by name", async ({ browser, baseURL }) => {
+  const { defaultBrowserType: _, ...iphone } = devices["iPhone 13"];
+  const context = await browser.newContext({ ...iphone, viewport: { width: 360, height: 740 }, locale: "en-US", baseURL });
+  const page = await context.newPage();
+  const drawn = (el: Element) => [...el.querySelectorAll("svg")].map((svg) => svg.innerHTML);
+  try {
+    for (const { lang, devicesName, accountName } of [
+      { lang: "en", devicesName: "my devices", accountName: "my account" },
+      { lang: "ja", devicesName: "マイデバイス", accountName: "マイアカウント" },
+    ]) {
+      await page.goto(`/?scenario=cloud-sign-in&theme=light&lang=${lang}&chrome=0`);
+      await page.getByTestId("signin-help-toggle").click();
+      const [devicesIcon, accountIcon] = await page.getByTestId("signin-help-body").evaluate(drawn);
+
+      await page.goto(`/?scenario=cloud-second-computer&theme=light&lang=${lang}&chrome=0`);
+      const toDevices = page.getByRole("button", { name: devicesName, exact: true });
+      expect(await toDevices.evaluate(drawn)).toEqual([devicesIcon]);
+      expect(await page.getByRole("button", { name: accountName, exact: true }).evaluate(drawn)).toEqual([accountIcon]);
+      await toDevices.click();
+
+      // The page's own bar has the way back, the account by name and signing out: all whole, on one line.
+      const toAccount = page.getByTestId("my-devices-account");
+      await expect(page.getByTestId("my-devices-back")).toBeVisible();
+      await expect(toAccount).toHaveText(accountName, { useInnerText: true });
+      expect(await toAccount.evaluate(drawn)).toEqual([accountIcon]);
+      for (const width of [320, 360, 390]) {
+        await page.setViewportSize({ width, height: 740 });
+        const bar = await page.locator("header").first().evaluate((header) => {
+          const buttons = [...header.querySelectorAll("button")].map((b) => ({ box: b.getBoundingClientRect(), cut: b.scrollWidth > b.clientWidth }));
+          return { right: Math.max(...buttons.map((b) => b.box.right)), tallest: Math.max(...buttons.map((b) => b.box.height)), cut: buttons.some((b) => b.cut), over: document.documentElement.scrollWidth > innerWidth };
+        });
+        expect(bar.right, `${lang} ${width}`).toBeLessThanOrEqual(width);
+        expect({ ...bar, right: 0 }, `${lang} ${width}`).toEqual({ right: 0, tallest: 28, cut: false, over: false });
+      }
+      await toAccount.click();
+      await expect(page.getByTestId("account-title")).toHaveText(accountName);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("the way to set that password from a window of its own: the account's page opens on its form, once", async ({ page }) => {
   await page.addInitScript(fakePasskeys, true);
   await page.goto("/?scenario=cloud-passkey-only&route=%2Faccount%3Fset%3Dpassword&theme=light&lang=en&chrome=0");

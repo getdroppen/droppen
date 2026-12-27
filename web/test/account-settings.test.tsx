@@ -420,6 +420,7 @@ test("/account is the shell's other page with no device in view; the bar and 「
   const button = draw(<AccountButton />);
   assert.match(button, /data-testid="account-settings"/);
   assert.ok(button.includes(">my account<"));
+  assert.match(button, /title="my account"/, "a phone shows its icon alone: it is still called what the way to it says");
   const bar = readFileSync(new URL("../src/features/cloud/cloud-bar.tsx", import.meta.url), "utf8");
   assert.equal(bar.match(/<AccountButton \/>/g)?.length, 1);
   assert.equal(bar.match(/<AccountAlerts [^>]*where="bar"/g)?.length, 1, "the bar says when a device asks to join");

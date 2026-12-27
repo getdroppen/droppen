@@ -192,7 +192,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的密钥校验未通过，不会使用",
   "pairing stopped": "配对已中止",
   "start again": "重新开始",
-  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone → enter a code, and type:": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加设备 → 浏览器或手机 → 输入数字码，输入：",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:": "在已加入此账号的设备上，打开 {{app}} → <devices>我的设备</devices> → 添加设备 → 浏览器或手机 → 输入数字码，输入：",
   "code entered on the other device; waiting for it to confirm…": "另一台设备已输入数字码，等待它确认…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待输入数字码：还剩 {{time}}，仅限一次",
@@ -234,7 +234,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen 没有接受这个邮箱地址：请检查后再试",
   "Droppen did not accept what was typed: check it and try again": "Droppen 没有接受这次输入：请检查后再试",
   "the other device said the code was wrong? start again": "另一台设备提示数字码错误？重新开始",
-  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone, and scan this code — or paste its text there.": "在已加入此账号的设备上，打开 {{app}} → 我的设备 → 添加设备 → 浏览器或手机，扫描这个二维码，或粘贴它的文本。",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, and scan this code — or paste its text there.": "在已加入此账号的设备上，打开 {{app}} → <devices>我的设备</devices> → 添加设备 → 浏览器或手机，扫描这个二维码，或粘贴它的文本。",
   "pairing code for this device": "这台设备的配对二维码",
   "copy the text": "复制文本",
   "waiting for the other device…": "等待另一台设备…",
@@ -536,7 +536,6 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "{{id}} ran AI before, and its agent kept its key in a file: it cannot be a full device. Add a new browser or phone instead.": "{{id}} 运行过 AI，它的 agent 把密钥存在了文件里：它不能成为完整设备。请改为添加一个新的浏览器或手机。",
   // The account's settings (account-settings.tsx) and joining with a passkey (passkey-join.tsx).
   "my account": "我的账号",
-  "account settings": "账号设置",
   "verified": "已验证",
   "not verified yet": "尚未验证",
   "add a passkey": "添加通行密钥",
@@ -850,8 +849,8 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "A passkey may be on another device only.": "通行密钥可能只在你的另一台设备上。",
   "An account made with a passkey has no password until one is set.": "用通行密钥注册的账号，在设置密码之前没有密码。",
   "Passkey not on this device?": "通行密钥不在这台设备上？",
-  "On a device where you are already signed in, open my devices → my account and set a password (or add a passkey), then sign in here with it.":
-    "在你已经登录的设备上，打开 我的设备 → 我的账号，设置一个密码（或添加一个通行密钥），再用它在这里登录。",
+  "On a device where you are already signed in, open <devices>my devices</devices> → <account>my account</account> and set a password (or add a passkey), then sign in here with it. On a phone, look for these icons at the top right.":
+    "在你已经登录的设备上，打开 <devices>我的设备</devices> → <account>我的账号</account>，设置一个密码（或添加一个通行密钥），再用它在这里登录。在手机上，请找右上角的这两个图标。",
   "Forgot your password?": "忘了密码？",
   "Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.":
     "Droppen 暂时不能通过邮件重设密码。你已经登录的设备可以照常使用。如果你还有通行密钥，请用它登录。",

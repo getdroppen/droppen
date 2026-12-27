@@ -1,5 +1,6 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { SquaresFourIcon, UserCircleIcon } from "@phosphor-icons/react";
+import { type Icon, SquaresFourIcon, UserCircleIcon } from "@phosphor-icons/react";
 import { goPublic } from "@/features/landing/route";
 import { hubShell } from "@/features/machines/shells";
 import { ACCOUNT_PATH, askedPlace, askPassword, askRemoval, browserAsked, DEVICES_PATH, isAccountPath } from "./devices-route";
@@ -56,6 +57,26 @@ export function openAddBrowser(ask: { mode?: "code"; device?: string } = {}): vo
   openMyDevices();
 }
 
+/** A place's name in a sentence, its button's icon before it (never on the line above). */
+function Place({ icon: PlaceIcon, children }: { icon: Icon; children?: ReactNode }) {
+  return (
+    <span className="whitespace-nowrap">
+      <PlaceIcon className="mr-0.5 inline size-3.5 align-[-0.1875rem]" />
+      {children}
+    </span>
+  );
+}
+
+/**
+ * For a text that sends a person to one of the bar's two places (`<Trans
+ * components={BAR_PLACES}>`): the name with its button's icon, because on a
+ * phone the bar has room for the icon alone, so that is what they look for.
+ */
+export const BAR_PLACES = {
+  devices: <Place icon={SquaresFourIcon} />,
+  account: <Place icon={UserCircleIcon} />,
+};
+
 /** The bar's way to the account's settings: 「账户」. */
 export function AccountButton() {
   const { t } = useTranslation();
@@ -65,7 +86,7 @@ export function AccountButton() {
       data-testid="account-settings"
       onClick={() => openAccount()}
       className="flex h-5 items-center gap-1 rounded-sm px-1.5 text-muted hover:bg-hover hover:text-fg"
-      title={t("account settings")}
+      title={t("my account")}
     >
       <UserCircleIcon className="size-3" />
       <span className="max-sm:hidden">{t("my account")}</span>

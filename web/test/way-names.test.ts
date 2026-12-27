@@ -37,9 +37,9 @@ const table = (lng: string) => tables[lng]!;
 /** Every text the web app and the website show, as their code names it. */
 const texts = [...new Set(files(SRC).filter((f) => !f.includes("/i18n/")).flatMap((f) => [...readFileSync(f, "utf8").matchAll(/"((?:[^"\\\n]|\\.)*)"/g)].map((m) => m[1]!.replace(/\\n/g, "\n"))))].filter((text) => text in table("zh-CN"));
 
-/** The steps of a way, from "my devices" on. */
+/** The steps of a way, from "my devices" on (the tags draw a button's icon before its name: `BAR_PLACES`). */
 const steps = (text: string, home: string): string[] => {
-  const all = text.split(/\s*→\s*/);
+  const all = text.replace(/<\/?\w+>/g, "").split(/\s*→\s*/);
   const from = all.findIndex((s) => s.endsWith(home));
   return from < 0 ? [] : all.slice(from + 1);
 };

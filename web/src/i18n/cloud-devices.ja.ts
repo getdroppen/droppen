@@ -192,7 +192,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "届いた鍵を検証できませんでした。使用しません",
   "pairing stopped": "ペアリングを中止しました",
   "start again": "やり直す",
-  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォン → コードを入力 を開き、次を入力してください：",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:": "このアカウントの既存のデバイスで {{app}} → <devices>マイデバイス</devices> → デバイスを追加 → ブラウザかスマートフォン → コードを入力 を開き、次を入力してください：",
   "code entered on the other device; waiting for it to confirm…": "もう一方のデバイスでコードが入力されました。確認を待っています…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "コードの入力を待っています：残り {{time}}、1 回限り",
@@ -234,7 +234,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "Droppen did not accept that e-mail address: check it and try again": "Droppen はこのメールアドレスを受け付けませんでした。確認してもう一度お試しください",
   "Droppen did not accept what was typed: check it and try again": "Droppen が入力を受け付けませんでした。確認してもう一度お試しください",
   "the other device said the code was wrong? start again": "もう一方のデバイスでコードが違うと表示されましたか？やり直す",
-  "On a device already in this account, open {{app}} → my devices → add a device → a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで {{app}} → マイデバイス → デバイスを追加 → ブラウザかスマートフォン を開き、このコードを読み取るか、テキストを貼り付けてください。",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, and scan this code — or paste its text there.": "このアカウントの既存のデバイスで {{app}} → <devices>マイデバイス</devices> → デバイスを追加 → ブラウザかスマートフォン を開き、このコードを読み取るか、テキストを貼り付けてください。",
   "pairing code for this device": "このデバイスのペアリング用 QR コード",
   "copy the text": "テキストをコピー",
   "waiting for the other device…": "もう一方のデバイスを待っています…",
@@ -536,7 +536,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "{{id}} ran AI before, and its agent kept its key in a file: it cannot be a full device. Add a new browser or phone instead.": "{{id}} は以前 AI を実行しており、その agent は鍵をファイルに保存していました。フルデバイスにはなれません。代わりに新しいブラウザかスマートフォンを追加してください。",
   // The account's settings (account-settings.tsx) and joining with a passkey (passkey-join.tsx).
   "my account": "マイアカウント",
-  "account settings": "アカウント設定",
   "verified": "確認済み",
   "not verified yet": "未確認",
   "add a passkey": "パスキーを追加",
@@ -850,8 +849,8 @@ export const cloudDevicesJa: Record<string, string> = {
   "A passkey may be on another device only.": "パスキーが別のデバイスにしかないことがあります。",
   "An account made with a passkey has no password until one is set.": "パスキーで作ったアカウントには、設定するまでパスワードがありません。",
   "Passkey not on this device?": "パスキーがこのデバイスにない場合",
-  "On a device where you are already signed in, open my devices → my account and set a password (or add a passkey), then sign in here with it.":
-    "すでにログインしているデバイスで マイデバイス → マイアカウント を開き、パスワードを設定（またはパスキーを追加）してから、それを使ってここでログインしてください。",
+  "On a device where you are already signed in, open <devices>my devices</devices> → <account>my account</account> and set a password (or add a passkey), then sign in here with it. On a phone, look for these icons at the top right.":
+    "すでにログインしているデバイスで <devices>マイデバイス</devices> → <account>マイアカウント</account> を開き、パスワードを設定（またはパスキーを追加）してから、それを使ってここでログインしてください。スマートフォンでは、右上にあるこのアイコンを探してください。",
   "Forgot your password?": "パスワードを忘れた場合",
   "Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.":
     "まだメールでの再設定はできません。すでにログインしているデバイスはそのまま使えます。パスキーもお持ちなら、そちらでログインしてください。",

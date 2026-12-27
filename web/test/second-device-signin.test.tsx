@@ -34,6 +34,8 @@ const { default: i18n } = await import("./i18n-all.js");
 const { HubApi } = await import("../src/lib/hub/api.js");
 const { webAuthnAvailable } = await import("../src/lib/hub/passkey.js");
 const { AuthScreen } = await import("../src/features/cloud/auth-screen.js");
+const { AccountButton, DevicesButton } = await import("../src/features/cloud/devices-nav.js");
+const { renderToStaticMarkup } = await import("react-dom/server");
 
 const LANGS = ["en", "zh-CN", "zh-TW", "ja"] as const;
 
@@ -182,6 +184,19 @@ test("“Can't sign in?”: folded until asked for, then a passkey elsewhere and
   assert.ok(said.includes("Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working."), said);
   await click(toggle);
   assert.equal(at("signin-help-body")!.hidden, true);
+});
+
+test("the way it gives shows the icons a phone's top bar has in place of the names, each before its name, in every language", async () => {
+  const { api } = hub();
+  const drawing = (html: string) => /<svg[^>]*>(.*?)<\/svg>/.exec(html)?.[1];
+  const bar = [<DevicesButton key="devices" />, <AccountButton key="account" />].map((button) => drawing(renderToStaticMarkup(button)));
+  assert.ok(bar[0] && bar[1] && bar[0] !== bar[1]);
+  for (const lng of LANGS) {
+    await open(api, lng);
+    const places = [...at("signin-help-body")!.querySelectorAll("svg")].map((svg) => ({ icon: svg.innerHTML, name: svg.parentElement!.textContent }));
+    assert.deepEqual(places.map((p) => p.name), [i18n.t("my devices"), i18n.t("my account")], lng);
+    assert.deepEqual(places.map((p) => drawing(`<svg>${p.icon}</svg>`)), bar, lng);
+  }
 });
 
 test("signing up shows no sign-in help, and changing how to sign in puts away what the last try said", async () => {

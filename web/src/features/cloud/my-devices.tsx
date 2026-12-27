@@ -116,17 +116,15 @@ function MyDevicesFrame({ account, link, children }: { account: CloudAccount; li
           <button
             type="button"
             data-testid="my-devices-account"
-            className={cn(quiet, "h-7 px-2")}
-            title={t("account settings")}
-            aria-label={t("account settings")}
+            className={cn(quiet, "h-7 shrink-0 px-2 whitespace-nowrap")}
             onClick={() => openAccount()}
           >
             <UserCircleIcon className="size-3.5 shrink-0" />
-            <span className="max-sm:hidden">{t("my account")}</span>
+            {t("my account")}
           </button>
           <SignOutChoice account={account}>
             {(ask) => (
-              <button type="button" data-testid="my-devices-sign-out" className={cn(quiet, "h-7 px-2")} onClick={ask}>
+              <button type="button" data-testid="my-devices-sign-out" className={cn(quiet, "h-7 shrink-0 px-2 whitespace-nowrap")} onClick={ask}>
                 {t("sign out")}
               </button>
             )}

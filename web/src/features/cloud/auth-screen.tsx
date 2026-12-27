@@ -13,6 +13,7 @@ import { finishPasskeyLogin, type PasskeyAnswer, PasskeyAutofill, passkeyCancell
 import { rememberPasskeySignIn } from "@/lib/hub/passkey-join";
 import { pairingResume, takeAccountDeleted, takeSignOutFailures, takeStillListed } from "./sign-out";
 import { StillListedNote } from "./sign-out-dialog";
+import { BAR_PLACES } from "./devices-nav";
 import { authErrorText, CloudPage, ErrorLine, Field, field, Note, primary, quiet, Tabs } from "./ui";
 import { CheckEmailScreen } from "./email-verify";
 import { BrandMark } from "@/components/brand-mark";
@@ -474,7 +475,12 @@ function SignInHelp({ open, onToggle }: { open: boolean; onToggle: () => void })
       <div id={body} hidden={!open} data-testid="signin-help-body" className="mt-2 flex flex-col gap-3 rounded-md border border-border p-3 text-xs leading-5 text-muted">
         <div className="flex flex-col gap-0.5">
           <h2 className="font-medium text-fg">{t("Passkey not on this device?")}</h2>
-          <p>{t("On a device where you are already signed in, open my devices → my account and set a password (or add a passkey), then sign in here with it.")}</p>
+          <p>
+            <Trans
+              i18nKey="On a device where you are already signed in, open <devices>my devices</devices> → <account>my account</account> and set a password (or add a passkey), then sign in here with it. On a phone, look for these icons at the top right."
+              components={BAR_PLACES}
+            />
+          </p>
         </div>
         <div className="flex flex-col gap-0.5">
           <h2 className="font-medium text-fg">{t("Forgot your password?")}</h2>
