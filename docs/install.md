@@ -172,8 +172,11 @@ yourself.
   **These folders are shared.** The desktop app and any other Droppen instance
   on this computer keep their sessions, accounts, settings and keys in the same
   `~/.local/share/remote-hand` and `~/.config/remote-hand`. If you use the
-  desktop app here, do not run the full `rm -rf` commands below: they delete
-  its data too. Delete only this instance instead:
+  desktop app here, do not run the full `rm -rf` commands below (and do not
+  reuse a full `rm -rf` command if you install the desktop app later): they
+  delete its data too. Delete only this instance instead (the script also
+  includes `~/.config/remote-hand/initial-password` and this instance's
+  `default.log` / `default.err.log` files when present):
 
   ```sh
   rm -rf ~/.local/share/remote-hand/instances/default
@@ -185,11 +188,13 @@ yourself.
   instances share in `~/.local/share/remote-hand` (`accounts/`, `uploads/`
   with files you attached, and `api-chats/` with chats that used an API
   account), shared machine-wide state in `~/.config/remote-hand/state.db`
-  (saved AI API accounts, session titles, read state),
-  `~/.config/remote-hand/droppen-install.env` and server logs intact; if you
-  install the server again later, it reuses the port from
-  `droppen-install.env`, asks for a new local login password and starts
-  unenrolled.
+  (saved AI API accounts and their keys, session titles, read state),
+  `~/.config/remote-hand/droppen-install.env` (kept so reinstalling works),
+  `~/.config/remote-hand/initial-password` (unless you also delete it) and
+  other instances' server logs intact. To remove an AI account, delete it in
+  your other Droppen. If you install the server again later, it reuses the
+  port from `droppen-install.env`, asks for a new local login password and
+  starts unenrolled.
 
   To remove all Droppen data on a machine that runs only this server:
 

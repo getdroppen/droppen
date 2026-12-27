@@ -208,12 +208,14 @@ set_paths() {
       LABEL=${DROPPEN_LABEL:-app.droppen.server}
       SERVICE=launchd
       PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
+      APPS_DIR=/Applications
       DOMAIN=gui/$(id -u)
       ;;
     Linux)
       OS=linux
       LABEL=${DROPPEN_LABEL:-droppen}
       USER_UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+      SYSTEM_UNIT_DIR=/etc/systemd/system
       ;;
     *) OS=other ;;
   esac
@@ -2443,14 +2445,17 @@ warn_if_inside_droppen() {
 }
 
 # Shell single-quoting for a path printed in a copy-pasteable command.
+# Passes the escape sequence as a %s argument rather than in the format string
+# so dash and bash (including macOS bash 3.2) produce identical output.
 sh_quote() {
   sq_rest=$1
   sq_q="'"
+  sq_esc="'\\''"
   printf "'"
   while :; do
     case "$sq_rest" in
       *"$sq_q"*)
-        printf "%s'\\''" "${sq_rest%%"$sq_q"*}"
+        printf '%s%s' "${sq_rest%%"$sq_q"*}" "$sq_esc"
         sq_rest=${sq_rest#*"$sq_q"} ;;
       *)
         printf "%s'" "$sq_rest"
@@ -2459,47 +2464,182 @@ sh_quote() {
   done
 }
 
+# Check whether another Droppen server process (up / serve) owned by this user
+# is running right now (e.g. started manually with a different DROPPEN_DATA_DIR
+# while sharing ~/.config/remote-hand).
+# Returns 0 if found, 1 if verified none, 2 if ps cannot be inspected (fail safe).
+other_server_process_running() {
+  command -v ps >/dev/null 2>&1 || return 2
+  ospr_uid=$(id -u 2>/dev/null || true)
+  [ -n "$ospr_uid" ] || return 2
+  ospr_out=$(ps -ww -u "$ospr_uid" -o pid=,args= 2>/dev/null || ps -u "$ospr_uid" -o pid=,args= 2>/dev/null) || return 2
+  ospr_found=0
+  while IFS= read -r ospr_line; do
+    [ -n "$ospr_line" ] || continue
+    ospr_line=${ospr_line#"${ospr_line%%[![:space:]]*}"}
+    ospr_pid=${ospr_line%%[[:space:]]*}
+    case "$ospr_pid" in '' | *[!0-9]*) continue ;; esac
+    [ "$ospr_pid" = "$$" ] && continue
+    ospr_args=${ospr_line#"$ospr_pid"}
+    ospr_args=${ospr_args#"${ospr_args%%[![:space:]]*}"}
+    if [ -r "/proc/$ospr_pid/cmdline" ]; then
+      ospr_cmd=$(tr '\0' '\n' <"/proc/$ospr_pid/cmdline" 2>/dev/null || true)
+      ospr_a0=$(printf '%s\n' "$ospr_cmd" | sed -n '1p')
+      ospr_a1=$(printf '%s\n' "$ospr_cmd" | sed -n '2p')
+      ospr_a2=$(printf '%s\n' "$ospr_cmd" | sed -n '3p')
+      ospr_b0=${ospr_a0##*/}
+      ospr_b1=${ospr_a1##*/}
+      case "$ospr_b0" in
+        remote-hand-server | droppen | droppen-server)
+          case "$ospr_a1" in
+            up | serve) ospr_found=1; break ;;
+          esac ;;
+        sh | dash | bash)
+          case "$ospr_b1" in
+            remote-hand-server | droppen | droppen-server)
+              case "$ospr_a2" in
+                up | serve) ospr_found=1; break ;;
+              esac ;;
+          esac ;;
+      esac
+      continue
+    fi
+    ospr_a0=${ospr_args%%[[:space:]]*}
+    ospr_rest=${ospr_args#"$ospr_a0"}
+    ospr_rest=${ospr_rest#"${ospr_rest%%[![:space:]]*}"}
+    ospr_a1=${ospr_rest%%[[:space:]]*}
+    ospr_b0=${ospr_a0##*/}
+    case "$ospr_b0" in
+      remote-hand-server | droppen | droppen-server)
+        case "$ospr_a1" in
+          up | serve) ospr_found=1; break ;;
+        esac ;;
+    esac
+    case "$ospr_args" in
+      /*/remote-hand-server\ up | /*/remote-hand-server\ up\ * | \
+      /*/remote-hand-server\ serve | /*/remote-hand-server\ serve\ * | \
+      /*/droppen-server\ up | /*/droppen-server\ up\ * | \
+      /*/droppen-server\ serve | /*/droppen-server\ serve\ * | \
+      /*/droppen\ up | /*/droppen\ up\ * | \
+      /*/droppen\ serve | /*/droppen\ serve\ *)
+        ospr_found=1
+        break ;;
+    esac
+  done <<EOF
+$ospr_out
+EOF
+  [ "$ospr_found" = 1 ] && return 0
+  return 1
+}
+
+# Inspect a log folder and set LOG_DIR_STATUS to:
+#   "ours"       does not exist, or holds only this instance's logs (.DS_Store ignored);
+#   "other_log"  holds another instance's *.log file (signals another instance);
+#   "other_file" holds unrelated non-log files (omit from full purge and inform user);
+#   "unreadable" exists but cannot be inspected (fail safe).
+check_log_dir() { # dir
+  cld_dir=$1
+  LOG_DIR_STATUS=ours
+  [ -n "$cld_dir" ] || { LOG_DIR_STATUS=unreadable; return 0; }
+  if [ ! -e "$cld_dir" ] && [ ! -L "$cld_dir" ]; then
+    return 0
+  fi
+  if ! [ -d "$cld_dir" ] || ! [ -r "$cld_dir" ] || ! [ -x "$cld_dir" ] || ! ls -A "$cld_dir/" >/dev/null 2>&1; then
+    LOG_DIR_STATUS=unreadable
+    return 0
+  fi
+  cld_other_file=0
+  for cld_entry in "$cld_dir"/* "$cld_dir"/.[!.]* "$cld_dir"/..?*; do
+    if [ -e "$cld_entry" ] || [ -L "$cld_entry" ]; then
+      cld_name=${cld_entry##*/}
+      case "$cld_name" in
+        "$INSTANCE.log" | "$INSTANCE.err.log" | .DS_Store) ;;
+        *.log)
+          LOG_DIR_STATUS=other_log
+          return 0 ;;
+        *)
+          cld_other_file=1 ;;
+      esac
+    fi
+  done
+  if [ "$cld_other_file" = 1 ]; then
+    LOG_DIR_STATUS=other_file
+  fi
+}
+
 # Set OTHER_INSTANCES to:
-#   "yes"     another Droppen (desktop app, another --instance, or another
-#             service found by find_others) shares these folders;
-#   "unknown" a directory could not be read or searched to check;
-#   "none"    verified no other Droppen instance is present.
+#   "conflict" another service uses the same binary/instance (print no delete command);
+#   "yes"      another Droppen (desktop app, another --instance, another service for
+#              this user, another running server process, or another instance's log)
+#              shares these folders;
+#   "unknown"  a directory or process list could not be checked (fail safe);
+#   "none"     verified no other Droppen instance is present.
 check_other_instances() {
   OTHER_INSTANCES=none
   oip_unknown=0
 
-  if [ -n "${OTHERS:-}" ] || [ -n "${CONFLICT:-}" ]; then
-    OTHER_INSTANCES=yes
+  if [ -n "${CONFLICT:-}" ]; then
+    OTHER_INSTANCES=conflict
     return 0
   fi
 
-  if [ ! -d "$HOME" ] || [ ! -x "$HOME" ]; then
+  if [ ! -d "$HOME" ] || ! [ -x "$HOME" ]; then
     oip_unknown=1
   fi
 
-  # Desktop app footprints under $HOME (or XDG_* on Linux): catches a desktop
-  # app that is running or was installed/opened even once.
+  # Desktop app footprints under $HOME (or /Applications on macOS, XDG_* on
+  # Linux): catches a desktop app that is running or was installed/opened once.
   if [ "$OS" = macos ]; then
     for oip_parent in \
       "$HOME/Library" \
       "$HOME/Library/Application Support" \
       "$HOME/Library/Logs" \
-      "$HOME/Library/Logs/Droppen"; do
+      "$HOME/Library/Logs/Droppen" \
+      "$HOME/Library/LaunchAgents"; do
       if [ -e "$oip_parent" ] && { ! [ -d "$oip_parent" ] || ! [ -x "$oip_parent" ]; }; then
         oip_unknown=1
       fi
     done
     for oip_path in \
+      "${APPS_DIR:-/Applications}/Droppen.app" \
+      "$HOME/Applications/Droppen.app" \
       "$HOME/Library/Application Support/app.droppen.desktop" \
       "$HOME/Library/Application Support/app.droppen.desktop.e2e" \
       "$HOME/Library/Logs/Droppen/desktop.log" \
-      "$HOME/Library/Logs/Droppen/server.log" \
-      "$HOME/Applications/Droppen.app"; do
+      "$HOME/Library/Logs/Droppen/server.log"; do
       if [ -e "$oip_path" ] || [ -L "$oip_path" ]; then
         OTHER_INSTANCES=yes
         return 0
       fi
     done
+    # Other launchd plists under $HOME (handles spaces in $HOME safely).
+    if [ -d "$HOME/Library/LaunchAgents" ]; then
+      if ! [ -r "$HOME/Library/LaunchAgents" ]; then
+        oip_unknown=1
+      else
+        for oip_plist in "$HOME/Library/LaunchAgents"/*.plist; do
+          [ -f "$oip_plist" ] || continue
+          [ "$oip_plist" = "${PLIST:-}" ] && continue
+          if ! [ -r "$oip_plist" ]; then
+            case "${oip_plist##*/}" in *droppen* | *remote-hand*) oip_unknown=1 ;; esac
+            continue
+          fi
+          if grep -qE 'remote-hand|droppen' "$oip_plist" 2>/dev/null; then
+            OTHER_INSTANCES=yes
+            return 0
+          fi
+        done
+      fi
+    fi
+    if command -v launchctl >/dev/null 2>&1; then
+      if oip_jobs=$(launchctl list 2>/dev/null); then
+        for oip_job in $(printf '%s\n' "$oip_jobs" | awk 'NR > 1 { print $3 }' | grep -iE 'remote-hand|droppen' || true); do
+          [ "$oip_job" = "$LABEL" ] && continue
+          OTHER_INSTANCES=yes
+          return 0
+        done
+      fi
+    fi
   else
     case "${XDG_DATA_HOME:-}" in /*) oip_xdg_data=$XDG_DATA_HOME ;; *) oip_xdg_data=$HOME/.local/share ;; esac
     case "${XDG_STATE_HOME:-}" in /*) oip_xdg_state=$XDG_STATE_HOME ;; *) oip_xdg_state=$HOME/.local/state ;; esac
@@ -2521,6 +2661,44 @@ check_other_instances() {
         return 0
       fi
     done
+    # Other systemd user units for this user (handles spaces in $HOME safely).
+    if [ -e "$USER_UNIT_DIR" ]; then
+      if ! [ -d "$USER_UNIT_DIR" ] || ! [ -r "$USER_UNIT_DIR" ] || ! [ -x "$USER_UNIT_DIR" ]; then
+        oip_unknown=1
+      else
+        for oip_unit in "$USER_UNIT_DIR"/*.service; do
+          [ -f "$oip_unit" ] || continue
+          [ "$oip_unit" = "${UNIT_FILE:-}" ] && continue
+          if ! [ -r "$oip_unit" ]; then
+            case "${oip_unit##*/}" in *droppen* | *remote-hand*) oip_unknown=1 ;; esac
+            continue
+          fi
+          if grep -qE 'remote-hand|droppen' "$oip_unit" 2>/dev/null; then
+            OTHER_INSTANCES=yes
+            return 0
+          fi
+        done
+      fi
+    fi
+    # Other systemd system units: ignore units whose User= is another system user.
+    oip_sys_dir=${SYSTEM_UNIT_DIR:-/etc/systemd/system}
+    if [ -d "$oip_sys_dir" ] && [ -r "$oip_sys_dir" ] && [ -x "$oip_sys_dir" ]; then
+      for oip_unit in "$oip_sys_dir"/*.service; do
+        [ -f "$oip_unit" ] || continue
+        [ "$oip_unit" = "${UNIT_FILE:-}" ] && continue
+        if ! [ -r "$oip_unit" ]; then
+          case "${oip_unit##*/}" in *droppen* | *remote-hand*) oip_unknown=1 ;; esac
+          continue
+        fi
+        grep -qE 'remote-hand|droppen' "$oip_unit" 2>/dev/null || continue
+        oip_u=$(sed -n 's/^[[:space:]]*User=[[:space:]]*//p' "$oip_unit" 2>/dev/null | head -n 1 | tr -d '[:space:]')
+        if [ -n "$oip_u" ] && [ "$oip_u" != "$ME" ]; then
+          continue
+        fi
+        OTHER_INSTANCES=yes
+        return 0
+      done
+    fi
   fi
 
   # Check searchability along $HOME/.local/share/remote-hand/instances so an
@@ -2537,49 +2715,62 @@ check_other_instances() {
     fi
   fi
 
+  # Only directories (or symlinks to directories) count as sibling instances;
+  # regular files like Finder's .DS_Store are ignored, while broken symlinks
+  # fail safe to unknown.
   oip_inst_dir=$DATA_DIR/instances
   if [ -e "$oip_inst_dir" ] || [ -L "$oip_inst_dir" ]; then
     if ! [ -d "$oip_inst_dir" ] || ! [ -r "$oip_inst_dir" ] || ! [ -x "$oip_inst_dir" ] || ! ls -A "$oip_inst_dir/" >/dev/null 2>&1; then
       oip_unknown=1
     else
       for oip_entry in "$oip_inst_dir"/* "$oip_inst_dir"/.[!.]* "$oip_inst_dir"/..?*; do
-        if [ -e "$oip_entry" ] || [ -L "$oip_entry" ]; then
+        if [ -d "$oip_entry" ]; then
           oip_name=${oip_entry##*/}
           if [ "$oip_name" != "$INSTANCE" ]; then
             OTHER_INSTANCES=yes
             return 0
+          fi
+        elif [ -L "$oip_entry" ] && [ ! -e "$oip_entry" ]; then
+          oip_name=${oip_entry##*/}
+          if [ "$oip_name" != "$INSTANCE" ]; then
+            oip_unknown=1
           fi
         fi
       done
     fi
   fi
 
+  # Another instance's log in LOG_DIR or OLD_LOG_DIR signals another instance;
+  # an unreadable log directory fails safe to unknown.
+  check_log_dir "$LOG_DIR"
+  LOG_DIR_STATE=$LOG_DIR_STATUS
+  case "$LOG_DIR_STATE" in
+    other_log) OTHER_INSTANCES=yes; return 0 ;;
+    unreadable) oip_unknown=1 ;;
+  esac
+  if [ -n "$OLD_LOG_DIR" ] && [ "$OLD_LOG_DIR" != "$LOG_DIR" ]; then
+    check_log_dir "$OLD_LOG_DIR"
+    OLD_LOG_DIR_STATE=$LOG_DIR_STATUS
+    case "$OLD_LOG_DIR_STATE" in
+      other_log) OTHER_INSTANCES=yes; return 0 ;;
+      unreadable) oip_unknown=1 ;;
+    esac
+  else
+    OLD_LOG_DIR_STATE=same
+  fi
+
+  # Check whether this user still has another Droppen server process running
+  # (for example, started manually with a different DROPPEN_DATA_DIR).
+  ospr_rc=0
+  other_server_process_running || ospr_rc=$?
+  case "$ospr_rc" in
+    0) OTHER_INSTANCES=yes; return 0 ;;
+    2) oip_unknown=1 ;;
+  esac
+
   if [ "$oip_unknown" = 1 ]; then
     OTHER_INSTANCES=unknown
   fi
-}
-
-# Whether a log folder holds only this instance's own logs (or does not exist).
-# Returns 1 if another instance's logs/files are present or it cannot be read.
-log_dir_only_ours() { # dir
-  ldo_dir=$1
-  [ -n "$ldo_dir" ] || return 1
-  if [ ! -e "$ldo_dir" ] && [ ! -L "$ldo_dir" ]; then
-    return 0
-  fi
-  if ! [ -d "$ldo_dir" ] || ! [ -r "$ldo_dir" ] || ! [ -x "$ldo_dir" ] || ! ls -A "$ldo_dir/" >/dev/null 2>&1; then
-    return 1
-  fi
-  for ldo_entry in "$ldo_dir"/* "$ldo_dir"/.[!.]* "$ldo_dir"/..?*; do
-    if [ -e "$ldo_entry" ] || [ -L "$ldo_entry" ]; then
-      ldo_name=${ldo_entry##*/}
-      case "$ldo_name" in
-        "$INSTANCE.log" | "$INSTANCE.err.log") ;;
-        *) return 1 ;;
-      esac
-    fi
-  done
-  return 0
 }
 
 do_uninstall() {
@@ -2593,7 +2784,7 @@ do_uninstall() {
     [ -n "$SERVICE" ] || SERVICE=systemd-user
     stored=$(marker_get label)
     [ -z "$stored" ] || LABEL=$stored
-    if [ "$SERVICE" = systemd-system ]; then UNIT_FILE=/etc/systemd/system/$LABEL.service; else UNIT_FILE=$USER_UNIT_DIR/$LABEL.service; fi
+    if [ "$SERVICE" = systemd-system ]; then UNIT_FILE=${SYSTEM_UNIT_DIR:-/etc/systemd/system}/$LABEL.service; else UNIT_FILE=$USER_UNIT_DIR/$LABEL.service; fi
   fi
   find_others
   service_file=${PLIST:-${UNIT_FILE:-}}
@@ -2648,26 +2839,64 @@ do_uninstall() {
 If this device joined a Droppen account, remove it on my.droppen.app too (my devices).
 EOF
   case "$OTHER_INSTANCES" in
-    yes)
-      inst_q=$(sh_quote "$DATA_DIR/instances/$INSTANCE")
-      say "Another Droppen (such as the desktop app) shares these folders on this computer. To delete only this server's data without touching it, run:"
-      say_zh "这台电脑上还有别的 Droppen（例如桌面应用）在用同一个文件夹。只删这个服务器的数据、不动其它实例，请运行："
-      say "    rm -rf $inst_q" ;;
-    unknown)
-      inst_q=$(sh_quote "$DATA_DIR/instances/$INSTANCE")
-      say "Could not check whether another Droppen (such as the desktop app) shares these folders on this computer. To delete only this server's data without touching anything else, run:"
-      say_zh "无法确认这台电脑上是否还有别的 Droppen（例如桌面应用）在用同一个文件夹。为免误删，只删这个服务器的数据，请运行："
-      say "    rm -rf $inst_q" ;;
+    conflict)
+      say "Another Droppen service here uses the same server or instance ($CONFLICT), so no delete command is shown. Handle or remove that service first before deleting any data."
+      say_zh "这台电脑上还有另一个 Droppen 服务共用同一个程序或实例，因此这里不给出删除命令；请先处理或移除那个服务后再删数据。" ;;
+    yes | unknown)
+      case "${INSTANCE:-}" in
+        "" | */* | . | ..)
+          say "Could not identify this server's instance folder safely; remove it manually under $DATA_DIR/instances/."
+          say_zh "无法安全确认这个服务器的实例目录；请自行到 $DATA_DIR/instances/ 下删除对应目录。" ;;
+        *)
+          single_purge_args=$(sh_quote "$DATA_DIR/instances/$INSTANCE")
+          for sp_file in \
+            "$CONFIG_DIR/initial-password" \
+            "$LOG_DIR/$INSTANCE.log" \
+            "$LOG_DIR/$INSTANCE.err.log"; do
+            if [ -e "$sp_file" ] || [ -L "$sp_file" ]; then
+              single_purge_args="$single_purge_args $(sh_quote "$sp_file")"
+            fi
+          done
+          if [ -n "$OLD_LOG_DIR" ] && [ "$OLD_LOG_DIR" != "$LOG_DIR" ]; then
+            for sp_file in "$OLD_LOG_DIR/$INSTANCE.log" "$OLD_LOG_DIR/$INSTANCE.err.log"; do
+              if [ -e "$sp_file" ] || [ -L "$sp_file" ]; then
+                single_purge_args="$single_purge_args $(sh_quote "$sp_file")"
+              fi
+            done
+          fi
+          if [ "$OTHER_INSTANCES" = yes ]; then
+            say "Another Droppen (such as the desktop app) shares these folders on this computer. To delete only this server's data without touching it, run:"
+            say_zh "这台电脑上还有别的 Droppen（例如桌面应用）在用同一个文件夹。只删这个服务器的数据、不动其它实例，请运行："
+          else
+            say "Could not check whether another Droppen (such as the desktop app) shares these folders on this computer. To delete only this server's data without touching anything else, run:"
+            say_zh "无法确认这台电脑上是否还有别的 Droppen（例如桌面应用）在用同一个文件夹。为免误删，只删这个服务器的数据，请运行："
+          fi
+          say "    rm -rf $single_purge_args"
+          say "This leaves shared files used by other Droppen instances: AI accounts and their keys ($CONFIG_DIR/state.db), uploaded files ($DATA_DIR/uploads), API chats ($DATA_DIR/api-chats), accounts ($DATA_DIR/accounts), session titles, logs of other instances, and this installer's marker ($CONFIG_DIR/droppen-install.env, kept so reinstalling works). To remove an AI account, delete it in your other Droppen."
+          say_zh "说明：与其他 Droppen 共用的文件会保留——AI 账号和密钥（$CONFIG_DIR/state.db）、上传的附件（$DATA_DIR/uploads）、API 聊天（$DATA_DIR/api-chats）、账号目录（$DATA_DIR/accounts）、会话标题、其它实例日志，以及安装标记（$CONFIG_DIR/droppen-install.env，留着以便重新安装）。如需删 AI 账号，请在另一个 Droppen 里删。" ;;
+      esac ;;
     *)
       purge_args="$(sh_quote "$DATA_DIR") $(sh_quote "$CONFIG_DIR")"
-      if log_dir_only_ours "$LOG_DIR"; then
+      skipped_logs=""
+      if [ "${LOG_DIR_STATE:-ours}" = ours ]; then
         purge_args="$purge_args $(sh_quote "$LOG_DIR")"
+      else
+        skipped_logs="$LOG_DIR"
       fi
-      if [ -n "$OLD_LOG_DIR" ] && [ "$OLD_LOG_DIR" != "$LOG_DIR" ] && log_dir_only_ours "$OLD_LOG_DIR"; then
-        purge_args="$purge_args $(sh_quote "$OLD_LOG_DIR")"
+      if [ -n "$OLD_LOG_DIR" ] && [ "$OLD_LOG_DIR" != "$LOG_DIR" ]; then
+        if [ "${OLD_LOG_DIR_STATE:-ours}" = ours ]; then
+          purge_args="$purge_args $(sh_quote "$OLD_LOG_DIR")"
+        else
+          skipped_logs="${skipped_logs:+$skipped_logs, }$OLD_LOG_DIR"
+        fi
       fi
-      say "To delete the data as well (sessions, accounts, settings, this device's key), run:"
-      say "    rm -rf $purge_args" ;;
+      say "To delete the data as well (sessions, accounts, settings, this device's key), run (do not use this command if you install the desktop app later):"
+      say_zh "如需一并删除本地数据（会话、账号、设置及本机密钥），请运行（以后如果装了桌面应用，就别再用这条命令）："
+      say "    rm -rf $purge_args"
+      if [ -n "$skipped_logs" ]; then
+        say "Note: left out $skipped_logs because it contains other files."
+        say_zh "注：未包含 $skipped_logs，因为里面有其它文件。"
+      fi ;;
   esac
 }
 
